@@ -2557,12 +2557,31 @@ class MoneyModuleConfig:
     and nothing is sent. ``classifier_model`` is a role alias or model id,
     ``classifier_timeout_seconds`` bounds one call, and
     ``classifier_max_rows`` bounds one run; rows past it wait for the next.
+
+    ``statement_conversion`` lets the model convert an uploaded statement that
+    no parser and no saved layout reads (``money/convert_requests.py``). For a
+    delimited file it sends the first 20 lines and up to 30 sampled rows, each
+    cell cut to 80 characters, so header names, dates, descriptions, amounts
+    and any account number the file prints go to the model provider the
+    deployment already uses for chat; the model answers with a layout and code
+    reads every row. For a PDF statement it sends the text of every page, up
+    to ``statement_max_pages``, in chunks of a few pages, so every description,
+    amount, balance and any account number printed on the statement goes to
+    that provider; the model answers with the rows and code keeps only those
+    whose amounts are printed on their page. Off, only standard CSV, OFX and
+    files with a saved layout convert, and nothing is sent. ``statement_model`` is a role alias or model
+    id, ``statement_timeout_seconds`` bounds one call, and
+    ``statement_max_pages`` is the longest PDF statement accepted.
     """
     autoclass_lookup: bool = True
     classifier: bool = True
     classifier_model: str = "fast"
     classifier_timeout_seconds: float = 60.0
     classifier_max_rows: int = 400
+    statement_conversion: bool = True
+    statement_model: str = "general"
+    statement_timeout_seconds: float = 120.0
+    statement_max_pages: int = 30
 
 
 @dataclass

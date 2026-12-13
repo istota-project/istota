@@ -53,6 +53,7 @@ def _register_builtin_sources() -> None:
     from .fidelity_positions import detect_fidelity_positions_csv
     from .fina_history import detect_fina_history_csv
     from .monarch_csv import detect_monarch_csv
+    from .standard_csv import detect_standard_csv
 
     register_source(ImportSource(
         name="monarch-csv",
@@ -68,6 +69,12 @@ def _register_builtin_sources() -> None:
         name="fidelity-fullview-csv",
         source_type="csv",
         detect=detect_fidelity_fullview_csv,
+    ))
+    # After Full View: detection runs in registry order.
+    register_source(ImportSource(
+        name="standard-csv",
+        source_type="csv",
+        detect=detect_standard_csv,
     ))
     register_source(ImportSource(
         name="fidelity-positions-csv",
@@ -124,9 +131,10 @@ def parse_positions_file(file_path: Path, source_name: str | None = None):
     if source is None:
         raise PositionParseError(f"Unknown import source: {source_name}")
     if source.kind != "positions":
-        # The Full View export goes through the transaction store; Monarch's
-        # CSV still imports straight into a ledger.
-        verb = "import-file" if source_name == "fidelity-fullview-csv" else "import-csv"
+        # The Full View export and the standard CSV go through the transaction
+        # store; Monarch's CSV still imports straight into a ledger.
+        store_sources = ("fidelity-fullview-csv", "standard-csv")
+        verb = "import-file" if source_name in store_sources else "import-csv"
         raise PositionParseError(
             f"{source_name} is a transactions source — use `{verb}` for "
             "transaction files"

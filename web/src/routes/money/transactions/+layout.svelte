@@ -220,13 +220,15 @@
         count={accounts.length}
         onclick={() => (sidebarOpen = !sidebarOpen)}
       />
-      <Select
-        value={selectedYearValue}
-        options={yearOptions}
-        onValueChange={(v) => selectedYear.set(v === '' ? 0 : Number(v))}
-        ariaLabel="Year"
-        minChars={4}
-      />
+      <span class="txn-year">
+        <Select
+          value={selectedYearValue}
+          options={yearOptions}
+          onValueChange={(v) => selectedYear.set(v === '' ? 0 : Number(v))}
+          ariaLabel="Year"
+          minChars={4}
+        />
+      </span>
       {#snippet searchIcon()}<Icon icon={Search} size="sm" />{/snippet}
       <Input
         type="search"
@@ -239,16 +241,21 @@
         value={$filterText}
         oninput={(e) => handleFilterInput(e.currentTarget.value)}
       />
-      <Button size="sm" variant="secondary" icon={Upload} href="{base}/money/transactions/import"
-        >Import</Button
+      <Button
+        size="sm"
+        variant="secondary"
+        icon={Upload}
+        href="{base}/money/transactions/import"
+        ariaLabel="Import"><span class="txn-tool-label">Import</span></Button
       >
       <Button
         size="sm"
         variant="secondary"
         icon={ListChecks}
         href="{base}/money/transactions/review"
-        ariaLabel={toReview > 0 ? `Review, ${toReview} to review across ledgers` : undefined}
-        >Review <CountPill count={toReview} title="{toReview} to review across ledgers" /></Button
+        ariaLabel={toReview > 0 ? `Review, ${toReview} to review across ledgers` : 'Review'}
+        ><span class="txn-tool-label">Review</span>
+        <CountPill count={toReview} title="{toReview} to review across ledgers" /></Button
       >
     </div>
   </div>
@@ -297,6 +304,19 @@
     .money-section-header :global(.active-filter) {
       order: 1;
     }
+
+    /* Glyph-only below 768px, so the filter keeps its room; each button's
+       aria-label carries its name, and Review's count stays. */
+    .txn-tool-label {
+      display: none;
+    }
+  }
+
+  /* Select's trigger may shrink, but its label is floored at `minChars`, so
+     in a tight row the chevron was pushed out of the field's border. */
+  .txn-year {
+    display: flex;
+    flex: none;
   }
 
   .txn-body {

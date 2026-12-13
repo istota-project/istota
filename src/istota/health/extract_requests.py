@@ -43,6 +43,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from istota.sandbox.daemon_staging import staging_dir
+
 if TYPE_CHECKING:
     from istota.config import Config
 
@@ -72,9 +74,8 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-#: The staging directory, under ``config.temp_dir``. A leading dot keeps it off
-#: every user's own directory name, and ``_staging_dir`` refuses a configured
-#: user who has it anyway.
+#: The staging directory, under ``config.temp_dir``
+#: (``sandbox/daemon_staging.py``).
 _STAGING_DIR_NAME = ".health-extract"
 #: Pending requests one user may hold; one queue serves every user.
 MAX_PENDING_PER_USER = 3
@@ -85,12 +86,7 @@ class TooManyRequests(Exception):
 
 
 def _staging_dir(config: "Config") -> Path:
-    if _STAGING_DIR_NAME in (getattr(config, "users", None) or {}):
-        raise RuntimeError(f"a user is named {_STAGING_DIR_NAME!r}; refusing to stage")
-    root = Path(getattr(config, "temp_dir", None) or tempfile.gettempdir()).resolve()
-    staging = root / _STAGING_DIR_NAME
-    staging.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return staging
+    return staging_dir(config, _STAGING_DIR_NAME)
 
 
 def stage_upload(config: "Config", raw: bytes, suffix: str) -> str:

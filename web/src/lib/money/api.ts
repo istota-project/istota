@@ -2707,6 +2707,17 @@ export interface ImportBatch {
     model?: ModelCounts;
   };
   model: ModelCounts | null;
+  /** The statement this batch was converted from; null for a file staged as it was. */
+  conversion?: ConversionRef | null;
+}
+
+/** Where a staged standard CSV came from: the conversion, its method and the original file. */
+export interface ConversionRef {
+  id: number;
+  method: ConversionMethod;
+  filename: string;
+  sha256: string;
+  layout_id: number | null;
 }
 
 export interface ImportClassification {
@@ -2771,6 +2782,7 @@ export interface ImportPreview {
   not_imported: { source_account: string; label: string; rows: number }[];
   parse_errors: ParseError[];
   notices: string[];
+  conversion?: ConversionRef | null;
 }
 
 export interface ImportCommitResult {
@@ -2798,11 +2810,36 @@ export interface AccountMapping {
   replaces?: number;
 }
 
-/** Stage an export. Writes no ledger. 400 when no source recognises the file. */
+/** A staged batch: what uploading a file a store source reads answers, and staging a conversion. */
+export interface StagedImport {
+  status: string;
+  batch_id: number;
+  batch: ImportBatch;
+  preview: ImportPreview;
+}
+
+/** Any other statement: converted here (`done`) or waiting on the daemon's model (`pending`). */
+export interface ConversionAnswer {
+  status: string;
+  conversion: Conversion;
+}
+
+export type ImportAnswer = StagedImport | ConversionAnswer;
+
+export function isConversionAnswer(answer: ImportAnswer): answer is ConversionAnswer {
+  return 'conversion' in answer && !('batch' in answer);
+}
+
+/**
+ * Upload a statement. Writes no ledger. A file a store source reads is staged
+ * at once; any other answers a conversion. 400 for a file of a source the
+ * store does not read, 422 for one nothing reads or that needs the model
+ * while it is off, 429 while three statements are already being read.
+ */
 export async function stageTransactionImport(
   file: File,
   opts?: { source?: string },
-): Promise<{ status: string; batch_id: number; batch: ImportBatch; preview: ImportPreview }> {
+): Promise<ImportAnswer> {
   const qs = opts?.source ? `?source=${encodeURIComponent(opts.source)}` : '';
   const form = new FormData();
   form.append('file', file);
@@ -2866,6 +2903,169 @@ export async function undoTransactionImport(
   batchId: number,
 ): Promise<{ status: string; result: ImportUndoResult }> {
   return apiFetch(`/transactions/import/${batchId}`, { method: 'DELETE' });
+}
+
+// Statement conversion: any other file turned into a standard CSV before staging.
+// Not the Monarch category conversion above (`ConversionProposal` and its kin).
+
+export type ConversionState = 'pending' | 'running' | 'done' | 'failed' | 'staged';
+/** Empty until a run has produced rows. */
+export type ConversionMethod = '' | 'layout' | 'model_layout' | 'ofx' | 'pdf';
+export type ConversionKind = 'ofx' | 'pdf' | 'delimited' | 'xlsx';
+
+/** Whether a running balance column agrees with the amounts, read in file order. */
+export type BalanceCheck = 'consistent' | 'reversed' | 'inconsistent' | 'unavailable';
+
+/** A statement's opening and closing balances against the sum of its rows (PDF; OFX has a closing balance only). */
+export interface Reconciliation {
+  state: 'reconciled' | 'mismatch' | 'unavailable';
+  opening: string | null;
+  closing: string | null;
+  difference: string | null;
+  kind: 'bank' | 'card' | null;
+}
+
+/**
+ * What a conversion found, shown before the preview. Aggregates and
+ * positions only: no message names a row's description or amount.
+ */
+export interface ConversionChecks {
+  rows?: number;
+  errors?: ParseError[];
+  first_date?: string | null;
+  last_date?: string | null;
+  outflow_count?: number;
+  /** Decimal string, negative. */
+  outflow_total?: string;
+  inflow_count?: number;
+  inflow_total?: string;
+  balance_check?: BalanceCheck;
+  reconciliation?: Reconciliation;
+  /** PDF rows left out because their amount was not on the page they named. */
+  ungrounded?: { page: number; message: string }[];
+  period?: { start: string; end: string } | null;
+  outside_period?: number;
+  /** PDF pages read. */
+  pages?: number;
+  accounts_in_file?: boolean;
+  account_hint?: string;
+  warnings?: string[];
+}
+
+/** One converted row, in the standard CSV's columns; an optional column may be absent. */
+export interface ConversionRow {
+  date: string;
+  /** Decimal string, money leaving the account negative. */
+  amount: string;
+  description: string;
+  /** Empty when the statement names no account. */
+  account: string;
+  [column: string]: string;
+}
+
+export interface Conversion {
+  id: number;
+  filename: string;
+  kind: ConversionKind;
+  state: ConversionState;
+  method: ConversionMethod;
+  /** The model's name for the layout, or the saved layout's label. */
+  label: string;
+  layout_id: number | null;
+  /** Why a `failed` conversion failed, safe to show. */
+  error: string;
+  batch_id: number | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  checks: ConversionChecks;
+  /** The file names each row's account, so the page asks for none. */
+  accounts_in_file: boolean;
+  /** The saved layout's account, or the converter's guess from the file. */
+  account_hint: string;
+  /** The first 20 rows. */
+  rows: ConversionRow[];
+  /** When a committed import came from the same original file. */
+  previously_imported_at: string | null;
+}
+
+/** Fields of `POST /transactions/conversions/{id}/stage`. */
+export interface StageConversionInput {
+  /** Fills every row; ignored when the file names its accounts. */
+  account?: string;
+  flip_signs?: boolean;
+  /** For a layout the model wrote: save it for the next file with this header (default true). */
+  remember_layout?: boolean;
+  layout_label?: string;
+}
+
+/** The page polls this while the daemon reads the statement. 404 once cancelled. */
+export async function getConversion(id: number): Promise<ConversionAnswer> {
+  return apiFetch(`/transactions/conversions/${id}`);
+}
+
+/**
+ * Stage a `done` conversion as a standard CSV batch; answers as an upload of a
+ * native file does. 409 when it is not `done` (a second stage among them),
+ * 422 for a missing or multi-line account.
+ */
+export async function stageConversion(
+  id: number,
+  input: StageConversionInput,
+): Promise<StagedImport> {
+  return writeJson(`/transactions/conversions/${id}/stage`, 'POST', input);
+}
+
+/** Cancel a conversion; a staged one is refused (discard its preview instead). */
+export async function cancelConversion(id: number): Promise<{ status: string; removed: boolean }> {
+  return apiFetch(`/transactions/conversions/${id}`, { method: 'DELETE' });
+}
+
+/**
+ * The download link for a conversion's rows as a standard CSV, with the
+ * account and the sign applied as staging would apply them. A blank account
+ * leaves the column empty.
+ */
+export function conversionCsvUrl(
+  id: number,
+  opts: { account?: string; flipSigns?: boolean } = {},
+): string {
+  const params = new URLSearchParams();
+  if (opts.account?.trim()) params.set('account', opts.account.trim());
+  if (opts.flipSigns) params.set('flip_signs', 'true');
+  const qs = params.toString();
+  return `${base}/api/money/transactions/conversions/${id}/csv${qs ? '?' + qs : ''}`;
+}
+
+/** A saved file layout: how a bank's delimited export is read, keyed by its header. */
+export interface ImportLayout {
+  id: number;
+  label: string;
+  /** The account the conversion step pre-fills for the next file; empty for none. */
+  account: string;
+  created_at: string;
+  last_used_at: string | null;
+  use_count: number;
+}
+
+/** Saved file layouts, most recently used first. */
+export async function getImportLayouts(): Promise<{ status: string; layouts: ImportLayout[] }> {
+  return apiFetch('/config/import-layouts');
+}
+
+/** Rename a layout or change its account. 400 with `field`, 422 for a label that is not one line. */
+export async function updateImportLayout(
+  id: number,
+  fields: { label?: string; account?: string },
+): Promise<{ status: string; layout: ImportLayout }> {
+  return writeJson(`/config/import-layouts/${id}`, 'PATCH', fields);
+}
+
+/** Delete a layout; the next file with its header goes to the model again. */
+export async function deleteImportLayout(
+  id: number,
+): Promise<{ status: string; removed: boolean }> {
+  return apiFetch(`/config/import-layouts/${id}`, { method: 'DELETE' });
 }
 
 // Imported rows: the review queue and reclassification.

@@ -13,11 +13,10 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
-import subprocess
 from pathlib import Path
 
 from istota.lib.date_parse import is_future_date, parse_loose_date
+from istota.lib import pdf_text
 from istota.lib.llm_json import candidate_json_blocks
 from istota.health._brain_call import call_health_brain
 
@@ -34,22 +33,15 @@ _ENCOUNTER_TYPES = (
 
 
 def _pdftotext(path: Path) -> str | None:
-    if not shutil.which("pdftotext"):
+    read = pdf_text.extract(path)
+    if read.error == pdf_text.MISSING:
         # Not silent: without poppler every PDF drops to the slower vision
         # path, and nothing else on this route would say why.
         logger.warning(
             "health_pdftotext_missing path=%s: install poppler-utils; "
             "falling back to vision-mode extraction", path,
         )
-        return None
-    try:
-        out = subprocess.run(
-            ["pdftotext", "-layout", str(path), "-"],
-            check=True, capture_output=True, text=True, timeout=30,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        return None
-    return out.stdout or None
+    return read.text or None
 
 
 _FIELD_RULES = """For each clinical encounter, return an object:

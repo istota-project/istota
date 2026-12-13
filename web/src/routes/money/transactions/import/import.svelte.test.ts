@@ -3,16 +3,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import Page from './+page.svelte';
 import {
   ApiError,
+  cancelConversion,
   commitTransactionImport,
   createImportAccount,
   getAccounts,
+  getConversion,
   getImportAccounts,
   getLedgerSettings,
   getRecentTransactionImports,
   getTransactionImport,
+  stageConversion,
   stageTransactionImport,
   undoTransactionImport,
   type BookingResult,
+  type Conversion,
   type ImportAccount,
   type ImportBatch,
   type ImportCommitResult,
@@ -22,14 +26,17 @@ import { preview } from '$lib/components/money/importFixtures';
 
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
+  cancelConversion: vi.fn(),
   commitTransactionImport: vi.fn(),
   createImportAccount: vi.fn(),
   getAccounts: vi.fn(),
+  getConversion: vi.fn(),
   getImportAccounts: vi.fn(),
   getLedgerSettings: vi.fn(),
   getRecentTransactionImports: vi.fn(),
   getTransactionImport: vi.fn(),
   retryTransactionImport: vi.fn(),
+  stageConversion: vi.fn(),
   stageTransactionImport: vi.fn(),
   undoTransactionImport: vi.fn(),
 }));
@@ -371,5 +378,238 @@ describe('the transaction import page', () => {
         expect.objectContaining({ starts_on: '2026-12-01', replaces: 5 }),
       ),
     );
+  });
+});
+
+const HINT = 'Example Bank …0042';
+
+function conversion(over: Partial<Conversion> = {}): Conversion {
+  return {
+    id: 31,
+    filename: 'Checking.csv',
+    kind: 'delimited',
+    state: 'done',
+    method: 'model_layout',
+    label: 'Example Bank checking CSV',
+    layout_id: null,
+    error: '',
+    batch_id: null,
+    created_at: COMMITTED_AT,
+    started_at: COMMITTED_AT,
+    finished_at: COMMITTED_AT,
+    checks: {
+      rows: 3,
+      errors: [{ line: 9, column: 'Amount', message: 'Not an amount' }],
+      first_date: '2026-11-02',
+      last_date: '2026-11-05',
+      outflow_count: 2,
+      outflow_total: '-90.62',
+      inflow_count: 1,
+      inflow_total: '2450.00',
+      balance_check: 'consistent',
+      accounts_in_file: false,
+      account_hint: HINT,
+      warnings: [],
+    },
+    accounts_in_file: false,
+    account_hint: HINT,
+    rows: [
+      { date: '2026-11-02', amount: '-4.50', description: 'RIVERSIDE COFFEE 123', account: '' },
+      { date: '2026-11-03', amount: '-86.12', description: 'EXAMPLE GROCERY', account: '' },
+      { date: '2026-11-05', amount: '2450.00', description: 'PAYROLL EXAMPLE INC', account: '' },
+    ],
+    previously_imported_at: null,
+    ...over,
+  };
+}
+
+function answerWith(c: Conversion) {
+  vi.mocked(stageTransactionImport).mockResolvedValue({ status: 'ok', conversion: c });
+}
+
+function tile(label: string): string {
+  return screen.getByText(label).parentElement?.textContent ?? '';
+}
+
+describe('a statement that needs converting', () => {
+  it('follows a pending conversion every two seconds until it is done', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answerWith(
+      conversion({ state: 'pending', method: '', checks: {}, rows: [], account_hint: '' }),
+    );
+    vi.mocked(getConversion)
+      .mockResolvedValueOnce({
+        status: 'ok',
+        conversion: conversion({ state: 'running', method: '', checks: {}, rows: [] }),
+      })
+      .mockResolvedValueOnce({ status: 'ok', conversion: conversion() });
+
+    render(Page);
+    await dropFile();
+    expect(await screen.findByText(/Reading the statement/)).toBeTruthy();
+    expect(screen.queryByText('Recent imports')).toBeNull();
+    expect(getConversion).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(getConversion).toHaveBeenCalledWith(31);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(getConversion).toHaveBeenCalledTimes(2);
+    expect(
+      await screen.findByText('3 rows · 2026-11-02 to 2026-11-05 · Layout written by the model'),
+    ).toBeTruthy();
+    expect(screen.getByText('RIVERSIDE COFFEE 123')).toBeTruthy();
+    // The account is new: its text starts from the hint.
+    expect((screen.getByLabelText('New account name') as HTMLInputElement).value).toBe(HINT);
+
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(getConversion).toHaveBeenCalledTimes(2);
+  });
+
+  it('picks the existing import account the hint names, and stages with it', async () => {
+    vi.mocked(getImportAccounts).mockResolvedValue({
+      status: 'ok',
+      import_accounts: [{ ...MONARCH_CARD, id: 8, source: 'standard-csv', source_account: HINT }],
+    });
+    answerWith(conversion({ method: 'layout', layout_id: 4 }));
+    vi.mocked(stageConversion).mockResolvedValue({
+      status: 'ok',
+      batch_id: 7,
+      batch: batch({ source: 'standard-csv', source_label: 'Standard CSV' }),
+      preview: preview({ unmapped_accounts: [] }),
+    });
+    render(Page);
+    await waitFor(() => expect(getImportAccounts).toHaveBeenCalled());
+    await dropFile();
+    expect(
+      await screen.findByText(/Read with your saved layout “Example Bank checking CSV”/),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText('New account name')).toBeNull();
+    expect(screen.queryByLabelText('Layout name')).toBeNull();
+    expect(screen.getByText(/1 row could not be read/)).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Continue to preview' }));
+    await waitFor(() =>
+      expect(stageConversion).toHaveBeenCalledWith(31, { flip_signs: false, account: HINT }),
+    );
+    expect(await screen.findByText('CODEHOST INC')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Import 5 transactions' })).toBeTruthy();
+  });
+
+  it('pre-ticks the flip for a reversed balance and turns the totals over', async () => {
+    answerWith(
+      conversion({ checks: { ...conversion().checks, balance_check: 'reversed', errors: [] } }),
+    );
+    render(Page);
+    await dropFile();
+    expect(await screen.findByText('The amounts look reversed')).toBeTruthy();
+    const flip = screen.getByLabelText('Amounts are reversed') as HTMLInputElement;
+    expect(flip.checked).toBe(true);
+    // Flipped, the one inflow is the outflow.
+    expect(tile('Outflows')).toContain('1 row');
+    expect(tile('Outflows')).toContain('2,450.00');
+    const download = screen.getByRole('link', { name: 'Download CSV' });
+    const query = () => new URL(download.getAttribute('href')!, 'http://page').searchParams;
+    expect(query().get('flip_signs')).toBe('true');
+    expect(query().get('account')).toBe(HINT);
+
+    await fireEvent.click(flip);
+    expect(tile('Outflows')).toContain('2 rows');
+    expect(tile('Outflows')).toContain('90.62');
+    expect(query().has('flip_signs')).toBe(false);
+  });
+
+  it('remembers a model layout under the name given', async () => {
+    answerWith(conversion());
+    vi.mocked(stageConversion).mockResolvedValue({
+      status: 'ok',
+      batch_id: 7,
+      batch: batch(),
+      preview: preview({ unmapped_accounts: [] }),
+    });
+    render(Page);
+    await dropFile();
+    const name = (await screen.findByLabelText('Layout name')) as HTMLInputElement;
+    expect(name.value).toBe('Example Bank checking CSV');
+    await fireEvent.input(name, { target: { value: 'My checking' } });
+    await fireEvent.input(screen.getByLabelText('New account name'), {
+      target: { value: 'Example Checking 0042' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Continue to preview' }));
+    await waitFor(() =>
+      expect(stageConversion).toHaveBeenCalledWith(31, {
+        flip_signs: false,
+        account: 'Example Checking 0042',
+        remember_layout: true,
+        layout_label: 'My checking',
+      }),
+    );
+  });
+
+  it('shows a refused account beside the field and keeps the card', async () => {
+    answerWith(conversion());
+    vi.mocked(stageConversion).mockRejectedValue(
+      new ApiError(422, {
+        status: 'error',
+        error: 'Name the account this statement is for: one line of 1 to 200 characters',
+      }),
+    );
+    render(Page);
+    await dropFile();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Continue to preview' }));
+    expect(await screen.findByText(/Name the account this statement is for/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Continue to preview' })).toBeTruthy();
+  });
+
+  it('offers every statement format in the picker, XLSX included', () => {
+    render(Page);
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const accepted = input.accept.split(',');
+    for (const extension of ['.csv', '.tsv', '.ofx', '.qfx', '.pdf', '.xlsx']) {
+      expect(accepted).toContain(extension);
+    }
+    expect(accepted).toContain('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  });
+
+  it('cancels a conversion and goes back to the drop zone', async () => {
+    vi.mocked(cancelConversion).mockResolvedValue({ status: 'ok', removed: true });
+    answerWith(conversion());
+    render(Page);
+    await dropFile();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(cancelConversion).toHaveBeenCalledWith(31));
+    expect(await screen.findByText(/Drop a bank or card statement here/)).toBeTruthy();
+    expect(screen.getByText('Recent imports')).toBeTruthy();
+  });
+
+  it('says why a conversion failed and tries the same file again', async () => {
+    vi.mocked(cancelConversion).mockResolvedValue({ status: 'ok', removed: true });
+    answerWith(
+      conversion({
+        state: 'failed',
+        method: '',
+        checks: {},
+        rows: [],
+        error: 'Could not work out this file’s columns',
+      }),
+    );
+    render(Page);
+    await dropFile();
+    expect(await screen.findByText('Could not work out this file’s columns')).toBeTruthy();
+    answerWith(conversion({ id: 32 }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(stageTransactionImport).toHaveBeenCalledTimes(2));
+    expect(cancelConversion).toHaveBeenCalledWith(31);
+    expect(await screen.findByRole('button', { name: 'Continue to preview' })).toBeTruthy();
+  });
+
+  it('shows a refusal to convert beside the file, without the source picker', async () => {
+    vi.mocked(stageTransactionImport).mockRejectedValue(
+      new ApiError(422, { status: 'error', error: 'Statement conversion is turned off.' }),
+    );
+    render(Page);
+    await dropFile();
+    expect(await screen.findByText('Statement conversion is turned off.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Read it as this source' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Choose another file' })).toBeTruthy();
   });
 });

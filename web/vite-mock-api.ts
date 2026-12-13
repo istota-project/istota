@@ -18308,6 +18308,14 @@ const handlers: MockHandler[] = [
   // rows before a start date and a parse error. A filename containing
   // `refuse` gets the staging refusal. After a commit, each read of the batch
   // moves the classifier on by 20 rows until it is done.
+  //
+  // Any other statement is a conversion, picked by the filename: a name
+  // starting `Transactions` (or holding `fullview`) is the Fidelity export
+  // above; `.ofx`/`.qfx` converts at once; `layout` in the name reads with the
+  // saved layout (an `.xlsx` as kind `xlsx`); a `.pdf`, and any other file,
+  // waits on the "model" for two reads and then finishes. `fail` in the name
+  // fails it, `reversed` reports the running balance reversed (the page
+  // pre-ticks the flip), and `accounts` names an account on every row. A staged conversion stages the batch above.
   (() => {
     const PREFIX = '/istota/api/money';
     const ACCOUNT_RE = /^[A-Z][A-Za-z0-9-]*(?::[A-Z0-9][A-Za-z0-9-]*)+$/;
@@ -18784,6 +18792,14 @@ const handlers: MockHandler[] = [
       previouslyImportedAt: string | null;
       counts: Record<string, any>;
       model: { pending: number; done: number; failed: number; updated: number } | null;
+      /** The statement a converted batch came from. */
+      conversion?: {
+        id: number;
+        method: string;
+        filename: string;
+        sha256: string;
+        layout_id: number | null;
+      };
     };
     // A backfill month and a sync from the Monarch API: listed under Recent
     // imports, with no undo.
@@ -18824,8 +18840,16 @@ const handlers: MockHandler[] = [
     };
     const batchView = (b: MockBatch) => ({
       id: b.id,
-      source: (b.kind ?? 'file') === 'file' ? SOURCE : 'monarch-api',
-      source_label: (b.kind ?? 'file') === 'file' ? 'Fidelity Full View' : 'Monarch',
+      source: b.conversion
+        ? 'standard-csv'
+        : (b.kind ?? 'file') === 'file'
+          ? SOURCE
+          : 'monarch-api',
+      source_label: b.conversion
+        ? 'Standard CSV'
+        : (b.kind ?? 'file') === 'file'
+          ? 'Fidelity Full View'
+          : 'Monarch',
       kind: b.kind ?? 'file',
       filename: b.filename,
       sha256: b.sha256,
@@ -18835,6 +18859,7 @@ const handlers: MockHandler[] = [
       committed_at: b.committed_at,
       counts: { ...b.counts, ...(b.model ? { model: b.model } : {}) },
       model: b.model,
+      conversion: b.conversion ?? null,
     });
 
     // Each read of a committed batch moves the classifier on by 20 rows.
@@ -18845,6 +18870,163 @@ const handlers: MockHandler[] = [
       b.model.done += step;
       b.model.updated += Math.round(step * 0.75);
       b.model_state = b.model.pending > 0 ? 'running' : 'done';
+    }
+
+    // ----- statement conversion -----
+
+    type MockConversion = {
+      id: number;
+      filename: string;
+      kind: 'ofx' | 'pdf' | 'delimited' | 'xlsx';
+      method: '' | 'layout' | 'model_layout' | 'ofx' | 'pdf';
+      state: 'pending' | 'running' | 'done' | 'failed' | 'staged';
+      reads: number;
+      fail: boolean;
+      reversed: boolean;
+      accountsInFile: boolean;
+      batch_id: number | null;
+      created_at: string;
+    };
+    const conversions: MockConversion[] = [];
+    const STATEMENT_ROWS: [string, string, string][] = [
+      ['2026-11-02', 'RIVERSIDE COFFEE 123', '-4.50'],
+      ['2026-11-03', 'EXAMPLE GROCERY MARKET', '-86.12'],
+      ['2026-11-05', 'PAYROLL EXAMPLE INC', '2450.00'],
+      ['2026-11-07', 'CITY TRANSIT FARE', '-2.75'],
+      ['2026-11-09', 'NORTHWIND BOOKS', '-31.40'],
+      ['2026-11-12', 'ONLINE TRANSFER FROM SAVINGS', '500.00'],
+      ['2026-11-14', 'HARBOR HARDWARE', '-58.09'],
+      ['2026-11-18', 'EXAMPLE UTILITY CO', '-112.30'],
+      ['2026-11-21', 'RIVERSIDE COFFEE 123', '-4.50'],
+      ['2026-11-26', 'REFUND NORTHWIND BOOKS', '31.40'],
+    ];
+    const LAYOUT_LABEL = 'Example Bank checking CSV';
+    const LAYOUT_ACCOUNT = 'Example Bank …0042';
+    const layouts = [
+      {
+        id: 1,
+        label: LAYOUT_LABEL,
+        account: LAYOUT_ACCOUNT,
+        created_at: '2026-10-02T09:00:00Z',
+        last_used_at: '2026-11-03T09:00:00Z',
+        use_count: 2,
+      },
+      {
+        id: 2,
+        label: 'Example Credit Union savings CSV',
+        account: '',
+        created_at: '2026-11-20T09:00:00Z',
+        last_used_at: null as string | null,
+        use_count: 0,
+      },
+    ];
+
+    function conversionMethod(c: MockConversion): MockConversion['method'] {
+      if (c.kind === 'ofx') return 'ofx';
+      if (c.kind === 'pdf') return 'pdf';
+      return /layout/i.test(c.filename) ? 'layout' : 'model_layout';
+    }
+
+    function conversionChecks(c: MockConversion) {
+      const rows = STATEMENT_ROWS.map(([date, , amount]) => ({ date, amount: Number(amount) }));
+      const out = rows.filter((r) => r.amount < 0);
+      const inn = rows.filter((r) => r.amount > 0);
+      const sum = (xs: { amount: number }[]) => xs.reduce((a, r) => a + r.amount, 0).toFixed(2);
+      const pdf = c.kind === 'pdf';
+      return {
+        rows: rows.length,
+        errors: pdf ? [] : [{ line: 14, column: 'Amount', message: 'Not an amount' }],
+        first_date: rows[0].date,
+        last_date: rows[rows.length - 1].date,
+        outflow_count: out.length,
+        outflow_total: sum(out),
+        inflow_count: inn.length,
+        inflow_total: sum(inn),
+        balance_check:
+          pdf || c.kind === 'ofx' ? 'unavailable' : c.reversed ? 'reversed' : 'consistent',
+        ...(pdf
+          ? {
+              reconciliation: {
+                state: c.reversed ? 'mismatch' : 'reconciled',
+                opening: '1200.00',
+                closing: '3880.24',
+                difference: c.reversed ? '12.40' : '0.00',
+                kind: 'bank',
+              },
+              ungrounded: [{ page: 3, message: 'Amount not found on the page' }],
+              period: { start: '2026-11-01', end: '2026-11-30' },
+              outside_period: 0,
+              pages: 4,
+            }
+          : {}),
+        accounts_in_file: c.accountsInFile,
+        account_hint: c.accountsInFile ? '' : LAYOUT_ACCOUNT,
+        warnings:
+          c.kind === 'delimited' || c.kind === 'xlsx'
+            ? ['Dates could be read day-first or month-first; read as month-first']
+            : [],
+      };
+    }
+
+    function conversionView(c: MockConversion) {
+      const done = c.state === 'done' || c.state === 'staged';
+      const method = done ? conversionMethod(c) : '';
+      const sign = (amount: string) =>
+        c.reversed ? (amount.startsWith('-') ? amount.slice(1) : `-${amount}`) : amount;
+      return {
+        id: c.id,
+        filename: c.filename,
+        kind: c.kind,
+        state: c.state,
+        method,
+        label: method === 'layout' ? LAYOUT_LABEL : method === 'model_layout' ? LAYOUT_LABEL : '',
+        layout_id: method === 'layout' ? 1 : null,
+        error: c.state === 'failed' ? 'Could not work out this file’s columns' : '',
+        batch_id: c.batch_id,
+        created_at: c.created_at,
+        started_at: c.state === 'pending' ? null : c.created_at,
+        finished_at: done || c.state === 'failed' ? c.created_at : null,
+        checks: done ? conversionChecks(c) : {},
+        accounts_in_file: done && c.accountsInFile,
+        account_hint: done && !c.accountsInFile ? LAYOUT_ACCOUNT : '',
+        rows: done
+          ? STATEMENT_ROWS.map(([date, description, amount], i) => ({
+              date,
+              amount: sign(amount),
+              description,
+              account: c.accountsInFile
+                ? i % 2
+                  ? 'Example Card …4821'
+                  : 'Example Checking …0042'
+                : '',
+            }))
+          : [],
+        previously_imported_at: null,
+      };
+    }
+
+    // Each read of a waiting conversion moves it on: pending, running, then done or failed.
+    function advanceConversion(c: MockConversion) {
+      if (c.state !== 'pending' && c.state !== 'running') return;
+      c.reads += 1;
+      if (c.reads === 1) c.state = 'running';
+      else c.state = c.fail ? 'failed' : 'done';
+    }
+
+    function statementCsv(c: MockConversion, account: string, flip: boolean): string {
+      const lines = ['date,amount,description,account'];
+      STATEMENT_ROWS.forEach(([date, description, amount], i) => {
+        let signed =
+          c.reversed !== flip ? (amount.startsWith('-') ? amount.slice(1) : `-${amount}`) : amount;
+        if (Number(signed) === 0) signed = amount;
+        const named = c.accountsInFile
+          ? i % 2
+            ? 'Example Card …4821'
+            : 'Example Checking …0042'
+          : account;
+        lines.push([date, signed, description, named].join(','));
+      });
+      return lines.join('\n') + '\n';
     }
 
     // ----- stored rows: the review queue -----
@@ -20009,6 +20191,40 @@ const handlers: MockHandler[] = [
             "This doesn't look like a Fidelity Full View export (tried: Fidelity Full View)",
           );
         }
+        if (!/^Transactions|fullview/i.test(filename)) {
+          const waiting = conversions.filter((c) => ['pending', 'running'].includes(c.state));
+          const lower = filename.toLowerCase();
+          const kind = /\.(ofx|qfx)$/.test(lower)
+            ? 'ofx'
+            : lower.endsWith('.pdf')
+              ? 'pdf'
+              : lower.endsWith('.xlsx')
+                ? 'xlsx'
+                : 'delimited';
+          const instant = kind === 'ofx' || (kind !== 'pdf' && lower.includes('layout'));
+          if (!instant && waiting.length >= 3) {
+            return refuse(
+              '3 statements are already being read; wait for one to finish or cancel one',
+              undefined,
+              429,
+            );
+          }
+          const conversion: MockConversion = {
+            id: conversions.length + 1,
+            filename,
+            kind,
+            method: '',
+            state: instant ? 'done' : 'pending',
+            reads: 0,
+            fail: lower.includes('fail'),
+            reversed: lower.includes('reversed'),
+            accountsInFile: lower.includes('accounts'),
+            batch_id: null,
+            created_at: isoNow(),
+          };
+          conversions.push(conversion);
+          return { status: 'ok', conversion: conversionView(conversion) };
+        }
         const sha256 = `mock-${filename}`;
         const earlier = batches.find((b) => b.sha256 === sha256 && b.state === 'committed');
         const batch: MockBatch = {
@@ -20030,6 +20246,123 @@ const handlers: MockHandler[] = [
           batch: batchView(batch),
           preview: previewFor(batch),
         };
+      }
+      const conversionMatch = path.match(/^\/transactions\/conversions\/(\d+)(?:\/(stage|csv))?$/);
+      if (conversionMatch) {
+        const conversion = conversions.find((c) => c.id === Number(conversionMatch[1]));
+        if (!conversion) return refuse(`no conversion ${conversionMatch[1]}`, undefined, 404);
+        const verb = conversionMatch[2];
+        if (!verb && method === 'GET') {
+          advanceConversion(conversion);
+          return { status: 'ok', conversion: conversionView(conversion) };
+        }
+        if (!verb && method === 'DELETE') {
+          if (conversion.state === 'staged') {
+            return refuse('This conversion is staged; discard its preview instead', undefined, 409);
+          }
+          conversions.splice(conversions.indexOf(conversion), 1);
+          return { status: 'ok', removed: true };
+        }
+        if (verb === 'stage' && method === 'POST') {
+          const allowed = ['account', 'flip_signs', 'remember_layout', 'layout_label'];
+          const unknown = Object.keys(body ?? {}).filter((k) => !allowed.includes(k));
+          if (unknown.length) return refuse(`unknown field(s): ${unknown.join(', ')}`, unknown[0]);
+          if (conversion.state === 'staged') {
+            return refuse('This conversion is already staged', undefined, 409);
+          }
+          if (conversion.state !== 'done') {
+            return refuse(`This conversion is ${conversion.state}, not done`, undefined, 409);
+          }
+          const account = String(body?.account ?? '').trim();
+          if (!conversion.accountsInFile && (!account || /[\r\n]/.test(account))) {
+            return refuse(
+              'Name the account this statement is for: one line of 1 to 200 characters',
+              undefined,
+              422,
+            );
+          }
+          if (conversionMethod(conversion) === 'model_layout' && body?.remember_layout !== false) {
+            const label = String(body?.layout_label ?? LAYOUT_LABEL).trim() || LAYOUT_LABEL;
+            layouts.unshift({
+              id: Math.max(0, ...layouts.map((l) => l.id)) + 1,
+              label,
+              account,
+              created_at: isoNow(),
+              last_used_at: isoNow(),
+              use_count: 1,
+            });
+          }
+          const batch: MockBatch = {
+            id: batches.length + 1,
+            filename: conversion.filename,
+            sha256: `mock-conversion-${conversion.id}`,
+            state: 'staged',
+            model_state: '',
+            created_at: isoNow(),
+            committed_at: null,
+            previouslyImportedAt: null,
+            counts: { rows: MAPPED_ROWS, title: '' },
+            model: null,
+            conversion: {
+              id: conversion.id,
+              method: conversionMethod(conversion),
+              filename: conversion.filename,
+              sha256: `mock-${conversion.filename}`,
+              layout_id: conversionMethod(conversion) === 'layout' ? 1 : null,
+            },
+          };
+          batches.push(batch);
+          conversion.state = 'staged';
+          conversion.batch_id = batch.id;
+          return {
+            status: 'ok',
+            batch_id: batch.id,
+            batch: batchView(batch),
+            preview: previewFor(batch),
+          };
+        }
+        if (verb === 'csv' && method === 'GET') {
+          if (conversion.state !== 'done') {
+            return refuse(
+              `This conversion is ${conversion.state} and has no rows to download`,
+              undefined,
+              409,
+            );
+          }
+          const account = (parsed.searchParams.get('account') ?? '').trim();
+          const flip = parsed.searchParams.get('flip_signs') === 'true';
+          const stem = conversion.filename.replace(/\.[^.]+$/, '') || 'statement';
+          return {
+            __raw: statementCsv(conversion, account, flip),
+            __contentType: 'text/csv; charset=utf-8',
+            __disposition: `attachment; filename="${stem}.standard.csv"`,
+          };
+        }
+      }
+      if (path === '/config/import-layouts' && method === 'GET') {
+        return { status: 'ok', layouts };
+      }
+      const layoutMatch = path.match(/^\/config\/import-layouts\/(\d+)$/);
+      if (layoutMatch) {
+        const layout = layouts.find((l) => l.id === Number(layoutMatch[1]));
+        if (!layout) return refuse(`no saved layout ${layoutMatch[1]}`, undefined, 404);
+        if (method === 'PATCH') {
+          const unknown = Object.keys(body ?? {}).filter((k) => !['label', 'account'].includes(k));
+          if (unknown.length) return refuse(`unknown field(s): ${unknown.join(', ')}`, unknown[0]);
+          if (body?.label !== undefined) {
+            const label = String(body.label).trim();
+            if (!label || /[\r\n]/.test(String(body.label))) {
+              return refuse('A layout’s name is one line of 1 to 120 characters', undefined, 422);
+            }
+            layout.label = label;
+          }
+          if (body?.account !== undefined) layout.account = String(body.account).trim();
+          return { status: 'ok', layout };
+        }
+        if (method === 'DELETE') {
+          layouts.splice(layouts.indexOf(layout), 1);
+          return { status: 'ok', removed: true };
+        }
       }
       const batchMatch = path.match(/^\/transactions\/import\/(\d+)(?:\/(commit|retry))?$/);
       if (batchMatch) {

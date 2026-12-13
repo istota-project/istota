@@ -19,7 +19,8 @@ gate does not pick a request up twice, and `sweep_answered` removes them
 after a day, from the money job's stale-batch sweep.
 
 Keys are `request:<user_id>:<batch_id>`: batch ids count per user database,
-so two users' first batches are both batch 1.
+so two users' first batches are both batch 1. The request rows themselves
+(queue, pending users, answered, sweep) are `kv_requests`'.
 
 What a run sends is listed on `config.MoneyModuleConfig`. Nothing here logs a
 description, payee, amount or account string; the model's raw reply is logged
@@ -32,11 +33,10 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Callable
 
-from istota.money import classifier
+from istota.money import classifier, kv_requests
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -44,21 +44,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 NAMESPACE = "_money_classify"
-_REQUEST_PREFIX = "request:"
-_ANSWERED_PREFIX = "answered:"
+_LOG_PREFIX = "money_classify"
 GATE_PREFIX = "money-classify-request:"
-SOURCE_TYPE = "money"
+SOURCE_TYPE = kv_requests.SOURCE_TYPE
 ORIGIN = "money_classifier"
 LABEL = "Money transaction classifier"
 #: Requests one user may hold. A further commit's rows still go into the next
 #: run, since a run drains every pending row the user has.
 MAX_PENDING_PER_USER = 3
 CHUNK_ROWS = 40
-ANSWER_RETENTION = timedelta(hours=24)
-_POLL_BUSY_MS = 2000
 _REPLY_LOG_CHARS = 2048
-# shared_kv.updated_at is written by SQLite's datetime('now').
-_KV_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
 @dataclass
@@ -69,14 +64,6 @@ class RunResult:
     failed: int = 0
     remaining: int = 0
     booking_failed: dict[str, list[str]] = field(default_factory=dict)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _request_key(user_id: str, batch_id: int) -> str:
-    return f"{_REQUEST_PREFIX}{user_id}:{batch_id}"
 
 
 def _settings(config: "Config"):
@@ -90,70 +77,17 @@ def queue_classification(config: "Config", user_id: str, batch_id: int) -> str |
     or None when the classifier is off or the user already has
     `MAX_PENDING_PER_USER` requests waiting (the batch's rows then go into
     one of those runs)."""
-    from istota import db
-
     if not _settings(config).classifier:
         return None
-    key = _request_key(user_id, batch_id)
-    value = json.dumps({"user_id": user_id, "batch_id": batch_id, "at": _now()})
-    with db.get_db(config.db_path) as conn:
-        # One write transaction from the count, so two commits cannot both
-        # take the last slot.
-        conn.execute("BEGIN IMMEDIATE")
-        held = _user_requests(conn, user_id)
-        if key not in held and len(held) >= MAX_PENDING_PER_USER:
-            return None
-        db.shared_kv_set(conn, NAMESPACE, key, value, "money")
-    return key
-
-
-def _parse(value: str) -> dict | None:
-    try:
-        parsed = json.loads(value)
-    except ValueError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _user_requests(conn: sqlite3.Connection, user_id: str) -> dict[str, dict]:
-    out = {}
-    for row in conn.execute(
-        "SELECT key, value FROM shared_kv WHERE namespace = ? AND key LIKE ?",
-        (NAMESPACE, _REQUEST_PREFIX + "%"),
-    ):
-        request = _parse(row["value"])
-        if request is not None and request.get("user_id") == user_id:
-            out[row["key"]] = request
-    return out
+    return kv_requests.queue_request(
+        config, NAMESPACE, user_id, batch_id, {"batch_id": batch_id},
+        max_pending=MAX_PENDING_PER_USER,
+    )
 
 
 def pending_users(config: "Config") -> list[str]:
-    """The users with a request waiting. One indexed read, for the dispatch loop.
-
-    A value that names no user is removed rather than kept, so one bad row
-    cannot stay in the queue.
-    """
-    if not Path(config.db_path).exists():
-        return []
-    from istota import db
-
-    users: set[str] = set()
-    bad: list[str] = []
-    with db.get_db(config.db_path, busy_timeout_ms=_POLL_BUSY_MS) as conn:
-        for row in conn.execute(
-            "SELECT key, value FROM shared_kv WHERE namespace = ? AND key LIKE ?",
-            (NAMESPACE, _REQUEST_PREFIX + "%"),
-        ):
-            request = _parse(row["value"])
-            user_id = request.get("user_id") if request else None
-            if isinstance(user_id, str) and user_id:
-                users.add(user_id)
-            else:
-                bad.append(row["key"])
-        for key in bad:
-            logger.warning("money_classify_request_dropped key=%s", key)
-            db.shared_kv_delete(conn, NAMESPACE, key)
-    return sorted(users)
+    """The users with a request waiting (`kv_requests.pending_users`)."""
+    return kv_requests.pending_users(config, NAMESPACE, log_prefix=_LOG_PREFIX)
 
 
 def poll_money_classify_requests(
@@ -175,46 +109,15 @@ def poll_money_classify_requests(
 
 
 def _record_answered(config: "Config", user_id: str) -> None:
-    """Move every request `user_id` holds to `answered:`. Never raises."""
-    from istota import db
-
-    try:
-        with db.get_db(config.db_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for key, request in _user_requests(conn, user_id).items():
-                answered = _ANSWERED_PREFIX + key[len(_REQUEST_PREFIX):]
-                db.shared_kv_set(
-                    conn, NAMESPACE, answered,
-                    json.dumps({**request, "answered_at": _now()}), "daemon",
-                )
-                db.shared_kv_delete(conn, NAMESPACE, key)
-    except Exception as exc:  # noqa: BLE001 - the rows are done whatever this says
-        logger.warning("money_classify_answer_unwritten user=%s err=%s", user_id, exc)
+    kv_requests.record_answered(config, NAMESPACE, user_id, log_prefix=_LOG_PREFIX)
 
 
 def sweep_answered(
     config: "Config", user_id: str, *, now: datetime | None = None,
-    max_age: timedelta = ANSWER_RETENTION,
+    max_age: timedelta = kv_requests.ANSWER_RETENTION,
 ) -> int:
     """Delete `user_id`'s answered keys older than `max_age`. Returns how many."""
-    from istota import db
-
-    if not Path(config.db_path).exists():
-        return 0
-    cutoff = ((now or datetime.now(timezone.utc)) - max_age).strftime(_KV_TIME_FORMAT)
-    swept = 0
-    with db.get_db(config.db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        for row in conn.execute(
-            "SELECT key, value FROM shared_kv WHERE namespace = ? AND key LIKE ?"
-            " AND updated_at < ?",
-            (NAMESPACE, _ANSWERED_PREFIX + "%", cutoff),
-        ).fetchall():
-            answered = _parse(row["value"])
-            if answered is not None and answered.get("user_id") == user_id:
-                db.shared_kv_delete(conn, NAMESPACE, row["key"])
-                swept += 1
-    return swept
+    return kv_requests.sweep_answered(config, NAMESPACE, user_id, now=now, max_age=max_age)
 
 
 # Rows of a batch being undone are not sent: the undo deletes them, and an
@@ -266,7 +169,7 @@ def refresh_batches(conn: sqlite3.Connection, *, running: bool = False) -> None:
 
 def _clear_pending(conn: sqlite3.Connection) -> None:
     """With the classifier switched off: the rows stay as rules booked them."""
-    now = _now()
+    now = kv_requests.now()
     conn.execute(
         "UPDATE money_transactions SET model_state = '', updated_at = ?"
         " WHERE model_state = 'pending'", (now,),
@@ -280,19 +183,10 @@ def _clear_pending(conn: sqlite3.Connection) -> None:
 def _narrow_completer(config: "Config", user_id: str) -> Callable[[str], str | None]:
     """One completer per call: a native provider closes after its call."""
     settings = _settings(config)
-
-    def _call(prompt: str) -> str | None:
-        from istota import executor
-
-        completer = executor.build_narrow_completer(
-            config, user_id=user_id, source_type=SOURCE_TYPE,
-            model=settings.classifier_model,
-            timeout=settings.classifier_timeout_seconds,
-            origin=ORIGIN, label=LABEL,
-        )
-        return completer(prompt)
-
-    return _call
+    return kv_requests.narrow_completer(
+        config, user_id, model=settings.classifier_model,
+        timeout=settings.classifier_timeout_seconds, origin=ORIGIN, label=LABEL,
+    )
 
 
 def classify_pending(

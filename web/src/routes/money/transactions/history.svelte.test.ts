@@ -290,6 +290,18 @@ describe('transaction selection history', () => {
   });
 });
 
+// Below 768px Import and Review show their glyphs alone (#1295), so their
+// names cannot come from the label text.
+describe('transactions toolbar links', () => {
+  it('name Import and Review without their visible labels', async () => {
+    mount();
+    const importLink = await screen.findByRole('link', { name: 'Import' });
+    const reviewLink = screen.getByRole('link', { name: 'Review' });
+    expect(importLink.getAttribute('aria-label')).toBe('Import');
+    expect(reviewLink.getAttribute('aria-label')).toBe('Review');
+  });
+});
+
 describe('transactions layout lifecycle', () => {
   it('drops a pending filter debounce when it unmounts', async () => {
     const view = mount();

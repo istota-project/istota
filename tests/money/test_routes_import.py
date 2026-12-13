@@ -180,13 +180,28 @@ class TestStaging:
             [{"ledger": "household", "held": False, "state": "book", "reason": ""}],
         ]
 
-    def test_an_undetectable_file_is_400(self, client):
+    def test_a_bank_csv_with_conversion_off_is_422(self, client):
         resp = client.post(
             f"{API}/transactions/import",
             files={"file": ("x.csv", b"a,b,c\n1,2,3\n", "text/csv")},
         )
+        assert resp.status_code == 422
+        assert resp.json()["error"].startswith("Statement conversion is turned off")
+
+    def test_a_file_nothing_reads_is_422(self, client):
+        resp = client.post(
+            f"{API}/transactions/import",
+            files={"file": ("x.csv", bytes(range(256)) * 4, "text/csv")},
+        )
+        assert resp.status_code == 422
+        assert resp.json()["error"].startswith("Not a file Istota can read")
+
+    def test_a_named_source_that_does_not_read_the_file_is_400(self, client):
+        resp = client.post(
+            f"{API}/transactions/import", params={"source": SOURCE},
+            files={"file": ("x.csv", b"a,b,c\n1,2,3\n", "text/csv")},
+        )
         assert resp.status_code == 400
-        assert "doesn't look like" in resp.json()["error"]
 
     def test_an_empty_upload_is_400(self, client):
         resp = client.post(
@@ -1181,6 +1196,10 @@ class TestEveryMutationRequiresTheOrigin:
         ("post", "/transactions/import/1/commit"),
         ("post", "/transactions/import/1/retry"),
         ("delete", "/transactions/import/1"),
+        ("post", "/transactions/conversions/1/stage"),
+        ("delete", "/transactions/conversions/1"),
+        ("patch", "/config/import-layouts/1"),
+        ("delete", "/config/import-layouts/1"),
         ("patch", "/transactions/imported/1"),
         ("post", "/transactions/imported/1/preview"),
         ("post", "/transactions/imported/1/accept"),
@@ -1212,3 +1231,389 @@ class TestEveryMutationRequiresTheOrigin:
         assert client.get(f"{API}/transactions/imported").status_code == 200
         assert client.get(f"{API}/transactions/imported/summary").status_code == 200
         assert client.get(f"{API}/transactions/import").status_code == 200
+
+
+# -----------------------------------------------------------------------------
+# Statement conversion: any other file dropped on the Import page
+# -----------------------------------------------------------------------------
+
+STANDARD = "standard-csv"
+CHECKING = "Example Checking 0042"
+CHECKING_LABEL = "Example Bank checking CSV"
+PDF_BYTES = b"%PDF-1.4\n% synthetic, never read in the web process\n"
+
+
+def save_checking_layout(ctx, account=CHECKING):
+    from istota.money.core.conversion import layouts
+    from istota.money.core.conversion import store as conversion_store
+
+    from . import statement_files as sf
+
+    layout = layouts.validate_layout(sf.checking_layout(), sf.CHECKING_HEADER)
+    with get_db(ctx.db_path) as conn:
+        return conversion_store.save_layout(
+            conn, signature=layouts.signature(",", sf.CHECKING_HEADER),
+            label=CHECKING_LABEL, layout=layout, account=account,
+        )
+
+
+def drop(client, data, name):
+    return client.post(
+        f"{API}/transactions/import", files={"file": (name, data, "application/octet-stream")},
+    )
+
+
+def checking_bytes():
+    from . import statement_files as sf
+
+    return sf.checking_csv().encode()
+
+
+def ofx_bytes():
+    from . import statement_files as sf
+
+    return sf.ofx_sgml().encode()
+
+
+def conversion_rows(ctx):
+    with get_db(ctx.db_path) as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM money_import_conversions")]
+
+
+@pytest.fixture
+def converting(ctx, framework) -> TestClient:
+    """A client whose istota config has statement conversion on (the default)."""
+    return TestClient(_app(ctx, framework))
+
+
+class TestReceive:
+    def test_an_amount_past_decimal_precision_is_not_a_server_error(self, converting):
+        data = f"date,amount,description,account\n2026-11-03,{'1' * 29}.00,X,Y\n".encode()
+        resp = drop(converting, data, "statement.csv")
+        assert resp.status_code < 500, resp.text
+
+    def test_a_native_file_still_answers_the_batch_shape(self, converting):
+        body = upload(converting, [coffee()]).json()
+        assert set(body) == {"status", "batch_id", "batch", "preview"}
+        assert body["batch"]["conversion"] is None
+        assert body["preview"]["conversion"] is None
+
+    def test_a_saved_layout_file_answers_a_done_conversion(self, ctx, converting):
+        layout_id = save_checking_layout(ctx)
+        resp = drop(converting, checking_bytes(), "Checking.csv")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert set(body) == {"status", "conversion"}
+        conversion = body["conversion"]
+        assert (conversion["state"], conversion["method"]) == ("done", "layout")
+        assert conversion["layout_id"] == layout_id
+        assert conversion["label"] == CHECKING_LABEL
+        assert conversion["account_hint"] == CHECKING
+        assert conversion["accounts_in_file"] is False
+        assert conversion["checks"]["rows"] == 5
+        assert len(conversion["rows"]) == 5
+        assert "source_blob" not in conversion and "csv_text" not in conversion
+        assert conversion_rows(ctx)[0]["source_blob"] is None
+
+    def test_an_ofx_file_answers_a_done_conversion(self, converting):
+        conversion = drop(converting, ofx_bytes(), "statement.qfx").json()["conversion"]
+        assert (conversion["state"], conversion["method"], conversion["kind"]) == (
+            "done", "ofx", "ofx",
+        )
+        assert conversion["account_hint"] == "Example Bank …4821"
+
+    def test_a_pdf_answers_pending_and_queues_a_request(self, ctx, converting, framework):
+        from istota.money import convert_requests
+
+        resp = drop(converting, PDF_BYTES, "November.pdf")
+        assert resp.status_code == 200, resp.text
+        conversion = resp.json()["conversion"]
+        assert (conversion["state"], conversion["kind"]) == ("pending", "pdf")
+        assert conversion["filename"] == "November.pdf"
+        (stored_row,) = conversion_rows(ctx)
+        assert stored_row["source_blob"] == PDF_BYTES
+        assert convert_requests.pending_users(framework) == ["alice"]
+
+    def test_a_bank_csv_with_no_saved_layout_goes_to_the_model(self, ctx, converting, framework):
+        from istota.money import convert_requests
+
+        conversion = drop(converting, checking_bytes(), "Checking.csv").json()["conversion"]
+        assert (conversion["state"], conversion["kind"]) == ("pending", "delimited")
+        assert convert_requests.pending_users(framework) == ["alice"]
+
+    def test_a_workbook_with_no_saved_layout_goes_to_the_model(self, ctx, converting, framework):
+        from istota.money import convert_requests
+
+        from . import statement_files as sf
+
+        data = sf.checking_xlsx()
+        conversion = drop(converting, data, "Checking.xlsx").json()["conversion"]
+        assert (conversion["state"], conversion["kind"]) == ("pending", "xlsx")
+        (stored_row,) = conversion_rows(ctx)
+        assert stored_row["source_blob"] == data
+        assert convert_requests.pending_users(framework) == ["alice"]
+
+    def test_a_workbook_with_a_saved_layout_answers_a_done_conversion(self, ctx, converting):
+        from istota.money.core.conversion import layouts
+        from istota.money.core.conversion import store as conversion_store
+
+        from . import statement_files as sf
+
+        layout = layouts.validate_layout(sf.xlsx_layout(), sf.CHECKING_HEADER)
+        with get_db(ctx.db_path) as conn:
+            conversion_store.save_layout(
+                conn, signature=layouts.signature("xlsx", sf.CHECKING_HEADER),
+                label="Example Bank checking XLSX", layout=layout, account=CHECKING,
+            )
+        resp = drop(converting, sf.checking_xlsx(), "Checking.xlsx")
+        assert resp.status_code == 200, resp.text
+        conversion = resp.json()["conversion"]
+        assert (conversion["state"], conversion["method"], conversion["kind"]) == (
+            "done", "layout", "xlsx",
+        )
+        assert conversion["checks"]["rows"] == 5
+
+    def test_a_broken_workbook_is_422_and_keeps_nothing(self, ctx, converting):
+        import io
+        import zipfile
+
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.writestr("xl/workbook.xml", "not a workbook")
+        resp = drop(converting, out.getvalue(), "Checking.xlsx")
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["error"].startswith("This spreadsheet could not be read")
+        assert conversion_rows(ctx) == []
+
+    def test_conversion_switched_off_refuses_and_keeps_nothing(self, ctx, framework):
+        framework.money.statement_conversion = False
+        resp = drop(TestClient(_app(ctx, framework)), PDF_BYTES, "November.pdf")
+        assert resp.status_code == 422
+        error = resp.json()["error"]
+        assert error.startswith("Statement conversion is turned off")
+        assert "date, amount, description, account" in error
+        assert conversion_rows(ctx) == []
+
+    def test_a_fourth_waiting_conversion_is_429(self, ctx, converting):
+        for n in range(3):
+            assert drop(converting, PDF_BYTES, f"{n}.pdf").status_code == 200
+        resp = drop(converting, PDF_BYTES, "3.pdf")
+        assert resp.status_code == 429, resp.text
+        assert len(conversion_rows(ctx)) == 3
+
+    def test_a_done_conversion_does_not_count_toward_the_limit(self, ctx, converting):
+        save_checking_layout(ctx)
+        for _ in range(3):
+            drop(converting, checking_bytes(), "Checking.csv")
+        assert drop(converting, PDF_BYTES, "November.pdf").status_code == 200
+
+    def test_a_positions_export_is_refused_as_not_transactions(self, ctx, converting):
+        from pathlib import Path
+
+        fixture = Path(__file__).parent / "fixtures" / "fidelity_positions_2026.csv"
+        resp = drop(converting, fixture.read_bytes(), "Portfolio_Positions.csv")
+        assert resp.status_code == 400, resp.text
+        assert "positions source" in resp.json()["error"]
+        assert conversion_rows(ctx) == []
+
+
+class TestConversionRoutes:
+    def test_get_answers_the_conversion(self, ctx, converting):
+        save_checking_layout(ctx)
+        conversion_id = drop(converting, checking_bytes(), "Checking.csv").json()["conversion"]["id"]
+        body = converting.get(f"{API}/transactions/conversions/{conversion_id}").json()
+        assert body["conversion"]["id"] == conversion_id
+        assert converting.get(f"{API}/transactions/conversions/999").status_code == 404
+
+    def test_stage_previews_and_carries_the_conversion(self, ctx, converting):
+        save_checking_layout(ctx)
+        conversion_id = drop(converting, checking_bytes(), "Checking.csv").json()["conversion"]["id"]
+        resp = converting.post(
+            f"{API}/transactions/conversions/{conversion_id}/stage", json={"account": CHECKING},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["batch"]["source"] == STANDARD
+        assert body["batch"]["filename"] == "Checking.csv"
+        assert body["batch"]["conversion"]["method"] == "layout"
+        assert body["preview"]["conversion"]["id"] == conversion_id
+        assert body["preview"]["unmapped_accounts"][0]["source_account"] == CHECKING
+        assert body["preview"]["counts"]["unmapped"] == 5
+
+        again = converting.post(
+            f"{API}/transactions/conversions/{conversion_id}/stage", json={"account": CHECKING},
+        )
+        assert again.status_code == 409
+        assert "already staged" in again.json()["error"]
+
+        batch_id = body["batch_id"]
+        commit = converting.post(f"{API}/transactions/import/{batch_id}/commit", json={
+            "account_mappings": [
+                {"source_account": CHECKING, "ledgers": {"household": "Assets:Example:Checking"}},
+            ],
+        })
+        assert commit.status_code == 200, commit.text
+        recent = converting.get(f"{API}/transactions/import").json()["batches"]
+        assert recent[0]["conversion"]["filename"] == "Checking.csv"
+        assert "Assets:Example:Checking" in ledger_text(ctx, "household")
+
+    def test_stage_with_the_sign_flipped(self, ctx, converting):
+        save_checking_layout(ctx)
+        config_store.create_import_account(
+            ctx.db_path, source=STANDARD, source_account=CHECKING,
+            ledgers={"household": "Assets:Example:Checking"},
+        )
+        conversion_id = drop(converting, checking_bytes(), "Checking.csv").json()["conversion"]["id"]
+        body = converting.post(
+            f"{API}/transactions/conversions/{conversion_id}/stage",
+            json={"account": CHECKING, "flip_signs": True},
+        ).json()
+        amounts = {row["description"]: row["amount"] for row in body["preview"]["rows"]}
+        assert amounts["Riverside Coffee 123"] == "4.50"
+        assert amounts["Payroll Example Inc"] == "-2450.00"
+
+    def test_stage_refuses_unknown_keys_and_bad_values(self, ctx, converting):
+        save_checking_layout(ctx)
+        conversion_id = drop(converting, checking_bytes(), "Checking.csv").json()["conversion"]["id"]
+        url = f"{API}/transactions/conversions/{conversion_id}/stage"
+        unknown = converting.post(url, json={"account": CHECKING, "db_path": "/tmp/x"})
+        assert unknown.status_code == 400
+        assert "db_path" in unknown.json()["error"]
+        flip = converting.post(url, json={"account": CHECKING, "flip_signs": "yes"})
+        assert (flip.status_code, flip.json()["field"]) == (400, "flip_signs")
+        no_account = converting.post(url, json={})
+        assert no_account.status_code == 422
+        assert "account" in no_account.json()["error"]
+        assert conversion_rows(ctx)[0]["state"] == "done"
+
+    def test_stage_of_a_pending_conversion_is_409(self, converting):
+        conversion_id = drop(converting, PDF_BYTES, "November.pdf").json()["conversion"]["id"]
+        resp = converting.post(
+            f"{API}/transactions/conversions/{conversion_id}/stage", json={"account": CHECKING},
+        )
+        assert resp.status_code == 409
+
+    def test_a_model_layout_is_remembered_with_the_label_sent(self, ctx, converting):
+        from istota.money.core.conversion import layouts
+        from istota.money.core.conversion import store as conversion_store
+
+        from . import statement_files as sf
+
+        text = sf.checking_csv()
+        layout = layouts.validate_layout(sf.checking_layout(), sf.CHECKING_HEADER)
+        result = layouts.apply_layout(layouts.TextFile("utf-8-sig", ",", text), layout)
+        result.method = "model_layout"
+        result.layout_json = layouts.layout_to_json(layout)
+        result.signature = layouts.signature(",", sf.CHECKING_HEADER)
+        result.label = CHECKING_LABEL
+        with get_db(ctx.db_path) as conn:
+            conversion_id = conversion_store.create_conversion(
+                conn, filename="Checking.csv", data=text.encode(), kind="delimited",
+                result=result,
+            )
+        resp = converting.post(
+            f"{API}/transactions/conversions/{conversion_id}/stage",
+            json={"account": CHECKING, "remember_layout": True, "layout_label": "My checking"},
+        )
+        assert resp.status_code == 200, resp.text
+        (saved,) = converting.get(f"{API}/config/import-layouts").json()["layouts"]
+        assert (saved["label"], saved["account"]) == ("My checking", CHECKING)
+        again = drop(converting, text.encode(), "Checking.csv").json()["conversion"]
+        assert (again["method"], again["account_hint"]) == ("layout", CHECKING)
+
+    def test_the_csv_download(self, ctx, converting):
+        from istota.money.core.importers import standard_csv
+
+        save_checking_layout(ctx)
+        conversion_id = drop(
+            converting, checking_bytes(), "Checking (Nov).csv",
+        ).json()["conversion"]["id"]
+        resp = converting.get(f"{API}/transactions/conversions/{conversion_id}/csv")
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["content-type"] == "text/csv; charset=utf-8"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        disposition = resp.headers["content-disposition"]
+        assert disposition.startswith('attachment; filename="')
+        filename = disposition.split("=", 1)[1].strip('"')
+        assert filename.endswith(".standard.csv")
+        assert "(" not in filename and " " not in filename
+        parsed = standard_csv.parse_standard_csv_text(resp.text, default_account=CHECKING)
+        assert len(parsed.rows) == 5 and parsed.errors == []
+
+    def test_the_csv_download_takes_the_account_and_the_flip(self, ctx, converting):
+        from istota.money.core.importers import standard_csv
+
+        save_checking_layout(ctx, account="")
+        conversion_id = drop(converting, checking_bytes(), "Checking.csv").json()["conversion"]["id"]
+        url = f"{API}/transactions/conversions/{conversion_id}/csv"
+
+        bare = standard_csv.parse_standard_csv_text(converting.get(url).text)
+        assert bare.rows == [] and {e.column for e in bare.errors} == {"account"}
+
+        resp = converting.get(url, params={"account": CHECKING, "flip_signs": "true"})
+        assert resp.status_code == 200, resp.text
+        parsed = standard_csv.parse_standard_csv_text(resp.text)
+        assert parsed.errors == []
+        assert {row.account_name for row in parsed.rows} == {CHECKING}
+        amounts = {row.description: format(row.amount, "f") for row in parsed.rows}
+        assert amounts["Riverside Coffee 123"] == "4.50"
+        assert amounts["Payroll Example Inc"] == "-2450.00"
+
+        refused = converting.get(url, params={"account": "two\nlines"})
+        assert refused.status_code == 422
+        assert conversion_rows(ctx)[0]["state"] == "done"
+
+    def test_the_csv_of_a_pending_conversion_is_409(self, converting):
+        conversion_id = drop(converting, PDF_BYTES, "November.pdf").json()["conversion"]["id"]
+        resp = converting.get(f"{API}/transactions/conversions/{conversion_id}/csv")
+        assert resp.status_code == 409
+
+    def test_delete_cancels_and_a_staged_one_is_refused(self, ctx, converting):
+        pending = drop(converting, PDF_BYTES, "November.pdf").json()["conversion"]["id"]
+        resp = converting.delete(f"{API}/transactions/conversions/{pending}")
+        assert (resp.status_code, resp.json()["removed"]) == (200, True)
+        assert converting.get(f"{API}/transactions/conversions/{pending}").status_code == 404
+        assert converting.delete(f"{API}/transactions/conversions/{pending}").status_code == 404
+
+        save_checking_layout(ctx)
+        done = drop(converting, checking_bytes(), "Checking.csv").json()["conversion"]["id"]
+        converting.post(
+            f"{API}/transactions/conversions/{done}/stage", json={"account": CHECKING},
+        )
+        assert converting.delete(f"{API}/transactions/conversions/{done}").status_code == 409
+
+
+class TestLayoutRoutes:
+    def test_list_rename_and_delete(self, ctx, converting):
+        layout_id = save_checking_layout(ctx)
+        (listed,) = converting.get(f"{API}/config/import-layouts").json()["layouts"]
+        assert listed == {
+            "id": layout_id, "label": CHECKING_LABEL, "account": CHECKING,
+            "created_at": listed["created_at"], "last_used_at": None, "use_count": 0,
+        }
+        resp = converting.patch(
+            f"{API}/config/import-layouts/{layout_id}",
+            json={"label": "Joint checking", "account": "Example Joint 0042"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert (resp.json()["layout"]["label"], resp.json()["layout"]["account"]) == (
+            "Joint checking", "Example Joint 0042",
+        )
+        assert "layout_json" not in resp.json()["layout"]
+        resp = converting.delete(f"{API}/config/import-layouts/{layout_id}")
+        assert resp.json()["removed"] is True
+        assert converting.get(f"{API}/config/import-layouts").json()["layouts"] == []
+        assert converting.delete(f"{API}/config/import-layouts/{layout_id}").status_code == 404
+
+    def test_patch_refusals(self, ctx, converting):
+        layout_id = save_checking_layout(ctx)
+        url = f"{API}/config/import-layouts/{layout_id}"
+        assert converting.patch(url, json={"layout_json": "{}"}).status_code == 400
+        wrong_type = converting.patch(url, json={"label": 3})
+        assert (wrong_type.status_code, wrong_type.json()["field"]) == (400, "label")
+        assert converting.patch(url, json={"label": "two\nlines"}).status_code == 422
+        assert converting.patch(
+            f"{API}/config/import-layouts/999", json={"label": "x"},
+        ).status_code == 404
+        (listed,) = converting.get(f"{API}/config/import-layouts").json()["layouts"]
+        assert listed["label"] == CHECKING_LABEL

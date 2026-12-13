@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { rules, styleBlocks } from '$lib/styles/cascade';
 
 /**
  * The money record-table shell — the toolbar rules every money list page
@@ -111,6 +112,39 @@ describe('the old money row names are gone', () => {
       RETIRED.test(readFileSync(path, 'utf8')),
     );
     expect(offenders).toEqual([]);
+  });
+});
+
+/**
+ * The transactions filter is `Input size="toolbar"`, and Input's scoped
+ * `.ui-input-box` rule sets `width: 100%`. Svelte scopes it with one more
+ * class, so it weighs two classes; the shell's rule for the filter weighed two
+ * as well, the tie went to the primitive, and the filter took the whole tools
+ * row at every width — squeezing the year Select past its own label (#1295).
+ */
+describe('the toolbar filter rule', () => {
+  const classCount = (selector: string) => (selector.match(/\.[\w-]+/g) ?? []).length;
+
+  it('outranks the primitive box it sizes', () => {
+    const input = readFileSync(
+      join(process.cwd(), 'node_modules/@minot/ui/dist/components/Input.svelte'),
+      'utf8',
+    );
+    const boxSelectors = styleBlocks('Input.svelte', input)
+      .flatMap(rules)
+      .filter((r) => /(^|[;\s])width\s*:/.test(r.body))
+      .flatMap((r) => r.selector.split(','))
+      .filter((s) => s.includes('.ui-input-box'));
+    expect(boxSelectors.length).toBeGreaterThan(0);
+    // Plus the scoping class Svelte adds to every selector in the component.
+    const scoped = Math.max(...boxSelectors.map(classCount)) + 1;
+
+    const shell = readFileSync(join(process.cwd(), 'src/lib/styles/moneyTable.css'), 'utf8');
+    const filterRules = rules(shell).filter((r) => r.selector.includes('.money-control-input'));
+    expect(filterRules.length).toBeGreaterThan(0);
+    for (const rule of filterRules) {
+      expect(classCount(rule.selector), rule.selector).toBeGreaterThan(scoped);
+    }
   });
 });
 

@@ -59,7 +59,7 @@ def detect_fina_history_csv(file_path: Path) -> bool:
     try:
         with open(file_path, encoding="utf-8-sig") as fh:
             first = fh.readline().rstrip("\r\n")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return False
     cells = [c.strip().lower() for c in first.split(",")]
     return cells == _EXPECTED_HEADER

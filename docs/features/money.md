@@ -107,6 +107,56 @@ istota money ledgers list|add|order|archive|unarchive -u USER ...
 
 The assistant's verbs are `istota-skill money import-file` (a preview without `--yes`, which it shows you before importing, paged with `--limit` and `--offset` so every row can be read), `classify` (with `--dry-run` for the entries it would write), every action on the Review page as `review list|summary|show|accept|book-into|leave-out|duplicate|reset|classify-again`, `import-batch list|show|retry|undo` (an undo shows the batch without `--yes`), and `transaction-rules apply` (a dry run without `--confirm`, a page of changes at a time with `--limit` and `--offset`, and a token that `--confirm` takes back). The bulk actions take several ids, so the assistant can accept or book a whole flagged list at once.
 
+### Importing any statement as a standard CSV
+
+A statement from any other bank or card goes through the same store as a standard CSV: a plain file with fixed columns that a spreadsheet, a person or the assistant can write. `import-file` reads it like a Full View export, with the same preview, duplicate check, rules, Review page and undo. To import a PDF or a bank's own export from chat, send it to the assistant and ask it to import it: the assistant reads the statement, writes a standard CSV in your workspace and runs `import-file` on it, showing you the preview first.
+
+The file is UTF-8 and comma-separated, with standard CSV quoting (a cell holding a comma, a quote or a line break is quoted, and a quote inside it is doubled). The first line is the header. Column names are matched without regard to case and may come in any order.
+
+| column | required | content |
+|---|---|---|
+| `date` | yes | the transaction date, `YYYY-MM-DD` |
+| `amount` | yes | a signed decimal with `.` as the decimal point, at most two places, no thousands separator and no currency sign. Negative is money leaving the account (a card purchase, a withdrawal); positive is money arriving (a deposit, a card payment, a refund). |
+| `description` | yes | the statement text for the row, on one line |
+| `account` | yes | the account as you want it named, the same string in every file for that account. It is what the import account maps, so a different spelling next month makes a new account. |
+| `payee` | no | a cleaned merchant name; empty means the description |
+| `category` | no | the statement's own category |
+| `subcategory` | no | the statement's own subcategory |
+| `type` | no | the statement's transaction type (`debit`, `credit`, `check`), stored lowercased |
+| `notes` | no | a memo |
+| `currency` | no | empty or `USD`; a row in any other currency is refused |
+| `reference` | no | the statement's own id for the row, such as a check number |
+| `posted_date` | no | the posting date, `YYYY-MM-DD` |
+
+```csv
+date,amount,description,account,payee
+2026-11-03,-4.50,EXAMPLE COFFEE 123,Example Card 4821,Example Coffee
+2026-11-05,-1210.00,"EXAMPLE FURNITURE, INC",Example Card 4821,
+2026-11-20,250.00,PAYMENT THANK YOU,Example Card 4821,
+```
+
+A column outside the table is ignored, and the preview names it. A row with a date, amount or currency that does not read, or with an empty description or account, is listed by line and column and left out; the other rows import. A file is read as a standard CSV only when its first line has all four required columns and its first row's date and amount read, so a bank export that happens to use the same column names with another date format is refused rather than imported wrong. Each account in the file is mapped once, like a Full View account, and rules can be scoped to the source `standard-csv`.
+
+```bash
+istota money import-file -u USER statement.csv                         # preview only
+istota money import-file -u USER statement.csv --map "Example Card 4821=Liabilities:Example:Card" --yes
+```
+
+### Converting other statements
+
+Transactions → Import takes any statement file. A Full View export or a standard CSV goes straight to the preview. Anything else is first converted into a standard CSV, and the conversion step shows the rows found, the dates, the totals, the checks and the account the statement is for before the preview:
+
+- **An OFX or QFX file** is read directly. Its account is suggested from the bank's name and the last four digits of the account number.
+- **A bank's own CSV or TSV** is read with a layout: a short description of which column holds the date, how dates are written, how the amount is signed and where the rows end. The first time Istota sees a bank's header, the model writes the layout from the header and a sample of rows, and code then reads every row with it, so the model never writes an amount or a date. Staging saves the layout under that header, with the account you picked, and the next export from the same bank converts with no model call. Saved layouts can be renamed or deleted.
+- **An XLSX spreadsheet** is read the same way, from its first sheet: dates and numbers come from the cells themselves, and a layout saved for a bank's spreadsheet is kept apart from one saved for its CSV export.
+- **A PDF statement with a text layer** is read by the model page by page. A row is kept only when its amount is printed on the page it came from, and the opening and closing balances, when the model finds them, are checked against the sum of the rows. A scanned PDF is refused.
+
+Files that need the model wait for the daemon, which runs the conversion with `[money] statement_model`; with `[money] statement_conversion = false` they are refused. A converted file can be downloaded as a standard CSV, edited and imported again. `istota money import-file` and the assistant call no model: they convert an OFX file or a CSV or XLSX file with a saved layout and take the account with `--account`, and refuse anything else with the standard CSV's columns.
+
+```bash
+istota money import-file -u USER statement.qfx --account "Example Card 4821"   # preview only
+```
+
 ### Monarch into the store
 
 A new install starts here: with no Monarch profile and nothing the old sync booked, Monarch feeds the store from the first sync, with no switch to run. Connect Monarch under Money settings → Connections; the daily sync then brings its transactions in, and a Monarch account no import account maps waits in Review until you pick the account it books against. Adding a Monarch profile before that first sync puts the install on the old sync instead. An install that already books Monarch through its profiles, as described under Transaction sync, keeps doing so until it switches. Either way Monarch can feed the same store as the Fidelity import: each Monarch transaction is stored once by its Monarch id, classified once by the shared rules, and booked into every ledger that takes it. A household ledger can then take every transaction while a business ledger takes those tagged `#business`, each with its own account per category. The move is one way and has three steps, each previewed before it writes.

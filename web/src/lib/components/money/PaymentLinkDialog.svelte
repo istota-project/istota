@@ -128,7 +128,7 @@
       <ul class="choices">
         {#each choices as choice (choice.ledgerTxnId + choice.invoiceNumber)}
           <li>
-            <span class="when">{formatDate(choice.date)}</span>
+            <span class="caption when">{formatDate(choice.date)}</span>
             <span class="what">
               <span class="label">{choice.label}</span>
               <span class="caption">{choice.detail}</span>
@@ -191,8 +191,6 @@
   .when {
     flex-shrink: 0;
     min-width: 6.5rem;
-    font-size: var(--text-xs);
-    color: var(--text-dim);
   }
 
   .what {
