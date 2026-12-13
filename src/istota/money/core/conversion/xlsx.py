@@ -64,7 +64,7 @@ def detect_xlsx(data: bytes) -> bool:
 
 def _has_dtd(archive: zipfile.ZipFile, member: zipfile.ZipInfo) -> bool:
     tail = b""
-    with archive.open(member) as part:
+    with archive.open(member) as part:  # binary: a zip member is bytes; ZipFile.open refuses "rb"
         while chunk := part.read(_CHUNK):
             window = tail + chunk
             if any(marker in window for marker in _DTD_MARKERS):
