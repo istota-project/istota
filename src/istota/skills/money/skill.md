@@ -171,7 +171,7 @@ Rules the user wrote, rules migrated from the old Monarch maps and the shipped c
 
 ### Tags
 
-Tags are named by `--name`, stored lowercased. Give a tag a `--description` when creating it: the background classifier reads tag descriptions as guidance for when to apply them. `--color` is one of the badge colours shown. `update --name N` changes what it names; `--rename` is refused while a rule adds the tag or a ledger routes on it, since both name the tag by its name. `archive` and `--undo` work as for categories. `delete` is refused while a rule adds the tag or a ledger route names it, with `rule_ids` (and `ledgers`) in the error. A tag `transaction-rules set --then tags:NAME` names that does not exist yet is still created there, with no description.
+Tags are named by `--name`, stored lowercased. Give a tag a `--description` when creating it: the background classifier reads tag descriptions as guidance for when to apply them. `--color` is one of the badge colours shown. `update --name N` changes what it names. `--rename` carries the tag's rules, ledger routes and stored transactions with it and re-books their entries under the new name (`booking` in the answer); it is refused with `busy` while an import is running, and refused when another tag already has the name. `archive` and `--undo` work as for categories. `delete` is refused while a rule adds the tag or a ledger route names it, with `rule_ids` (and `ledgers`) in the error. A tag `transaction-rules set --then tags:NAME` names that does not exist yet is still created there, with no description.
 
 ### Monarch profiles
 

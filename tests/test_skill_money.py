@@ -1589,12 +1589,17 @@ class TestTags:
         assert code == 1
         assert "at least one field" in body["error"]
 
-    def test_rename_refuses_while_a_rule_adds_it(self, run):
+    def test_rename_carries_the_rule_that_adds_it(self, run):
         self._add(run)
         rule_id = self._rule_adding_travel(run)
         body, code = run(["tags", "update", "--name", "travel", "--rename", "trips"])
-        assert code == 1
-        assert body["rule_ids"] == [rule_id]
+        assert code == 0, body
+        assert (body["state"], body["tag"]["name"], body["tag"]["rule_count"]) == (
+            "updated", "trips", 1,
+        )
+        rules, _ = run(["transaction-rules", "list"])
+        rule = next(r for r in rules["rules"] if r["id"] == rule_id)
+        assert {"type": "tags", "add": ["trips"]} in rule["actions"]
 
     def test_archive_and_undo(self, run):
         self._add(run)

@@ -5927,14 +5927,17 @@ def create_tag(db_path: Path | str, **fields: Any) -> dict:
 def update_tag(db_path: Path | str, tag_id: int, **fields: Any) -> dict | None:
     """Merge a change onto a stored tag. `None` back means no such tag.
 
-    A rule names a tag by its name, so renaming one a rule names is refused
-    with `InUseError`, as a delete is: the rule would go on adding the old name.
+    Rules, routes and stored transactions name a tag by its name, so a rename
+    rewrites every one of them in the same transaction (`_rename_tag_refs`).
+    The ledger entries are the caller's: `intake_ops.update_tag` re-books the
+    renamed rows, and is the way every surface renames a tag.
     """
     unknown = sorted(set(fields) - set(category_model.TAG_FIELDS))
     if unknown:
         raise ValueError("unknown tag field(s): " + ", ".join(unknown))
     init_db(db_path)
     with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT * FROM money_tags WHERE id = ?", (tag_id,),
         ).fetchone()
@@ -5945,11 +5948,8 @@ def update_tag(db_path: Path | str, tag_id: int, **fields: Any) -> dict | None:
         merged.update(fields)
         clean = category_model.validate_tag_fields(merged)
         if clean["name"] != row["name"]:
-            rule_ids = _tag_references(conn).get(row["name"], [])
-            ledgers = _routes_naming_tag(conn, row["name"])
-            if rule_ids or ledgers:
-                raise InUseError(rule_ids, ledgers)
             _duplicate_tag(conn, clean["name"], tag_id)
+            _rename_tag_refs(conn, row["name"], clean["name"])
         conn.execute(
             "UPDATE money_tags SET name = ?, color = ?, description = ?, "
             "archived = ?, updated_at = ? WHERE id = ?",
@@ -5957,6 +5957,78 @@ def update_tag(db_path: Path | str, tag_id: int, **fields: Any) -> dict | None:
              int(clean["archived"]), _iso_now(), tag_id),
         )
         return _fetch_tag(conn, tag_id)
+
+
+def _renamed_tag_list(names: Any, old: str, new: str) -> list | None:
+    """`names` with `old` replaced by `new`, or None when it does not name `old`."""
+    if not isinstance(names, list):
+        return None
+    if not any(isinstance(name, str) and name.lower() == old for name in names):
+        return None
+    out: list = []
+    for name in names:
+        if isinstance(name, str) and name.lower() == old:
+            name = new
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _rename_tag_refs(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """Every stored mention of tag `old` renamed to `new`, in the caller's transaction.
+
+    A rule's `tags` action, a `tagged` route, and a stored transaction's
+    `tags_json` and `rule_tags_json` (`updated_at` bumped, so a reclassify
+    or source-change pass that read the row first fails its guarded update).
+    A rule condition on `tag` reads the source's own tags, not these, and is
+    left alone, as is the legacy sync's `tags_out` record of what it booked.
+    """
+    now = _iso_now()
+    if _has_table(conn, "transaction_rules_v2"):
+        for row in conn.execute(
+            "SELECT id, actions_json FROM transaction_rules_v2 ORDER BY id",
+        ).fetchall():
+            try:
+                actions = json.loads(row["actions_json"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(actions, list):
+                continue
+            changed = False
+            for action in actions:
+                if not isinstance(action, dict) or action.get("type") != "tags":
+                    continue
+                renamed = _renamed_tag_list(action.get("add"), old, new)
+                if renamed is not None:
+                    action["add"] = renamed
+                    changed = True
+            if changed:
+                conn.execute(
+                    "UPDATE transaction_rules_v2 SET actions_json = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (json.dumps(actions), now, row["id"]),
+                )
+    conn.execute("UPDATE ledger_routes SET tag = ? WHERE tag = ?", (new, old))
+    if not _has_table(conn, "money_transactions"):
+        return
+    from istota.money.core.intake import _now as store_now
+
+    stamp = store_now()
+    for row in conn.execute(
+        "SELECT id, tags_json, rule_tags_json FROM money_transactions t WHERE "
+        "EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE lower(value) = ?) OR "
+        "EXISTS (SELECT 1 FROM json_each(t.rule_tags_json) WHERE lower(value) = ?)",
+        (old, old),
+    ).fetchall():
+        tags = json.loads(row["tags_json"])
+        rule_tags = json.loads(row["rule_tags_json"])
+        conn.execute(
+            "UPDATE money_transactions SET tags_json = ?, rule_tags_json = ?, "
+            "updated_at = ? WHERE id = ?",
+            (json.dumps(_renamed_tag_list(tags, old, new) or tags),
+             json.dumps(_renamed_tag_list(rule_tags, old, new) or rule_tags),
+             stamp, row["id"]),
+        )
 
 
 def delete_tag(db_path: Path | str, tag_id: int) -> bool:

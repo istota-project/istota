@@ -808,6 +808,56 @@ class TestLedgerViews:
         assert resp.json()["examples"][0]["payee"] == "Unlisted Vendor"
 
 
+class TestTagRename:
+    def _rename(self, ctx, client, new_name):
+        tag = config_store.get_tag_by_name(ctx.db_path, "business")
+        return client.put(f"{API}/config/tags/{tag['id']}", json={"name": new_name})
+
+    def test_a_rename_follows_the_tag_into_rules_routes_rows_and_ledgers(self, ctx, client):
+        map_everyday(ctx)
+        rule = software_rule(ctx)
+        stage_and_commit(client, [coffee(), software()])
+        row = next(r for r in stored(ctx) if r["description"] == "Sample Software Co")
+        assert "#business" in ledger_text(ctx, "studio")
+
+        resp = self._rename(ctx, client, "Studio-Work")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["tag"]["name"] == "studio-work"
+        assert resp.json()["tag"]["rule_count"] == 1
+
+        actions = config_store.get_transaction_rule(ctx.db_path, rule["id"])["actions"]
+        assert {"type": "tags", "add": ["studio-work"]} in actions
+        studio_route = next(
+            r for r in config_store.list_ledger_routes(ctx.db_path) if r["ledger"] == "studio"
+        )
+        assert studio_route["tag"] == "studio-work"
+
+        after = next(r for r in stored(ctx) if r["id"] == row["id"])
+        assert json.loads(after["tags_json"]) == ["studio-work"]
+        assert json.loads(after["rule_tags_json"]) == ["studio-work"]
+
+        assert bookings(ctx, row["id"])["studio"]["state"] == "booked"
+        studio = ledger_text(ctx, "studio")
+        assert "#studio-work" in studio
+        assert "#business" not in studio
+        assert config_store.get_tag_by_name(ctx.db_path, "business") is None
+
+    def test_a_rename_refuses_while_an_import_holds_the_lock(self, ctx, client):
+        software_rule(ctx)
+        with intake_ops.import_lock(ctx.db_path):
+            resp = self._rename(ctx, client, "studio-work")
+        assert resp.status_code == 409, resp.text
+        assert config_store.get_tag_by_name(ctx.db_path, "business") is not None
+
+    def test_a_change_that_keeps_the_name_takes_no_lock(self, ctx, client):
+        software_rule(ctx)
+        tag = config_store.get_tag_by_name(ctx.db_path, "business")
+        with intake_ops.import_lock(ctx.db_path):
+            resp = client.put(f"{API}/config/tags/{tag['id']}", json={"color": "info"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["tag"]["color"] == "info"
+
+
 class TestEveryMutationRequiresTheOrigin:
     MUTATIONS = [
         ("post", "/transactions/import"),

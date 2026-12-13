@@ -2197,7 +2197,10 @@ def _add_tags(sub) -> None:
     up = s.add_parser("update", help="Change a tag; unnamed fields are kept")
     up.add_argument("--user", "-u", required=True)
     up.add_argument("--name", required=True, help="The tag to change")
-    up.add_argument("--rename", help="A new name; refused while a rule adds the tag")
+    up.add_argument(
+        "--rename",
+        help="A new name; the rules, routes and booked entries that carry the tag follow it",
+    )
     up.add_argument("--color", choices=category_model.TAG_COLORS)
     up.add_argument("--description")
 
@@ -2245,11 +2248,15 @@ def _tags_dispatch(args, istota_config) -> int:
             if not fields:
                 return _print_error("name at least one field to change")
             state = "updated"
-        try:
-            row = config_store.update_tag(ctx.db_path, tag["id"], **fields)
-        except config_store.InUseError as exc:
-            return _print_in_use(exc)
+        from istota.money import intake_ops
+
+        answer = intake_ops.update_tag(ctx, tag["id"], **fields)
+        row = answer["tag"]
+        if row is None:
+            return _print_error(f"no tag named {args.name}")
         _print_state(state, f"tag name={row['name']}")
+        if answer["booking"] is not None:
+            print(json.dumps(answer["booking"], indent=2, ensure_ascii=False))
         return 0
 
     if a == "remove":

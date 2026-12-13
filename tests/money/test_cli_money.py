@@ -1437,6 +1437,19 @@ class TestTags:
         assert rc == 2
         assert "at least one field" in err
 
+    def test_a_rename_carries_the_rule_that_adds_the_tag(self, patched_loader):
+        _run([
+            "money", "rules", "add", "--user", "u1", "--source", "",
+            "--when", "description:contains:GITHUB", "--then", "tags:travel",
+        ])
+        rc, out, err = _run([
+            "money", "tags", "update", "--user", "u1", "--name", "travel", "--rename", "trips",
+        ])
+        assert rc == 0, err
+        assert "STATE: updated tag name=trips" in out
+        rule = config_store.list_transaction_rules(patched_loader.db_path, origin="user")[0]
+        assert {"type": "tags", "add": ["trips"]} in rule["actions"]
+
     def test_a_refusal_naming_only_a_ledger_route_lists_no_empty_ids(self, patched_loader):
         exc = config_store.InUseError([], ["business"])
         err = io.StringIO()

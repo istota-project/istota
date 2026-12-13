@@ -3876,8 +3876,9 @@ async def api_tags_update(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Merge a change onto a tag. Renaming one a rule adds is a 409."""
-    from istota.money import config_store
+    """Merge a change onto a tag. A rename re-books the rows that carry it,
+    and is a 409 while an import holds the lock."""
+    from istota.money import intake_ops
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
@@ -3886,16 +3887,16 @@ async def api_tags_update(
     if refused is not None:
         return refused
     try:
-        tag = config_store.update_tag(user_ctx.db_path, tag_id, **body)
-    except config_store.InUseError as exc:
-        return _in_use(exc)
+        answer = await asyncio.to_thread(intake_ops.update_tag, user_ctx, tag_id, **body)
+    except intake_ops.ImportBusy as exc:
+        return _error(str(exc), 409, busy=True)
     except sqlite3.IntegrityError:
         return _error(_DUPLICATE_TAG, 400, field="name")
     except ValueError as exc:
         return _validation_error(exc)
-    if tag is None:
+    if answer["tag"] is None:
         return _error(f"tag {tag_id} not found", 404)
-    return {"status": "ok", "tag": tag}
+    return {"status": "ok", "tag": answer["tag"], "booking": answer["booking"]}
 
 
 @router.delete("/config/tags/{tag_id}")

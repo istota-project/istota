@@ -2054,8 +2054,15 @@ class TestTagRoutes:
         resp = client.delete(f"{TAGS}/{tag['id']}")
         assert resp.status_code == 409
         assert resp.json()["rule_ids"] == [rule_id]
+
+    def test_a_referenced_tag_renames_with_its_rule(self, ctx, client):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        tag = client.post(TAGS, json={"name": "business"}).json()["tag"]
+        _reference_category_and_tag(ctx, category["id"], "business")
         resp = client.put(f"{TAGS}/{tag['id']}", json={"name": "biz"})
-        assert resp.status_code == 409
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["tag"]["rule_count"] == 1
+        assert resp.json()["booking"] is None
 
 
 @pytest.mark.usefixtures("bare_seed")
