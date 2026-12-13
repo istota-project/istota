@@ -250,7 +250,11 @@ def add_test_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--category", default="", help="The source's category")
     parser.add_argument("--subcategory", default="")
     parser.add_argument("--type", default="", dest="txn_type", help="The source's type")
-    parser.add_argument("--account", default="", help="Source account display name")
+    parser.add_argument(
+        "--account", default="",
+        help="The source's account: for monarch-api its display name or account id "
+             "(a name is matched as its id once Monarch feeds the store)",
+    )
     parser.add_argument("--notes", default="", help="The transaction's notes")
     parser.add_argument("--amount", default="0", help="Signed, like -19.99 for a debit")
     parser.add_argument("--tag", action="append", dest="tags",

@@ -216,6 +216,36 @@ class TestMonarchProfiles:
         ).json()
         assert body["mapping"] == {"Acme Visa": "Liabilities:Visa"}
 
+    def test_account_map_by_display_name_is_409_in_store_mode(self, ctx, client):
+        client.post(
+            "/istota/api/money/config/monarch/profiles",
+            json={"name": "acme", "ledger": "acme"},
+        )
+        with config_store._connect(ctx.db_path) as conn:
+            config_store._kv_set(conn, "monarch_settings", "intake_mode", "store")
+        resp = client.put(
+            "/istota/api/money/config/monarch/account-map?profile=acme",
+            json={"Acme Visa": "Liabilities:Visa"},
+        )
+        assert resp.status_code == 409
+        assert "Import accounts" in resp.json()["error"]
+
+    def test_rule_test_with_a_name_two_accounts_had_is_400(self, ctx, client):
+        for account_id in ("100000000000000001", "100000000000000002"):
+            config_store.create_import_account(
+                ctx.db_path, source="monarch-api", source_account=account_id,
+                label="Shared Card", ledgers={"household": "Liabilities:Card"},
+            )
+        with config_store._connect(ctx.db_path) as conn:
+            config_store._kv_set(conn, "monarch_settings", "intake_mode", "store")
+        resp = client.post(
+            "/istota/api/money/config/transaction-rules/test",
+            json={"ledger": "household", "source": "monarch-api",
+                  "account": "Shared Card", "amount": "-1"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "account"
+
     def test_create_without_ledger_400(self, client):
         resp = client.post(
             "/istota/api/money/config/monarch/profiles",
