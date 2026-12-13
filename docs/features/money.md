@@ -67,7 +67,7 @@ istota money rules add    -u USER --source "" \
 istota money rules update -u USER --id 7 --then book:business:posting:Expenses:Business:Tools
 istota money rules remove -u USER --id 7
 istota money rules test   -u USER --ledger personal --source monarch-api --description "GITHUB INC" --amount -12.00
-istota money rules preview  -u USER --source "" --when description:contains:GITHUB
+istota money rules preview  -u USER --source "" --when description:contains:GITHUB [--since YYYY-MM-DD] [--limit N] [--offset N]
 istota money rules coverage -u USER [--field category|account] [--limit 500] [--profile NAME]
 
 istota money categories list|add|update|archive|delete|import-accounts -u USER ...
@@ -76,7 +76,7 @@ istota money tags list|add|update|archive|remove -u USER ...
 
 A `--when` clause is `FIELD:OP:VALUE` (`amount:between:10..50` for a range). A `--then` clause is `skip[:LEDGER]`, `rename:PAYEE`, `category:LABEL`, `notes:TEXT`, `tags:A,B` or `book:[LEDGER:]posting|contra:ACCOUNT`. A category is named by its label, or by its name alone when only one category has it; `>` works for `›`. On `update`, `--when` replaces every condition and `--then` every action, and anything not named keeps its value. A malformed clause exits 2 with a message naming it by position (`--then 2: ...`), and no message repeats a value.
 
-`test` classifies a transaction you describe on the command line, books it for the ledger, and prints the classification, the accounts and the per-rule trace, importing nothing. A contra account of `null` with `contra_source: import_default` means no rule books one and the import's own contra account applies. It refuses before the rules migration has run, since imports still use the old engine then. `preview` runs unsaved `--when` clauses over the newest 500 imported rows and reports how many match, with examples. `coverage` lists the source values recent Monarch syncs carried and the account each posted to; it does not read Fidelity imports. Both give the same answer as the settings page for the same input. Editing a rule or a category's account does not move transactions already in a ledger; correct those with `edit-transaction`.
+`test` classifies a transaction you describe on the command line, books it for the ledger, and prints the classification, the accounts and the per-rule trace, importing nothing. A contra account of `null` with `contra_source: import_default` means no rule books one and the import's own contra account applies. It refuses before the rules migration has run, since imports still use the old engine then. `preview` runs unsaved `--when` clauses over every stored row (or those dated from `--since`) and reports how many match, with one page of examples that `--limit` and `--offset` move through. The settings page's live preview reads only the newest 500 rows and says it is a sample. `coverage` lists the source values recent Monarch syncs carried and the account each posted to; it does not read Fidelity imports, and gives the same answer as the settings page for the same input. Editing a rule or a category's account does not move transactions already in a ledger; correct those with `edit-transaction`.
 
 `categories delete` and `tags remove` are refused while a rule uses the category or adds the tag, naming the rules. `tags update --rename NEW` renames a tag everywhere it is used: the rules that add it, a ledger that takes transactions with it, the imported transactions that carry it, and their entries in the ledgers, which are booked again under the new name. Entries Monarch's older profile sync booked, and entries you edited by hand, keep the old name. `categories import-accounts --ledger NAME --account ACCOUNT ...` makes one category per account open in that ledger.
 
@@ -105,7 +105,7 @@ istota money ledger-routes list|set -u USER ...
 istota money ledgers list|add|order|archive|unarchive -u USER ...
 ```
 
-The assistant's verbs are `istota-skill money import-file` (a preview without `--yes`, which it shows you before importing), `classify` (with `--dry-run` for the entries it would write), every action on the Review page as `review list|summary|show|accept|book-into|leave-out|duplicate|reset|classify-again`, `import-batch list|show|retry|undo` (an undo shows the batch without `--yes`), and `transaction-rules apply` (a dry run without `--yes`). The bulk actions take several ids, so the assistant can accept or book a whole flagged list at once.
+The assistant's verbs are `istota-skill money import-file` (a preview without `--yes`, which it shows you before importing, paged with `--limit` and `--offset` so every row can be read), `classify` (with `--dry-run` for the entries it would write), every action on the Review page as `review list|summary|show|accept|book-into|leave-out|duplicate|reset|classify-again`, `import-batch list|show|retry|undo` (an undo shows the batch without `--yes`), and `transaction-rules apply` (a dry run without `--yes`). The bulk actions take several ids, so the assistant can accept or book a whole flagged list at once.
 
 ### Monarch into the store
 

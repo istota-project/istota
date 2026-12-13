@@ -1667,8 +1667,28 @@ class TestTransactionRulePreview:
             "source": "monarch-api", "conditions": conditions,
         }).json()
         assert body == {"status": "ok", **rule_preview(
-            ctx.db_path, source="monarch-api", conditions=conditions,
+            ctx.db_path, source="monarch-api", conditions=conditions, sample=True,
         )}
+        assert body["sample"] is True
+
+    def test_full_reads_every_row_and_the_query_pages(self, ctx, client):
+        """ISSUE-1292: the editor's sample is labelled; full=true and paging reach the rest."""
+        from istota.money.core.transactions import rule_preview
+
+        _seed_synced(ctx)
+        conditions = [{"field": "description", "op": "contains", "value": "acme cloud"}]
+        body = client.post(f"{RULES}/preview?full=true&limit=1&offset=1", json={
+            "source": "", "conditions": conditions,
+        }).json()
+        assert body == {"status": "ok", **rule_preview(
+            ctx.db_path, source="", conditions=conditions, limit=1, offset=1,
+        )}
+        assert (body["sample"], body["limit"], body["offset"]) == (False, 1, 1)
+        assert len(body["examples"]) == min(1, max(0, body["total"] - 1))
+        resp = client.post(f"{RULES}/preview?limit=501", json={
+            "source": "", "conditions": conditions,
+        })
+        assert resp.status_code == 422
 
 
 class TestTransactionRuleVocabulary:
