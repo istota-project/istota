@@ -7630,12 +7630,14 @@ def _rules_naming(
     """Category id -> the enabled rules that book through it and keep doing so.
 
     Left out: a seed-shaped `category iexact <name>` rule for a converted
-    name, which the converted rule shadows, and a Fidelity rule the
-    conversion re-points.
+    name, which the converted rule shadows, a Fidelity rule the conversion
+    re-points, and every shipped seed rule: its category's per-ledger account
+    is the default the conversion exists to set, and a real Monarch row a seed
+    rule classifies is still held by the row check.
     """
     out: dict[int, list[int]] = {}
     for rule in rules:
-        if not rule["enabled"] or rule["id"] in repointed:
+        if not rule["enabled"] or rule["id"] in repointed or rule["origin"] == SEED_ORIGIN:
             continue
         conditions = rule["conditions"]
         if (

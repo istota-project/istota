@@ -5446,6 +5446,35 @@ class TestMonarchCategoryConversionChecks:
         with pytest.raises(cs.ConversionRefused):
             apply_proposal(db_path, plan)
 
+    def test_a_seed_rule_through_a_category_does_not_hold_it(self, tmp_path):
+        """A shipped seed rule names a default the conversion exists to set, so
+        mapping a Monarch name onto its seed category is allowed."""
+        db_path = conversion_db(tmp_path)
+        restaurants = seed_category_for(db_path, "Restaurants")
+        monarch_book_rule(db_path, "Restaurants & Cafes", "Expenses:Meals")
+        plan = cs.convert_monarch_category_rules(db_path)
+        entry = entry_named(plan, "Restaurants & Cafes")
+        entry["category"] = {"id": restaurants}
+        entry["account"] = "Expenses:Food:Restaurants"
+        apply_proposal(db_path, plan)
+        assert cs.get_category(db_path, restaurants)["ledger_accounts"] == {
+            "studio": "Expenses:Meals",
+        }
+
+    def test_a_synced_row_a_seed_rule_books_still_holds_the_category(self, tmp_path):
+        """With the seed rule left out of the structure, a real Monarch row it
+        classifies is what refuses the move."""
+        db_path = conversion_db(tmp_path)
+        restaurants = seed_category_for(db_path, "Restaurants")
+        monarch_book_rule(db_path, "Restaurants & Cafes", "Expenses:Meals")
+        track_synced(db_path, [
+            {"id": "t1", "src_category": "Restaurants", "amount": -12.50},
+        ])
+        plan = cs.convert_monarch_category_rules(db_path)
+        entry_named(plan, "Restaurants & Cafes")["category"] = {"id": restaurants}
+        with pytest.raises(cs.ConversionRefused):
+            apply_proposal(db_path, plan)
+
     def test_the_row_check_catches_what_the_structure_cannot_see(self, tmp_path):
         """An earlier payee rule only fires on real rows: the synced row shows
         the studio account would move, and the refusal names the category and
