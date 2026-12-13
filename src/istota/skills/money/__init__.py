@@ -460,6 +460,25 @@ def cmd_transaction_rules_test(args):
     _output({"status": "ok", **report})
 
 
+def cmd_transaction_rules_apply(args):
+    """The web editor's "apply to imported rows": rows the user classified are left alone."""
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    def _apply():
+        answer = intake_ops.apply_rule(ctx, args.rule_id, dry_run=not args.yes)
+        if answer is None:
+            raise LookupError(f"no rule with id {args.rule_id}")
+        return answer
+
+    answer = _intake(_apply)
+    if answer is not None:
+        _output({"status": "ok", **answer})
+
+
 def cmd_categories_list(args):
     _, _, ctx, err = _resolve_context()
     if err:
@@ -942,6 +961,51 @@ def cmd_import_file(args):
     })
 
 
+def _intake(fn, *args, **kwargs) -> dict | None:
+    """Call an `intake_ops` function; on a refusal print the error envelope and
+    answer None.
+
+    The refusals are the ones the web routes turn into 4xx (`routes._INTAKE_ERRORS`),
+    and their messages carry ids, ledger names and counts, never a payee or an
+    amount, so they are safe to hand back to the model verbatim.
+    """
+    from istota.money.core import intake
+
+    try:
+        return fn(*args, **kwargs)
+    except intake.UnmappedAccountsError as exc:
+        _output({"status": "error", "error": str(exc), "unmapped_accounts": exc.accounts})
+    except (LookupError, ValueError, RuntimeError) as exc:
+        _output({"status": "error", "error": str(exc)})
+    return None
+
+
+def _compact_row(row: dict) -> dict:
+    """An imported row as a bulk answer carries it: what changed, not the page's full view."""
+    return {
+        "id": row["id"],
+        "date": row["date"],
+        "description": row["description"],
+        "payee": row["payee"],
+        "amount": row["amount"],
+        "category_label": row["category_label"],
+        "tags": row["tags"],
+        "review_flags": row["review_flags"],
+        "bookings": [
+            {"ledger": b["ledger"], "state": b["state"], "reason": b["reason"]}
+            for b in row["bookings"]
+        ],
+    }
+
+
+def _bulk_answer(answer: dict) -> dict:
+    return {
+        "status": "ok",
+        "transactions": [_compact_row(row) for row in answer["transactions"]],
+        "booking": answer["booking"],
+    }
+
+
 def cmd_review_list(args):
     from istota.money import intake_ops
 
@@ -949,52 +1013,220 @@ def cmd_review_list(args):
     if err:
         _output(err)
         return
-    try:
-        answer = intake_ops.list_imported(
-            ctx, flag=args.flag, batch_id=args.batch, limit=args.limit,
-        )
-    except ValueError as exc:
-        _output({"status": "error", "error": str(exc)})
-        return
-    _output({"status": "ok", **answer})
+    answer = _intake(
+        intake_ops.list_imported, ctx, flag=args.flag, batch_id=args.batch,
+        ledger=args.ledger, limit=args.limit, offset=args.offset,
+    )
+    if answer is not None:
+        _output({"status": "ok", **answer})
 
 
-def cmd_classify(args):
+def cmd_review_summary(args):  # noqa: ARG001
     from istota.money import intake_ops
-    from istota.money.core import intake
 
     _, _, ctx, err = _resolve_context()
     if err:
         _output(err)
         return
+    answer = _intake(intake_ops.summary, ctx)
+    if answer is not None:
+        _output({"status": "ok", "counts": answer})
+
+
+def cmd_review_show(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(intake_ops.get_imported, ctx, args.id)
+    if answer is not None:
+        _output({"status": "ok", "transaction": answer})
+
+
+def cmd_review_accept(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(intake_ops.accept, ctx, list(dict.fromkeys(args.ids)))
+    if answer is not None:
+        _output(_bulk_answer(answer))
+
+
+def cmd_review_book_into(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(intake_ops.book_into, ctx, list(dict.fromkeys(args.ids)), args.ledger)
+    if answer is not None:
+        _output(_bulk_answer(answer))
+
+
+def cmd_review_leave_out(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(intake_ops.leave_out, ctx, list(dict.fromkeys(args.ids)), args.ledger)
+    if answer is not None:
+        _output(_bulk_answer(answer))
+
+
+def cmd_review_duplicate(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(intake_ops.decide_duplicate, ctx, args.id, args.decision)
+    if answer is not None:
+        _output({"status": "ok", **answer})
+
+
+def cmd_review_reset(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(intake_ops.reset, ctx, args.id, args.to)
+    if answer is not None:
+        _output({"status": "ok", **answer})
+
+
+def cmd_review_classify_again(args):  # noqa: ARG001
+    from istota.money import intake_ops
+
+    user_id, istota_cfg, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(
+        intake_ops.requeue_for_classifier, ctx,
+        framework_config=_task_framework_config(istota_cfg), user_id=user_id,
+    )
+    if answer is not None:
+        _output({"status": "ok", **answer})
+
+
+def cmd_import_batch_list(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(intake_ops.recent_batches, ctx, limit=args.limit)
+    if answer is not None:
+        _output({"status": "ok", **answer})
+
+
+def _batch_status(ctx, batch_id: int) -> dict | None:
+    from istota.money import intake_ops
+
+    answer = _intake(intake_ops.batch_answer, ctx, batch_id)
+    return None if answer is None else answer["batch"]
+
+
+def cmd_import_batch_show(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    batch = _batch_status(ctx, args.batch_id)
+    if batch is not None:
+        _output({"status": "ok", "batch": batch})
+
+
+def cmd_import_batch_retry(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    answer = _intake(intake_ops.retry, ctx, args.batch_id)
+    if answer is not None:
+        _output({"status": "ok", **answer})
+
+
+def cmd_import_batch_undo(args):
+    """Without `--yes`, the batch as it stands and nothing changed: an undo
+    removes every entry the import booked, so the user sees what first."""
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    if not args.yes:
+        batch = _batch_status(ctx, args.batch_id)
+        if batch is not None:
+            _output({
+                "status": "ok",
+                "undone": False,
+                "batch": batch,
+                "next": "Show the user this batch. Nothing was undone; run again with "
+                        "--yes to remove its entries and rows (rows the user classified "
+                        "or edited by hand are kept).",
+            })
+        return
+    answer = _intake(intake_ops.undo, ctx, args.batch_id)
+    if answer is not None:
+        _output({"status": "ok", "undone": True, **answer})
+
+
+def _classify_changes(ctx, args) -> dict:
+    """The fields a `classify` argv names. Raises `ValueError` for an unknown category."""
+    from istota.money import intake_ops
+
     changes: dict = {}
-    try:
-        if args.category is not None:
-            changes["category_id"] = (
-                None if args.category.lower() == "none"
-                else intake_ops.resolve_category(ctx.db_path, args.category)
-            )
-        if args.tags is not None:
-            changes["tags"] = [t.strip() for t in args.tags.split(",") if t.strip()]
-        if args.payee is not None:
-            changes["payee"] = args.payee
-        if args.notes is not None:
-            changes["notes"] = args.notes
-        if args.skip is not None:
-            changes["skip"] = args.skip
-        if args.skip_ledger is not None:
-            changes["skip_ledgers"] = args.skip_ledger
-        if not changes:
-            _output({"status": "error", "error": "name at least one field to change"})
-            return
-        answer = intake_ops.reclassify(ctx, args.id, changes)
-    except intake.TransactionNotFound as exc:
-        _output({"status": "error", "error": str(exc)})
+    if args.category is not None:
+        changes["category_id"] = (
+            None if args.category.lower() == "none"
+            else intake_ops.resolve_category(ctx.db_path, args.category)
+        )
+    if args.tags is not None:
+        changes["tags"] = [t.strip() for t in args.tags.split(",") if t.strip()]
+    if args.payee is not None:
+        changes["payee"] = args.payee
+    if args.notes is not None:
+        changes["notes"] = args.notes
+    if args.skip is not None:
+        changes["skip"] = args.skip
+    if args.skip_ledger is not None:
+        changes["skip_ledgers"] = args.skip_ledger
+    return changes
+
+
+def cmd_classify(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
         return
-    except ValueError as exc:
-        _output({"status": "error", "error": str(exc)})
+    changes = _intake(_classify_changes, ctx, args)
+    if changes is None:
         return
-    _output({"status": "ok", **answer})
+    if not changes:
+        _output({"status": "error", "error": "name at least one field to change"})
+        return
+    fn = intake_ops.preview_reclassify if args.dry_run else intake_ops.reclassify
+    answer = _intake(fn, ctx, args.id, changes)
+    if answer is not None:
+        _output({"status": "ok", **answer})
 
 
 def cmd_run_scheduled(args):
@@ -1526,6 +1758,15 @@ def build_parser():
                               help="Importer name, e.g. monarch-api; '' is any source")
     rule_clauses.add_when_argument(p_tr_preview)
 
+    p_tr_apply = tr_sub.add_parser(
+        "apply",
+        help="Run the rules again over the imported rows one rule covers: "
+             "a dry run without --yes",
+    )
+    p_tr_apply.add_argument("--id", type=int, required=True, dest="rule_id")
+    p_tr_apply.add_argument("--yes", action="store_true",
+                            help="Apply; only after the user has seen the dry run")
+
     from istota.money.db import COVERAGE_FIELDS
 
     p_tr_cov = tr_sub.add_parser(
@@ -1666,7 +1907,7 @@ def build_parser():
     p_if.add_argument("--yes", action="store_true",
                       help="Import; only after the user has seen the preview")
 
-    from istota.money.core.intake import REVIEW_FLAGS
+    from istota.money.core.intake import DUPLICATE_DECISIONS, REVIEW_FLAGS
 
     p_review = sub.add_parser("review", help="Imported transactions waiting for review")
     review_sub = p_review.add_subparsers(dest="review_action")
@@ -1674,7 +1915,69 @@ def build_parser():
     p_review_list.add_argument("--flag", choices=("any", *REVIEW_FLAGS), default="any",
                                help="One review flag, or any (the default)")
     p_review_list.add_argument("--batch", type=int, help="Only this import batch")
-    p_review_list.add_argument("--limit", type=int, default=50)
+    p_review_list.add_argument("--ledger",
+                               help="Only rows booked, held or left out in this ledger")
+    p_review_list.add_argument("--limit", type=int, default=50, help="At most 500")
+    p_review_list.add_argument("--offset", type=int, default=0)
+    review_sub.add_parser("summary", help="How many rows carry each review flag")
+    p_review_show = review_sub.add_parser("show", help="One imported row with its bookings")
+    p_review_show.add_argument("id", type=int)
+
+    ids_help = "Imported transaction ids (review list); several for a bulk action"
+    p_review_accept = review_sub.add_parser(
+        "accept",
+        help="Confirm rows as classified: clears their flags and books a hold the "
+             "classifier caused",
+    )
+    p_review_accept.add_argument("ids", nargs="+", type=int, help=ids_help)
+    p_review_book = review_sub.add_parser(
+        "book-into", help="Book held or left-out rows into one ledger",
+    )
+    p_review_book.add_argument("ids", nargs="+", type=int, help=ids_help)
+    p_review_book.add_argument("--ledger", required=True)
+    p_review_leave = review_sub.add_parser(
+        "leave-out", help="Keep rows out of one ledger for good",
+    )
+    p_review_leave.add_argument("ids", nargs="+", type=int, help=ids_help)
+    p_review_leave.add_argument("--ledger", required=True)
+    p_review_dup = review_sub.add_parser(
+        "duplicate", help="Decide on a possible duplicate",
+    )
+    p_review_dup.add_argument("id", type=int)
+    p_review_dup.add_argument(
+        "--decision", required=True, choices=DUPLICATE_DECISIONS,
+        help="book it, discard it, or replace (use the new one, for a row Monarch re-created)",
+    )
+    p_review_reset = review_sub.add_parser(
+        "reset",
+        help="--to ledger rewrites an entry edited or deleted by hand; "
+             "--to rules drops the user's classification",
+    )
+    p_review_reset.add_argument("id", type=int)
+    p_review_reset.add_argument("--to", required=True, choices=("ledger", "rules"))
+    review_sub.add_parser(
+        "classify-again",
+        help="Send failed and uncategorized rows to the classifier again",
+    )
+
+    p_batch = sub.add_parser(
+        "import-batch", help="Imports, Monarch syncs and backfills already committed",
+    )
+    batch_sub = p_batch.add_subparsers(dest="import_batch_action")
+    p_batch_list = batch_sub.add_parser("list", help="Recent batches, newest first")
+    p_batch_list.add_argument("--limit", type=int, default=20, help="At most 100")
+    p_batch_show = batch_sub.add_parser("show", help="One batch's state and counts")
+    p_batch_show.add_argument("batch_id", type=int)
+    p_batch_retry = batch_sub.add_parser(
+        "retry", help="Book a batch's rows again after a ledger refused them",
+    )
+    p_batch_retry.add_argument("batch_id", type=int)
+    p_batch_undo = batch_sub.add_parser(
+        "undo", help="Take a file import back out: shows the batch without --yes",
+    )
+    p_batch_undo.add_argument("batch_id", type=int)
+    p_batch_undo.add_argument("--yes", action="store_true",
+                              help="Undo; only after the user has seen the batch")
 
     p_classify = sub.add_parser(
         "classify", help="Classify an imported transaction; every ledger is updated to match",
@@ -1690,6 +1993,8 @@ def build_parser():
     classify_skip.add_argument("--no-skip", dest="skip", action="store_false")
     p_classify.add_argument("--skip-ledger", action="append", metavar="LEDGER",
                             help="Don't book it in this ledger (repeatable; replaces the list)")
+    p_classify.add_argument("--dry-run", action="store_true",
+                            help="Show the entry each ledger would get; writes nothing")
 
     p_run = sub.add_parser("run-scheduled", help="Run periodic money tasks (monarch sync + invoice scheduler)")
     p_run.add_argument("--dry-run", action="store_true", help="Preview without generating files")
@@ -1928,6 +2233,18 @@ def commands() -> dict:
         "import-csv": cmd_import_csv,
         "import-file": cmd_import_file,
         "review list": cmd_review_list,
+        "review summary": cmd_review_summary,
+        "review show": cmd_review_show,
+        "review accept": cmd_review_accept,
+        "review book-into": cmd_review_book_into,
+        "review leave-out": cmd_review_leave_out,
+        "review duplicate": cmd_review_duplicate,
+        "review reset": cmd_review_reset,
+        "review classify-again": cmd_review_classify_again,
+        "import-batch list": cmd_import_batch_list,
+        "import-batch show": cmd_import_batch_show,
+        "import-batch retry": cmd_import_batch_retry,
+        "import-batch undo": cmd_import_batch_undo,
         "classify": cmd_classify,
         "run-scheduled": cmd_run_scheduled,
         "transaction-rules list": cmd_transaction_rules_list,
@@ -1936,6 +2253,7 @@ def commands() -> dict:
         "transaction-rules delete": cmd_transaction_rules_delete,
         "transaction-rules preview": cmd_transaction_rules_preview,
         "transaction-rules coverage": cmd_transaction_rules_coverage,
+        "transaction-rules apply": cmd_transaction_rules_apply,
         "categories list": cmd_categories_list,
         "categories add": cmd_categories_add,
         "categories update": cmd_categories_update,
@@ -2001,6 +2319,7 @@ GROUP_ACTION_DEST = {
     "tax": "tax_command",
     "tax pattern": "tax_pattern_action",
     "review": "review_action",
+    "import-batch": "import_batch_action",
 }
 
 

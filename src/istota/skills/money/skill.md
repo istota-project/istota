@@ -75,6 +75,7 @@ istota-skill money transaction-rules delete --id 7
 istota-skill money transaction-rules test --ledger personal --source monarch-api [--description TEXT] [--payee NAME] [--category NAME] [--subcategory NAME] [--type TYPE] [--account NAME] [--notes TEXT] [--amount -12.00] [--tag TAG]
 istota-skill money transaction-rules preview --source "" --when description:contains:GITHUB [--when ...]
 istota-skill money transaction-rules coverage [--field category|account] [--limit 500] [--profile NAME]
+istota-skill money transaction-rules apply --id 7 [--yes]
 istota-skill money categories list [--active-only]
 istota-skill money categories add --name Dining --group Food --kind expense [--account Expenses:Food:Dining] [--note TEXT] [--ledger-account business=Expenses:Business:Meals]
 istota-skill money categories update --id N [--name NAME] [--group GROUP] [--kind KIND] [--account ACCOUNT] [--note TEXT] [--ledger-account LEDGER=ACCOUNT] [--clear-ledger-account LEDGER]
@@ -94,9 +95,23 @@ istota-skill money monarch-profiles remove --name business
 # Import a Fidelity Full View export: previews without --yes, imports with it
 istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv] [--map "ACCOUNT=Liabilities:Card"] [--yes]
 
-# Imported transactions waiting for review, and classifying one
-istota-skill money review list [--flag any|possible_duplicate|unmapped_account|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--limit 50]
-istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b] [--payee NAME] [--notes TEXT] [--skip|--no-skip] [--skip-ledger NAME]
+# Imported transactions waiting for review: the web Review page's actions
+istota-skill money review list [--flag any|possible_duplicate|unmapped_account|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--ledger NAME] [--limit 50] [--offset 0]
+istota-skill money review summary
+istota-skill money review show ID
+istota-skill money review accept ID [ID ...]
+istota-skill money review book-into ID [ID ...] --ledger NAME
+istota-skill money review leave-out ID [ID ...] --ledger NAME
+istota-skill money review duplicate ID --decision book|discard|replace
+istota-skill money review reset ID --to ledger|rules
+istota-skill money review classify-again
+istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b] [--payee NAME] [--notes TEXT] [--skip|--no-skip] [--skip-ledger NAME] [--dry-run]
+
+# Imports already committed: list, retry a refused booking, undo a file import
+istota-skill money import-batch list [--limit 20]
+istota-skill money import-batch show BATCH
+istota-skill money import-batch retry BATCH
+istota-skill money import-batch undo BATCH [--yes]
 
 # Import a Monarch CSV straight into one ledger
 istota-skill money import-csv /path/to/export.csv --account Assets:Bank:Checking [--tag TAG] [--exclude-tag TAG] [--ledger NAME]
@@ -107,7 +122,7 @@ istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--no-match-invoic
 
 All output is JSON with `status: ok|error`.
 
-**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `rename-account`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `categories add/update/archive/delete/import-accounts`, `tags add/update/archive/delete`, `monarch-profiles add/update/remove`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test/preview/coverage`, `categories list`, `tags list`, `monarch-profiles list`, `review list`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
+**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `rename-account`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `review accept/book-into/leave-out/duplicate/reset/classify-again`, `import-batch retry/undo`, `transaction-rules apply`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `categories add/update/archive/delete/import-accounts`, `tags add/update/archive/delete`, `monarch-profiles add/update/remove`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test/preview/coverage`, `categories list`, `tags list`, `monarch-profiles list`, `review list/summary/show`, `import-batch list/show`, `classify --dry-run`, `transaction-rules apply` without `--yes`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
 
 ## Adding transactions
 
@@ -167,7 +182,7 @@ istota-skill money transaction-rules test --ledger personal --source monarch-api
 
 **Find what Monarch syncs are not categorizing.** `coverage` lists the distinct source categories recent Monarch syncs carried (`--field account` for source accounts), how often each appeared, when it was last seen, the account the newest one posted to and its category label. `untraced` counts synced rows that carried no source category. A value posting to `Expenses:Uncategorized:...` or `Income:Uncategorized:...` is the one to propose a rule for. It reads Monarch's synced rows only: an empty answer says nothing about Fidelity imports, whose uncategorized rows `review list --flag uncategorized` shows. `--profile NAME` reads one Monarch profile's rows, since profiles book into different ledgers; `--profile ""` reads rows a profile-less sync wrote.
 
-Rules the user wrote, rules migrated from the old Monarch maps and the shipped category rules are distinguished by `origin` (`user`, `migrated`, `seed`). Rules written here are `user` rules. Editing a rule or a category does not move transactions already in a ledger. Correct those with `edit-transaction`.
+Rules the user wrote, rules migrated from the old Monarch maps and the shipped category rules are distinguished by `origin` (`user`, `migrated`, `seed`). Rules written here are `user` rules. Editing a rule does not move rows already imported until it is applied: `transaction-rules apply --id N` runs the rules again over the imported rows that rule covers and answers with how many it would change and the first changes, writing nothing; show the user that and run it again with `--yes` to rewrite those rows and their ledger entries. Rows the user classified are left alone. Entries that did not come through the import (typed by hand, or booked by the old Monarch sync) are corrected with `edit-transaction`.
 
 ### Categories
 
@@ -196,9 +211,20 @@ istota-skill money import-file /path/to/Transactions.csv --map "Everyday Card (E
 
 Run it without `--yes` first. That imports nothing and answers with a preview: how many rows are new, already imported, possible duplicates or before an account's start date, the accounts the file names that are not mapped yet, and the first rows with the classification each would get. Show the user that preview and ask before running it again with `--yes`. An account not mapped yet must be given with `--map ACCOUNT=ACCOUNT`, the account exactly as the file names it and the beancount account it is booked against in the ledger that takes everything; a commit with an unmapped account is refused and names it. Per-ledger accounts, start dates and accounts not to import are set on the web Ledgers settings page.
 
-A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>` (`Income:Uncategorized:<slug>` for money coming in), and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed).
+A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>` (`Income:Uncategorized:<slug>` for money coming in), and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided with `review duplicate` or on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed).
 
-`review list` reads those rows, newest first, with their bookings per ledger. `classify ID` sets the user's own classification of one row and rewrites, adds or removes its entry in every ledger to match; rules and the classifier leave it alone from then on. `--category` takes a label from `categories list`, an id, or `none`; `--tags ""` clears the tags; `--skip` books it nowhere. A recurring merchant is better handled by a rule (`transaction-rules set --source fidelity-fullview-csv ...`) than by classifying each row.
+`review list` reads those rows, newest first, with their bookings per ledger. `classify ID` sets the user's own classification of one row and rewrites, adds or removes its entry in every ledger to match; rules and the classifier leave it alone from then on. `--category` takes a label from `categories list`, an id, or `none`; `--tags ""` clears the tags; `--skip` books it nowhere. A recurring merchant is better handled by a rule (`transaction-rules set --source fidelity-fullview-csv ...`) than by classifying each row. `classify ID ... --dry-run` answers with the entry each ledger would get and writes nothing.
+
+The other actions are the web Review page's, with the same results. Each bulk verb takes several ids, so "select all and accept" is `review list --flag held --limit 500`, then `review accept` with every id it returned; a bulk answer lists each row's flags and per-ledger bookings in short form, and `review show ID` gives the whole row. Read `booking.failed` in every write's answer: a ledger named there refused its write (a failed bean-check), and `import-batch retry BATCH` books that batch again once the ledger is fixed.
+
+- `review accept` confirms rows as classified. It clears their flags (not a possible duplicate's or an unmapped account's), books a hold the classifier caused, and on a `diverged` row keeps the hand edit. It does not release a hold before a ledger's start date or near an old Monarch entry; that is `book-into`.
+- `review book-into IDS --ledger L` books rows into a ledger they are held or left out of, and keeps them there. `review leave-out IDS --ledger L` keeps them out of that ledger for good. Both refuse, changing nothing, when one row does not route into the ledger or its entry there is the old Monarch sync's.
+- `review duplicate ID --decision book|discard|replace`: `book` books it as a new transaction, `discard` keeps it out of every ledger, `replace` is for a row Monarch re-created under a new id (the new row books, the old one is skipped). Read `duplicate_of` in `review show` before deciding, and ask the user when it is not clear.
+- `review reset ID --to ledger` rewrites an entry edited or deleted in the ledger by hand back to what the store says. `--to rules` drops the user's own classification and lets the rules and the classifier decide again.
+- `review classify-again` sends rows the classifier failed on, and uncategorized rows nobody settled, back to it. It is refused when the operator has the classifier switched off.
+- `review summary` counts rows per flag; `total` is the number the web Review button shows.
+
+`import-batch list` shows recent imports, Monarch syncs and backfill months with their state and counts. `import-batch undo BATCH` without `--yes` shows the batch and changes nothing; with `--yes` it removes the batch's ledger entries and rows, keeping rows the user classified or edited by hand (listed under `kept`). Show the user the batch and ask before `--yes`. Only a file import can be undone; a Monarch batch would be stored again by the next sync.
 
 ## Invoice commands
 
