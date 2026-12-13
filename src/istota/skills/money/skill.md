@@ -60,7 +60,7 @@ istota-skill money backfill-ids [--ledger NAME]
 # every other ledger whose files use OLD (needed when a shared setting names OLD).
 istota-skill money rename-account OLD NEW [--ledger NAME] [--merge] [--all-ledgers] [--dry-run]
 
-# Sync from Monarch Money (syncs all configured profiles by default)
+# Sync from Monarch Money: into the transaction store for a user on it (every new user), else each profile's ledger
 istota-skill money sync-monarch [--dry-run] [--ledger NAME] [--no-match-invoices] [--tolerance 5]
 
 # Read or set which beancount account a Monarch category posts to
@@ -198,7 +198,7 @@ Tags are named by `--name`, stored lowercased. Give a tag a `--description` when
 
 ### Monarch profiles
 
-A profile syncs Monarch transactions into one ledger. `add` needs `--name` and `--ledger`; `--default-account` is the contra account when no rule books one. `--include-tag TAG` (repeatable) limits the profile to rows carrying one of those Monarch tags, spelled as Monarch spells them; with none set, every row syncs. `update --name N` changes what it names, adds `--include-tag`s and removes `--drop-include-tag`s, and is refused for a name that does not exist. `list` shows each profile with its `include_tags`. Each profile syncs by its own include tags alone; `global_include_tags` is used only by a sync with no profiles at all. Excluding a tag is a rule, not a profile setting: `transaction-rules set --source monarch-api --when tag:iexact:Personal --then skip`. `remove` deletes a profile and the category and account maps only it held. Profiles change rarely; confirm with the user before adding or removing one.
+Profiles belong to the old Monarch sync, which books each profile's ledger straight from Monarch. A new user is on the transaction store and needs no profile: connecting Monarch under Money settings → Connections is all it takes, and each new Monarch account waits in Review for its import account. Adding a profile before that user's first store sync moves them back to the old sync, so do not add one to "set up Monarch". For a user on the old sync, a profile syncs Monarch transactions into one ledger. `add` needs `--name` and `--ledger`; `--default-account` is the contra account when no rule books one. `--include-tag TAG` (repeatable) limits the profile to rows carrying one of those Monarch tags, spelled as Monarch spells them; with none set, every row syncs. `update --name N` changes what it names, adds `--include-tag`s and removes `--drop-include-tag`s, and is refused for a name that does not exist. `list` shows each profile with its `include_tags`. Each profile syncs by its own include tags alone; `global_include_tags` is used only by a sync with no profiles at all. Excluding a tag is a rule, not a profile setting: `transaction-rules set --source monarch-api --when tag:iexact:Personal --then skip`. `remove` deletes a profile and the category and account maps only it held. Profiles change rarely; confirm with the user before adding or removing one.
 
 ## Transaction import
 

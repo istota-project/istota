@@ -147,14 +147,30 @@ class TestIntakeMode:
         assert config_store.monarch_intake_mode(db_path) == "store"
 
     def test_the_first_store_sync_resolves_an_account_name_saved_before_it(self, db_path):
-        map_card(db_path)
+        # No import account: the fetch itself is what names the account, and
+        # the sync's own rows are classified by the resolved rule.
         rule = config_store.create_transaction_rule(
             db_path, **TestAccountConditionsResolveInStoreMode.TAG_RULE,
         )
         assert rule["conditions"][0]["value"] == "everyday card"
-        sync(make_ctx(db_path), [payload("mon-1")])
+        result = sync(make_ctx(db_path), [payload("mon-1")])
+        assert result["status"] == "ok", result
         conditions = config_store.get_transaction_rule(db_path, rule["id"])["conditions"]
         assert conditions == [{"field": "account", "op": "exact", "value": CARD_ID}]
+        (row,) = stored(db_path)
+        assert json.loads(row["tags_json"]) == ["card-a"]
+
+    def test_a_profile_added_during_the_first_fetch_stops_the_store_sync(self, db_path):
+        def fetch_while_a_profile_lands(*_args, **_kwargs):
+            add_profile(db_path)
+            return [payload("mon-1")]
+
+        with patch(FETCH, side_effect=fetch_while_a_profile_lands):
+            result = monarch_intake.sync_to_store(make_ctx(db_path))
+        assert result["status"] == "skipped"
+        assert result["reason"] == "intake_mode"
+        assert stored(db_path) == []
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
 
     def test_a_dry_run_writes_nothing_down(self, db_path):
         sync(make_ctx(db_path), [payload("mon-1")], dry_run=True)
@@ -477,6 +493,28 @@ class TestScheduledRunOnIntakeMode:
         fetch.assert_not_called()
         assert json.loads(result.output).get("monarch") is None
         assert stored(obj.db_path) == []
+
+    def test_store_mode_with_an_unreadable_monarch_session_still_reports(self, tmp_path):
+        import sqlite3
+
+        from istota import db
+
+        obj = _cli_ctx(tmp_path, profiles=False)
+        obj.secrets = None
+        framework = tmp_path / "istota.db"
+        db.init_db(framework)
+        with sqlite3.connect(framework) as conn:
+            conn.execute(
+                "INSERT INTO secrets(user_id, service, key, encrypted_value) "
+                "VALUES ('default', 'monarch', 'session_id', x'00')"
+            )
+        obj.framework_db_path = framework
+        with patch(FETCH, side_effect=RuntimeError("no session")) as fetch:
+            result = _invoke(obj, ["run-scheduled"])
+        fetch.assert_called_once()
+        out = json.loads(result.output)
+        assert out["status"] == "error"
+        assert "no session" in out["error"]
 
     def test_profiles_mode_still_runs_the_legacy_sync(self, tmp_path):
         obj = _cli_ctx(tmp_path)
