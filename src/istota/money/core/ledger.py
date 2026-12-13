@@ -186,7 +186,7 @@ class YearOutOfRange(ValueError):
 
 
 def account_rows_for_year(ledger_path: Path, year: int, *, today: date) -> list[dict]:
-    """Every account for one year, as the Accounts page shows it.
+    """Every account for one year, as the income statement and balance sheet pages show it.
 
     Income and expenses are the year's total. Every other account is its
     balance at the end of the year, or at the end of ``today`` in the current

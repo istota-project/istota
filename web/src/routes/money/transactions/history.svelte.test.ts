@@ -31,7 +31,7 @@ import type { User } from '$lib/api';
 import Harness from '$lib/currentUserHarness.test.svelte';
 import Layout from './+layout.svelte';
 import Page from './+page.svelte';
-import AccountsPage from '../accounts/+page.svelte';
+import BalanceSheetPage from '../reports/balance-sheet/+page.svelte';
 
 const currentUrl = () => __history.entries[__history.index].url;
 const mount = () =>
@@ -88,11 +88,11 @@ it('starts another account at the top of the list', async () => {
 
 describe('transaction selection history', () => {
   it.each([2025, 0])(
-    'carries the chosen account and year %s from the accounts page into the reader',
+    'carries the chosen account and year %s from a statement into the reader',
     async (year) => {
-      __history.reset('/istota/money/accounts/');
+      __history.reset('/istota/money/reports/balance-sheet/');
       selectedYear.set(year);
-      render(AccountsPage);
+      render(BalanceSheetPage);
       await fireEvent.click(await screen.findByRole('button', { name: 'Checking' }));
       const target = vi.mocked(goto).mock.calls.at(-1)?.[0];
       expect(target).toBe(
@@ -286,7 +286,7 @@ describe('money load failures', () => {
   // A rejection that is not an Error still reaches the page's error state.
   it('shows a message for a thrown string', async () => {
     vi.mocked(getAccounts).mockRejectedValue('offline');
-    render(AccountsPage);
-    expect(await screen.findByText('Failed to load accounts')).toBeTruthy();
+    render(BalanceSheetPage);
+    expect(await screen.findByText('Failed to load report')).toBeTruthy();
   });
 });

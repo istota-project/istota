@@ -9,7 +9,7 @@ export interface AccountNode {
   depth: number;
 }
 
-export function buildTree(rows: AccountRow[], defaultExpanded?: Set<string>): AccountNode[] {
+export function buildTree(rows: AccountRow[]): AccountNode[] {
   const root: AccountNode[] = [];
   const nodeMap = new Map<string, AccountNode>();
 
@@ -31,7 +31,6 @@ export function buildTree(rows: AccountRow[], defaultExpanded?: Set<string>): Ac
         };
         nodeMap.set(path, node);
         current.push(node);
-        if (defaultExpanded && i < 1) defaultExpanded.add(path);
       }
       if (i === parts.length - 1) {
         node.balance = row['sum(position)'] || '';

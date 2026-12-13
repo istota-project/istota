@@ -1874,7 +1874,8 @@ WEB_MODULE_PAGES: dict[str, str] = {
         "`{web_url}/health/history`, `{web_url}/health/documents`, `{web_url}/health/settings`"
     ),
     "money": (
-        "Money: `{web_url}/money`, `{web_url}/money/transactions`, `{web_url}/money/accounts`, "
+        "Money: `{web_url}/money`, `{web_url}/money/transactions`, "
+        "`{web_url}/money/reports/income-statement`, `{web_url}/money/reports/balance-sheet`, "
         "`{web_url}/money/taxes`, `{web_url}/money/portfolio`, `{web_url}/money/settings`"
     ),
 }

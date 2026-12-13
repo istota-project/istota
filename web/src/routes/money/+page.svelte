@@ -4,6 +4,6 @@
   import { onMount } from 'svelte';
 
   onMount(() => {
-    goto(`${base}/money/accounts`, { replaceState: true });
+    goto(`${base}/money/transactions`, { replaceState: true });
   });
 </script>

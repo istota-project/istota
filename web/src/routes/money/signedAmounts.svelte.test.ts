@@ -5,22 +5,15 @@ vi.mock('$app/paths', () => ({ base: '/istota' }));
 vi.mock('$lib/money/api', async (original) => ({
   ...(await original<typeof import('$lib/money/api')>()),
   getAccounts: vi.fn(),
-  getReport: vi.fn(),
   getPortfolioSummary: vi.fn(),
   getInvoices: vi.fn(),
   getInvoiceDetails: vi.fn(),
 }));
 
-import {
-  getAccounts,
-  getInvoiceDetails,
-  getInvoices,
-  getPortfolioSummary,
-  getReport,
-} from '$lib/money/api';
+import { getAccounts, getInvoiceDetails, getInvoices, getPortfolioSummary } from '$lib/money/api';
 import { selectedLedger } from '$lib/money/stores/ledger';
 import { selectedYear } from '$lib/money/stores/transactions';
-import AccountsPage from './accounts/+page.svelte';
+import BalanceSheetPage from './reports/balance-sheet/+page.svelte';
 import IncomeStatementPage from './reports/income-statement/+page.svelte';
 import PortfolioOverviewPage from './portfolio/overview/+page.svelte';
 import InvoicesPage from './business/invoices/+page.svelte';
@@ -47,26 +40,29 @@ describe('ledger amounts', () => {
         { account: 'Assets:Checking', 'sum(position)': '-5.00 USD' },
       ],
     });
-    render(AccountsPage);
+    render(IncomeStatementPage);
     await screen.findByText('1000.00 USD');
     // A refund is still an expense: the account decides, not the sign.
     expect(amount('1000.00 USD').dataset.direction).toBe('positive');
     expect(amount('1000.00 USD').style.color).toBe('var(--signed-pos)');
     expect(amount('-25.00 USD').dataset.direction).toBe('negative');
     expect(amount('-25.00 USD').style.color).toBe('var(--signed-neg)');
-    expect(amount('-5.00 USD').dataset.direction).toBeUndefined();
-    expect(amount('-5.00 USD').style.color).toBe('');
+    cleanup();
+
+    render(BalanceSheetPage);
+    const plain = (await screen.findByRole('button', { name: 'Checking' })).parentElement!;
+    const balance = plain.querySelector('.num') as HTMLElement;
+    expect(balance.textContent).toBe('-5.00 USD');
+    expect(balance.dataset.direction).toBeUndefined();
+    expect(balance.style.color).toBe('');
   });
 });
 
 describe('report amounts', () => {
   it('tints the section totals by kind and the net by its sign', async () => {
-    vi.mocked(getReport).mockResolvedValue({
+    vi.mocked(getAccounts).mockResolvedValue({
       status: 'ok',
-      report_type: 'income-statement',
-      year: 2026,
-      row_count: 2,
-      results: [
+      accounts: [
         { account: 'Income:Salary', 'sum(position)': '-1000.00 USD' },
         { account: 'Expenses:Rent', 'sum(position)': '1500.00 USD' },
       ],

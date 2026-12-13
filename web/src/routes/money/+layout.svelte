@@ -97,7 +97,6 @@
   }
 
   const navItems = $derived([
-    { href: `${moneyBase}/accounts`, label: 'Accounts', active: isActive('/accounts') },
     { href: `${moneyBase}/transactions`, label: 'Transactions', active: isActive('/transactions') },
     {
       href: `${moneyBase}/reports/cash-flow`,
@@ -124,7 +123,7 @@
   const onPortfolio = $derived(page.url.pathname.startsWith(`${moneyBase}/portfolio`));
 
   function toggleSettings() {
-    if (onSettings) goto(`${moneyBase}/accounts`);
+    if (onSettings) goto(`${moneyBase}/transactions`);
     else goto(`${moneyBase}/settings`);
   }
 

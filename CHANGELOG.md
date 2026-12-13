@@ -20,10 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Money's Accounts page is gone; the income statement and balance sheet do its job.** It showed the same accounts and figures as the two statements, without their totals. Both statements now filter by account name, collapse a branch, and can show accounts with nothing in the period, and Money opens on Transactions.
 - **Section bars in the web UI are tighter.** The links in a section's bar (Money, Health, Location) sat 1.5rem apart and read as scattered words; they are now 1rem apart. The buttons in Money's section headers (Work and Invoices, for one) keep their gap. The dropdown that replaces the bar on a phone is unchanged.
 
 ### Fixed
 
+- **The balance sheet follows the year you pick.** It always showed today's balances whatever year was selected. It now shows each account's balance at the end of that year, or as of today for the current year.
 - **A Monarch transaction booked into two ledgers now books correctly in both.** With a household profile taking everything and a business profile taking a tag, the business ledger skipped the transaction as already booked, because it read the household ledger's audit copy. Category changes and tag removals also wrote over the other profile's record. Audit copies now go in `imports/<ledger>/`, which only that ledger reads, and each profile updates only its own record. The next sync moves older copies into their ledger's folder, so a transaction the business ledger skipped is booked then, as long as it is still inside the profile's lookback window.
 - **That fix now works on databases from before Monarch profiles.** Their sync record still allowed one row per transaction, so the second ledger's sync failed after writing its entries, leaving them in the ledger with no record and skipped as already booked from then on. The record is rebuilt to hold one row per ledger, and a sync whose record is refused now leaves the ledger as it was.
 - **Review's Classify again also sends uncategorized transactions**, not only the ones the classifier failed on. A transaction the classifier left uncategorized, or never saw, gets another pass, which is what a new category or a converted Monarch category needs. Transactions you classified or confirmed are left alone.

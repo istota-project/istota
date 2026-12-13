@@ -43,7 +43,6 @@ vi.mock('$lib/money/api', async (original) => ({
   getPortfolioSnapshots: vi.fn(),
   getPortfolioSummary: vi.fn(),
   getPostings: vi.fn(),
-  getReport: vi.fn(),
   getTransactions: vi.fn(),
 }));
 
@@ -56,7 +55,6 @@ import {
   getPortfolioSnapshots,
   getPortfolioSummary,
   getPostings,
-  getReport,
   getTransactions,
   type AccountRow,
   type PortfolioSummary,
@@ -73,7 +71,6 @@ import Harness from '$lib/currentUserHarness.test.svelte';
 import MoneyLayout from './+layout.svelte';
 import TransactionsLayout from './transactions/+layout.svelte';
 import TransactionsPage from './transactions/+page.svelte';
-import AccountsPage from './accounts/+page.svelte';
 import IncomeStatementPage from './reports/income-statement/+page.svelte';
 import BalanceSheetPage from './reports/balance-sheet/+page.svelte';
 import CashFlowPage from './reports/cash-flow/+page.svelte';
@@ -96,14 +93,6 @@ async function settle() {
 const accounts = (...names: string[]) => ({
   status: 'ok',
   accounts: names.map((account): AccountRow => ({ account, 'sum(position)': '1.00 USD' })),
-});
-
-const report = (...names: string[]) => ({
-  status: 'ok',
-  report_type: 'report',
-  year: 2026,
-  row_count: names.length,
-  results: names.map((account): AccountRow => ({ account, 'sum(position)': '1.00 USD' })),
 });
 
 const txns = (payee: string, date: string) => ({
@@ -233,31 +222,12 @@ describe('transactions', () => {
 });
 
 describe('ledger pages that reload on the year', () => {
-  it('accounts keeps the later year', async () => {
+  it('the income statement keeps the later year', async () => {
     const allYears = held<unknown>();
     vi.mocked(getAccounts).mockImplementation(((opts?: { year?: number }) =>
       opts?.year === undefined
         ? allYears.promise
-        : Promise.resolve(accounts(`Assets:Year${opts.year}`))) as never);
-    render(AccountsPage);
-    await screen.findByText('Year2026');
-    selectedYear.set(0);
-    await tick();
-    selectedYear.set(2025);
-    await screen.findByText('Year2025');
-
-    allYears.release(accounts('Assets:FromAllYears'));
-    await settle();
-    expect(screen.queryByText('FromAllYears')).toBeNull();
-    expect(screen.getByText('Year2025')).toBeTruthy();
-  });
-
-  it('the income statement keeps the later year', async () => {
-    const allYears = held<unknown>();
-    vi.mocked(getReport).mockImplementation(((_type: string, opts?: { year?: number }) =>
-      opts?.year === undefined
-        ? allYears.promise
-        : Promise.resolve(report(`Income:Year${opts.year}`))) as never);
+        : Promise.resolve(accounts(`Income:Year${opts.year}`))) as never);
     render(IncomeStatementPage);
     await screen.findByText('Year2026');
     selectedYear.set(0);
@@ -265,7 +235,7 @@ describe('ledger pages that reload on the year', () => {
     selectedYear.set(2025);
     await screen.findByText('Year2025');
 
-    allYears.release(report('Income:FromAllYears'));
+    allYears.release(accounts('Income:FromAllYears'));
     await settle();
     expect(screen.queryByText('FromAllYears')).toBeNull();
     expect(screen.getByText('Year2025')).toBeTruthy();
@@ -301,10 +271,10 @@ describe('ledger pages that reload on the year', () => {
 describe('ledger pages that reload on the ledger', () => {
   it('the balance sheet keeps the later ledger', async () => {
     const oldLedger = held<unknown>();
-    vi.mocked(getReport).mockImplementation(((_type: string, opts?: { ledger?: string }) =>
+    vi.mocked(getAccounts).mockImplementation(((opts?: { ledger?: string }) =>
       opts?.ledger === 'old'
         ? oldLedger.promise
-        : Promise.resolve(report(`Assets:Ledger${opts?.ledger || 'Default'}`))) as never);
+        : Promise.resolve(accounts(`Assets:Ledger${opts?.ledger || 'Default'}`))) as never);
     render(BalanceSheetPage);
     await screen.findByText('LedgerDefault');
     selectedLedger.set('old');
@@ -312,7 +282,7 @@ describe('ledger pages that reload on the ledger', () => {
     selectedLedger.set('new');
     await screen.findByText('Ledgernew');
 
-    oldLedger.release(report('Assets:LedgerOld'));
+    oldLedger.release(accounts('Assets:LedgerOld'));
     await settle();
     expect(screen.queryByText('LedgerOld')).toBeNull();
     expect(screen.getByText('Ledgernew')).toBeTruthy();

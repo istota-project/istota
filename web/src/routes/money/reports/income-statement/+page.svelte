@@ -2,19 +2,15 @@
   import { onDestroy } from 'svelte';
   import { LoadState, Disclosure, SignedValue } from '@minot/ui';
   import { latest } from '@minot/ui/ui/latest';
-  import { signedColor, signedDirection } from '@minot/ui/ui/signed';
+  import { signedDirection } from '@minot/ui/ui/signed';
   import { goto } from '$app/navigation';
-  import { getReport, type AccountRow } from '$lib/money/api';
+  import StatementToolbar from '$lib/components/money/StatementToolbar.svelte';
+  import StatementTree from '$lib/components/money/StatementTree.svelte';
+  import { getAccounts, type AccountRow } from '$lib/money/api';
   import { selectedLedger } from '$lib/money/stores/ledger';
   import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
-  import {
-    accountDirection,
-    buildTree,
-    displayBalance,
-    parseAmount,
-    shouldInvert,
-    type AccountNode,
-  } from '$lib/money/utils/accounts';
+  import { accountFilter, showEmptyAccounts } from '$lib/money/stores/accounts';
+  import { parseAmount } from '$lib/money/utils/accounts';
 
   function navigateToAccount(fullName: string) {
     goto(transactionsUrl(fullName, $selectedYear));
@@ -24,8 +20,6 @@
   let error = $state('');
   let incomeRows: AccountRow[] = $state([]);
   let expenseRows: AccountRow[] = $state([]);
-  let incomeTree: AccountNode[] = $state([]);
-  let expenseTree: AccountNode[] = $state([]);
   let incomeOpen = $state(true);
   let expenseOpen = $state(true);
 
@@ -60,15 +54,15 @@
     loading = true;
     error = '';
     try {
-      const resp = await getReport('income-statement', {
+      // With a year, income and expenses are that year's totals; every open
+      // account is listed, so the empty ones can be shown.
+      const resp = await getAccounts({
         ledger: $selectedLedger || undefined,
         year: $selectedYear || undefined,
       });
       if (!current()) return;
-      incomeRows = resp.results.filter((r) => r.account.startsWith('Income:'));
-      expenseRows = resp.results.filter((r) => r.account.startsWith('Expenses:'));
-      incomeTree = buildTree(incomeRows);
-      expenseTree = buildTree(expenseRows);
+      incomeRows = resp.accounts.filter((r) => r.account.startsWith('Income:'));
+      expenseRows = resp.accounts.filter((r) => r.account.startsWith('Expenses:'));
     } catch (e) {
       if (!current()) return;
       if (e instanceof Error) error = e.message;
@@ -87,6 +81,8 @@
 
 <LoadState {loading} {error}>
   <div class="report-content">
+    <StatementToolbar />
+
     <Disclosure variant="section" summary="Income" bind:open={incomeOpen}>
       {#snippet trailing()}<span class="section-total"
           ><SignedValue
@@ -96,11 +92,12 @@
             direction="positive"
           /></span
         >{/snippet}
-      <div class="tree-section">
-        {#each incomeTree as node (node.fullName)}
-          {@render treeNode(node)}
-        {/each}
-      </div>
+      <StatementTree
+        rows={incomeRows}
+        filter={$accountFilter}
+        showEmpty={$showEmptyAccounts}
+        onSelect={navigateToAccount}
+      />
     </Disclosure>
 
     <Disclosure variant="section" summary="Expenses" bind:open={expenseOpen}>
@@ -112,11 +109,12 @@
             direction="negative"
           /></span
         >{/snippet}
-      <div class="tree-section">
-        {#each expenseTree as node (node.fullName)}
-          {@render treeNode(node)}
-        {/each}
-      </div>
+      <StatementTree
+        rows={expenseRows}
+        filter={$accountFilter}
+        showEmpty={$showEmptyAccounts}
+        onSelect={navigateToAccount}
+      />
     </Disclosure>
 
     <div class="net-row">
@@ -134,43 +132,12 @@
   </div>
 </LoadState>
 
-{#snippet treeNode(node: AccountNode)}
-  <div class="record-row record-row--tree" style="padding-left: {0.75 + node.depth * 1.25}rem">
-    <button
-      class="record-name button-reset"
-      type="button"
-      onclick={() => navigateToAccount(node.fullName)}>{node.name}</button
-    >
-    {#if node.balance}
-      {@const direction = accountDirection(node.fullName)}
-      <span
-        class="tree-balance num"
-        data-direction={direction}
-        style:color={direction && signedColor(direction)}
-      >
-        {displayBalance(node.balance, node.fullName)}
-      </span>
-    {/if}
-  </div>
-  {#each node.children as child (child.fullName)}
-    {@render treeNode(child)}
-  {/each}
-{/snippet}
-
 <style>
   .section-total {
     margin-left: auto;
     font-weight: var(--weight-semibold);
     font-variant-numeric: tabular-nums;
     font-size: var(--text-base);
-  }
-
-  .tree-section {
-    padding: var(--space-1) 0 var(--space-2);
-  }
-
-  .tree-balance {
-    margin-left: auto;
   }
 
   .net-row {

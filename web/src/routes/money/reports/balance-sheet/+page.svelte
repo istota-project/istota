@@ -4,16 +4,13 @@
   import { latest } from '@minot/ui/ui/latest';
   import { signedDirection } from '@minot/ui/ui/signed';
   import { goto } from '$app/navigation';
-  import { getReport, type AccountRow } from '$lib/money/api';
+  import StatementToolbar from '$lib/components/money/StatementToolbar.svelte';
+  import StatementTree from '$lib/components/money/StatementTree.svelte';
+  import { getAccounts, type AccountRow } from '$lib/money/api';
   import { selectedLedger } from '$lib/money/stores/ledger';
   import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
-  import {
-    buildTree,
-    displayBalance,
-    parseAmount,
-    formatAmount,
-    type AccountNode,
-  } from '$lib/money/utils/accounts';
+  import { accountFilter, showEmptyAccounts } from '$lib/money/stores/accounts';
+  import { parseAmount, formatAmount } from '$lib/money/utils/accounts';
 
   function navigateToAccount(fullName: string) {
     goto(transactionsUrl(fullName, $selectedYear));
@@ -24,9 +21,6 @@
   let assetRows: AccountRow[] = $state([]);
   let liabilityRows: AccountRow[] = $state([]);
   let equityRows: AccountRow[] = $state([]);
-  let assetTree: AccountNode[] = $state([]);
-  let liabilityTree: AccountNode[] = $state([]);
-  let equityTree: AccountNode[] = $state([]);
   let assetsOpen = $state(true);
   let liabilitiesOpen = $state(true);
   let equityOpen = $state(true);
@@ -79,16 +73,16 @@
     loading = true;
     error = '';
     try {
-      const resp = await getReport('balance-sheet', {
+      // With a year, these accounts are their balance at its end (at today
+      // for the current year).
+      const resp = await getAccounts({
         ledger: $selectedLedger || undefined,
+        year: $selectedYear || undefined,
       });
       if (!current()) return;
-      assetRows = resp.results.filter((r) => r.account.startsWith('Assets:'));
-      liabilityRows = resp.results.filter((r) => r.account.startsWith('Liabilities:'));
-      equityRows = resp.results.filter((r) => r.account.startsWith('Equity:'));
-      assetTree = buildTree(assetRows);
-      liabilityTree = buildTree(liabilityRows);
-      equityTree = buildTree(equityRows);
+      assetRows = resp.accounts.filter((r) => r.account.startsWith('Assets:'));
+      liabilityRows = resp.accounts.filter((r) => r.account.startsWith('Liabilities:'));
+      equityRows = resp.accounts.filter((r) => r.account.startsWith('Equity:'));
     } catch (e) {
       if (!current()) return;
       if (e instanceof Error) error = e.message;
@@ -100,12 +94,15 @@
 
   $effect(() => {
     $selectedLedger;
+    $selectedYear;
     loadReport();
   });
 </script>
 
 <LoadState {loading} {error}>
   <div class="report-content">
+    <StatementToolbar />
+
     <div class="net-worth-banner">
       <span class="nw-label">Net worth</span>
       <!-- A net worth of zero is on the positive side. -->
@@ -123,52 +120,39 @@
       {#snippet trailing()}<span class="section-total"
           >{formatAmount(totals.assets, totals.currency)}</span
         >{/snippet}
-      <div class="tree-section">
-        {#each assetTree as node (node.fullName)}
-          {@render treeNode(node)}
-        {/each}
-      </div>
+      <StatementTree
+        rows={assetRows}
+        filter={$accountFilter}
+        showEmpty={$showEmptyAccounts}
+        onSelect={navigateToAccount}
+      />
     </Disclosure>
 
     <Disclosure variant="section" summary="Liabilities" bind:open={liabilitiesOpen}>
       {#snippet trailing()}<span class="section-total"
           >{formatAmount(totals.liabilities, totals.currency)}</span
         >{/snippet}
-      <div class="tree-section">
-        {#each liabilityTree as node (node.fullName)}
-          {@render treeNode(node)}
-        {/each}
-      </div>
+      <StatementTree
+        rows={liabilityRows}
+        filter={$accountFilter}
+        showEmpty={$showEmptyAccounts}
+        onSelect={navigateToAccount}
+      />
     </Disclosure>
 
     <Disclosure variant="section" summary="Equity" bind:open={equityOpen}>
       {#snippet trailing()}<span class="section-total"
           >{formatAmount(totals.equity, totals.currency)}</span
         >{/snippet}
-      <div class="tree-section">
-        {#each equityTree as node (node.fullName)}
-          {@render treeNode(node)}
-        {/each}
-      </div>
+      <StatementTree
+        rows={equityRows}
+        filter={$accountFilter}
+        showEmpty={$showEmptyAccounts}
+        onSelect={navigateToAccount}
+      />
     </Disclosure>
   </div>
 </LoadState>
-
-{#snippet treeNode(node: AccountNode)}
-  <div class="record-row record-row--tree" style="padding-left: {0.75 + node.depth * 1.25}rem">
-    <button
-      class="record-name button-reset"
-      type="button"
-      onclick={() => navigateToAccount(node.fullName)}>{node.name}</button
-    >
-    {#if node.balance}
-      <span class="tree-balance num">{displayBalance(node.balance, node.fullName)}</span>
-    {/if}
-  </div>
-  {#each node.children as child (child.fullName)}
-    {@render treeNode(child)}
-  {/each}
-{/snippet}
 
 <style>
   .net-worth-banner {
@@ -198,13 +182,5 @@
     font-variant-numeric: tabular-nums;
     font-size: var(--text-base);
     color: var(--text-primary);
-  }
-
-  .tree-section {
-    padding: var(--space-1) 0 var(--space-2);
-  }
-
-  .tree-balance {
-    margin-left: auto;
   }
 </style>
