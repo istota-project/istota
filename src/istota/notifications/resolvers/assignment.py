@@ -34,7 +34,8 @@ its title and `PUSH_POINTER` with `_common.pushing_only`, because the alert
 route can be a room.
 
 **The home room's copy.** A notice that delivers (an insert or a reopen) is
-also posted, with its full text (`post_text`), to the assignment's home room
+also posted, with its full text (`post_texts`: markdown in the row, what the
+surface renders in the send), to the assignment's home room
 when `private_replies.own_room_destination` still accepts it: recorded by
 `write_notices(config=)` on the producer's transaction, sent by
 `deliver_notices` after commit. A post that reached the user on Talk, WhatsApp
@@ -54,8 +55,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from . import _common, egress_refused
 
@@ -161,6 +163,65 @@ def _flat(text: object, limit: int = MODEL_TEXT_CHARS) -> str:
     return flatten(str(text or ""))[:limit]
 
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _kept(text: object, limit: int = MODEL_TEXT_CHARS) -> str:
+    """Somebody else's words as written, for a room post: line breaks kept
+    (blank runs collapsed to one), each line trimmed, cut at a word with `…`."""
+    raw = _CONTROL.sub(" ", str(text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\t", " "))
+    lines: list[str] = []
+    for line in raw.split("\n"):
+        line = line.strip()
+        if line or (lines and lines[-1]):
+            lines.append(line)
+    kept = "\n".join(lines).strip()
+    if len(kept) <= limit:
+        return kept
+    cut = kept[:limit]
+    space = max(cut.rfind(" "), cut.rfind("\n"))
+    if space > limit // 2:
+        cut = cut[:space]
+    return cut.rstrip() + "…"
+
+
+# Inline markup anywhere, plus `&` (entities), `#`, and `:` so no scheme
+# (`https:`, `mailto:`) is left for linkify; a backslash before any ASCII
+# punctuation is a CommonMark escape on web (markdown-it) and Talk.
+_MD_INLINE = re.compile(r"([\\`*_\[\]<>~|#&:])")
+_MD_LINE_START = re.compile(r"^([-+=])|^(\d+)([.)])")
+
+
+def _md_escape(text: str) -> str:
+    """`text` inert as markdown: shown as written, with no link, image, list,
+    heading or emphasis of its own. Every `:` and each `//` is escaped, since
+    linkify takes a scheme or a protocol-relative `//host` as a link."""
+    lines = []
+    for line in text.split("\n"):
+        line = _MD_INLINE.sub(r"\\\1", line).replace("//", "/\\/")
+        line = _MD_LINE_START.sub(lambda m: f"\\{m[1]}" if m[1] else f"{m[2]}\\{m[3]}", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _md_words(text: object, limit: int = MODEL_TEXT_CHARS) -> str:
+    return _md_escape(_kept(text, limit))
+
+
+@dataclass(frozen=True)
+class _Style:
+    """How a body treats somebody else's words, and its labels."""
+
+    words: Callable[..., str]
+    label: Callable[[str], str]
+    post: bool
+
+
+_BELL = _Style(words=_flat, label=str, post=False)
+_MARKDOWN = _Style(words=_md_words, label=lambda s: f"**{s}**", post=True)
+_PLAIN = _Style(words=_kept, label=str, post=True)
+
+
 def flat_title(assignment_title: str) -> str:
     """The title as a notice names it: one line, at most 80 characters."""
     return _flat(assignment_title, _TITLE_CHARS)
@@ -200,12 +261,22 @@ def _money(value: float) -> str:
     return f"${value:,.2f}"
 
 
-def _handoff_body(conn, assignment, ref) -> str:
+def _action(conn, assignment, ref):
     from istota.assignments import store
 
-    action = store.get_action(conn, assignment.id, int(ref)) if ref is not None else None
+    return store.get_action(conn, assignment.id, int(ref)) if ref is not None else None
+
+
+def _handoff_body(conn, assignment, ref, style: _Style) -> str:
+    action = _action(conn, assignment, ref)
     if action is None:
         return "A step was handed to you."
+    if style.post:
+        # The due date is in the post's header, and how to act in its last line.
+        parts = [style.words(action.text)]
+        if action.report_spec:
+            parts.append(f"{style.label('Report back:')} {style.words(action.report_spec)}")
+        return "\n\n".join(parts)
     lines = [f"Step: {_flat(action.text)}"]
     if action.report_spec:
         lines.append(f"Report back: {_flat(action.report_spec)}")
@@ -230,7 +301,7 @@ def _last_pause(conn, assignment) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _paused_body(conn, assignment) -> str:
+def _paused_body(conn, assignment, style: _Style) -> str:
     from istota.assignments import store
 
     reason = assignment.state_reason or ""
@@ -240,9 +311,9 @@ def _paused_body(conn, assignment) -> str:
         if detail.get("finish_failed"):
             lines.append("One of its wakes could not be finished.")
         elif detail.get("error"):
-            lines.append(f"Last error: {_flat(detail['error'])}")
+            lines.append(f"{style.label('Last error:')} {style.words(detail['error'])}")
     elif reason == "thrash" and detail.get("target"):
-        lines.append(f"Step: {_flat(detail['target'], 200)}")
+        lines.append(f"{style.label('Step:')} {style.words(detail['target'], 200)}")
     elif reason == "stalled":
         for wake_id in list(detail.get("wake_ids") or [])[:3]:
             try:
@@ -250,19 +321,21 @@ def _paused_body(conn, assignment) -> str:
             except (TypeError, ValueError):
                 wake = None
             if wake is not None and wake.summary:
-                lines.append(f"Wake {wake.seq}: {_flat(wake.summary, _SUMMARY_CHARS)}")
-    return "\n".join(lines)
+                lines.append(
+                    f"{style.label(f'Wake {wake.seq}:')} {style.words(wake.summary, _SUMMARY_CHARS)}"
+                )
+    return ("\n\n" if style.post else "\n").join(lines)
 
 
-def _completion_body(conn, assignment) -> str:
+def _completion_body(conn, assignment, style: _Style) -> str:
     from istota.assignments import store
 
     evidence = store.latest_complete_request(conn, assignment.id)
     lines = ["It reports that its goal is met."]
     if evidence:
-        lines.append(f"Evidence: {_flat(evidence)}")
+        lines.append(f"{style.label('Evidence:')} {style.words(evidence)}")
     lines.append("Confirm it in chat to close the assignment, or say what is missing.")
-    return "\n".join(lines)
+    return ("\n\n" if style.post else "\n").join(lines)
 
 
 def _spend_line(conn, assignment) -> str:
@@ -277,31 +350,76 @@ def _spend_line(conn, assignment) -> str:
     )
 
 
-def _report_body(conn, assignment, ref) -> str:
+def _payload(raw: object) -> dict:
+    try:
+        payload = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _report_payload(conn, assignment, event_id: object) -> dict:
+    if event_id is None:
+        return {}
     row = conn.execute(
         "SELECT payload FROM assignment_events WHERE id = ? AND assignment_id = ? AND kind = 'report'",
-        (int(ref), assignment.id),
-    ).fetchone() if ref is not None else None
-    if row is None:
-        return "A progress report."
-    try:
-        payload = json.loads(row[0] or "{}")
-    except ValueError:
-        payload = {}
-    return _flat(payload.get("text") if isinstance(payload, dict) else "") or "A progress report."
+        (int(event_id), assignment.id),
+    ).fetchone()
+    return _payload(row[0]) if row is not None else {}
 
 
-def body_for(conn: "sqlite3.Connection", assignment, kind: str, ref: object = None) -> str:
+def _handoff_payload(conn, assignment, action_id: int) -> dict:
+    rows = conn.execute(
+        "SELECT payload FROM assignment_events WHERE assignment_id = ? AND kind = 'handoff_created'",
+        (assignment.id,),
+    ).fetchall()
+    for row in rows:
+        payload = _payload(row[0])
+        if payload.get("action_id") == action_id:
+            return payload
+    return {}
+
+
+def _report_body(conn, assignment, ref, style: _Style) -> str:
+    return style.words(_report_payload(conn, assignment, ref).get("text") or "") or "A progress report."
+
+
+def _notice_files(conn, assignment, kind: str, ref: object) -> list[str]:
+    """The files a hand-off or report names, as the wake checked them; a
+    stored name that is not one is left out rather than linked."""
+    from istota.assignments import validators
+
+    if ref is None:
+        return []
     if kind == "handoff":
-        return _handoff_body(conn, assignment, ref)
+        payload = _handoff_payload(conn, assignment, int(ref))
+    elif kind == "report":
+        payload = _report_payload(conn, assignment, ref)
+    else:
+        return []
+    names = []
+    for name in payload.get("files") or []:
+        try:
+            validators.file_parts(name)
+        except validators.InvalidValidator:
+            continue
+        names.append(name)
+    return names
+
+
+def body_for(
+    conn: "sqlite3.Connection", assignment, kind: str, ref: object = None, style: _Style = _BELL,
+) -> str:
+    if kind == "handoff":
+        return _handoff_body(conn, assignment, ref, style)
     if kind == "paused":
-        return _paused_body(conn, assignment)
+        return _paused_body(conn, assignment, style)
     if kind == "completion":
-        return _completion_body(conn, assignment)
+        return _completion_body(conn, assignment, style)
     if kind == "budget_low":
         return _spend_line(conn, assignment) + " Top it up on its page or in chat if it needs more."
     if kind == "report":
-        return _report_body(conn, assignment, ref)
+        return _report_body(conn, assignment, ref, style)
     if kind == "closed":
         return "The assignment is complete. " + _spend_line(conn, assignment)
     raise ValueError(f"not an assignment notice kind: {kind!r}")
@@ -311,18 +429,112 @@ def _heading(assignment) -> str:
     return f"Assignment {assignment.id} · {assignment.slug}"
 
 
-def post_text(conn: "sqlite3.Connection", assignment, kind: str, ref: object, *, weak: bool) -> str:
-    """The home room's copy of a notice: `Assignment <id> · <slug>`, the
-    title, the body (`body_for`, already flattened and capped), and one line
-    on how to act on it, which on a weak surface says only pause works there."""
+#: The row's act line ends with how to answer from the room it is in.
+_POST_REPLY = {
+    "web": "or reply here",
+    "talk": "or reply here",
+    "whatsapp": "or reply on WhatsApp",
+    "sms": "by SMS you can pause it",
+}
+
+
+def _post_header(conn, assignment, kind: str, ref: object, style: _Style) -> str:
+    """One line: the title, the kind, and a hand-off's due date."""
+    title = _kept(" ".join(str(assignment.title or "").split()), _TITLE_CHARS) or "Assignment"
+    if style is _MARKDOWN:
+        title = style.label(_md_escape(title))
+    parts = [title, kind_label(kind)]
+    if kind == "handoff":
+        action = _action(conn, assignment, ref)
+        if action is not None and action.due_at:
+            from datetime import date
+
+            try:
+                due = date.fromisoformat(action.due_at[:10])
+                parts.append(f"due {due.day} {due:%b %Y}")
+            except ValueError:
+                pass
+    return " · ".join(parts)
+
+
+def _md_link(label: str, href: str) -> str:
+    return f"[{_md_escape(label)}]({href})"
+
+
+def _markdown_post(
+    conn, config, assignment, kind: str, ref: object, *,
+    base: str | None, chat_files: bool, reply: str,
+) -> str:
+    """The post as markdown. `base` is where the web app's links start (None:
+    no links); `chat_files` links each named file itself rather than the folder."""
+    from urllib.parse import quote
+
+    if base is None:
+        act = POST_ACT_STRONG
+    else:
+        folder = f"{config.bot_dir_name}/{assignment.dir_relpath}"
+        links = []
+        for name in _notice_files(conn, assignment, kind, ref):
+            if chat_files:
+                href = f"{base}/api/chat/files?path={quote(f'{folder}/{name}', safe='/')}"
+            else:
+                href = f"{base}{folder_href(assignment.id)}"
+            links.append(_md_link(name, href))
+        links.append(_md_link("Open the assignment", f"{base}{assignment_href(assignment.id)}"))
+        act = " · ".join([*links, reply])
     return "\n".join((
-        _heading(assignment),
-        title_for(assignment.title, kind),
+        _post_header(conn, assignment, kind, ref, _MARKDOWN),
         "",
-        body_for(conn, assignment, kind, ref),
+        body_for(conn, assignment, kind, ref, _MARKDOWN),
         "",
-        POST_ACT_WEAK if weak else POST_ACT_STRONG,
+        act,
     ))
+
+
+def _plain_post(conn, assignment, kind: str, ref: object, *, url: str | None, weak: bool) -> str:
+    """The post for a phone chat, which renders no markdown."""
+    if weak:
+        act = POST_ACT_WEAK
+    elif url:
+        act = f"Reply here, or open it: {url}{assignment_href(assignment.id)}"
+    else:
+        act = POST_ACT_STRONG
+    return "\n".join((
+        _post_header(conn, assignment, kind, ref, _PLAIN),
+        "",
+        body_for(conn, assignment, kind, ref, _PLAIN),
+        "",
+        act,
+    ))
+
+
+def post_texts(
+    conn: "sqlite3.Connection", config: "Config", assignment, kind: str, ref: object, surface: str,
+) -> tuple[str, str]:
+    """`(row, sent)` for the home room's copy of a notice.
+
+    The row is what web shows of the room, so it is markdown with the web
+    app's own links, whatever the surface. `sent` is what the surface itself
+    carries: the row on web, markdown with absolute links on Talk (none when
+    the web UI has no public address), plain text on WhatsApp and SMS. The
+    wake's words keep their line breaks and are escaped, never stripped, so
+    nothing a wake wrote becomes a link; the only links are built here.
+    """
+    from istota.rooms.surfaces import assurance
+    from istota.webui.origin import WEB_UI_BASE_PATH, web_ui_url
+
+    reply = _POST_REPLY.get(surface, _POST_REPLY["web"])
+    row = _markdown_post(
+        conn, config, assignment, kind, ref, base=WEB_UI_BASE_PATH, chat_files=True, reply=reply,
+    )
+    if surface == "web":
+        return row, row
+    url = web_ui_url(config)
+    if surface == "talk":
+        return row, _markdown_post(
+            conn, config, assignment, kind, ref, base=url, chat_files=False, reply=reply,
+        )
+    return row, _plain_post(conn, assignment, kind, ref, url=url, weak=assurance(surface) == "weak")
 
 
 # ---------------------------------------------------------------------------
@@ -337,7 +549,7 @@ class NoticeSend:
     raised: "RaiseResult | None"
     #: The home room's row, or None when nothing was posted.
     post: "PrivateDelivery | None" = None
-    #: What the post's surface carries: the row's own body.
+    #: What the post's surface carries (`post_texts`' second half).
     text: str = ""
 
 
@@ -377,19 +589,18 @@ def _post(
     room for this notice; the column is the user's to clear."""
     from istota.relay.requests import write_transaction
     from istota.rooms import private_replies
-    from istota.rooms.surfaces import assurance
 
     try:
         dest = private_replies.own_room_destination(conn, assignment.home_room, assignment.user_id)
         if dest is None:
             return NoticeSend(result)
-        text = post_text(conn, assignment, kind, ref, weak=assurance(dest.surface) == "weak")
+        row, text = post_texts(conn, config, assignment, kind, ref, dest.surface)
         # A savepoint, so a failed post leaves the bell row and the caller's work.
         with write_transaction(conn):
             post = private_replies.deliver_private(
                 conn, config, user_id=assignment.user_id, about_token=assignment.home_room,
                 kind="assignment", reference=f"{result.notification_id}:{result.episode}",
-                body=text,
+                body=row,
             )
     except Exception as exc:
         logger.warning("assignment %s: could not post its %s notice to the home room (%s)",

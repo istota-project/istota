@@ -63,6 +63,10 @@ function estimate(): TaxEstimateResponse {
     annualization_period_months: 3,
     se_income_through: '2026-03-31',
     se_income_in_progress: null,
+    se_income_ledger: 'studio',
+    se_income_available: true,
+    se_income_unavailable_reason: null,
+    se_accounts_uncounted: [],
     se_taxable_fraction: 0.9235,
     state_installment_schedule: [],
     state: '',
@@ -345,6 +349,38 @@ describe('due for the year', () => {
   });
 });
 
+describe('the tax ledger', () => {
+  it('names the ledger SE income comes from, and asks for no other', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue(estimate());
+    render(Page);
+    expect(await screen.findByText('from studio')).toBeTruthy();
+    expect(vi.mocked(getTaxEstimate).mock.calls[0]).toEqual([]);
+  });
+
+  it('says SE income is not counted when no ledger is used for taxes', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      se_income_ledger: null,
+      se_income_available: false,
+      se_income_unavailable_reason: 'no_tax_ledger',
+    });
+    render(Page);
+    expect(await screen.findByText(/No ledger is used for tax calculations/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Choose one under Ledgers' })).toBeTruthy();
+    expect(screen.queryByText('from studio')).toBeNull();
+  });
+
+  it('notes the accounts with postings that no pattern counts', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      se_accounts_uncounted: [{ account: 'Income:Speaking', amount: 300 }],
+    });
+    render(Page);
+    expect(await screen.findByText(/One account in studio/)).toBeTruthy();
+    expect(screen.getByText(/Income:Speaking/)).toBeTruthy();
+  });
+});
+
 describe('SE income period', () => {
   it('shows the current month beside the projection when income is posted', async () => {
     vi.mocked(getTaxEstimate).mockResolvedValue({
@@ -382,7 +418,8 @@ describe('SE income period', () => {
       await screen.findByText(
         (_, element) =>
           element?.classList.contains('breakdown-label') === true &&
-          element.textContent?.replace(/\s+/g, ' ').trim() === `SE income (net, through ${label})`,
+          element.textContent?.replace(/\s+/g, ' ').trim() ===
+            `SE income (net, through ${label}) from studio`,
       ),
     ).toBeTruthy();
     expect(screen.queryByText('SE income (YTD)')).toBeNull();

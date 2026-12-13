@@ -353,8 +353,17 @@ def _rename_rows(
     )
 
 
-def _tax_patterns_matching(conn, old, new) -> list[str]:
-    """Tax patterns that match ``old`` and not ``new``: the estimate loses the account."""
+def _tax_patterns_matching(conn, old, new, renamed: list[str]) -> list[str]:
+    """Tax patterns that match ``old`` and not ``new``: the estimate loses the account.
+
+    The patterns count only in the tax ledger (ISSUE-1296), so a rename in any
+    other ledger loses the estimate nothing.
+    """
+    row = conn.execute(
+        "SELECT ledger FROM ledger_routes WHERE tax_ledger = 1 AND archived_at IS NULL",
+    ).fetchone()
+    if row is None or row["ledger"] not in renamed:
+        return []
     out = []
     for row in conn.execute("SELECT kind, pattern FROM tax_account_patterns ORDER BY kind, pattern"):
         try:
@@ -552,7 +561,9 @@ def _rename_locked(conn, targets, old, new, *, merge, dry_run, also_in, househol
         "files": sorted(str(path) for path in new_texts),
         "rows": rows,
         "also_in_ledgers": also_in,
-        "tax_patterns": _tax_patterns_matching(conn, old, new),
+        "tax_patterns": _tax_patterns_matching(
+            conn, old, new, [t["name"].lower() for t in targets],
+        ),
     }
     if dry_run:
         conn.rollback()

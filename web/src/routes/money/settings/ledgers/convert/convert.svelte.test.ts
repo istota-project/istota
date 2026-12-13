@@ -43,6 +43,7 @@ function ledger(name: string, takes: LedgerSettingsRow['takes']): LedgerSettings
     tag: takes === 'tagged' ? name : '',
     default_contra: '',
     hold_model_routing: true,
+    tax_ledger: false,
     counts: COUNTS,
   };
 }

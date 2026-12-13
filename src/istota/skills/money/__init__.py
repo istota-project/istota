@@ -306,6 +306,23 @@ def cmd_tax_pattern_list(args):  # noqa: ARG001
     _output({"status": "ok", "patterns": config_store.list_tax_patterns(ctx.db_path)})
 
 
+def cmd_tax_accounts(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+    from istota.money.core.tax import se_accounts_view
+
+    name, path, reason = config_store.resolve_tax_ledger(ctx.db_path, ctx.ledgers)
+    if path is None:
+        _output({"status": "error", "error": reason, "ledger": name})
+        return
+    config = config_store.load_tax(ctx.db_path)
+    view = se_accounts_view(path, config, args.year or config.tax_year)
+    _output({"status": "ok", "ledger": name, **view})
+
+
 def cmd_tax_pattern_add(args):
     _, _, ctx, err = _resolve_context()
     if err:
@@ -1701,6 +1718,11 @@ def build_parser():
     )
     tax_pattern_sub = p_tax_pattern.add_subparsers(dest="tax_pattern_action")
     tax_pattern_sub.add_parser("list", help="Show both pattern lists")
+    p_tax_accounts = tax_sub.add_parser(
+        "accounts",
+        help="The tax ledger's accounts each pattern counts, and those none counts",
+    )
+    p_tax_accounts.add_argument("--year", type=int, help="Tax year (default: the configured one)")
     for action, action_help in (("add", "Add a pattern"), ("remove", "Remove a pattern")):
         p_tax_action = tax_pattern_sub.add_parser(action, help=action_help)
         p_tax_action.add_argument("--kind", choices=("se_income", "se_expense"), required=True)
@@ -2344,6 +2366,7 @@ def commands() -> dict:
         "portfolio classify": cmd_portfolio_classify,
         "portfolio unclassify": cmd_portfolio_unclassify,
         "portfolio autoclass": cmd_portfolio_autoclass,
+        "tax accounts": cmd_tax_accounts,
         "tax pattern list": cmd_tax_pattern_list,
         "tax pattern add": cmd_tax_pattern_add,
         "tax pattern remove": cmd_tax_pattern_remove,

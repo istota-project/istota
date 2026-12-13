@@ -23,7 +23,11 @@ with the same locale and is the other half of the same round trip.
 from __future__ import annotations
 
 import ast
+import re
+from collections.abc import Sequence
 from pathlib import Path
+
+import pytest
 
 from tests.support.ascii_locale import run_ascii_locale
 
@@ -36,7 +40,10 @@ LEDGER = (
 )
 
 
-def _text_io_calls(tree: ast.AST) -> list[tuple[int, str]]:
+BINARY_MARKER = re.compile(r"#\s*binary:\s*\S")
+
+
+def _text_io_calls(tree: ast.AST, lines: Sequence[str] = ()) -> list[tuple[int, str]]:
     """Every ``open`` / ``read_text`` / ``write_text`` call in text mode.
 
     Keyed on the call shape rather than on a list of known files, because the
@@ -45,6 +52,11 @@ def _text_io_calls(tree: ast.AST) -> list[tuple[int, str]]:
     sees: a `codecs.open` or an `os.fdopen` would pass it. `os.open` is skipped
     by name, since it returns a descriptor and takes no encoding; the ledger
     append wraps one in an `os.fdopen` that names its own.
+
+    A `.open()` the AST cannot read as binary, a zip member's (`ZipFile.open`
+    refuses `"rb"`), is exempt with `# binary: <reason>` on its own line, read
+    from `lines`. Only an attribute `.open` takes the marker: the builtin can
+    say `"rb"`, and `read_text` / `write_text` are text whatever is written.
     """
     hits = []
     for node in ast.walk(tree):
@@ -68,8 +80,16 @@ def _text_io_calls(tree: ast.AST) -> list[tuple[int, str]]:
             continue
         if name == "open" and _binary_mode(node):
             continue
+        if name == "open" and isinstance(node.func, ast.Attribute) and _marked_binary(
+            lines, node.lineno,
+        ):
+            continue
         hits.append((node.lineno, ast.unparse(node)[:70]))
     return hits
+
+
+def _marked_binary(lines: Sequence[str], lineno: int) -> bool:
+    return 0 < lineno <= len(lines) and BINARY_MARKER.search(lines[lineno - 1]) is not None
 
 
 MODE_CHARS = set("rwxab+t")
@@ -98,11 +118,35 @@ def _binary_mode(node: ast.Call) -> bool:
     )
 
 
+def _hits(source: str) -> list[int]:
+    tree = ast.parse(source)
+    return [lineno for lineno, _ in _text_io_calls(tree, source.splitlines())]
+
+
+class TestTheBinaryMarker:
+    """A `.open()` the AST cannot read as binary, marked as such on its line (ISSUE-1298)."""
+
+    def test_a_marked_attribute_open_is_exempt(self):
+        assert _hits("with archive.open(member) as part:  # binary: zip member\n    pass\n") == []
+
+    @pytest.mark.parametrize("source", [
+        "open(path)  # binary: the builtin takes a mode\n",
+        "path.read_text()  # binary: always text\n",
+        "path.write_text(body)  # binary: always text\n",
+        "archive.open(member)  # binary:\n",
+        "archive.open(member)  # binary\n",
+        "# binary: zip member\narchive.open(member)\n",
+    ])
+    def test_nothing_else_is(self, source):
+        assert _hits(source) != []
+
+
 def test_every_money_text_io_names_its_encoding():
     unpinned = []
     for path in sorted(MONEY_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for lineno, source in _text_io_calls(tree):
+        text = path.read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=str(path))
+        for lineno, source in _text_io_calls(tree, text.splitlines()):
             unpinned.append(f"{path.relative_to(MONEY_SRC.parents[2])}:{lineno}: {source}")
 
     assert unpinned == [], (

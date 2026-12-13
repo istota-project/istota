@@ -41,6 +41,12 @@ def client(ctx: UserContext) -> TestClient:
     return TestClient(app)
 
 
+def _use_tax_ledger(ctx: UserContext, ledger: Path) -> None:
+    """Make `ledger` the user's only ledger and the one taxes read."""
+    ctx.ledgers = [{"name": "main", "path": ledger}]
+    config_store.set_tax_ledger(ctx.db_path, "main", known_ledgers=["main"])
+
+
 class TestStateSetting:
     def test_state_round_trips(self, ctx, client):
         assert client.put(f"{API}/config/tax", json={"state": "CA"}).status_code == 200
@@ -690,7 +696,7 @@ class TestTaxPatterns:
   Income:Consulting -500 USD
   Assets:Bank 500 USD
 ''')
-        monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+        _use_tax_ledger(ctx, ledger)
         monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2026, 10, 30))
         original = {"se_income": ["Income"], "se_expense": ["Expenses:Business"]}
         assert client.put(f"{API}/config/tax/patterns", json=original).status_code == 200
@@ -740,7 +746,7 @@ class TestTaxPatterns:
   Income:Consulting -900 USD
   Assets:Bank 900 USD
 ''')
-        monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+        _use_tax_ledger(ctx, ledger)
         monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2026, 10, 30))
         config_store.save_tax(ctx.db_path, TaxConfig(tax_year=2026, se_expense_accounts=[]))
         config_store.add_tax_pattern(ctx.db_path, "se_income", "Income:Consulting")
@@ -834,7 +840,7 @@ class TestSeIncomeCurrency:
         from datetime import date
         from istota.money import routes
         ledger = _mixed_currency_ledger(ctx, EUR_CLIENT)
-        monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+        _use_tax_ledger(ctx, ledger)
         monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2026, 10, 30))
         config_store.save_tax(ctx.db_path, SCHEDULE_C)
         url = f"{API}/tax/estimate?year=2026&quarter=4"
@@ -884,7 +890,7 @@ def _estimate_on(ctx, monkeypatch, today):
     from istota.money import routes
     ledger = ctx.data_dir / "main.beancount"
     ledger.write_text(IN_PROGRESS_LEDGER)
-    monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+    _use_tax_ledger(ctx, ledger)
     monkeypatch.setattr(routes, "_resolve_today", lambda *_: date.fromisoformat(today))
     config_store.save_tax(ctx.db_path, TaxConfig(
         tax_year=2026,
@@ -1107,7 +1113,7 @@ def _ledger_with_se_income(ctx, monkeypatch, amount=900):
   Income:Consulting -{amount} USD
   Assets:Bank {amount} USD
 ''')
-    monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+    _use_tax_ledger(ctx, ledger)
     monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2026, 10, 30))
 
 
@@ -1422,7 +1428,7 @@ class TestYourOwnBusinessLoss:
         from istota.money import routes
         ledger = ctx.data_dir / "main.beancount"
         ledger.write_text(_LOSS_LEDGER)
-        monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+        _use_tax_ledger(ctx, ledger)
         monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2027, 1, 10))
         config_store.save_tax(ctx.db_path, TaxConfig(
             tax_year=2026, filing_status="mfj",
@@ -1441,7 +1447,7 @@ class TestYourOwnBusinessLoss:
         from istota.money import routes
         ledger = ctx.data_dir / "main.beancount"
         ledger.write_text(_LOSS_LEDGER)
-        monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+        _use_tax_ledger(ctx, ledger)
         monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2026, 4, 10))
         config_store.save_tax(ctx.db_path, TaxConfig(
             tax_year=2026, filing_status="mfj",

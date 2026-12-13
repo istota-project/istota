@@ -230,8 +230,27 @@ def item_file(item: "Item") -> str | None:
     return file if isinstance(file, str) else None
 
 
-def _read(root, dir_parts: tuple[str, ...], leaf: str) -> tuple[bytes | None, str | None]:
-    """`(bytes, None)` or `(None, refusal)`, opened by descriptor from `root`."""
+def file_refusal(config: "Config", assignment: "Assignment", file: object) -> str | None:
+    """Why `file` is not a regular file inside the assignment directory, or None.
+
+    The same walk the checks read through: no link followed at any component.
+    """
+    try:
+        *sub_dirs, leaf = file_parts(file)
+    except InvalidValidator as exc:
+        return str(exc)
+    root = config.workspace_root(assignment.user_id)
+    if root is None:
+        return "no workspace"
+    dir_parts = (config.bot_dir_name, *assignment.dir_relpath.split("/"), *sub_dirs)
+    fd, refusal = _open_leaf(root, dir_parts, leaf)
+    if fd is not None:
+        os.close(fd)
+    return refusal
+
+
+def _open_leaf(root, dir_parts: tuple[str, ...], leaf: str) -> tuple[int | None, str | None]:
+    """`(fd, None)` or `(None, refusal)`, opened by descriptor from `root`. The caller closes the fd."""
     dir_fd = confined.open_dir(root, *dir_parts)
     if dir_fd is None:
         return None, "file missing"
@@ -247,6 +266,14 @@ def _read(root, dir_parts: tuple[str, ...], leaf: str) -> tuple[bytes | None, st
             return None, "not a regular file"
     finally:
         os.close(dir_fd)
+    return fd, None
+
+
+def _read(root, dir_parts: tuple[str, ...], leaf: str) -> tuple[bytes | None, str | None]:
+    """`(bytes, None)` or `(None, refusal)`, opened by descriptor from `root`."""
+    fd, refusal = _open_leaf(root, dir_parts, leaf)
+    if fd is None:
+        return None, refusal
     try:
         chunks: list[bytes] = []
         size = 0

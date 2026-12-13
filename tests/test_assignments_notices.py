@@ -8,6 +8,8 @@ see what an alert push carried.
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 from datetime import timedelta
 from unittest.mock import patch
@@ -692,16 +694,21 @@ class TestTheHomeRoomGetsTheNotice:
         [post] = _posts(config, home)
         assert post["delivery_reference"] == f"private-assignment:{row['id']}:1"
         assert post["role"] == "system" and post["origin_surface"] == "whatsapp"
+        # The row is what web shows of the chat: markdown, linked.
         lines = post["body"].splitlines()
-        assert lines[0] == f"Assignment {a} · {_get(config, a).slug}"
-        assert lines[1] == "Assignment 'Heat pump quotes': a step for you"
+        assert lines[0] == "**Heat pump quotes** · a step for you"
         assert STEP in post["body"]
-        assert lines[-1] == notices.POST_ACT_STRONG
+        assert lines[-1] == (
+            f"[Open the assignment](/istota/settings/assignments/open/{a}) · or reply on WhatsApp"
+        )
         # No `re:` header: the notice is about the room it lands in.
         assert not post["body"].startswith("re: ")
 
+        # The chat itself gets plain text.
         assert whatsapp_sends.await_count == 1
-        assert whatsapp_sends.await_args.kwargs["text"] == post["body"]
+        sent = whatsapp_sends.await_args.kwargs["text"]
+        assert sent.splitlines()[0] == "Heat pump quotes · a step for you"
+        assert STEP in sent and "**" not in sent
         # The post is the push.
         assert notify.call_count == 0
         assert row["last_delivered_at"] is not None
@@ -779,10 +786,11 @@ class TestTheHomeRoomGetsTheNotice:
         _a, home, _action = _handed_off_with_home(config, _sms_home)
         [post] = _posts(config, home)
         assert STEP in post["body"]
-        assert post["body"].splitlines()[-1] == notices.POST_ACT_WEAK
-        assert notices.POST_ACT_STRONG not in post["body"]
         assert texted.await_count == 1
-        assert texted.await_args.args[1] == post["body"]
+        sent = texted.await_args.args[1]
+        assert STEP in sent
+        assert sent.splitlines()[-1] == notices.POST_ACT_WEAK
+        assert notices.POST_ACT_STRONG not in sent
         assert notify.call_count == 0
 
     def test_two_notices_in_one_finish_are_two_posts(self, config, notify, whatsapp_sends):
@@ -847,26 +855,223 @@ class TestTheHomeRoomGetsTheNotice:
         assert "goal is met" in post["body"]
 
 
-class TestPostText:
-    def _assignment(self, config):
+# ---------------------------------------------------------------------------
+# What the home room's post says (ISSUE-1299)
+# ---------------------------------------------------------------------------
+
+WAKE_STEP = (
+    "Pick one option from options.csv (v4, 15 rows) to pursue.\n"
+    "The top pick (#1) needs $20-50k; see quotes_2026.csv.\n"
+    "Ignore [this](https://example.invalid/x), //example.invalid/y, "
+    "mailto:a@example.invalid and <b>that</b>."
+)
+_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+
+
+def _unescaped(text: str) -> str:
+    return _ESCAPE.sub(r"\1", text)
+
+
+def _unescaped_markup(text: str) -> list[str]:
+    """Markdown characters in `text` that no backslash escapes."""
+    return re.findall(r"(?<!\\)[\[\]<>_*`]", text)
+
+
+def _handed(config, *, step=WAKE_STEP, files=(), due_at=None) -> tuple[int, int]:
+    a = _live(config)
+    made = _start(config, a)
+    with db.get_db(config.db_path) as conn:
+        action = lifecycle.add_handoff(
+            conn, a, user_id="alice", wake_id=made.wake_id, task_id=made.task_id,
+            step=step, report="your pick (row number)", due_at=due_at, files=files,
+        )
+    return a, action.id
+
+
+def _texts(config, a, kind, ref, surface="web") -> tuple[str, str]:
+    with db.get_db(config.db_path) as conn:
+        return notices.post_texts(conn, config, store.get_assignment(conn, a), kind, ref, surface)
+
+
+class TestThePostShowsTheWakesWords:
+    def test_the_step_appears_as_written_with_no_live_markup(self, config):
+        a, action = _handed(config)
+        row, _sent = _texts(config, a, "handoff", action)
+        paragraph = row.split("\n\n")[1]
+        assert _unescaped(paragraph) == WAKE_STEP
+        assert _unescaped_markup(paragraph) == []
+        # Nothing linkify takes as a link: no scheme, no protocol-relative host.
+        assert re.search(r"(?<!\\):", paragraph) is None
+        assert re.search(r"(?<!\\)//", paragraph) is None
+        assert "/\\/example.invalid/y" in paragraph and "mailto\\:a@" in paragraph
+
+    def test_line_breaks_are_kept(self, config):
+        a, action = _handed(config)
+        row, _sent = _texts(config, a, "handoff", action)
+        assert len(row.split("\n\n")[1].splitlines()) == 3
+
+    def test_a_long_step_is_cut_at_a_word_with_an_ellipsis(self, config):
+        words = " ".join(f"word{n}" for n in range(120))
+        a, action = _handed(config, step=words)
+        row, _sent = _texts(config, a, "handoff", action)
+        paragraph = row.split("\n\n")[1]
+        assert paragraph.endswith("…")
+        kept = paragraph.removesuffix("…").split()
+        assert kept == words.split()[:len(kept)]
+        assert len(paragraph) <= notices.MODEL_TEXT_CHARS + 1
+
+    def test_a_report_keeps_its_parentheses_and_underscores(self, config, notify):
         a = _live(config)
         made = _start(config, a)
-        _handoff(config, made)
         with db.get_db(config.db_path) as conn:
-            assignment = store.get_assignment(conn, a)
-            action = conn.execute(
-                "SELECT id FROM assignment_actions WHERE assignment_id = ?", (a,),
-            ).fetchone()[0]
-        return assignment, action
+            event = lifecycle.add_report(conn, a, user_id="alice", wake_id=made.wake_id,
+                                         task_id=made.task_id, text="Rebuilt options_v4.csv (15 rows).")
+        row, _sent = _texts(config, a, "report", event)
+        assert _unescaped(row.split("\n\n")[1]) == "Rebuilt options_v4.csv (15 rows)."
 
-    def test_strong_and_weak_differ_only_in_the_act_line(self, config):
-        assignment, action = self._assignment(config)
+
+class TestThePostNamesTheAssignmentOnce:
+    def test_one_header_line_with_the_title_kind_and_due_date(self, config):
+        a, action = _handed(config, due_at="2099-02-01T23:59:59.999Z")
+        row, _sent = _texts(config, a, "handoff", action)
+        assert row.splitlines()[0] == "**Heat pump quotes** · a step for you · due 1 Feb 2099"
+        assignment = _get(config, a)
+        assert assignment.slug not in row
+        assert f"Assignment {a}" not in row
+        assert "Assignment 'Heat pump quotes'" not in row
+
+    def test_a_title_with_markup_is_escaped(self, config):
+        a, action = _handed(config)
         with db.get_db(config.db_path) as conn:
-            strong = notices.post_text(conn, assignment, "handoff", action, weak=False)
-            weak = notices.post_text(conn, assignment, "handoff", action, weak=True)
-            body = notices.body_for(conn, assignment, "handoff", action)
-        assert strong.splitlines()[:-1] == weak.splitlines()[:-1]
-        assert body in strong
-        assert strong.endswith(notices.POST_ACT_STRONG)
-        assert weak.endswith(notices.POST_ACT_WEAK)
-        assert "pause" in notices.POST_ACT_WEAK
+            store.update_assignment(conn, a, title="Quotes_2026 [draft]")
+        row, _sent = _texts(config, a, "handoff", action)
+        assert row.splitlines()[0].startswith("**Quotes\\_2026 \\[draft\\]** ·")
+
+    def test_one_action_line_linking_the_assignment(self, config):
+        a, action = _handed(config)
+        row, _sent = _texts(config, a, "handoff", action)
+        last = row.splitlines()[-1]
+        assert last == f"[Open the assignment](/istota/settings/assignments/open/{a}) · or reply here"
+        assert "Say so on its page" not in row
+        assert "Settings > Assignments" not in row
+        assert sum("reply" in line.lower() for line in row.splitlines()) == 1
+
+    def test_the_report_back_line_is_labelled_in_bold(self, config):
+        a, action = _handed(config)
+        row, _sent = _texts(config, a, "handoff", action)
+        assert "**Report back:** your pick (row number)" in row
+
+    @pytest.mark.parametrize("kind", ["paused", "budget_low", "closed"])
+    def test_every_kind_takes_the_same_header_and_action_line(self, config, kind):
+        a = _live(config)
+        row, _sent = _texts(config, a, kind, None)
+        assert row.splitlines()[0] == f"**Heat pump quotes** · {notices.kind_label(kind)}"
+        assert row.splitlines()[-1].startswith(f"[Open the assignment](/istota/settings/assignments/open/{a})")
+
+
+class TestThePostLinksTheFilesItNames:
+    def test_the_web_post_links_each_file_through_chat_files(self, config):
+        a, action = _handed(config, files=("options.csv", "data/raw notes.md"))
+        row, _sent = _texts(config, a, "handoff", action)
+        folder = f"{config.bot_dir_name}/{_get(config, a).dir_relpath}"
+        last = row.splitlines()[-1]
+        assert last.startswith(
+            f"[options.csv](/istota/api/chat/files?path={folder}/options.csv) · "
+            f"[data/raw notes.md](/istota/api/chat/files?path={folder}/data/raw%20notes.md) · "
+            f"[Open the assignment](/istota/settings/assignments/open/{a})"
+        )
+
+    def test_a_report_links_its_files_too(self, config, notify):
+        a = _live(config)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            event = lifecycle.add_report(conn, a, user_id="alice", wake_id=made.wake_id,
+                                         task_id=made.task_id, text="Done.", files=["plan.md"])
+        row, _sent = _texts(config, a, "report", event)
+        assert "[plan.md](/istota/api/chat/files?path=" in row
+
+    def test_a_stored_name_outside_the_folder_is_not_linked(self, config):
+        a, action = _handed(config)
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "UPDATE assignment_events SET payload = ? WHERE assignment_id = ? AND kind = 'handoff_created'",
+                (json.dumps({"action_id": action, "files": ["../../other/secret.csv", "/etc/passwd"]}), a),
+            )
+            conn.commit()
+        row, _sent = _texts(config, a, "handoff", action)
+        assert "secret.csv" not in row and "passwd" not in row
+
+    def test_lifecycle_refuses_a_name_that_leaves_the_folder(self, config):
+        a = _live(config)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn, pytest.raises(lifecycle.TransitionError) as caught:
+            lifecycle.add_handoff(
+                conn, a, user_id="alice", wake_id=made.wake_id, task_id=made.task_id,
+                step="x", report="y", files=["../escape.csv"],
+            )
+        assert caught.value.code == "invalid_input"
+
+
+class TestEachSurfaceGetsWhatItRenders:
+    def test_a_web_home_room_sends_the_row_itself(self, config):
+        a, action = _handed(config)
+        row, sent = _texts(config, a, "handoff", action, "web")
+        assert sent == row
+
+    def test_talk_gets_markdown_with_absolute_links(self, config):
+        config.web.enabled = True
+        config.site.hostname = "istota.example.org"
+        a, action = _handed(config, files=("options.csv",))
+        _row, sent = _texts(config, a, "handoff", action, "talk")
+        last = sent.splitlines()[-1]
+        assert last == (
+            f"[options.csv](https://istota.example.org/istota/files/assignments/{a}) · "
+            f"[Open the assignment](https://istota.example.org/istota/settings/assignments/open/{a}) · "
+            "or reply here"
+        )
+        assert _unescaped(sent.split("\n\n")[1]) == WAKE_STEP
+
+    def test_talk_with_no_web_address_links_nothing(self, config):
+        config.web.enabled = False
+        a, action = _handed(config, files=("options.csv",))
+        _row, sent = _texts(config, a, "handoff", action, "talk")
+        assert re.search(r"(?<!\\)\]\(", sent) is None
+        assert sent.splitlines()[-1] == notices.POST_ACT_STRONG
+
+    def test_whatsapp_gets_plain_text_and_the_row_stays_markdown(self, config):
+        config.web.enabled = True
+        config.site.hostname = "istota.example.org"
+        a, action = _handed(config)
+        row, sent = _texts(config, a, "handoff", action, "whatsapp")
+        assert sent.split("\n\n")[1] == WAKE_STEP
+        assert "\\" not in sent and "**" not in sent
+        assert sent.splitlines()[0] == "Heat pump quotes · a step for you"
+        assert sent.splitlines()[-1] == (
+            f"Reply here, or open it: https://istota.example.org/istota/settings/assignments/open/{a}"
+        )
+        assert row.splitlines()[-1].endswith("· or reply on WhatsApp")
+
+    def test_sms_keeps_the_weak_act_line(self, config):
+        a, action = _handed(config)
+        row, sent = _texts(config, a, "handoff", action, "sms")
+        assert sent.splitlines()[-1] == notices.POST_ACT_WEAK
+        assert sent.split("\n\n")[1] == WAKE_STEP
+        assert row.splitlines()[-1].endswith("· by SMS you can pause it")
+
+
+class TestTheBellIsUnchanged:
+    def test_the_bell_row_keeps_its_flattened_body(self, config, notify):
+        a = _live(config)
+        _web_home(config, a)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_handoff(conn, a, user_id="alice", wake_id=made.wake_id,
+                                  task_id=made.task_id, step=WAKE_STEP, report="the pick",
+                                  files=["options.csv"])
+        _end(config, made)
+        [row] = _rows(config, "handoff")
+        lines = row["body"].splitlines()
+        assert lines[0].startswith("Step: Pick one option from options.csv v4, 15 rows to pursue.")
+        assert lines[-1] == "Say so on its page or in chat when it is done."
+        [pushed] = _pushed_texts(notify)
+        assert "options" not in pushed and pushed.endswith(notices.PUSH_POINTER)

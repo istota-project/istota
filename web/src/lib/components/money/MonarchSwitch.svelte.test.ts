@@ -65,6 +65,7 @@ const LEDGERS: LedgerSettingsRow[] = [
   tag,
   default_contra: '',
   hold_model_routing: true,
+  tax_ledger: false,
   counts: COUNTS,
 }));
 

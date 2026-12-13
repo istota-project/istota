@@ -1332,6 +1332,13 @@ def _add_tax(sub) -> None:
     prm.add_argument("--pattern", required=True)
     ps.add_parser("list").add_argument("--user", "-u", required=True)
 
+    acc = s.add_parser(
+        "accounts",
+        help="The tax ledger's accounts each SE pattern counts, and those none counts",
+    )
+    acc.add_argument("--user", "-u", required=True)
+    acc.add_argument("--year", type=int, help="Tax year (default: the configured one)")
+
     # Brackets and standard deductions, keyed on the three dimensions they
     # actually have. `rates` keeps the payroll scalars, which are genuinely
     # federal, year-keyed and status-agnostic.
@@ -1375,7 +1382,43 @@ def _tax_dispatch(args, istota_config) -> int:
         return _tax_schedule_dispatch(args, istota_config)
     if a == "pattern":
         return _tax_pattern_dispatch(args, istota_config)
+    if a == "accounts":
+        return _tax_accounts(args, istota_config)
     return _print_error(f"unknown tax action: {a}")
+
+
+_UNAVAILABLE = {
+    "no_tax_ledger": "no ledger is used for tax calculations; set one with "
+                     "`istota money ledgers tax --name NAME`",
+    "tax_ledger_missing": "the tax ledger's file is gone",
+}
+
+
+def _tax_accounts(args, istota_config) -> int:
+    from istota.money.core.tax import se_accounts_view
+
+    ctx = _load_user_ctx(istota_config, args.user)
+    name, path, reason = config_store.resolve_tax_ledger(ctx.db_path, ctx.ledgers)
+    if path is None:
+        return _print_error(_UNAVAILABLE[reason])
+    config = config_store.load_tax(ctx.db_path)
+    year = args.year or config.tax_year
+    view = se_accounts_view(path, config, year)
+    print(f"Tax ledger: {name}, {year}")
+    for kind in ("se_income", "se_expense"):
+        print(f"\n{kind}")
+        for entry in view["patterns"][kind]:
+            print(f"  {entry['pattern']}  {entry['amount']:,.2f}")
+            for account in entry["accounts"]:
+                print(f"    {account['account']}  {account['amount']:,.2f}")
+            if not entry["accounts"]:
+                print("    (matches no account)")
+    print("\nNot counted")
+    for account in view["uncounted"]:
+        print(f"  {account['account']}  {account['amount']:,.2f}")
+    if not view["uncounted"]:
+        print("  (none)")
+    return 0
 
 
 def _tax_schedule_dispatch(args, istota_config) -> int:
@@ -2312,6 +2355,12 @@ def _add_ledgers(sub) -> None:
         arc.add_argument("--user", "-u", required=True)
         arc.add_argument("--name", required=True)
 
+    tax = s.add_parser("tax", help="Set the ledger tax calculations read SE income from")
+    tax.add_argument("--user", "-u", required=True)
+    which = tax.add_mutually_exclusive_group(required=True)
+    which.add_argument("--name", help="The ledger; it moves from any other")
+    which.add_argument("--clear", action="store_true", help="No ledger is the tax ledger")
+
 
 def _ledgers_dispatch(args, istota_config) -> int:
     from istota.money import ledger_files
@@ -2354,6 +2403,18 @@ def _ledgers_dispatch(args, istota_config) -> int:
         except config_store.UnknownLedgerError as exc:
             return _print_error(str(exc))
         _print_state(f"{a}d", f"ledger name={row['ledger']}")
+        return 0
+
+    if a == "tax":
+        try:
+            current = config_store.set_tax_ledger(
+                ctx.db_path, None if args.clear else args.name, known_ledgers=known,
+            )
+        except config_store.UnknownLedgerError as exc:
+            return _print_error(str(exc))
+        except ValueError as exc:
+            return _print_error(str(exc))
+        _print_state("updated", f"tax_ledger={current or '(none)'}")
         return 0
 
     return _print_error(f"unknown ledgers action: {a}")
