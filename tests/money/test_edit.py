@@ -1350,6 +1350,56 @@ class TestRemoveEntry:
         assert ledger.read_bytes() == before
 
 
+class TestMarkedOpens:
+    """An `open` the import writes is marked, and goes again once nothing posts
+    to its account; any other `open` is the user's and stays."""
+
+    def test_a_marked_open_goes_with_the_last_entry_on_its_account(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+        from istota.money.core.ledger import run_bean_check
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_text()
+        new = _entry("imp-3", "fidelity-fullview-csv:3", account="Expenses:Food:Bakery")
+        added = apply_entry_changes(
+            ledger, append=[("fidelity-fullview-csv:3", new)],
+            open_accounts=["Expenses:Food:Bakery", "Assets:Bank:Checking"],
+            open_marker="import",
+        )
+        assert added["opened"] == ["Expenses:Food:Bakery"]
+        assert 'open Expenses:Food:Bakery\n  opened-by: "import"\n' in ledger.read_text()
+
+        removed = apply_entry_changes(ledger, remove=["imp-3"], open_marker="import")
+        assert removed["entries"] == {"imp-3": "removed"}
+        assert removed["closed"] == ["Expenses:Food:Bakery"]
+        assert ledger.read_text() == before
+        assert run_bean_check(ledger)[0]
+
+    def test_a_marked_open_stays_while_another_entry_posts_to_it(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+
+        ledger = _store_ledger(tmp_path)
+        for n in (3, 4):
+            apply_entry_changes(
+                ledger,
+                append=[(f"fidelity-fullview-csv:{n}",
+                         _entry(f"imp-{n}", f"fidelity-fullview-csv:{n}",
+                                account="Expenses:Food:Bakery"))],
+                open_accounts=["Expenses:Food:Bakery"], open_marker="import",
+            )
+        removed = apply_entry_changes(ledger, remove=["imp-3"], open_marker="import")
+        assert removed["closed"] == []
+        assert "open Expenses:Food:Bakery" in ledger.read_text()
+
+    def test_an_unmarked_open_is_never_removed(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+
+        ledger = _store_ledger(tmp_path)
+        removed = apply_entry_changes(ledger, remove=["imp-1"], open_marker="import")
+        assert removed["closed"] == []
+        assert "2024-01-01 open Expenses:Food:Coffee\n" in ledger.read_text()
+
+
 class TestApplyEntryChanges:
     def test_appends_opening_accounts(self, tmp_path):
         from istota.money.core.edit import apply_entry_changes

@@ -736,6 +736,7 @@ def apply_entry_changes(
     append=(),
     open_accounts=(),
     force=(),
+    open_marker: str | None = None,
 ) -> dict:
     """Replace, remove and append whole entries in one checked write.
 
@@ -746,6 +747,9 @@ def apply_entry_changes(
     in the ledger (a crash between the write and the booking row), its id is
     adopted instead and nothing is appended. ``open_accounts`` are the
     accounts the new text posts to; any not opened yet gets an ``open``.
+    With ``open_marker``, an added ``open`` carries that marker, and a marked
+    ``open`` whose account nothing posts to once this change is written goes
+    with it (``closed``). An ``open`` without the marker is never removed.
 
     An entry stamped ``edited:`` is refused (``diverged``), as is an id held
     by more than one entry (``ambiguous``) or by none (``missing``). Those are
@@ -755,10 +759,11 @@ def apply_entry_changes(
     ledger lock, with a backup per touched file, atomic writes, and one
     ``bean-check`` that puts every touched file back byte for byte on failure.
     """
-    from beancount.core.data import Transaction
+    from beancount.core.data import Open, Transaction
 
     from .bean_guard import is_refusal, load_ledger
-    from .ledger import ensure_accounts_open
+    from .ledger import OPENED_BY_KEY, ensure_accounts_open
+    from .transactions import posting_accounts
 
     ledger_path = Path(ledger_path)
     replace = dict(replace or {})
@@ -825,6 +830,33 @@ def apply_entry_changes(
                 appended.append(ref)
                 new_entries.append(text)
 
+        closed: list[str] = []
+        if open_marker and edits:
+            changed = {txn_id for file_edits in edits.values() for txn_id, _ in file_edits.values()}
+            used = set(posting_accounts(new_entries + list(replace.values())))
+            for entry in entries:
+                if isinstance(entry, Transaction):
+                    if entry.meta.get("id") not in changed:
+                        used.update(posting.account for posting in entry.postings)
+                elif not isinstance(entry, Open):
+                    for attr in ("account", "source_account"):
+                        value = getattr(entry, attr, None)
+                        if isinstance(value, str):
+                            used.add(value)
+            for entry in entries:
+                if (
+                    isinstance(entry, Open)
+                    and entry.meta.get(OPENED_BY_KEY) == open_marker
+                    and entry.account not in used
+                    and entry.meta.get("filename") is not None
+                    and entry.meta.get("lineno") is not None
+                ):
+                    key = f"open:{entry.account}"
+                    edits.setdefault(Path(entry.meta["filename"]), {})[
+                        int(entry.meta["lineno"]) - 1
+                    ] = (key, None)
+                    closed.append(entry.account)
+
         snapshots: dict[Path, bytes | None] = {}
         new_texts: dict[Path, str] = {}
         for path, file_edits in edits.items():
@@ -839,9 +871,11 @@ def apply_entry_changes(
                 snapshots[path] = data
                 new_texts[path] = rewritten
 
+        for account in closed:
+            statuses.pop(f"open:{account}", None)
         writes_text = bool(new_entries) or any(s == "replaced" for s in statuses.values())
         opens = (
-            ensure_accounts_open(ledger_path, open_accounts)
+            ensure_accounts_open(ledger_path, open_accounts, marker=open_marker)
             if open_accounts and writes_text else []
         )
         tail = "".join(f"\n{text}\n" for text in opens + new_entries)
@@ -859,8 +893,10 @@ def apply_entry_changes(
             "adopted": adopted,
             "appended": appended,
             "ambiguous_refs": ambiguous_refs,
-            # Each directive is `<date> open <account>`, and an account has no space.
-            "opened": [directive.rsplit(" ", 1)[1] for directive in opens],
+            # Each directive's first line is `<date> open <account>`, and an
+            # account has no space.
+            "opened": [directive.split("\n", 1)[0].rsplit(" ", 1)[1] for directive in opens],
+            "closed": closed,
         }
         if not new_texts:
             return result

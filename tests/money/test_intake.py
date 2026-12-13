@@ -777,6 +777,13 @@ def accounts_of(entry):
     return {posting.account for posting in entry.postings}
 
 
+def entry_text(entry):
+    """An entry as beancount prints it, with no file position."""
+    from beancount.parser import printer
+
+    return printer.format_entry(entry)
+
+
 def check_clean(db_path, *names):
     from istota.money.core.ledger import run_bean_check
 
@@ -1409,7 +1416,11 @@ class TestApplyRule:
         assert stored_row["category_id"] == category["id"]
         assert json.loads(stored_row["rule_ids_json"]) == [rule["id"]]
         assert "uncategorized" not in json.loads(stored_row["review_flags_json"])
-        assert one_entry(db_path, "household", imported["coffee"]) == coffee_before
+        # The entry as written, not its line: the mystery row's account, which
+        # the import opened and nothing posts to now, has its `open` taken back.
+        assert entry_text(one_entry(db_path, "household", imported["coffee"])) == (
+            entry_text(coffee_before)
+        )
         check_clean(db_path, "household")
 
     def test_rows_the_user_classified_are_left_alone(self, db_path, imported):
@@ -1490,6 +1501,17 @@ class TestUndo:
         assert ref(mystery_id) not in imported_entries(db_path, "household")
         assert bookings(db_path, software_id)["studio"]["state"] == "diverged"
         check_clean(db_path, *LEDGERS)
+
+    def test_undo_takes_back_an_account_the_batch_opened(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY, contra="Liabilities:Example:Fresh")
+        ledger_files(db_path)
+        before = ledger_path(db_path, "household").read_bytes()
+        result = import_rows(db_path, tmp_path, [coffee()])
+        text = ledger_path(db_path, "household").read_text()
+        assert 'open Liabilities:Example:Fresh\n  opened-by: "import"\n' in text
+        self.undo(db_path, result.batch_id)
+        assert ledger_path(db_path, "household").read_bytes() == before
+        check_clean(db_path, "household")
 
     def test_a_held_booking_needs_no_ledger_change(self, db_path, tmp_path):
         two_routes(db_path)

@@ -150,14 +150,17 @@ def list_open_accounts(
 
 # The date the shipped template opens its accounts at (data/main.beancount.tmpl).
 OPEN_DATE = "2000-01-01"
+OPENED_BY_KEY = "opened-by"
 
 
-def ensure_accounts_open(ledger_path: Path, accounts) -> list[str]:
+def ensure_accounts_open(ledger_path: Path, accounts, *, marker: str | None = None) -> list[str]:
     """An ``open`` directive for each of ``accounts`` the ledger has not opened.
 
     The caller prepends these to the batch it appends, inside the same
     `append_to_ledger` call, so they land under the same lock as the entries
-    that post to them. It only ever adds: nothing is closed or renamed.
+    that post to them. It only ever adds: nothing is closed or renamed. With
+    ``marker``, each directive carries ``opened-by: "<marker>"``, which is how
+    `edit.apply_entry_changes` later knows the ``open`` was its own to remove.
 
     A ledger that cannot be read at all (missing, or refused by the guard)
     raises rather than answering "nothing is open", which would add a second
@@ -171,7 +174,10 @@ def ensure_accounts_open(ledger_path: Path, accounts) -> list[str]:
         if account in opened:
             continue
         opened.add(account)
-        directives.append(f"{OPEN_DATE} open {account}")
+        directive = f"{OPEN_DATE} open {account}"
+        if marker:
+            directive += f'\n  {OPENED_BY_KEY}: "{marker}"'
+        directives.append(directive)
     return directives
 
 

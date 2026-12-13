@@ -67,6 +67,10 @@ from .transactions import format_beancount_transaction, posting_accounts
 
 logger = logging.getLogger(__name__)
 
+# The `opened-by:` value on an `open` the store writes, so a removal or an undo
+# can take back an account it opened once nothing posts to it.
+OPEN_MARKER = "import"
+
 STAGED_BATCH_MAX_AGE = timedelta(hours=24)
 DUPLICATE_WINDOW_DAYS = 3
 
@@ -1818,6 +1822,7 @@ def _write_ledger(ledger: str, plan: _LedgerPlan, result: BookingResult) -> dict
             remove=list(plan.remove),
             append=[(entry.ref, entry.text) for entry in plan.append],
             open_accounts=posting_accounts(texts),
+            open_marker=OPEN_MARKER,
         )
     except Exception as exc:  # noqa: BLE001 - a per-ledger failure is reported, never raised
         logger.warning(
@@ -1912,7 +1917,7 @@ def _record_outcome(
 
 def _remove_strays(ledger: str, path: Path, strays: list[str], result: BookingResult) -> None:
     try:
-        outcome = ledger_edit.apply_entry_changes(path, remove=strays)
+        outcome = ledger_edit.apply_entry_changes(path, remove=strays, open_marker=OPEN_MARKER)
     except Exception as exc:  # noqa: BLE001 - reported per ledger
         outcome = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
     if outcome["status"] != "ok":
@@ -2727,7 +2732,9 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
     now = _now()
     for ledger, plan in removals.items():
         try:
-            outcome = ledger_edit.apply_entry_changes(paths[ledger], remove=list(plan))
+            outcome = ledger_edit.apply_entry_changes(
+                paths[ledger], remove=list(plan), open_marker=OPEN_MARKER,
+            )
         except Exception as exc:  # noqa: BLE001 - reported per ledger
             logger.warning(
                 "money_intake_undo_failed ledger=%s error=%s", ledger, type(exc).__name__,
@@ -3235,10 +3242,12 @@ def _reset_one(
         if entry is not None:
             outcome = ledger_edit.apply_entry_changes(
                 path, replace={entry_id: entry.text}, force=[entry_id],
-                open_accounts=posting_accounts([entry.text]),
+                open_accounts=posting_accounts([entry.text]), open_marker=OPEN_MARKER,
             )
         else:
-            outcome = ledger_edit.apply_entry_changes(path, remove=[entry_id], force=[entry_id])
+            outcome = ledger_edit.apply_entry_changes(
+                path, remove=[entry_id], force=[entry_id], open_marker=OPEN_MARKER,
+            )
     except Exception as exc:  # noqa: BLE001 - reported per ledger
         result.failed[ledger] = [f"{type(exc).__name__}: {exc}"]
         return None
