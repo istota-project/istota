@@ -45,6 +45,7 @@ const LEDGERS: LedgerSettingsRow[] = ['main', 'studio'].map((name, i) => ({
   tag: '',
   default_contra: '',
   hold_model_routing: true,
+  tax_ledger: false,
   counts: COUNTS,
 }));
 

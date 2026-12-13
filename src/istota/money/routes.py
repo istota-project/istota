@@ -133,6 +133,14 @@ def _tax_inputs_view(config) -> dict:
     }
 
 
+def _tax_ledger(user_ctx: UserContext) -> tuple[str | None, Path | None, str | None]:
+    from istota.money import config_store
+
+    if user_ctx.db_path is None:
+        return None, None, "no_tax_ledger"
+    return config_store.resolve_tax_ledger(user_ctx.db_path, user_ctx.ledgers)
+
+
 def _tax_estimate_answer(
     request: Request,
     username: str,
@@ -142,20 +150,16 @@ def _tax_estimate_answer(
     quarter: int | None,
     year: int | None,
 ):
-    """The estimate from the stored config, with the ledger's SE income as yours.
+    """The estimate from the stored config, with the tax ledger's SE income as yours.
 
-    What both estimate routes answer with. The spouse counts only on a joint
-    return; their stored figures are in ``inputs`` either way.
+    What both estimate routes answer with. SE income comes from the tax ledger
+    alone, whatever ledger the page has selected; ``ledger``, when a client
+    still sends one, must name it. The spouse counts only on a joint return;
+    their stored figures are in ``inputs`` either way.
     """
     from dataclasses import replace
 
-    from istota.money.core.tax import (
-        UnconvertedCurrencyError,
-        annualization_months,
-        estimate_quarterly_tax,
-        payment_quarter_from_date,
-        query_se_income,
-    )
+    from istota.money.core import tax as tax_core
 
     try:
         config = _load_tax_config(user_ctx)
@@ -164,29 +168,47 @@ def _tax_estimate_answer(
     if config is None:
         return JSONResponse({"error": "no tax config"}, status_code=404)
 
+    tax_name, tax_path, unavailable = _tax_ledger(user_ctx)
+    if ledger and (tax_name is None or ledger.lower() != tax_name.lower()):
+        where = f"the {tax_name} ledger" if tax_name else "no ledger"
+        return JSONResponse({
+            "status": "error",
+            "error": f"SE income comes from the tax ledger, which is {where}",
+        }, status_code=400)
+
     tax_year = year or config.tax_year
     today = _resolve_today(request, username)
-    current_quarter = quarter or payment_quarter_from_date(today, tax_year)
-    months = annualization_months(current_quarter, tax_year, today)
+    current_quarter = quarter or tax_core.payment_quarter_from_date(today, tax_year)
+    months = tax_core.annualization_months(current_quarter, tax_year, today)
 
     se_income_ytd = 0.0
     se_income_in_progress = None
-    ledger_path = _resolve_user_ledger(user_ctx, ledger)
-    if ledger_path:
+    uncounted = None
+    if tax_path is not None:
         config_for_query = (
             replace(config, tax_year=tax_year) if tax_year != config.tax_year else config
         )
         try:
-            se_income_ytd = query_se_income(ledger_path, config_for_query, months)
-            se_income_in_progress = _se_income_in_progress(
-                ledger_path, config_for_query, months, today,
-            )
-        except UnconvertedCurrencyError as e:
+            se_income_ytd = tax_core.query_se_income(tax_path, config_for_query, months)
+        except tax_core.UnconvertedCurrencyError as e:
             return JSONResponse({"status": "error", "error": str(e)}, status_code=422)
-        except Exception:
-            pass
+        except Exception as e:
+            # Read as zero income, a failed query looked like no self-employment.
+            logger.warning("money_tax_se_query_failed error=%s", type(e).__name__)
+            return JSONResponse({
+                "status": "error",
+                "error": f"SE income could not be read from the {tax_name} ledger",
+            }, status_code=502)
+        se_income_in_progress = _se_income_in_progress(
+            tax_path, config_for_query, months, today,
+        )
+        try:
+            uncounted = tax_core.se_accounts_view(tax_path, config, tax_year)["uncounted"]
+        except Exception as e:
+            # Informational, like the in-progress line.
+            logger.warning("money_tax_accounts_unread error=%s", type(e).__name__)
 
-    result = estimate_quarterly_tax(
+    result = tax_core.estimate_quarterly_tax(
         you=replace(config.you, se_income_ytd=se_income_ytd),
         spouse=config.spouse if config.filing_status == "mfj" else None,
         federal_estimated_paid=config.federal_estimated_paid,
@@ -207,6 +229,10 @@ def _tax_estimate_answer(
         "status": "ok",
         **result.__dict__,
         "se_income_in_progress": se_income_in_progress,
+        "se_income_ledger": tax_name,
+        "se_income_available": tax_path is not None,
+        "se_income_unavailable_reason": unavailable,
+        "se_accounts_uncounted": uncounted,
         "inputs": _tax_inputs_view(config),
     }
 
@@ -1834,7 +1860,9 @@ async def api_tax_estimate(
     user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    return _tax_estimate_answer(
+    # Parses the tax ledger and runs bean-query subprocesses: off the event loop.
+    return await asyncio.to_thread(
+        _tax_estimate_answer,
         request, user["username"], user_ctx, ledger, quarter=quarter, year=year,
     )
 
@@ -1886,7 +1914,8 @@ async def api_tax_estimate_recalculate(
         )
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
-    return _tax_estimate_answer(
+    return await asyncio.to_thread(
+        _tax_estimate_answer,
         request, user["username"], user_ctx, ledger,
         quarter=body.get("quarter"), year=body.get("year"),
     )
@@ -3020,6 +3049,39 @@ async def api_config_tax_patterns_put(
     return {"status": "ok"}
 
 
+@router.get("/config/tax/accounts")
+async def api_config_tax_accounts(
+    request: Request,
+    year: int | None = Query(None, ge=1900, le=2200),
+    user: dict = Depends(require_auth),
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """The tax ledger's Income and Expenses accounts as the SE patterns count them.
+
+    ``ledger`` is null, with ``reason``, when there is no tax ledger to read.
+    """
+    from istota.money.core.tax import se_accounts_view
+
+    tax_name, tax_path, reason = _tax_ledger(user_ctx)
+    if tax_path is None:
+        return {"status": "ok", "ledger": tax_name if reason == "tax_ledger_missing" else None,
+                "reason": reason}
+    config = _load_tax_config(user_ctx)
+    if config is None:
+        from istota.money.core.models import TaxConfig
+
+        # No patterns stored counts nothing; TaxConfig's own defaults are not stored ones.
+        config = TaxConfig(se_income_accounts=[], se_expense_accounts=[])
+    # The configured tax year, as the CLI and the skill default to.
+    view_year = year or config.tax_year
+    try:
+        view = await asyncio.to_thread(se_accounts_view, tax_path, config, view_year)
+    except Exception as exc:
+        logger.warning("money_tax_accounts_unread error=%s", type(exc).__name__)
+        return _error(f"the {tax_name} ledger could not be read", 502)
+    return {"status": "ok", "ledger": tax_name, "reason": None, **view}
+
+
 @router.get("/config/monarch")
 async def api_config_monarch(user_ctx: UserContext = Depends(get_user_config)):
     from istota.money import config_store
@@ -4139,6 +4201,44 @@ async def api_config_ledgers_unarchive(
     except config_store.UnknownLedgerError as exc:
         return _error(str(exc), 404)
     return {"status": "ok", "ledger": row}
+
+
+@router.put("/config/ledgers/{name}/tax")
+async def api_config_ledgers_tax(
+    name: str,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """``{"enabled": bool}``: whether this ledger is the one taxes read.
+
+    Turning it on moves it from any other ledger; turning it off on a ledger
+    that does not hold it changes nothing.
+    """
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("enabled",))
+    if refused is not None:
+        return refused
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        return _error("enabled is true or false", 400, field="enabled")
+    known = _ledger_keys(user_ctx)
+    if name.strip().lower() not in known:
+        return _error(f"no ledger named {name}", 404)
+    try:
+        if enabled:
+            config_store.set_tax_ledger(user_ctx.db_path, name, known_ledgers=known)
+        elif config_store.get_tax_ledger(user_ctx.db_path) == name.strip().lower():
+            config_store.set_tax_ledger(user_ctx.db_path, None, known_ledgers=known)
+    except config_store.UnknownLedgerError as exc:
+        return _error(str(exc), 404)
+    except ValueError as exc:
+        return _validation_error(exc)
+    return _ledgers_view(user_ctx)
 
 
 def _import_account_view(account: dict, known: set[str]) -> dict:

@@ -12,12 +12,13 @@ vi.mock('@minot/ui/stores/notices', () => ({ notifyError: vi.fn(), notifySuccess
 import Page from './+page.svelte';
 import { notifyError } from '@minot/ui/stores/notices';
 
-const PROBLEM = 'Add at least one pattern, with no blank rows.';
+const PROBLEM = 'Count at least one account, or add a pattern, with no blank rows.';
 
 let patterns = { se_income: ['Income:Consulting'], se_expense: ['Expenses:Business'] };
 let failSave = false;
 let failReload = false;
 let failTotals = false;
+let noTaxLedger = false;
 const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
   const path = url.split('?')[0];
   if (path.endsWith('/config/tax/patterns')) {
@@ -34,27 +35,33 @@ const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     return Response.json({ tax: { tax_year: 2026, filing_status: 'single', state: '' } });
   if (path.endsWith('/config/tax/jurisdictions')) return Response.json({ jurisdictions: [] });
   if (path.endsWith('/config/tax/resolved')) return Response.json(null);
-  // The preview matches the year's postings, not year-end balances.
-  if (path.endsWith('/accounts') && url.includes('year=') && url.includes('year_totals=true')) {
-    if (failTotals) return new Response(JSON.stringify({ error: 'No ledger' }), { status: 404 });
+  // The tax ledger's accounts, whatever ledger the header selects.
+  if (path.endsWith('/config/tax/accounts')) {
+    if (failTotals) return new Response(JSON.stringify({ error: 'No ledger' }), { status: 502 });
+    if (noTaxLedger) return Response.json({ status: 'ok', ledger: null, reason: 'no_tax_ledger' });
+    const row = (account: string, amount: number, posted = true) => ({
+      account,
+      amount,
+      posted,
+      counted_as: [],
+      unconverted: [],
+    });
     return Response.json({
+      status: 'ok',
+      ledger: 'studio',
+      reason: null,
+      year: 2026,
       accounts: [
-        { account: 'Income:Consulting', 'sum(position)': '-900.00 USD' },
-        { account: 'Income:Interest', 'sum(position)': '-100.00 USD' },
-        { account: 'Expenses:Business', 'sum(position)': '50.00 USD' },
-        { account: 'Assets:Bank', 'sum(position)': '850.00 USD' },
+        row('Expenses:Business', 50),
+        row('Income:Consulting', 900),
+        row('Income:Consulting:Retainer', 100),
+        row('Income:Interest', 100),
+        row('Income:Other', 0, false),
       ],
+      patterns: { se_income: [], se_expense: [] },
+      uncounted: [],
     });
   }
-  if (path.endsWith('/accounts'))
-    return Response.json({
-      accounts: [
-        { account: 'Income:Consulting', 'sum(position)': '' },
-        { account: 'Income:Other', 'sum(position)': '' },
-        { account: 'Expenses:Business', 'sum(position)': '' },
-        { account: 'Assets:Bank', 'sum(position)': '' },
-      ],
-    });
   throw new Error(`Unexpected request: ${url}`);
 });
 
@@ -63,6 +70,7 @@ beforeEach(() => {
   failSave = false;
   failReload = false;
   failTotals = false;
+  noTaxLedger = false;
   fetcher.mockClear();
   vi.stubGlobal('fetch', fetcher);
 });
@@ -79,7 +87,7 @@ it('loads, adds and removes patterns and saves both lists through one PUT', asyn
   const input = screen.getByLabelText('SE income pattern 2');
   await fireEvent.focus(input);
   expect(await screen.findByRole('option', { name: 'Income:Other' })).toBeTruthy();
-  expect(screen.queryByRole('option', { name: 'Assets:Bank' })).toBeNull();
+  expect(screen.queryByRole('option', { name: 'Expenses:Business' })).toBeNull();
   await fireEvent.input(input, { target: { value: 'Income:Other' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Remove SE income pattern 1' }));
   await waitFor(() => expect(get(headerSave)?.dirty).toBe(true));
@@ -94,7 +102,7 @@ it('loads, adds and removes patterns and saves both lists through one PUT', asyn
   await waitFor(() => expect(get(headerSave)?.dirty).toBe(false));
 });
 
-it.each(['income', 'expense'])(
+it.each(['income', 'expenses'])(
   'blocks an empty SE %s list without losing dirty state',
   async (kind) => {
     render(Page);
@@ -142,46 +150,83 @@ it('marks a pattern that matches every account', async () => {
   expect(screen.getByText('This matches every account.')).toBeTruthy();
 });
 
-it('previews the accounts each list matches, following unsaved edits', async () => {
+it('lists what each pattern matches in the tax ledger, following unsaved edits', async () => {
   render(Page);
   const input = await screen.findByDisplayValue('Income:Consulting');
-  const income = await screen.findByRole('list', { name: 'SE income matches' });
-  expect(income.textContent).toContain('Income:Consulting');
-  expect(income.textContent).toContain('900.00 USD');
-  expect(income.textContent).not.toContain('-900.00');
+  expect(await screen.findByText('From the studio ledger, with 2026 totals.')).toBeTruthy();
+  const income = await screen.findByRole('list', { name: 'SE income pattern 1 matches' });
+  expect(income.textContent).toContain('Income:Consulting:Retainer');
+  expect(income.textContent).toContain('$900.00');
   expect(income.textContent).not.toContain('Income:Interest');
-  expect(screen.getByRole('list', { name: 'SE expense matches' }).textContent).toContain(
-    '50.00 USD',
+  expect(screen.getByRole('list', { name: 'SE expenses pattern 1 matches' }).textContent).toContain(
+    '$50.00',
   );
 
   await fireEvent.input(input, { target: { value: 'income' } });
   await waitFor(() =>
-    expect(screen.getByRole('list', { name: 'SE income matches' }).textContent).toContain(
+    expect(screen.getByRole('list', { name: 'SE income pattern 1 matches' }).textContent).toContain(
       'Income:Interest',
     ),
   );
 
-  await fireEvent.input(input, { target: { value: 'Income:Nothing' } });
-  expect(await screen.findByText('Matches no account with postings in 2026.')).toBeTruthy();
-
-  await fireEvent.input(input, { target: { value: 'Income:[' } });
-  await waitFor(() => expect(screen.queryByRole('list', { name: 'SE income matches' })).toBeNull());
+  await fireEvent.input(input, { target: { value: 'Consulting' } });
+  expect(await screen.findByText('Matches no account in studio.')).toBeTruthy();
   expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
 });
 
-it('anchors the preview at the start of the account name', async () => {
+it('names the accounts with postings that no pattern counts', async () => {
   render(Page);
-  const input = await screen.findByDisplayValue('Income:Consulting');
-  await fireEvent.input(input, { target: { value: 'Consulting' } });
-  expect(await screen.findByText('Matches no account with postings in 2026.')).toBeTruthy();
+  await screen.findByDisplayValue('Income:Consulting');
+  const notice = await screen.findByText(/Not counted, with postings in 2026/);
+  expect(notice.textContent).toContain('Income:Interest ($100.00)');
+  expect(notice.textContent).not.toContain('Income:Other');
 });
 
-it('leaves the preview out when the totals cannot be read', async () => {
+it('stores an exact pattern for a ticked account, and its subtree on request', async () => {
+  patterns = { se_income: ['Income:Interest'], se_expense: ['Expenses:Business'] };
+  render(Page);
+  const consulting = await screen.findByRole('checkbox', { name: 'Income:Consulting' });
+  await fireEvent.click(consulting);
+  await waitFor(() => expect(get(headerSave)?.dirty).toBe(true));
+  const subtree = await screen.findByRole('checkbox', {
+    name: 'Count the subaccounts of Income:Consulting',
+  });
+  await fireEvent.click(subtree);
+  // Covered by the parent's subtree pattern, so not separately pickable.
+  const retainer = screen.getByRole('checkbox', { name: 'Income:Consulting:Retainer' });
+  expect((retainer as HTMLInputElement).checked).toBe(true);
+  expect((retainer as HTMLInputElement).disabled).toBe(true);
+  await get(headerSave)!.save();
+  expect(patterns.se_income).toEqual(['Income:Interest', '(?-i:Income:Consulting)(?::|$)']);
+});
+
+it('unticking a picked account removes its pattern', async () => {
+  patterns = {
+    se_income: ['(?-i:Income:Consulting)$', 'Income:Interest'],
+    se_expense: ['Expenses:Business'],
+  };
+  render(Page);
+  const consulting = await screen.findByRole('checkbox', { name: 'Income:Consulting' });
+  expect((consulting as HTMLInputElement).checked).toBe(true);
+  await fireEvent.click(consulting);
+  await get(headerSave)!.save();
+  expect(patterns.se_income).toEqual(['Income:Interest']);
+});
+
+it('says so when no ledger is used for tax calculations', async () => {
+  noTaxLedger = true;
+  render(Page);
+  await screen.findByDisplayValue('Income:Consulting');
+  expect(await screen.findByText(/No ledger is used for tax calculations/)).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Choose one under Ledgers' })).toBeTruthy();
+});
+
+it('leaves the account lists out when the tax ledger cannot be read', async () => {
   failTotals = true;
   render(Page);
   await screen.findByDisplayValue('Income:Consulting');
-  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url.includes('year='))).toBe(true));
-  expect(screen.queryByRole('list', { name: 'SE income matches' })).toBeNull();
+  expect(await screen.findByText(/could not be read/)).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'SE income pattern 1 matches' })).toBeNull();
   expect(screen.queryByText(/Matches no account/)).toBeNull();
 });
 

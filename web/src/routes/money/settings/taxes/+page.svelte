@@ -2,10 +2,14 @@
   import { onDestroy, onMount } from 'svelte';
   import { latest } from '@minot/ui/ui/latest';
   import { X } from '@lucide/svelte';
+  import { base } from '$app/paths';
   import {
+    Alert,
     Input,
     Select,
     Card,
+    Checkbox,
+    Disclosure,
     Field,
     Button,
     IconButton,
@@ -14,7 +18,6 @@
     SettingsLayout,
   } from '@minot/ui';
   import { createDraft } from '@minot/ui/ui/draft.svelte';
-  import { selectedLedger } from '$lib/money/stores/ledger';
   import { useHeaderSave } from '@minot/ui/stores/headerSave';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import TaxDisclaimer from '$lib/components/money/TaxDisclaimer.svelte';
@@ -27,7 +30,8 @@
     getTaxSettings,
     getTaxPatterns,
     putTaxPatterns,
-    getAccounts,
+    getTaxAccounts,
+    type TaxAccountsView,
     type TaxPatterns,
     putTaxSchedule,
     putTaxYearRates,
@@ -37,10 +41,9 @@
     type ResolvedRates,
     type TaxJurisdiction,
     type TaxSettings,
-    type AccountRow,
   } from '$lib/money/api';
-  import { displayBalance } from '$lib/money/utils/accounts';
-  import { formatShare, formatWholeDollar } from '$lib/format';
+  import { formatDecimal, formatShare, formatWholeDollar } from '$lib/format';
+  import { accountPattern, parseAccountPattern, patternMatches } from '$lib/money/taxPatterns';
   import { parseNumber } from '@minot/ui/ui/parse';
 
   let settings = $state<TaxSettings | null>(null);
@@ -52,21 +55,25 @@
   let loadError = $state('');
   let saving = $state(false);
   const patterns = createDraft<TaxPatterns>({ se_income: [], se_expense: [] });
-  let accounts = $state<string[]>([]);
-  let yearTotals = $state<AccountRow[] | null>(null);
-  const yearTotalsLoads = latest();
-  onDestroy(() => yearTotalsLoads.dispose());
+  let taxView = $state<TaxAccountsView | null>(null);
+  let taxViewFailed = $state(false);
+  const taxViewLoads = latest();
+  onDestroy(() => taxViewLoads.dispose());
   const PATTERN_KINDS = [
     { kind: 'se_income', label: 'SE income', root: 'Income:' },
-    { kind: 'se_expense', label: 'SE expense', root: 'Expenses:' },
+    { kind: 'se_expense', label: 'SE expenses', root: 'Expenses:' },
   ] as const;
+  type PatternKind = (typeof PATTERN_KINDS)[number]['kind'];
+
   function patternProblem(values: string[]) {
     if (!values.length || values.some((value) => !value.trim())) {
-      return 'Add at least one pattern, with no blank rows.';
+      return 'Count at least one account, or add a pattern, with no blank rows.';
     }
     try {
-      // The server's check is Python's; this catches what a person mistypes.
+      // The server's check is Python's; this catches what a person mistypes. A
+      // picked pattern is valid by construction and not JavaScript everywhere.
       for (const value of values) {
+        if (parseAccountPattern(value.trim())) continue;
         if (new RegExp(`^(?:${value.trim()})`).test('')) return 'This matches every account.';
       }
     } catch {
@@ -74,29 +81,73 @@
     }
     return '';
   }
-  // BQL's `~` ignores case, so the preview has to as well. Call this only on
-  // values patternProblem passed.
-  function matchedAccounts(values: string[]) {
-    const matchers = values.map((value) => new RegExp(`^(?:${value.trim()})`, 'i'));
-    return (yearTotals ?? []).filter((row) => matchers.some((m) => m.test(row.account)));
+
+  let viewAccounts = $derived(taxView && taxView.reason === null ? taxView.accounts : []);
+
+  // Everything below follows the unsaved draft, so a tick shows at once.
+  function matchedAccounts(pattern: string) {
+    return viewAccounts.filter((row) => patternMatches(pattern.trim(), row.account));
   }
 
-  /** The preview is optional; a ledger read must not block editing settings. */
-  async function loadYearTotals() {
-    const current = yearTotalsLoads.next();
-    let rows: AccountRow[] | null = null;
+  function ownPatternIndex(kind: PatternKind, account: string): number {
+    return patterns.value[kind].findIndex(
+      (value) => parseAccountPattern(value.trim())?.account === account,
+    );
+  }
+
+  /** The pattern other than the account's own that counts it, if any. */
+  function coveredBy(kind: PatternKind, account: string): string | null {
+    const own = ownPatternIndex(kind, account);
+    const found = patterns.value[kind].find(
+      (value, index) => index !== own && patternMatches(value.trim(), account),
+    );
+    if (found === undefined) return null;
+    return parseAccountPattern(found.trim())?.account ?? found;
+  }
+
+  function hasSubaccounts(account: string): boolean {
+    return viewAccounts.some((row) => row.account.startsWith(`${account}:`));
+  }
+
+  function setCounted(kind: PatternKind, account: string, counted: boolean) {
+    const own = ownPatternIndex(kind, account);
+    if (counted && own < 0) patterns.value[kind].push(accountPattern(account, false));
+    if (!counted && own >= 0) patterns.value[kind].splice(own, 1);
+  }
+
+  function setSubtree(kind: PatternKind, account: string, subtree: boolean) {
+    const own = ownPatternIndex(kind, account);
+    if (own >= 0) patterns.value[kind][own] = accountPattern(account, subtree);
+  }
+
+  let notCounted = $derived(
+    viewAccounts.filter(
+      (row) =>
+        row.posted &&
+        (row.account.startsWith('Income:') || row.account.startsWith('Expenses:')) &&
+        !PATTERN_KINDS.some(({ kind }) =>
+          patterns.value[kind].some((value) => patternMatches(value.trim(), row.account)),
+        ),
+    ),
+  );
+
+  function fmtAmount(n: number): string {
+    return (n < 0 ? '-$' : '$') + formatDecimal(Math.abs(n));
+  }
+
+  /** The tax ledger's accounts; optional, so a ledger read must not block editing settings. */
+  async function loadTaxView() {
+    const current = taxViewLoads.next();
+    let view: TaxAccountsView | null = null;
     try {
-      const response = await getAccounts({
-        ledger: $selectedLedger || undefined,
-        year: taxYear,
-        yearTotals: true,
-      });
-      rows = response.accounts;
+      view = await getTaxAccounts(taxYear);
     } catch {
-      rows = null;
+      view = null;
     }
     // The year field fires on each keystroke, so an older reply can land last.
-    if (current()) yearTotals = rows;
+    if (!current()) return;
+    taxView = view;
+    taxViewFailed = view === null;
   }
 
   // Only an edited list blocks Save: a ledger with no patterns stored must
@@ -233,7 +284,7 @@
       resolved = rates;
       patterns.reset(p);
       loadError = '';
-      void loadYearTotals();
+      void loadTaxView();
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Failed to load tax settings';
     } finally {
@@ -338,12 +389,6 @@
 
   onMount(() => {
     void load();
-    // Suggestions are optional; a ledger read must not block editing settings.
-    void getAccounts({ ledger: $selectedLedger || undefined })
-      .then((response) => {
-        accounts = response.accounts.map((row) => row.account);
-      })
-      .catch(() => {});
   });
 
   const PAYROLL_FIELDS = [
@@ -392,7 +437,7 @@
           if (Number.isFinite(v) && v > 1900) {
             editSettings({ tax_year: v });
             reloadResolved();
-            void loadYearTotals();
+            void loadTaxView();
           }
         }}
       />
@@ -486,8 +531,29 @@
 
   <Card
     title="Accounts counted as self-employment"
-    description="Each pattern is a regular expression anchored at the start of the account name, so Income:Consulting includes its subaccounts. Net SE income is the matched income minus the matched expenses."
+    description="Net SE income is the counted income less the counted expenses, read from the ledger used for tax calculations."
   >
+    {#if taxView && taxView.reason !== null}
+      <Alert appearance="inline" variant="warn">
+        {#if taxView.reason === 'tax_ledger_missing'}
+          The tax ledger, {taxView.ledger}, has no file any more.
+        {:else}
+          No ledger is used for tax calculations, so the estimate counts no self-employment income.
+        {/if}
+        <a href="{base}/money/settings/ledgers">Choose one under Ledgers</a>
+      </Alert>
+    {:else if taxViewFailed}
+      <p class="caption">The tax ledger could not be read, so its accounts are not listed.</p>
+    {:else if taxView}
+      <p class="caption">From the {taxView.ledger} ledger, with {taxView.year} totals.</p>
+      {#if notCounted.length}
+        <Alert appearance="inline" variant="warn">
+          Not counted, with postings in {taxView.year}:
+          {notCounted.map((row) => `${row.account} (${fmtAmount(row.amount)})`).join(', ')}. Tick
+          them below if they are self-employment.
+        </Alert>
+      {/if}
+    {/if}
     <FormStack disabled={saving}>
       {#each PATTERN_KINDS as { kind, label, root } (kind)}
         <Field
@@ -498,54 +564,100 @@
             ? 'None set, so the estimate counts none.'
             : undefined}
         >
-          <div class="vstack" style:--vstack-gap="var(--space-2)">
-            {#each patterns.value[kind] as _, index (index)}
-              <div class="pattern-row">
-                <AutocompleteInput
-                  ariaLabel={`${label} pattern ${index + 1}`}
-                  bind:value={patterns.value[kind][index]}
-                  options={accounts.filter((account) => account.startsWith(root))}
-                  monospace
-                />
-                <IconButton
-                  icon={X}
-                  size="sm"
-                  danger
-                  label={`Remove ${label} pattern ${index + 1}`}
-                  onclick={() => {
-                    patterns.value[kind].splice(index, 1);
-                  }}
-                />
-              </div>
-            {/each}
-            <div>
-              <Button
-                variant="secondary"
-                size="sm"
-                onclick={() => {
-                  patterns.value[kind].push('');
-                }}>Add {label} pattern</Button
-              >
-            </div>
-            {#if yearTotals && patterns.value[kind].length && !patternProblem(patterns.value[kind])}
-              {@const matched = matchedAccounts(patterns.value[kind])}
-              {#if matched.length}
-                <p class="caption">Matches these accounts, with their {taxYear} totals:</p>
-                <ul class="list-reset pattern-matches" aria-label={`${label} matches`}>
-                  {#each matched as row (row.account)}
-                    <li class="caption">
-                      <span class="pattern-match-account">{row.account}</span>
-                      <span>{displayBalance(row['sum(position)'], row.account)}</span>
-                    </li>
-                  {/each}
-                </ul>
-              {:else}
-                <p class="caption">Matches no account with postings in {taxYear}.</p>
+          <ul class="list-reset account-picks" aria-label={`${label} accounts`}>
+            {#each viewAccounts.filter((row) => row.account.startsWith(root)) as row (row.account)}
+              {@const own = ownPatternIndex(kind, row.account)}
+              {@const cover = coveredBy(kind, row.account)}
+              <li class="account-pick">
+                <div class="account-pick-choice">
+                  <Checkbox
+                    label={row.account}
+                    checked={own >= 0 || !!cover}
+                    disabled={!!cover && own < 0}
+                    description={cover && own < 0 ? `Counted by ${cover}` : undefined}
+                    onchange={(checked: boolean) => setCounted(kind, row.account, checked)}
+                  />
+                  {#if own >= 0 && hasSubaccounts(row.account)}
+                    <Checkbox
+                      label="With its subaccounts"
+                      tone="muted"
+                      ariaLabel={`Count the subaccounts of ${row.account}`}
+                      checked={!!parseAccountPattern(patterns.value[kind][own].trim())?.subtree}
+                      onchange={(checked: boolean) => setSubtree(kind, row.account, checked)}
+                    />
+                  {/if}
+                </div>
+                <span class="num caption">{fmtAmount(row.amount)}</span>
+              </li>
+            {:else}
+              {#if taxView && taxView.reason === null}
+                <li class="caption">No {root.slice(0, -1)} accounts in this ledger.</li>
               {/if}
-            {/if}
-          </div>
+            {/each}
+          </ul>
         </Field>
       {/each}
+      <Disclosure summary="Advanced: patterns">
+        <p class="caption">
+          Each pattern is a regular expression anchored at the start of the account name, read
+          without case, so <code>Income:Consulting</code> also counts its subaccounts. A ticked account
+          is stored as an exact pattern.
+        </p>
+        {#each PATTERN_KINDS as { kind, label, root } (kind)}
+          <Field {label} wide>
+            <div class="vstack" style:--vstack-gap="var(--space-2)">
+              {#each patterns.value[kind] as value, index (index)}
+                {@const matched = matchedAccounts(value)}
+                <div class="pattern-row">
+                  <AutocompleteInput
+                    ariaLabel={`${label} pattern ${index + 1}`}
+                    bind:value={patterns.value[kind][index]}
+                    options={viewAccounts
+                      .map((row) => row.account)
+                      .filter((account) => account.startsWith(root))}
+                    monospace
+                  />
+                  <IconButton
+                    icon={X}
+                    size="sm"
+                    danger
+                    label={`Remove ${label} pattern ${index + 1}`}
+                    onclick={() => {
+                      patterns.value[kind].splice(index, 1);
+                    }}
+                  />
+                </div>
+                {#if taxView && taxView.reason === null && value.trim()}
+                  {#if matched.length}
+                    <ul
+                      class="list-reset pattern-matches"
+                      aria-label={`${label} pattern ${index + 1} matches`}
+                    >
+                      {#each matched as row (row.account)}
+                        <li class="caption">
+                          <span class="pattern-match-account">{row.account}</span>
+                          <span class="num">{fmtAmount(row.amount)}</span>
+                        </li>
+                      {/each}
+                    </ul>
+                  {:else}
+                    <p class="caption">Matches no account in {taxView.ledger}.</p>
+                  {/if}
+                {/if}
+              {/each}
+              <div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onclick={() => {
+                    patterns.value[kind].push('');
+                  }}>Add {label} pattern</Button
+                >
+              </div>
+            </div>
+          </Field>
+        {/each}
+      </Disclosure>
     </FormStack>
   </Card>
 
@@ -620,6 +732,22 @@
     grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-2);
     align-items: center;
+  }
+
+  .account-pick {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--space-2);
+    padding-block: var(--space-1);
+  }
+
+  .account-pick-choice {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .pattern-matches li {
