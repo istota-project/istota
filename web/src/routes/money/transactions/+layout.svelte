@@ -220,15 +220,13 @@
         count={accounts.length}
         onclick={() => (sidebarOpen = !sidebarOpen)}
       />
-      <span class="txn-year">
-        <Select
-          value={selectedYearValue}
-          options={yearOptions}
-          onValueChange={(v) => selectedYear.set(v === '' ? 0 : Number(v))}
-          ariaLabel="Year"
-          minChars={4}
-        />
-      </span>
+      <Select
+        value={selectedYearValue}
+        options={yearOptions}
+        onValueChange={(v) => selectedYear.set(v === '' ? 0 : Number(v))}
+        ariaLabel="Year"
+        minChars={4}
+      />
       {#snippet searchIcon()}<Icon icon={Search} size="sm" />{/snippet}
       <Input
         type="search"
@@ -310,13 +308,6 @@
     .txn-tool-label {
       display: none;
     }
-  }
-
-  /* Select's trigger may shrink, but its label is floored at `minChars`, so
-     in a tight row the chevron was pushed out of the field's border. */
-  .txn-year {
-    display: flex;
-    flex: none;
   }
 
   .txn-body {
