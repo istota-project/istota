@@ -601,7 +601,7 @@ def cmd_handoff(ctx: _Ctx, args) -> dict:
             raise Refusal("invalid_input", message) from None
     action = lifecycle.add_handoff(
         ctx.conn, assignment.id, **_wake_ids(ctx, found), step=args.step, report=args.report,
-        due_at=due_at,
+        due_at=due_at, files=_checked_files(ctx, assignment, args.file),
     )
     return _state_result(
         ctx, assignment,
@@ -610,11 +610,25 @@ def cmd_handoff(ctx: _Ctx, args) -> dict:
     )
 
 
+def _checked_files(ctx: _Ctx, assignment, names) -> list[str]:
+    """Each `--file`, refused unless it is a regular file inside the assignment directory."""
+    from istota.assignments import validators
+
+    for name in names or ():
+        refusal = validators.file_refusal(ctx.config, assignment, name)
+        if refusal is not None:
+            raise Refusal("invalid_input", f"--file {name!r}: {refusal}")
+    return list(names or ())
+
+
 def cmd_report(ctx: _Ctx, args) -> dict:
     from istota.assignments import lifecycle
 
     found, assignment = _require_wake(ctx, args.assignment)
-    event_id = lifecycle.add_report(ctx.conn, assignment.id, **_wake_ids(ctx, found), text=args.text)
+    event_id = lifecycle.add_report(
+        ctx.conn, assignment.id, **_wake_ids(ctx, found), text=args.text,
+        files=_checked_files(ctx, assignment, args.file),
+    )
     return _state_result(ctx, assignment, event_id=event_id)
 
 
@@ -673,6 +687,15 @@ def _add_charter_options(parser: argparse.ArgumentParser, *, required: bool) -> 
     parser.add_argument("--per-wake-turns", dest="per_wake_turns", type=int)
     parser.add_argument("--model")
     parser.add_argument("--effort")
+
+
+def _add_notice_file(parser: argparse.ArgumentParser) -> None:
+    host_path(
+        parser, "--file", mode=NOT_A_PATH, action="append", metavar="NAME",
+        note="a name below the assignment directory; the handler opens it through "
+             "validators.file_refusal, from the workspace root with no link followed",
+        help="A file in the assignment's folder the notice links to; repeatable",
+    )
 
 
 def _add_wake_assignment(parser: argparse.ArgumentParser) -> None:
@@ -771,6 +794,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("words", nargs="+", metavar="STEP")
     p.add_argument("--report", required=True)
     p.add_argument("--due", help="YYYY-MM-DD, or an ISO 8601 time")
+    _add_notice_file(p)
     _add_wake_assignment(p)
 
     p = sub.add_parser("next", help="A wake says when the assignment wakes next")
@@ -783,6 +807,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("report", help="A wake tells the user about a milestone")
     p.add_argument("text")
+    _add_notice_file(p)
     _add_wake_assignment(p)
 
     p = sub.add_parser("attempt", help="A wake records what it tried")

@@ -102,6 +102,31 @@ def _text(value: object, field: str, limit: int = NOTE_MAX_CHARS) -> str:
     return text
 
 
+#: Files one hand-off or report may name.
+MAX_NOTICE_FILES = 5
+
+
+def _files(files) -> list[str]:
+    """Names inside the assignment directory, de-duplicated in order.
+
+    Shape only: the caller has already checked each one exists, since no file
+    is opened under the writer lock.
+    """
+    from istota.assignments import validators
+
+    names: list[str] = []
+    for name in files or ():
+        try:
+            validators.file_parts(name)
+        except validators.InvalidValidator as exc:
+            raise TransitionError("invalid_input", str(exc)) from None
+        if name not in names:
+            names.append(name)
+    if len(names) > MAX_NOTICE_FILES:
+        raise TransitionError("invalid_input", f"name at most {MAX_NOTICE_FILES} files")
+    return names
+
+
 def _charter_error(exc: charter.CharterError) -> TransitionError:
     return TransitionError(exc.code, exc.message)
 
@@ -1004,14 +1029,18 @@ def add_handoff(
     step: object,
     report: object,
     due_at: str | None = None,
+    files=(),
 ) -> store.Action:
     """An open hand-off the wake gives the user, with what to report back.
 
     The `handoff_created` audit row (actor `assignment`, the wake's id, the
-    action id) is what the notice for it hangs off.
+    action id, and `files` when it names any) is what the notice for it
+    hangs off.
     """
     clean_step = _text(step, "the step", STEP_MAX_CHARS)
     clean_report = _text(report, "what to report back", STEP_MAX_CHARS)
+    named = _files(files)
+    extra = {"files": named} if named else {}
     with write_transaction(conn):
         assignment, wake = _open_wake_of(
             conn, assignment_id, user_id=user_id, wake_id=wake_id, task_id=task_id,
@@ -1023,17 +1052,19 @@ def add_handoff(
         )
         store.insert_event(
             conn, assignment_id, kind="handoff_created", actor="assignment", wake_id=wake.id,
-            payload={"action_id": action_id},
+            payload={"action_id": action_id, **extra},
         )
         return store.get_action(conn, assignment_id, action_id)
 
 
 def add_report(
     conn: sqlite3.Connection, assignment_id: int, *, user_id: str, wake_id: int, task_id: int,
-    text: object,
+    text: object, files=(),
 ) -> int:
     """A milestone the wake reports: a `report` audit row, which the user's notice reads."""
     clean = _text(text, "the report")
+    named = _files(files)
+    extra = {"files": named} if named else {}
     with write_transaction(conn):
         assignment, wake = _open_wake_of(
             conn, assignment_id, user_id=user_id, wake_id=wake_id, task_id=task_id,
@@ -1041,7 +1072,7 @@ def add_report(
         _require_live(assignment, "report on")
         return store.insert_event(
             conn, assignment_id, kind="report", actor="assignment", wake_id=wake.id,
-            payload={"text": clean},
+            payload={"text": clean, **extra},
         )
 
 

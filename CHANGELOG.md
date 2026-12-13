@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Assignment notices in the home room read as the wake wrote them.** Parentheses, underscores and line breaks are kept instead of stripped, the post names the assignment once, and its one last line links to the assignment's page and to the files a wake names with `--file` on `handoff` or `report`. The bell and pushes are unchanged.
 - **Money's Transactions toolbar fits on a phone again.** The year picker keeps its arrow inside the field at every width, Import and Review show only their icons below 768px (Review keeps its count), and the filter keeps room to read its placeholder, moving to a line of its own when the row is too narrow.
 - A rule preview now counts every stored transaction the rule matches, not only those among the newest 500, and both the rule preview and the assistant's import preview can page through every row instead of stopping at the first 10 or 20. The settings page's live preview still reads the newest 500 and now says so.
 - **Deleting the old Monarch profiles after the switch to the store no longer stops the daily sync.** It used to remove the daily sync job without a word, so new Monarch transactions stopped arriving. The switch to the store also picks the first ledger as the one that takes everything, as the import page does, instead of refusing when no ledger is named household.
