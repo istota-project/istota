@@ -12097,10 +12097,12 @@ const handlers: MockHandler[] = [
       account: string;
       position: string;
       id: string;
+      tags: string[];
     }
     const transactions: Txn[] = [
       {
         id: 'mock-1',
+        tags: ['household'],
         date: '2026-05-28',
         flag: '*',
         payee: 'Whole Foods',
@@ -12110,6 +12112,7 @@ const handlers: MockHandler[] = [
       },
       {
         id: 'mock-2',
+        tags: [],
         date: '2026-05-28',
         flag: '*',
         payee: 'Acme Corp',
@@ -12119,6 +12122,7 @@ const handlers: MockHandler[] = [
       },
       {
         id: 'mock-3',
+        tags: ['business', 'trip-2026'],
         date: '2026-05-26',
         flag: '*',
         payee: 'Shell',
@@ -12128,6 +12132,7 @@ const handlers: MockHandler[] = [
       },
       {
         id: 'mock-4',
+        tags: [],
         date: '2026-05-24',
         flag: '*',
         payee: 'Netflix',
@@ -12137,6 +12142,7 @@ const handlers: MockHandler[] = [
       },
       {
         id: 'mock-5',
+        tags: [],
         date: '2026-05-22',
         flag: '*',
         payee: 'Transfer',
@@ -12146,6 +12152,7 @@ const handlers: MockHandler[] = [
       },
       {
         id: 'mock-6',
+        tags: ['business'],
         date: '2026-05-20',
         flag: '*',
         payee: 'Cafe Luna',
@@ -13041,7 +13048,9 @@ const handlers: MockHandler[] = [
           rows = rows.filter((t) => t.account === exact || t.account.startsWith(`${exact}:`));
         }
         const filter = q.get('filter');
-        if (filter) {
+        if (filter?.startsWith('#')) {
+          rows = rows.filter((t) => t.tags.includes(filter.slice(1)));
+        } else if (filter) {
           const f = filter.toLowerCase();
           rows = rows.filter(
             (t) => t.payee.toLowerCase().includes(f) || t.narration.toLowerCase().includes(f),

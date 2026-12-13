@@ -90,6 +90,7 @@ beforeEach(() => {
         account: 'Expenses:Food:Groceries',
         position: '12.50 USD',
         imported_id: 41,
+        tags: ['business', 'trip-2026'],
       },
       {
         id: 'entry-2',
@@ -180,6 +181,22 @@ describe('transactions review entry points', () => {
     expect(await screen.findByRole('dialog', { name: 'Edit transaction' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'Edit ledger entry…' })).toBeNull();
     expect(getImportedTransaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('transaction tags', () => {
+  it("shows an entry's tags after its narration, and none on an untagged entry", async () => {
+    mount();
+    const tagged = (await screen.findByText('Corner Grocer')).closest('.record-row') as HTMLElement;
+    const main = tagged.querySelector('.txn-main') as HTMLElement;
+    expect(Array.from(main.children, (child) => child.textContent?.trim())).toEqual([
+      'Corner Grocer',
+      'Food › Groceries',
+      'business',
+      'trip-2026',
+    ]);
+    const untagged = screen.getByText('Hand entry').closest('.record-row') as HTMLElement;
+    expect(untagged.querySelectorAll('.txn-tag')).toHaveLength(0);
   });
 });
 

@@ -66,6 +66,8 @@ export interface TransactionRow {
   imported_id?: number | null;
   /** The invoice this entry's credit paid, or null. */
   paid_invoice?: string | null;
+  /** The entry's beancount tags, without the `#`. */
+  tags?: string[];
 }
 
 export interface TransactionsResponse {

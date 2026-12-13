@@ -26,6 +26,7 @@
   import { accountDirection, displayBalance } from '$lib/money/utils/accounts';
   import { signedColor } from '@minot/ui/ui/signed';
   import {
+    Badge,
     EmptyState,
     KebabMenu,
     LoadState,
@@ -368,6 +369,9 @@
               {#if txn.paid_invoice}
                 <span class="txn-narration">Paid {txn.paid_invoice}</span>
               {/if}
+              {#each txn.tags ?? [] as tag (tag)}
+                <Badge size="sm" tone="subtle" uppercase={false} class="txn-tag">{tag}</Badge>
+              {/each}
             </div>
             <button
               class="txn-account button-reset caption"
@@ -472,11 +476,19 @@
     flex: 1;
     min-width: 0;
     display: flex;
+    align-items: center;
     gap: var(--space-2);
     overflow: hidden;
   }
 
+  /* The narration gives up width first, so the payee and tags stay readable. */
+  .txn-main :global(.txn-tag) {
+    flex-shrink: 0;
+  }
+
   .txn-payee {
+    flex-shrink: 0;
+    max-width: 50%;
     font-weight: var(--weight-medium);
     white-space: nowrap;
     overflow: hidden;
