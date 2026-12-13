@@ -186,6 +186,23 @@ class TestTheRun:
         assert again.method == "layout"
         assert again.account_hint == "Example Bank ...0042"
 
+    def test_a_pending_workbook_is_read_from_its_stored_bytes(self, config, scripted, tmp_path):
+        conversion_id = _pending(config, sf.checking_xlsx(), kind=convert.XLSX)
+        convert_requests.queue_conversion(config, "alice", conversion_id)
+        scripted["completer"] = Scripted(layout_reply(sf.xlsx_layout()))
+        _run_gate(config)
+        row = _conversion(config, conversion_id)
+        assert (row["state"], row["method"]) == ("done", "model_layout")
+        assert row["source_blob"] is None
+        assert row["signature"] == layouts.signature("xlsx", sf.CHECKING_HEADER)
+        assert json.loads(row["checks_json"])["rows"] == 5
+        with get_db(_db_path(config)) as conn:
+            store.stage_conversion(conn, conversion_id, account="Example Bank ...0042")
+            path = tmp_path / "December.xlsx"
+            path.write_bytes(sf.checking_xlsx())
+            again = convert.convert_deterministic(conn, path, convert.XLSX)
+        assert again is not None and again.method == "layout"
+
     def test_two_bad_answers_fail_the_conversion(self, config, scripted):
         conversion_id = _pending(config, _checking())
         convert_requests.queue_conversion(config, "alice", conversion_id)

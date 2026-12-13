@@ -1930,7 +1930,7 @@ def build_parser():
     p_if = sub.add_parser(
         "import-file",
         help="Import a standard CSV, a Fidelity Full View export, an OFX or QFX statement, or "
-             "a CSV whose layout is saved: previews without --yes, imports with it",
+             "a CSV or XLSX file whose layout is saved: previews without --yes, imports with it",
     )
     host_path(p_if, "file", mode=READ, help="The exported statement file")
     p_if.add_argument("--source", help="Importer name (detected from the header when absent)")

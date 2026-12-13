@@ -108,10 +108,12 @@ class LayoutError(ValueError):
 @dataclass(frozen=True)
 class TextFile:
     """A decoded delimited file: the encoding it was read with, the delimiter
-    detected, and the text."""
+    detected, and the text. `sheet` is a spreadsheet's rows written out as
+    CSV (`xlsx.read_xlsx`): its delimiter is fixed, not the file's."""
     encoding: str
     delimiter: str
     text: str
+    sheet: bool = False
 
 
 @dataclass(frozen=True)
@@ -295,6 +297,13 @@ def signature(delimiter: str, header: list[str]) -> str:
     """What a saved layout is found by: the delimiter and the header's cells."""
     cells = [cell.strip().lower() for cell in header]
     return hashlib.sha256(json.dumps([delimiter, cells]).encode("utf-8")).hexdigest()
+
+
+def file_signature(text_file: TextFile, delimiter: str, header: list[str]) -> str:
+    """The signature a file's layout is saved under. A spreadsheet's stands in
+    `xlsx` for the delimiter, so a CSV export with the same header, whose
+    dates and amounts are written differently, keeps a layout of its own."""
+    return signature("xlsx" if text_file.sheet else delimiter, header)
 
 
 def resolve_column(header: list[str], name: str) -> int | None:

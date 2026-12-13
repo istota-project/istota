@@ -435,7 +435,7 @@ def retry(ctx, batch_id: int) -> dict:
 #
 # A dropped file a store source reads is staged as it is. Anything else
 # becomes a conversion (`core/conversion/store.py`): converted here when code
-# alone can read it (OFX, a delimited file with a saved layout), else handed
+# alone can read it (OFX, a delimited or XLSX file with a saved layout), else handed
 # to the daemon's model with its bytes. `receive` and `stage_conversion` write
 # no ledger, so neither takes the import lock.
 # -----------------------------------------------------------------------------
@@ -486,7 +486,7 @@ def _needs_model(*, conversion_off: bool) -> NeedsModel:
     )
     return NeedsModel(
         f"{why}. Without it Istota reads a standard CSV, an OFX or QFX file, a Fidelity Full "
-        "View export, or a CSV whose layout was saved on the Import page. Write the "
+        "View export, or a CSV or XLSX file whose layout was saved on the Import page. Write the "
         f"transactions as a standard CSV (columns {required}; optional {optional}; a negative "
         "amount is money leaving the account) and import that.",
         standard_csv.COLUMNS,

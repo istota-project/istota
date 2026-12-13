@@ -1,14 +1,16 @@
 """Where a dropped file goes, and the conversions that need no model.
 
 `classify_file` names a file's kind: `native` (a source `intake.stage_file`
-reads as it is), `pdf`, `ofx`, `delimited` or `unknown`. `convert_deterministic`
-converts what code alone can: an OFX or QFX statement, and a delimited file
-whose header signature has a saved layout. It answers None when the file needs
-the model, and raises `ConversionError` for a file nothing can read.
-`convert_with_model` is the daemon's half for such a file
-(`money/convert_requests.py`): for a delimited file the model writes a layout
-and code reads the rows with it; for a PDF the model transcribes rows from
-the page text and code checks each against its page (`transcribe.check_rows`).
+reads as it is), `pdf`, `ofx`, `xlsx`, `delimited` or `unknown`.
+`convert_deterministic` converts what code alone can: an OFX or QFX
+statement, and a delimited file or XLSX workbook whose header signature has a
+saved layout. It answers None when the file needs the model, and raises
+`ConversionError` for a file nothing can read. `convert_with_model` is the
+daemon's half for such a file (`money/convert_requests.py`): for a delimited
+file or a workbook the model writes a layout and code reads the rows with it;
+for a PDF the model transcribes rows from the page text and code checks each
+against its page (`transcribe.check_rows`). A workbook's first sheet becomes
+delimited text (`xlsx.read_xlsx`) before either path sees it.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from typing import Callable
 from istota.money.core import intake
 from istota.money.core.importers import detect_source, ofx
 
-from . import layouts, pdf_text, store, transcribe
+from . import layouts, pdf_text, store, transcribe, xlsx
 from .result import ConversionError, ConvertResult, failed_share
 
 NATIVE = "native"
@@ -34,7 +36,7 @@ DELIMITED = "delimited"
 XLSX = "xlsx"
 UNKNOWN = "unknown"
 
-UNREADABLE = "Not a file Istota can read: export the statement as CSV, OFX or PDF."
+UNREADABLE = "Not a file Istota can read: export the statement as CSV, XLSX, OFX or PDF."
 NO_TRANSACTIONS = "No transactions found in the file"
 NONE_GROUNDED = (
     "None of the transactions read from this PDF could be found on its pages. "
@@ -62,6 +64,8 @@ def classify_file(path: Path | str) -> str:
         return NATIVE
     if data[:_HEAD_BYTES].startswith(b"%PDF-"):
         return PDF
+    if xlsx.detect_xlsx(data):
+        return XLSX
     if ofx.detect_ofx(path):
         return OFX
     if layouts.sniff_text(data) is not None:
@@ -87,11 +91,12 @@ def _saved_layout(
     """The saved layout for this file's header, set to where the header is now.
 
     The detected delimiter is tried first, then the others, since the model
-    may have read the file with a delimiter `csv.Sniffer` did not pick.
+    may have read the file with a delimiter `csv.Sniffer` did not pick. A
+    spreadsheet's delimiter is fixed, so it alone is tried.
     """
-    candidates = [text_file.delimiter] + [
-        d for d in layouts.DELIMITERS if d != text_file.delimiter
-    ]
+    candidates = [text_file.delimiter]
+    if not text_file.sheet:
+        candidates += [d for d in layouts.DELIMITERS if d != text_file.delimiter]
     for delimiter in candidates:
         try:
             head = layouts.read_records(text_file.text, delimiter, layouts.HEAD_RECORDS)
@@ -102,7 +107,7 @@ def _saved_layout(
         if header_line is None:
             continue
         header = records[header_line - 1]
-        saved = store.find_layout(conn, layouts.signature(delimiter, header))
+        saved = store.find_layout(conn, layouts.file_signature(text_file, delimiter, header))
         if saved is None:
             continue
         try:
@@ -115,10 +120,18 @@ def _saved_layout(
     return None
 
 
-def _convert_delimited(conn: sqlite3.Connection, path: Path) -> ConvertResult | None:
-    text_file = layouts.sniff_text(_read(path))
+def _text_file(data: bytes, kind: str) -> layouts.TextFile:
+    if kind == XLSX:
+        return xlsx.read_xlsx(data)
+    text_file = layouts.sniff_text(data)
     if text_file is None:
         raise ConversionError(UNREADABLE, reason="unreadable")
+    return text_file
+
+
+def _convert_delimited(
+    conn: sqlite3.Connection, text_file: layouts.TextFile,
+) -> ConvertResult | None:
     found = _saved_layout(conn, text_file)
     if found is None:
         return None
@@ -145,13 +158,13 @@ def convert_deterministic(
 ) -> ConvertResult | None:
     """Convert with code alone, or None when the file needs the model."""
     path = Path(path)
-    if kind == DELIMITED:
-        return _convert_delimited(conn, path)
+    if kind in (DELIMITED, XLSX):
+        return _convert_delimited(conn, _text_file(_read(path), kind))
     if kind == OFX:
         result = ofx.parse_ofx(path)
         require_transactions(result)
         return result
-    if kind in (PDF, XLSX):
+    if kind == PDF:
         return None
     if kind == NATIVE:
         raise ValueError("a native file is staged as it is, not converted")
@@ -159,11 +172,8 @@ def convert_deterministic(
 
 
 def _delimited_with_model(
-    data: bytes, completer: Callable[[str], str | None],
+    text_file: layouts.TextFile, completer: Callable[[str], str | None],
 ) -> ConvertResult:
-    text_file = layouts.sniff_text(data)
-    if text_file is None:
-        raise ConversionError(UNREADABLE, reason="unreadable")
     inferred = transcribe.infer_layout(text_file, completer)
     result = inferred.result
     require_transactions(result)
@@ -233,8 +243,8 @@ def convert_with_model(
     staging directory the caller owns. Raises `ConversionError` with a
     message safe to show.
     """
-    if kind == DELIMITED:
-        return _delimited_with_model(data, completer)
+    if kind in (DELIMITED, XLSX):
+        return _delimited_with_model(_text_file(data, kind), completer)
     if kind == PDF:
         if pdf is None:
             raise ValueError("a PDF conversion needs PdfSettings")

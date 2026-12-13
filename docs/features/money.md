@@ -148,9 +148,10 @@ Transactions → Import takes any statement file. A Full View export or a standa
 
 - **An OFX or QFX file** is read directly. Its account is suggested from the bank's name and the last four digits of the account number.
 - **A bank's own CSV or TSV** is read with a layout: a short description of which column holds the date, how dates are written, how the amount is signed and where the rows end. The first time Istota sees a bank's header, the model writes the layout from the header and a sample of rows, and code then reads every row with it, so the model never writes an amount or a date. Staging saves the layout under that header, with the account you picked, and the next export from the same bank converts with no model call. Saved layouts can be renamed or deleted.
+- **An XLSX spreadsheet** is read the same way, from its first sheet: dates and numbers come from the cells themselves, and a layout saved for a bank's spreadsheet is kept apart from one saved for its CSV export.
 - **A PDF statement with a text layer** is read by the model page by page. A row is kept only when its amount is printed on the page it came from, and the opening and closing balances, when the model finds them, are checked against the sum of the rows. A scanned PDF is refused.
 
-Files that need the model wait for the daemon, which runs the conversion with `[money] statement_model`; with `[money] statement_conversion = false` they are refused. A converted file can be downloaded as a standard CSV, edited and imported again. `istota money import-file` and the assistant call no model: they convert an OFX file or a CSV with a saved layout and take the account with `--account`, and refuse anything else with the standard CSV's columns.
+Files that need the model wait for the daemon, which runs the conversion with `[money] statement_model`; with `[money] statement_conversion = false` they are refused. A converted file can be downloaded as a standard CSV, edited and imported again. `istota money import-file` and the assistant call no model: they convert an OFX file or a CSV or XLSX file with a saved layout and take the account with `--account`, and refuse anything else with the standard CSV's columns.
 
 ```bash
 istota money import-file -u USER statement.qfx --account "Example Card 4821"   # preview only

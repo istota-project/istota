@@ -4,7 +4,8 @@ Delimited exports in the dialects banks write: title lines above the header,
 semicolons and decimal commas, split debit and credit columns, a type column
 carrying the sign, footer rows, a running balance. Each dialect comes with the
 layout that reads it, as the model would write it. OFX statements come as one
-tree rendered either as 1.x SGML or as 2.x XML. Every bank, merchant,
+tree rendered either as 1.x SGML or as 2.x XML, and the checking export also
+comes as an XLSX workbook built with `openpyxl`. Every bank, merchant,
 account and figure here is invented; a real statement never goes into the
 repository.
 """
@@ -15,7 +16,7 @@ import csv
 import io
 import json
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -569,3 +570,47 @@ def bank_summary(**overrides) -> dict:
     }
     summary.update(overrides)
     return summary
+
+
+# -- XLSX: the checking account as a workbook, real date and number cells ----
+
+
+def checking_xlsx(
+    lines: list[Line] | None = None,
+    *,
+    title: tuple[str, ...] = CHECKING_TITLE,
+    before: list[list] | None = None,
+) -> bytes:
+    """The checking export as a workbook's first sheet: dates as date cells,
+    amounts and balances as numbers. `before` puts a sheet ahead of it, to
+    show that the first sheet is the one read."""
+    from openpyxl import Workbook
+
+    lines = sample_lines() if lines is None else lines
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Transactions"
+    for text in title:
+        sheet.append([text] if text else [])
+    sheet.append(CHECKING_HEADER)
+    for line in lines:
+        sheet.append([
+            datetime(line.date.year, line.date.month, line.date.day),
+            line.description,
+            float(line.amount),
+            float(line.balance) if line.balance is not None else None,
+        ])
+    if before is not None:
+        first = workbook.create_sheet("Notes", 0)
+        for row in before:
+            first.append(row)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def xlsx_layout(header_line: int = 4, **overrides) -> dict:
+    """The layout for `checking_xlsx`: ISO dates and plain numbers, as the
+    sheet's cells are written out."""
+    overrides.setdefault("date", {"column": "Date", "format": "%Y-%m-%d"})
+    return checking_layout(header_line, **overrides)

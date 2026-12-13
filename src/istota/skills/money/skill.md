@@ -92,7 +92,7 @@ istota-skill money monarch-profiles add --name business --ledger business [--loo
 istota-skill money monarch-profiles update --name business [--ledger ...] [--lookback-days N] [--default-account ...] [--include-tag TAG] [--drop-include-tag TAG]
 istota-skill money monarch-profiles remove --name business
 
-# Import a standard CSV, a Fidelity Full View export, an OFX or QFX file, or a CSV with a saved layout: previews without --yes, imports with it
+# Import a standard CSV, a Fidelity Full View export, an OFX or QFX file, or a CSV or XLSX file with a saved layout: previews without --yes, imports with it
 istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv|standard-csv] [--account "Example Card 4821"] [--map "ACCOUNT=Liabilities:Card"] [--limit N] [--offset N] [--yes]
 
 # Imported transactions waiting for review: the web Review page's actions
@@ -228,9 +228,9 @@ The other actions are the web Review page's, with the same results. Each bulk ve
 
 ### The standard CSV
 
-Any other bank or card statement goes in as a standard CSV. Two kinds import without one: an OFX or QFX file, and a bank CSV whose layout the user saved on the web Import page. `import-file` converts those itself and needs `--account` when the file does not name its account; the refusal carries an `account_hint` (for example `Example Bank …4821`), and the account must be spelled the same way every month. The preview's `conversion_checks` has the row count, date range, totals and any warnings; show them with the preview.
+Any other bank or card statement goes in as a standard CSV. Two kinds import without one: an OFX or QFX file, and a bank CSV or XLSX spreadsheet whose layout the user saved on the web Import page. `import-file` converts those itself and needs `--account` when the file does not name its account; the refusal carries an `account_hint` (for example `Example Bank …4821`), and the account must be spelled the same way every month. The preview's `conversion_checks` has the row count, date range, totals and any warnings; show them with the preview.
 
-For anything else (a PDF, a bank's own CSV with no saved layout), `import-file` refuses with "needs the model" and lists the standard CSV's `columns`. Read the statement yourself, write each transaction as one row of a standard CSV in the user's workspace, and run `import-file` on that file. Copy every date, amount and description from the statement exactly; never estimate or round one.
+For anything else (a PDF, a bank's own CSV or XLSX file with no saved layout), `import-file` refuses with "needs the model" and lists the standard CSV's `columns`. Read the statement yourself, write each transaction as one row of a standard CSV in the user's workspace, and run `import-file` on that file. Copy every date, amount and description from the statement exactly; never estimate or round one.
 
 The file is UTF-8, comma-separated, with quotes around any cell holding a comma, a quote or a line break (a quote inside is written twice). The first line is the header; columns may come in any order.
 

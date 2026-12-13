@@ -182,7 +182,12 @@ def layout_prompt(text_file: layouts.TextFile, header_guess: int | None) -> str:
         lines.append(_line(number, cells))
         previous = number
     found = [
-        f"Detected delimiter: {_DELIMITER_NAMES[text_file.delimiter]}.",
+        (
+            "The file is a spreadsheet's first sheet, written out with a comma "
+            "delimiter; use \",\"."
+            if text_file.sheet
+            else f"Detected delimiter: {_DELIMITER_NAMES[text_file.delimiter]}."
+        ),
         (
             f"The header looks like line {header_guess}."
             if header_guess is not None else "No header line was found by code."
@@ -231,6 +236,8 @@ def parse_layout_reply(text: str, text_file: layouts.TextFile) -> LayoutReply:
     if not isinstance(data, dict):
         raise layouts.LayoutError("The layout is not an object")
     data = {**data, "encoding": text_file.encoding}
+    if text_file.sheet:
+        data["delimiter"] = text_file.delimiter
     structure = layouts.validate_layout(data, None)
     header = header_at(text_file, structure.delimiter, structure.header_line)
     layout = layouts.validate_layout(data, header)
@@ -302,7 +309,7 @@ def infer_layout(
             layout=parsed.layout,
             label=parsed.label,
             account_hint=parsed.account_hint,
-            signature=layouts.signature(parsed.layout.delimiter, parsed.header),
+            signature=layouts.file_signature(text_file, parsed.layout.delimiter, parsed.header),
             result=result,
         )
     if not answered:

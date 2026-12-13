@@ -1225,6 +1225,50 @@ class TestReceive:
         assert (conversion["state"], conversion["kind"]) == ("pending", "delimited")
         assert convert_requests.pending_users(framework) == ["alice"]
 
+    def test_a_workbook_with_no_saved_layout_goes_to_the_model(self, ctx, converting, framework):
+        from istota.money import convert_requests
+
+        from . import statement_files as sf
+
+        data = sf.checking_xlsx()
+        conversion = drop(converting, data, "Checking.xlsx").json()["conversion"]
+        assert (conversion["state"], conversion["kind"]) == ("pending", "xlsx")
+        (stored_row,) = conversion_rows(ctx)
+        assert stored_row["source_blob"] == data
+        assert convert_requests.pending_users(framework) == ["alice"]
+
+    def test_a_workbook_with_a_saved_layout_answers_a_done_conversion(self, ctx, converting):
+        from istota.money.core.conversion import layouts
+        from istota.money.core.conversion import store as conversion_store
+
+        from . import statement_files as sf
+
+        layout = layouts.validate_layout(sf.xlsx_layout(), sf.CHECKING_HEADER)
+        with get_db(ctx.db_path) as conn:
+            conversion_store.save_layout(
+                conn, signature=layouts.signature("xlsx", sf.CHECKING_HEADER),
+                label="Example Bank checking XLSX", layout=layout, account=CHECKING,
+            )
+        resp = drop(converting, sf.checking_xlsx(), "Checking.xlsx")
+        assert resp.status_code == 200, resp.text
+        conversion = resp.json()["conversion"]
+        assert (conversion["state"], conversion["method"], conversion["kind"]) == (
+            "done", "layout", "xlsx",
+        )
+        assert conversion["checks"]["rows"] == 5
+
+    def test_a_broken_workbook_is_422_and_keeps_nothing(self, ctx, converting):
+        import io
+        import zipfile
+
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.writestr("xl/workbook.xml", "not a workbook")
+        resp = drop(converting, out.getvalue(), "Checking.xlsx")
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["error"].startswith("This spreadsheet could not be read")
+        assert conversion_rows(ctx) == []
+
     def test_conversion_switched_off_refuses_and_keeps_nothing(self, ctx, framework):
         framework.money.statement_conversion = False
         resp = drop(TestClient(_app(ctx, framework)), PDF_BYTES, "November.pdf")
