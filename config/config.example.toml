@@ -682,6 +682,17 @@ celebration = ["🎉"]
 # classifier_timeout_seconds = 60.0
 # Rows one run sends; the rest wait for the next run.
 # classifier_max_rows = 400
+# Let the model convert an uploaded statement that no parser or saved layout
+# reads. For a CSV it sends the first 20 lines and up to 30 sampled rows, cells
+# cut to 80 characters, to the model provider chat already uses, and gets back
+# a description of the columns that code then applies to every row. Off, only
+# standard CSV, OFX and files with a saved layout convert.
+# statement_conversion = true
+# statement_model = "general"
+# Seconds one conversion call may take.
+# statement_timeout_seconds = 120.0
+# The longest PDF statement accepted, in pages.
+# statement_max_pages = 30
 
 [logging]
 # Log level: INFO (default) or DEBUG (verbose)
