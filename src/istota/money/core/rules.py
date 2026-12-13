@@ -1380,6 +1380,14 @@ def _booked(book: Mapping[tuple[str, str], str], ledger_key: str, slot: str) -> 
     return account
 
 
+def _is_inflow(txn) -> bool:
+    """Money coming in: a positive amount. A missing or non-numeric amount is not."""
+    try:
+        return float(getattr(txn, "amount", 0) or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def book_accounts(
     cls: Classification,
     txn: NormalizedTransaction,
@@ -1406,11 +1414,12 @@ def book_accounts(
         if category is not None:
             posting = account_for(category, ledger)
         else:
+            inflow = _is_inflow(txn)
             source_category = getattr(txn, "category", "")
             if isinstance(source_category, str) and source_category:
-                posting = uncategorized_account(source_category)
+                posting = uncategorized_account(source_category, inflow=inflow)
             else:
-                posting = "Expenses:Uncategorized"
+                posting = "Income:Uncategorized" if inflow else "Expenses:Uncategorized"
     contra = _booked(cls.book, ledger_key, "contra")
     if contra is None:
         contra = fallback_contra

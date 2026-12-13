@@ -1573,6 +1573,18 @@ class TestBookAccounts:
             "Expenses:Biz"
         )
 
+    def test_money_coming_in_with_no_category_is_income(self):
+        """A paycheck no rule knows is not an expense: the fallback follows the
+        sign, so an inflow books to Income and an outflow to Expenses."""
+        notes = [{"type": "notes", "notes": "x"}]
+        pay = mktxn(category="Example Paychecks", amount=2500.00)
+        assert self._book(notes, txn=pay)[0] == "Income:Uncategorized:ExamplePaychecks"
+        assert self._book(notes, txn=mktxn(category="", amount=40.00))[0] == (
+            "Income:Uncategorized"
+        )
+        spend = mktxn(category="Example Paychecks", amount=-12.50)
+        assert self._book(notes, txn=spend)[0] == "Expenses:Uncategorized:ExamplePaychecks"
+
     def test_a_missing_category_falls_back_to_uncategorized(self):
         assert self._book([{"type": "category", "category_id": 99}], categories={4: mkcategory(4)})[0] == (
             uncategorized_account("Software")

@@ -156,15 +156,18 @@ def account_component(name: str) -> str:
     return slug
 
 
-def uncategorized_account(category: str) -> str:
+def uncategorized_account(category: str, *, inflow: bool = False) -> str:
     """The account a category with no mapping posts to.
 
     Always suffixed, including for an empty category — `account_component`
     slugs that to `Unknown`. A source that gave no category at all posts to the
-    bare `Expenses:Uncategorized`, but that is the callers' own `else` arm in
-    `importers/__init__`, not this function.
+    bare `Expenses:Uncategorized` (`Income:Uncategorized` for money coming in),
+    but that is the callers' own `else` arm, not this function. ``inflow``
+    puts money coming in under Income, so a paycheck no rule knows is not an
+    expense.
     """
-    return f"Expenses:Uncategorized:{account_component(category)}"
+    root = "Income" if inflow else "Expenses"
+    return f"{root}:Uncategorized:{account_component(category)}"
 
 
 def lookup_mapping(
