@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { base } from '$app/paths';
-  import { Button, EmptyState, LoadState, Select } from '@minot/ui';
+  import { Button, ConfirmDialog, EmptyState, LoadState, Select } from '@minot/ui';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { latest } from '@minot/ui/ui/latest';
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
@@ -20,9 +20,11 @@
     getTransactionRules,
     leaveImportedOutOf,
     classifyImportsAgain,
+    previewResetImportedTransaction,
     reclassifyImportedTransaction,
     resetImportedTransaction,
     type BookingResult,
+    type ResetPreview,
     type Category,
     type DuplicateDecision,
     type ImportAccount,
@@ -37,7 +39,7 @@
     otherLedgerNames,
     unmappedSourceAccounts,
   } from '$lib/money/importAccounts';
-  import { ruleDraftFromRow } from '$lib/money/review';
+  import { resetLine, ruleDraftFromRow } from '$lib/money/review';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import ReviewList from '$lib/components/money/ReviewList.svelte';
   import RuleApplyOffer from '$lib/components/money/RuleApplyOffer.svelte';
@@ -258,11 +260,38 @@
     );
   }
 
-  function reset(row: ImportedTransaction, to: 'ledger' | 'rules') {
+  // Reset the ledger entry asks first, with what it would write per ledger:
+  // it books from the row's classification, which may not be the edit's.
+  let resetting: { row: ImportedTransaction; preview: ResetPreview } | null = $state(null);
+  let resetOpen = $state(false);
+
+  async function reset(row: ImportedTransaction, to: 'ledger' | 'rules') {
+    if (to === 'rules') {
+      void run(
+        [row.id],
+        async () => (await resetImportedTransaction(row.id, to)).booking,
+        'Classified it by the rules again',
+      );
+      return;
+    }
+    busy = [...busy, row.id];
+    try {
+      resetting = { row, preview: await previewResetImportedTransaction(row.id) };
+      resetOpen = true;
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : 'Could not read the ledger entry', NOTICE);
+    } finally {
+      busy = busy.filter((id) => id !== row.id);
+    }
+  }
+
+  function confirmReset() {
+    if (!resetting) return;
+    const { row } = resetting;
     void run(
       [row.id],
-      async () => (await resetImportedTransaction(row.id, to)).booking,
-      to === 'ledger' ? 'Rewrote the ledger entry' : 'Classified it by the rules again',
+      async () => (await resetImportedTransaction(row.id, 'ledger')).booking,
+      'Rewrote the ledger entry',
     );
   }
 
@@ -427,6 +456,41 @@
 
 <RuleApplyOffer rule={offering} onClose={offerClosed} />
 
+<ConfirmDialog
+  bind:open={resetOpen}
+  title="Reset the ledger entry"
+  confirmLabel="Reset"
+  confirmVariant="danger"
+  confirmDisabled={!!resetting?.preview.blocked}
+  onConfirm={confirmReset}
+  onCancel={() => (resetting = null)}
+  width="40rem"
+>
+  {#snippet body()}
+    {#if resetting}
+      <div class="vstack reset-body">
+        <p>
+          Reset discards the hand edit and books {resetting.row.payee || resetting.row.description} again
+          from its category and tags.
+        </p>
+        {#if resetting.preview.blocked === 'possible_duplicate'}
+          <p>Decide whether it is a duplicate first; Reset changes nothing until then.</p>
+        {:else if resetting.preview.blocked === 'unmapped_account'}
+          <p>Map its account first; Reset changes nothing until then.</p>
+        {:else if resetting.preview.blocked === 'undoing'}
+          <p>Its import is being undone, so Reset changes nothing.</p>
+        {/if}
+        {#each resetting.preview.ledgers as item (item.ledger)}
+          <div class="vstack reset-ledger">
+            <p>{resetLine(item)}</p>
+            {#if item.entry}<pre class="reset-entry">{item.entry}</pre>{/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {/snippet}
+</ConfirmDialog>
+
 <style>
   .review-frame {
     display: flex;
@@ -443,5 +507,27 @@
 
   .unmapped {
     --vstack-gap: var(--space-2);
+  }
+
+  .reset-body {
+    --vstack-gap: var(--space-3);
+  }
+
+  .reset-ledger {
+    --vstack-gap: var(--space-1);
+  }
+
+  .reset-body p {
+    margin: 0;
+  }
+
+  .reset-entry {
+    margin: 0;
+    padding: var(--space-2);
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    background: var(--surface-base);
+    border-radius: var(--radius-sm);
   }
 </style>

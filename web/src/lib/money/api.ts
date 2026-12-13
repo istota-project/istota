@@ -2941,6 +2941,55 @@ export interface ImportedBooking {
   posting_account: string | null;
   contra_account: string | null;
   booked_at: string | null;
+  /**
+   * The entry as the ledger holds it now, on a diverged booking whose edit
+   * is not yet accepted; null otherwise.
+   */
+  in_ledger?: LedgerEntryView | null;
+}
+
+/**
+ * An entry read from a ledger by its id: `present` with its posting
+ * accounts, `missing` (deleted by hand), `ambiguous` (more than one entry
+ * carries the id) or `unreadable`.
+ */
+export interface LedgerEntryView {
+  status: 'present' | 'missing' | 'ambiguous' | 'unreadable';
+  accounts: string[];
+}
+
+/**
+ * What "Reset the ledger entry" would do in one ledger. `replace` rewrites
+ * the entry from the row's classification; `remove` takes it out where the
+ * row no longer routes; `book` books it again where it was deleted by hand;
+ * `held`, `excluded` and `legacy` write nothing, the ledger not taking it
+ * now; `none` writes nothing, `reason` saying why.
+ */
+export interface ResetPreviewLedger {
+  ledger: string;
+  accepted: boolean;
+  stored: { posting_account: string | null; contra_account: string | null };
+  in_ledger: LedgerEntryView;
+  action: 'replace' | 'remove' | 'book' | 'held' | 'excluded' | 'legacy' | 'none';
+  reason: BookingReason | 'blocked' | 'no_contra' | 'ambiguous' | 'unreadable' | 'gone';
+  entry: string | null;
+  posting_account: string | null;
+  contra_account: string | null;
+}
+
+export interface ResetPreview {
+  status: string;
+  /**
+   * Reset leaves the row alone while it is a possible duplicate, on an
+   * account no import account maps, or in an import being undone.
+   */
+  blocked: 'possible_duplicate' | 'unmapped_account' | 'undoing' | null;
+  ledgers: ResetPreviewLedger[];
+}
+
+/** What `resetImportedTransaction(id, 'ledger')` would write, per diverged booking. Writes nothing. */
+export async function previewResetImportedTransaction(id: number): Promise<ResetPreview> {
+  return apiFetch(`/transactions/imported/${id}/reset-preview`);
 }
 
 export interface ReclassifyInput {

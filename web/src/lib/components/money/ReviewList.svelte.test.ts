@@ -198,9 +198,7 @@ describe('ReviewList', () => {
     expect(within(heldGroup).queryByRole('button', { name: 'Book into studio' })).toBeNull();
     expect(within(section('Classified by the classifier')).getByText('A cafe name')).toBeTruthy();
     expect(
-      within(section('Edited in the ledger')).getByText(
-        /Edited in the main ledger; remove it there by hand or reset/,
-      ),
+      within(section('Edited in the ledger')).getByText('Edited in main by hand.'),
     ).toBeTruthy();
   });
 

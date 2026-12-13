@@ -2890,7 +2890,10 @@ class NotADuplicate(ValueError):
     """A duplicate decision for a row that is not held as a possible duplicate."""
 
 
-def _booking_views(bookings: Mapping[str, dict]) -> list[dict]:
+def _booking_views(
+    bookings: Mapping[str, dict], in_ledger: Mapping[str, dict] | None = None,
+) -> list[dict]:
+    in_ledger = in_ledger or {}
     return [
         {
             "ledger": ledger,
@@ -2900,9 +2903,41 @@ def _booking_views(bookings: Mapping[str, dict]) -> list[dict]:
             "contra_account": booking["contra_account"],
             "booked_at": booking["booked_at"],
             "reason": booking["reason"],
+            "in_ledger": in_ledger.get(ledger),
         }
         for ledger, booking in sorted(bookings.items())
     ]
+
+
+def _diverged_entries(
+    bookings: Mapping[int, Mapping[str, dict]], ledgers: Iterable[Any],
+) -> dict[int, dict[str, dict]]:
+    """What each diverged booking's entry holds now, `{txn_id: {ledger: view}}`.
+
+    Only bookings still waiting on the user (not `accepted`), so a page of
+    review rows reads each ledger once and a list of settled rows reads none.
+    A view is `edit.read_entries`' answer, `unreadable` where the ledger
+    could not be read, and `missing` for a booking with no entry id.
+    """
+    wanted: dict[str, dict[str, list[int]]] = {}
+    out: dict[int, dict[str, dict]] = {}
+    for txn_id, per_ledger in bookings.items():
+        for ledger, booking in per_ledger.items():
+            if booking["state"] != "diverged" or booking["reason"] == ACCEPTED_EDIT:
+                continue
+            if not booking["entry_id"]:
+                out.setdefault(txn_id, {})[ledger] = {"status": "missing", "accounts": []}
+                continue
+            wanted.setdefault(ledger, {}).setdefault(booking["entry_id"], []).append(txn_id)
+    paths = _ledger_paths(ledgers)
+    for ledger, by_entry in sorted(wanted.items()):
+        path = paths.get(ledger)
+        read = ledger_edit.read_entries(path, by_entry) if path is not None else None
+        for entry_id, txn_ids in by_entry.items():
+            view = (read or {}).get(entry_id) or {"status": "unreadable", "accounts": []}
+            for txn_id in txn_ids:
+                out.setdefault(txn_id, {})[ledger] = view
+    return out
 
 
 def _duplicate_view(
@@ -2961,6 +2996,7 @@ def _row_view(
     accounts: Mapping[tuple, dict],
     ledgers: Sequence[Any],
     routes: Sequence[dict],
+    in_ledger: Mapping[str, dict] | None = None,
 ) -> dict:
     account = accounts.get((row["source"], row["source_account"]))
     category = categories.get(row["category_id"]) if row["category_id"] is not None else None
@@ -3000,7 +3036,7 @@ def _row_view(
         "confirmed_at": row["confirmed_at"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
-        "bookings": _booking_views(bookings),
+        "bookings": _booking_views(bookings, in_ledger),
         "duplicate_of": (
             _duplicate_view(conn, row, ledgers=ledgers, routes=routes, accounts=accounts)
             if "possible_duplicate" in flags else None
@@ -3065,12 +3101,14 @@ def list_imported(
     bookings = _fetch_bookings(conn, [r["id"] for r in rows])
     ledgers = list(ledgers)
     by_account = _accounts_by_key(accounts)
+    in_ledger = _diverged_entries(bookings, ledgers)
     return {
         "total": total,
         "transactions": [
             _row_view(
                 conn, row, bookings.get(row["id"], {}), categories=categories or {},
                 accounts=by_account, ledgers=ledgers, routes=routes,
+                in_ledger=in_ledger.get(row["id"]),
             )
             for row in rows
         ],
@@ -3087,14 +3125,40 @@ def get_imported(
     categories: Mapping[int, Category] | None,
 ) -> dict:
     """One stored row as `list_imported` shows it. Raises `TransactionNotFound`."""
-    rows = _fetch_rows(conn, [txn_id])
-    if not rows:
-        raise TransactionNotFound(f"no imported transaction {txn_id}")
-    bookings = _fetch_bookings(conn, [txn_id]).get(txn_id, {})
-    return _row_view(
-        conn, rows[0], bookings, categories=categories or {},
-        accounts=_accounts_by_key(accounts), ledgers=list(ledgers), routes=routes,
-    )
+    return get_imported_rows(
+        conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts,
+        categories=categories,
+    )[0]
+
+
+def get_imported_rows(
+    conn: sqlite3.Connection,
+    txn_ids: Sequence[int],
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> list[dict]:
+    """Stored rows as `list_imported` shows them, in the order asked, each
+    ledger read once for all of them. Raises `TransactionNotFound`."""
+    ids = list(dict.fromkeys(txn_ids))
+    rows = {row["id"]: row for row in _fetch_rows(conn, ids)}
+    missing = [txn_id for txn_id in ids if txn_id not in rows]
+    if missing:
+        raise TransactionNotFound(f"no imported transaction {missing[0]}")
+    bookings = _fetch_bookings(conn, ids)
+    ledgers = list(ledgers)
+    by_account = _accounts_by_key(accounts)
+    in_ledger = _diverged_entries(bookings, ledgers)
+    return [
+        _row_view(
+            conn, rows[txn_id], bookings.get(txn_id, {}), categories=categories or {},
+            accounts=by_account, ledgers=ledgers, routes=routes,
+            in_ledger=in_ledger.get(txn_id),
+        )
+        for txn_id in txn_ids
+    ]
 
 
 def imported_summary(conn: sqlite3.Connection) -> dict:
@@ -3364,6 +3428,22 @@ def _reset_one(
     return outcome["entries"].get(entry_id, "missing")
 
 
+def _reset_blocked(conn: sqlite3.Connection, row: Mapping) -> str | None:
+    """Why Reset leaves a row's diverged bookings alone, or None.
+
+    A possible duplicate waits on its own decision. A row on an unmapped
+    account books nowhere, and `_build_entry` would book it against the
+    route's `default_contra`. A row whose batch is being undone is frozen.
+    """
+    flags = _json_list(row["review_flags_json"])
+    for flag in ("possible_duplicate", "unmapped_account"):
+        if flag in flags:
+            return flag
+    if _frozen_rows(conn, [row["id"]]):
+        return "undoing"
+    return None
+
+
 def reset_bookings(
     conn: sqlite3.Connection,
     txn_id: int,
@@ -3390,11 +3470,7 @@ def reset_bookings(
     result = BookingResult()
     current = _fetch_bookings(conn, [txn_id]).get(txn_id, {})
     diverged = {ledger: b for ledger, b in current.items() if b["state"] == "diverged"}
-    if (
-        diverged
-        and "possible_duplicate" not in _json_list(row["review_flags_json"])
-        and not _frozen_rows(conn, [txn_id])
-    ):
+    if diverged and _reset_blocked(conn, row) is None:
         cls = _row_classification(row)
         txn = _row_txn(row)
         desired = {r["ledger"]: r for r in target_ledgers(cls, routes, ledgers).routes}
@@ -3449,6 +3525,93 @@ def reset_bookings(
     return merge_booking(result, _sync(
         conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
     ))
+
+
+def preview_reset(
+    conn: sqlite3.Connection,
+    txn_id: int,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> dict:
+    """What `reset_bookings` would do to each diverged booking. Writes nothing.
+
+    `blocked` is `_reset_blocked`'s answer when Reset leaves the row alone. Each of `ledgers` is `{ledger, accepted, stored, in_ledger, action,
+    reason, entry, posting_account, contra_account}`: `stored` is what the
+    store booked, `in_ledger` the entry as the ledger holds it now, and
+    `action` one of `replace` (rewritten under its id from the row's
+    classification), `remove` (the row no longer routes there), `book` (gone
+    from the ledger, booked again under a new id), `held`, `excluded` or
+    `legacy` (gone, and the gate would not book it now; `reason` says why),
+    or `none`, with `reason` `blocked`, `no_contra`, `ambiguous`,
+    `unreadable` or `gone` (gone from a ledger the row no longer routes to).
+    """
+    rows = _fetch_rows(conn, [txn_id])
+    if not rows:
+        raise TransactionNotFound(f"no imported transaction {txn_id}")
+    row = rows[0]
+    ledgers = list(ledgers)
+    categories = categories or {}
+    current = _fetch_bookings(conn, [txn_id]).get(txn_id, {})
+    diverged = {ledger: b for ledger, b in current.items() if b["state"] == "diverged"}
+    blocked = _reset_blocked(conn, row)
+    cls = _row_classification(row)
+    txn = _row_txn(row)
+    desired = {r["ledger"]: r for r in target_ledgers(cls, routes, ledgers).routes}
+    account = _accounts_by_key(accounts).get((row["source"], row["source_account"]))
+    rule_tags = {str(tag).lower() for tag in _json_list(row["rule_tags_json"])}
+    reads = _diverged_entries(
+        {txn_id: {ledger: {**b, "reason": ""} for ledger, b in diverged.items()}}, ledgers,
+    ).get(txn_id, {})
+    out: list[dict] = []
+    for ledger, booking in sorted(diverged.items()):
+        in_ledger = reads.get(ledger) or {"status": "unreadable", "accounts": []}
+        view = {
+            "ledger": ledger,
+            "accepted": booking["reason"] == ACCEPTED_EDIT,
+            "stored": {
+                "posting_account": booking["posting_account"],
+                "contra_account": booking["contra_account"],
+            },
+            "in_ledger": in_ledger,
+            "action": "none", "reason": "", "entry": None,
+            "posting_account": None, "contra_account": None,
+        }
+        out.append(view)
+        route = desired.get(ledger)
+        status = in_ledger["status"]
+        if blocked is not None:
+            view["reason"] = "blocked"
+        elif status in ("ambiguous", "unreadable"):
+            view["reason"] = status
+        elif status == "present" and route is None:
+            view["action"] = "remove"
+        elif route is None:
+            view["reason"] = "gone"
+        else:
+            # Reset's order: the contra first, then, for an entry gone from
+            # the ledger, the gate the sync after it runs.
+            entry = _build_entry(
+                row, cls, txn, route, account, categories, booking["entry_id"] or new_txn_id(),
+            )
+            if entry is None:
+                view["reason"] = "no_contra"
+                continue
+            if status == "missing":
+                gate = _booking_gate(conn, row, cls, txn, route, account, categories, rule_tags)
+                if gate is not None:
+                    view["action"], view["reason"] = gate.state, gate.reason
+                    continue
+            # A fresh booking gets an id the sync chooses, so its text would
+            # show one that never lands.
+            view.update(
+                action="replace" if status == "present" else "book",
+                entry=entry.text if status == "present" else None,
+                posting_account=entry.posting, contra_account=entry.contra,
+            )
+    return {"blocked": blocked, "ledgers": out}
 
 
 def reset_to_rules(

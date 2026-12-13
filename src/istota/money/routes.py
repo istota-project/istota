@@ -4782,6 +4782,21 @@ async def api_transactions_imported_duplicate(
     return {"status": "ok", **answer}
 
 
+@router.get("/transactions/imported/{txn_id:int}/reset-preview")
+async def api_transactions_imported_reset_preview(
+    txn_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """What ``reset`` with ``{to: "ledger"}`` would write, per diverged
+    booking, beside the entry the ledger holds now. No write."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.preview_reset, user_ctx, txn_id)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
 @router.post("/transactions/imported/{txn_id:int}/reset")
 async def api_transactions_imported_reset(
     txn_id: int,

@@ -17,8 +17,7 @@
     SELECTABLE_GROUPS,
     acceptBooks,
     accountName,
-    bookingLedgers,
-    classificationChips,
+    divergedLine,
     groupReviewRows,
     heldBookings,
     heldLedgers,
@@ -336,10 +335,8 @@
                   {#each held as booking (booking.ledger)}
                     <span class="detail why">{heldLine(booking)}</span>
                   {/each}
-                  {#each bookingLedgers(row, 'diverged') as ledger (ledger)}
-                    <span class="detail why">
-                      Edited in the {ledger} ledger; remove it there by hand or reset.
-                    </span>
+                  {#each row.bookings.filter((b) => b.state === 'diverged') as booking (booking.ledger)}
+                    <span class="detail why">{divergedLine(booking)}</span>
                   {/each}
                   {#if row.model?.reason}
                     <span class="detail">{row.model.reason}</span>

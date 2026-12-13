@@ -467,7 +467,7 @@ def accept(ctx, txn_ids: list[int]) -> dict:
     config = load_config(ctx, rules=False)
     with get_db(ctx.db_path) as conn:
         booking = intake.accept(conn, txn_ids, **_booking_config(config))
-        rows = [intake.get_imported(conn, i, **_booking_config(config)) for i in txn_ids]
+        rows = intake.get_imported_rows(conn, txn_ids, **_booking_config(config))
     return {"transactions": rows, "booking": booking.as_dict()}
 
 
@@ -475,7 +475,7 @@ def _release(ctx, fn, txn_ids: list[int], ledger: Any) -> dict:
     config = load_config(ctx, rules=False)
     with get_db(ctx.db_path) as conn:
         booking = fn(conn, txn_ids, ledger, **_booking_config(config))
-        rows = [intake.get_imported(conn, i, **_booking_config(config)) for i in txn_ids]
+        rows = intake.get_imported_rows(conn, txn_ids, **_booking_config(config))
     return {"transactions": rows, "booking": booking.as_dict()}
 
 
@@ -517,6 +517,13 @@ def reset(ctx, txn_id: int, to: Any) -> dict:
                 conn, txn_id, rules=config["rules"], **_booking_config(config),
             )
         return _answer_row(ctx, conn, txn_id, config, booking)
+
+
+def preview_reset(ctx, txn_id: int) -> dict:
+    """What `reset(to="ledger")` would write to each diverged booking. Writes nothing."""
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        return intake.preview_reset(conn, txn_id, **_booking_config(config))
 
 
 class ClassifierOff(RuntimeError):
