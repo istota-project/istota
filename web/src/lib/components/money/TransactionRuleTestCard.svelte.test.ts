@@ -81,7 +81,7 @@ async function mountAndRun(
   render(TransactionRuleTestCard);
   await screen.findByRole('button', { name: 'Run' });
   for (const [label, value] of Object.entries(fill)) {
-    await fireEvent.input(screen.getByLabelText(label), { target: { value } });
+    await fireEvent.input(screen.getByLabelText(new RegExp(`^${label}`)), { target: { value } });
   }
   mockedTest.mockResolvedValue({
     status: 'ok',
@@ -199,7 +199,7 @@ describe('TransactionRuleTestCard', () => {
   it('puts a refused input beside its field', async () => {
     render(TransactionRuleTestCard);
     await screen.findByRole('button', { name: 'Run' });
-    await fireEvent.input(screen.getByLabelText('Amount'), { target: { value: '1.234' } });
+    await fireEvent.input(screen.getByLabelText(/^Amount/), { target: { value: '1.234' } });
     mockedTest.mockRejectedValue(
       new ApiError(400, { error: 'amount is a number with at most two places', field: 'amount' }),
     );
@@ -214,5 +214,12 @@ describe('TransactionRuleTestCard', () => {
     mockedTest.mockRejectedValue(new ApiError(409, { error: 'not migrated' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     expect(await screen.findByText(/migration has not completed/)).toBeTruthy();
+  });
+
+  it('keeps the amount guidance behind the label, so every field lines up', async () => {
+    render(TransactionRuleTestCard);
+    await screen.findByRole('button', { name: 'Run' });
+    expect(screen.getByRole('button', { name: 'About Amount' })).toBeTruthy();
+    expect(screen.queryByText('Negative for money out.')).toBeNull();
   });
 });
