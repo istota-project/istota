@@ -15,6 +15,11 @@ vi.mock('@minot/ui/stores/notices', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...notices,
 }));
+const bell = vi.hoisted(() => ({ invalidateNotificationCounts: vi.fn() }));
+vi.mock('$lib/stores/notifications', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...bell,
+}));
 const visibility = vi.hoisted(() => ({ fire: () => {} }));
 vi.mock('@minot/ui/ui/visibility', () => ({
   onDocumentVisible: (fn: () => void) => {
@@ -439,6 +444,23 @@ describe('the detail', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Pause' }));
     await waitFor(() => expect(api.pauseAssignment).toHaveBeenCalledWith(1));
     await waitFor(() => expect(api.getAssignment).toHaveBeenCalledTimes(2));
+  });
+
+  it('refreshes the bell count after an action, without waiting for its poll', async () => {
+    // ISSUE-1302: an action can close bell rows, and the badge kept them for 30 seconds.
+    openDetail();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Pause' }));
+    await waitFor(() => expect(api.pauseAssignment).toHaveBeenCalledWith(1));
+    await waitFor(() => expect(bell.invalidateNotificationCounts).toHaveBeenCalledTimes(1));
+  });
+
+  it('refreshes the bell count after a dialog action too', async () => {
+    openDetail();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Abandon' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Abandon' }));
+    await waitFor(() => expect(api.abandonAssignment).toHaveBeenCalled());
+    await waitFor(() => expect(bell.invalidateNotificationCounts).toHaveBeenCalledTimes(1));
   });
 
   it('wakes and resumes', async () => {

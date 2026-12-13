@@ -26,6 +26,7 @@ from istota.rooms import egress
 from istota.usage.telemetry import BrainUsage
 from tests.test_assignments_wakes import (
     BUDGET,
+    CSV_CHECK,
     GOOD_CSV,
     _assignment,
     _attempt,
@@ -248,21 +249,20 @@ class TestCompletionAndClosed:
         _end(config, made)
         return a
 
-    def test_proposed_then_confirmed_closes_it_and_leaves_a_closed_row(self, config, notify):
+    def test_proposed_then_confirmed_closes_it_and_adds_nothing_to_the_bell(self, config, notify):
         a = self._proposed(config)
         [row] = _rows(config, "completion")
         assert "quotes.csv has the rows" in row["body"] and row["actionable"] == 1
 
         with db.get_db(config.db_path) as conn:
             lifecycle.close(conn, config, a, user_id="alice", completed=True)
+            counts = bell.counts(conn, "alice")
         assert _rows(config, "completion")[0]["state"] == "resolved"
-        [closed] = _rows(config, "closed")
-        assert closed["state"] == "open" and closed["severity"] == "success"
-        # The user closed it in chat; only the proposal was pushed.
+        # ISSUE-1302: the user ended it themselves, so there is nothing to tell them.
+        assert [r["state"] for r in _rows(config, "closed")] in ([], ["resolved"])
+        assert counts == {"open": 0, "actionable": 0}
+        # Only the proposal was pushed.
         assert notify.call_count == 1
-
-        _seen(config, closed)
-        assert _rows(config, "closed")[0]["state"] == "resolved"
 
     def test_a_rejection_clears_the_proposal(self, config, notify):
         a = self._proposed(config)
@@ -472,9 +472,9 @@ class TestTheViewLinksToTheChatAndTheFolder:
                 continue
             resolved.add(kind)
             assert [action.id for action in view.actions] == EVERY_ACTION, kind
-        # The kinds whose condition holds while a completion waits: the seen
-        # kinds always do, and the proposal itself.
-        assert resolved == {"completion", "report", "closed"}
+        # The kinds whose condition holds while a completion waits: a report
+        # always does, and the proposal itself. `closed` needs it completed.
+        assert resolved == {"completion", "report"}
         view = _view(config, "completion")
         assert [action.id for action in view.actions] == EVERY_ACTION
 
@@ -575,6 +575,108 @@ class TestAbandon:
         with db.get_db(config.db_path) as conn:
             lifecycle.abandon(conn, a, user_id="alice")
         assert {r["state"] for r in _rows(config)} == {"resolved"}
+
+
+class TestTheUsersOwnEnd:
+    """ISSUE-1302: an assignment the user ended leaves nothing open in the bell."""
+
+    ITEMS = (("Three quotes", "mechanical", CSV_CHECK), ("The table is usable", "confirmed", None))
+
+    def _reported(self, config, *, items=()) -> int:
+        a = _live(config, items=items)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_report(conn, a, user_id="alice", wake_id=made.wake_id,
+                                 task_id=made.task_id, text="Two installers replied.")
+        _handoff(config, made)
+        _end(config, made)
+        assert {r["dedup_key"].split(":")[0] for r in _rows(config) if r["state"] == "open"} == {
+            "handoff", "report",
+        }
+        return a
+
+    def _open(self, config) -> list[str]:
+        return [r["dedup_key"] for r in _rows(config) if r["state"] == "open"]
+
+    def test_completing_from_the_page_closes_unread_reports_and_writes_no_open_row(self, config, notify):
+        a = self._reported(config, items=(("Three quotes", "mechanical", CSV_CHECK),))
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        pushes = notify.call_count
+        with db.get_db(config.db_path) as conn:
+            lifecycle.close(conn, config, a, user_id="alice", completed=True)
+            counts = bell.counts(conn, "alice")
+        assert _get(config, a).state == "completed"
+        assert self._open(config) == []
+        assert counts == {"open": 0, "actionable": 0}
+        [report] = _rows(config, "report")
+        assert (report["state"], report["resolved_by"]) == ("resolved", "system")
+        assert notify.call_count == pushes
+
+    def test_the_last_confirmation_closes_unread_reports_and_writes_no_open_row(self, config, notify):
+        a = self._reported(config, items=self.ITEMS)
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        ids = _item_ids(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.confirm_item(conn, config, a, user_id="alice", item_id=ids["The table is usable"])
+        assert _get(config, a).state == "completed"
+        assert self._open(config) == []
+
+    def test_abandoning_closes_unread_reports(self, config, notify):
+        a = self._reported(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.abandon(conn, a, user_id="alice")
+        assert self._open(config) == []
+
+    def test_abandoning_during_a_wake_keeps_its_report_and_step_out_of_the_bell(self, config, notify):
+        # The wake ends after the user abandoned it: its report and hand-off are
+        # about an assignment the user has already ended (review of #1302).
+        a = _live(config)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_report(conn, a, user_id="alice", wake_id=made.wake_id,
+                                 task_id=made.task_id, text="Two installers replied.")
+        _handoff(config, made)
+        pushes = notify.call_count
+        with db.get_db(config.db_path) as conn:
+            lifecycle.abandon(conn, a, user_id="alice")
+        _end(config, made)
+        assert _get(config, a).state == "abandoned"
+        assert self._open(config) == []
+        assert notify.call_count == pushes
+
+    def test_a_completion_at_the_end_of_a_wake_still_writes_and_delivers_closed(self, config, notify):
+        # The user confirmed during the wake and is not there when it completes.
+        a = _live(config, items=self.ITEMS)
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_report(conn, a, user_id="alice", wake_id=made.wake_id,
+                                 task_id=made.task_id, text="The table is final.")
+            lifecycle.confirm_item(conn, config, a, user_id="alice",
+                                   item_id=_item_ids(config, a)["The table is usable"])
+        _end(config, made)
+        assert _get(config, a).state == "completed"
+        [closed] = _rows(config, "closed")
+        assert closed["state"] == "open" and closed["last_delivered_at"] is not None
+        # The last wake's report is not closed unread either.
+        assert [r["state"] for r in _rows(config, "report")] == ["open"]
+
+    def test_reopening_closes_the_completed_notice(self, config, notify):
+        a = _live(config, items=(("Three quotes", "mechanical", CSV_CHECK),), auto_complete=True)
+        made = _start(config, a)
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        _complete(config, made)
+        _end(config, made)
+        assert [r["state"] for r in _rows(config, "closed")] == ["open"]
+        with db.get_db(config.db_path) as conn:
+            lifecycle.reopen(conn, config.assignments, a, user_id="alice")
+        assert _get(config, a).state == "paused"
+        assert [r["state"] for r in _rows(config, "closed")] == ["resolved"]
+
+
+def _item_ids(config, a) -> dict[str, int]:
+    with db.get_db(config.db_path) as conn:
+        return {item.text: item.id for item in store.list_items(conn, a)}
 
 
 class TestItsNetworkRequestBell:

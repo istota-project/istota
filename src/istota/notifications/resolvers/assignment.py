@@ -44,11 +44,13 @@ pointer push goes room-free; no home room, or a post that reached nobody, is
 the pointer push as before. The bell row is always written.
 
 Producers: `wakes.finish_wake` (every kind a wake can cause), the pre-wake
-budget pause in `wakes.dispatch_due`, the failed-finish pause, and
-`lifecycle.close --completed` and the last `item confirm`, which write the
-`closed` row without alert delivery or a post, since the user is in the chat
-that closed it. A last confirmation made during a wake completes at the wake's
-end, later, so that `closed` row is the wake's and is delivered.
+budget pause in `wakes.dispatch_due` and the failed-finish pause. A completion
+or abandon by the user (`close --completed`, the last `item confirm`,
+`abandon`) writes nothing and closes every open row of the assignment, unread
+reports included (`settle(ended_by_user=True)`, ISSUE-1302): the user ended it,
+so nothing is left to tell them. A last confirmation made during a wake
+completes at the wake's end, later, so that `closed` row is the wake's and is
+delivered.
 """
 
 from __future__ import annotations
@@ -703,11 +705,15 @@ def deliver_notices(config: "Config", sends) -> None:
 def is_open(conn: "sqlite3.Connection", assignment, kind: str, ref: int | None) -> bool:
     """Whether the condition behind a notice still holds.
 
-    The seen kinds always hold while the assignment exists: the seen close
-    takes them, and a `None` here would close a report nobody has read.
+    A report always holds while the assignment exists: the seen close takes
+    it, and a `None` here would close a report nobody has read. `closed`
+    holds while the assignment is completed.
     """
     if assignment is None:
         return False
+    if kind == "closed":
+        # A reopened assignment is no longer completed.
+        return assignment.state == "completed"
     if kind in SEEN_KINDS:
         return True
     if assignment.state in _TERMINAL_STATES:
@@ -726,10 +732,17 @@ def is_open(conn: "sqlite3.Connection", assignment, kind: str, ref: int | None) 
     return False
 
 
-def settle(conn: "sqlite3.Connection", assignment_id: int) -> int:
-    """Resolve the open object-backed rows of one assignment whose condition
-    cleared. Runs on the caller's connection, inside its transaction, so the
-    close lands with the transition. Returns the rows closed. Never raises."""
+def settle(conn: "sqlite3.Connection", assignment_id: int, *, ended_by_user: bool = False) -> int:
+    """Resolve the open rows of one assignment whose condition cleared: the
+    object-backed kinds, and `closed` once a reopen has undone the completion.
+    Runs on the caller's connection, inside its transaction, so the close
+    lands with the transition. Returns the rows closed. Never raises.
+
+    `ended_by_user` is the user completing or abandoning it themselves: every
+    open row of the assignment closes, unread reports included, since nothing
+    is left for the bell to tell them (ISSUE-1302). A completion at the end of
+    a wake does not pass it, so the last wake's report and `closed` stay.
+    """
     from istota.assignments import store
     from istota.notifications.store import resolve_notification
 
@@ -745,9 +758,11 @@ def settle(conn: "sqlite3.Connection", assignment_id: int) -> int:
         ).fetchall()
         for row in rows:
             kind, ref = parse_key(row[0])
-            if kind not in OBJECT_BACKED_KINDS:
+            if kind not in KINDS:
                 continue
-            if not is_open(conn, assignment, kind, ref):
+            if kind == "report" and not ended_by_user:
+                continue
+            if ended_by_user or not is_open(conn, assignment, kind, ref):
                 closed += resolve_notification(
                     conn, assignment.user_id, SOURCE, row[0], by="system",
                 )

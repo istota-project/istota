@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Finishing or abandoning an assignment leaves nothing in the bell.** Your own completion adds nothing to the count, and its unread progress reports close with it, as does a report from a wake still running when you abandon it; the badge updates as soon as you act on the assignment's page instead of on the next poll.
+- **A notification with many buttons fits on a phone.** The assignment notice's five buttons wrap onto further rows inside the window instead of squeezing their labels over several lines and spilling past its left edge.
 - **CSV and TSV tables in the file viewer use one text size on a phone.** Longer cells, most often the ones written in quotes, were drawn larger than the rest of the table. Every cell now keeps the table's smaller size.
 - **Finishing an assignment by accident is harder, and can be undone.** Assignment notices have Dismiss in the bell, the confirmation that would complete an assignment asks first, one made while a wake runs waits for that wake to end, and a completed assignment can be reopened. The Assignments page is laid out step by step and says what each part is for; see docs/features/assignments.md.
 - **Assignment notices in the home room read as the wake wrote them.** Parentheses, underscores and line breaks are kept instead of stripped, the post names the assignment once, and its one last line links to the assignment's page and to the files a wake names with `--file` on `handoff` or `report`. The bell and pushes are unchanged.

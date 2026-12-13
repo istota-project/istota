@@ -778,17 +778,18 @@ def _finish(
     else:
         _apply_next(conn, config, assignment, wake, now)
 
-    # 9. Notices. What this wake handed off or reported is listed with them.
+    after = store.get_assignment(conn, assignment.id)
+    state = after.state if after is not None else None
+
+    # 9. Notices. What this wake handed off or reported is listed with them,
+    # unless the user abandoned the assignment while it ran (ISSUE-1302).
     for event in store.list_events(conn, assignment.id):
-        if event.wake_id != wake.id or event.actor != "assignment":
+        if state == "abandoned" or event.wake_id != wake.id or event.actor != "assignment":
             continue
         if event.kind == "handoff_created":
             notices.append(("handoff", (event.payload or {}).get("action_id")))
         elif event.kind == "report":
             notices.append(("report", event.id))
-
-    after = store.get_assignment(conn, assignment.id)
-    state = after.state if after is not None else None
     store.insert_event(
         conn, assignment.id, kind="wake_finished", actor="system", wake_id=wake.id,
         payload={

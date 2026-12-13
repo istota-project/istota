@@ -1607,7 +1607,8 @@ class TestTheLastConfirmation:
         assert (completed.actor, completed.payload) == (
             "user", {"via": "item_confirm", "confirmed": [ids["The table is usable"]]},
         )
-        assert f"closed:{a}" in keys
+        # ISSUE-1302: the user ended it, so no open `closed` row is left in the bell.
+        assert f"closed:{a}" not in keys
 
     def test_auto_complete_off_still_completes_on_the_users_confirmation(self, config):
         a = _waiting_on_the_user(config, items=(("The table is usable", "confirmed", None),))

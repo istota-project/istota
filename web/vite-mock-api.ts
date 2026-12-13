@@ -697,11 +697,23 @@ const mockNotifications = [
         endpoint: null,
         href: '/chat',
       },
+      // As the server: a row shows two actions inline, the detail all three.
+      {
+        id: 'open-folder',
+        label: 'Open folder',
+        kind: 'default' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/files/assignments/41',
+        detail_only: true,
+      },
     ],
     status_note:
       "Clears when you report the step done, on its page or in chat. Dismiss only hides it here: the step stays open on the assignment's page.",
     dismissible: true,
     dismissed: false,
+    // The hand-off it is about, so marking it done closes the row (mock only).
+    mock_handoff_id: 7,
   },
 ];
 
@@ -6225,7 +6237,7 @@ const notificationsHandler: MockHandler = ({ url, method, body }) => {
     const filter = new URLSearchParams(url.split('?')[1] ?? '').get('filter') ?? 'all';
     const rows = filter === 'action' ? open().filter((n) => n.actionable) : open();
     return {
-      notifications: rows.map(({ dismissed: _dismissed, ...n }) => n),
+      notifications: rows.map(({ dismissed: _dismissed, mock_handoff_id: _handoff, ...n }) => n),
       total_open: open().length,
     };
   }
@@ -9926,6 +9938,17 @@ function mockAssignmentLedger(item: MockAssignment) {
     cheapest_wake_usd: item.wakes ? 0.25 : null,
   };
 }
+/** As the server's `settle`: the user's own end closes every bell row of the
+ *  assignment, and a hand-off done closes its own (ISSUE-1302). */
+function settleMockAssignmentNotices(item: MockAssignment, handoffId?: number) {
+  const ended = item.state === 'completed' || item.state === 'abandoned';
+  for (const row of mockNotifications) {
+    if (row.source !== 'assignment' || row.object_id !== String(item.id)) continue;
+    if (ended || (handoffId !== undefined && row.mock_handoff_id === handoffId))
+      row.dismissed = true;
+  }
+}
+
 function mockAssignmentRoutes(url: string, method: string, body: any): unknown | undefined {
   const root = '/istota/api/assignments';
   if (url === root && method === 'GET') {
@@ -10047,6 +10070,7 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
     item.state = 'abandoned';
     item.state_reason = body?.reason || null;
     item.closed_at = new Date().toISOString();
+    settleMockAssignmentNotices(item);
     return ok();
   }
   if (verb === 'topup') {
@@ -10075,6 +10099,7 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
     if (body?.completed) {
       item.state = 'completed';
       item.closed_at = new Date().toISOString();
+      settleMockAssignmentNotices(item);
     } else item.state = 'sleeping';
     return ok();
   }
@@ -10090,12 +10115,14 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
     if (allMet && !item.wake_running) {
       item.state = 'completed';
       item.closed_at = new Date().toISOString();
+      settleMockAssignmentNotices(item);
     }
     return ok();
   }
   const done = verb.match(/^handoffs\/(\d+)\/done$/);
   if (done) {
     item.handoffs = item.handoffs.filter((row) => row.id !== Number(done[1]));
+    settleMockAssignmentNotices(item, Number(done[1]));
     return ok();
   }
   return undefined;
