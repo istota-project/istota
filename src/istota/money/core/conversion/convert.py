@@ -6,22 +6,25 @@ converts what code alone can: an OFX or QFX statement, and a delimited file
 whose header signature has a saved layout. It answers None when the file needs
 the model, and raises `ConversionError` for a file nothing can read.
 `convert_with_model` is the daemon's half for such a file
-(`money/convert_requests.py`): the model writes a layout and code reads the
-rows with it.
+(`money/convert_requests.py`): for a delimited file the model writes a layout
+and code reads the rows with it; for a PDF the model transcribes rows from
+the page text and code checks each against its page (`transcribe.check_rows`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
-from dataclasses import replace
+import tempfile
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
 from istota.money.core import intake
 from istota.money.core.importers import detect_source, ofx
 
-from . import layouts, store, transcribe
+from . import layouts, pdf_text, store, transcribe
 from .result import ConversionError, ConvertResult, failed_share
 
 NATIVE = "native"
@@ -33,7 +36,10 @@ UNKNOWN = "unknown"
 
 UNREADABLE = "Not a file Istota can read: export the statement as CSV, OFX or PDF."
 NO_TRANSACTIONS = "No transactions found in the file"
-PDF_NOT_YET = "PDF statements cannot be converted yet"
+NONE_GROUNDED = (
+    "None of the transactions read from this PDF could be found on its pages. "
+    "Export the statement as CSV or OFX instead."
+)
 # A saved layout under which more rows than this fail no longer fits the
 # file (the same header, cells in another format): the file goes to the model.
 SAVED_LAYOUT_MAX_FAILED = 0.2
@@ -171,19 +177,66 @@ def _delimited_with_model(
     return result
 
 
+@dataclass(frozen=True)
+class PdfSettings:
+    """What a PDF conversion needs beyond the bytes: the daemon-private
+    directory the bytes are written to for `pdftotext`, the page limit, and
+    the user's `standard-csv` import accounts for the account hint."""
+    staging: Path
+    max_pages: int = pdf_text.DEFAULT_MAX_PAGES
+    known_accounts: tuple[str, ...] = ()
+
+
+@contextlib.contextmanager
+def _staged_pdf(data: bytes, staging: Path):
+    """`data` as a file in `staging`, removed when the block ends."""
+    with tempfile.NamedTemporaryFile(
+        dir=staging, prefix="statement-", suffix=".pdf", delete=False,
+    ) as tmp:
+        path = Path(tmp.name)
+        try:
+            tmp.write(data)
+        except BaseException:
+            tmp.close()
+            path.unlink(missing_ok=True)
+            raise
+    try:
+        yield path
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def _pdf_with_model(
+    data: bytes, completer: Callable[[str], str | None], settings: PdfSettings,
+) -> ConvertResult:
+    with _staged_pdf(data, settings.staging) as path:
+        pages = pdf_text.page_texts(path, max_pages=settings.max_pages)
+    replies = [
+        transcribe.transcribe_chunk(chunk, completer) for chunk in transcribe.chunk_pages(pages)
+    ]
+    result = transcribe.check_rows(replies, pages, known_accounts=settings.known_accounts)
+    if not result.rows and result.checks.get("ungrounded"):
+        raise ConversionError(NONE_GROUNDED, reason="pdf_ungrounded")
+    require_transactions(result)
+    return result
+
+
 def convert_with_model(
-    data: bytes, kind: str, completer: Callable[[str], str | None],
+    data: bytes, kind: str, completer: Callable[[str], str | None], *,
+    pdf: PdfSettings | None = None,
 ) -> ConvertResult:
     """Convert an upload no saved layout or parser reads, with the model.
 
     `data` is the upload's bytes (`source_blob`). `completer` makes one model
-    call per invocation and answers None on failure. Raises
-    `ConversionError` with a message safe to show.
+    call per invocation and answers None on failure. A PDF needs `pdf`, whose
+    staging directory the caller owns. Raises `ConversionError` with a
+    message safe to show.
     """
     if kind == DELIMITED:
         return _delimited_with_model(data, completer)
     if kind == PDF:
-        # The page-text transcription is its own stage: `pdftotext` needs the
-        # bytes as a file in the daemon's private staging directory.
-        raise ConversionError(PDF_NOT_YET, reason="pdf_unsupported")
+        if pdf is None:
+            raise ValueError("a PDF conversion needs PdfSettings")
+        return _pdf_with_model(data, completer, pdf)
     raise ConversionError(UNREADABLE, reason="unreadable")

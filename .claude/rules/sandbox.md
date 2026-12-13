@@ -164,7 +164,7 @@ Scoping a user id under a root (ISSUE-402). A plain join is not a check: `PurePa
 
 ## sandbox/daemon_staging.py
 
-`staging_dir(config, name)` is `{temp_dir}/<name>`, made 0700, for a daemon-side reader that needs a path rather than bytes (`pdftotext`, an extractor's bind). Not the user's work dir `{temp_dir}/{user_id}`: that is bound read-write into their tasks, and the daemon is not sandboxed, so a task could swap a staged file for a link between the write and the read. No task binds these directories. The name must be one component starting with a dot, which keeps it off every user's own directory name, and a configured user named like it is refused (`RuntimeError`). Callers: `health/extract_requests.py` (`.health-extract`). stdlib-only.
+`staging_dir(config, name)` is `{temp_dir}/<name>`, made 0700, for a daemon-side reader that needs a path rather than bytes (`pdftotext`, an extractor's bind). Not the user's work dir `{temp_dir}/{user_id}`: that is bound read-write into their tasks, and the daemon is not sandboxed, so a task could swap a staged file for a link between the write and the read. No task binds these directories. The name must be one component starting with a dot, which keeps it off every user's own directory name, and a configured user named like it is refused (`RuntimeError`). Callers: `health/extract_requests.py` (`.health-extract`) and `money/convert_requests.py` (`.money-convert`, a PDF statement for `pdftotext`, removed once its page text is read). stdlib-only.
 
 ## sandbox/bind_launcher.py
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -433,3 +434,138 @@ def ofx_xml(statements: list[OfxStatement] | None = None, **tree_options) -> str
     out: list[str] = []
     _render(ofx_tree(statements, **tree_options), close_leaves=True, out=out)
     return OFX_XML_HEADER + "\n".join(out) + "\n"
+
+
+# PDF statements, as the page texts `pdftotext -layout` would print, and the
+# rows a model reading them should answer.
+
+PDF_INSTITUTION = "Example Bank"
+PDF_LAST4 = "4821"
+_PDF_BOILERPLATE = [
+    "Example Bank Card Services  PO Box 0000  Example City  EX 00000",
+    "Questions about this statement? Call the number on the back of your card.",
+    "Late payment warning: if we do not receive your minimum payment by the due",
+    "date, you may have to pay a late fee of up to the amount shown above.",
+]
+
+
+@dataclass
+class PdfRow:
+    """One transaction line as a statement prints it and as the account sees
+    it: `amount` is money in positive, `printed` the figure on the page."""
+    date: date
+    description: str
+    amount: Decimal
+    printed: str
+    page: int
+
+
+def card_statement_rows() -> list[PdfRow]:
+    """A card statement's rows: purchases negative, the payment positive."""
+    return [
+        PdfRow(date(2026, 11, 3), "RIVERSIDE COFFEE 123", Decimal("-4.50"), "4.50", 1),
+        PdfRow(date(2026, 11, 5), "EXAMPLE GROCER MAIN ST", Decimal("-1021.07"), "1,021.07", 1),
+        PdfRow(date(2026, 11, 12), "PAYMENT THANK YOU", Decimal("1500.00"), "-1,500.00", 1),
+        PdfRow(date(2026, 11, 20), "HILLTOP HARDWARE", Decimal("-48.10"), "48.10", 2),
+        PdfRow(date(2026, 11, 28), "CORNER BAKERY EXAMPLE", Decimal("-12.34"), "12.34", 2),
+    ]
+
+
+CARD_OPENING = Decimal("1200.00")
+# Balance owed: opening - closing == sum(amounts).
+CARD_CLOSING = CARD_OPENING - sum((r.amount for r in card_statement_rows()), Decimal("0"))
+
+
+def bank_statement_rows() -> list[PdfRow]:
+    """A checking statement's rows, from `sample_lines`."""
+    return [
+        PdfRow(
+            line.date, line.description.upper(), line.amount,
+            _us_amount(abs(line.amount)), 1 if index < 3 else 2,
+        )
+        for index, line in enumerate(sample_lines())
+    ]
+
+
+BANK_OPENING = Decimal("1200.00")
+BANK_CLOSING = BANK_OPENING + sum((r.amount for r in bank_statement_rows()), Decimal("0"))
+
+
+def _row_line(row: PdfRow) -> str:
+    return f"  {row.date:%m/%d}   {row.description:<40}{row.printed:>14}"
+
+
+def _pdf_pages(rows: list[PdfRow], heading: list[str], pages: int = 2) -> list[str]:
+    out = []
+    for page in range(1, pages + 1):
+        lines = heading if page == 1 else [f"{PDF_INSTITUTION}  Page {page} of {pages}"]
+        lines = lines + ["", "  Date    Description" + " " * 32 + "Amount"]
+        lines += [_row_line(row) for row in rows if row.page == page]
+        lines += [""] + _PDF_BOILERPLATE + [f"Page {page} of {pages}"]
+        out.append("\n".join(lines) + "\n")
+    return out
+
+
+def card_statement_pages() -> list[str]:
+    """Two pages of an invented card statement: the balances, the period and
+    the account's last four digits on page 1."""
+    heading = [
+        f"{PDF_INSTITUTION}  Example Rewards Card",
+        f"Account ending in {PDF_LAST4}",
+        "Statement period 11/01/2026 - 11/30/2026",
+        f"Previous balance   ${_us_amount(CARD_OPENING)}",
+        f"New balance        ${_us_amount(CARD_CLOSING)}",
+    ]
+    return _pdf_pages(card_statement_rows(), heading)
+
+
+def bank_statement_pages() -> list[str]:
+    heading = [
+        f"{PDF_INSTITUTION}  Everyday Checking",
+        "Account number ending 0042",
+        "Statement period 11/01/2026 - 11/30/2026",
+        f"Beginning balance  ${_us_amount(BANK_OPENING)}",
+        f"Ending balance     ${_us_amount(BANK_CLOSING)}",
+    ]
+    return _pdf_pages(bank_statement_rows(), heading)
+
+
+def rows_reply(
+    rows: list[PdfRow], *, summary: dict | None = None,
+    label: str | None = "Example Bank card statement",
+) -> str:
+    """A model's answer for one chunk: its rows and the statement summary."""
+    return json.dumps({
+        "rows": [
+            {
+                "date": row.date.isoformat(), "description": row.description,
+                "amount": format(row.amount, "f"), "amount_text": row.printed,
+                "page": row.page,
+            }
+            for row in rows
+        ],
+        "summary": summary,
+        "label": label,
+    })
+
+
+def card_summary(**overrides) -> dict:
+    summary = {
+        "kind": "card", "opening_balance": format(CARD_OPENING, "f"),
+        "closing_balance": format(CARD_CLOSING, "f"),
+        "period_start": "2026-11-01", "period_end": "2026-11-30",
+        "institution": PDF_INSTITUTION, "account_last4": PDF_LAST4,
+    }
+    summary.update(overrides)
+    return summary
+
+
+def bank_summary(**overrides) -> dict:
+    summary = {
+        "kind": "bank", "opening_balance": format(BANK_OPENING, "f"),
+        "closing_balance": format(BANK_CLOSING, "f"),
+        "period_start": "2026-11-01", "period_end": "2026-11-30",
+        "institution": PDF_INSTITUTION, "account_last4": "0042",
+    }
+    summary.update(overrides)
+    return summary

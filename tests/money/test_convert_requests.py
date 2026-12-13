@@ -270,6 +270,71 @@ class TestTheRun:
         assert result.requeued == 1 and result.done == 1
         assert _conversion(config, conversion_id)["state"] == "done"
 
+    def test_a_pending_pdf_is_read_from_the_daemons_staging_directory(
+        self, config, scripted, monkeypatch,
+    ):
+        from istota.money import config_store
+
+        config_store.create_import_account(
+            _db_path(config), source="standard-csv", source_account="Rewards card 4821",
+            label="Rewards card",
+        )
+        config.money = MoneyModuleConfig(statement_max_pages=12)
+        seen = []
+
+        def page_texts(path, *, max_pages):
+            seen.append({
+                "path": path, "bytes": path.read_bytes(), "max_pages": max_pages,
+                "mode": path.parent.stat().st_mode & 0o777,
+            })
+            return sf.card_statement_pages()
+
+        monkeypatch.setattr("istota.money.core.conversion.pdf_text.page_texts", page_texts)
+        data = b"%PDF-1.7 an invented card statement"
+        conversion_id = _pending(config, data, kind=convert.PDF)
+        convert_requests.queue_conversion(config, "alice", conversion_id)
+        scripted["completer"] = Scripted(
+            sf.rows_reply(sf.card_statement_rows(), summary=sf.card_summary()),
+        )
+
+        _run_gate(config)
+
+        (call,) = seen
+        staging = config.temp_dir.resolve() / ".money-convert"
+        assert call["path"].parent == staging
+        assert call["bytes"] == data
+        assert call["max_pages"] == 12
+        assert call["mode"] == 0o700
+        assert list(staging.iterdir()) == []
+        row = _conversion(config, conversion_id)
+        assert row["state"] == "done"
+        assert row["method"] == "pdf"
+        assert row["source_blob"] is None
+        checks = json.loads(row["checks_json"])
+        assert checks["rows"] == 5
+        assert checks["pages"] == 2
+        assert checks["reconciliation"]["state"] == "reconciled"
+        assert checks["account_hint"] == "Rewards card 4821"
+        assert _requests(config) == {}
+
+    def test_a_pdf_with_too_many_pages_fails_without_a_call(self, config, scripted, monkeypatch):
+        from istota.money.core.conversion import pdf_text
+        from istota.money.core.conversion.result import ConversionError
+
+        def page_texts(path, *, max_pages):
+            raise ConversionError(pdf_text.too_many_pages(max_pages), reason="pdf_too_many_pages")
+
+        monkeypatch.setattr("istota.money.core.conversion.pdf_text.page_texts", page_texts)
+        conversion_id = _pending(config, b"%PDF-1.7", kind=convert.PDF)
+        convert_requests.queue_conversion(config, "alice", conversion_id)
+        scripted["completer"] = completer = Scripted("unused")
+        _run_gate(config)
+        assert completer.prompts == []
+        row = _conversion(config, conversion_id)
+        assert row["state"] == "failed"
+        assert "30 pages" in row["error"]
+        assert list((config.temp_dir.resolve() / ".money-convert").iterdir()) == []
+
     def test_conversion_switched_off_fails_what_waits_without_a_call(self, config, scripted):
         waiting = _pending(config, _checking())
         running = _pending(config, _checking())

@@ -685,8 +685,10 @@ celebration = ["🎉"]
 # Let the model convert an uploaded statement that no parser or saved layout
 # reads. For a CSV it sends the first 20 lines and up to 30 sampled rows, cells
 # cut to 80 characters, to the model provider chat already uses, and gets back
-# a description of the columns that code then applies to every row. Off, only
-# standard CSV, OFX and files with a saved layout convert.
+# a description of the columns that code then applies to every row. For a PDF
+# statement it sends the text of every page, balances and account numbers
+# included, and keeps only the rows whose amounts are printed on their page.
+# Off, only standard CSV, OFX and files with a saved layout convert.
 # statement_conversion = true
 # statement_model = "general"
 # Seconds one conversion call may take.

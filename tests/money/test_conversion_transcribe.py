@@ -238,9 +238,377 @@ class TestConvertWithModel:
             convert.convert_with_model(b"\x00\x01\x02binary", convert.DELIMITED, completer)
         assert completer.prompts == []
 
-    def test_a_pdf_is_not_converted_yet(self):
-        completer = Canned()
+
+
+# -- PDF statements -----------------------------------------------------------
+
+def _chunk(pages: list[str]) -> transcribe.Chunk:
+    (chunk,) = transcribe.chunk_pages(pages)
+    return chunk
+
+
+def _reply_for(chunk_rows, **summary):
+    return sf.rows_reply(chunk_rows, summary=sf.card_summary(**summary))
+
+
+def _replies(pages, *texts):
+    chunk = _chunk(pages)
+    return [transcribe.parse_rows_reply(text, chunk) for text in texts]
+
+
+class TestChunking:
+    def test_short_pages_go_four_to_a_chunk(self):
+        pages = [f"page {n} " + "x" * 300 for n in range(1, 10)]
+        chunks = transcribe.chunk_pages(pages)
+        assert [(c.first_page, c.last_page) for c in chunks] == [(1, 4), (5, 8), (9, 9)]
+        assert chunks[1].pages[0] == pages[4]
+
+    def test_a_chunk_stops_at_its_character_limit(self):
+        pages = ["y" * 10_000 for _ in range(5)]
+        chunks = transcribe.chunk_pages(pages)
+        assert [(c.first_page, c.last_page) for c in chunks] == [(1, 2), (3, 4), (5, 5)]
+
+    def test_a_page_over_the_limit_is_its_own_chunk_cut_short(self):
+        pages = ["short page", "z" * 30_000, "another short page"]
+        chunks = transcribe.chunk_pages(pages)
+        assert [(c.first_page, c.last_page) for c in chunks] == [(1, 1), (2, 2), (3, 3)]
+        assert len(chunks[1].pages[0]) == transcribe.CHUNK_CHARS
+        assert chunks[1].cut_pages == (2,)
+        assert chunks[0].cut_pages == ()
+
+
+class TestTheRowsPrompt:
+    def test_the_page_text_is_inside_the_fence_and_nowhere_else(self):
+        pages = sf.card_statement_pages()
+        prompt = transcribe.rows_prompt(_chunk(pages))
+        inside, outside = fenced_part(prompt)
+        for row in sf.card_statement_rows():
+            assert row.description in inside
+            assert row.description not in outside
+        assert "Account ending in 4821" in inside
+        assert "4821" not in outside
+        assert "pages 1 to 2" in outside
+
+    def test_the_sign_rule_is_stated_for_a_card(self):
+        prompt = transcribe.rows_prompt(_chunk(sf.card_statement_pages()))
+        _inside, outside = fenced_part(prompt)
+        assert "amount_text" in outside
+        assert "purchase" in outside and "payment" in outside
+
+
+class TestReadingTheRowsReply:
+    def test_rows_and_summary_are_read(self):
+        chunk = _chunk(sf.card_statement_pages())
+        reply = transcribe.parse_rows_reply(
+            _reply_for(sf.card_statement_rows()), chunk,
+        )
+        assert [row.amount for row in reply.rows] == [r.amount for r in sf.card_statement_rows()]
+        assert reply.rows[1].amount_text == "1,021.07"
+        assert reply.summary["kind"] == "card"
+        assert reply.summary["opening_balance"] == sf.CARD_OPENING
+        assert reply.label == "Example Bank card statement"
+
+    def test_a_fenced_reply_after_prose_is_read(self):
+        chunk = _chunk(sf.card_statement_pages())
+        text = "Here you go:\n```json\n" + _reply_for(sf.card_statement_rows()) + "\n```\n"
+        assert len(transcribe.parse_rows_reply(text, chunk).rows) == 5
+
+    def test_a_summary_field_that_does_not_read_is_left_empty(self):
+        chunk = _chunk(sf.card_statement_pages())
+        reply = transcribe.parse_rows_reply(
+            _reply_for(sf.card_statement_rows(), kind="savings", period_end="soon"), chunk,
+        )
+        assert reply.summary["kind"] is None
+        assert reply.summary["period_end"] is None
+
+    @pytest.mark.parametrize("change, message", [
+        ({"page": 7}, "row 1: page"),
+        ({"date": "11/03/2026"}, "row 1: date"),
+        ({"amount": "4.50 USD"}, "row 1: amount"),
+        ({"amount": "-4.505"}, "row 1: amount"),
+        ({"amount_text": ""}, "row 1: amount_text"),
+        ({"description": "  "}, "row 1: description"),
+    ])
+    def test_a_row_that_does_not_fit_the_schema_says_which(self, change, message):
+        chunk = _chunk(sf.card_statement_pages())
+        data = json.loads(_reply_for(sf.card_statement_rows()))
+        data["rows"][0].update(change)
+        with pytest.raises(transcribe.RowsReplyError) as raised:
+            transcribe.parse_rows_reply(json.dumps(data), chunk)
+        assert message in str(raised.value)
+        assert "RIVERSIDE" not in str(raised.value)
+
+    def test_an_answer_that_is_not_json_says_so(self):
+        chunk = _chunk(sf.card_statement_pages())
+        with pytest.raises(transcribe.RowsReplyError, match="not a JSON object"):
+            transcribe.parse_rows_reply("I could not read this statement.", chunk)
+
+
+class TestTranscribeChunk:
+    def test_bad_json_is_asked_for_again_with_the_reason(self):
+        chunk = _chunk(sf.card_statement_pages())
+        completer = Canned("no json here", _reply_for(sf.card_statement_rows()))
+        reply = transcribe.transcribe_chunk(chunk, completer)
+        assert len(reply.rows) == 5
+        assert "not a JSON object" in completer.prompts[1]
+        assert completer.prompts[1].startswith(completer.prompts[0])
+
+    def test_a_row_failing_the_schema_is_asked_for_again(self):
+        chunk = _chunk(sf.card_statement_pages())
+        data = json.loads(_reply_for(sf.card_statement_rows()))
+        data["rows"][2]["page"] = 9
+        completer = Canned(json.dumps(data), _reply_for(sf.card_statement_rows()))
+        transcribe.transcribe_chunk(chunk, completer)
+        _inside, outside = fenced_part(completer.prompts[1])
+        assert "row 3: page" in outside
+        assert "PAYMENT" not in outside
+
+    def test_two_bad_answers_fail_naming_the_pages(self):
+        chunk = _chunk(sf.card_statement_pages())
         with pytest.raises(ConversionError) as raised:
-            convert.convert_with_model(b"%PDF-1.7\n", convert.PDF, completer)
-        assert raised.value.reason == "pdf_unsupported"
-        assert completer.prompts == []
+            transcribe.transcribe_chunk(chunk, Canned("nope", "still nope"))
+        assert str(raised.value) == "Could not read the transactions on pages 1 to 2"
+        assert raised.value.reason == "pdf_rows"
+
+    def test_no_answer_twice_says_the_model_did_not_answer(self):
+        chunk = _chunk(sf.card_statement_pages())
+        with pytest.raises(ConversionError, match=transcribe.MODEL_NO_ANSWER):
+            transcribe.transcribe_chunk(chunk, Canned(None, RuntimeError("boom")))
+
+
+class TestGrounding:
+    def test_rows_whose_amounts_are_on_their_page_are_kept(self):
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(
+            _replies(pages, _reply_for(sf.card_statement_rows())), pages, known_accounts=[],
+        )
+        assert [row.amount for row in result.rows] == [r.amount for r in sf.card_statement_rows()]
+        assert result.checks["ungrounded"] == []
+        assert result.method == "pdf"
+        assert result.rows[0].description == "RIVERSIDE COFFEE 123"
+        assert result.rows[0].payee == "RIVERSIDE COFFEE 123"
+
+    def test_the_amount_text_matches_with_or_without_thousands_separators(self):
+        rows = sf.card_statement_rows()
+        rows[1].printed = "1021.07"  # the page prints 1,021.07
+        pages = sf.card_statement_pages()
+        plain_page = pages[0].replace("1,021.07", "1021.07")
+        grouped = sf.card_statement_rows()  # amount_text 1,021.07 on a page printing 1021.07
+        kept = transcribe.check_rows(
+            _replies(pages, _reply_for(rows)), pages, known_accounts=[],
+        )
+        assert len(kept.rows) == 5
+        plain_pages = [plain_page, pages[1]]
+        kept = transcribe.check_rows(
+            _replies(plain_pages, _reply_for(grouped)), plain_pages, known_accounts=[],
+        )
+        assert len(kept.rows) == 5
+
+    def test_an_amount_not_on_its_page_is_reported_and_left_out(self):
+        rows = sf.card_statement_rows()
+        rows[3].amount, rows[3].printed = Decimal("-84.10"), "84.10"
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(_replies(pages, _reply_for(rows)), pages, known_accounts=[])
+        assert len(result.rows) == 4
+        assert result.checks["ungrounded"] == [
+            {"page": 2, "message": "Amount not found on the page"},
+        ]
+        assert "84.10" not in json.dumps(result.checks)
+
+    def test_an_amount_printed_on_another_page_is_not_grounded(self):
+        rows = sf.card_statement_rows()
+        rows[0].page = 2  # 4.50 is printed on page 1 only
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(_replies(pages, _reply_for(rows)), pages, known_accounts=[])
+        assert result.checks["ungrounded"] == [{"page": 2, "message": "Amount not found on the page"}]
+
+    def test_a_figure_inside_a_longer_number_does_not_ground(self):
+        rows = sf.card_statement_rows()
+        rows[0].amount, rows[0].printed = Decimal("-1.07"), "1.07"  # only in 1,021.07
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(_replies(pages, _reply_for(rows)), pages, known_accounts=[])
+        assert len(result.rows) == 4
+
+    def test_an_amount_differing_from_its_printed_text_is_reported(self):
+        rows = sf.card_statement_rows()
+        rows[0].amount = Decimal("-45.00")  # printed 4.50
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(_replies(pages, _reply_for(rows)), pages, known_accounts=[])
+        assert result.checks["ungrounded"] == [
+            {"page": 1, "message": "The amount does not match the printed figure"},
+        ]
+
+    def test_a_description_not_on_the_page_is_kept_with_a_warning(self):
+        rows = sf.card_statement_rows()
+        rows[0].description = "MOUNTAIN TEA HOUSE"
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(_replies(pages, _reply_for(rows)), pages, known_accounts=[])
+        assert len(result.rows) == 5
+        assert any("1 row's description" in w for w in result.checks["warnings"])
+        assert "MOUNTAIN" not in json.dumps(result.checks)
+
+    def test_a_cut_page_is_named_in_a_warning(self):
+        long_page = sf.card_statement_pages()[0] + "filler line\n" * 3000
+        pages = [long_page]
+        chunk = transcribe.chunk_pages(pages)[0]
+        rows = [r for r in sf.card_statement_rows() if r.page == 1]
+        reply = transcribe.parse_rows_reply(_reply_for(rows), chunk)
+        result = transcribe.check_rows([reply], pages, known_accounts=[])
+        assert any("Page 1" in w and "first" in w for w in result.checks["warnings"])
+
+
+class TestReconciliation:
+    def _check(self, pages, rows, summary):
+        replies = _replies(pages, sf.rows_reply(rows, summary=summary))
+        return transcribe.check_rows(replies, pages, known_accounts=[]).checks
+
+    def test_a_card_statement_reconciles(self):
+        checks = self._check(sf.card_statement_pages(), sf.card_statement_rows(), sf.card_summary())
+        assert checks["reconciliation"] == {
+            "state": "reconciled", "opening": "1200.00", "closing": format(sf.CARD_CLOSING, "f"),
+            "difference": "0.00", "kind": "card",
+        }
+
+    def test_a_bank_statement_reconciles(self):
+        checks = self._check(sf.bank_statement_pages(), sf.bank_statement_rows(), sf.bank_summary())
+        assert checks["reconciliation"]["state"] == "reconciled"
+        assert checks["reconciliation"]["kind"] == "bank"
+
+    def test_a_missing_row_is_a_mismatch_with_the_difference(self):
+        rows = sf.card_statement_rows()
+        del rows[0]  # the 4.50 coffee
+        checks = self._check(sf.card_statement_pages(), rows, sf.card_summary())
+        assert checks["reconciliation"]["state"] == "mismatch"
+        assert checks["reconciliation"]["difference"] == "-4.50"
+
+    def test_the_wrong_kind_is_a_mismatch(self):
+        checks = self._check(
+            sf.card_statement_pages(), sf.card_statement_rows(), sf.card_summary(kind="bank"),
+        )
+        assert checks["reconciliation"]["state"] == "mismatch"
+
+    def test_a_missing_balance_is_unavailable(self):
+        checks = self._check(
+            sf.card_statement_pages(), sf.card_statement_rows(),
+            sf.card_summary(opening_balance=None),
+        )
+        assert checks["reconciliation"]["state"] == "unavailable"
+
+    def test_a_balance_not_printed_anywhere_is_unavailable(self):
+        checks = self._check(
+            sf.card_statement_pages(), sf.card_statement_rows(),
+            sf.card_summary(closing_balance="999.99"),
+        )
+        assert checks["reconciliation"]["state"] == "unavailable"
+
+    def test_the_balances_may_come_from_another_chunk(self):
+        pages = sf.card_statement_pages()
+        first = [r for r in sf.card_statement_rows() if r.page == 1]
+        second = [r for r in sf.card_statement_rows() if r.page == 2]
+        chunks = [
+            transcribe.chunk_pages(pages[:1])[0],
+            transcribe.Chunk(first_page=2, pages=(pages[1],)),
+        ]
+        replies = [
+            transcribe.parse_rows_reply(sf.rows_reply(first, summary=sf.card_summary()), chunks[0]),
+            transcribe.parse_rows_reply(sf.rows_reply(second, summary=None, label=None), chunks[1]),
+        ]
+        checks = transcribe.check_rows(replies, pages, known_accounts=[]).checks
+        assert checks["reconciliation"]["state"] == "reconciled"
+
+
+class TestPeriodAndHint:
+    def test_rows_outside_the_period_are_counted_and_kept(self):
+        rows = sf.card_statement_rows()
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(
+            _replies(pages, _reply_for(rows, period_start="2026-11-04")), pages, known_accounts=[],
+        )
+        assert len(result.rows) == 5
+        assert result.checks["outside_period"] == 1
+        assert result.checks["period"] == {"start": "2026-11-04", "end": "2026-11-30"}
+        assert any("outside the statement period" in w for w in result.checks["warnings"])
+
+    def test_the_hint_is_the_institution_and_last_four(self):
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(
+            _replies(pages, _reply_for(sf.card_statement_rows())), pages, known_accounts=[],
+        )
+        assert result.account_hint == "Example Bank …4821"
+        assert result.accounts_in_file is False
+        assert result.label == "Example Bank card statement"
+
+    def test_an_existing_account_ending_in_the_same_digits_is_the_hint(self):
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(
+            _replies(pages, _reply_for(sf.card_statement_rows())), pages,
+            known_accounts=["Example Checking 0042", "Rewards card 4821"],
+        )
+        assert result.account_hint == "Rewards card 4821"
+
+    @pytest.mark.parametrize("summary, hint", [
+        ({"account_last4": None}, "Example Bank"),
+        ({"institution": None}, "…4821"),
+        ({"institution": None, "account_last4": "ending 4821"}, "…4821"),
+        ({"institution": None, "account_last4": None}, ""),
+    ])
+    def test_the_hint_with_half_the_facts(self, summary, hint):
+        pages = sf.card_statement_pages()
+        result = transcribe.check_rows(
+            _replies(pages, _reply_for(sf.card_statement_rows(), **summary)), pages,
+            known_accounts=[],
+        )
+        assert result.account_hint == hint
+
+
+class TestConvertAPdf:
+    @pytest.fixture
+    def pages(self, monkeypatch):
+        calls = []
+
+        def page_texts(path, *, max_pages):
+            calls.append({"path": path, "bytes": path.read_bytes(), "max_pages": max_pages})
+            return sf.card_statement_pages()
+
+        monkeypatch.setattr(convert.pdf_text, "page_texts", page_texts)
+        return calls
+
+    def _settings(self, tmp_path, **kwargs):
+        staging = tmp_path / ".money-convert"
+        staging.mkdir(mode=0o700)
+        return convert.PdfSettings(staging=staging, **kwargs)
+
+    def test_a_pdf_converts_through_its_page_texts(self, tmp_path, pages):
+        settings = self._settings(tmp_path, max_pages=12, known_accounts=("Rewards card 4821",))
+        completer = Canned(_reply_for(sf.card_statement_rows()))
+        result = convert.convert_with_model(b"%PDF-1.7 statement", convert.PDF, completer, pdf=settings)
+        assert result.method == "pdf"
+        assert len(result.rows) == 5
+        assert result.checks["pages"] == 2
+        assert result.checks["reconciliation"]["state"] == "reconciled"
+        assert result.account_hint == "Rewards card 4821"
+        (call,) = pages
+        assert call["path"].parent == settings.staging
+        assert call["bytes"] == b"%PDF-1.7 statement"
+        assert call["max_pages"] == 12
+        assert list(settings.staging.iterdir()) == []
+
+    def test_the_staged_file_is_removed_when_the_conversion_fails(self, tmp_path, pages):
+        settings = self._settings(tmp_path)
+        with pytest.raises(ConversionError):
+            convert.convert_with_model(b"%PDF-1.7", convert.PDF, Canned(None, None), pdf=settings)
+        assert list(settings.staging.iterdir()) == []
+
+    def test_every_row_ungrounded_fails_plainly(self, tmp_path, pages):
+        rows = sf.card_statement_rows()
+        for row in rows:
+            row.printed, row.amount = "777.77", Decimal("-777.77")
+        with pytest.raises(ConversionError) as raised:
+            convert.convert_with_model(
+                b"%PDF-1.7", convert.PDF, Canned(_reply_for(rows)), pdf=self._settings(tmp_path),
+            )
+        assert raised.value.reason == "pdf_ungrounded"
+
+    def test_a_pdf_with_no_settings_is_a_caller_error(self):
+        with pytest.raises(ValueError):
+            convert.convert_with_model(b"%PDF-1.7", convert.PDF, Canned())

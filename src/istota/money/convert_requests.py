@@ -19,6 +19,12 @@ the run has been through every pending conversion. With
 `[money] statement_conversion` off, each pending conversion fails with a
 message saying so.
 
+A PDF's bytes are written to a file in `{temp_dir}/.money-convert/`
+(`sandbox/daemon_staging.py`), because `pdftotext` takes a path, and removed
+in a `finally` once its page text is read (`convert.PdfSettings`). That
+directory is bound into no task, for the reason `health/extract_requests.py`
+gives for `.health-extract`.
+
 Keys are `request:<user_id>:<conversion_id>`; the request rows (queue,
 pending users, answered, sweep) are `kv_requests`'. Nothing here logs a
 description, amount, account string or filename.
@@ -46,6 +52,8 @@ ORIGIN = "money_statement_conversion"
 LABEL = "Money statement conversion"
 #: Conversions one user may have waiting or running.
 MAX_PENDING_CONVERSIONS = 3
+
+STAGING_DIR_NAME = ".money-convert"
 
 CONVERSION_OFF = "Statement conversion is turned off"
 CONVERSION_FAILED = "Conversion failed"
@@ -157,17 +165,51 @@ def _fail(conn, user_id: str, conversion_id: int, message: str, reason: str) -> 
     return failed
 
 
+def _known_accounts(db_path) -> tuple[str, ...]:
+    """The `source_account` of each `standard-csv` import account, for a PDF's
+    account hint. Empty when they cannot be read."""
+    from istota.money import config_store
+    from istota.money.core.importers.standard_csv import SOURCE_NAME
+
+    try:
+        accounts = config_store.list_import_accounts(db_path, source=SOURCE_NAME)
+    except Exception as exc:  # noqa: BLE001 - a hint is not worth a failed conversion
+        logger.warning("money_convert_accounts_unread err=%s", type(exc).__name__)
+        return ()
+    return tuple(account["source_account"] for account in accounts)
+
+
+def _pdf_settings_factory(config: "Config", db_path) -> Callable[[], object]:
+    """Builds `convert.PdfSettings` when a run first meets a PDF, so a run
+    with none makes no staging directory and reads no import accounts."""
+    from istota.money.core.conversion import convert
+    from istota.sandbox.daemon_staging import staging_dir
+
+    def _build() -> convert.PdfSettings:
+        return convert.PdfSettings(
+            staging=staging_dir(config, STAGING_DIR_NAME),
+            max_pages=_settings(config).statement_max_pages,
+            known_accounts=_known_accounts(db_path),
+        )
+
+    return _build
+
+
 def convert_pending(
     conn: sqlite3.Connection, completer: Callable[[str], str | None], *, user_id: str,
+    pdf_settings: Callable[[], object] | None = None,
 ) -> RunResult:
     """One run over the pending conversions in a user's `money.db`.
 
     A conversion that fails is failed with its message and the run goes on
     with the next; an unexpected exception fails it with `CONVERSION_FAILED`.
+    `pdf_settings` builds the `convert.PdfSettings` a PDF needs; without it a
+    PDF fails plainly.
     """
     from istota.money.core.conversion import convert, layouts, store
 
     result = RunResult(requeued=store.requeue_running(conn))
+    pdf = None
     while True:
         conversion = store.claim_pending(conn)
         if conversion is None:
@@ -177,8 +219,11 @@ def convert_pending(
             data = conversion["source_blob"]
             if data is None:
                 raise ValueError("a pending conversion holds no bytes")
+            if conversion["kind"] == convert.PDF and pdf is None and pdf_settings is not None:
+                pdf = pdf_settings()
             converted = convert.convert_with_model(
                 bytes(data), conversion["kind"], _logged(completer, user_id, conversion_id),
+                pdf=pdf,
             )
         except convert.ConversionError as exc:
             if _fail(conn, user_id, conversion_id, str(exc), exc.reason):
@@ -244,6 +289,7 @@ def answer_user(
             else:
                 result = convert_pending(
                     conn, completer or _narrow_completer(config, user_id), user_id=user_id,
+                    pdf_settings=_pdf_settings_factory(config, ctx.db_path),
                 )
     except Exception:  # noqa: BLE001 - a background run; the request stays for the next tick
         logger.error("money_convert_run_failed user=%s", user_id, exc_info=True)

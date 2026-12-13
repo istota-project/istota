@@ -2564,8 +2564,12 @@ class MoneyModuleConfig:
     cell cut to 80 characters, so header names, dates, descriptions, amounts
     and any account number the file prints go to the model provider the
     deployment already uses for chat; the model answers with a layout and code
-    reads every row. Off, only standard CSV, OFX and files with a saved layout
-    convert, and nothing is sent. ``statement_model`` is a role alias or model
+    reads every row. For a PDF statement it sends the text of every page, up
+    to ``statement_max_pages``, in chunks of a few pages, so every description,
+    amount, balance and any account number printed on the statement goes to
+    that provider; the model answers with the rows and code keeps only those
+    whose amounts are printed on their page. Off, only standard CSV, OFX and
+    files with a saved layout convert, and nothing is sent. ``statement_model`` is a role alias or model
     id, ``statement_timeout_seconds`` bounds one call, and
     ``statement_max_pages`` is the longest PDF statement accepted.
     """

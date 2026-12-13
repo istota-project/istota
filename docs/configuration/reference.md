@@ -717,7 +717,7 @@ Money is a **module** (on by default; opt out per user via `disabled_modules = [
 | `classifier_model` | `"fast"` | Role alias or model id for that pass |
 | `classifier_timeout_seconds` | `60.0` | Seconds one classifier call may take |
 | `classifier_max_rows` | `400` | Rows one run sends; the rest wait for the next run |
-| `statement_conversion` | `true` | Let the model convert an uploaded statement that no parser or saved layout reads. For a CSV or TSV it sends the first 20 lines and up to 30 sampled rows, each cell cut to 80 characters, to the provider chat already uses; the model answers with a description of the columns and code reads every row with it. Off, only standard CSV, OFX and files with a saved layout convert, and nothing is sent |
+| `statement_conversion` | `true` | Let the model convert an uploaded statement that no parser or saved layout reads. For a CSV or TSV it sends the first 20 lines and up to 30 sampled rows, each cell cut to 80 characters, to the provider chat already uses; the model answers with a description of the columns and code reads every row with it. For a PDF statement it sends the text of every page (every description, amount, balance and printed account number) and keeps only the rows whose amounts are printed on the page they came from. Off, only standard CSV, OFX and files with a saved layout convert, and nothing is sent |
 | `statement_model` | `"general"` | Role alias or model id for statement conversion |
 | `statement_timeout_seconds` | `120.0` | Seconds one conversion call may take |
 | `statement_max_pages` | `30` | The longest PDF statement accepted, in pages |
