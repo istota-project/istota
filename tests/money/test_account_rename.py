@@ -450,3 +450,76 @@ def test_merging_two_closed_accounts_keeps_the_later_close(tmp_path):
     text = ledger.read_text()
     assert text.count("close Assets:New") == 1
     assert "2022-01-01 close Assets:New" in text
+
+
+class TestThroughTheSkill:
+    """`istota-skill money rename-account` reaches the same function, so a
+    rename asked for in chat moves the ledger and the stores together."""
+
+    @pytest.fixture
+    def run(self, workspace, capsys):
+        import os
+        from unittest.mock import MagicMock, patch
+
+        from istota.skills.money import main
+
+        uctx = workspace[0].users["default"]
+
+        def _skill(*argv):
+            code = 0
+            with patch.dict(os.environ, {"MONEY_USER": "alice"}, clear=True), \
+                 patch("istota.config.load_config", return_value=MagicMock()), \
+                 patch("istota.money.resolve_for_user", return_value=uctx), \
+                 patch("istota.money.load_user_secrets", return_value={}):
+                try:
+                    main(["rename-account", *argv])
+                except SystemExit as exc:
+                    code = exc.code
+            return json.loads(capsys.readouterr().out), code
+
+        return _skill
+
+    def test_a_dry_run_counts_and_writes_nothing(self, workspace, run):
+        _obj, household, _business, dbp = workspace
+        before = household.read_text()
+
+        out, code = run(OLD, NEW, "--ledger", "household", "--dry-run")
+
+        assert code == 0, out
+        assert out["dry_run"] is True
+        assert out["ledger_occurrences"] == 6
+        assert household.read_text() == before
+        assert ("household", OLD) in _rows(dbp, "SELECT ledger, account FROM import_account_ledgers")
+
+    def test_renames_the_ledger_and_the_store(self, workspace, run):
+        _obj, household, business, dbp = workspace
+
+        out, code = run(OLD, NEW, "--ledger", "household")
+
+        assert code == 0, out
+        assert out["status"] == "ok"
+        assert "2024-01-01 open Assets:Joint-Checking USD" in household.read_text()
+        assert business.read_text().endswith(BUSINESS)
+        assert _rows(dbp, "SELECT ledger, contra_account FROM money_bookings ORDER BY ledger") == [
+            ("business", OLD), ("household", NEW),
+        ]
+
+    def test_merge_and_all_ledgers_reach_the_function(self, workspace, run):
+        _obj, household, business, _dbp = workspace
+        business.write_text('option "operating_currency" "USD"\n' + BUSINESS_USING_OLD)
+
+        out, code = run(OLD, NEW, "--ledger", "household", "--all-ledgers")
+
+        assert code == 0, out
+        assert "Assets:Joint-Checking" in business.read_text()
+
+        out, code = run(f"{NEW}:Savings", NEW, "--ledger", "household", "--merge")
+        assert code == 0, out
+        assert "Joint-Checking:Savings" not in household.read_text()
+
+    def test_a_refusal_exits_one_with_the_reason(self, run):
+        out, code = run(f"{OLD}:Savings", OLD, "--ledger", "household")
+
+        assert code == 1
+        assert out["status"] == "error"
+        assert "--merge" in out["error"]

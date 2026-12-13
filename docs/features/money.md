@@ -23,7 +23,7 @@ The same operations are reachable operator-side as `istota money <op> -u USER`. 
 
 ### Renaming an account
 
-An account's name is in the ledger and in money's settings and import records: import accounts, ledger routes, categories, rules, Monarch profiles and the rows they synced, the transaction store's bookings, and invoicing. Renaming it in the ledger file alone leaves those on the old name, and the next import either fails the ledger check or books a transaction again. Rename it with the operator CLI instead:
+An account's name is in the ledger and in money's settings and import records: import accounts, ledger routes, categories, rules, Monarch profiles and the rows they synced, the transaction store's bookings, and invoicing. Renaming it in the ledger file alone leaves those on the old name, and the next import either fails the ledger check or books a transaction again. Rename it with `rename-account` instead, from the operator CLI or by asking the assistant, which runs the same command as `istota-skill money rename-account` (dry run first):
 
 ```bash
 istota money rename-account -u USER Assets:JointChecking Assets:Joint-Checking --ledger household --dry-run
