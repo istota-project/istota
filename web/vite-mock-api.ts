@@ -18312,10 +18312,10 @@ const handlers: MockHandler[] = [
   // Any other statement is a conversion, picked by the filename: a name
   // starting `Transactions` (or holding `fullview`) is the Fidelity export
   // above; `.ofx`/`.qfx` converts at once; `layout` in the name reads with the
-  // saved layout; a `.pdf`, and any other file, waits on the "model" for two
-  // reads and then finishes. `fail` in the name fails it, `reversed` reports
-  // the running balance reversed (the page pre-ticks the flip), and `accounts`
-  // names an account on every row. A staged conversion stages the batch above.
+  // saved layout (an `.xlsx` as kind `xlsx`); a `.pdf`, and any other file,
+  // waits on the "model" for two reads and then finishes. `fail` in the name
+  // fails it, `reversed` reports the running balance reversed (the page
+  // pre-ticks the flip), and `accounts` names an account on every row. A staged conversion stages the batch above.
   (() => {
     const PREFIX = '/istota/api/money';
     const ACCOUNT_RE = /^[A-Z][A-Za-z0-9-]*(?::[A-Z0-9][A-Za-z0-9-]*)+$/;
@@ -18877,7 +18877,7 @@ const handlers: MockHandler[] = [
     type MockConversion = {
       id: number;
       filename: string;
-      kind: 'ofx' | 'pdf' | 'delimited';
+      kind: 'ofx' | 'pdf' | 'delimited' | 'xlsx';
       method: '' | 'layout' | 'model_layout' | 'ofx' | 'pdf';
       state: 'pending' | 'running' | 'done' | 'failed' | 'staged';
       reads: number;
@@ -18962,7 +18962,7 @@ const handlers: MockHandler[] = [
         accounts_in_file: c.accountsInFile,
         account_hint: c.accountsInFile ? '' : LAYOUT_ACCOUNT,
         warnings:
-          c.kind === 'delimited'
+          c.kind === 'delimited' || c.kind === 'xlsx'
             ? ['Dates could be read day-first or month-first; read as month-first']
             : [],
       };
@@ -20196,8 +20196,10 @@ const handlers: MockHandler[] = [
             ? 'ofx'
             : lower.endsWith('.pdf')
               ? 'pdf'
-              : 'delimited';
-          const instant = kind === 'ofx' || (kind === 'delimited' && lower.includes('layout'));
+              : lower.endsWith('.xlsx')
+                ? 'xlsx'
+                : 'delimited';
+          const instant = kind === 'ofx' || (kind !== 'pdf' && lower.includes('layout'));
           if (!instant && waiting.length >= 3) {
             return refuse(
               '3 statements are already being read; wait for one to finish or cancel one',

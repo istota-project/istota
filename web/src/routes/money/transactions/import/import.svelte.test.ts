@@ -560,6 +560,16 @@ describe('a statement that needs converting', () => {
     expect(screen.getByRole('button', { name: 'Continue to preview' })).toBeTruthy();
   });
 
+  it('offers every statement format in the picker, XLSX included', () => {
+    render(Page);
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const accepted = input.accept.split(',');
+    for (const extension of ['.csv', '.tsv', '.ofx', '.qfx', '.pdf', '.xlsx']) {
+      expect(accepted).toContain(extension);
+    }
+    expect(accepted).toContain('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  });
+
   it('cancels a conversion and goes back to the drop zone', async () => {
     vi.mocked(cancelConversion).mockResolvedValue({ status: 'ok', removed: true });
     answerWith(conversion());

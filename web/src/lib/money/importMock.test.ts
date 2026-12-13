@@ -107,6 +107,13 @@ it('converts any other statement: OFX and a saved layout at once, a PDF after tw
   const saved = (await request('POST', '/transactions/import', upload('bank-layout.csv'))).body;
   expect([saved.conversion.state, saved.conversion.method]).toEqual(['done', 'layout']);
 
+  const sheet = (await request('POST', '/transactions/import', upload('bank-layout.xlsx'))).body;
+  expect([sheet.conversion.kind, sheet.conversion.state, sheet.conversion.method]).toEqual([
+    'xlsx',
+    'done',
+    'layout',
+  ]);
+
   const pdf = (await request('POST', '/transactions/import', upload('November.pdf'))).body;
   expect(pdf.conversion.state).toBe('pending');
   const id = pdf.conversion.id;

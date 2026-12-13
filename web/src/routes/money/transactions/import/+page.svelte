@@ -64,9 +64,10 @@
    * account the export names for the first time, then commit.
    *
    * A statement no store source reads comes back as a conversion: done at
-   * once (OFX, a saved layout), or read by the daemon's model, which this page
-   * follows every two seconds. A done one shows what was found and asks for
-   * the account and the sign before Continue stages it into the same preview.
+   * once (OFX, a CSV or XLSX file with a saved layout), or read by the
+   * daemon's model, which this page follows every two seconds. A done one
+   * shows what was found and asks for the account and the sign before
+   * Continue stages it into the same preview.
    *
    * The commit's answer is final for the import: every row is booked, or held
    * for a stated reason, by the time it returns. When the classifier was
@@ -83,12 +84,14 @@
     '.ofx',
     '.qfx',
     '.pdf',
+    '.xlsx',
     'text/csv',
     'text/tab-separated-values',
     'text/plain',
     'application/x-ofx',
     'application/vnd.intu.qfx',
     'application/pdf',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   ].join(',');
 
   let file = $state<File | null>(null);
@@ -437,7 +440,7 @@
         {#if staging}
           Reading the file…
         {:else}
-          Drop a bank or card statement here (CSV, TSV, OFX, QFX or PDF), or pick a file.
+          Drop a bank or card statement here (CSV, TSV, XLSX, OFX, QFX or PDF), or pick a file.
           <span class="hint"
             >Nothing is booked until you import. A file imported before stores nothing twice.</span
           >
