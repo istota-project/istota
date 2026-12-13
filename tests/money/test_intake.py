@@ -3272,3 +3272,15 @@ class TestImportsForThePage:
         assert by_source[MONARCH]["source_account"] == OTHER_CARD_ID
         assert by_source[MONARCH]["source_account_name"] == "Travel Card"
         assert by_source[SOURCE]["source_account_name"] == ""
+
+    def test_a_row_carries_the_payee_its_source_gave(self, db_path, tmp_path):
+        # Monarch's merchant is not in the statement text, so a rule drafted
+        # from the row needs it to match on rather than the description.
+        setup(db_path)
+        ingest(db_path, monarch_rows(
+            monarch_payload("m-1", merchant="Riverside Coffee", statement="POS 0314 #4417"),
+        ))
+        with get_db(db_path) as conn:
+            (row,) = intake.list_imported(conn, **booking_config(db_path))["transactions"]
+        assert row["description"] == "POS 0314 #4417"
+        assert row["src_payee"] == "Riverside Coffee"

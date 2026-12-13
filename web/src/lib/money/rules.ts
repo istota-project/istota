@@ -388,6 +388,8 @@ export interface RuleForm {
 }
 
 export const DEFAULT_PRIORITY = 100;
+/** `rules.MIN_PRIORITY`: the server refuses a priority below it. */
+export const MIN_PRIORITY = 0;
 
 export function emptyForm(): RuleForm {
   return {

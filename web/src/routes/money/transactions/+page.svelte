@@ -37,6 +37,7 @@
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import { tagColor } from '$lib/money/categories';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
+  import RuleFromRow from '$lib/components/money/RuleFromRow.svelte';
   import TransactionForm from '$lib/components/money/TransactionForm.svelte';
   import PaymentLinkDialog from '$lib/components/money/PaymentLinkDialog.svelte';
 
@@ -134,6 +135,22 @@
     classifying = null;
     notifySuccess('Saved the classification', { key: 'money:classify' });
     await load(currentOpts(currentPage));
+  }
+
+  // The row "Make a rule…" in the dialog draws a rule from.
+  let ruleRow: ImportedTransaction | null = $state(null);
+
+  function classifiedForRule(row: ImportedTransaction, saved: boolean) {
+    classifying = null;
+    ruleRow = row;
+    if (!saved) return;
+    notifySuccess('Saved the classification', { key: 'money:classify' });
+    void load(currentOpts(currentPage));
+  }
+
+  async function ruleDone(applied: boolean) {
+    ruleRow = null;
+    if (applied) await load(currentOpts(currentPage));
   }
 
   // The id of the credit whose invoice picker is open.
@@ -450,6 +467,20 @@
       if (pickLists) pickLists.categories = [...pickLists.categories, c];
     }}
     onBooked={() => void load(currentOpts(currentPage))}
+    onMakeRule={classifiedForRule}
+  />
+{/if}
+
+{#if ruleRow && pickLists}
+  <RuleFromRow
+    transaction={ruleRow}
+    categories={pickLists.categories}
+    tags={pickLists.tags}
+    ledgers={pickLists.ledgers}
+    onDone={ruleDone}
+    onCategoryCreated={(c) => {
+      if (pickLists) pickLists.categories = [...pickLists.categories, c];
+    }}
   />
 {/if}
 
