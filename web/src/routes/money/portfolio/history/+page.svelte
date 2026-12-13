@@ -353,7 +353,7 @@
       No snapshots yet. Import a positions CSV to start the history.
     </EmptyState>
   {/snippet}
-  <div class="money-toolbar toolbar toolbar--bar">
+  <div class="money-toolbar toolbar toolbar--bar money-toolbar--framed">
     <div class="toolbar-left control-row">
       {#if symbol}
         <span class="symbol-title">{symbol}</span>

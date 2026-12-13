@@ -172,7 +172,7 @@
     </EmptyState>
   {/snippet}
   {#if summary}
-    <div class="money-toolbar toolbar toolbar--bar">
+    <div class="money-toolbar toolbar toolbar--bar money-toolbar--framed">
       <!-- Lone child of a space-between toolbar, so it needs the push right. -->
       <span class="caption num as-of">
         As of {summary.exported_at.slice(0, 10)}

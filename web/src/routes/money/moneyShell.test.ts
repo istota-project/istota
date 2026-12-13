@@ -34,6 +34,24 @@ describe('.toolbar--bar', () => {
       expect(source, page).toMatch(/class="money-toolbar toolbar toolbar--bar/);
     }
   });
+
+  // Portfolio's bar sits inside `.content-frame`, where minot's strip rule
+  // stops at the frame edge and overhangs the inset cards; the full-bleed
+  // pages keep it.
+  it('drops its rule only where the page is framed', () => {
+    const framed = ['portfolio/history/+page.svelte', 'portfolio/overview/+page.svelte'];
+    const bleed = [
+      'transactions/+page.svelte',
+      'business/work/+page.svelte',
+      'business/invoices/+page.svelte',
+    ];
+    const read = (page: string) =>
+      readFileSync(join(process.cwd(), 'src/routes/money', page), 'utf8');
+    for (const page of framed) expect(read(page), page).toContain('money-toolbar--framed');
+    for (const page of bleed) expect(read(page), page).not.toContain('money-toolbar--framed');
+    const sheet = readFileSync(join(process.cwd(), 'src/lib/styles/moneyTable.css'), 'utf8');
+    expect(sheet).toMatch(/\.toolbar--bar\.money-toolbar--framed\s*\{\s*border-bottom:\s*0;/);
+  });
 });
 
 /**

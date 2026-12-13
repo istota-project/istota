@@ -111,6 +111,13 @@
   justify-content: space-between;
 }
 
+/* Portfolio's bar sits inside `.content-frame`, so it is not a strip: the
+   section header above already rules the pane off, and a rule here stops at
+   the frame's edge, overhanging the inset cards it sits on. */
+.toolbar--bar.money-toolbar--framed {
+  border-bottom: 0;
+}
+
 /* Dismissible banner strip above a toolbar (a stale-read conflict, a delete
    that needs explaining). Sits on the same inline edge as the toolbar and
    leaves the vertical gap to the toolbar's own top padding. */
