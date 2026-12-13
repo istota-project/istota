@@ -6,6 +6,8 @@ accounts and figures are invented.
 
 from __future__ import annotations
 
+import time
+
 import json
 from dataclasses import replace
 from datetime import date
@@ -95,6 +97,19 @@ class TestHeaderGuess:
     def test_header_on_the_first_line(self):
         records = [cells for _line, cells in layouts.read_records(sf.card_csv(), ",")]
         assert layouts.guess_header_line(records) == 1
+
+    def test_a_long_run_of_spaces_in_a_cell_is_quick(self):
+        """The number check backtracked quadratically on a digit, spaces, a letter."""
+        cell = "1" + " " * 50_000 + "x"
+        records = [["Date", cell, "Amount"]] + [["11/02/2026", "Coffee", "-4.50"]] * 10
+        started = time.monotonic()
+        assert layouts.guess_header_line(records) == 1
+        assert time.monotonic() - started < 1
+
+    @pytest.mark.parametrize("cell", ["1 000.00", "($1,234.56)", "12.30-", "$ 5", "USD 5", "5 usd"])
+    def test_amount_shaped_cells_still_rule_out_a_header(self, cell):
+        records = [["Date", cell, "Amount"]] + [["11/02/2026", "Coffee", "-4.50"]] * 10
+        assert layouts.guess_header_line(records) is None
 
     def test_no_header_when_every_line_holds_values(self):
         rows = [["11/02/2026", "Coffee", "-4.50"], ["11/03/2026", "Grocer", "-21.07"]] * 3

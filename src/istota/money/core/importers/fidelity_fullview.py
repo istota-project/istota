@@ -25,7 +25,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from .base import MONTHS, NormalizedTransaction, ParseError
+from .base import MONTHS, NormalizedTransaction, ParseError, to_cents
 
 SOURCE_NAME = "fidelity-fullview-csv"
 
@@ -103,11 +103,7 @@ def _parse_amount(text: str) -> Decimal | None:
     if not _AMOUNT_RE.fullmatch(value):
         return None
     amount = Decimal(value)
-    if negative:
-        amount = -amount
-    if amount == 0:
-        return Decimal("0.00")
-    return amount.quantize(_CENTS)
+    return to_cents(-amount if negative else amount)
 
 
 def parse_fidelity_fullview_csv(file_path: Path) -> FullViewParse:

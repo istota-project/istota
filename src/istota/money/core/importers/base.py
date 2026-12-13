@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 # English month abbreviations by hand: strptime's %b follows LC_TIME. Shared
 # by Full View and the conversion layouts (`conversion/layouts.py`).
@@ -16,6 +16,24 @@ MONTHS = {
         start=1,
     )
 }
+
+
+CENTS = Decimal("0.01")
+# Past this no statement amount is real, and a long enough digit string makes
+# quantize raise InvalidOperation, which no caller expects.
+MAX_AMOUNT = Decimal(10) ** 13
+
+
+def to_cents(amount: Decimal) -> Decimal | None:
+    """`amount` at two places, or None when it is not finite or out of range.
+    Rounds: a caller that refuses a third place checks before calling."""
+    try:
+        if not amount.is_finite() or abs(amount) >= MAX_AMOUNT:
+            return None
+        cents = amount.quantize(CENTS)
+    except InvalidOperation:
+        return None
+    return cents if cents else Decimal("0.00")
 
 
 @dataclass(frozen=True)

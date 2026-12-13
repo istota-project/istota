@@ -42,7 +42,7 @@ from typing import Callable
 
 from istota.lib.llm_json import candidate_json_blocks
 from istota.lib.untrusted import frame_untrusted
-from istota.money.core.importers.base import NormalizedTransaction
+from istota.money.core.importers.base import NormalizedTransaction, to_cents
 
 from . import layouts
 from .result import ConversionError, ConvertResult, failed_share, summary_checks
@@ -479,7 +479,7 @@ def _signed_decimal(value) -> Decimal | None:
     text = str(value).strip()
     if not _SIGNED_DECIMAL.fullmatch(text):
         return None
-    return Decimal(text).quantize(_CENTS)
+    return to_cents(Decimal(text))
 
 
 def _balance(value) -> Decimal | None:

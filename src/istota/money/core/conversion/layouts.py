@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from istota.money.core.importers.base import MONTHS, NormalizedTransaction, ParseError
+from istota.money.core.importers.base import MONTHS, NormalizedTransaction, ParseError, to_cents
 
 from .result import ConversionError, ConvertResult, summary_checks
 
@@ -82,7 +82,12 @@ _NAMED_FORMATS = {
 }
 _NUMERIC_DATE_RE = re.compile(r"[\d/.\-]+")
 _CURRENCY_RE = re.compile(r"[$€\xa3]|usd", re.IGNORECASE)
-_NUMBERISH_RE = re.compile(r"[(+\-]?\s*(?:[$€\xa3]|usd)?\s*[+\-]?\d[\d.,\s]*\)?-?\s*(?:usd)?", re.I)
+# No two adjacent parts may take the same space, or a run of spaces backtracks
+# quadratically.
+_NUMBERISH_RE = re.compile(
+    r"[(+\-]?\s*(?:(?:[$€\xa3]|usd)\s*)?[+\-]?\d[\d.,]*(?:\s[\d.,]+)*\)?-?(?:\s*usd)?", re.I
+)
+_MAX_VALUE_CHARS = 64
 _BINARY_RE = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f]")
 _SPACES = "   "
 _CENTS = Decimal("0.01")
@@ -260,7 +265,7 @@ def sniff_text(data: bytes) -> TextFile | None:
 
 def _looks_like_value(cell: str) -> bool:
     text = cell.strip()
-    if not text:
+    if not text or len(text) > _MAX_VALUE_CHARS:
         return False
     if _NUMBERISH_RE.fullmatch(text):
         return True
@@ -386,11 +391,10 @@ def parse_amount(text: str, decimal_point: str = ".", thousands: str = ",") -> D
         amount = Decimal(value)
     except InvalidOperation:
         return None
-    if amount != amount.quantize(_CENTS):
+    cents = to_cents(-amount if negative else amount)
+    if cents is None or abs(cents) != amount:
         return None
-    if amount == 0:
-        return Decimal("0.00")
-    return (-amount if negative else amount).quantize(_CENTS)
+    return cents
 
 
 # -----------------------------------------------------------------------------

@@ -5,6 +5,8 @@ Files come from `tests/money/statement_files.py`; everything in them is invented
 
 from __future__ import annotations
 
+import time
+
 from datetime import date
 from decimal import Decimal
 
@@ -257,3 +259,18 @@ class TestErrors:
         monkeypatch.setattr(ofx, "MAX_CONVERTED_ROWS", 3)
         with pytest.raises(ConversionError, match="more than 3 rows"):
             parse(tmp_path, sf.ofx_sgml())
+
+
+class TestHostileInput:
+    def test_deep_nesting_is_refused_quickly(self, tmp_path):
+        """Unmatched closing tags used to rescan the open stack: quadratic."""
+        text = "<OFX>" + "<A>" * 50_000 + "</B>" * 50_000
+        started = time.monotonic()
+        with pytest.raises(ConversionError, match="nests deeper"):
+            parse(tmp_path, text)
+        assert time.monotonic() - started < 2
+
+    def test_too_many_aggregates_are_refused(self, tmp_path):
+        text = "<OFX>" + "<A></A>" * (ofx.MAX_AGGREGATES + 1)
+        with pytest.raises(ConversionError, match="too large"):
+            parse(tmp_path, text)

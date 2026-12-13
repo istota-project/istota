@@ -219,6 +219,22 @@ class TestDetect:
         assert detect_standard_csv(path) is False
         assert detect_source(path) is None
 
+    def test_an_amount_past_decimal_precision_is_not_detected(self, tmp_path):
+        """A 29-digit amount used to raise InvalidOperation out of detection."""
+        path = write(tmp_path, minimal(f"2026-11-03,{'1' * 29}.00,Example,{CARD}"))
+        assert detect_standard_csv(path) is False
+        assert detect_source(path) is None
+
+    def test_an_amount_past_decimal_precision_is_a_row_error(self, tmp_path):
+        path = write(tmp_path, minimal(
+            f"2026-11-03,-4.50,Example Coffee,{CARD}",
+            f"2026-11-04,{'9' * 29}.00,Example Grocer,{CARD}",
+        ))
+        parsed = parse_standard_csv(path)
+        assert len(parsed.rows) == 1
+        assert [(e.line, e.column) for e in parsed.errors] == [(3, "amount")]
+        assert "9" * 29 not in parsed.errors[0].message
+
     def test_a_header_on_a_later_line_is_not_a_standard_csv(self, tmp_path):
         path = write(tmp_path, "Statement\n" + minimal(f"2026-11-03,-4.50,Example,{CARD}"))
         assert detect_standard_csv(path) is False

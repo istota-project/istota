@@ -1176,6 +1176,11 @@ def converting(ctx, framework) -> TestClient:
 
 
 class TestReceive:
+    def test_an_amount_past_decimal_precision_is_not_a_server_error(self, converting):
+        data = f"date,amount,description,account\n2026-11-03,{'1' * 29}.00,X,Y\n".encode()
+        resp = drop(converting, data, "statement.csv")
+        assert resp.status_code < 500, resp.text
+
     def test_a_native_file_still_answers_the_batch_shape(self, converting):
         body = upload(converting, [coffee()]).json()
         assert set(body) == {"status", "batch_id", "batch", "preview"}

@@ -30,7 +30,7 @@ from pathlib import Path
 from istota.money.core.conversion.layouts import MAX_CONVERTED_ROWS
 from istota.money.core.conversion.result import ConversionError, ConvertResult, summary_checks
 
-from .base import NormalizedTransaction, ParseError
+from .base import NormalizedTransaction, ParseError, to_cents
 
 METHOD = "ofx"
 
@@ -40,6 +40,10 @@ _AMOUNT = re.compile(r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)")
 _DATE = re.compile(r"\d{8}")
 _CENTS = Decimal("0.01")
 _STATEMENTS = ("STMTRS", "CCSTMTRS")
+# Real OFX nests under ten deep; the caps keep a hostile file's closing-tag
+# scans and node count bounded.
+MAX_DEPTH = 32
+MAX_AGGREGATES = 100_000
 # Leaves read here are leaves even when empty: an SGML `<MEMO>` with no value
 # would otherwise open an aggregate and swallow the tags after it.
 _LEAVES = frozenset({
@@ -69,9 +73,11 @@ class _Aggregate:
         return None
 
     def walk(self):
-        for node in self.children:
+        pending = list(reversed(self.children))
+        while pending:
+            node = pending.pop()
             yield node
-            yield from node.walk()
+            pending.extend(reversed(node.children))
 
 
 def detect_ofx(path: Path) -> bool:
@@ -99,6 +105,7 @@ def _tree(text: str) -> _Aggregate:
     last_leaf = None
     line = 1
     position = 0
+    aggregates = 0
     for match in _TOKEN.finditer(text):
         line += text.count("\n", position, match.start())
         position = match.start()
@@ -117,6 +124,11 @@ def _tree(text: str) -> _Aggregate:
             stack[-1].leaves.setdefault(tag, html.unescape(value))
             last_leaf = tag
             continue
+        if len(stack) > MAX_DEPTH:
+            raise ConversionError("This OFX file nests deeper than a statement can")
+        aggregates += 1
+        if aggregates > MAX_AGGREGATES:
+            raise ConversionError("This OFX file is too large to read")
         node = _Aggregate(tag, line)
         stack[-1].children.append(node)
         stack.append(node)
@@ -137,10 +149,12 @@ def _amount(text: str) -> tuple[Decimal | None, str]:
         amount = Decimal(text.replace(",", "."))
     except InvalidOperation:
         return None, "Not an amount"
-    cents = amount.quantize(_CENTS)
+    cents = to_cents(amount)
+    if cents is None:
+        return None, "Not an amount"
     if cents != amount:
         return None, "More than two decimal places"
-    return (cents if cents else Decimal("0.00")), ""
+    return cents, ""
 
 
 def _date(text: str) -> date | None:

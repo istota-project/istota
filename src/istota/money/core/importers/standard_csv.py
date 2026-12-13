@@ -23,7 +23,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Iterable, TextIO
 
-from .base import NormalizedTransaction, ParseError
+from .base import NormalizedTransaction, ParseError, to_cents
 
 SOURCE_NAME = "standard-csv"
 
@@ -68,10 +68,7 @@ def _parse_amount(text: str) -> Decimal | None:
     text = text.strip()
     if not _AMOUNT_RE.fullmatch(text):
         return None
-    amount = Decimal(text)
-    if amount == 0:
-        return Decimal("0.00")
-    return amount.quantize(_CENTS)
+    return to_cents(Decimal(text))
 
 
 def _one_line(text: str) -> str:
