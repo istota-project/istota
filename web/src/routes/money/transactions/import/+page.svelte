@@ -9,6 +9,7 @@
     Field,
     FileDropZone,
     KebabMenu,
+    PageHeader,
     Select,
     Spinner,
     Timestamp,
@@ -58,6 +59,7 @@
   import ImportPreview from '$lib/components/money/ImportPreview.svelte';
   import UnmappedAccountCard from '$lib/components/money/UnmappedAccountCard.svelte';
   import ConversionCard from '$lib/components/money/ConversionCard.svelte';
+  import ImportSteps, { type ImportStep } from '$lib/components/money/ImportSteps.svelte';
 
   /**
    * Import a transaction export: drop the file, read the preview, map any
@@ -398,6 +400,11 @@
 
   const modelLine = $derived(batch && result ? classifierLine(batch, now) : null);
 
+  const step: ImportStep = $derived(
+    result ? 'done' : batch ? 'review' : conversion?.state === 'done' ? 'statement' : 'file',
+  );
+  const converted = $derived(!!(conversion || batch?.conversion));
+
   // ----- undo -----
 
   let confirmUndo = $state(false);
@@ -430,8 +437,16 @@
 </script>
 
 <div class="import-frame">
-  {#if !result && !(conversion && conversion.state === 'done')}
-    <Card variant="flat" padding="sm">
+  <div class="vstack intro">
+    <PageHeader
+      title="Import transactions"
+      description="Bring in a bank or card statement. Nothing is booked until you import, and a file imported before stores nothing twice."
+    />
+    <ImportSteps current={step} {converted} />
+  </div>
+
+  {#if step === 'file'}
+    <Card title="Statement file">
       <FileDropZone
         bind:file
         accept={ACCEPT}
@@ -441,10 +456,8 @@
         {#if staging}
           Reading the file…
         {:else}
-          Drop a bank or card statement here (CSV, TSV, XLSX, OFX, QFX or PDF), or pick a file.
-          <span class="hint"
-            >Nothing is booked until you import. A file imported before stores nothing twice.</span
-          >
+          Drop a statement here, or pick a file.
+          <span class="hint">CSV, TSV, XLSX, OFX, QFX or PDF</span>
         {/if}
       </FileDropZone>
       {#if conversion && conversionOpen(conversion)}
@@ -501,20 +514,14 @@
   {/if}
 
   {#if preview && batch}
-    <div class="vstack">
-      <p class="title-section summary">
-        {batch.source_label}{preview.title ? `, ${preview.title}` : ''} · {preview.counts.rows}
-        {preview.counts.rows === 1 ? 'row' : 'rows'}
-      </p>
-      <ImportPreview {preview} />
-
-      {#if unmapped.length > 0}
-        <div class="vstack">
-          <h2 class="title-section">New accounts</h2>
-          <p class="caption note">
-            Each account this export names for the first time needs to know what its rows book
-            against. The preview reads again once you save one.
-          </p>
+    {#if unmapped.length > 0}
+      <Card
+        title={unmapped.length === 1
+          ? 'Map the new account'
+          : `Map ${unmapped.length} new accounts`}
+        description="Say which ledger account each one books to. Its rows join the preview once you save, and later statements for it are mapped already."
+      >
+        <div class="vstack mappings">
           {#each unmapped as account (account.source_account)}
             <UnmappedAccountCard
               {account}
@@ -527,29 +534,44 @@
             />
           {/each}
         </div>
-      {/if}
+      </Card>
+    {/if}
 
-      {#if commitRefusal}
-        <Alert appearance="inline" variant="warn">{commitRefusal}</Alert>
-      {/if}
-      <div class="form-actions">
-        <Button variant="secondary" onclick={cancelStaged} disabled={committing}>Cancel</Button>
+    <Card
+      title="Preview"
+      description="{batch.conversion
+        ? `${batch.filename} · ${convertedFrom(batch.conversion.method)}`
+        : `${batch.source_label}${preview.title ? `, ${preview.title}` : ''}`} · {preview.counts
+        .rows} {preview.counts.rows === 1 ? 'row' : 'rows'}"
+    >
+      <div class="vstack">
+        <ImportPreview {preview} />
+        {#if commitRefusal}
+          <Alert appearance="inline" variant="warn">{commitRefusal}</Alert>
+        {/if}
+      </div>
+      {#snippet footer()}
+        <Button variant="secondary" size="sm" onclick={cancelStaged} disabled={committing}
+          >Cancel</Button
+        >
         <Button
           variant="primary"
+          size="sm"
           onclick={commit}
           loading={committing}
           loadingLabel="Importing…"
           disabled={unmapped.length > 0 || newRows === 0}
         >
-          Import {newRows}
-          {newRows === 1 ? 'transaction' : 'transactions'}
+          {unmapped.length > 0
+            ? 'Map the new account first'
+            : `Import ${newRows} ${newRows === 1 ? 'transaction' : 'transactions'}`}
         </Button>
-      </div>
-    </div>
+      {/snippet}
+    </Card>
   {/if}
 
   {#if !batch && !staging && !conversion}
-    <Card title="Recent imports" variant="flat" padding="sm">
+    <Card title="Recent imports">
       {#if recentError}
         <Alert appearance="inline" variant="danger">{recentError}</Alert>
       {:else if recent.length === 0}
@@ -587,7 +609,7 @@
   {/if}
 
   {#if result && batch}
-    <Card title="Imported" variant="flat" padding="sm">
+    <Card title="Imported">
       <p class="title-section summary">{commitSummary(result)}</p>
       {#if modelLine}
         <p class="caption model-line" role="status">
@@ -670,6 +692,15 @@
     flex-direction: column;
     gap: var(--space-1);
     min-width: 0;
+  }
+
+  .intro {
+    --vstack-gap: var(--space-3);
+    --page-header-gap: 0;
+  }
+
+  .mappings {
+    --vstack-gap: var(--space-3);
   }
 
   .source-row {

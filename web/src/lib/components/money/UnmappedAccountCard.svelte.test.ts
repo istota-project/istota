@@ -91,3 +91,62 @@ describe('UnmappedAccountCard', () => {
     expect(onMapped).not.toHaveBeenCalled();
   });
 });
+
+describe('UnmappedAccountCard, an account another source already imports', () => {
+  const monarchCard = {
+    id: 5,
+    source: 'monarch-api',
+    source_account: 'acct-1',
+    label: 'Rewards Card (…5309)',
+    starts_on: null,
+    ends_on: null,
+    monarch_account: '',
+    enabled: true,
+    business: false,
+    ledgers: { main: 'Liabilities:Card:Rewards' },
+    missing_ledgers: [],
+  };
+
+  it('offers its account and takes over from it on the first date', async () => {
+    render(UnmappedAccountCard, {
+      account: {
+        source_account: 'Example …5309',
+        rows: 10,
+        first_date: '2026-11-02',
+        last_date: '2026-11-26',
+      },
+      source: 'standard-csv',
+      household: 'main',
+      otherLedgers: [],
+      accountOptions: [],
+      importAccounts: [monarchCard],
+      onMapped,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Use its account' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save mapping' }));
+    await waitFor(() =>
+      expect(createImportAccount).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: 'standard-csv',
+          source_account: 'Example …5309',
+          ledgers: { main: 'Liabilities:Card:Rewards' },
+          starts_on: '2026-11-02',
+          replaces: 5,
+        }),
+      ),
+    );
+  });
+
+  it('offers nothing for an account whose digits match no other', () => {
+    render(UnmappedAccountCard, {
+      account: { source_account: 'Example …1234', rows: 1, first_date: '', last_date: '' },
+      source: 'standard-csv',
+      household: 'main',
+      otherLedgers: [],
+      accountOptions: [],
+      importAccounts: [monarchCard],
+      onMapped,
+    });
+    expect(screen.queryByRole('button', { name: 'Use its account' })).toBeNull();
+  });
+});

@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import {
     Alert,
+    Badge,
     Button,
     Card,
     Checkbox,
@@ -11,6 +12,7 @@
     Select,
     SignedValue,
     StatTile,
+    StatusDot,
   } from '@minot/ui';
   import {
     conversionCsvUrl,
@@ -23,7 +25,10 @@
     conversionTotals,
     firstLines,
     initialAccount,
+    kindLabel,
     methodLabel,
+    passedChecks,
+    periodLabel,
     shownRows,
     standardAccounts,
   } from '$lib/money/statementConversion';
@@ -69,6 +74,7 @@
   const errors = $derived(firstLines(checks.errors ?? []));
   const ungrounded = $derived(firstLines(checks.ungrounded ?? []));
   const warnings = $derived(checks.warnings ?? []);
+  const passed = $derived(passedChecks(checks));
   const reconciliation = $derived(checks.reconciliation);
   const downloadHref = $derived(
     conversionCsvUrl(conversion.id, { account: askAccount ? account : '', flipSigns: flip }),
@@ -78,7 +84,7 @@
   );
   const accountOptions = $derived([
     ...existing.map((name) => ({ value: name, label: name })),
-    { value: NEW_ACCOUNT, label: 'New account' },
+    { value: NEW_ACCOUNT, label: 'New account…' },
   ]);
   const canContinue = $derived(
     !continuing &&
@@ -86,20 +92,6 @@
       (!askAccount || account.length > 0) &&
       (!offerRemember || !remember || layoutLabel.trim().length > 0),
   );
-
-  function summaryLine(): string {
-    const parts = [`${rowCount} ${rowCount === 1 ? 'row' : 'rows'}`];
-    if (checks.first_date && checks.last_date) {
-      parts.push(
-        checks.first_date === checks.last_date
-          ? checks.first_date
-          : `${checks.first_date} to ${checks.last_date}`,
-      );
-    }
-    const method = methodLabel(conversion);
-    if (method) parts.push(method);
-    return parts.join(' · ');
-  }
 
   async function submit() {
     stageError = '';
@@ -121,124 +113,152 @@
   }
 </script>
 
-<Card title={conversion.filename || 'Statement'} variant="flat" padding="sm">
-  <div class="vstack conversion">
-    <p class="title-section summary">{summaryLine()}</p>
-
-    {#if conversion.previously_imported_at}
-      <Alert appearance="inline" variant="info">
-        This file was imported on {conversion.previously_imported_at.slice(0, 10)}. Importing it
-        again stores nothing that is already stored.
-      </Alert>
-    {/if}
-
-    <div class="card-grid tiles">
-      <StatTile label="Rows" value={rowCount} />
-      <StatTile
-        label="Outflows"
-        sub="{totals.outflowCount} {totals.outflowCount === 1 ? 'row' : 'rows'}"
-      >
-        <SignedValue value={Number(totals.outflowTotal)} signed={false} />
-      </StatTile>
-      <StatTile
-        label="Inflows"
-        sub="{totals.inflowCount} {totals.inflowCount === 1 ? 'row' : 'rows'}"
-      >
-        <SignedValue value={Number(totals.inflowTotal)} signed={false} />
-      </StatTile>
-    </div>
-
-    {#if reconciliation?.state === 'reconciled'}
-      <p class="caption note">Balances reconcile with the rows.</p>
-    {:else if reconciliation?.state === 'mismatch'}
-      <Alert variant="warn" title="Balances do not reconcile">
-        The statement's opening and closing balances differ from the sum of the rows by
-        {reconciliation.difference}. Check the rows against the statement before you import.
-      </Alert>
-    {/if}
-    {#if checks.balance_check === 'reversed'}
-      <Alert variant="warn" title="The amounts look reversed">
-        The running balance moves against the amounts, so Amounts are reversed is ticked. Untick it
-        if the table below reads the right way round.
-      </Alert>
-    {:else if checks.balance_check === 'inconsistent'}
-      <Alert variant="warn" title="The running balance does not follow the rows">
-        Often the file is sorted by something other than the date. Check the rows before you
-        continue.
-      </Alert>
-    {/if}
-    {#if ungrounded.shown.length > 0}
-      <Alert
-        variant="warn"
-        title="{checks.ungrounded?.length} {checks.ungrounded?.length === 1
-          ? 'row was'
-          : 'rows were'} left out"
-      >
-        <ul class="list-reset">
-          {#each ungrounded.shown as item, i (i)}<li>Page {item.page}: {item.message}</li>{/each}
-          {#if ungrounded.more > 0}<li>and {ungrounded.more} more</li>{/if}
-        </ul>
-      </Alert>
-    {/if}
-    {#if errors.shown.length > 0}
-      <Disclosure
-        summary="{checks.errors?.length} {checks.errors?.length === 1
-          ? 'row'
-          : 'rows'} could not be read"
-      >
-        <ul class="list-reset caption">
-          {#each errors.shown as err, i (i)}
-            <li>Line {err.line}{err.column ? `, ${err.column}` : ''}: {err.message}</li>
-          {/each}
-          {#if errors.more > 0}<li>and {errors.more} more</li>{/if}
-        </ul>
-      </Disclosure>
-    {/if}
-    {#each warnings as warning, i (i)}
-      <Alert appearance="inline" variant="info">{warning}</Alert>
-    {/each}
-
-    {#if rows.length > 0}
-      <div class="table-scroll">
-        <table class="table table--fixed rows-table" aria-label="First rows">
-          <colgroup>
-            <col style:width="7rem" />
-            <col />
-            <col style:width="8rem" />
-            {#if conversion.accounts_in_file}<col style:width="12rem" />{/if}
-          </colgroup>
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Description</th>
-              <th class="num">Amount</th>
-              {#if conversion.accounts_in_file}<th>Account</th>{/if}
-            </tr>
-          </thead>
-          <tbody>
-            {#each rows as row, i (i)}
-              <tr>
-                <td>{row.date}</td>
-                <td class="cell-wrap">{row.description}</td>
-                <td class="num"><SignedValue value={Number(row.amount)} signed={false} /></td>
-                {#if conversion.accounts_in_file}<td class="cell-wrap">{row.account}</td>{/if}
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-      {#if rowCount > rows.length}
-        <p class="caption note">The first {rows.length} of {rowCount} rows.</p>
+<div class="vstack conversion">
+  <Card
+    title={conversion.filename || 'Statement'}
+    description={methodLabel(conversion) || undefined}
+  >
+    {#snippet status()}
+      <Badge size="sm" variant="neutral" tone="subtle">{kindLabel(conversion.kind)}</Badge>
+    {/snippet}
+    <div class="vstack statement">
+      {#if conversion.previously_imported_at}
+        <Alert appearance="inline" variant="info">
+          This file was imported on {conversion.previously_imported_at.slice(0, 10)}. Importing it
+          again stores nothing that is already stored.
+        </Alert>
       {/if}
-    {/if}
+      {#if reconciliation?.state === 'mismatch'}
+        <Alert variant="warn" title="Balances do not reconcile">
+          The statement's opening and closing balances differ from the sum of the rows by
+          {reconciliation.difference}. Check the rows against the statement before you import.
+        </Alert>
+      {/if}
+      {#if checks.balance_check === 'reversed'}
+        <Alert variant="warn" title="The amounts look reversed">
+          The running balance moves against the amounts, so Amounts are reversed is ticked. Untick
+          it if the rows read the right way round.
+        </Alert>
+      {:else if checks.balance_check === 'inconsistent'}
+        <Alert variant="warn" title="The running balance does not follow the rows">
+          Often the file is sorted by something other than the date. Check the rows before you
+          continue.
+        </Alert>
+      {/if}
+      {#if ungrounded.shown.length > 0}
+        <Alert
+          variant="warn"
+          title="{checks.ungrounded?.length} {checks.ungrounded?.length === 1
+            ? 'row was'
+            : 'rows were'} left out"
+        >
+          <ul class="list-reset">
+            {#each ungrounded.shown as item, i (i)}<li>Page {item.page}: {item.message}</li>{/each}
+            {#if ungrounded.more > 0}<li>and {ungrounded.more} more</li>{/if}
+          </ul>
+        </Alert>
+      {/if}
 
-    <div class="vstack choices">
-      {#if askAccount}
-        <div class="hstack wrap control-row account-row">
+      <div class="card-grid tiles">
+        <StatTile
+          label="Period"
+          value={periodLabel(checks)}
+          sub="{rowCount} {rowCount === 1 ? 'row' : 'rows'}"
+        />
+        <StatTile
+          label="Outflows"
+          sub="{totals.outflowCount} {totals.outflowCount === 1 ? 'row' : 'rows'}"
+        >
+          <SignedValue value={Number(totals.outflowTotal)} signed={false} />
+        </StatTile>
+        <StatTile
+          label="Inflows"
+          sub="{totals.inflowCount} {totals.inflowCount === 1 ? 'row' : 'rows'}"
+        >
+          <SignedValue value={Number(totals.inflowTotal)} signed={false} />
+        </StatTile>
+      </div>
+
+      {#if passed.length > 0 || warnings.length > 0 || errors.shown.length > 0}
+        <ul class="list-reset checks" aria-label="Checks">
+          {#each passed as line (line)}
+            <li><StatusDot tone="success" size="sm" label={line} showLabel /></li>
+          {/each}
+          {#each warnings as warning, i (i)}
+            <li><StatusDot tone="info" size="sm" label={warning} showLabel /></li>
+          {/each}
+          {#if errors.shown.length > 0}
+            <li>
+              <Disclosure
+                summary="{checks.errors?.length} {checks.errors?.length === 1
+                  ? 'row'
+                  : 'rows'} could not be read"
+              >
+                <ul class="list-reset caption">
+                  {#each errors.shown as err, i (i)}
+                    <li>Line {err.line}{err.column ? `, ${err.column}` : ''}: {err.message}</li>
+                  {/each}
+                  {#if errors.more > 0}<li>and {errors.more} more</li>{/if}
+                </ul>
+              </Disclosure>
+            </li>
+          {/if}
+        </ul>
+      {/if}
+
+      {#if rows.length > 0}
+        <div class="vstack rows">
+          <h3 class="micro-label">
+            {rowCount > rows.length ? `The first ${rows.length} of ${rowCount} rows` : 'Rows'}
+          </h3>
+          <div class="table-scroll rows-scroll">
+            <table class="table table--fixed rows-table" aria-label="First rows">
+              <colgroup>
+                <col style:width="7rem" />
+                <col />
+                <col style:width="8rem" />
+                {#if conversion.accounts_in_file}<col style:width="12rem" />{/if}
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Description</th>
+                  <th class="num">Amount</th>
+                  {#if conversion.accounts_in_file}<th>Account</th>{/if}
+                </tr>
+              </thead>
+              <tbody>
+                {#each rows as row, i (i)}
+                  <tr>
+                    <td>{row.date}</td>
+                    <td class="cell-wrap">{row.description}</td>
+                    <td class="num"><SignedValue value={Number(row.amount)} signed={false} /></td>
+                    {#if conversion.accounts_in_file}<td class="cell-wrap">{row.account}</td>{/if}
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
+    </div>
+  </Card>
+
+  <Card
+    title={askAccount ? 'Statement account' : 'Before you continue'}
+    description={askAccount
+      ? 'What imports call this card or bank account. Keep it the same every month, so its rows dedup. You choose the ledger account it books to on the next step.'
+      : undefined}
+  >
+    <ul class="list-reset divided-list choices">
+      {#if askAccount && existing.length > 0}
+        <li>
           <Field
             label="Account"
-            layout="compact"
-            description="The account this statement is for. Use the same one every month, so its rows dedup and keep their mapping."
+            layout="inline"
+            description={accountChoice === NEW_ACCOUNT
+              ? undefined
+              : 'Imported before: its rows dedup against earlier statements and its ledger mapping is reused.'}
           >
             <Select
               value={accountChoice}
@@ -247,72 +267,111 @@
                 stageError = '';
               }}
               options={accountOptions}
-              size="md"
+              fullWidth
             />
           </Field>
-          {#if accountChoice === NEW_ACCOUNT}
-            <Field label="New account name" layout="compact" error={stageError}>
-              <Input
-                bind:value={newAccount}
-                placeholder="Example Bank …0042"
-                autocomplete="off"
-                invalid={!!stageError}
-                oninput={() => (stageError = '')}
-              />
-            </Field>
-          {/if}
-        </div>
+        </li>
       {/if}
-      {#if stageError && (!askAccount || accountChoice !== NEW_ACCOUNT)}
-        <p class="form-error" role="alert">{stageError}</p>
+      {#if askAccount && accountChoice === NEW_ACCOUNT}
+        <li>
+          <Field
+            label={existing.length > 0 ? 'New account name' : 'Account name'}
+            layout="inline"
+            badge="New"
+            error={stageError}
+            description="The first statement for this account."
+          >
+            <Input
+              bind:value={newAccount}
+              placeholder="Example Bank …0042"
+              autocomplete="off"
+              invalid={!!stageError}
+              oninput={() => (stageError = '')}
+            />
+          </Field>
+        </li>
       {/if}
-      <Checkbox
-        bind:checked={flip}
-        label="Amounts are reversed"
-        description="Turns every sign over: purchases and withdrawals must be negative."
-      />
+      <li>
+        <Field
+          label="Amounts are reversed"
+          layout="inline"
+          checkbox
+          description="Turns every sign over: purchases and withdrawals must be negative."
+        >
+          <Checkbox bind:checked={flip} />
+        </Field>
+      </li>
       {#if offerRemember}
-        <Checkbox
-          bind:checked={remember}
-          label="Remember this layout"
-          description="The next file with the same columns is read without the model."
-        />
+        <li>
+          <Field
+            label="Remember this layout"
+            layout="inline"
+            checkbox
+            description="The next file with the same columns is read without the model."
+          >
+            <Checkbox bind:checked={remember} />
+          </Field>
+        </li>
         {#if remember}
-          <!-- A compact Field's flex basis is a row width; in this column it became a height. -->
-          <div>
-            <Field label="Layout name" layout="compact">
+          <li>
+            <Field label="Layout name" layout="inline">
               <Input bind:value={layoutLabel} maxlength={120} autocomplete="off" />
             </Field>
-          </div>
+          </li>
         {/if}
       {/if}
-    </div>
-  </div>
+    </ul>
+    {#if stageError && (!askAccount || accountChoice !== NEW_ACCOUNT)}
+      <p class="form-error" role="alert">{stageError}</p>
+    {/if}
 
-  {#snippet footer()}
-    <Button variant="secondary" size="sm" href={downloadHref} download={downloadName}
-      >Download CSV</Button
-    >
-    <Button variant="secondary" size="sm" onclick={onCancel} disabled={continuing}>Cancel</Button>
-    <Button
-      variant="primary"
-      size="sm"
-      onclick={submit}
-      loading={continuing}
-      loadingLabel="Reading…"
-      disabled={!canContinue}>Continue to preview</Button
-    >
-  {/snippet}
-</Card>
+    {#snippet footer()}
+      <Button variant="secondary" size="sm" href={downloadHref} download={downloadName}
+        >Download CSV</Button
+      >
+      <Button variant="secondary" size="sm" onclick={onCancel} disabled={continuing}>Cancel</Button>
+      <Button
+        variant="primary"
+        size="sm"
+        onclick={submit}
+        loading={continuing}
+        loadingLabel="Reading…"
+        disabled={!canContinue}>Continue</Button
+      >
+    {/snippet}
+  </Card>
+</div>
 
 <style>
-  .summary,
-  .note {
-    margin: 0;
+  .conversion {
+    --vstack-gap: var(--space-4);
+  }
+
+  .statement {
+    --vstack-gap: var(--space-3);
   }
 
   .tiles {
-    --card-min: 9rem;
+    --card-min: 10rem;
+  }
+
+  .checks {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .rows {
+    --vstack-gap: var(--space-2);
+  }
+
+  .rows h3 {
+    margin: 0;
+  }
+
+  .rows-scroll {
+    max-height: 24rem;
+    overflow-y: auto;
   }
 
   .rows-table {
@@ -321,13 +380,5 @@
 
   .rows-table td {
     vertical-align: top;
-  }
-
-  .choices {
-    --vstack-gap: var(--space-3);
-  }
-
-  .account-row {
-    align-items: flex-start;
   }
 </style>

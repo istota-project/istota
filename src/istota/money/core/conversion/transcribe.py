@@ -44,7 +44,7 @@ from istota.lib.llm_json import candidate_json_blocks
 from istota.lib.untrusted import frame_untrusted
 from istota.money.core.importers.base import NormalizedTransaction, to_cents
 
-from . import layouts
+from . import hints, layouts
 from .result import ConversionError, ConvertResult, failed_share, summary_checks
 
 logger = logging.getLogger(__name__)
@@ -662,21 +662,9 @@ def _reconciliation(summary: dict, total: Decimal, pages: list[str]) -> dict:
 
 
 def _account_hint(summary: dict, known_accounts) -> str:
-    institution = summary.get("institution") or ""
-    last4 = summary.get("account_last4") or ""
-    if last4:
-        matches = [
-            account for account in known_accounts
-            if re.sub(r"\D", "", account or "")[-4:] == last4
-        ]
-        if matches:
-            named = [a for a in matches if institution and institution.lower() in a.lower()]
-            return (named or matches)[0]
-    if institution and last4:
-        return f"{institution} …{last4}"
-    if last4:
-        return f"…{last4}"
-    return institution
+    return hints.account_hint(
+        summary.get("institution") or "", summary.get("account_last4") or "", known_accounts,
+    )
 
 
 def _plural(count: int, one: str, many: str) -> str:

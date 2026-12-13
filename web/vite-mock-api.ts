@@ -18469,6 +18469,21 @@ const handlers: MockHandler[] = [
         business: false,
         ledgers: { main: 'Liabilities:Card:Daily' },
       },
+      // A Monarch card whose name ends in the digits a converted statement's
+      // filename carries (`Example5309_Activity.csv`): the mapping card offers
+      // its account and to take over from it.
+      {
+        id: 8,
+        source: 'monarch-api',
+        source_account: 'mock-acct-201',
+        label: 'Example Rewards Card (…5309)',
+        starts_on: null,
+        ends_on: null,
+        monarch_account: '',
+        enabled: true,
+        business: false,
+        ledgers: { main: 'Liabilities:Card:Rewards' },
+      },
       // Accounts converted statements created, keyed by the account string the
       // conversion step named.
       {
@@ -19105,7 +19120,16 @@ const handlers: MockHandler[] = [
       const method = conversionMethod(c);
       if (method === 'layout') return LAYOUT_ACCOUNT;
       if (method === 'ofx' || method === 'pdf') return CARD_ACCOUNT;
-      return NEW_ACCOUNT;
+      return filenameHint(c.filename) || NEW_ACCOUNT;
+    }
+    // The server reads a model layout's account off the filename when the file
+    // names none: `Example5309_Activity.csv` suggests `Example …5309`.
+    function filenameHint(filename: string): string {
+      const stem = filename.replace(/\.[^.]+$/, '');
+      const digits = /(?<!\d)\d{4}(?!\d)/.exec(stem);
+      if (!digits) return '';
+      const word = /[A-Za-z]{2,}/.exec(stem.slice(0, digits.index));
+      return word ? `${word[0]} …${digits[0]}` : `…${digits[0]}`;
     }
     function failureFor(filename: string, kind: MockConversion['kind']): string {
       const lower = filename.toLowerCase();

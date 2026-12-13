@@ -43,7 +43,7 @@ describe('ImportPreview', () => {
     expect(within(ruleRow).getByText('rule')).toBeTruthy();
     expect(within(ruleRow).getByText('studio')).toBeTruthy();
     expect(within(seedRow).getByText('suggestion')).toBeTruthy();
-    expect(within(seedRow).getByText('Fidelity: Food & Dining › Groceries')).toBeTruthy();
+    expect(within(seedRow).getByText('In the file: Food & Dining › Groceries')).toBeTruthy();
     expect(within(noneRow).getByText('uncategorized')).toBeTruthy();
     expect(within(dupRow).getByText('Possible duplicate')).toBeTruthy();
     expect(within(heldRow).getByText('studio · needs review')).toBeTruthy();

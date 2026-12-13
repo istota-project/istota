@@ -210,12 +210,13 @@ class TestConvertWithModel:
         assert result.account_hint == "Example Bank ...0042"
         assert [str(row.amount) for row in result.rows][:2] == ["-4.50", "-1021.07"]
 
-    def test_with_no_account_hint_the_label_stands_in(self):
+    def test_with_no_account_hint_none_is_stored(self):
+        # The view falls back to the filename, then the label (test_conversion_store).
         completer = Canned(layout_reply(sf.checking_layout()))
         result = convert.convert_with_model(
             sf.checking_csv().encode("utf-8"), convert.DELIMITED, completer,
         )
-        assert result.account_hint == "Example Bank checking CSV"
+        assert result.account_hint == ""
 
     def test_a_file_naming_its_accounts_takes_no_hint(self):
         completer = Canned(layout_reply(sf.typed_layout(), hint="Example Bank ...0042"))

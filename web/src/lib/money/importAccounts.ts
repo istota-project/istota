@@ -1,4 +1,4 @@
-import type { ImportedTransaction, LedgerSettingsRow, UnmappedAccount } from './api';
+import type { ImportAccount, ImportedTransaction, LedgerSettingsRow, UnmappedAccount } from './api';
 
 /**
  * The ledger an unmapped account is asked about first: the one taking
@@ -24,6 +24,34 @@ export function balanceSheetAccounts(accounts: { account: string }[]): string[] 
   return accounts
     .map((a) => a.account)
     .filter((a) => a.startsWith('Assets:') || a.startsWith('Liabilities:'));
+}
+
+function lastFour(text: string): string {
+  const digits = text.replace(/\D/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : '';
+}
+
+/**
+ * Import accounts of another source that look like the same card or bank
+ * account (their label or account string ends in the same four digits) and
+ * already book into `household`: what the mapping card offers to copy, and
+ * to take over from.
+ */
+export function sameAccountElsewhere(
+  account: UnmappedAccount,
+  source: string,
+  importAccounts: ImportAccount[],
+  household: string,
+): ImportAccount[] {
+  const digits = lastFour(account.source_account);
+  if (!digits || !household) return [];
+  return importAccounts.filter(
+    (a) =>
+      a.source !== source &&
+      a.enabled &&
+      !!a.ledgers[household] &&
+      (lastFour(a.label) === digits || lastFour(a.source_account) === digits),
+  );
 }
 
 export interface UnmappedSourceAccount extends UnmappedAccount {

@@ -172,6 +172,47 @@ class TestStates:
 # -----------------------------------------------------------------------------
 
 
+class TestAccountHint:
+    """The account the conversion step suggests, when the file names none."""
+
+    def view(self, db_path, conversion_id):
+        with get_db(db_path) as conn:
+            return store.conversion_view(conn, conversion_id)
+
+    def test_read_off_the_filename(self, db_path):
+        conversion_id = done_conversion(db_path, filename="Example5309_Activity_20261213.csv")
+        assert self.view(db_path, conversion_id)["account_hint"] == "Example …5309"
+
+    def test_an_existing_account_with_the_same_digits_wins(self, db_path):
+        config_store.create_import_account(
+            db_path, source="standard-csv", source_account="Example Card 5309",
+        )
+        conversion_id = done_conversion(db_path, filename="Example5309_Activity_20261213.csv")
+        assert self.view(db_path, conversion_id)["account_hint"] == "Example Card 5309"
+
+    def test_the_converters_hint_beats_the_filename(self, db_path):
+        result = model_result()
+        result.account_hint = "Example Bank …0042"
+        with get_db(db_path) as conn:
+            conversion_id = store.create_conversion(
+                conn, filename="Example5309.csv", data=b"x", kind="delimited", result=result,
+            )
+        assert self.view(db_path, conversion_id)["account_hint"] == "Example Bank …0042"
+
+    def test_a_filename_with_only_a_date_leaves_the_label(self, db_path):
+        conversion_id = done_conversion(db_path, filename="statement_2026-11-30.csv")
+        assert self.view(db_path, conversion_id)["account_hint"] == LABEL
+
+    def test_a_row_stored_with_the_label_as_its_hint_reads_the_filename(self, db_path):
+        result = model_result()
+        result.account_hint = LABEL
+        with get_db(db_path) as conn:
+            conversion_id = store.create_conversion(
+                conn, filename="Example5309.csv", data=b"x", kind="delimited", result=result,
+            )
+        assert self.view(db_path, conversion_id)["account_hint"] == "Example …5309"
+
+
 class TestClassify:
     def test_native_sources(self, tmp_path):
         standard = tmp_path / "statement.csv"

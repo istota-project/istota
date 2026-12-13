@@ -202,7 +202,7 @@ def _delimited_with_model(
     result.signature = inferred.signature
     result.label = inferred.label
     if not result.accounts_in_file:
-        result.account_hint = inferred.account_hint or inferred.label
+        result.account_hint = inferred.account_hint
     return result
 
 
