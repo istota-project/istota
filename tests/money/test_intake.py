@@ -1153,6 +1153,31 @@ class TestSyncBookings:
         assert studio.read_bytes() == before
         assert "diverged" in flags(db_path, booked)
 
+    def test_accepting_a_hand_edit_takes_the_row_out_of_review(self, db_path, booked):
+        from istota.money.core.edit import edit_transaction
+
+        studio_id = one_entry(db_path, "studio", booked).meta["id"]
+        studio = ledger_path(db_path, "studio")
+        assert edit_transaction(studio, studio_id, new_narration="By hand")["status"] == "ok"
+        update_row(db_path, booked, category_id=a_category(db_path)["id"])
+        sync(db_path, booked)
+        assert "diverged" in flags(db_path, booked)
+
+        before = studio.read_bytes()
+        with get_db(db_path) as conn:
+            intake.accept(conn, [booked], **booking_config(db_path))
+        assert "diverged" not in flags(db_path, booked)
+        assert bookings(db_path, booked)["studio"]["state"] == "diverged"
+        assert studio.read_bytes() == before
+        sync(db_path, booked)
+        assert "diverged" not in flags(db_path, booked)
+
+        with get_db(db_path) as conn:
+            intake.reset_bookings(conn, booked, **booking_config(db_path))
+        reset = bookings(db_path, booked)["studio"]
+        assert (reset["state"], reset["reason"]) == ("booked", "")
+        assert one_entry(db_path, "studio", booked).narration != "By hand"
+
     def test_an_entry_deleted_by_hand_is_not_booked_again(self, db_path, booked):
         from istota.money.core.edit import remove_entry
 

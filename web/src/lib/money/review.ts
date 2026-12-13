@@ -70,7 +70,7 @@ export const REVIEW_GROUPS: { key: ReviewGroupKey; title: string; note: string }
   {
     key: 'diverged',
     title: 'Edited in the ledger',
-    note: 'An entry was changed or removed by hand in a ledger, so Istota leaves it alone.',
+    note: 'An entry was changed or removed by hand in a ledger, so Istota leaves it alone. Accept keeps the edit; Reset the ledger entry puts it back.',
   },
 ];
 
