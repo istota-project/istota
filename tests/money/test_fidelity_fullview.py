@@ -358,8 +358,9 @@ class TestParseErrors:
         assert "Short Row" not in repr(error)
 
 
-# Every (Category, Subcategory) pair a real Spending export was seen to carry,
-# typed as the export spells it. Names only: Fidelity's taxonomy, no merchants.
+# Fidelity's own (Category, Subcategory) pairs as a real Spending export spells
+# them. Subcategories a user created in Full View are left out: they are
+# personal, and the user's own rules cover them.
 EXPORTED_PAIRS = [
     ("Food", "Restaurants, convenience & coffee"),
     ("Food", "Groceries"),
@@ -370,13 +371,8 @@ EXPORTED_PAIRS = [
     ("Shopping", "General merchandise"),
     ("Shopping", "Clothing & accessories"),
     ("Shopping", "Electronics & software"),
-    ("Business & services", "Internet Services"),
     ("Business & services", "Professional (legal, accounting & services)"),
     ("Business & services", "Shipping & handling"),
-    ("Business & services", "Research and Reference"),
-    ("Business & services", "Software"),
-    ("Business & services", "Business Promotion"),
-    ("Business & services", "Guild Membership"),
     ("Entertainment", "Streaming & subscriptions"),
     ("Entertainment", "Movies, music, books & games"),
     ("Entertainment", "Concerts, sports, events & attractions"),
@@ -401,16 +397,13 @@ EXPORTED_PAIRS = [
     ("Medical", "Dental"),
     ("Medical", "Vision"),
     ("Insurance premium", "Vehicle insurance premiums"),
-    ("Insurance premium", "Renters Insurance"),
     ("Travel & vacation", "Flights, trains, & buses"),
     ("Travel & vacation", "Lodging"),
     ("Travel & vacation", "Travel agencies"),
     ("Travel & vacation", "Travel & Vacation"),
     ("Bills & utilities", "Phone, internet, cable & security"),
-    ("Bills & utilities", "Internet"),
     ("Bills & utilities", "Heating, electric & gas"),
     ("Bills & utilities", "Water, sewer & sanitation"),
-    ("Bills & utilities", "Cell Phone"),
     ("Home", "Home improvement & maintenance"),
     ("Home", "Mortgage & Rent"),
     # The typographic apostrophe, U+2019, as exported.
@@ -425,7 +418,7 @@ class TestSeedSpelling:
     export row reaches its seed rule."""
 
     def test_the_list_is_the_whole_export(self):
-        assert len(EXPORTED_PAIRS) == len(set(EXPORTED_PAIRS)) == 55
+        assert len(EXPORTED_PAIRS) == len(set(EXPORTED_PAIRS)) == 47
 
     def test_every_exported_pair_is_in_the_seed_as_spelled(self):
         from istota.money import config_store as cs

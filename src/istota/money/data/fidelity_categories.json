@@ -13,13 +13,8 @@
     {"category": "Shopping", "subcategory": "Clothing & accessories", "monarch": "Clothing", "account": "Expenses:Shopping:Clothing"},
     {"category": "Shopping", "subcategory": "Electronics & software", "monarch": "Electronics", "account": "Expenses:Shopping:Electronics"},
 
-    {"category": "Business & services", "subcategory": "Internet Services", "monarch": "Internet Services", "account": "Expenses:Business:InternetServices"},
     {"category": "Business & services", "subcategory": "Professional (legal, accounting & services)", "monarch": "Financial & Legal Services", "account": "Expenses:Business:Professional"},
     {"category": "Business & services", "subcategory": "Shipping & handling", "monarch": "Postage & Shipping", "account": "Expenses:Business:Shipping"},
-    {"category": "Business & services", "subcategory": "Research and Reference", "monarch": "Research & Reference", "account": "Expenses:Business:Research"},
-    {"category": "Business & services", "subcategory": "Software", "monarch": "Software", "account": "Expenses:Software"},
-    {"category": "Business & services", "subcategory": "Business Promotion", "monarch": "Advertising & Promotion", "account": "Expenses:Business:Advertising"},
-    {"category": "Business & services", "subcategory": "Guild Membership", "monarch": "Subscriptions", "account": "Expenses:Subscriptions"},
 
     {"category": "Entertainment", "subcategory": "Streaming & subscriptions", "monarch": "Streaming", "account": "Expenses:Entertainment:Streaming"},
     {"category": "Entertainment", "subcategory": "Movies, music, books & games", "monarch": "Entertainment", "account": "Expenses:Entertainment"},
@@ -50,7 +45,6 @@
     {"category": "Medical", "subcategory": "Vision", "monarch": "Health", "account": "Expenses:Health"},
 
     {"category": "Insurance premium", "subcategory": "Vehicle insurance premiums", "monarch": "Auto Insurance", "account": "Expenses:Transport:Insurance"},
-    {"category": "Insurance premium", "subcategory": "Renters Insurance", "monarch": "Home Insurance", "account": "Expenses:Housing:Insurance"},
 
     {"category": "Travel & vacation", "subcategory": "Flights, trains, & buses", "monarch": "Flights", "account": "Expenses:Travel:Flights"},
     {"category": "Travel & vacation", "subcategory": "Lodging", "monarch": "Hotels", "account": "Expenses:Travel:Hotels"},
@@ -58,10 +52,8 @@
     {"category": "Travel & vacation", "subcategory": "Travel & Vacation", "monarch": "Travel", "account": "Expenses:Travel"},
 
     {"category": "Bills & utilities", "subcategory": "Phone, internet, cable & security", "monarch": "Internet", "account": "Expenses:Housing:Internet"},
-    {"category": "Bills & utilities", "subcategory": "Internet", "monarch": "Internet", "account": "Expenses:Housing:Internet"},
     {"category": "Bills & utilities", "subcategory": "Heating, electric & gas", "monarch": "Utilities", "account": "Expenses:Housing:Utilities"},
     {"category": "Bills & utilities", "subcategory": "Water, sewer & sanitation", "monarch": "Utilities", "account": "Expenses:Housing:Utilities"},
-    {"category": "Bills & utilities", "subcategory": "Cell Phone", "monarch": "Phone", "account": "Expenses:Housing:Phone"},
 
     {"category": "Home", "subcategory": "Home improvement & maintenance", "monarch": "Home Improvement", "account": "Expenses:Housing:Improvement"},
     {"category": "Home", "subcategory": "Mortgage & Rent", "monarch": "Rent", "account": "Expenses:Housing:Rent"},

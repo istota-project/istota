@@ -4761,7 +4761,7 @@ class TestFidelityCategorySeed:
 
     def test_the_shipped_file_holds_unique_pairs_of_valid_accounts(self):
         pairs = cs.fidelity_category_pairs()
-        assert len(pairs) >= 55
+        assert len(pairs) >= 47
         keys = [(p["category"].lower(), p["subcategory"].lower()) for p in pairs]
         assert len(set(keys)) == len(keys)
         for pair in pairs:
@@ -4823,11 +4823,11 @@ class TestFidelityCategorySeed:
         )
         cs.create_transaction_rule(
             db_path, source="monarch-api",
-            conditions=[{"field": "category", "op": "iexact", "value": "software"}],
+            conditions=[{"field": "category", "op": "iexact", "value": "postage & shipping"}],
             actions=[{"type": "category", "category_id": mine["id"]}],
         )
         self._reseed(db_path)
-        rule = self._rule_for(db_path, "Business & services", "Software")
+        rule = self._rule_for(db_path, "Business & services", "Shipping & handling")
         assert rule["actions"] == [{"type": "category", "category_id": mine["id"]}]
         assert rule["origin"] == "seed"
 
@@ -4841,7 +4841,7 @@ class TestFidelityCategorySeed:
         )
         cs.create_transaction_rule(
             db_path, source="monarch-api",
-            conditions=[{"field": "category", "op": "iexact", "value": "Software"}],
+            conditions=[{"field": "category", "op": "iexact", "value": "Postage & Shipping"}],
             actions=[{"type": "book", "ledger": "studio", "slot": "posting",
                       "account": "Expenses:Studio:Tools"}],
         )
@@ -4851,10 +4851,10 @@ class TestFidelityCategorySeed:
             actions=[{"type": "category", "category_id": mine["id"]}],
         )
         self._reseed(db_path)
-        software = self._rule_for(db_path, "Business & services", "Software")
-        (action,) = software["actions"]
+        shipping = self._rule_for(db_path, "Business & services", "Shipping & handling")
+        (action,) = shipping["actions"]
         category = cs.get_category(db_path, action["category_id"])
-        assert category["account"] == "Expenses:Software"
+        assert category["account"] == "Expenses:Business:Shipping"
         groceries = self._rule_for(db_path, "Food", "Groceries")
         assert groceries["actions"][0]["category_id"] != mine["id"]
 
@@ -4874,10 +4874,10 @@ class TestFidelityCategorySeed:
     def test_tier_three_the_pair_account(self, tmp_path):
         """A name no rule answers for books through the category for its account."""
         db_path = routes_db(tmp_path)
-        rule = self._rule_for(db_path, "Business & services", "Software")
+        rule = self._rule_for(db_path, "Business & services", "Shipping & handling")
         (action,) = rule["actions"]
         category = cs.get_category(db_path, action["category_id"])
-        assert (category["account"], category["origin"]) == ("Expenses:Software", "seed")
+        assert (category["account"], category["origin"]) == ("Expenses:Business:Shipping", "seed")
         # Two names booking one account share the category.
         cash = {
             self._rule_for(db_path, "Cash & ATM", sub)["actions"][0]["category_id"]
@@ -5198,15 +5198,14 @@ class TestMonarchCategoryConversionProposal:
         assert (rent["category"]["kind"], rent["account"]) == ("expense", "Expenses:StudioRent")
 
     def test_an_existing_category_of_the_same_name_is_reused(self, tmp_path):
-        """The Fidelity seed made `Software` from its account; the conversion
-        takes it rather than making a second one."""
+        """A `Software` category already booking the same account is taken
+        rather than made a second time."""
         db_path = conversion_db(tmp_path)
+        existing = cs.create_category(
+            db_path, name="Software", kind="expense", account="Expenses:Software",
+        )
         monarch_book_rule(db_path, "Software", "Expenses:Software")
         proposal = cs.convert_monarch_category_rules(db_path)
-        existing = next(
-            c for c in cs.list_categories(db_path)
-            if (c["group_name"], c["name"]) == ("", "Software")
-        )
         assert entry_named(proposal, "Software")["category"]["id"] == existing["id"]
 
     def test_a_seed_category_another_rule_books_through_is_not_moved(self, tmp_path):
