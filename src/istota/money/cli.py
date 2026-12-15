@@ -1807,7 +1807,9 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
     ``--skip-monarch`` would do.
     """
     from istota.money import config_store
-    from istota.money.core.invoicing import check_scheduled_invoices, generate_invoices_for_period
+    from istota.money.core.invoicing import (
+        InvoiceRecordError, check_scheduled_invoices, generate_invoices_for_period,
+    )
     from datetime import date
 
     from istota.money.invoice_notices import overdue_due, reminders_due
@@ -1871,14 +1873,18 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
                 logging.getLogger("istota.money.cli").warning(
                     "scheduled invoice generation failed for %s", client_key, exc_info=True,
                 )
-                failed.append((client_key, f"{type(exc).__name__}: {exc}"))
+                # Invoices recorded before the failure are issued; they are
+                # reported like any other.
+                issued = exc.issued if isinstance(exc, InvoiceRecordError) else []
+                all_results.extend(issued)
+                failed.append((client_key, f"{type(exc).__name__}: {exc}", bool(issued)))
                 continue
             all_results.extend(results)
         for invoice_result in all_results:
             for web_only in ("entry_uids", "entry_descriptions"):
                 invoice_result.pop(web_only, None)
 
-        reminders = overdue = []
+        reminders = overdue = closed = []
         notice_errors = []
         if not dry_run:
             # The notices are read from the work store; one it cannot read
@@ -1895,10 +1901,10 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
                 if kind == "reminders":
                     reminders = found
                 else:
-                    overdue = found
+                    overdue, closed = found
             _publish_schedule_notices(
                 ctx, config, db_conn, today, generated=all_results, failed=failed,
-                reminders=reminders, overdue=overdue,
+                reminders=reminders, overdue=overdue, closed=closed,
             )
 
         if not due_clients:
@@ -1937,11 +1943,14 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
             out["monarch"] = monarch_result
         _apply_monarch_status(out, monarch_result)
         if failed:
-            out["generation_errors"] = [{"client": c, "error": e} for c, e in failed]
+            out["generation_errors"] = [{"client": c, "error": e} for c, e, _ in failed]
             if out["status"] != "error":
                 out["status"] = "partial_error" if all_results else "error"
                 if out["status"] == "error":
                     out["error"] = f"invoice generation failed for {len(failed)} client(s)"
+        # The scheduler reads only the top-level status, as for Monarch.
+        if notice_errors and out["status"] == "ok":
+            out["status"] = "partial_error"
         _attach_sweep(out, swept)
         _output(out)
     finally:
@@ -1949,21 +1958,27 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
 
 
 def _publish_schedule_notices(ctx, config, db_conn, today, *, generated, failed,
-                              reminders, overdue) -> None:
+                              reminders, overdue, closed) -> None:
     """Write the run's bell rows, then record the reminders and overdue
     notices that were written, so each fires once."""
     from istota.money import db
     from istota.notifications.resolvers import invoice_schedule
 
-    names = [(config.clients[key].name if key in config.clients else key, error)
-             for key, error in failed]
+    # The overdue sweep's deletes hold the money write lock; publishing
+    # delivers over the network, so they commit first.
+    db_conn.commit()
+    failures = [
+        invoice_schedule.Failure(
+            key, config.clients[key].name if key in config.clients else key, error, issued,
+        )
+        for key, error, issued in failed
+    ]
     written = invoice_schedule.publish(
         ctx.framework_config, ctx.framework_db_path, ctx.active_user,
-        generated=generated, failed=names, reminders=reminders, overdue=overdue,
-        month=today.isoformat()[:7],
+        generated=generated, failed=failures, reminders=reminders, overdue=overdue,
+        closed=closed, month=today.isoformat()[:7],
     )
     if written is None:
-        db_conn.commit()
         return
     for client_key in written["reminder"]:
         db.set_invoice_schedule_reminder(db_conn, client_key)

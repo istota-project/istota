@@ -2,14 +2,17 @@
 reminder before a monthly generation, and an invoice gone overdue (ISSUE-1310).
 
 Written by ``money run-scheduled`` in the daemon's skill task, then delivered.
-The push carries the title and fixed text; client names, amounts and errors
-stay in the bell row. An overdue row closes when its invoice is no longer
-open (paid or voided); every other row closes on being seen.
+The push carries the title and fixed text. Titles name the client, and a
+total or invoice number where there is one; the invoice list, work totals and
+errors stay in the row body. An overdue row closes when its invoice is no
+longer open (paid or voided), at the next run or when the bell reads it;
+every other row closes on being seen.
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from . import _common
 
@@ -40,13 +43,18 @@ def _generated(invoices):
     )
 
 
-def _failed(client, error, month):
+def _failed(failure, month):
     from istota.notifications.resolvers.task_alert import _slug
 
+    # Once any invoice was issued the scheduler counts the month as done.
+    after = ("The invoices issued before the failure are in their own notification. "
+             "The rest of this client's work waits for next month's run, "
+             "or create the invoice by hand."
+             if failure.issued else "The scheduler tries again on its next run.")
     return (
-        f"failed:{_slug(client, limit=64)}:{month}",
-        f"Scheduled invoice for {client} was not generated",
-        f"{error}\nThe scheduler tries again on its next run.", "warning", None, FAILED_PUSH,
+        f"failed:{_slug(failure.client_key, limit=64)}:{month}",
+        f"Scheduled invoice for {failure.client_name} was not generated",
+        f"{failure.error}\n{after}", "warning", None, FAILED_PUSH,
     )
 
 
@@ -55,7 +63,8 @@ def _reminder(reminder):
 
     on = reminder.generates_on.isoformat()
     if reminder.entry_count:
-        body = (f"{reminder.entry_count} uninvoiced work entries will be billed, "
+        noun = "entry" if reminder.entry_count == 1 else "entries"
+        body = (f"{reminder.entry_count} uninvoiced work {noun} will be billed, "
                 f"{_money(reminder.total)}.")
     else:
         body = "There is no uninvoiced work for this client yet, so nothing will be billed."
@@ -74,11 +83,20 @@ def _overdue(item):
     )
 
 
+@dataclass(frozen=True)
+class Failure:
+    client_key: str
+    client_name: str
+    error: str
+    issued: bool
+
+
 def publish(config, db_path, user_id, *, generated=(), failed=(), reminders=(),
-            overdue=(), month=""):
+            overdue=(), closed=(), month=""):
     """Write the rows on one connection, then deliver them, outside any money write.
 
-    ``failed`` is ``[(client, error)]``. Answers the reminders' client keys
+    ``failed`` is ``[Failure]``; ``closed`` the numbers of invoices no longer
+    open, whose overdue rows close here. Answers the reminders' client keys
     and the overdue invoice numbers whose rows were written, so the caller
     records only those as sent, or None when nothing could be written.
     """
@@ -88,19 +106,24 @@ def publish(config, db_path, user_id, *, generated=(), failed=(), reminders=(),
     specs = []
     if generated:
         specs.append(_generated(list(generated)) + (None,))
-    specs += [_failed(client, error, month) + (None,) for client, error in failed]
+    specs += [_failed(failure, month) + (None,) for failure in failed]
     specs += [_reminder(r) + (("reminder", r.client_key),) for r in reminders]
     specs += [_overdue(o) + (("overdue", o.number),) for o in overdue]
-    if not specs:
+    if not specs and not closed:
         return {"reminder": [], "overdue": []}
     try:
         from istota import db
         from istota.confirmations import flatten
         from istota.notifications.resolvers.task_alert import flatten_body
-        from istota.notifications.store import deliver_pending, write_notification
+        from istota.notifications.store import (
+            deliver_pending, resolve_notification, write_notification,
+        )
 
         pending, written = [], {"reminder": [], "overdue": []}
         with db.get_db(db_path) as conn:
+            for number in closed:
+                resolve_notification(conn, user_id, SOURCE, f"overdue:{number}",
+                                     by="invoice_closed")
             for key, title, body, severity, number, push, record in specs:
                 result = write_notification(conn, user_id, **_common.row_kwargs(
                     source=SOURCE, dedup_key=key, title=flatten(title),

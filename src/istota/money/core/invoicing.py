@@ -223,6 +223,13 @@ def resolve_entity(
     return config.companies.get(entity_key, config.company)
 
 
+def due_date_for(issue_date: date, terms) -> date | None:
+    """Issue date plus integer terms; label terms ("NET 15" as text) have no due date."""
+    if isinstance(terms, int) and not isinstance(terms, bool):
+        return issue_date + timedelta(days=terms)
+    return None
+
+
 def client_config_key(config: InvoicingConfig, client: str) -> str | None:
     """The `[clients.*]` key a work entry's client bills under, or None.
 
@@ -562,10 +569,7 @@ def generate_invoice(
     """Build an Invoice from work entries for a single group."""
     items = build_line_items(entries, services)
     total = round(sum(item.amount for item in items), 2)
-    if isinstance(client_config.terms, int):
-        due_date = invoice_date + timedelta(days=client_config.terms)
-    else:
-        due_date = None
+    due_date = due_date_for(invoice_date, client_config.terms)
     number_str = format_invoice_number(invoice_number)
 
     return Invoice(
@@ -791,7 +795,8 @@ def _generate_invoices(
                     issued = ", ".join(r["invoice_number"] for r in results) or "none"
                     raise InvoiceRecordError(
                         f"could not record {number_str}: {exc} "
-                        f"(issued earlier in this run: {issued})"
+                        f"(issued earlier in this run: {issued})",
+                        issued=results,
                     ) from exc
 
             results.append(summary)
@@ -832,7 +837,14 @@ def _named_entries(entries: list[WorkEntry], uids: list[str]) -> list[WorkEntry]
 
 
 class InvoiceRecordError(RuntimeError):
-    """An invoice's PDF was rendered but its row and lines could not be recorded."""
+    """An invoice's PDF was rendered but its row and lines could not be recorded.
+
+    ``issued`` holds the summaries of the invoices this run recorded before it.
+    """
+
+    def __init__(self, message: str, issued: list[dict] | None = None):
+        super().__init__(message)
+        self.issued = list(issued or [])
 
 
 class InvoiceIssueBusy(RuntimeError):
@@ -934,10 +946,6 @@ def check_scheduled_invoices(
     that keeps the scheduler safe if recording the schedule state failed after
     the invoice itself became durable.
     """
-    import calendar
-
-    from istota.money.db import get_invoice_schedule_state
-
     if today is None:
         today = date.today()
 
@@ -945,38 +953,48 @@ def check_scheduled_invoices(
     for client_key, client_cfg in config.clients.items():
         if client_cfg.schedule != "monthly":
             continue
-
-        # Clamp schedule_day to last day of the current month
-        last_day = calendar.monthrange(today.year, today.month)[1]
-        effective_day = min(client_cfg.schedule_day, last_day)
-
-        if today.day < effective_day:
+        if today < scheduled_generation_day(today.year, today.month, client_cfg.schedule_day):
             continue
-
-        # Check if already generated this month
-        state = get_invoice_schedule_state(db_conn, client_key)
-        if state and state.last_generation_at:
-            last_gen = date.fromisoformat(state.last_generation_at[:10])
-            if last_gen.year == today.year and last_gen.month == today.month:
-                continue
-
-        if data_dir is not None:
-            from istota.money.work import load_work_entries
-
-            already_invoiced = any(
-                entry.client.lower() == client_key.lower()
-                and entry.invoice
-                and entry.invoice_date is not None
-                and entry.invoice_date.year == today.year
-                and entry.invoice_date.month == today.month
-                for entry in load_work_entries(data_dir)
-            )
-            if already_invoiced:
-                continue
-
+        if generated_this_month(db_conn, client_key, today, data_dir):
+            continue
         due.append(client_key)
 
     return due
+
+
+def scheduled_generation_day(year: int, month: int, schedule_day: int) -> date:
+    """A monthly client's generation day in that month, clamped to its last day."""
+    import calendar
+
+    return date(year, month, min(schedule_day, calendar.monthrange(year, month)[1]))
+
+
+def generated_this_month(db_conn, client_key: str, today: date,
+                         data_dir: Path | None = None) -> bool:
+    """Whether the scheduler counts this client as invoiced for ``today``'s month.
+
+    A recorded generation counts, and with ``data_dir`` so does any invoice
+    issued this month, by hand or by a run whose schedule state was not
+    recorded. The scheduler and the reminders both ask this.
+    """
+    from istota.money.db import get_invoice_schedule_state
+
+    state = get_invoice_schedule_state(db_conn, client_key)
+    if state and state.last_generation_at:
+        last_gen = date.fromisoformat(state.last_generation_at[:10])
+        if (last_gen.year, last_gen.month) == (today.year, today.month):
+            return True
+    if data_dir is None:
+        return False
+    from istota.money.work import load_work_entries
+
+    return any(
+        entry.client.lower() == client_key.lower()
+        and entry.invoice
+        and entry.invoice_date is not None
+        and (entry.invoice_date.year, entry.invoice_date.month) == (today.year, today.month)
+        for entry in load_work_entries(data_dir)
+    )
 
 
 def update_invoice_number(config_path: Path, new_number: int) -> None:
@@ -1640,10 +1658,7 @@ def _issue_manual_invoice(
         if e.service == "_manual":
             items.append(manual_line_item(e))
     total = round(sum(i.amount for i in items), 2)
-    due_date = (
-        invoice_date + timedelta(days=client_config.terms)
-        if isinstance(client_config.terms, int) else None
-    )
+    due_date = due_date_for(invoice_date, client_config.terms)
     inv = Invoice(
         number=number_str, date=invoice_date, due_date=due_date,
         client=client_config, company=resolved_entity,

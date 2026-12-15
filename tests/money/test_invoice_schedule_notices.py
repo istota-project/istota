@@ -4,6 +4,8 @@ and overdue notices (ISSUE-1310)."""
 from datetime import date, timedelta
 from unittest.mock import patch
 
+import sqlite3
+
 import pytest
 from click.testing import CliRunner
 
@@ -59,6 +61,10 @@ def _add_work(ctx, when, qty="8"):
     assert result.exit_code == 0, result.output
 
 
+def _overdue(*args):
+    return overdue_due(*args)[0]
+
+
 def _set_day(ctx, day, **fields):
     cfg = config_store.load_invoicing(ctx.db_path)
     cfg.clients["acme"].schedule_day = day
@@ -70,7 +76,8 @@ def _set_day(ctx, day, **fields):
 @patch("istota.money.core.invoicing.generate_invoice_pdf")
 def test_generation_leaves_a_delivered_row_listing_the_invoices(mock_pdf, setup):
     config, ctx = setup
-    _set_day(ctx, 1)
+    # No reminder: late in a month, next month's window would be open.
+    _set_day(ctx, 1, reminder_days=0)
     _add_work(ctx, date.today())
     with patch("istota.notifications.delivery.send_notification", return_value=True) as send:
         result = _run(ctx, "run-scheduled")
@@ -95,7 +102,7 @@ def test_dry_run_writes_no_rows(mock_pdf, setup):
 
 def test_failed_generation_leaves_a_warning_row(setup):
     config, ctx = setup
-    _set_day(ctx, 1)
+    _set_day(ctx, 1, reminder_days=0)
     _add_work(ctx, date.today())
     with patch("istota.money.core.invoicing.generate_invoices_for_period",
                side_effect=RuntimeError("disk full")), \
@@ -107,16 +114,72 @@ def test_failed_generation_leaves_a_warning_row(setup):
     assert len(rows) == 1
     assert rows[0]["severity"] == "warning"
     assert rows[0]["title"] == "Scheduled invoice for Acme Corp was not generated"
+    assert rows[0]["dedup_key"] == f"failed:acme:{date.today().isoformat()[:7]}"
     assert "RuntimeError: disk full" in rows[0]["body"]
+    assert "tries again on its next run" in rows[0]["body"]
+
+
+def test_invoices_issued_before_a_failure_are_reported(setup):
+    from istota.money import work
+    from istota.money.core.invoicing import check_scheduled_invoices
+    from istota.money.core.models import ServiceConfig
+
+    config, ctx = setup
+    cfg = config_store.load_invoicing(ctx.db_path)
+    cfg.clients["acme"].schedule_day = 1
+    cfg.clients["acme"].reminder_days = 0
+    cfg.clients["acme"].separate = ["ops"]
+    cfg.services["ops"] = ServiceConfig(key="ops", display_name="Ops", rate=100.0, type="hours")
+    config_store.save_invoicing(ctx.db_path, cfg)
+    _add_work(ctx, date.today())
+    added = _run(ctx, "work", "add", "-d", date.today().isoformat(), "-c", "acme", "-s", "ops", "-q", "1")
+    assert added.exit_code == 0, added.output
+    renders = []
+
+    def pdf(*args, **kwargs):
+        renders.append(1)
+        if len(renders) == 2:
+            raise RuntimeError("render failed")
+
+    with patch("istota.money.core.invoicing.generate_invoice_pdf", side_effect=pdf), \
+         patch("istota.notifications.delivery.send_notification", return_value=True):
+        result = _run(ctx, "run-scheduled")
+    assert result.exit_code == 0, result.output
+    assert '"status": "partial_error"' in result.output
+    issued = [i.number for i in work.list_invoices(ctx.data_dir, include_voided=False)]
+    assert issued == ["INV-000001"]
+    rows = {r["dedup_key"].split(":")[0]: r for r in _rows(config)}
+    assert "INV-000001: Acme Corp" in rows["generated"]["body"]
+    assert "waits for next month's run" in rows["failed"]["body"]
+    # The body is true: the scheduler counts the month as done.
+    with db.get_db(ctx.db_path) as conn:
+        assert check_scheduled_invoices(cfg, conn, today=date.today(), data_dir=ctx.data_dir) == []
 
 
 def test_next_generation_rolls_to_next_month_once_generated():
     from istota.money.core.models import ClientConfig
 
     client = ClientConfig(key="acme", name="Acme", schedule="monthly", schedule_day=31)
-    assert next_generation(client, None, date(2026, 2, 3)) == date(2026, 2, 28)
-    assert next_generation(client, "2026-02-28 08:00:00", date(2026, 2, 28)) == date(2026, 3, 31)
-    assert next_generation(client, None, date(2026, 12, 31)) == date(2027, 1, 31)
+    assert next_generation(client, False, date(2026, 2, 3)) == date(2026, 2, 28)
+    assert next_generation(client, True, date(2026, 2, 3)) == date(2026, 3, 31)
+    assert next_generation(client, True, date(2026, 2, 28)) == date(2026, 3, 31)
+    assert next_generation(client, False, date(2026, 12, 31)) == date(2027, 1, 31)
+
+
+@patch("istota.money.core.invoicing.generate_invoice_pdf")
+def test_no_reminder_for_a_month_already_invoiced_by_hand(mock_pdf, setup):
+    config, ctx = setup
+    created = _run(ctx, "invoice", "create", "acme", "-s", "dev", "-q", "2")
+    assert created.exit_code == 0, created.output
+    with db.get_db(ctx.db_path) as conn:
+        conn.execute("UPDATE invoices SET issue_date = '2026-03-02'")
+    _add_work(ctx, date(2026, 3, 3))
+    invoicing = config_store.load_invoicing(ctx.db_path)
+    with db.get_db(ctx.db_path) as conn:
+        # The scheduler skips March, so the reminder waits for April's window.
+        assert reminders_due(invoicing, conn, ctx.data_dir, date(2026, 3, 7)) == []
+        due = reminders_due(invoicing, conn, ctx.data_dir, date(2026, 4, 7))
+    assert [(r.generates_on, r.entry_count) for r in due] == [(date(2026, 4, 10), 1)]
 
 
 def test_reminder_fires_once_in_the_window_and_not_before(setup):
@@ -177,6 +240,7 @@ def test_scheduled_reminder_is_written_once_and_says_when_nothing_will_bill(setu
 @patch("istota.money.core.invoicing.generate_invoice_pdf")
 def test_overdue_notice_fires_once_and_closes_on_payment(mock_pdf, setup):
     config, ctx = setup
+    _set_day(ctx, 10, reminder_days=0)
     issued = date.today() - timedelta(days=40)
     created = _run(ctx, "invoice", "create", "acme", "-s", "dev", "-q", "2")
     assert created.exit_code == 0, created.output
@@ -206,6 +270,10 @@ def test_overdue_notice_fires_once_and_closes_on_payment(mock_pdf, setup):
     assert paid.exit_code == 0, paid.output
     with framework_db.get_db(config.db_path) as conn:
         assert resolver.resolve(config, conn, row) is None
+    # The next run closes the row itself, so the badge stops counting it.
+    assert _run(ctx, "run-scheduled", "--skip-monarch").exit_code == 0
+    [closed] = [r for r in _rows(config) if r["dedup_key"].startswith("overdue:")]
+    assert closed["state"] == "resolved"
 
 
 def test_overdue_respects_grace_label_terms_and_none(setup):
@@ -217,16 +285,28 @@ def test_overdue_respects_grace_label_terms_and_none(setup):
     with patch("istota.money.invoice_review.open_invoices", return_value=[invoice]), \
          db.get_db(ctx.db_path) as conn:
         # Due 2026-01-31; overdue from the day after.
-        assert overdue_due(invoicing, conn, ctx.data_dir, date(2026, 1, 31)) == []
-        assert [o.number for o in overdue_due(invoicing, conn, ctx.data_dir, date(2026, 2, 1))] == ["INV-000009"]
+        assert _overdue(invoicing, conn, ctx.data_dir, date(2026, 1, 31)) == []
+        assert [o.number for o in _overdue(invoicing, conn, ctx.data_dir, date(2026, 2, 1))] == ["INV-000009"]
         invoicing.days_until_overdue = 5
-        assert overdue_due(invoicing, conn, ctx.data_dir, date(2026, 2, 5)) == []
-        assert len(overdue_due(invoicing, conn, ctx.data_dir, date(2026, 2, 6))) == 1
+        assert _overdue(invoicing, conn, ctx.data_dir, date(2026, 2, 5)) == []
+        assert len(_overdue(invoicing, conn, ctx.data_dir, date(2026, 2, 6))) == 1
         invoicing.clients["acme"].notifications = "none"
-        assert overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1)) == []
+        assert _overdue(invoicing, conn, ctx.data_dir, date(2026, 3, 1)) == []
         invoicing.clients["acme"].notifications = ""
         invoicing.clients["acme"].terms = "NET 15"
-        assert overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1)) == []
+        assert _overdue(invoicing, conn, ctx.data_dir, date(2026, 3, 1)) == []
+
+
+def test_overdue_resolves_a_client_stored_in_another_case(setup):
+    config, ctx = setup
+    invoicing = config_store.load_invoicing(ctx.db_path)
+    from istota.money.core.invoice_matching import OpenInvoice
+
+    invoice = OpenInvoice(number="INV-000009", client="Acme", date=date(2026, 1, 1), total=100.0)
+    with patch("istota.money.invoice_review.open_invoices", return_value=[invoice]), \
+         db.get_db(ctx.db_path) as conn:
+        found = _overdue(invoicing, conn, ctx.data_dir, date(2026, 6, 1))
+    assert [(o.number, o.client_key) for o in found] == [("INV-000009", "acme")]
 
 
 def test_a_failed_bell_write_records_no_reminder(setup):
@@ -251,11 +331,11 @@ def test_an_invoice_no_longer_open_loses_its_notice_record(setup):
         db.mark_invoice_overdue_notified(conn, "INV-000009")
     with patch("istota.money.invoice_review.open_invoices", return_value=[]), \
          db.get_db(ctx.db_path) as conn:
-        assert overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1)) == []
+        assert overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1)) == ([], ["INV-000009"])
     # Marked unpaid again: open once more, and overdue again.
     with patch("istota.money.invoice_review.open_invoices", return_value=[invoice]), \
          db.get_db(ctx.db_path) as conn:
-        assert [o.number for o in overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1))] == ["INV-000009"]
+        assert [o.number for o in _overdue(invoicing, conn, ctx.data_dir, date(2026, 3, 1))] == ["INV-000009"]
 
 
 def test_a_refused_row_write_records_nothing(setup):
@@ -282,3 +362,39 @@ def test_marking_an_invoice_unpaid_clears_its_notice_record(mock_pdf, setup):
     assert unpaid.exit_code == 0, unpaid.output
     with db.get_db(ctx.db_path) as conn:
         assert db.get_notified_overdue_invoices(conn) == set()
+
+
+def test_a_notice_check_that_fails_marks_the_run_partial(setup):
+    config, ctx = setup
+    _set_day(ctx, 28, reminder_days=0)
+    with patch("istota.money.invoice_review.open_invoices", side_effect=RuntimeError("unreadable")):
+        result = _run(ctx, "run-scheduled", "--skip-monarch")
+    assert result.exit_code == 0, result.output
+    assert '"status": "partial_error"' in result.output
+    assert "overdue: RuntimeError: unreadable" in result.output
+
+
+def test_no_money_write_lock_is_held_while_notices_are_delivered(setup):
+    config, ctx = setup
+    _set_day(ctx, 28, reminder_days=40)
+    with db.get_db(ctx.db_path) as conn:
+        # Not open, so the run's sweep deletes it before the bell work.
+        db.mark_invoice_overdue_notified(conn, "INV-000777")
+    locked = []
+
+    def send(*args, **kwargs):
+        other = sqlite3.connect(str(ctx.db_path), timeout=0.2)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+            locked.append(False)
+        except sqlite3.OperationalError:
+            locked.append(True)
+        finally:
+            other.close()
+        return True
+
+    with patch("istota.notifications.delivery.send_notification", side_effect=send):
+        result = _run(ctx, "run-scheduled", "--skip-monarch")
+    assert result.exit_code == 0, result.output
+    assert locked == [False]

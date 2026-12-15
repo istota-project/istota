@@ -11,13 +11,18 @@ open, so an invoice marked unpaid again can go overdue again.
 
 from __future__ import annotations
 
-import calendar
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
 from istota.money import db, work
-from istota.money.core.invoicing import build_line_items
+from istota.money.core.invoicing import (
+    build_line_items,
+    client_config_key,
+    due_date_for,
+    generated_this_month,
+    scheduled_generation_day,
+)
 from istota.money.core.models import ClientConfig, InvoicingConfig
 
 NOTICES_OFF = frozenset({"none", "off"})
@@ -42,21 +47,17 @@ class Overdue:
     total: float
 
 
-def _generation_day(year: int, month: int, schedule_day: int) -> date:
-    return date(year, month, min(schedule_day, calendar.monthrange(year, month)[1]))
+def next_generation(client: ClientConfig, generated: bool, today: date) -> date:
+    """The day the scheduler will next generate this monthly client's invoice.
 
-
-def next_generation(client: ClientConfig, last_generation_at: str | None, today: date) -> date:
-    """The day the scheduler will next generate this monthly client's invoice."""
-    this_month = _generation_day(today.year, today.month, client.schedule_day)
-    generated = (
-        last_generation_at is not None
-        and last_generation_at[:7] == today.isoformat()[:7]
-    )
+    ``generated`` is whether the scheduler counts this month as invoiced
+    (``generated_this_month``), so a month invoiced by hand moves it on too.
+    """
+    this_month = scheduled_generation_day(today.year, today.month, client.schedule_day)
     if today < this_month and not generated:
         return this_month
     year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
-    return _generation_day(year, month, client.schedule_day)
+    return scheduled_generation_day(year, month, client.schedule_day)
 
 
 def reminders_due(config: InvoicingConfig, conn, data_dir: Path, today: date) -> list[Reminder]:
@@ -72,21 +73,19 @@ def reminders_due(config: InvoicingConfig, conn, data_dir: Path, today: date) ->
             continue
         state = db.get_invoice_schedule_state(conn, key)
         generates_on = next_generation(
-            client, state.last_generation_at if state else None, today,
+            client, generated_this_month(conn, key, today, data_dir), today,
         )
         opens = generates_on - timedelta(days=client.reminder_days)
         if not opens <= today < generates_on:
             continue
         if state and state.last_reminder_at and state.last_reminder_at[:10] >= opens.isoformat():
             continue
-        entries = work.get_uninvoiced_entries(data_dir, client=key)
+        # Generation skips an entry whose service is not configured.
+        entries = [e for e in work.get_uninvoiced_entries(data_dir, client=key)
+                   if e.service in config.services]
         total = round(sum(i.amount for i in build_line_items(entries, config.services)), 2)
         due.append(Reminder(key, client.name, generates_on, len(entries), total))
     return due
-
-
-def _terms_days(terms) -> int | None:
-    return terms if isinstance(terms, int) and not isinstance(terms, bool) else None
 
 
 def overdue_notices_on(config: InvoicingConfig, client: ClientConfig | None) -> bool:
@@ -95,11 +94,13 @@ def overdue_notices_on(config: InvoicingConfig, client: ClientConfig | None) -> 
     return setting.strip().lower() not in NOTICES_OFF
 
 
-def overdue_due(config: InvoicingConfig, conn, data_dir: Path, today: date) -> list[Overdue]:
-    """Unpaid invoices past their terms plus ``days_until_overdue``, not yet notified.
+def overdue_due(config: InvoicingConfig, conn, data_dir: Path,
+                today: date) -> tuple[list[Overdue], list[str]]:
+    """Unpaid invoices past their terms plus ``days_until_overdue``, not yet
+    notified, and the numbers of notified invoices no longer open.
 
-    Forgets the notice record of an invoice no longer open, on ``conn``; the
-    caller commits it.
+    Forgets the notice record of each invoice no longer open, on ``conn``; the
+    caller commits it and closes those invoices' rows.
 
     An invoice whose client has label terms ("NET 15" as text) has no due date
     and is never overdue here, as on the invoice itself.
@@ -108,23 +109,24 @@ def overdue_due(config: InvoicingConfig, conn, data_dir: Path, today: date) -> l
 
     invoices = open_invoices(config, data_dir)
     notified = db.get_notified_overdue_invoices(conn)
-    for number in notified - {invoice.number for invoice in invoices}:
+    closed = sorted(notified - {invoice.number for invoice in invoices})
+    for number in closed:
         db.clear_overdue_notification(conn, number)
     found = []
     for invoice in invoices:
-        if invoice.number in notified:
+        if invoice.number in notified or invoice.date is None:
             continue
-        client = config.clients.get(invoice.client)
+        key = client_config_key(config, invoice.client)
+        client = config.clients[key] if key is not None else None
         if client is None or not overdue_notices_on(config, client):
             continue
-        terms = _terms_days(client.terms)
-        if terms is None or invoice.date is None:
+        due_on = due_date_for(invoice.date, client.terms)
+        if due_on is None:
             continue
         grace = client.days_until_overdue or config.days_until_overdue
-        due_on = invoice.date + timedelta(days=terms)
         overdue_since = due_on + timedelta(days=grace + 1)
         if today < overdue_since:
             continue
-        found.append(Overdue(invoice.number, invoice.client, client.name,
+        found.append(Overdue(invoice.number, key, client.name,
                              due_on, overdue_since, invoice.total))
-    return found
+    return found, closed
