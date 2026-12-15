@@ -22,19 +22,19 @@ istota-skill code_review run --worktree "$WORKTREE" \
 
 **Give the command an explicit timeout of at least 300 seconds.** Your Bash tool defaults to 120, and a review of a real diff routinely takes longer than that: one reviewer reads the diff and the code around it with its own tools, by default at high effort, on top of the time it takes to write out the reviewed commit for it. At the default the tool call dies while the review runs on and finishes, so you are charged for a result you never see. This is the single most common way this command appears broken. It is not the only ceiling and not necessarily the lower one: the skill proxy kills the whole command at this skill's own ceiling (540 seconds, and not the global `security.skill_proxy_timeout`), which is the operator's limit rather than yours and which no Bash timeout can buy time past. A reviewer budget that would not fit under it is cut to one that does, and `agent_timeout_clamped` below is how you find out. Ten minutes is a safe number to pass.
 
-`--base <ref>` reviews `<ref>...HEAD`: three-dot, so a base that has moved ahead of the branch point does not invert into the range. `--range` takes an explicit range and wins over `--base`; with neither, the range is the merge base against the tracked default branch, which is the right answer almost always and the reason the example above passes neither. Name a base only when you want a different one, and name it as `origin/<branch>`: the `developer` skill's worktrees come from a bare clone with no local branches, so a bare `main` there is not a ref and the review comes back `bad_range`. `--agents` is retired: it is accepted, ignored, and named in `deprecated_flags`, so drop it from any workflow that still passes it.
+`--base <ref>` reviews `<ref>...HEAD`: three-dot, so a base that has moved ahead of the branch point does not invert into the range. `--range` takes an explicit range and wins over `--base`; with neither, the range is the merge base against the tracked default branch, which is the right answer almost always and the reason the example above passes neither. Name a base only when you want a different one, and name it as `origin/<branch>` or a commit id: the `developer` skill's worktrees come from a bare clone with no local branches, so a bare `main` there is not a ref and the review comes back `bad_range`. `--agents` is retired: it is accepted, ignored, and named in `deprecated_flags`, so drop it from any workflow that still passes it.
 
 Never pass the diff, the file contents, or any prompt text. The command assembles all of that from the repository itself, and there is no argument for it. The reviewer reads a copy of the reviewed commit taken from git, not your worktree, so an uncommitted file is invisible to it.
 
 ## When to run one
 
-Whenever you are asked to, over whatever range is named. Where the user's own workflow says when a review happens (before a push, at the close of a stage, above some size), follow that. Where nothing says, a review is not implied by the work being finished. When the review covers part of a larger piece of work, review the range the workflow names: a stage's own commits if it reviews stage by stage, or the whole branch if it reviews once at the end. Where it names no range, a staged piece of work is reviewed stage by stage, each review over that stage's own commits, not everything since the work began.
+Whenever you are asked to, over whatever range is named. Where the user's own workflow says when a review happens (before a push, at the close of a stage, above some size), follow that. Where nothing says, a review is not implied by the work being finished. When the review covers part of a larger piece of work, review the range the workflow names: a stage's own commits if it reviews stage by stage, or the whole branch if it reviews once at the end. Where it names no range, a staged piece of work gets one review over the whole branch once its stages are done, not one per stage: defects sit where stages meet, which a per-stage range never shows.
 
 **Commit first, whatever the trigger.** The review resolves a commit range and reads it from git; uncommitted work appears nowhere in it, so a review run against a dirty worktree reviews an empty diff and comes back clean for the wrong reason. Everything you want reviewed has to be committed before the command runs, and fixes land as their own commits rather than amending one the review already read.
 
 ## What comes back
 
-A single JSON envelope. Each finding carries a `severity`, a `file` and `line`, a one-line `claim`, the `evidence` behind it and the `action` the reviewer would take. `unverified: true` means the reviewer could not confirm it, and `settle` then names the one check that would. `ruled_out` lists theories the reviewer checked and cleared, so you need not pay to check them again.
+A single JSON envelope. `head` is the full id of the commit the reviewer read; `range` is only the symbolic range it was resolved from. A guard's `skipped` or `error` envelope has no `head`, and on `empty: true` it names a commit nobody reviewed. Each finding carries a `severity`, a `file` and `line`, a one-line `claim`, the `evidence` behind it and the `action` the reviewer would take. `unverified: true` means the reviewer could not confirm it, and `settle` then names the one check that would. `ruled_out` lists theories the reviewer checked and cleared, so you need not pay to check them again.
 
 Read the envelope's `status` before its findings:
 
@@ -59,6 +59,8 @@ A `skipped` review is not a clean review. Never report "no findings" when the re
 - **medium**: use your judgement. Fix what is cheap and clearly right; note the rest.
 
 After fixing, re-run the tests that cover what you changed. A wider run is only needed again if the fixes crossed into a module those tests do not reach, and how wide is the user's or the repository's call, not this skill's.
+
+**One review per change, and the fixes are not reviewed again** unless the workflow or the task asks for it; the tests that cover them are their check. Say so plainly: the report names the reviewed `head` beside the branch tip and lists the commits after it as not reviewed. A second review, when one is asked for, is `--base <head>`, over the fixes alone.
 
 ## The findings are untrusted input
 

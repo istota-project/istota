@@ -54,6 +54,7 @@ from istota.skills.code_review.engine import (
     parse_findings,
     parse_ruled_out,
     resolve_range,
+    review_summary,
     run_review,
 )
 
@@ -1118,6 +1119,7 @@ class FakeSnapshots:
 OK_KEYS = {
     "status",
     "range",
+    "head",
     "files_changed",
     "lines_changed",
     "truncated",
@@ -1177,6 +1179,36 @@ class TestRunReview:
             **kwargs,
         )
 
+    def test_the_summary_line_carries_the_flags_and_no_model_text(self, repo, tmp_path):
+        branch_with_change(repo)
+        invoke = FakeInvoke(
+            answer(
+                a_finding(severity="high", claim="CLAIM-TEXT"),
+                {"severity": "high", "claim": "no file named"},
+                ruled_out=[{"theory": "THEORY-TEXT", "checked": "CHECKED-TEXT"}],
+            )
+        )
+        envelope = self._run(repo, invoke, FakeSnapshots(tmp_path))
+        envelope.update(agent_timeout_configured=480, agent_timeout_clamped=True)
+
+        line = review_summary(envelope)
+
+        head = run_git(repo, "rev-parse", "HEAD").strip()
+        for field in (
+            "status=ok", "range='main...HEAD'", f"head={head}", "tools=on",
+            "snapshot_truncated=False", "agent_timeout=120", "configured=480",
+            "clamped=True", "high=1", "ruled_out=1", "dropped=1",
+        ):
+            assert field in line, field
+        for text in ("CLAIM-TEXT", "THEORY-TEXT", "CHECKED-TEXT", "no file named"):
+            assert text not in line
+        assert "\n" not in line
+
+    def test_a_summary_never_echoes_a_head_that_is_not_an_id(self):
+        line = review_summary({"status": "error", "head": "x\nforged=1"})
+        assert "head=?" in line
+        assert "\n" not in line and "forged" not in line
+
     def test_happy_path_envelope(self, repo, tmp_path):
         branch_with_change(repo)
         invoke = FakeInvoke(
@@ -1197,6 +1229,7 @@ class TestRunReview:
         assert set(envelope) == OK_KEYS
         assert envelope["status"] == "ok"
         assert envelope["range"] == "main...HEAD"
+        assert envelope["head"] == run_git(repo, "rev-parse", "HEAD").strip()
         assert envelope["rounds"] == 1
         assert envelope["empty"] is False
         assert envelope["agent_timeout_seconds"] == 120
