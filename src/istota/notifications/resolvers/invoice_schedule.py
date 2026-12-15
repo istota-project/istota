@@ -79,11 +79,12 @@ def publish(config, db_path, user_id, *, generated=(), failed=(), reminders=(),
     """Write the rows on one connection, then deliver them, outside any money write.
 
     ``failed`` is ``[(client, error)]``. Answers the invoice numbers whose
-    overdue row was written, so the caller records only those as notified.
+    overdue row was written, so the caller records only those as notified,
+    or None when nothing could be written, so it records nothing at all.
     """
     if db_path is None or not user_id:
         logger.warning("invoice schedule: no framework database or user; bell write skipped")
-        return []
+        return None
     specs = []
     if generated:
         specs.append(_generated(list(generated)))
@@ -109,14 +110,15 @@ def publish(config, db_path, user_id, *, generated=(), failed=(), reminders=(),
                 pending.append(_common.pushing_only(result, push))
                 if number:
                     written.append(number)
-        if config is None:
-            logger.warning("invoice schedule: no framework config; delivery skipped")
-        else:
-            deliver_pending(config, pending)
-        return written
     except Exception:
-        logger.warning("could not publish invoice schedule notifications", exc_info=True)
-        return []
+        logger.warning("could not write invoice schedule notifications", exc_info=True)
+        return None
+    # The rows stand whatever the send does; delivery never raises.
+    if config is None:
+        logger.warning("invoice schedule: no framework config; delivery skipped")
+    else:
+        deliver_pending(config, pending)
+    return written
 
 
 class InvoiceScheduleResolver:

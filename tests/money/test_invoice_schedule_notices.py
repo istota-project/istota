@@ -227,3 +227,32 @@ def test_overdue_respects_grace_label_terms_and_none(setup):
         invoicing.clients["acme"].notifications = ""
         invoicing.clients["acme"].terms = "NET 15"
         assert overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1)) == []
+
+
+def test_a_failed_bell_write_records_no_reminder(setup):
+    config, ctx = setup
+    _set_day(ctx, 28, reminder_days=40)
+    ctx.framework_db_path = None
+    result = _run(ctx, "run-scheduled")
+    assert result.exit_code == 0, result.output
+    assert '"reminders"' in result.output
+    with db.get_db(ctx.db_path) as conn:
+        state = db.get_invoice_schedule_state(conn, "acme")
+    assert state is None or state.last_reminder_at is None
+
+
+def test_an_invoice_no_longer_open_loses_its_notice_record(setup):
+    config, ctx = setup
+    invoicing = config_store.load_invoicing(ctx.db_path)
+    from istota.money.core.invoice_matching import OpenInvoice
+
+    invoice = OpenInvoice(number="INV-000009", client="acme", date=date(2026, 1, 1), total=100.0)
+    with db.get_db(ctx.db_path) as conn:
+        db.mark_invoice_overdue_notified(conn, "INV-000009")
+    with patch("istota.money.invoice_review.open_invoices", return_value=[]), \
+         db.get_db(ctx.db_path) as conn:
+        assert overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1)) == []
+    # Marked unpaid again: open once more, and overdue again.
+    with patch("istota.money.invoice_review.open_invoices", return_value=[invoice]), \
+         db.get_db(ctx.db_path) as conn:
+        assert [o.number for o in overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1))] == ["INV-000009"]

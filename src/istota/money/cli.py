@@ -1963,6 +1963,7 @@ def _publish_schedule_notices(ctx, config, db_conn, today, *, generated, failed,
         month=today.isoformat()[:7],
     )
     if written is None:
+        db_conn.commit()
         return
     for reminder in reminders:
         db.set_invoice_schedule_reminder(db_conn, reminder.client_key)

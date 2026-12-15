@@ -5,7 +5,8 @@ Both are computed here and written to the bell by
 ``notifications.resolvers.invoice_schedule``; ``run-scheduled`` is the one
 caller. Each fires once: a reminder is recorded in
 ``invoice_schedule_state.last_reminder_at``, an overdue notice in
-``invoice_overdue_notified``, which a payment or a void clears.
+``invoice_overdue_notified``, whose record goes once the invoice is no longer
+open, so an invoice marked unpaid again can go overdue again.
 """
 
 from __future__ import annotations
@@ -97,14 +98,20 @@ def overdue_notices_on(config: InvoicingConfig, client: ClientConfig | None) -> 
 def overdue_due(config: InvoicingConfig, conn, data_dir: Path, today: date) -> list[Overdue]:
     """Unpaid invoices past their terms plus ``days_until_overdue``, not yet notified.
 
+    Forgets the notice record of an invoice no longer open, on ``conn``; the
+    caller commits it.
+
     An invoice whose client has label terms ("NET 15" as text) has no due date
     and is never overdue here, as on the invoice itself.
     """
     from istota.money.invoice_review import open_invoices
 
+    invoices = open_invoices(config, data_dir)
     notified = db.get_notified_overdue_invoices(conn)
+    for number in notified - {invoice.number for invoice in invoices}:
+        db.clear_overdue_notification(conn, number)
     found = []
-    for invoice in open_invoices(config, data_dir):
+    for invoice in invoices:
         if invoice.number in notified:
             continue
         client = config.clients.get(invoice.client)
