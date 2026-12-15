@@ -3138,7 +3138,7 @@ class TestApplySourceChanges:
             ledgers={"household": HOUSEHOLD_CONTRA}, starts_on="2026-12-01",
         )
         with get_db(db_path) as conn:
-            intake.rebook_unmapped(conn, **booking_config(db_path))
+            intake.rebook_unmapped(conn, rules=all_rules(db_path), **booking_config(db_path))
         assert (row(db_path, ids["m-2"])["skip"], row(db_path, ids["m-2"])["class_method"]) == (
             1, "user",
         )
@@ -3316,6 +3316,174 @@ class TestUnmappedAccount:
             entry = monarch_entry(db_path, "household", stored_row["id"])
             assert "Liabilities:Example:Other" in accounts_of(entry)
         check_clean(db_path, "household")
+
+    def test_mapping_classifies_waiting_rows_by_a_ledger_account_rule(self, db_path):
+        """ISSUE-1309: a waiting row had no ledger account when it was
+        classified, so a `ledger_account` rule could only reach it once the
+        mapping classifies it again."""
+        from istota.money import intake_ops
+
+        map_monarch(db_path)
+        supplies = a_category(db_path)
+        config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "ledger_account", "op": "starts_with",
+                         "value": "Liabilities:Example:Other"}],
+            actions=[{"type": "category", "category_id": supplies["id"]}],
+        )
+        ingest(db_path, monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID)))
+        txn_id = stored(db_path)[0]["id"]
+        assert row(db_path, txn_id)["category_id"] != supplies["id"]
+
+        answer = intake_ops.create_import_account(
+            ops_ctx(db_path), source=MONARCH, source_account=OTHER_CARD_ID,
+            ledgers={"household": "Liabilities:Example:Other"},
+        )
+        assert answer["rebook"]["booked"] == 1
+        mapped = row(db_path, txn_id)
+        assert (mapped["category_id"], mapped["class_method"]) == (supplies["id"], "rule")
+        assert flags(db_path, txn_id) == []
+        entry = monarch_entry(db_path, "household", txn_id)
+        assert accounts_of(entry) == {"Liabilities:Example:Other", "Expenses:Studio:Supplies"}
+        check_clean(db_path, "household")
+
+    def test_a_row_the_user_classified_while_waiting_keeps_it(self, db_path):
+        from istota.money import intake_ops
+
+        map_monarch(db_path)
+        supplies = a_category(db_path)
+        config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "ledger_account", "op": "starts_with",
+                         "value": "Liabilities:Example:Other"}],
+            actions=[{"type": "category", "category_id": supplies["id"]},
+                     {"type": "tags", "add": ["business"]}],
+        )
+        ingest(db_path, monarch_rows(
+            monarch_payload("mine", account_id=OTHER_CARD_ID),
+            monarch_payload("dup", account_id=OTHER_CARD_ID, date="2026-12-03", amount=-7.0),
+        ))
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        with get_db(db_path) as conn:
+            intake.reclassify(conn, ids["mine"], {"payee": "Mine"}, **booking_config(db_path))
+        update_row(db_path, ids["dup"], skip=1, class_method="user")
+        before = {txn_id: row(db_path, txn_id) for txn_id in ids.values()}
+
+        answer = intake_ops.create_import_account(
+            ops_ctx(db_path), source=MONARCH, source_account=OTHER_CARD_ID,
+            ledgers={"household": "Liabilities:Example:Other"},
+        )
+        assert answer["rebook"]["booked"] == 2
+        for txn_id, was in before.items():
+            now = row(db_path, txn_id)
+            for column in ("category_id", "tags_json", "payee", "skip", "class_method"):
+                assert now[column] == was[column], column
+            assert flags(db_path, txn_id) == []
+        assert row(db_path, ids["mine"])["payee"] == "Mine"
+        assert bookings(db_path, ids["dup"]) == {}
+
+    def test_an_accepted_waiting_row_keeps_its_acceptance_when_nothing_changes(self, db_path):
+        from istota.money import intake_ops
+
+        map_monarch(db_path)
+        supplies = a_category(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID)))
+        txn_id = stored(db_path)[0]["id"]
+        update_row(
+            db_path, txn_id, class_method="model", category_id=supplies["id"],
+            model_json=json.dumps({"category_id": supplies["id"], "tags": [], "payee": None,
+                                   "confidence": 0.95}),
+        )
+        with get_db(db_path) as conn:
+            intake.accept(conn, [txn_id], **booking_config(db_path))
+        accepted = row(db_path, txn_id)
+        assert accepted["confirmed_at"] is not None
+        assert flags(db_path, txn_id) == ["unmapped_account"]
+
+        intake_ops.create_import_account(
+            ops_ctx(db_path), source=MONARCH, source_account=OTHER_CARD_ID,
+            ledgers={"household": "Liabilities:Example:Other"},
+        )
+        mapped = row(db_path, txn_id)
+        assert mapped["confirmed_at"] == accepted["confirmed_at"]
+        assert (mapped["category_id"], mapped["class_method"]) == (supplies["id"], "model")
+        assert flags(db_path, txn_id) == []
+        monarch_entry(db_path, "household", txn_id)
+
+    def test_an_accepted_waiting_row_a_rule_changes_goes_back_to_review(self, db_path):
+        from istota.money import intake_ops
+
+        map_monarch(db_path)
+        supplies = a_category(db_path)
+        config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "ledger_account", "op": "starts_with",
+                         "value": "Liabilities:Example:Other"}],
+            actions=[{"type": "category", "category_id": supplies["id"]}],
+        )
+        ingest(db_path, monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID)))
+        txn_id = stored(db_path)[0]["id"]
+        with get_db(db_path) as conn:
+            intake.accept(conn, [txn_id], **booking_config(db_path))
+        assert row(db_path, txn_id)["confirmed_at"] is not None
+
+        intake_ops.create_import_account(
+            ops_ctx(db_path), source=MONARCH, source_account=OTHER_CARD_ID,
+            ledgers={"household": "Liabilities:Example:Other"},
+        )
+        mapped = row(db_path, txn_id)
+        assert mapped["category_id"] == supplies["id"]
+        assert mapped["confirmed_at"] is None
+
+    def test_a_sync_classifies_rows_whose_account_was_mapped_without_a_rebook(self, db_path):
+        """The path a busy save leaves its rows to: the next sync's
+        `apply_source_changes` classifies them again and queues the model."""
+        map_monarch(db_path)
+        config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "ledger_account", "op": "starts_with",
+                         "value": "Liabilities:Example:Other"}],
+            actions=[{"type": "tags", "add": ["business"]}],
+        )
+        rows = monarch_rows(
+            monarch_payload("m-1", account_id=OTHER_CARD_ID),
+            monarch_payload("m-2", account_id=OTHER_CARD_ID, date="2026-12-03", amount=-7.0,
+                            category="Nothing Known"),
+        )
+        ingested = ingest(db_path, rows)
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        config_store.create_import_account(
+            db_path, source=MONARCH, source_account=OTHER_CARD_ID,
+            ledgers={"household": "Liabilities:Example:Other"},
+        )
+        result = apply_changes(db_path, rows, model_pass=True)
+        assert result.remapped["booked"] == 2
+        for txn_id in ids.values():
+            assert json.loads(row(db_path, txn_id)["tags_json"]) == ["business"]
+            assert "unmapped_account" not in flags(db_path, txn_id)
+            monarch_entry(db_path, "household", txn_id)
+        assert ids["m-2"] in result.pending
+        assert result.pending_batches == [ingested.batch_id]
+
+    def test_a_waiting_row_the_model_never_answered_goes_to_it(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, monarch_rows(
+            monarch_payload("m-1", account_id=OTHER_CARD_ID, category="Nothing Known"),
+        ))
+        txn_id = stored(db_path)[0]["id"]
+        assert row(db_path, txn_id)["model_state"] == ""
+        config_store.create_import_account(
+            db_path, source=MONARCH, source_account=OTHER_CARD_ID,
+            ledgers={"household": "Liabilities:Example:Other"},
+        )
+        with get_db(db_path) as conn:
+            rebooked = intake.rebook_unmapped(
+                conn, rules=all_rules(db_path), model_pass=True, **booking_config(db_path),
+            )
+        assert rebooked.booked == 1
+        assert row(db_path, txn_id)["model_state"] == "pending"
+        assert (rebooked.pending, rebooked.pending_batches) == ([txn_id], [result.batch_id])
+        assert batches(db_path)[0]["model_state"] == "pending"
 
     def test_rows_out_of_range_or_disabled_are_skipped_with_the_reason(self, db_path):
         from istota.money import intake_ops

@@ -2634,14 +2634,20 @@ def _import_accounts_dispatch(args, istota_config) -> int:
             print(json.dumps(row, indent=2, ensure_ascii=False))
         return 0
     if a == "add":
-        answer = intake_ops.create_import_account(ctx, **_import_account_fields(args))
+        answer = intake_ops.create_import_account(
+            ctx, framework_config=istota_config, user_id=args.user,
+            **_import_account_fields(args),
+        )
         _print_state(
             "created", f"import account id={answer['import_account']['id']}"
             + _rebook_note(answer["rebook"]),
         )
         return 0
     if a == "update":
-        answer = intake_ops.update_import_account(ctx, args.id, **_import_account_fields(args))
+        answer = intake_ops.update_import_account(
+            ctx, args.id, framework_config=istota_config, user_id=args.user,
+            **_import_account_fields(args),
+        )
         if answer["import_account"] is None:
             return _print_error(f"no import account with id {args.id}")
         _print_state(
