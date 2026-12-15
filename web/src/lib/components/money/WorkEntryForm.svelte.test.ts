@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import WorkEntryForm from './WorkEntryForm.svelte';
 import { pressEnter } from '$lib/test/implicitSubmit';
 import type { WorkEntryRow, ClientRow, ServiceRow } from '$lib/money/api';
@@ -278,6 +278,28 @@ describe('WorkEntryForm default date', () => {
       } else {
         process.env.TZ = runnerZone;
       }
+    }
+  });
+});
+
+describe('WorkEntryForm open focus', () => {
+  // ISSUE-1306: focusing the Date field on open popped the native date picker
+  // on a phone. jsdom lays nothing out, so without a rect `tabbable` finds no
+  // field and the check passes whatever the dialog focuses.
+  it.each([
+    ['add', null],
+    ['edit', row()],
+  ])('leaves focus off the date input when opened to %s', async (_label, entry) => {
+    const rects = vi
+      .spyOn(Element.prototype, 'getClientRects')
+      .mockReturnValue([new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList);
+    try {
+      mount({ entry });
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() => expect(dialog).toHaveFocus());
+      expect(dialog.querySelector('input[type="date"]')).not.toHaveFocus();
+    } finally {
+      rects.mockRestore();
     }
   });
 });

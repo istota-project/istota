@@ -145,6 +145,23 @@ describe('medications list', () => {
     await waitFor(() => expect(api.listMedications).toHaveBeenCalledTimes(2));
   });
 
+  it('opens the stop dialog without focusing its date field (ISSUE-1306)', async () => {
+    // A rect per element, or jsdom's `tabbable` finds no field to focus.
+    const rects = vi
+      .spyOn(Element.prototype, 'getClientRects')
+      .mockReturnValue([new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList);
+    try {
+      render(Page);
+      await screen.findByRole('table', { name: 'Prescriptions' });
+      await choose('Stop', 'Lipitor');
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => expect(dialog).toHaveFocus());
+      expect(within(dialog).getByLabelText('End date')).not.toHaveFocus();
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it('offers no Stop on a stopped row', async () => {
     render(Page);
     await screen.findByRole('table', { name: 'Stopped' });
