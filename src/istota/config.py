@@ -974,7 +974,10 @@ DEFAULT_SHARED_BLOCKS: list[dict] = [
     },
     {
         "name": "markets-summary",
-        "cron": "50 5,17 * * *",
+        # In the default UTC zone: 05:50 is before the US open and 21:50 is
+        # after the close in both EST and EDT, so each run carries a finished
+        # session. The source labels what it fetched by the NYSE clock.
+        "cron": "50 5,21 * * *",
         "title": "📈 Markets",
         # Structured/verbatim: the markets source already emits a formatted
         # emoji quote table; store it as-is with zero LLM passes (no directive).

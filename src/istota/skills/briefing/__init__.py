@@ -496,36 +496,49 @@ def save_briefing_digest(
 # ---------------------------------------------------------------------------
 
 def _fetch_market_data(
-    market_config: dict, mode: str, *, tz_str: str | None = None,
+    market_config: dict, session, *, reader_tz: str | None = None,
 ) -> str | None:
     """
-    Pre-fetch market data and format for prompt.
+    Pre-fetch market data for the NYSE phase ``session`` and format it.
+
+    Before the open: the last session's close, then pre-market futures. While
+    open: index levels labelled intraday, never as a close. After the close
+    (weekends and holidays included): the last session's close, dated, plus
+    futures while Globex trades.
 
     Args:
-        market_config: Market configuration dict
-        mode: "morning" or "evening"
-        tz_str: Optional reader IANA timezone, threaded to
-            :func:`format_market_summary` for the pre-market query-time label.
+        market_config: Market configuration dict (``futures``, ``indices``)
+        session: :class:`istota.skills.markets.session.MarketSession`
+        reader_tz: The reader's IANA zone, for the as-of label only.
 
     Returns:
         Formatted market data string, or None if unavailable
     """
     try:
-        from ..markets import get_futures_quotes, get_index_quotes, format_market_summary
+        from ..markets import (
+            format_market_section, get_futures_quotes, get_index_quotes, get_session_closes,
+        )
+        from ..markets.session import OPEN_PHASE, PRE_OPEN, as_of_label, session_date_label
 
-        if mode == "morning":
-            # Pre-market: show futures
-            symbols = market_config.get("futures")
-            quotes = get_futures_quotes(symbols)
+        as_of = as_of_label(session, reader_tz)
+        sections: list[str] = []
+        if session.phase == OPEN_PHASE:
+            quotes = get_index_quotes(market_config.get("indices"))
+            if quotes:
+                sections.append(format_market_section(f"Intraday (as of {as_of})", quotes))
         else:
-            # Evening: show index closes
-            symbols = market_config.get("indices")
-            quotes = get_index_quotes(symbols)
-
-        if not quotes:
-            return None
-
-        return format_market_summary(quotes, mode, tz_str=tz_str)
+            closes = get_session_closes(market_config.get("indices"), session.last_close)
+            if closes:
+                label = f"Close ({session_date_label(session.last_close)})"
+                sections.append(format_market_section(
+                    label, closes, session_date=session.last_close,
+                ))
+            if session.phase == PRE_OPEN or session.futures_open:
+                futures = get_futures_quotes(market_config.get("futures"))
+                if futures:
+                    name = "Pre-market futures" if session.phase == PRE_OPEN else "Futures"
+                    sections.append(format_market_section(f"{name} (as of {as_of})", futures))
+        return "\n\n".join(sections) or None
     except ImportError:
         # yfinance not installed - silently skip
         return None

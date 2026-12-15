@@ -11,8 +11,7 @@ import json
 import os
 import sys
 from dataclasses import asdict, dataclass
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import date, datetime
 
 from istota.skills._cli import parse_and_resolve
 
@@ -25,6 +24,7 @@ class MarketQuote:
     change: float
     change_percent: float
     timestamp: datetime | None = None
+    session_date: date | None = None  # set on a session close
 
 
 # Default symbols for market overview
@@ -88,6 +88,51 @@ def get_quotes(symbols: list[str]) -> list[MarketQuote]:
     return quotes
 
 
+def get_session_closes(symbols: list[str] | None, session_date: date) -> list[MarketQuote]:
+    """Each symbol's close for the session ``session_date``, from the daily bars.
+
+    ``fast_info`` reports the last trade against the previous close, which is a
+    live intraday change while the session is open. The daily bars name the day
+    each close belongs to, so the close is read from the bar dated on or before
+    the session and its change from the bar before that. ``session_date`` on the
+    quote is the bar's own day, which can be earlier when the feed lags.
+    """
+    try:
+        import yfinance as yf
+    except ImportError:
+        return []
+
+    if symbols is None:
+        symbols = DEFAULT_INDICES
+    quotes = []
+    for symbol in symbols:
+        try:
+            history = yf.Ticker(symbol).history(period="1mo", interval="1d", auto_adjust=False)
+            bars = []
+            for stamp, close in history["Close"].items():
+                day = stamp.date()
+                if day <= session_date and close == close:  # NaN is not equal to itself
+                    bars.append((day, float(close)))
+            if len(bars) < 2:
+                continue
+            (day, close), (_, previous) = bars[-1], bars[-2]
+            if not previous:
+                continue
+            change = close - previous
+            quotes.append(MarketQuote(
+                symbol=symbol,
+                name=SYMBOL_NAMES.get(symbol, symbol),
+                price=close,
+                change=change,
+                change_percent=change / previous * 100,
+                timestamp=datetime.now(),
+                session_date=day,
+            ))
+        except Exception:
+            continue
+    return quotes
+
+
 def get_futures_quotes(symbols: list[str] | None = None) -> list[MarketQuote]:
     """
     Fetch futures quotes.
@@ -133,74 +178,29 @@ def format_quote(quote: MarketQuote) -> str:
     )
 
 
-def format_market_summary(
-    quotes: list[MarketQuote], mode: str = "morning", *, tz_str: str | None = None,
+def format_market_section(
+    label: str, quotes: list[MarketQuote], *, session_date: date | None = None,
 ) -> str:
-    """Format market quotes for display in briefing.
+    """One labelled block of quotes for a briefing.
 
-    Args:
-        quotes: List of MarketQuote objects
-        mode: "morning" for pre-market futures, "evening" for day summary
-        tz_str: Optional reader IANA timezone. In morning (pre-market) mode the
-            query time — the moment the futures were fetched — is rendered in
-            this zone inside the header, e.g. ``Pre-market futures (5:30am
-            PST):``. Evening (close) mode emits no timestamp at all: the header
-            already says "Market Close" and yfinance's quotes carry no close
-            time, so a synthetic "as of" would mislabel the data as current to
-            the fetch instant rather than the actual close.
-
-    Returns:
-        Formatted string for display
+    The label says what the prices are and when (``Close (Mon 14 Dec)``,
+    ``Intraday (as of 11:42am ET)``); :mod:`.session` builds it from the NYSE
+    clock, never from the reader's. A close quote whose bar is from another day
+    than ``session_date`` names its own day, so a lagging feed is never passed
+    off as the session in the label.
     """
-    if not quotes:
-        return "Market data unavailable"
-
-    if mode == "morning":
-        header = "Pre-market futures"
-        # The query time (when yfinance was actually hit) in the reader's zone —
-        # the only honest "as of" for pre-market futures, which have no single
-        # session close. Placed in the header so the whole label reads as one
-        # bold run and strip_markdown flattens it cleanly for plain-text email.
-        time_label = _format_query_time(quotes[0].timestamp, tz_str)
-        if time_label:
-            header = f"{header} ({time_label})"
-    else:
-        header = "Market Close"
     # Bold label, NOT a markdown heading: this text is copied verbatim into
     # structured briefing blocks (which forbid headings), and a stray `## `
-    # leaks literally into plain-text email. Bold renders in Talk/web and is
-    # flattened cleanly by strip_markdown for email.
-    lines = [f"**{header}:**"]
+    # leaks literally into plain-text email.
+    from .session import session_date_label
 
+    lines = [f"**{label}:**"]
     for quote in quotes:
-        lines.append(f"  {format_quote(quote)}")
-
+        line = f"  {format_quote(quote)}"
+        if session_date and quote.session_date and quote.session_date != session_date:
+            line += f" (close {session_date_label(quote.session_date)})"
+        lines.append(line)
     return "\n".join(lines)
-
-
-def _format_query_time(timestamp: datetime | None, tz_str: str | None) -> str | None:
-    """Render a fetch timestamp as ``5:30am PST`` in the reader's timezone.
-
-    ``timestamp`` comes from :func:`get_quotes` as a naive ``datetime.now()``
-    value (the host's local clock); ``astimezone`` interprets a naive datetime
-    as the system zone, so the real instant is preserved when converting to
-    ``tz_str`` — correct on the UTC server and on a dev box whose clock matches
-    its zone. Returns ``None`` (no parenthesised label) when ``timestamp`` or
-    ``tz_str`` is absent or the zone name is invalid, so a caller can always
-    splice the result into a header.
-    """
-    if not timestamp or not tz_str:
-        return None
-    try:
-        tz = ZoneInfo(tz_str)
-    except Exception:  # noqa: BLE001 — invalid zone name; omit the label
-        return None
-    local = timestamp.astimezone(tz)
-    hour = local.strftime("%I").lstrip("0")  # "05" -> "5", "12" stays "12"
-    minute = local.strftime("%M")
-    ampm = local.strftime("%p").lower()  # "AM" -> "am"
-    tz_abbr = local.strftime("%Z")  # "PST" / "PDT" / "UTC"
-    return f"{hour}:{minute}{ampm} {tz_abbr}".strip()
 
 
 # --- CLI ---
