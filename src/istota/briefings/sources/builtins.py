@@ -30,8 +30,8 @@ from istota.briefings.sources._markdown import flatten_vault_links
 logger = logging.getLogger(__name__)
 
 
-def _now_in_user_tz(ctx: SourceContext) -> tuple[datetime, str, bool, bool]:
-    """Return (now, tz_str, is_morning, is_weekend) for the user's timezone."""
+def _now_in_user_tz(ctx: SourceContext) -> tuple[datetime, str, bool]:
+    """Return (now, tz_str, is_morning) for the user's timezone."""
     tz_str = ctx.timezone or "UTC"
     if ctx.timezone is None:
         try:
@@ -44,7 +44,26 @@ def _now_in_user_tz(ctx: SourceContext) -> tuple[datetime, str, bool, bool]:
         tz = ZoneInfo("UTC")
         tz_str = "UTC"
     now = ctx.now.astimezone(tz) if ctx.now else datetime.now(tz)
-    return now, tz_str, now.hour < 12, now.weekday() in (5, 6)
+    return now, tz_str, now.hour < 12
+
+
+def _reader_timezone(ctx: SourceContext) -> str | None:
+    """The zone a reader reads in, or None for the system identity.
+
+    A shared block runs as ``__system__``, which has no profile and would
+    resolve to UTC; its text is read by people in every zone, so it shows ET
+    alone. A group definition passes its own zone in ``ctx.timezone``.
+    """
+    if ctx.timezone:
+        return ctx.timezone
+    from istota.briefings.shared_blocks import SYSTEM_IDENTITY
+
+    if ctx.user_id == SYSTEM_IDENTITY:
+        return None
+    try:
+        return ctx.app_config.resolve_user_timezone(ctx.user_id)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _resolve_user_path(user_id: str, raw: str | None) -> str | None:
@@ -102,20 +121,33 @@ def _read_workspace_text(ctx: SourceContext, path: str) -> str | None:
 # -- markets ------------------------------------------------------------------
 
 
+_PHASE_PROVENANCE = {
+    "pre_open": "pre-open market data",
+    "open": "intraday market data",
+    "closed": "after-close market data",
+}
+
+
 def resolve_markets(config: dict, ctx: SourceContext, *, allow_browser=True) -> GatheredSource:
-    now, tz_str, is_morning, is_weekend = _now_in_user_tz(ctx)
-    mode = "morning" if is_morning else "evening"
+    """Market data for the NYSE phase at ``ctx.now``, whoever reads it (ISSUE-1308).
+
+    The phase, and so what is fetched, comes from the exchange's clock, so a
+    shared block and a reader's own source agree at one instant. The reader's
+    zone only adds their local time to the as-of label.
+    """
     try:
         from istota.skills.briefing import (
             _fetch_finviz_market_data,
             _fetch_market_data,
         )
+        from istota.skills.markets.session import CLOSED, session_at
     except Exception:  # noqa: BLE001
         return GatheredSource(
             kind="markets", title="Markets",
             provenance="(markets unavailable)", ok=False,
         )
 
+    session = session_at(ctx.now or datetime.now(ZoneInfo("UTC")))
     market_config = {
         k: v for k, v in config.items() if k in ("futures", "indices")
     }
@@ -123,31 +155,32 @@ def resolve_markets(config: dict, ctx: SourceContext, *, allow_browser=True) -> 
     # FinViz headlines are text scraped from a third-party page; the quotes
     # alone are numbers. Only the first earns the untrusted-content wrapper.
     scraped = False
-    if not is_weekend:
-        market_data = _fetch_market_data(market_config, mode, tz_str=tz_str)
-        if market_data:
-            parts.append(market_data)
-        browser = getattr(ctx.app_config, "browser", None)
-        if allow_browser and not is_morning and browser and getattr(browser, "enabled", False):
-            # The daemon has no task environment, so the identity, the API
-            # address and the admission lock come from the context rather than
-            # ISTOTA_USER_ID, BROWSER_API_URL and ISTOTA_DB_PATH.
-            finviz = _fetch_finviz_market_data(
-                api_url=browser.api_url, user_id=ctx.user_id,
-                db_path=ctx.app_config.db_path,
-            )
-            if finviz:
-                parts.append(finviz)
-                scraped = True
+    market_data = _fetch_market_data(
+        market_config, session, reader_tz=_reader_timezone(ctx),
+    )
+    if market_data:
+        parts.append(market_data)
+    browser = getattr(ctx.app_config, "browser", None)
+    # FinViz is the day's summary, so it follows a finished session.
+    if allow_browser and session.phase == CLOSED and browser and getattr(browser, "enabled", False):
+        # The daemon has no task environment, so the identity, the API
+        # address and the admission lock come from the context rather than
+        # ISTOTA_USER_ID, BROWSER_API_URL and ISTOTA_DB_PATH.
+        finviz = _fetch_finviz_market_data(
+            api_url=browser.api_url, user_id=ctx.user_id,
+            db_path=ctx.app_config.db_path,
+        )
+        if finviz:
+            parts.append(finviz)
+            scraped = True
 
     if not parts:
-        note = "(no market quotes, weekend)" if is_weekend else "(no market data)"
         return GatheredSource(
-            kind="markets", title="Markets", provenance=note, ok=False,
+            kind="markets", title="Markets", provenance="(no market data)", ok=False,
         )
     return GatheredSource(
         kind="markets", title="Markets", text="\n\n".join(parts),
-        provenance=f"{mode} market data",
+        provenance=_PHASE_PROVENANCE[session.phase],
         untrusted=scraped,
     )
 
@@ -156,7 +189,7 @@ def resolve_markets(config: dict, ctx: SourceContext, *, allow_browser=True) -> 
 
 
 def resolve_calendar(config: dict, ctx: SourceContext) -> GatheredSource:
-    now, tz_str, is_morning, _weekend = _now_in_user_tz(ctx)
+    now, tz_str, is_morning = _now_in_user_tz(ctx)
     try:
         from istota.skills.briefing import _fetch_calendar_events
     except Exception:  # noqa: BLE001

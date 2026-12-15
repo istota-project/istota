@@ -50,10 +50,11 @@ Here Semafor's item carried an article URL so its name links to it; NYT stays pl
 
 **Markets**
 
-One line per quote with a 🟢/🔴/⚪ indicator based on change direction, bold the name:
-🟢 **S&P 500 E-mini**: 6,104.75 (+30.25, +0.50%)
-🔴 **Nasdaq 100 E-mini**: 21,857.50 (-45.00, -0.21%)
-Copy the pre-fetched quote data exactly, preserving all numbers. No commentary. On weekends, quotes may be omitted. After quotes, summarize market/economic news (earnings, central-bank moves, sectors, commodities, data): short paragraphs, bold topic, bracketed attribution. Evening briefings include pre-formatted FinViz sections (headlines, movers, futures, forex/bonds, economic data, earnings): copy them as-is, in that order, within the markets section.
+The pre-fetched market data comes in labelled blocks, each a bold label naming what the prices are and when, such as `**Close (Mon 14 Dec):**`, `**Pre-market futures (as of 12:00am ET / 6:00am CET):**` or `**Intraday (as of 11:42am ET):**`. Keep every label with its day and time, then one line per quote with a 🟢/🔴/⚪ indicator based on change direction, bold the name:
+**Close (Mon 14 Dec):**
+🟢 **S&P 500**: 6,104.75 (+30.25, +0.50%)
+🔴 **Nasdaq Composite**: 21,857.50 (-45.00, -0.21%)
+Copy the pre-fetched quote data exactly, preserving all numbers. Never call intraday levels a close. No commentary. After quotes, summarize market/economic news (earnings, central-bank moves, sectors, commodities, data): short paragraphs, bold topic, bracketed attribution. After the US close, and on weekends and US market holidays, pre-formatted FinViz sections (headlines, movers, futures, forex/bonds, economic data, earnings) may follow: copy them as-is, in that order, within the markets section.
 
 **Calendar**
 

@@ -345,7 +345,7 @@ def test_group_markets_uses_system_identity_without_browser_profile(env, monkeyp
     import istota.skills.briefing as briefing
     env.browser.enabled = True
     calls = []
-    monkeypatch.setattr(briefing, "_fetch_market_data", lambda cfg, mode, tz_str: calls.append((cfg, mode, tz_str)) or "PUBLIC QUOTES")
+    monkeypatch.setattr(briefing, "_fetch_market_data", lambda cfg, session, reader_tz: calls.append((cfg, session, reader_tz)) or "PUBLIC QUOTES")
     browser = Mock(side_effect=AssertionError("browser profile forbidden"))
     monkeypatch.setattr(briefing, "_fetch_finviz_market_data", browser)
     definition = define(env, [source("market", "markets")])

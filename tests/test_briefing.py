@@ -184,37 +184,66 @@ class TestParseReminders:
 
 
 class TestFetchMarketData:
-    def test_morning_fetches_futures(self):
-        market_config = {"futures": ["ES=F"], "indices": ["SPY"]}
-        with patch("istota.skills.markets.get_futures_quotes", return_value=[{"symbol": "ES=F"}]) as mock_futures, \
-             patch("istota.skills.markets.format_market_summary", return_value="Futures: ES=F 5000"):
-            result = _fetch_market_data(market_config, "morning")
-            if result is not None:
-                mock_futures.assert_called_once_with(["ES=F"])
+    """The fetcher takes the NYSE session; the reader's clock never picks the data."""
 
-    def test_evening_fetches_indices(self):
+    @staticmethod
+    def _session(*args):
+        from datetime import datetime, timezone
+        from istota.skills.markets.session import session_at
+        return session_at(datetime(*args, tzinfo=timezone.utc))
+
+    @staticmethod
+    def _quote(symbol, **kw):
+        from istota.skills.markets import MarketQuote
+        return MarketQuote(symbol, symbol, 100.0, 1.0, 1.0, **kw)
+
+    def test_pre_open_fetches_the_last_close_and_futures(self):
+        from datetime import date
         market_config = {"futures": ["ES=F"], "indices": ["SPY"]}
-        with patch("istota.skills.markets.get_index_quotes", return_value=[{"symbol": "SPY"}]) as mock_indices, \
-             patch("istota.skills.markets.format_market_summary", return_value="Indices: SPY 500"):
-            result = _fetch_market_data(market_config, "evening")
-            if result is not None:
-                mock_indices.assert_called_once_with(["SPY"])
+        # 13:00 UTC on Monday 14 December 2026 is 08:00 ET.
+        session = self._session(2026, 12, 14, 13, 0)
+        with patch("istota.skills.markets.get_futures_quotes", return_value=[self._quote("ES=F")]) as futures, \
+             patch("istota.skills.markets.get_session_closes",
+                   return_value=[self._quote("SPY", session_date=date(2026, 12, 11))]) as closes, \
+             patch("istota.skills.markets.get_index_quotes") as intraday:
+            result = _fetch_market_data(market_config, session)
+        futures.assert_called_once_with(["ES=F"])
+        closes.assert_called_once_with(["SPY"], date(2026, 12, 11))
+        intraday.assert_not_called()
+        assert result.index("**Close (Fri 11 Dec):**") < result.index("**Pre-market futures (as of 8:00am ET):**")
+
+    def test_open_fetches_intraday_levels_only(self):
+        market_config = {"futures": ["ES=F"], "indices": ["SPY"]}
+        session = self._session(2026, 12, 14, 17, 0)  # 12:00 ET
+        with patch("istota.skills.markets.get_index_quotes", return_value=[self._quote("SPY")]) as intraday, \
+             patch("istota.skills.markets.get_futures_quotes") as futures, \
+             patch("istota.skills.markets.get_session_closes") as closes:
+            result = _fetch_market_data(market_config, session, reader_tz="Europe/Warsaw")
+        intraday.assert_called_once_with(["SPY"])
+        futures.assert_not_called()
+        closes.assert_not_called()
+        assert result.startswith("**Intraday (as of 12:00pm ET / 6:00pm CET):**")
+
+    def test_a_lagging_close_names_its_own_day(self):
+        from datetime import date
+        session = self._session(2026, 12, 15, 2, 0)  # Monday 21:00 ET
+        lagging = self._quote("SPY", session_date=date(2026, 12, 11))
+        with patch("istota.skills.markets.get_session_closes", return_value=[lagging]), \
+             patch("istota.skills.markets.get_futures_quotes", return_value=[]):
+            result = _fetch_market_data({}, session)
+        assert "**Close (Mon 14 Dec):**" in result
+        assert "(close Fri 11 Dec)" in result
 
     def test_import_error_returns_none(self):
-        market_config = {"futures": ["ES=F"]}
-        # If the markets module is not installed, returns None
         with patch.dict("sys.modules", {"istota.skills.markets": None}):
-            result = _fetch_market_data(market_config, "morning")
-            assert result is None
+            assert _fetch_market_data({}, self._session(2026, 12, 14, 13, 0)) is None
 
     def test_fetch_error_returns_none(self):
-        market_config = {"futures": ["ES=F"]}
         with patch(
             "istota.skills.markets.get_futures_quotes",
             side_effect=RuntimeError("API down"),
-        ):
-            result = _fetch_market_data(market_config, "morning")
-            assert result is None
+        ), patch("istota.skills.markets.get_session_closes", return_value=[]):
+            assert _fetch_market_data({}, self._session(2026, 12, 14, 13, 0)) is None
 
 
 class TestFetchCalendarEvents:

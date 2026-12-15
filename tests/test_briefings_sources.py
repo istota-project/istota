@@ -1448,7 +1448,7 @@ class TestBuiltinMarkets:
         import istota.skills.briefing as briefing_mod
         monkeypatch.setattr(
             briefing_mod, "_fetch_market_data",
-            lambda mc, mode, tz_str=None: "📈 MARKETS\nES=F +0.5%",
+            lambda mc, session, reader_tz=None: "📈 MARKETS\nES=F +0.5%",
         )
         gs = bi.resolve_markets({"futures": ["ES=F"]}, ctx)
         assert gs.ok is True
@@ -1510,13 +1510,36 @@ class TestBuiltinMarkets:
     def test_evening_finviz_is_skipped_without_a_browser(self, tmp_path, monkeypatch):
         assert self._evening_finviz(tmp_path, monkeypatch, browser=False) == []
 
-    def test_weekend_no_quotes(self, tmp_path):
+    def test_a_weekend_is_not_skipped(self, tmp_path, monkeypatch):
+        """Saturday reads Friday's close (ISSUE-1308); it used to return nothing."""
         import istota.briefings.sources.builtins as bi
+        import istota.skills.briefing as briefing_mod
+
+        seen = []
+        monkeypatch.setattr(
+            briefing_mod, "_fetch_market_data",
+            lambda mc, session, reader_tz=None: seen.append(session.last_close) or "closes",
+        )
         saturday = datetime(2026, 7, 18, 8, 0, tzinfo=timezone.utc)
-        ctx = _ctx(tmp_path, now=saturday)
-        gs = bi.resolve_markets({}, ctx)
-        assert gs.ok is False
-        assert "weekend" in gs.provenance.lower()
+        gs = bi.resolve_markets({}, _ctx(tmp_path, now=saturday))
+        assert gs.ok is True
+        assert gs.provenance == "after-close market data"
+        assert [d.isoformat() for d in seen] == ["2026-07-17"]
+
+    def test_no_finviz_while_the_session_is_open(self, tmp_path, monkeypatch):
+        import istota.briefings.sources.builtins as bi
+        import istota.skills.briefing as briefing_mod
+
+        monkeypatch.setattr(briefing_mod, "_fetch_market_data", lambda *a, **k: "levels")
+        finviz = []
+        monkeypatch.setattr(
+            briefing_mod, "_fetch_finviz_market_data", lambda **k: finviz.append(k) or "x",
+        )
+        # 18:00 UTC is 14:00 ET, mid-session: the old clock called it evening.
+        midday = datetime(2026, 7, 20, 18, 0, tzinfo=timezone.utc)
+        gs = bi.resolve_markets({}, _ctx(tmp_path, now=midday, browser=True))
+        assert finviz == []
+        assert gs.untrusted is False
 
 
 class TestCleanBody:

@@ -9,19 +9,15 @@ egress: local
 ---
 For briefings, market data is pre-fetched and included directly in your prompt. You don't need to fetch it yourself.
 
-### Morning Briefings (before noon)
-Pre-market futures are provided:
-- ES=F: S&P 500 E-mini futures
-- NQ=F: Nasdaq 100 E-mini futures
-- YM=F: Dow Jones E-mini futures
+What is fetched follows the NYSE session at the moment the briefing is gathered, not the reader's time of day. Each block's label says what the prices are and when:
 
-### Evening Briefings (noon and after)
-Index closing prices are provided via yfinance:
-- ^GSPC: S&P 500
-- ^IXIC: Nasdaq Composite
-- ^DJI: Dow Jones Industrial Average
+- Before the open (09:30 ET on a trading day): `Close (<day>)` for the last finished session, then `Pre-market futures (as of <time>)`.
+- While the session is open: `Intraday (as of <time>)`. These are live levels; never call them a close.
+- After the close, and on weekends and US market holidays: `Close (<day>)` for the last finished session, plus `Futures (as of <time>)` while futures trade.
 
-Additionally, FinViz data is scraped and pre-formatted, providing:
+Indices are the S&P 500 (^GSPC), Nasdaq Composite (^IXIC) and Dow Jones (^DJI); futures are the S&P 500, Nasdaq 100 and Dow E-minis (ES=F, NQ=F, YM=F). A close line ending `(close <day>)` is from an earlier session than its label; keep the day it names. Keep each label's day and time when you report the numbers.
+
+After the close, FinViz data is scraped and pre-formatted too, providing:
 - Market headlines (top stories with timestamps)
 - Major movers (tickers in the news, sorted by magnitude)
 - Futures (crude oil, gold, index futures)
