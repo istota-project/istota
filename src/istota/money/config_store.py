@@ -6257,7 +6257,8 @@ IMPORT_ACCOUNT_FIELDS = (
 # (another import account's id, ended on this one's `starts_on`) and `tags`
 # (the tags the account's rule adds to every row of it).
 IMPORT_ACCOUNT_WRITE_OPTIONS = ("replaces", "tags")
-# The tag the Monarch switch's tagged routes and include rules use.
+# The tag the Monarch switch gives a profile ledger with no tagged route, when
+# no other route takes it (`monarch_switch_routes`).
 BUSINESS_TAG = "business"
 MAX_LEDGER_ROUTES = 50
 _MAX_SOURCE_ACCOUNT_CHARS = 200
@@ -9121,17 +9122,35 @@ def monarch_switch_routes(
     stored: list[dict], *, household: str, adopts: dict[str, str],
     default_contras: dict[str, str], cutover: str,
 ) -> list[dict]:
-    """The routes after the switch, each with `books_from` and `adopts_profile`.
+    """The routes after the switch, each with `books_from`, `adopts_profile`
+    and `changes`.
 
     `household` takes everything. Each ledger in `adopts` (ledger to Monarch
-    profile) takes the business tag from `cutover` and adopts that profile's
+    profile) takes a tag of its own from `cutover` and adopts that profile's
     legacy bookings; a ledger that is both takes everything from the cutover.
-    A tagged business route already there keeps its contra and hold, and a
-    new one gets `default_contras[ledger]`. Every other stored route stays.
-    `stored` is `list_ledger_routes`.
+    A tagged route already there keeps its tag, contra and hold. A ledger
+    without one gets `default_contras[ledger]` and a tag from
+    `_switch_default_tags`. Every other stored route stays. `changes` lists
+    each field of a stored routing route the switch changes
+    (`_route_changes`). `stored` is `list_ledger_routes`; two routes left on
+    one tag (only kept routes can be) are `switch_tag_collisions`.
     """
     by_ledger = {route["ledger"]: route for route in stored}
     order = list(dict.fromkeys([*by_ledger, household, *adopts]))
+    kept = {
+        ledger: by_ledger[ledger] for ledger in adopts
+        if ledger != household and ledger in by_ledger
+        and by_ledger[ledger]["takes"] == "tagged"
+    }
+    used = {route["tag"] for route in kept.values()}
+    used.update(
+        route["tag"] for route in stored
+        if route["takes"] == "tagged" and route["ledger"] not in adopts
+        and route["ledger"] != household and not route.get("archived_at")
+    )
+    defaults = _switch_default_tags(
+        [ledger for ledger in adopts if ledger != household and ledger not in kept], used,
+    )
     out = []
     for ledger in order:
         current = by_ledger.get(ledger)
@@ -9141,14 +9160,13 @@ def monarch_switch_routes(
                 "default_contra": current["default_contra"] if current else "",
                 "hold_model_routing": current["hold_model_routing"] if current else True,
             }
+        elif ledger in kept:
+            route = {key: kept[ledger][key] for key in LEDGER_ROUTE_FIELDS
+                     if key != "books_from"}
         elif ledger in adopts:
-            kept = current if (
-                current and current["takes"] == "tagged" and current["tag"] == BUSINESS_TAG
-            ) else None
             route = {
-                "ledger": ledger, "takes": "tagged", "tag": BUSINESS_TAG,
-                "default_contra": kept["default_contra"] if kept else default_contras[ledger],
-                "hold_model_routing": kept["hold_model_routing"] if kept else True,
+                "ledger": ledger, "takes": "tagged", "tag": defaults[ledger],
+                "default_contra": default_contras[ledger], "hold_model_routing": True,
             }
         else:
             route = {key: current[key] for key in LEDGER_ROUTE_FIELDS if key != "books_from"}
@@ -9158,14 +9176,82 @@ def monarch_switch_routes(
         else:
             route["books_from"] = current["books_from"] if current else None
             route["adopts_profile"] = current["adopts_profile"] if current else ""
+        route["changes"] = _route_changes(current, route)
         out.append(route)
     return out
 
 
-def _switch_include_rule(conn: sqlite3.Connection, tag: str) -> int:
+def _switch_default_tags(ledgers: list[str], used: set[str]) -> dict[str, str]:
+    """A tag no route takes for each ledger, in order.
+
+    Each ledger's own tag is its name made a valid tag; the first ledger takes
+    the business tag instead, unless a route or another ledger's own tag
+    already has it. A taken name gets a number.
+    """
+    own = {ledger: _ledger_tag(ledger) for ledger in ledgers}
+    taken = set(used)
+    out: dict[str, str] = {}
+    if ledgers and BUSINESS_TAG not in taken and BUSINESS_TAG not in own.values():
+        out[ledgers[0]] = BUSINESS_TAG
+        taken.add(BUSINESS_TAG)
+    for ledger in ledgers:
+        if ledger in out:
+            continue
+        tag = own[ledger]
+        number = 2
+        while tag in taken:
+            tag = f"{own[ledger][:60]}-{number}"
+            number += 1
+        out[ledger] = tag
+        taken.add(tag)
+    return out
+
+
+def _ledger_tag(ledger: str) -> str:
+    """`ledger` as a tag name: a ledger named by its file's stem may hold
+    characters `TAG_NAME_RE` refuses."""
+    tag = re.sub(r"[^a-z0-9\-_/.]+", "-", ledger.lower())
+    tag = re.sub(r"^[^a-z0-9]+", "", tag)[:60].rstrip("-")
+    return tag or "ledger"
+
+
+def _route_changes(current: dict | None, route: dict) -> list[dict]:
+    """What the switch changes in a route the user set: `{field, before, after}`.
+
+    A ledger with no row, or a `none` row (settings only), routed nothing, so
+    the switch changes nothing the user chose there.
+    """
+    if current is None or current["takes"] not in ROUTING_TAKES:
+        return []
+    return [
+        {"field": field, "before": current[field], "after": route[field]}
+        for field in ("takes", "tag", "default_contra", "hold_model_routing")
+        if current[field] != route[field]
+    ]
+
+
+def switch_tag_collisions(
+    routes: list[dict], adopts: dict[str, str], archived: set[str] = frozenset(),
+) -> list[tuple[str, list[str]]]:
+    """Each tag that an adopted ledger and another routing ledger both take.
+
+    Every row the adopted profile includes would book into both. An archived
+    ledger's route routes nothing, so it collides with nothing.
+    """
+    by_tag: dict[str, list[str]] = {}
+    for route in routes:
+        if route["takes"] == "tagged" and route["ledger"] not in archived:
+            by_tag.setdefault(route["tag"], []).append(route["ledger"])
+    return [
+        (tag, ledgers) for tag, ledgers in by_tag.items()
+        if len(ledgers) > 1 and any(ledger in adopts for ledger in ledgers)
+    ]
+
+
+def _switch_include_rule(conn: sqlite3.Connection, tag: str, adds: list[str]) -> int:
     return _add_tags_rule(
         conn, source="monarch-api",
-        conditions=[{"field": "tag", "op": "iexact", "value": tag}], tags=[BUSINESS_TAG],
+        conditions=[{"field": "tag", "op": "iexact", "value": tag}], tags=adds,
         name=f"Monarch tag {tag}", origin="migrated", field="include_tags",
         what=f"the Monarch tag {tag}",
     )
@@ -9183,15 +9269,16 @@ def apply_monarch_switch(
     routes: list[dict],
     adopts: dict[str, str],
     known_ledgers,
-    include_tags: list[str],
+    include_rules: list[dict],
     rescope: list[dict],
     rescope_ledger: str | None,
 ) -> dict:
     """Write the switch in one `BEGIN IMMEDIATE` transaction, or nothing.
 
     `routes` is `monarch_switch_routes`; `adopts` the ledgers whose
-    `books_from` and `adopts_profile` it sets. Then one rule per include tag
-    adding the business tag, the ledgerless rules in `rescope` (`{id,
+    `books_from` and `adopts_profile` it sets. Then one rule per Monarch
+    include tag (`include_rules`, each `{tag, adds}`) adding its ledgers'
+    route tags, the ledgerless rules in `rescope` (`{id,
     updated_at}` from `ledgerless_rules`) scoped to `rescope_ledger`,
     `intake_mode = 'store'`, and `SWITCH_RESYNC_PENDING` for the booking
     pass the caller runs next. Raises `SwitchRefused` when the user is already
@@ -9230,7 +9317,10 @@ def apply_monarch_switch(
         if problems:
             raise SwitchRefused(problems)
 
-        _ensure_tag_rows(conn, [BUSINESS_TAG])
+        _ensure_tag_rows(conn, sorted({
+            route["tag"] for route in routes
+            if route["ledger"] in adopts and route["takes"] == "tagged"
+        }))
         written = _replace_routes(conn, [
             {key: route[key] for key in LEDGER_ROUTE_FIELDS
              if key != "books_from" or route["ledger"] in adopts}
@@ -9239,7 +9329,9 @@ def apply_monarch_switch(
         for ledger, profile in adopts.items():
             books_from = next(r["books_from"] for r in routes if r["ledger"] == ledger)
             _set_ledger_cutover(conn, ledger, books_from=books_from, adopts_profile=profile)
-        include_ids = [_switch_include_rule(conn, tag) for tag in include_tags]
+        include_ids = [
+            _switch_include_rule(conn, rule["tag"], rule["adds"]) for rule in include_rules
+        ]
         rescoped = []
         for rule_id in sorted(planned):
             row = conn.execute(
