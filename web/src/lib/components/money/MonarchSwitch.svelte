@@ -219,7 +219,6 @@
             source_account: key,
             label: account.label,
             enabled: true,
-            business: false,
             ledgers: ledgerMap,
           });
         } else {

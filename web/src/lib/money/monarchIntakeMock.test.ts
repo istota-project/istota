@@ -158,11 +158,11 @@ it('switches once the last Monarch account is mapped, and then stays switched', 
     source_account: 'mock-acct-102',
     label: 'Example Studio Card',
     enabled: true,
-    business: true,
+    tags: ['business'],
     ledgers: { main: 'Liabilities:ExampleStudioCard' },
   });
   expect(created.status).toBe(200);
-  expect(created.body.import_account.business).toBe(true);
+  expect(created.body.import_account.tags).toEqual(['business']);
 
   const plan: SwitchPlan = (
     await request('POST', '/config/monarch/switch', { cutover: today, dry_run: true })

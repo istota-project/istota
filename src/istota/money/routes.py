@@ -4319,7 +4319,7 @@ async def api_import_accounts_update(
     """Merge a change onto an import account. ``ledgers`` replaces the whole map.
 
     ``replaces`` (an import account id) ends that account on this one's
-    ``starts_on`` in the same write; ``business`` sets the business switch.
+    ``starts_on`` in the same write; ``tags`` sets the tags the account's rule adds.
     ``rebook`` is as for the create.
     """
     from istota.money import config_store, intake_ops

@@ -147,7 +147,7 @@ function importAccount(id: number, account: SwitchAccountProposal): ImportAccoun
     ends_on: null,
     monarch_account: '',
     enabled: true,
-    business: false,
+    tags: [],
     ledgers: account.ledgers,
     missing_ledgers: [],
   };
@@ -303,7 +303,6 @@ describe('MonarchSwitch', () => {
       source_account: 'acc-2',
       label: 'Example Card',
       enabled: true,
-      business: false,
       ledgers: { home: 'Liabilities:ExampleCard', studio: 'Liabilities:Card' },
     });
     expect(notifySuccess).toHaveBeenCalledWith('Saved 2 accounts', expect.anything());

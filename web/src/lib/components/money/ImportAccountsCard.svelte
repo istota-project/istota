@@ -23,15 +23,19 @@
     deleteImportAccount,
     getImportAccounts,
     getLedgerSettings,
+    getTags,
     updateImportAccount,
     type ImportAccount,
     type ImportAccountInput,
     type LedgerSettingsRow,
     type SourceOverlap,
     type SourceOverlapSide,
+    type Tag,
   } from '$lib/money/api';
-  import { fieldError } from '$lib/money/categories';
+  import { fieldError, tagColor } from '$lib/money/categories';
+  import { tagRouting } from '$lib/money/importAccounts';
   import { IMPORT_SOURCES, sourceLabel } from '$lib/money/importSources';
+  import TagPicker from './TagPicker.svelte';
 
   /**
    * The accounts a transaction export or the Monarch sync names, each mapped
@@ -41,10 +45,11 @@
    * and is matched exactly. A ledger with no account here falls back to its
    * route's default contra. The start and end dates bound what imports, so
    * one source covers a real account at a time; "Replaces" ends another
-   * account on this one's start date in the same write. "Business account" is
-   * a rule tagging every row #business, kept in the Rules list like any other.
-   * Two sources on one household account over the same dates are a notice,
-   * not a refusal.
+   * account on this one's start date in the same write. "Tag every row" is a
+   * rule on the account adding those tags, kept in the Rules list like any
+   * other; the form says which ledgers the tags book into, and which tag no
+   * ledger takes. Two sources on one household account over the same dates
+   * are a notice, not a refusal.
    */
 
   const NOTICE = { key: 'money:import-accounts' };
@@ -52,6 +57,7 @@
   let accounts: ImportAccount[] = $state([]);
   let overlaps: SourceOverlap[] = $state([]);
   let ledgers: LedgerSettingsRow[] = $state([]);
+  let tags: Tag[] = $state([]);
   let loaded = $state(false);
   let loadError = $state('');
 
@@ -59,10 +65,16 @@
 
   async function load() {
     try {
-      const [resp, settings] = await Promise.all([getImportAccounts(), getLedgerSettings()]);
+      const [resp, settings, tagList] = await Promise.all([
+        getImportAccounts(),
+        getLedgerSettings(),
+        // Suggestions only; a name can still be typed.
+        getTags().catch(() => ({ tags: [] as Tag[] })),
+      ]);
       accounts = resp.import_accounts;
       overlaps = resp.overlaps ?? [];
       ledgers = settings.ledgers;
+      tags = tagList.tags;
       loadError = '';
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Failed to load import accounts';
@@ -81,7 +93,7 @@
     ends_on: string;
     monarch_account: string;
     enabled: boolean;
-    business: boolean;
+    tags: string[];
     /** The id of the import account this one replaces, '' for none. Not stored. */
     replaces: string;
     ledgers: Record<string, string>;
@@ -102,7 +114,7 @@
       ends_on: '',
       monarch_account: '',
       enabled: true,
-      business: false,
+      tags: [],
       replaces: '',
       ledgers: {},
     };
@@ -144,7 +156,7 @@
       ends_on: account.ends_on ?? '',
       monarch_account: account.monarch_account,
       enabled: account.enabled,
-      business: account.business,
+      tags: [...account.tags],
       replaces: replaces === null ? '' : String(replaces),
       ledgers: { ...account.ledgers },
     };
@@ -193,13 +205,30 @@
     return [...keys].every((k) => a[k] === b[k]);
   }
 
+  function sameList(a: string[], b: string[]): boolean {
+    return a.length === b.length && a.every((name) => b.includes(name));
+  }
+
+  const routing = $derived(tagRouting(form.tags, ledgers));
+
+  function tagError(message: string | null) {
+    const { tags: _dropped, ...rest } = errors;
+    errors = message ? { ...rest, tags: message } : rest;
+  }
+
   /** A 400's field, with `ledgers.<name>` kept whole so it lands on that ledger's input. */
   function errorKey(field: string): string {
-    return field.startsWith('ledgers.') ? field : (field.split('.').pop() ?? field);
+    if (field.startsWith('ledgers.')) return field;
+    if (field.startsWith('tags[')) return 'tags';
+    return field.split('.').pop() ?? field;
   }
+
+  let tagPicker: ReturnType<typeof TagPicker> | undefined = $state();
 
   async function save() {
     errors = {};
+    // A tag typed but not entered is saved with the rest, or refused beside its field.
+    if (tagPicker && !tagPicker.flush()) return false;
     const account = editing;
     const ledgerMap = cleanLedgers(form.ledgers);
     const replaces = form.replaces ? Number(form.replaces) : undefined;
@@ -213,7 +242,7 @@
           ends_on: form.ends_on || null,
           monarch_account: form.monarch_account.trim(),
           enabled: form.enabled,
-          business: form.business,
+          ...(form.tags.length > 0 ? { tags: form.tags } : {}),
           ledgers: ledgerMap,
           ...(replaces !== undefined ? { replaces } : {}),
         });
@@ -230,7 +259,7 @@
           patch.monarch_account = form.monarch_account.trim();
         }
         if (form.enabled !== account.enabled) patch.enabled = form.enabled;
-        if (form.business !== account.business) patch.business = form.business;
+        if (!sameList(form.tags, account.tags)) patch.tags = form.tags;
         if (replaces !== undefined) patch.replaces = replaces;
         if (!sameMap(ledgerMap, account.ledgers)) patch.ledgers = ledgerMap;
         if (Object.keys(patch).length > 0) await updateImportAccount(account.id, patch);
@@ -334,7 +363,11 @@
                       <span class="title-card">{title(account)}</span>
                       {#if !account.enabled}<Badge size="sm" variant="neutral">Not imported</Badge
                         >{/if}
-                      {#if account.business}<Badge size="sm" variant="info">Business</Badge>{/if}
+                      {#each account.tags as tag (tag)}<Badge
+                          size="sm"
+                          variant={tagColor(tags, tag)}
+                          uppercase={false}>#{tag}</Badge
+                        >{/each}
                     </span>
                     <span class="caption">
                       {sourceLabel(account.source)}
@@ -456,13 +489,29 @@
           invalid={!!errors.monarch_account}
         />
       </Field>
+      <Field
+        label="Tag every row"
+        optional
+        error={errors.tags}
+        warning={routing.unrouted.length > 0
+          ? `No ledger takes ${routing.unrouted.map((t) => `#${t}`).join(' or ')}.`
+          : undefined}
+      >
+        {#snippet description()}
+          Adds a rule tagging every row of this account. The rule is listed with your other rules.
+          {#if routing.books.length > 0}
+            Also books into {routing.books.join(' and ')}.
+          {/if}
+        {/snippet}
+        <TagPicker
+          bind:this={tagPicker}
+          bind:value={form.tags}
+          {tags}
+          invalid={!!errors.tags}
+          onError={tagError}
+        />
+      </Field>
       <Checkbox bind:checked={form.enabled} label="Import this account's rows" />
-      <Checkbox
-        bind:checked={form.business}
-        label="Business account"
-        description="Adds a rule tagging every row of this account #business, so it books into the business ledger as well. The rule is listed with your other rules."
-      />
-      {#if errors.business}<p class="form-error business-error">{errors.business}</p>{/if}
     </div>
   </FormModal>
 {/if}
@@ -483,8 +532,7 @@
     vertical-align: top;
   }
 
-  .overlap-lead,
-  .business-error {
+  .overlap-lead {
     margin: 0;
   }
 

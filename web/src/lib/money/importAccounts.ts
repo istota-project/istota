@@ -19,6 +19,26 @@ export function otherLedgerNames(ledgers: LedgerSettingsRow[], household: string
     .filter((name) => name !== household);
 }
 
+/**
+ * Where an import account's tags send its rows beyond the ledger taking
+ * everything: `books` the unarchived ledgers whose tagged route takes one of
+ * them, `unrouted` the tags no such route takes. Ledger names as shown.
+ */
+export function tagRouting(
+  tags: string[],
+  ledgers: LedgerSettingsRow[],
+): { books: string[]; unrouted: string[] } {
+  const tagged = ledgers.filter((l) => l.archived_at === null && l.takes === 'tagged');
+  const books: string[] = [];
+  const unrouted: string[] = [];
+  for (const tag of tags) {
+    const taking = tagged.filter((l) => l.tag === tag).map((l) => l.name);
+    if (taking.length === 0) unrouted.push(tag);
+    for (const name of taking) if (!books.includes(name)) books.push(name);
+  }
+  return { books, unrouted };
+}
+
 /** The asset and liability accounts an import account's rows can book against. */
 export function balanceSheetAccounts(accounts: { account: string }[]): string[] {
   return accounts
