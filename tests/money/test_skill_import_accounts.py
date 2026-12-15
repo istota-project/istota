@@ -239,3 +239,98 @@ class TestUpdate:
         assert code == 0, body
         assert body["state"] == "updated"
         assert body["rebook"]["booked"] == 2
+
+
+STUDIO_CONTRA = "Liabilities:Example:Studio"
+
+
+def route_studio_on(path, tag):
+    config_store.create_tag(path, name=tag)
+    config_store.replace_ledger_routes(path, [
+        {"ledger": "household", "takes": "all"},
+        {"ledger": "studio", "takes": "tagged", "tag": tag, "default_contra": STUDIO_CONTRA},
+    ], known_ledgers=["household", "studio"])
+
+
+class TestTags:
+    """#1304's tags option: the tags the account's rule adds to every row."""
+
+    def test_answers_carry_tags_and_no_business_key(self, ctx, run, waiting):
+        body, code = run(
+            "import-accounts", "add", "--from-row", str(waiting["m-1"]),
+            "--ledger-account", f"household={OTHER_CONTRA}", "--tag", "Studio",
+        )
+        assert code == 0, body
+        assert body["import_account"]["tags"] == ["studio"]
+        assert "business" not in body["import_account"]
+        listed, code = run("import-accounts", "list")
+        assert code == 0, listed
+        by_account = {a["source_account"]: a["tags"] for a in listed["import_accounts"]}
+        assert by_account[OTHER_CARD_ID] == ["studio"]
+
+    def test_the_answer_says_which_ledgers_a_tag_books_into(self, ctx, run):
+        route_studio_on(ctx.db_path, "studio")
+        body, code = run(
+            "import-accounts", "add", "--source", MONARCH, "--source-account", OTHER_CARD_ID,
+            "--ledger-account", f"household={OTHER_CONTRA}",
+            "--tag", "studio", "--tag", "travel",
+        )
+        assert code == 0, body
+        assert body["tag_routing"] == {"books": ["studio"], "unrouted": ["travel"]}
+
+    def test_update_replaces_the_tags_and_no_tags_clears_them(self, ctx, run):
+        account = config_store.create_import_account(
+            ctx.db_path, source=MONARCH, source_account=OTHER_CARD_ID,
+            ledgers={"household": OTHER_CONTRA}, tags=["studio", "travel"],
+        )
+        body, code = run("import-accounts", "update", "--id", str(account["id"]), "--label", "x")
+        assert code == 0, body
+        assert body["import_account"]["tags"] == ["studio", "travel"]
+        body, code = run("import-accounts", "update", "--id", str(account["id"]), "--tag", "gear")
+        assert code == 0, body
+        assert body["import_account"]["tags"] == ["gear"]
+        body, code = run("import-accounts", "update", "--id", str(account["id"]), "--no-tags")
+        assert code == 0, body
+        assert body["import_account"]["tags"] == []
+        assert body["tag_routing"] == {"books": [], "unrouted": []}
+
+    def test_a_bad_tag_is_refused_with_its_field(self, ctx, run):
+        body, code = run(
+            "import-accounts", "add", "--source", MONARCH, "--source-account", OTHER_CARD_ID,
+            "--ledger-account", f"household={OTHER_CONTRA}", "--tag", "has space",
+        )
+        assert code == 1
+        assert body["field"].startswith("tags")
+        assert config_store.list_import_accounts(ctx.db_path) == []
+
+    def test_waiting_rows_reach_the_tagged_ledger_through_the_accounts_rule(
+        self, ctx, run, waiting,
+    ):
+        """What skill.md tells the model: rows already waiting keep the
+        classification they were stored with, so the new tags reach them
+        when the account's rule is applied, not when the account is saved."""
+        route_studio_on(ctx.db_path, "studio")
+        body, code = run(
+            "import-accounts", "add", "--from-row", str(waiting["m-1"]),
+            "--ledger-account", f"household={OTHER_CONTRA}",
+            "--ledger-account", f"studio={STUDIO_CONTRA}", "--tag", "studio",
+        )
+        assert code == 0, body
+        assert body["rebook"]["booked"] == 2
+        for txn_id in waiting.values():
+            monarch_entry(ctx.db_path, "household", txn_id)
+            with pytest.raises(AssertionError):
+                monarch_entry(ctx.db_path, "studio", txn_id)
+
+        rules, code = run("transaction-rules", "list", "--search", OTHER_CARD_ID)
+        assert code == 0, rules
+        [rule] = rules["rules"]
+        preview, code = run("transaction-rules", "apply", "--id", str(rule["id"]))
+        assert code == 0, preview
+        applied, code = run(
+            "transaction-rules", "apply", "--id", str(rule["id"]),
+            "--confirm", preview["token"],
+        )
+        assert code == 0, applied
+        for txn_id in waiting.values():
+            monarch_entry(ctx.db_path, "studio", txn_id)
