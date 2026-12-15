@@ -19761,6 +19761,11 @@ const handlers: MockHandler[] = [
           src_category: 'Travel',
           category_id: 2,
           review_flags: ['unmapped_account'],
+          model: modelAnswer({
+            category_id: 2,
+            reason:
+              'An airline fare on a travel card, matching the Travel category; no tag clearly applies.',
+          }),
         });
       const oldCopy = monarch({
         description: 'HARBOR BAKERY 77',

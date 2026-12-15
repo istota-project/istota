@@ -5,17 +5,18 @@
     Button,
     Card,
     Checkbox,
+    IconButton,
     KebabMenu,
     Select,
     SignedValue,
     ToggleGroup,
     type KebabItem,
   } from '@minot/ui';
+  import { MessageSquareText } from '@lucide/svelte';
   import type { DuplicateDecision, ImportedTransaction, Tag } from '$lib/money/api';
   import { tagColor } from '$lib/money/categories';
   import {
     SELECTABLE_GROUPS,
-    acceptBooks,
     accountName,
     divergedLine,
     groupReviewRows,
@@ -32,10 +33,10 @@
    * why, each with what it was classified as and the actions that settle it.
    * Possible duplicates are booked or discarded, and a row Monarch re-created
    * replaces the old one or is kept beside it; a row missing from Monarch is
-   * removed or kept; a row held for a ledger is booked into it or left out.
-   * Every other row is accepted as it is, changed, or turned into a rule.
-   * Rows outside the duplicate, replaced and unmapped groups can be selected
-   * and accepted, booked into or left out of a ledger together.
+   * removed or kept; a row held for a ledger is accepted, which books it
+   * there, or left out. Every other row is accepted as it is, changed, or
+   * turned into a rule. Rows outside the duplicate, replaced and unmapped
+   * groups can be selected and accepted or left out of a ledger together.
    *
    * Holds no data of its own: the page reads the rows and runs the actions.
    */
@@ -50,14 +51,15 @@
     onRule: (row: ImportedTransaction) => void;
     onDuplicate: (row: ImportedTransaction, decision: DuplicateDecision) => void;
     onReset: (row: ImportedTransaction, to: 'ledger' | 'rules') => void;
-    onBookInto: (ids: number[], ledger: string) => void;
     onLeaveOut: (ids: number[], ledger: string) => void;
     /** "Remove it" for a row missing from Monarch: skipped everywhere. */
     onRemove: (row: ImportedTransaction) => void;
     /** Drawn under a group's note: the unmapped accounts' mapping cards. */
     groupExtra?: Snippet<[ReviewGroup]>;
-    /** Category id → kind, which colours the category chip. */
+    /** Category id → kind, which colours the category. */
     categoryKinds?: Record<number, string>;
+    /** Where a row's category lists its transactions; null leaves it text. */
+    categoryHref?: (row: ImportedTransaction) => string | null;
     /** The configured tags, which colour each tag badge. */
     tags?: Tag[];
   }
@@ -71,11 +73,11 @@
     onRule,
     onDuplicate,
     onReset,
-    onBookInto,
     onLeaveOut,
     onRemove,
     groupExtra,
     categoryKinds = {},
+    categoryHref,
     tags = [],
   }: Props = $props();
 
@@ -98,6 +100,14 @@
   const chosen = $derived(selected.filter((id) => selectable.includes(id)));
   const allChosen = $derived(selectable.length > 0 && chosen.length === selectable.length);
   const chosenHeld = $derived(heldLedgers(rows.filter((r) => chosen.includes(r.id))));
+
+  // Rows whose classifier note is open. The note is the longest text a row
+  // can carry and the least needed to decide it, so it waits behind a tap.
+  let notesOpen: number[] = $state([]);
+
+  function toggleNote(id: number) {
+    notesOpen = notesOpen.includes(id) ? notesOpen.filter((x) => x !== id) : [...notesOpen, id];
+  }
 
   function toggle(id: number, on: boolean) {
     const rest = chosen.filter((x) => x !== id);
@@ -141,27 +151,13 @@
       };
     }
     if (key === 'unmapped_account') return { primary: null, more: [] };
-    const more: RowAction[] = [];
-    let primary: RowAction = { label: 'Accept', run: () => onAccept([row.id]) };
-    for (const booking of heldBookings(row)) {
-      if (!acceptBooks(booking)) {
-        const book = {
-          label: `${booking.state === 'booked' ? 'Keep in' : 'Book into'} ${booking.ledger}`,
-          run: () => onBookInto([row.id], booking.ledger),
-        };
-        if (primary.label === 'Accept') {
-          more.push(primary);
-          primary = book;
-        } else {
-          more.push(book);
-        }
-      }
-      more.push({
-        label: `Leave out of ${booking.ledger}`,
-        run: () => onLeaveOut([row.id], booking.ledger),
-      });
-    }
-    return { primary, more };
+    // A held row's line already says which ledger it goes to, so Accept is
+    // the one button: the page books it there as part of accepting.
+    const more: RowAction[] = heldBookings(row).map((booking) => ({
+      label: `Leave out of ${booking.ledger}`,
+      run: () => onLeaveOut([row.id], booking.ledger),
+    }));
+    return { primary: { label: 'Accept', run: () => onAccept([row.id]) }, more };
   }
 
   function menu(row: ImportedTransaction, decided: boolean, more: RowAction[]): KebabItem[] {
@@ -254,9 +250,6 @@
       {#if chosen.length > 0}
         <div class="hstack wrap bulk-actions">
           {#each chosenHeld as held (held.ledger)}
-            <Button size="sm" variant="secondary" onclick={() => onBookInto(held.ids, held.ledger)}>
-              Book {held.ids.length} into {held.ledger}
-            </Button>
             <Button size="sm" variant="secondary" onclick={() => onLeaveOut(held.ids, held.ledger)}>
               Leave {held.ids.length} out of {held.ledger}
             </Button>
@@ -275,7 +268,7 @@
     <Card title="{group.title} · {group.rows.length}" description={group.note}>
       {#if groupExtra}{@render groupExtra(group)}{/if}
       <div class="table-scroll">
-        <table class="table table--dense review-table">
+        <table class="table table--dense table--fixed review-table" class:no-pick={!pickable}>
           <thead>
             <tr>
               <th class="col-pick"><span class="visually-hidden">Select</span></th>
@@ -285,6 +278,7 @@
               <th class="col-account">Account</th>
               <th class="col-amount">Amount</th>
               <th class="col-act"><span class="visually-hidden">Decide</span></th>
+              <th class="col-menu"><span class="visually-hidden">More</span></th>
             </tr>
           </thead>
           <tbody>
@@ -293,7 +287,8 @@
               {@const held = heldBookings(row)}
               {@const acts = rowActions(row, group.key)}
               {@const label = row.skip ? 'Not imported' : (row.category_label ?? 'No category')}
-              <tr class:working>
+              {@const href = categoryHref?.(row)}
+              <tr class:working class:no-primary={!acts.primary}>
                 <td class="col-pick">
                   {#if pickable}
                     <Checkbox
@@ -305,7 +300,20 @@
                 </td>
                 <td class="col-date" title={row.date}>{shortDate(row.date)}</td>
                 <td class="col-merchant cell-wrap">
-                  <span class="merchant">{merchant(row)}</span>
+                  <span class="merchant-line">
+                    <span class="merchant">{merchant(row)}</span>
+                    {#if row.model?.reason}
+                      <IconButton
+                        icon={MessageSquareText}
+                        size="sm"
+                        tone="muted"
+                        touchTarget
+                        label="Classifier's note on {row.description}"
+                        aria-expanded={notesOpen.includes(row.id)}
+                        onclick={() => toggleNote(row.id)}
+                      />
+                    {/if}
+                  </span>
                   {#if row.payee && row.payee !== row.description}
                     <span class="description detail">{row.description}</span>
                   {/if}
@@ -338,21 +346,27 @@
                   {#each row.bookings.filter((b) => b.state === 'diverged') as booking (booking.ledger)}
                     <span class="description detail why">{divergedLine(booking)}</span>
                   {/each}
-                  {#if row.model?.reason}
-                    <span class="description detail">{row.model.reason}</span>
+                  {#if row.model?.reason && notesOpen.includes(row.id)}
+                    <span class="description detail note">{row.model.reason}</span>
                   {/if}
                 </td>
                 <td class="col-cat cell-wrap">
-                  <span class="hstack wrap chips">
-                    <span class="cat-chip tone-{categoryTone(row)}" title={label}
-                      >{label.split(' › ').at(-1)}</span
-                    >
+                  <span class="cat-line">
+                    {#if href}
+                      <a class="category tone-{categoryTone(row)}" {href} title={label}
+                        >{label.split(' › ').at(-1)}</a
+                      >
+                    {:else}
+                      <span class="category tone-{categoryTone(row)}" title={label}
+                        >{label.split(' › ').at(-1)}</span
+                      >
+                    {/if}
                     {#each row.tags as tag (tag)}
                       <Badge size="sm" variant={tagColor(tags, tag)} uppercase={false}>#{tag}</Badge
                       >
                     {/each}
                   </span>
-                  {#if sourceCategory(row)}<span class="description detail"
+                  {#if sourceCategory(row)}<span class="description detail source"
                       >{sourceCategory(row)}</span
                     >{/if}
                 </td>
@@ -361,20 +375,20 @@
                 >
                 <td class="col-amount num"><SignedValue value={Number(row.amount)} /></td>
                 <td class="col-act">
-                  <div class="hstack actions">
-                    {#if acts.primary}
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={working}
-                        onclick={acts.primary.run}>{acts.primary.label}</Button
-                      >
-                    {/if}
-                    <KebabMenu
-                      items={menu(row, decided, acts.more)}
-                      ariaLabel="More for {row.description}"
-                    />
-                  </div>
+                  {#if acts.primary}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={working}
+                      onclick={acts.primary.run}>{acts.primary.label}</Button
+                    >
+                  {/if}
+                </td>
+                <td class="col-menu">
+                  <KebabMenu
+                    items={menu(row, decided, acts.more)}
+                    ariaLabel="More for {row.description}"
+                  />
                 </td>
               </tr>
             {/each}
@@ -400,10 +414,12 @@
     justify-content: flex-end;
   }
 
-  /* Fixed widths, so the amount column lines up from one group's card to the next. */
+  /* Fixed widths, so the amount column lines up from one group's card to the
+     next. Merchant is the unsized column: the min-width reserves it about
+     10rem past the sized ones (47.75rem), and a narrower pane scrolls the
+     table sideways in its `.table-scroll` rather than squeezing it. */
   .review-table {
-    table-layout: fixed;
-    width: 100%;
+    min-width: 58rem;
   }
 
   .review-table .col-pick {
@@ -441,8 +457,13 @@
     opacity: 0.6;
   }
 
+  .merchant-line {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
   .merchant {
-    display: block;
     font-weight: 500;
   }
 
@@ -456,56 +477,54 @@
     color: var(--text-secondary);
   }
 
-  .chips {
-    --hstack-gap: var(--space-1);
+  /* The category is coloured text and the tags are the only pills, so the
+     two never read as one set of badges in the same colour. */
+  .cat-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
   }
 
-  .cat-chip {
-    display: inline-block;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    vertical-align: middle;
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-pill);
-    font-size: var(--text-sm);
-    line-height: 1.6;
+  .category {
+    font-weight: 500;
+    text-decoration: none;
+  }
+
+  a.category:hover {
+    text-decoration: underline;
   }
 
   .tone-expense {
-    background: var(--category-blue-bg);
     color: var(--category-blue-fg);
   }
 
   .tone-income {
-    background: var(--category-teal-bg);
     color: var(--category-teal-fg);
   }
 
   .tone-transfer {
-    background: var(--category-purple-bg);
     color: var(--category-purple-fg);
   }
 
   .tone-none {
-    background: var(--status-warn-bg);
     color: var(--status-warn-fg);
   }
 
   .tone-skipped {
-    background: var(--surface-badge);
     color: var(--text-muted);
   }
 
+  /* The two add up to the one decision column the table had before the menu
+     got a cell of its own; the menu sits close against the button. */
   .review-table .col-act {
-    width: 11.5rem;
+    width: 9.5rem;
   }
 
-  .actions {
-    --hstack-gap: var(--space-1);
-    justify-content: flex-end;
-    flex-wrap: nowrap;
+  .review-table .col-menu {
+    width: 2rem;
+    padding-left: 0;
+    text-align: right;
   }
 
   .filter-narrow {
@@ -513,8 +532,9 @@
   }
 
   /* On a phone each transaction stacks, the way Monarch's list does: the
-     merchant and amount on one line, the date and account under it, then the
-     category and the decision. */
+     merchant, amount and menu on one line, the date and account under it,
+     then the category and the decision. A group with no checkboxes drops
+     their column, and a row with no decision button drops its line. */
   @media (max-width: 640px) {
     .filter-wide {
       display: none;
@@ -527,22 +547,26 @@
     .review-table,
     .review-table tbody {
       display: block;
+      min-width: 0;
     }
 
     .review-table thead {
       display: none;
     }
 
+    /* No row gap: a row with no source category or no decision button
+       leaves its track empty, and a gap would still be drawn around it.
+       Each line spaces itself from the one above instead. */
     .review-table tr {
       display: grid;
-      grid-template-columns: auto auto minmax(0, 1fr) auto;
+      grid-template-columns: auto auto minmax(0, 1fr) auto auto;
       grid-template-areas:
-        'pick merchant merchant amount'
-        'pick date account account'
-        'pick cat cat cat'
-        'pick act act act';
+        'pick merchant merchant amount menu'
+        'pick date account account account'
+        'pick . source source source'
+        'pick cat cat cat cat'
+        'pick act act act act';
       column-gap: var(--space-2);
-      row-gap: var(--space-1);
       padding-block: var(--space-2);
       border-bottom: 1px solid var(--border-subtle);
     }
@@ -554,9 +578,24 @@
       border: 0;
     }
 
+    .review-table.no-pick tr {
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      grid-template-areas:
+        'merchant merchant amount menu'
+        'date account account account'
+        '. source source source'
+        'cat cat cat cat'
+        'act act act act';
+    }
+
     .review-table .col-pick {
       grid-area: pick;
       width: auto;
+    }
+
+    .review-table.no-pick .col-pick,
+    .review-table tr.no-primary .col-act {
+      display: none;
     }
 
     .review-table .col-merchant {
@@ -571,26 +610,44 @@
     .review-table .col-date {
       grid-area: date;
       width: auto;
+      padding-top: var(--space-1);
       color: var(--text-muted);
     }
 
     .review-table .col-account {
       grid-area: account;
       width: auto;
+      padding-top: var(--space-1);
     }
 
+    /* Where it came from, then what it was classified as: the source's own
+       category goes under the account it came from, and the category and
+       tags get a line of their own. The cell steps aside so its two parts can be
+       placed. */
     .review-table .col-cat {
-      grid-area: cat;
-      width: auto;
+      display: contents;
     }
 
+    .review-table .col-cat .cat-line {
+      grid-area: cat;
+      margin-top: var(--space-2);
+    }
+
+    .review-table .col-cat .source {
+      grid-area: source;
+    }
+
+    /* Under the amount and the menu, the other things on the right. */
     .review-table .col-act {
       grid-area: act;
       width: auto;
+      justify-self: end;
+      padding-top: var(--space-2);
     }
 
-    .actions {
-      justify-content: flex-start;
+    .review-table .col-menu {
+      grid-area: menu;
+      width: auto;
     }
   }
 </style>
