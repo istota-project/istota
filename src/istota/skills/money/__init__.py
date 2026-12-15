@@ -1156,6 +1156,123 @@ def cmd_review_classify_again(args):  # noqa: ARG001
         _output({"status": "ok", **answer})
 
 
+# ---------------------------------------------------------------------------
+# Import accounts (ISSUE-1305)
+#
+# The web Ledgers page's and `istota money import-accounts`' writes, through
+# the same `intake_ops` calls, so saving an account books the rows that waited
+# on it and the answer says what happened to them. No `remove` (it cascades the
+# account's per-ledger mappings) and no business switch (#1304 replaces it).
+# ---------------------------------------------------------------------------
+
+
+def _import_account_fields(args) -> dict:
+    """The import account fields this argv names, and only those."""
+    return {
+        key: getattr(args, key)
+        for key in ("source", "source_account", "label", "starts_on", "ends_on",
+                    "monarch_account", "enabled", "replaces")
+        if getattr(args, key, None) is not None
+    }
+
+
+def _without_business(answer: dict) -> dict:
+    """The answer without the retiring business switch (#1304), which this
+    surface does not offer."""
+    if answer.get("import_account"):
+        answer["import_account"].pop("business", None)
+    return answer
+
+
+def cmd_import_accounts_list(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    accounts = config_store.list_import_accounts(ctx.db_path, source=args.source)
+    for account in accounts:
+        account.pop("business", None)
+    _output({"status": "ok", "import_accounts": accounts})
+
+
+def cmd_import_accounts_add(args):
+    """Create an import account; `--from-row` takes its source and account from
+    a stored row, the way Review's mapping card does."""
+    from istota.money import intake_ops
+    from istota.money.core import categories as category_model
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    fields = _import_account_fields(args)
+    if args.from_row is not None:
+        txn = _intake(intake_ops.get_imported, ctx, args.from_row)
+        if txn is None:
+            return
+        fields.setdefault("source", txn["source"])
+        fields.setdefault("source_account", txn["source_account"])
+        if txn["source_account_name"]:
+            fields.setdefault("label", txn["source_account_name"])
+    if "source" not in fields or "source_account" not in fields:
+        # A defaulted source creates an account that matches nothing while
+        # the row it was meant for keeps waiting.
+        _output({
+            "status": "error",
+            "error": "send --source and --source-account, or --from-row ID",
+        })
+        return
+    if not args.ledger_account and fields.get("enabled") is not False:
+        # Saving clears the waiting rows' flag and counts them booked whether
+        # or not a ledger takes them, so an account mapped nowhere loses them.
+        _output({
+            "status": "error",
+            "error": "send at least one --ledger-account LEDGER=ACCOUNT, "
+                     "or --disabled for an account not to import",
+        })
+        return
+    try:
+        fields["ledgers"] = category_model.parse_ledger_account_flags(args.ledger_account)
+        answer = intake_ops.create_import_account(ctx, **fields)
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    _output({"status": "ok", "state": "created", **_without_business(answer)})
+
+
+def cmd_import_accounts_update(args):
+    """Change what the argv names; `--ledger-account` sets one ledger's account
+    and keeps the others, as `categories update` does."""
+    from istota.money import config_store, intake_ops
+    from istota.money.core import categories as category_model
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    missing = {"status": "error", "error": f"no import account with id {args.account_id}"}
+    current = config_store.get_import_account(ctx.db_path, args.account_id)
+    if current is None:
+        _output(missing)
+        return
+    fields = _import_account_fields(args)
+    try:
+        if args.ledger_account or args.clear_ledger_account:
+            fields["ledgers"] = category_model.changed_ledger_accounts(
+                current["ledgers"], args.ledger_account, args.clear_ledger_account,
+            )
+        answer = intake_ops.update_import_account(ctx, args.account_id, **fields)
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    if answer["import_account"] is None:
+        _output(missing)
+        return
+    _output({"status": "ok", "state": "updated", **_without_business(answer)})
+
+
 def cmd_import_batch_list(args):
     from istota.money import intake_ops
 
@@ -2027,6 +2144,57 @@ def build_parser():
         help="Send failed and uncategorized rows to the classifier again",
     )
 
+    from istota.money.core.intake import INTAKE_SOURCES
+
+    p_ia = sub.add_parser(
+        "import-accounts",
+        help="Map the accounts an import names (a Monarch account, a statement's "
+             "account) onto ledger accounts",
+    )
+    ia_sub = p_ia.add_subparsers(dest="import_accounts_action")
+    p_ia_list = ia_sub.add_parser("list", help="Every import account")
+    p_ia_list.add_argument("--source", choices=INTAKE_SOURCES, help="Only this importer")
+    for action, action_help in (
+        ("add", "Create an import account and book the rows waiting on it"),
+        ("update", "Change an import account; unnamed fields are kept"),
+    ):
+        p_ia_write = ia_sub.add_parser(action, help=action_help)
+        if action == "add":
+            p_ia_write.add_argument(
+                "--from-row", type=int,
+                help="A stored row's id (review list); its source and account fill "
+                     "--source and --source-account, its Monarch name --label",
+            )
+            p_ia_write.add_argument("--source", choices=INTAKE_SOURCES)
+        else:
+            p_ia_write.add_argument("--id", type=int, required=True, dest="account_id")
+        p_ia_write.add_argument(
+            "--source-account",
+            help="The account exactly as the import names it (a Monarch account's id)",
+        )
+        p_ia_write.add_argument("--label")
+        p_ia_write.add_argument(
+            "--ledger-account", action="append", default=[], metavar="LEDGER=ACCOUNT",
+            help="The account this one books against in one ledger, repeatable",
+        )
+        if action == "update":
+            p_ia_write.add_argument("--clear-ledger-account", action="append", default=[],
+                                    metavar="LEDGER", help="Drop one ledger's account")
+        p_ia_write.add_argument("--starts-on", help="YYYY-MM-DD; rows before it are not imported")
+        p_ia_write.add_argument("--ends-on",
+                                help="YYYY-MM-DD; rows on or after it are not imported")
+        p_ia_write.add_argument(
+            "--replaces", type=int, metavar="ID",
+            help="The import account this one takes over from --starts-on; "
+                 "its --ends-on is set to the same date",
+        )
+        p_ia_write.add_argument("--monarch-account",
+                                help="The Monarch account this replaces from --starts-on")
+        enabled = p_ia_write.add_mutually_exclusive_group()
+        enabled.add_argument("--enabled", dest="enabled", action="store_true", default=None)
+        enabled.add_argument("--disabled", dest="enabled", action="store_false",
+                             help="Don't import this account")
+
     p_batch = sub.add_parser(
         "import-batch", help="Imports, Monarch syncs and backfills already committed",
     )
@@ -2308,6 +2476,9 @@ def commands() -> dict:
         "review duplicate": cmd_review_duplicate,
         "review reset": cmd_review_reset,
         "review classify-again": cmd_review_classify_again,
+        "import-accounts list": cmd_import_accounts_list,
+        "import-accounts add": cmd_import_accounts_add,
+        "import-accounts update": cmd_import_accounts_update,
         "import-batch list": cmd_import_batch_list,
         "import-batch show": cmd_import_batch_show,
         "import-batch retry": cmd_import_batch_retry,
@@ -2387,6 +2558,7 @@ GROUP_ACTION_DEST = {
     "tax": "tax_command",
     "tax pattern": "tax_pattern_action",
     "review": "review_action",
+    "import-accounts": "import_accounts_action",
     "import-batch": "import_batch_action",
 }
 
