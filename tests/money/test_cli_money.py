@@ -2315,30 +2315,41 @@ class TestImportAccountsVerbs:
         assert "STATE: removed" in out
         assert config_store.list_import_accounts(import_ctx.db_path) == []
 
-    def test_ends_on_replaces_and_business(self, import_ctx):
+    def test_ends_on_replaces_and_tags(self, import_ctx):
         old = config_store.create_import_account(
             import_ctx.db_path, source="monarch-api", source_account="160000000000000101",
         )
         rc, out, err = _run([
             "money", "import-accounts", "add", "--user", "u1",
             "--source-account", _EVERYDAY, "--starts-on", "2026-06-01",
-            "--ends-on", "2027-01-01", "--replaces", str(old["id"]), "--business",
+            "--ends-on", "2027-01-01", "--replaces", str(old["id"]), "--tag", "consulting", "--tag", "travel",
         ])
         assert rc == 0, err
         new = next(a for a in config_store.list_import_accounts(import_ctx.db_path)
                    if a["source"] == _FULLVIEW)
-        assert (new["starts_on"], new["ends_on"], new["business"]) == (
-            "2026-06-01", "2027-01-01", True,
+        assert (new["starts_on"], new["ends_on"], new["tags"]) == (
+            "2026-06-01", "2027-01-01", ["consulting", "travel"],
         )
         assert config_store.get_import_account(import_ctx.db_path, old["id"])["ends_on"] == (
             "2026-06-01"
         )
         rc, _, err = _run([
             "money", "import-accounts", "update", "--user", "u1", "--id", str(new["id"]),
-            "--not-business",
+            "--tag", "consulting",
         ])
         assert rc == 0, err
-        assert config_store.get_import_account(import_ctx.db_path, new["id"])["business"] is False
+        assert config_store.get_import_account(import_ctx.db_path, new["id"])["tags"] == ["consulting"]
+        rc, _, err = _run([
+            "money", "import-accounts", "update", "--user", "u1", "--id", str(new["id"]),
+            "--no-tags",
+        ])
+        assert rc == 0, err
+        assert config_store.get_import_account(import_ctx.db_path, new["id"])["tags"] == []
+        refusal = _argparse_refusal([
+            "money", "import-accounts", "update", "--user", "u1", "--id", str(new["id"]),
+            "--tag", "consulting", "--no-tags",
+        ])
+        assert "--no-tags: not allowed with argument --tag" in refusal
 
     def test_an_unknown_ledger_is_refused(self, import_ctx):
         rc, _, err = _run([

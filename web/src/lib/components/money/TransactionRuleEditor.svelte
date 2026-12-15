@@ -4,7 +4,6 @@
     AutocompleteInput,
     Button,
     Checkbox,
-    Chip,
     Disclosure,
     Field,
     FormModal,
@@ -60,6 +59,7 @@
   import { ledgerScopeOptions, sourceScopeOptions } from '$lib/money/ruleScopes';
   import CategoryForm from './CategoryForm.svelte';
   import CategoryPicker from './CategoryPicker.svelte';
+  import TagPicker from './TagPicker.svelte';
 
   /**
    * Add or edit one transaction rule, in two parts: "When a transaction
@@ -100,7 +100,6 @@
     onCategoryCreated,
   }: Props = $props();
 
-  const TAG_RE = /^[a-z0-9][a-z0-9\-_/.]{0,63}$/;
   const PREVIEW_DELAY_MS = 300;
 
   const ruleId = untrack(() => (mode === 'edit' && rule ? rule.id : null));
@@ -112,7 +111,6 @@
   );
   let errors: Record<string, string> = $state({});
   let settingsOpen = $state(untrack(() => hasRuleSettings(form)));
-  let tagDraft = $state('');
   let creatingCategory = $state(false);
   let accountSuggestions: string[] = $state([]);
   /** The household ledger's accounts, for a `ledger_account` condition; loaded on first use. */
@@ -152,14 +150,6 @@
   function effectLedgerOptions(ledger: string): SelectOption[] {
     return ledgerScopeOptions(ledgers, ruleLedgers, { keep: ledger, anyLabel: 'Every ledger' });
   }
-
-  const tagSuggestions = $derived.by(() => {
-    const draft = tagDraft.trim().toLowerCase().replace(/^#/, '');
-    return tags
-      .filter((t) => !t.archived && !form.tags.includes(t.name))
-      .filter((t) => !draft || t.name.includes(draft))
-      .slice(0, 8);
-  });
 
   async function loadLedgerAccounts() {
     if (ledgerAccountsLoaded) return;
@@ -247,29 +237,9 @@
     onCategoryCreated?.(resp.category);
   }
 
-  function addTag(raw: string) {
-    const name = raw.trim().toLowerCase().replace(/^#/, '');
-    if (!name) return;
-    if (!TAG_RE.test(name)) {
-      errors = { ...errors, tags: 'tags may contain letters, digits and - _ / . only' };
-      return;
-    }
+  function tagError(message: string | null) {
     const { tags: _dropped, ...rest } = errors;
-    errors = rest;
-    if (!form.tags.includes(name)) form.tags = [...form.tags, name];
-    tagDraft = '';
-  }
-
-  function removeTag(name: string) {
-    form.tags = form.tags.filter((t) => t !== name);
-  }
-
-  function tagKey(e: KeyboardEvent) {
-    // Enter would submit the dialog's form; here it adds the tag instead.
-    if (e.key === 'Enter' || e.key === ',') {
-      e.preventDefault();
-      addTag(tagDraft);
-    }
+    errors = message ? { ...rest, tags: message } : rest;
   }
 
   function setRowField(i: number, field: string) {
@@ -296,8 +266,12 @@
     form.effects = form.effects.filter((_, j) => j !== i);
   }
 
+  let tagPicker: ReturnType<typeof TagPicker> | undefined = $state();
+
   async function submit() {
     errors = {};
+    // A tag typed but not entered is saved with the rest, or refused beside its field.
+    if (tagPicker && !tagPicker.flush()) return false;
     if (!isIntegerText(form.priority)) {
       errors = { priority: 'Priority is a whole number.' };
       settingsOpen = true;
@@ -554,40 +528,13 @@
           error={errors.tags}
           hint="Press Enter to add a tag. A tag that does not exist yet is created when the rule is saved."
         >
-          <div class="vstack" style:--vstack-gap="var(--space-2)">
-            <Input
-              bind:value={tagDraft}
-              placeholder={form.tags.length > 0 ? 'Add another tag' : 'Add a tag'}
-              autocomplete="off"
-              aria-label="Add a tag"
-              invalid={!!errors.tags}
-              onkeydown={tagKey}
-            />
-            {#if form.tags.length > 0}
-              <div class="hstack wrap chip-row">
-                {#each form.tags as name (name)}
-                  <Chip
-                    size="xs"
-                    removable
-                    onremove={() => removeTag(name)}
-                    removeLabel="Remove tag {name}">#{name}</Chip
-                  >
-                {/each}
-              </div>
-            {/if}
-            {#if tagSuggestions.length > 0}
-              <div class="hstack wrap chip-row">
-                <span class="caption">Existing:</span>
-                {#each tagSuggestions as tag (tag.id)}
-                  <Chip
-                    size="xs"
-                    title={tag.description || undefined}
-                    onclick={() => addTag(tag.name)}>#{tag.name}</Chip
-                  >
-                {/each}
-              </div>
-            {/if}
-          </div>
+          <TagPicker
+            bind:this={tagPicker}
+            bind:value={form.tags}
+            {tags}
+            invalid={!!errors.tags}
+            onError={tagError}
+          />
         </Field>
 
         <Field
@@ -787,11 +734,6 @@
 
   .rule-settings {
     padding-top: var(--space-3);
-  }
-
-  .chip-row {
-    align-items: center;
-    gap: var(--space-1);
   }
 
   /* minot caps a full-width Select at 26.4rem; in this dialog every control in

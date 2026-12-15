@@ -5,6 +5,7 @@ import {
   balanceSheetAccounts,
   householdLedger,
   otherLedgerNames,
+  tagRouting,
   unmappedSourceAccounts,
 } from './importAccounts';
 
@@ -91,5 +92,30 @@ describe('unmappedSourceAccounts', () => {
         last_date: '2026-12-04',
       },
     ]);
+  });
+});
+
+describe('tagRouting', () => {
+  const ledgers = [
+    ledger({ name: 'main', takes: 'all' }),
+    ledger({ name: 'consulting', takes: 'tagged', tag: 'consulting' }),
+    ledger({ name: 'Studio', takes: 'tagged', tag: 'business' }),
+    ledger({ name: 'old', takes: 'tagged', tag: 'travel', archived_at: '2026-01-01T00:00:00Z' }),
+  ];
+
+  it('names the ledgers a tagged route sends the tags to', () => {
+    expect(tagRouting(['consulting'], ledgers)).toEqual({ books: ['consulting'], unrouted: [] });
+    expect(tagRouting(['business', 'consulting'], ledgers)).toEqual({
+      books: ['Studio', 'consulting'],
+      unrouted: [],
+    });
+  });
+
+  it('lists a tag no unarchived ledger takes', () => {
+    expect(tagRouting(['travel', 'consulting', 'foo'], ledgers)).toEqual({
+      books: ['consulting'],
+      unrouted: ['travel', 'foo'],
+    });
+    expect(tagRouting([], ledgers)).toEqual({ books: [], unrouted: [] });
   });
 });

@@ -2309,16 +2309,16 @@ class TestImportAccountRoutes:
             f"{IMPORT_ACCOUNTS}/{account['id']}",
         ).json()["removed"] is False
 
-    def test_replaces_business_and_the_overlap_notice(self, ctx, client):
+    def test_replaces_tags_and_the_overlap_notice(self, ctx, client):
         monarch = client.post(IMPORT_ACCOUNTS, json={
             "source": "monarch-api", "source_account": "160000000000000101",
             "label": "Everyday Card", "ledgers": {"Household": "Liabilities:Example:Everyday"},
         }).json()["import_account"]
-        fidelity = {**EVERYDAY, "monarch_account": "", "starts_on": None, "business": True}
+        fidelity = {**EVERYDAY, "monarch_account": "", "starts_on": None, "tags": ["business"]}
         resp = client.post(IMPORT_ACCOUNTS, json=fidelity)
         assert resp.status_code == 200, resp.text
         created = resp.json()["import_account"]
-        assert created["business"] is True
+        assert created["tags"] == ["business"]
         listed = client.get(IMPORT_ACCOUNTS).json()
         (notice,) = listed["overlaps"]
         assert [side["id"] for side in notice["import_accounts"]] == [monarch["id"], created["id"]]
