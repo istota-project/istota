@@ -1125,6 +1125,10 @@ def mark_unpaid(
             "UPDATE invoices SET status = 'open', paid_date = NULL WHERE number = ?",
             (invoice_number,),
         )
+        from istota.money import db  # noqa: PLC0415
+
+        # Open again, it can go overdue again (ISSUE-1310).
+        db.clear_overdue_notification(c, invoice_number)
         return len([e for e in read_entries(c) if e.invoice == invoice_number])
 
 
