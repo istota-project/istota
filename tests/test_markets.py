@@ -2,7 +2,6 @@
 
 import json
 import sys
-from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -17,8 +16,9 @@ from istota.skills.markets import (
     cmd_finviz,
     cmd_quote,
     cmd_summary,
-    format_market_summary,
+    format_market_section,
     format_quote,
+    get_session_closes,
 )
 
 
@@ -163,102 +163,87 @@ class TestFormatQuote:
         assert "+0.00%" in formatted
 
 
-# --- format_market_summary tests ---
+# --- format_market_section tests ---
 
 
-class TestFormatMarketSummary:
-    def test_morning_header(self):
-        quotes = [
-            MarketQuote(
-                symbol="ES=F", name="S&P 500 E-mini",
-                price=5000.0, change=50.0, change_percent=1.01,
-                timestamp=datetime(2025, 1, 27, 8, 30),
-            )
-        ]
-        result = format_market_summary(quotes, mode="morning")
-        assert "Pre-market futures" in result
-        # No timezone threaded → no parenthesised query-time label.
-        assert "(**" not in result
+def _quote(symbol="^GSPC", name="S&P 500", **kw):
+    return MarketQuote(symbol=symbol, name=name, price=5000.0, change=-20.0,
+                       change_percent=-0.4, **kw)
 
-    def test_evening_header(self):
-        quotes = [
-            MarketQuote(
-                symbol="^GSPC", name="S&P 500",
-                price=5000.0, change=-20.0, change_percent=-0.4,
-                timestamp=datetime(2025, 1, 27, 16, 0),
-            )
-        ]
-        result = format_market_summary(quotes, mode="evening")
-        assert "Market Close" in result
-        # Must NOT emit a markdown heading — this text is copied verbatim into
-        # heading-forbidding structured briefing blocks and leaked `## ` into
-        # plain-text email. Bold label instead.
+
+class TestFormatMarketSection:
+    def test_the_label_is_a_bold_line_not_a_heading(self):
+        result = format_market_section("Close (Mon 14 Dec)", [_quote()])
+        # Copied verbatim into heading-forbidding structured briefing blocks;
+        # a `## ` leaked into plain-text email.
         assert "## " not in result
-        assert "**Market Close:**" in result
-        # Semantic fix: close quotes carry no close-time, so a synthetic
-        # "as of" (the fetch instant) would mislabel the data. Header only.
-        assert "As of" not in result
-
-    def test_empty_quotes(self):
-        result = format_market_summary([], mode="morning")
-        assert result == "Market data unavailable"
-
-    def test_morning_query_time_in_user_tz(self):
-        # Fetched at 14:45 UTC; a PST reader (January = standard time) sees
-        # 6:45am PST. An aware timestamp makes the conversion deterministic
-        # regardless of the test runner's own system timezone.
-        quotes = [
-            MarketQuote(
-                symbol="ES=F", name="S&P 500 E-mini",
-                price=5000.0, change=50.0, change_percent=1.01,
-                timestamp=datetime(2025, 1, 27, 14, 45, tzinfo=timezone.utc),
-            )
-        ]
-        result = format_market_summary(
-            quotes, mode="morning", tz_str="America/Los_Angeles",
-        )
-        assert "**Pre-market futures (6:45am PST):**" in result
-
-    def test_morning_invalid_tz_omits_label(self):
-        quotes = [
-            MarketQuote(
-                symbol="ES=F", name="S&P 500 E-mini",
-                price=5000.0, change=50.0, change_percent=1.01,
-                timestamp=datetime(2025, 1, 27, 14, 45, tzinfo=timezone.utc),
-            )
-        ]
-        result = format_market_summary(quotes, mode="morning", tz_str="Not/A/Zone")
-        # Invalid zone name degrades to a bare header — no label, no crash.
-        assert "**Pre-market futures:**" in result
+        assert result.startswith("**Close (Mon 14 Dec):**")
 
     def test_formats_all_quotes(self):
-        quotes = [
-            MarketQuote(
-                symbol="ES=F", name="S&P 500 E-mini",
-                price=5000.0, change=50.0, change_percent=1.01,
-                timestamp=datetime(2025, 1, 27, 8, 0),
-            ),
-            MarketQuote(
-                symbol="NQ=F", name="Nasdaq 100 E-mini",
-                price=18000.0, change=100.0, change_percent=0.56,
-                timestamp=datetime(2025, 1, 27, 8, 0),
-            ),
-        ]
-        result = format_market_summary(quotes)
+        result = format_market_section("Futures", [
+            _quote("ES=F", "S&P 500 E-mini"), _quote("NQ=F", "Nasdaq 100 E-mini"),
+        ])
         assert "S&P 500 E-mini" in result
         assert "Nasdaq 100 E-mini" in result
 
-    def test_no_timestamp(self):
-        quotes = [
-            MarketQuote(
-                symbol="ES=F", name="S&P 500 E-mini",
-                price=5000.0, change=50.0, change_percent=1.01,
-                timestamp=None,
-            )
-        ]
-        result = format_market_summary(quotes)
-        assert "**Pre-market futures:**" in result
-        assert "As of" not in result
+    def test_a_close_from_another_day_names_that_day(self):
+        from datetime import date
+        result = format_market_section(
+            "Close (Mon 14 Dec)",
+            [_quote(session_date=date(2026, 12, 14)),
+             _quote("^DJI", "Dow Jones", session_date=date(2026, 12, 11))],
+            session_date=date(2026, 12, 14),
+        )
+        first, second = result.splitlines()[1:]
+        assert "(close" not in first
+        assert second.endswith("(close Fri 11 Dec)")
+
+
+class TestGetSessionCloses:
+    """The close is the daily bar dated on or before the session, never a live price."""
+
+    @staticmethod
+    def _yf(closes):
+        import pandas as pd
+
+        index = pd.DatetimeIndex(
+            [pd.Timestamp(day, tz="America/New_York") for day, _ in closes])
+        frame = pd.DataFrame({"Close": [value for _, value in closes]}, index=index)
+        mock_yf = MagicMock()
+        mock_yf.Ticker.return_value.history.return_value = frame
+        return mock_yf
+
+    def test_reads_the_bar_for_the_session_and_the_one_before(self):
+        from datetime import date
+        # Monday's bar is in the feed (an intraday partial during the session);
+        # asking for Friday's close must not read it.
+        yf = self._yf([("2026-12-10", 6000.0), ("2026-12-11", 6060.0), ("2026-12-14", 9999.0)])
+        with patch.dict(sys.modules, {"yfinance": yf}):
+            [quote] = get_session_closes(["^GSPC"], date(2026, 12, 11))
+        assert (quote.price, quote.change, quote.session_date) == (6060.0, 60.0, date(2026, 12, 11))
+        assert quote.change_percent == pytest.approx(1.0)
+
+    def test_a_lagging_feed_keeps_the_bars_own_day(self):
+        from datetime import date
+        yf = self._yf([("2026-12-10", 6000.0), ("2026-12-11", 6060.0)])
+        with patch.dict(sys.modules, {"yfinance": yf}):
+            [quote] = get_session_closes(["^GSPC"], date(2026, 12, 14))
+        assert quote.session_date == date(2026, 12, 11)
+
+    def test_an_empty_list_fetches_nothing(self):
+        """As get_index_quotes: only None means the defaults."""
+        from datetime import date
+        yf = self._yf([("2026-12-10", 6000.0), ("2026-12-11", 6060.0)])
+        with patch.dict(sys.modules, {"yfinance": yf}):
+            assert get_session_closes([], date(2026, 12, 11)) == []
+            assert {q.symbol for q in get_session_closes(None, date(2026, 12, 11))} == set(DEFAULT_INDICES)
+
+    def test_a_missing_value_is_skipped(self):
+        from datetime import date
+        yf = self._yf([("2026-12-10", 6000.0), ("2026-12-11", 6060.0), ("2026-12-14", float("nan"))])
+        with patch.dict(sys.modules, {"yfinance": yf}):
+            [quote] = get_session_closes(["^GSPC"], date(2026, 12, 14))
+        assert quote.session_date == date(2026, 12, 11)
 
 
 class TestDefaults:
