@@ -1214,7 +1214,7 @@ def cmd_import_accounts_add(args):
     from istota.money import intake_ops
     from istota.money.core import categories as category_model
 
-    _, _, ctx, err = _resolve_context()
+    user_id, istota_cfg, ctx, err = _resolve_context()
     if err:
         _output(err)
         return
@@ -1246,7 +1246,10 @@ def cmd_import_accounts_add(args):
         return
     try:
         fields["ledgers"] = category_model.parse_ledger_account_flags(args.ledger_account)
-        answer = intake_ops.create_import_account(ctx, **fields)
+        answer = intake_ops.create_import_account(
+            ctx, framework_config=_task_framework_config(istota_cfg), user_id=user_id,
+            **fields,
+        )
     except ValueError as exc:
         _output(_store_error(exc))
         return
@@ -1262,7 +1265,7 @@ def cmd_import_accounts_update(args):
     from istota.money import config_store, intake_ops
     from istota.money.core import categories as category_model
 
-    _, _, ctx, err = _resolve_context()
+    user_id, istota_cfg, ctx, err = _resolve_context()
     if err:
         _output(err)
         return
@@ -1277,7 +1280,10 @@ def cmd_import_accounts_update(args):
             fields["ledgers"] = category_model.changed_ledger_accounts(
                 current["ledgers"], args.ledger_account, args.clear_ledger_account,
             )
-        answer = intake_ops.update_import_account(ctx, args.account_id, **fields)
+        answer = intake_ops.update_import_account(
+            ctx, args.account_id, framework_config=_task_framework_config(istota_cfg),
+            user_id=user_id, **fields,
+        )
     except ValueError as exc:
         _output(_store_error(exc))
         return

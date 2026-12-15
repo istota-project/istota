@@ -147,21 +147,9 @@ def _per_ledger(ctx, booking: intake.BookingResult) -> list[dict]:
 
 
 def _queue_classifier(ctx, batch_ids: list[int]) -> bool:
-    from istota.money import classify_requests
-
-    framework = getattr(ctx, "framework_config", None)
-    user_id = getattr(ctx, "active_user", None)
-    if not batch_ids or not intake_ops.classifier_on(framework) or not user_id:
-        return False
-    queued = False
-    for batch_id in batch_ids:
-        try:
-            if classify_requests.queue_classification(framework, user_id, batch_id) is not None:
-                queued = True
-        except Exception:  # noqa: BLE001 - the sync is complete without the pass
-            logger.warning("money_monarch_store_classifier_queue_failed batch=%s", batch_id,
-                           exc_info=True)
-    return queued
+    return intake_ops.queue_classifier(
+        getattr(ctx, "framework_config", None), getattr(ctx, "active_user", None), batch_ids,
+    )
 
 
 def _dry_run(ctx, config: dict, rows: list, pending: int, unparseable: int, fetched: int) -> dict:
