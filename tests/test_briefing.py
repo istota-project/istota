@@ -207,10 +207,23 @@ class TestFetchMarketData:
                    return_value=[self._quote("SPY", session_date=date(2026, 12, 11))]) as closes, \
              patch("istota.skills.markets.get_index_quotes") as intraday:
             result = _fetch_market_data(market_config, session)
-        futures.assert_called_once_with(["ES=F"])
+        futures.assert_called_once()
+        assert futures.call_args.args == (["ES=F"],)
+        # Measured from Friday's settlement, the last one before Monday 08:00 ET.
+        assert futures.call_args.kwargs["since"].isoformat() == "2026-12-11T16:00:00-05:00"
         closes.assert_called_once_with(["SPY"], date(2026, 12, 11))
         intraday.assert_not_called()
-        assert result.index("**Close (Fri 11 Dec):**") < result.index("**Pre-market futures (as of 8:00am ET):**")
+        assert result.index("**Close (Fri 11 Dec):**") < result.index(
+            "**Futures (as of 8:00am ET, change since Fri 4:00pm ET):**")
+
+    def test_the_futures_label_takes_the_quotes_own_time(self):
+        from datetime import datetime, timezone
+        session = self._session(2026, 12, 14, 13, 0)  # 08:00 ET
+        quote = self._quote("ES=F", timestamp=datetime(2026, 12, 14, 12, 40, tzinfo=timezone.utc))
+        with patch("istota.skills.markets.get_futures_quotes", return_value=[quote]), \
+             patch("istota.skills.markets.get_session_closes", return_value=[]):
+            result = _fetch_market_data({}, session, reader_tz="Europe/Warsaw")
+        assert result.startswith("**Futures (as of 7:40am ET / 1:40pm CET, change since Fri 4:00pm ET):**")
 
     def test_open_fetches_intraday_levels_only(self):
         market_config = {"futures": ["ES=F"], "indices": ["SPY"]}

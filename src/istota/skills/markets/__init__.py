@@ -11,7 +11,7 @@ import json
 import os
 import sys
 from dataclasses import asdict, dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from istota.skills._cli import parse_and_resolve
 
@@ -133,19 +133,62 @@ def get_session_closes(symbols: list[str] | None, session_date: date) -> list[Ma
     return quotes
 
 
-def get_futures_quotes(symbols: list[str] | None = None) -> list[MarketQuote]:
-    """
-    Fetch futures quotes.
+def get_futures_quotes(
+    symbols: list[str] | None = None,
+    *,
+    since: datetime,
+    now: datetime,
+    max_age: timedelta = timedelta(hours=2),
+) -> list[MarketQuote]:
+    """Futures quotes from one hourly series, changed from the settlement ``since``.
 
-    Args:
-        symbols: List of futures symbols, defaults to major index futures
-
-    Returns:
-        List of MarketQuote objects
+    ``fast_info`` takes the price from the daily bars and the previous close
+    from the last hourly bar of the previous calendar day: an hour's move at
+    midnight ET, and, while a contract rolls, two series on different
+    contracts. Here price and baseline come from the same hourly bars: the
+    latest bar, and the last bar ending at or before ``since``. ``timestamp``
+    is when the price was current; a quote older than ``max_age`` (Globex
+    closed for a holiday, a stalled feed) is left out rather than shown as
+    current.
     """
+    try:
+        import yfinance as yf
+    except ImportError:
+        return []
+
     if symbols is None:
         symbols = DEFAULT_FUTURES
-    return get_quotes(symbols)
+    hour = timedelta(hours=1)
+    quotes = []
+    for symbol in symbols:
+        try:
+            history = yf.Ticker(symbol).history(period="5d", interval="1h", prepost=True)
+            bars = []
+            for stamp, close in history["Close"].items():
+                if close == close:  # NaN is not equal to itself
+                    bars.append((stamp.to_pydatetime(), float(close)))
+            if not bars:
+                continue
+            last_start, price = bars[-1]
+            as_of = min(last_start + hour, now)
+            if now - as_of > max_age:
+                continue
+            settled = [close for start, close in bars if start + hour <= since]
+            if not settled or not settled[-1]:
+                continue
+            previous = settled[-1]
+            change = price - previous
+            quotes.append(MarketQuote(
+                symbol=symbol,
+                name=SYMBOL_NAMES.get(symbol, symbol),
+                price=price,
+                change=change,
+                change_percent=change / previous * 100,
+                timestamp=as_of,
+            ))
+        except Exception:
+            continue
+    return quotes
 
 
 def get_index_quotes(symbols: list[str] | None = None) -> list[MarketQuote]:

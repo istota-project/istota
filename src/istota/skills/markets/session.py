@@ -5,6 +5,11 @@ The markets briefing source used to pick pre-market futures or the close from
 (ISSUE-1308). The phase comes from here instead, on the exchange's own clock;
 the reader's zone is used only to display the as-of time.
 
+The phase is the regular session's, 09:30 to 16:00 ET. Since 6 December 2026
+the exchanges also run an overnight session (23/5), but the official close is
+still 16:00 and the indices are calculated in the regular session only, so
+outside it the futures are the live reading.
+
 The calendar is the NYSE's standing rules: the ten full-day holidays with
 their weekend observance, and the 13:00 early closes (3 July, the day after
 Thanksgiving, Christmas Eve). One-off closures, such as a national day of
@@ -20,6 +25,8 @@ NYSE_TZ = ZoneInfo("America/New_York")
 OPEN = time(9, 30)
 CLOSE = time(16, 0)
 EARLY_CLOSE = time(13, 0)
+# CME settles the equity index futures at 16:00 ET; Globex trades on to 17:00.
+SETTLEMENT = time(16, 0)
 
 PRE_OPEN = "pre_open"
 OPEN_PHASE = "open"
@@ -144,24 +151,53 @@ def session_at(instant: datetime) -> MarketSession:
     return MarketSession(CLOSED, now_et, previous_trading_day(today), futures_open)
 
 
+def last_settlement(instant: datetime) -> datetime:
+    """The latest weekday 16:00 ET at or before ``instant``, in ET.
+
+    A futures quote's change is measured from here. CME holidays are not
+    skipped: on one, the baseline is the last trade before it, which is the
+    settlement that held.
+    """
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    now_et = instant.astimezone(NYSE_TZ)
+    day = now_et.date()
+    if now_et.time() < SETTLEMENT:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return datetime.combine(day, SETTLEMENT, tzinfo=NYSE_TZ)
+
+
 def _clock(instant: datetime) -> str:
     hour = instant.strftime("%I").lstrip("0")
     return f"{hour}:{instant.strftime('%M')}{instant.strftime('%p').lower()}"
 
 
-def as_of_label(session: MarketSession, reader_tz: str | None = None) -> str:
+def clock_label(instant: datetime, reader_tz: str | None = None) -> str:
     """``9:30am ET``, plus the reader's own clock when it differs from ET."""
-    label = f"{_clock(session.now_et)} ET"
+    instant = instant.astimezone(NYSE_TZ)
+    label = f"{_clock(instant)} ET"
     if not reader_tz:
         return label
     try:
         zone = ZoneInfo(reader_tz)
     except Exception:  # noqa: BLE001 — an unknown zone name only loses the second clock
         return label
-    local = session.now_et.astimezone(zone)
-    if local.utcoffset() == session.now_et.utcoffset():
+    local = instant.astimezone(zone)
+    if local.utcoffset() == instant.utcoffset():
         return label
     return f"{label} / {_clock(local)} {local.strftime('%Z')}"
+
+
+def as_of_label(session: MarketSession, reader_tz: str | None = None) -> str:
+    return clock_label(session.now_et, reader_tz)
+
+
+def settlement_label(settled: datetime) -> str:
+    """``Mon 4:00pm ET``."""
+    settled = settled.astimezone(NYSE_TZ)
+    return f"{settled.strftime('%a')} {_clock(settled)} ET"
 
 
 def session_date_label(day: date) -> str:
