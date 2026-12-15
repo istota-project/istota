@@ -1162,7 +1162,7 @@ def cmd_review_classify_again(args):  # noqa: ARG001
 # The web Ledgers page's and `istota money import-accounts`' writes, through
 # the same `intake_ops` calls, so saving an account books the rows that waited
 # on it and the answer says what happened to them. No `remove` (it cascades the
-# account's per-ledger mappings) and no business switch (#1304 replaces it).
+# account's per-ledger mappings). `--tag` / `--no-tags` are the host CLI's.
 # ---------------------------------------------------------------------------
 
 
@@ -1171,17 +1171,30 @@ def _import_account_fields(args) -> dict:
     return {
         key: getattr(args, key)
         for key in ("source", "source_account", "label", "starts_on", "ends_on",
-                    "monarch_account", "enabled", "replaces")
+                    "monarch_account", "enabled", "replaces", "tags")
         if getattr(args, key, None) is not None
     }
 
 
-def _without_business(answer: dict) -> dict:
-    """The answer without the retiring business switch (#1304), which this
-    surface does not offer."""
-    if answer.get("import_account"):
-        answer["import_account"].pop("business", None)
-    return answer
+def _tag_routing(db_path, tags: list[str]) -> dict:
+    """Where an account's tags send its rows beyond the ledger taking
+    everything: `books`, the unarchived ledgers whose tagged route takes one of
+    them, and `unrouted`, the tags no such route takes. The Ledgers page's copy
+    is `tagRouting` in `web/src/lib/money/importAccounts.ts`."""
+    from istota.money import config_store
+
+    tagged = [
+        route for route in config_store.list_ledger_routes(db_path)
+        if route["takes"] == "tagged" and not route.get("archived_at")
+    ]
+    books: list[str] = []
+    unrouted: list[str] = []
+    for tag in tags:
+        taking = [route["ledger"] for route in tagged if route["tag"] == tag]
+        if not taking:
+            unrouted.append(tag)
+        books.extend(name for name in taking if name not in books)
+    return {"books": books, "unrouted": unrouted}
 
 
 def cmd_import_accounts_list(args):
@@ -1192,8 +1205,6 @@ def cmd_import_accounts_list(args):
     from istota.money import config_store
 
     accounts = config_store.list_import_accounts(ctx.db_path, source=args.source)
-    for account in accounts:
-        account.pop("business", None)
     _output({"status": "ok", "import_accounts": accounts})
 
 
@@ -1239,7 +1250,10 @@ def cmd_import_accounts_add(args):
     except ValueError as exc:
         _output(_store_error(exc))
         return
-    _output({"status": "ok", "state": "created", **_without_business(answer)})
+    _output({
+        "status": "ok", "state": "created", **answer,
+        "tag_routing": _tag_routing(ctx.db_path, answer["import_account"]["tags"]),
+    })
 
 
 def cmd_import_accounts_update(args):
@@ -1270,7 +1284,10 @@ def cmd_import_accounts_update(args):
     if answer["import_account"] is None:
         _output(missing)
         return
-    _output({"status": "ok", "state": "updated", **_without_business(answer)})
+    _output({
+        "status": "ok", "state": "updated", **answer,
+        "tag_routing": _tag_routing(ctx.db_path, answer["import_account"]["tags"]),
+    })
 
 
 def cmd_import_batch_list(args):
@@ -2190,6 +2207,12 @@ def build_parser():
         )
         p_ia_write.add_argument("--monarch-account",
                                 help="The Monarch account this replaces from --starts-on")
+        tags = p_ia_write.add_mutually_exclusive_group()
+        tags.add_argument("--tag", dest="tags", action="append", metavar="NAME",
+                          help="Tag every row of this account, with a rule (repeatable); "
+                               "on update the list replaces the account's tags")
+        tags.add_argument("--no-tags", dest="tags", action="store_const", const=[],
+                          help="Remove the tags this account's rule adds")
         enabled = p_ia_write.add_mutually_exclusive_group()
         enabled.add_argument("--enabled", dest="enabled", action="store_true", default=None)
         enabled.add_argument("--disabled", dest="enabled", action="store_false",
