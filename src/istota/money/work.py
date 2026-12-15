@@ -1125,6 +1125,9 @@ def mark_unpaid(
             "UPDATE invoices SET status = 'open', paid_date = NULL WHERE number = ?",
             (invoice_number,),
         )
+        # Open again, it can go overdue again (ISSUE-1310).
+        c.execute("DELETE FROM invoice_overdue_notified WHERE invoice_number = ?",
+                  (invoice_number,))
         return len([e for e in read_entries(c) if e.invoice == invoice_number])
 
 

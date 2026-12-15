@@ -1965,9 +1965,9 @@ def _publish_schedule_notices(ctx, config, db_conn, today, *, generated, failed,
     if written is None:
         db_conn.commit()
         return
-    for reminder in reminders:
-        db.set_invoice_schedule_reminder(db_conn, reminder.client_key)
-    for number in written:
+    for client_key in written["reminder"]:
+        db.set_invoice_schedule_reminder(db_conn, client_key)
+    for number in written["overdue"]:
         db.mark_invoice_overdue_notified(db_conn, number)
     db_conn.commit()
 

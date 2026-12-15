@@ -256,3 +256,29 @@ def test_an_invoice_no_longer_open_loses_its_notice_record(setup):
     with patch("istota.money.invoice_review.open_invoices", return_value=[invoice]), \
          db.get_db(ctx.db_path) as conn:
         assert [o.number for o in overdue_due(invoicing, conn, ctx.data_dir, date(2026, 3, 1))] == ["INV-000009"]
+
+
+def test_a_refused_row_write_records_nothing(setup):
+    config, ctx = setup
+    _set_day(ctx, 28, reminder_days=40)
+    with patch("istota.notifications.store.write_notification", return_value=None):
+        result = _run(ctx, "run-scheduled")
+    assert result.exit_code == 0, result.output
+    assert '"reminders"' in result.output
+    with db.get_db(ctx.db_path) as conn:
+        state = db.get_invoice_schedule_state(conn, "acme")
+    assert state is None or state.last_reminder_at is None
+
+
+@patch("istota.money.core.invoicing.generate_invoice_pdf")
+def test_marking_an_invoice_unpaid_clears_its_notice_record(mock_pdf, setup):
+    config, ctx = setup
+    assert _run(ctx, "invoice", "create", "acme", "-s", "dev", "-q", "2").exit_code == 0
+    assert _run(ctx, "invoice", "paid", "INV-000001", "-d", date.today().isoformat(),
+                "--no-post").exit_code == 0
+    with db.get_db(ctx.db_path) as conn:
+        db.mark_invoice_overdue_notified(conn, "INV-000001")
+    unpaid = _run(ctx, "invoice", "unpaid", "INV-000001")
+    assert unpaid.exit_code == 0, unpaid.output
+    with db.get_db(ctx.db_path) as conn:
+        assert db.get_notified_overdue_invoices(conn) == set()

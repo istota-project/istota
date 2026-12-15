@@ -78,38 +78,40 @@ def publish(config, db_path, user_id, *, generated=(), failed=(), reminders=(),
             overdue=(), month=""):
     """Write the rows on one connection, then deliver them, outside any money write.
 
-    ``failed`` is ``[(client, error)]``. Answers the invoice numbers whose
-    overdue row was written, so the caller records only those as notified,
-    or None when nothing could be written, so it records nothing at all.
+    ``failed`` is ``[(client, error)]``. Answers the reminders' client keys
+    and the overdue invoice numbers whose rows were written, so the caller
+    records only those as sent, or None when nothing could be written.
     """
     if db_path is None or not user_id:
         logger.warning("invoice schedule: no framework database or user; bell write skipped")
         return None
     specs = []
     if generated:
-        specs.append(_generated(list(generated)))
-    specs += [_failed(client, error, month) for client, error in failed]
-    specs += [_reminder(r) for r in reminders]
-    specs += [_overdue(o) for o in overdue]
+        specs.append(_generated(list(generated)) + (None,))
+    specs += [_failed(client, error, month) + (None,) for client, error in failed]
+    specs += [_reminder(r) + (("reminder", r.client_key),) for r in reminders]
+    specs += [_overdue(o) + (("overdue", o.number),) for o in overdue]
     if not specs:
-        return []
+        return {"reminder": [], "overdue": []}
     try:
         from istota import db
         from istota.confirmations import flatten
         from istota.notifications.resolvers.task_alert import flatten_body
         from istota.notifications.store import deliver_pending, write_notification
 
-        pending, written = [], []
+        pending, written = [], {"reminder": [], "overdue": []}
         with db.get_db(db_path) as conn:
-            for key, title, body, severity, number, push in specs:
+            for key, title, body, severity, number, push, record in specs:
                 result = write_notification(conn, user_id, **_common.row_kwargs(
                     source=SOURCE, dedup_key=key, title=flatten(title),
                     body=flatten_body(body), severity=severity,
                     object_type=OBJECT_TYPE if number else None, object_id=number,
                 ))
                 pending.append(_common.pushing_only(result, push))
-                if number:
-                    written.append(number)
+                # A refused or failed write answers None; only a row that
+                # exists may be recorded as sent.
+                if result is not None and record is not None:
+                    written[record[0]].append(record[1])
     except Exception:
         logger.warning("could not write invoice schedule notifications", exc_info=True)
         return None
