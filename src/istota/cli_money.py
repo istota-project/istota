@@ -2583,11 +2583,12 @@ def _add_import_accounts(sub) -> None:
                             "that account's --ends-on is set to the same date")
         a.add_argument("--monarch-account",
                        help="The Monarch account this replaces from --starts-on")
-        business = a.add_mutually_exclusive_group()
-        business.add_argument("--business", dest="business", action="store_true", default=None,
-                              help="Tag every row from this account business, with a rule")
-        business.add_argument("--not-business", dest="business", action="store_false",
-                              help="Remove this account's business rule")
+        tags = a.add_mutually_exclusive_group()
+        tags.add_argument("--tag", dest="tags", action="append", metavar="NAME",
+                          help="Tag every row of this account, with a rule (repeatable); "
+                               "on update the list replaces the rule's tags")
+        tags.add_argument("--no-tags", dest="tags", action="store_const", const=[],
+                          help="Remove the tags this account's rule adds")
         enabled = a.add_mutually_exclusive_group()
         enabled.add_argument("--enabled", dest="enabled", action="store_true", default=None)
         enabled.add_argument("--disabled", dest="enabled", action="store_false",
@@ -2601,7 +2602,7 @@ def _add_import_accounts(sub) -> None:
 def _import_account_fields(args) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for key in ("source", "source_account", "label", "starts_on", "ends_on", "monarch_account",
-                "enabled", "replaces", "business"):
+                "enabled", "replaces", "tags"):
         value = getattr(args, key, None)
         if value is not None:
             fields[key] = value

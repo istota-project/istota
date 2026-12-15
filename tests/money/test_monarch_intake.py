@@ -1109,7 +1109,7 @@ def file_rows_before_switch(db_path):
     config_store.create_import_account(
         db_path, source=FULLVIEW, source_account=STUDIO_CARD, label="Studio card",
         ledgers={"studio": STUDIO_CONTRA, "household": "Liabilities:Example:Studio"},
-        business=True,
+        tags=["business"],
     )
     export = write_fullview_csv(db_path.parent / "Transactions.csv", [
         Row("Corner Bakery Example", _fullview_date(days_ago(5)), "Food", "Groceries",
@@ -1290,7 +1290,7 @@ class TestSwitchKeepsWhatALedgerHolds:
         config_store.create_import_account(
             db_path, source=FULLVIEW, source_account=STUDIO_CARD, label="Studio card",
             ledgers={"studio": STUDIO_CONTRA, "household": "Liabilities:Example:Studio"},
-            business=True,
+            tags=["business"],
         )
         config_store.create_import_account(
             db_path, source=FULLVIEW, source_account=EVERYDAY_FILE_CARD, label="Everyday",

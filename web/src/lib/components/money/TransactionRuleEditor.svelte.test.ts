@@ -207,6 +207,20 @@ describe('TransactionRuleEditor', () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
   });
 
+  it('saves a tag typed but not entered with the rule', async () => {
+    vi.mocked(createTransactionRule).mockResolvedValue({ status: 'ok', rule: stored() });
+    mount();
+    await type('Keyword', 'GITHUB');
+    await type(/^Rename payee to/, 'GitHub');
+    await fireEvent.input(screen.getByLabelText('Add a tag'), { target: { value: 'work' } });
+    await save();
+    await waitFor(() => expect(createTransactionRule).toHaveBeenCalled());
+    expect(vi.mocked(createTransactionRule).mock.calls[0][0].actions).toEqual([
+      { type: 'rename', payee: 'GitHub' },
+      { type: 'tags', add: ['work'] },
+    ]);
+  });
+
   it('filters the categories by type, leaving archived ones out', async () => {
     mount();
     await openCategories();

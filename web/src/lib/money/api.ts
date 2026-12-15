@@ -2383,8 +2383,11 @@ export interface ImportAccountInput {
    * write. Not stored; needs `starts_on`.
    */
   replaces?: number;
-  /** The business switch: a rule tagging every row of this account #business. */
-  business?: boolean;
+  /**
+   * The tags a rule adds to every row of this account. The rule is written,
+   * edited or removed to match; `[]` removes them. Not stored on the account.
+   */
+  tags?: string[];
 }
 
 export interface ImportAccount {
@@ -2396,8 +2399,8 @@ export interface ImportAccount {
   ends_on: string | null;
   monarch_account: string;
   enabled: boolean;
-  /** An enabled rule in its source tags every row of this account #business. */
-  business: boolean;
+  /** The tags the enabled rules on this account (`account exact`) add to every row. */
+  tags: string[];
   ledgers: Record<string, string>;
   /** Ledgers in `ledgers` that no longer exist. */
   missing_ledgers: string[];

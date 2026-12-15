@@ -7,10 +7,12 @@ import {
   deleteImportAccount,
   getImportAccounts,
   getLedgerSettings,
+  getTags,
   updateImportAccount,
   type ImportAccount,
   type LedgerSettingsRow,
   type SourceOverlap,
+  type Tag,
 } from '$lib/money/api';
 
 vi.mock('$lib/money/api', async (importOriginal) => ({
@@ -19,6 +21,7 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   deleteImportAccount: vi.fn(),
   getImportAccounts: vi.fn(),
   getLedgerSettings: vi.fn(),
+  getTags: vi.fn(),
   updateImportAccount: vi.fn(),
 }));
 
@@ -41,8 +44,8 @@ const LEDGERS: LedgerSettingsRow[] = ['main', 'studio'].map((name, i) => ({
   file: `${name}.beancount`,
   default: i === 0,
   archived_at: null,
-  takes: i === 0 ? 'all' : 'none',
-  tag: '',
+  takes: i === 0 ? 'all' : 'tagged',
+  tag: i === 0 ? '' : 'studio',
   default_contra: '',
   hold_model_routing: true,
   tax_ledger: false,
@@ -58,7 +61,7 @@ const CARD: ImportAccount = {
   ends_on: null,
   monarch_account: 'Example Travel Card',
   enabled: true,
-  business: false,
+  tags: [],
   ledgers: { main: 'Liabilities:Card:Travel', gone: 'Liabilities:Old' },
   missing_ledgers: ['gone'],
 };
@@ -72,7 +75,7 @@ const MONARCH_CARD: ImportAccount = {
   ends_on: '2027-01-01',
   monarch_account: '',
   enabled: true,
-  business: true,
+  tags: ['business'],
   ledgers: { main: 'Liabilities:Card:Travel' },
   missing_ledgers: [],
 };
@@ -111,7 +114,7 @@ const SKIPPED: ImportAccount = {
   ends_on: null,
   monarch_account: '',
   enabled: false,
-  business: false,
+  tags: [],
   ledgers: {},
   missing_ledgers: [],
 };
@@ -123,6 +126,22 @@ beforeEach(() => {
     import_accounts: [CARD, SKIPPED],
   });
   vi.mocked(getLedgerSettings).mockResolvedValue({ status: 'ok', ledgers: LEDGERS });
+  vi.mocked(getTags).mockResolvedValue({
+    status: 'ok',
+    tags: [
+      { id: 1, name: 'studio', archived: false },
+      { id: 2, name: 'business', archived: false },
+      { id: 3, name: 'retired', archived: true },
+    ].map((t): Tag => ({
+      ...t,
+      color: 'neutral',
+      description: '',
+      origin: 'user',
+      rule_count: 0,
+      created_at: '',
+      updated_at: '',
+    })),
+  });
   vi.mocked(createImportAccount).mockResolvedValue({ status: 'ok', import_account: CARD });
   vi.mocked(updateImportAccount).mockResolvedValue({ status: 'ok', import_account: CARD });
   vi.mocked(deleteImportAccount).mockResolvedValue({ status: 'ok', removed: true });
@@ -224,7 +243,7 @@ describe('ImportAccountsCard', () => {
     });
   });
 
-  it('shows an end date, the business switch and the Monarch source', async () => {
+  it('shows an end date, the tags and the Monarch source', async () => {
     vi.mocked(getImportAccounts).mockResolvedValue({
       status: 'ok',
       import_accounts: [CARD, MONARCH_CARD],
@@ -233,11 +252,11 @@ describe('ImportAccountsCard', () => {
     await mount();
     const monarch = rowOf('Travel card in Monarch');
     expect(within(monarch).getByText('until 2027-01-01')).toBeTruthy();
-    expect(within(monarch).getByText('Business')).toBeTruthy();
+    expect(within(monarch).getByText('#business')).toBeTruthy();
     expect(within(monarch).getAllByRole('cell')[0].textContent).toMatch(/Monarch · acc-77/);
   });
 
-  it('sends an end date, a replacement and the business switch it changed', async () => {
+  it('sends an end date, a replacement and the tags it changed', async () => {
     vi.mocked(getImportAccounts).mockResolvedValue({
       status: 'ok',
       import_accounts: [CARD, MONARCH_CARD],
@@ -250,13 +269,64 @@ describe('ImportAccountsCard', () => {
       target: { value: '2027-06-01' },
     });
     await pick(dialog, /^Replaces/, 'Travel card in Monarch');
-    await fireEvent.click(within(dialog).getByLabelText(/Business account/));
+    await fireEvent.click(within(dialog).getByRole('button', { name: '#studio' }));
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(updateImportAccount).toHaveBeenCalled());
     expect(vi.mocked(updateImportAccount).mock.calls[0]).toEqual([
       4,
-      { ends_on: '2027-06-01', replaces: 6, business: true },
+      { ends_on: '2027-06-01', replaces: 6, tags: ['studio'] },
     ]);
+  });
+
+  it('has no business switch, and says where the chosen tags book', async () => {
+    await mount();
+    await fireEvent.click(await menuItem('Travel card', 'Edit'));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Travel card' });
+    expect(within(dialog).queryByLabelText(/Business account/)).toBeNull();
+    // Archived tags are not offered.
+    expect(within(dialog).queryByRole('button', { name: '#retired' })).toBeNull();
+    await fireEvent.click(within(dialog).getByRole('button', { name: '#studio' }));
+    expect(within(dialog).getByText(/Also books into studio\./)).toBeTruthy();
+    const input = within(dialog).getByLabelText('Add a tag');
+    // The clicked chip is gone; focus stays in the picker, not the first field.
+    expect(document.activeElement).toBe(input);
+    await fireEvent.input(input, { target: { value: '#Foo' } });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(within(dialog).getByText('No ledger takes #foo.')).toBeTruthy();
+    await fireEvent.input(input, { target: { value: 'not ok' } });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(within(dialog).getByText(/tags may contain letters/)).toBeTruthy();
+  });
+
+  it('saves a tag typed but not entered, and refuses a bad one beside the field', async () => {
+    await mount();
+    await fireEvent.click(await menuItem('Travel card', 'Edit'));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Travel card' });
+    const input = within(dialog).getByLabelText('Add a tag');
+    await fireEvent.input(input, { target: { value: 'not ok' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByText(/tags may contain letters/)).toBeTruthy();
+    expect(updateImportAccount).not.toHaveBeenCalled();
+
+    await fireEvent.input(input, { target: { value: 'Consulting' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(updateImportAccount).toHaveBeenCalled());
+    expect(vi.mocked(updateImportAccount).mock.calls[0]).toEqual([4, { tags: ['consulting'] }]);
+  });
+
+  it('clears the tags an account had, which removes them from its rule', async () => {
+    vi.mocked(getImportAccounts).mockResolvedValue({
+      status: 'ok',
+      import_accounts: [CARD, MONARCH_CARD],
+      overlaps: [],
+    });
+    await mount();
+    await fireEvent.click(await menuItem('Travel card in Monarch', 'Edit'));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Travel card in Monarch' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove tag business' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(updateImportAccount).toHaveBeenCalled());
+    expect(vi.mocked(updateImportAccount).mock.calls[0]).toEqual([6, { tags: [] }]);
   });
 
   it('shows overlapping sources and opens the replacement for the newer account', async () => {

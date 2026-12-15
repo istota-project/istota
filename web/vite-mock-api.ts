@@ -18562,7 +18562,7 @@ const handlers: MockHandler[] = [
       ends_on: string | null;
       monarch_account: string;
       enabled: boolean;
-      business: boolean;
+      tags: string[];
       ledgers: Record<string, string>;
     };
     const accounts: Account[] = [
@@ -18575,7 +18575,7 @@ const handlers: MockHandler[] = [
         ends_on: null,
         monarch_account: 'Example Daily Card',
         enabled: true,
-        business: false,
+        tags: [],
         ledgers: { main: 'Liabilities:Card:Daily' },
       },
       {
@@ -18587,7 +18587,7 @@ const handlers: MockHandler[] = [
         ends_on: null,
         monarch_account: '',
         enabled: true,
-        business: false,
+        tags: [],
         ledgers: { main: 'Assets:Bank:Checking' },
       },
       {
@@ -18599,7 +18599,7 @@ const handlers: MockHandler[] = [
         ends_on: null,
         monarch_account: '',
         enabled: true,
-        business: true,
+        tags: ['business'],
         ledgers: { main: 'Liabilities:Card:Studio', business: 'Liabilities:Card:Studio' },
       },
       {
@@ -18611,7 +18611,7 @@ const handlers: MockHandler[] = [
         ends_on: null,
         monarch_account: '',
         enabled: false,
-        business: false,
+        tags: [],
         ledgers: {},
       },
       // A Monarch account on the same card as the Daily card export, with no
@@ -18625,7 +18625,7 @@ const handlers: MockHandler[] = [
         ends_on: null,
         monarch_account: '',
         enabled: true,
-        business: false,
+        tags: [],
         ledgers: { main: 'Liabilities:Card:Daily' },
       },
       // A Monarch card whose name ends in the digits a converted statement's
@@ -18640,7 +18640,7 @@ const handlers: MockHandler[] = [
         ends_on: null,
         monarch_account: '',
         enabled: true,
-        business: false,
+        tags: [],
         ledgers: { main: 'Liabilities:Card:Rewards' },
       },
       // Accounts converted statements created, keyed by the account string the
@@ -18654,7 +18654,7 @@ const handlers: MockHandler[] = [
         ends_on: null,
         monarch_account: '',
         enabled: true,
-        business: false,
+        tags: [],
         ledgers: { main: 'Assets:Bank:Example-Checking' },
       },
       {
@@ -18666,7 +18666,7 @@ const handlers: MockHandler[] = [
         ends_on: null,
         monarch_account: '',
         enabled: true,
-        business: false,
+        tags: [],
         ledgers: { main: 'Liabilities:Card:Example' },
       },
     ];
@@ -20264,7 +20264,7 @@ const handlers: MockHandler[] = [
           ends_on: body?.ends_on || null,
           monarch_account: body?.monarch_account ?? '',
           enabled: body?.enabled ?? true,
-          business: body?.business ?? false,
+          tags: body?.tags ?? [],
           ledgers: body?.ledgers ?? {},
         };
         accounts.push(account);

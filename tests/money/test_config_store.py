@@ -4568,7 +4568,7 @@ class TestImportAccounts:
             "ends_on": None,
             "monarch_account": "Everyday Card",
             "enabled": True,
-            "business": False,
+            "tags": [],
             "ledgers": {"household": "Liabilities:Example:Everyday"},
         }
         assert cs.get_import_account(db_path, created["id"]) == created
@@ -4832,7 +4832,7 @@ class TestImportAccountReplaces:
         assert cs.get_import_account(db_path, account["id"])["starts_on"] is None
 
 
-def business_rules(db_path, source_account=CARD):
+def account_rules(db_path, source_account=CARD):
     return [
         r for r in cs.list_transaction_rules(db_path, include_disabled=True)
         if any(c["field"] == "account" and c["value"] == source_account
@@ -4840,40 +4840,98 @@ def business_rules(db_path, source_account=CARD):
     ]
 
 
-class TestImportAccountBusinessSwitch:
-    def test_on_writes_an_ordinary_rule_and_off_deletes_it(self, tmp_path):
+class TestImportAccountTags:
+    def test_tags_write_an_ordinary_rule_and_clearing_deletes_it(self, tmp_path):
         db_path = routes_db(tmp_path)
-        account = cs.create_import_account(db_path, **import_account(), business=True)
-        assert account["business"] is True
-        (rule,) = business_rules(db_path)
+        account = cs.create_import_account(db_path, **import_account(), tags=["consulting"])
+        assert account["tags"] == ["consulting"]
+        (rule,) = account_rules(db_path)
         assert rule["source"] == "fidelity-fullview-csv"
         assert rule["origin"] == "user"
         assert rule["name"] == "Everyday card"
         assert rule["conditions"] == [{"field": "account", "op": "exact", "value": CARD}]
-        assert rule["actions"] == [{"type": "tags", "add": ["business"]}]
-        assert cs.list_import_accounts(db_path)[0]["business"] is True
+        assert rule["actions"] == [{"type": "tags", "add": ["consulting"]}]
+        assert "consulting" in {t["name"] for t in cs.list_tags(db_path)}
+        assert cs.list_import_accounts(db_path)[0]["tags"] == ["consulting"]
 
-        again = cs.update_import_account(db_path, account["id"], business=True)
-        assert again["business"] is True
-        assert len(business_rules(db_path)) == 1
+        again = cs.update_import_account(db_path, account["id"], tags=["consulting"])
+        assert again["tags"] == ["consulting"]
+        assert len(account_rules(db_path)) == 1
 
-        off = cs.update_import_account(db_path, account["id"], business=False)
-        assert off["business"] is False
-        assert business_rules(db_path) == []
+        both = cs.update_import_account(db_path, account["id"], tags=["consulting", "travel"])
+        assert both["tags"] == ["consulting", "travel"]
+        (rule,) = account_rules(db_path)
+        assert rule["actions"] == [{"type": "tags", "add": ["consulting", "travel"]}]
 
-    def test_an_account_without_the_rule_is_not_business(self, tmp_path):
+        fewer = cs.update_import_account(db_path, account["id"], tags=["travel"])
+        assert fewer["tags"] == ["travel"]
+        (rule,) = account_rules(db_path)
+        assert rule["actions"] == [{"type": "tags", "add": ["travel"]}]
+
+        off = cs.update_import_account(db_path, account["id"], tags=[])
+        assert off["tags"] == []
+        assert account_rules(db_path) == []
+
+    def test_an_account_without_the_rule_has_no_tags(self, tmp_path):
         db_path = routes_db(tmp_path)
         account = cs.create_import_account(db_path, **import_account())
-        assert account["business"] is False
+        assert account["tags"] == []
         # The same account string under another source is another account's rule.
         cs.create_transaction_rule(
             db_path, source="monarch-api",
             conditions=[{"field": "account", "op": "exact", "value": CARD}],
             actions=[{"type": "tags", "add": ["business"]}],
         )
-        assert cs.get_import_account(db_path, account["id"])["business"] is False
+        assert cs.get_import_account(db_path, account["id"])["tags"] == []
 
-    def test_a_rule_already_on_the_account_takes_the_tag_and_keeps_its_actions(self, tmp_path):
+    def test_an_existing_business_rule_reads_back_as_its_tag(self, tmp_path):
+        """What the business switch stored before needs no migration."""
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account())
+        cs.create_transaction_rule(
+            db_path, source="fidelity-fullview-csv", name="Everyday card",
+            conditions=[{"field": "account", "op": "exact", "value": CARD}],
+            actions=[{"type": "tags", "add": ["business"]}],
+        )
+        assert cs.get_import_account(db_path, account["id"])["tags"] == ["business"]
+        cs.update_import_account(db_path, account["id"], tags=[])
+        assert account_rules(db_path) == []
+
+    def test_a_disabled_rule_does_not_count(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.create_transaction_rule(
+            db_path, source="fidelity-fullview-csv", enabled=False,
+            conditions=[{"field": "account", "op": "exact", "value": CARD}],
+            actions=[{"type": "tags", "add": ["travel"]},
+                     {"type": "notes", "notes": "Card spend"}],
+        )
+        account = cs.create_import_account(db_path, **import_account())
+        assert account["tags"] == []
+        # Saving no tags leaves the disabled rule as it was.
+        cs.update_import_account(db_path, account["id"], tags=[])
+        (rule,) = account_rules(db_path)
+        assert rule["enabled"] is False
+        assert {"type": "tags", "add": ["travel"]} in rule["actions"]
+        # Enabling it through the account would switch its notes on too.
+        with pytest.raises(ValueError) as exc:
+            cs.update_import_account(db_path, account["id"], tags=["consulting"])
+        assert exc.value.field == "tags"
+
+    def test_a_disabled_rule_holding_only_tags_is_enabled(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        existing = cs.create_transaction_rule(
+            db_path, source="fidelity-fullview-csv", enabled=False,
+            conditions=[{"field": "account", "op": "exact", "value": CARD}],
+            actions=[{"type": "tags", "add": ["business"]}],
+        )
+        account = cs.create_import_account(db_path, **import_account())
+        on = cs.update_import_account(db_path, account["id"], tags=["business"])
+        assert on["tags"] == ["business"]
+        (rule,) = account_rules(db_path)
+        assert rule["id"] == existing["id"]
+        assert rule["enabled"] is True
+
+    def test_a_rule_already_on_the_account_takes_the_tags_and_keeps_its_actions(self, tmp_path):
         db_path = routes_db(tmp_path)
         existing = cs.create_transaction_rule(
             db_path, source="fidelity-fullview-csv", name="Card notes",
@@ -4881,43 +4939,118 @@ class TestImportAccountBusinessSwitch:
             actions=[{"type": "notes", "notes": "Card spend"}],
         )
         account = cs.create_import_account(db_path, **import_account())
-        on = cs.update_import_account(db_path, account["id"], business=True)
-        assert on["business"] is True
-        (rule,) = business_rules(db_path)
+        on = cs.update_import_account(db_path, account["id"], tags=["consulting"])
+        assert on["tags"] == ["consulting"]
+        (rule,) = account_rules(db_path)
         assert rule["id"] == existing["id"]
         assert rule["name"] == "Card notes"
         assert rule["actions"] == [
             {"type": "notes", "notes": "Card spend"},
-            {"type": "tags", "add": ["business"]},
+            {"type": "tags", "add": ["consulting"]},
         ]
 
-        cs.update_import_account(db_path, account["id"], business=False)
-        (rule,) = business_rules(db_path)
+        cs.update_import_account(db_path, account["id"], tags=[])
+        (rule,) = account_rules(db_path)
         assert rule["actions"] == [{"type": "notes", "notes": "Card spend"}]
+
+    def test_swapping_a_tag_edits_the_rule_in_place(self, tmp_path):
+        """A rule edited in Rules keeps what it was given when its tag changes."""
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account(), tags=["business"])
+        (rule,) = account_rules(db_path)
+        fields = {key: rule[key] for key in rule_engine.RULE_V2_FIELDS}
+        cs.update_transaction_rule(
+            db_path, rule["id"],
+            **{**fields, "name": "My studio card rule", "priority": 5, "note": "keep me"},
+        )
+        swapped = cs.update_import_account(db_path, account["id"], tags=["consulting"])
+        assert swapped["tags"] == ["consulting"]
+        (after,) = account_rules(db_path)
+        assert after["id"] == rule["id"]
+        assert (after["name"], after["priority"], after["note"]) == (
+            "My studio card rule", 5, "keep me",
+        )
+        assert after["actions"] == [{"type": "tags", "add": ["consulting"]}]
+
+    def test_swapping_beside_a_disabled_rule_edits_the_enabled_one(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account(), tags=["business"])
+        (enabled,) = account_rules(db_path)
+        # A migrated database can hold a second rule on the same key.
+        with cs._connect(db_path) as conn:
+            cs._insert_rule_v2(conn, rule_engine.validate_rule_v2({
+                "name": "Old", "source": "fidelity-fullview-csv", "enabled": False,
+                "conditions": [{"field": "account", "op": "exact", "value": CARD}],
+                "actions": [{"type": "notes", "notes": "Card spend"}],
+            }, category_ids=set()))
+        swapped = cs.update_import_account(db_path, account["id"], tags=["consulting"])
+        assert swapped["tags"] == ["consulting"]
+        by_id = {r["id"]: r for r in account_rules(db_path)}
+        assert by_id[enabled["id"]]["actions"] == [{"type": "tags", "add": ["consulting"]}]
 
     def test_renaming_the_source_account_moves_the_rule(self, tmp_path):
         db_path = routes_db(tmp_path)
-        account = cs.create_import_account(db_path, **import_account(), business=True)
+        account = cs.create_import_account(
+            db_path, **import_account(), tags=["consulting", "travel"],
+        )
         renamed = cs.update_import_account(
             db_path, account["id"], source_account="Everyday Card (New Number)",
         )
-        assert renamed["business"] is True
-        assert business_rules(db_path) == []
-        assert len(business_rules(db_path, "Everyday Card (New Number)")) == 1
+        assert renamed["tags"] == ["consulting", "travel"]
+        assert account_rules(db_path) == []
+        (rule,) = account_rules(db_path, "Everyday Card (New Number)")
+        assert rule["actions"] == [{"type": "tags", "add": ["consulting", "travel"]}]
+
+    def test_renaming_with_new_tags_moves_the_new_ones(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account(), tags=["consulting"])
+        moved = cs.update_import_account(
+            db_path, account["id"], source_account="Everyday Card (New Number)",
+            tags=["travel"],
+        )
+        assert moved["tags"] == ["travel"]
+        assert account_rules(db_path) == []
+
+    def test_deleting_the_account_leaves_the_rule(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account(), tags=["consulting"])
+        assert cs.delete_import_account(db_path, account["id"]) is True
+        assert len(account_rules(db_path)) == 1
 
     def test_a_refused_account_write_leaves_no_rule(self, tmp_path):
         db_path = routes_db(tmp_path)
         with pytest.raises(ValueError):
             cs.create_import_account(
-                db_path, **import_account(starts_on="bad"), business=True,
+                db_path, **import_account(starts_on="bad"), tags=["consulting"],
             )
-        assert business_rules(db_path) == []
+        assert account_rules(db_path) == []
 
-    def test_business_must_be_a_bool(self, tmp_path):
+    @pytest.mark.parametrize("tags, field", [
+        ("consulting", "tags"),
+        ([1], "tags[0]"),
+        (["ok", "not ok"], "tags[1]"),
+        ([f"t{i}" for i in range(21)], "tags"),
+    ])
+    def test_tags_must_be_a_list_of_tag_names(self, tmp_path, tags, field):
         db_path = routes_db(tmp_path)
         with pytest.raises(ValueError) as exc:
-            cs.create_import_account(db_path, **import_account(), business="yes")
-        assert exc.value.field == "business"
+            cs.create_import_account(db_path, **import_account(), tags=tags)
+        assert exc.value.field == field
+        assert cs.list_import_accounts(db_path) == []
+
+    def test_names_are_normalized_and_deduped(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(
+            db_path, **import_account(), tags=[" Consulting ", "consulting", "Travel"],
+        )
+        assert account["tags"] == ["consulting", "travel"]
+
+    def test_business_is_no_longer_a_write_option(self, tmp_path):
+        assert "business" not in cs.IMPORT_ACCOUNT_WRITE_OPTIONS
+        assert "tags" in cs.IMPORT_ACCOUNT_WRITE_OPTIONS
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError, match="unknown import account field"):
+            cs.create_import_account(db_path, **import_account(), business=True)
 
 
 class TestFidelityCategorySeed:

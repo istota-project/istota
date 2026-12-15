@@ -6254,11 +6254,10 @@ IMPORT_ACCOUNT_FIELDS = (
     "enabled", "ledgers",
 )
 # What a write may carry beside the fields, never stored as such: `replaces`
-# (another import account's id, ended on this one's `starts_on`) and
-# `business` (the switch behind the account's business rule).
-IMPORT_ACCOUNT_WRITE_OPTIONS = ("replaces", "business")
-# The tag the business switch's rule adds; a `tagged` route on it books the
-# account's rows into the business ledger.
+# (another import account's id, ended on this one's `starts_on`) and `tags`
+# (the tags the account's rule adds to every row of it).
+IMPORT_ACCOUNT_WRITE_OPTIONS = ("replaces", "tags")
+# The tag the Monarch switch's tagged routes and include rules use.
 BUSINESS_TAG = "business"
 MAX_LEDGER_ROUTES = 50
 _MAX_SOURCE_ACCOUNT_CHARS = 200
@@ -7183,7 +7182,7 @@ def _import_account_ledger_map(
 
 
 def _import_account_dict(
-    row: sqlite3.Row, ledgers: dict[int, dict[str, str]], business: bool,
+    row: sqlite3.Row, ledgers: dict[int, dict[str, str]], tags: list[str],
 ) -> dict:
     return {
         "id": row["id"],
@@ -7194,7 +7193,7 @@ def _import_account_dict(
         "ends_on": row["ends_on"],
         "monarch_account": row["monarch_account"],
         "enabled": bool(row["enabled"]),
-        "business": business,
+        "tags": tags,
         "ledgers": dict(ledgers.get(row["id"], {})),
     }
 
@@ -7207,46 +7206,52 @@ def _fetch_import_account(conn: sqlite3.Connection, account_id: int) -> dict | N
         return None
     return _import_account_dict(
         row, _import_account_ledger_map(conn, account_id),
-        _is_business(conn, row["source"], row["source_account"]),
+        _account_tags(conn, row["source"], row["source_account"]),
     )
 
 
-# --- The business switch -------------------------------------------------------
+# --- The account's tags --------------------------------------------------------
 #
-# An import account is a business account while an enabled rule in its source,
-# with the one condition `account exact <source_account>`, adds the business
-# tag. The switch writes and removes that rule; it stays an ordinary rule,
-# shown and editable in the Rules card. A rule already holding that condition
-# takes the tag as one more action rather than getting a second rule beside
-# it, which the store's key refusal would not allow anyway.
+# An import account's tags are the tags added by the enabled rules in its
+# source whose one condition is `account exact <source_account>`. Setting them
+# writes, edits or removes that rule; it stays an ordinary rule, shown and
+# editable in the Rules card. A rule already holding that condition takes the
+# tags as part of its actions rather than getting a second rule beside it,
+# which the store's key refusal would not allow anyway. What the business
+# switch stored before is such a rule adding `business`, so it reads back as
+# that tag with no migration.
 
 
-def _business_conditions(source_account: str) -> list[dict]:
+def _account_conditions(source_account: str) -> list[dict]:
     return [{"field": "account", "op": "exact", "value": source_account}]
 
 
-def _adds_business(actions: list) -> bool:
-    return any(
-        isinstance(action, dict) and action.get("type") == "tags"
-        and BUSINESS_TAG in (action.get("add") or [])
-        for action in actions
-    )
+def _added_tags(actions: list) -> list[str]:
+    names: list[str] = []
+    for action in actions:
+        if isinstance(action, dict) and action.get("type") == "tags":
+            names.extend(action.get("add") or [])
+    return list(dict.fromkeys(names))
 
 
-def _with_business(actions: list[dict]) -> list[dict]:
+def _with_tags(actions: list[dict], tags: list[str]) -> list[dict]:
+    """`actions` adding every one of `tags`, the missing ones in its first tags action."""
     out = [dict(action) for action in actions]
+    missing = [name for name in tags if name not in _added_tags(out)]
+    if not missing:
+        return out
     for action in out:
         if action.get("type") == "tags":
-            action["add"] = [*action.get("add", []), BUSINESS_TAG]
+            action["add"] = [*action.get("add", []), *missing]
             return out
-    return [*out, {"type": "tags", "add": [BUSINESS_TAG]}]
+    return [*out, {"type": "tags", "add": missing}]
 
 
-def _without_business(actions: list[dict]) -> list[dict]:
+def _without_tags(actions: list[dict], tags: list[str]) -> list[dict]:
     out: list[dict] = []
     for action in actions:
         if action.get("type") == "tags":
-            add = [name for name in action.get("add", []) if name != BUSINESS_TAG]
+            add = [name for name in action.get("add", []) if name not in tags]
             if not add:
                 continue
             action = {**action, "add": add}
@@ -7254,23 +7259,24 @@ def _without_business(actions: list[dict]) -> list[dict]:
     return out
 
 
-def _account_key_rules(
-    conn: sqlite3.Connection, source: str, source_account: str,
+def _rules_on(
+    conn: sqlite3.Connection, source: str, conditions: list[dict],
 ) -> list[sqlite3.Row]:
-    if not _rules_v2_migrated(conn):
-        return []
     return conn.execute(
         "SELECT * FROM transaction_rules_v2 WHERE source = ? AND conditions_key = ? "
         "ORDER BY id",
-        (source, rule_engine.conditions_key(_business_conditions(source_account))),
+        (source, rule_engine.conditions_key(conditions)),
     ).fetchall()
 
 
-def _is_business(conn: sqlite3.Connection, source: str, source_account: str) -> bool:
-    return any(
-        row["enabled"] and _adds_business(_json_list(row["actions_json"]))
-        for row in _account_key_rules(conn, source, source_account)
-    )
+def _account_tags(conn: sqlite3.Connection, source: str, source_account: str) -> list[str]:
+    if not _rules_v2_migrated(conn):
+        return []
+    names: list[str] = []
+    for row in _rules_on(conn, source, _account_conditions(source_account)):
+        if row["enabled"]:
+            names.extend(_added_tags(_json_list(row["actions_json"])))
+    return list(dict.fromkeys(names))
 
 
 def _rewrite_rule_actions(
@@ -7290,67 +7296,77 @@ def _rewrite_rule_actions(
     )
 
 
-def _set_business(conn: sqlite3.Connection, account: dict, on: bool) -> None:
-    """Write or remove an account's business rule, inside the caller's transaction."""
+def _set_account_tags(conn: sqlite3.Connection, account: dict, tags: list[str]) -> None:
+    """Make the account's enabled rules add exactly `tags`, inside the caller's transaction.
+
+    The first enabled rule is rewritten in place, so a rule edited in Rules
+    keeps its name, priority and note when its tags change. A tag no longer
+    wanted comes off every other enabled rule, and a rule left with no action
+    goes only when `tags` is empty. A disabled rule is not the account's, so
+    it is left alone unless `_add_tags_rule` needs it.
+    """
     if not _rules_v2_migrated(conn):
         raise RulesNotMigratedError()
-    rows = _account_key_rules(conn, account["source"], account["source_account"])
-    if not on:
-        for row in rows:
-            actions = _json_list(row["actions_json"])
-            if not _adds_business(actions):
-                continue
-            remaining = _without_business(actions)
-            if remaining:
-                _rewrite_rule_actions(conn, row, remaining)
-            else:
-                conn.execute("DELETE FROM transaction_rules_v2 WHERE id = ?", (row["id"],))
-        return
-    _add_business_rule(
-        conn, source=account["source"],
-        conditions=_business_conditions(account["source_account"]),
-        name=account["label"] or account["source_account"], origin=_USER_ORIGIN,
-        field="business", what="this account",
-    )
+    conditions = _account_conditions(account["source_account"])
+    enabled = [row for row in _rules_on(conn, account["source"], conditions) if row["enabled"]]
+    target = enabled[0] if tags and enabled else None
+    for row in enabled:
+        actions = _json_list(row["actions_json"])
+        dropped = [name for name in _added_tags(actions) if name not in tags]
+        if row is target:
+            _ensure_tag_rows(conn, tags)
+            wanted = _with_tags(_without_tags(actions, dropped), tags)
+            if wanted != actions:
+                _rewrite_rule_actions(conn, row, wanted)
+            continue
+        if not dropped:
+            continue
+        remaining = _without_tags(actions, dropped)
+        if remaining:
+            _rewrite_rule_actions(conn, row, remaining)
+        else:
+            conn.execute("DELETE FROM transaction_rules_v2 WHERE id = ?", (row["id"],))
+    if tags and target is None:
+        _add_tags_rule(
+            conn, source=account["source"], conditions=conditions, tags=tags,
+            name=account["label"] or account["source_account"], origin=_USER_ORIGIN,
+            field="tags", what="this account",
+        )
 
 
-def _add_business_rule(
-    conn: sqlite3.Connection, *, source: str, conditions: list[dict], name: str,
-    origin: str, field: str, what: str,
+def _add_tags_rule(
+    conn: sqlite3.Connection, *, source: str, conditions: list[dict], tags: list[str],
+    name: str, origin: str, field: str, what: str,
 ) -> int:
-    """An enabled rule on `(source, conditions)` that adds the business tag.
+    """An enabled rule on `(source, conditions)` that adds every one of `tags`.
 
-    A rule already holding those conditions takes the tag as one more action
-    rather than getting a second rule beside it. A disabled one with other
-    actions is refused (`field`), since enabling it would switch those on
-    too. Returns the rule's id. Inside the caller's write transaction.
+    A rule already holding those conditions takes the tags as part of its
+    actions rather than getting a second rule beside it: the first enabled
+    one, else the first disabled one, which is enabled. A disabled one with
+    other actions is refused (`field`), since enabling it would switch those
+    on too. Returns the rule's id. Inside the caller's write transaction.
     """
-    _ensure_tag_rows(conn, [BUSINESS_TAG])
-    rows = conn.execute(
-        "SELECT * FROM transaction_rules_v2 WHERE source = ? AND conditions_key = ? "
-        "ORDER BY id",
-        (source, rule_engine.conditions_key(conditions)),
-    ).fetchall()
-    holding = [row for row in rows if _adds_business(_json_list(row["actions_json"]))]
-    enabled = [row for row in holding if row["enabled"]]
-    if enabled:
-        return enabled[0]["id"]
-    if holding:
-        target = holding[0]
-        actions = _json_list(target["actions_json"])
-    elif rows:
-        target = rows[0]
-        actions = _with_business(_json_list(target["actions_json"]))
-    else:
+    _ensure_tag_rows(conn, tags)
+    rows = _rules_on(conn, source, conditions)
+    enabled = [row for row in rows if row["enabled"]]
+    held = {tag for row in enabled for tag in _added_tags(_json_list(row["actions_json"]))}
+    if enabled and set(tags) <= held:
+        return next(
+            row["id"] for row in enabled
+            if set(tags) & set(_added_tags(_json_list(row["actions_json"])))
+        )
+    if not rows:
         clean = rule_engine.validate_rule_v2({
             "name": name[:rule_engine.MAX_RULE_NAME_CHARS].strip(),
             "source": source,
             "origin": origin,
             "conditions": conditions,
-            "actions": [{"type": "tags", "add": [BUSINESS_TAG]}],
+            "actions": [{"type": "tags", "add": list(tags)}],
         }, category_ids=_category_ids(conn))
         return _insert_rule_v2(conn, clean)
-    if not target["enabled"] and _without_business(actions):
+    target = enabled[0] if enabled else rows[0]
+    actions = _with_tags(_json_list(target["actions_json"]), tags)
+    if not target["enabled"] and _without_tags(actions, tags):
         raise category_model.with_field(
             ValueError(
                 f"a disabled rule already matches {what} (id {target['id']}): "
@@ -7405,10 +7421,21 @@ def _end_replaced(conn: sqlite3.Connection, replaced: int | None, starts_on: str
         )
 
 
-def _business_option(business: Any) -> bool | None:
-    if business is None:
+def _tags_option(tags: Any) -> list[str] | None:
+    """The `tags` write option checked and normalized; `[]` clears, None leaves alone."""
+    if tags is None:
         return None
-    return category_model._strict_bool(business, "business")
+    if not isinstance(tags, list):
+        raise category_model.with_field(ValueError("tags is a list of tag names"), "tags")
+    if len(tags) > rule_engine.MAX_TAGS_PER_ACTION:
+        raise category_model.with_field(
+            ValueError(f"an account adds at most {rule_engine.MAX_TAGS_PER_ACTION} tags"),
+            "tags",
+        )
+    names = [
+        category_model.validate_tag_name(name, f"tags[{i}]") for i, name in enumerate(tags)
+    ]
+    return list(dict.fromkeys(names))
 
 
 def _check_import_account_unique(
@@ -7466,7 +7493,7 @@ def list_import_accounts(
         ledgers = _import_account_ledger_map(conn)
         return [
             _import_account_dict(
-                row, ledgers, _is_business(conn, row["source"], row["source_account"]),
+                row, ledgers, _account_tags(conn, row["source"], row["source_account"]),
             )
             for row in conn.execute(
                 sql + " ORDER BY source, lower(label), source_account, id", params,
@@ -7481,16 +7508,17 @@ def get_import_account(db_path: Path | str, account_id: int) -> dict | None:
 
 
 def create_import_account(
-    db_path: Path | str, *, known_ledgers=None, replaces: Any = None, business: Any = None,
+    db_path: Path | str, *, known_ledgers=None, replaces: Any = None, tags: Any = None,
     **fields: Any,
 ) -> dict:
     """Store an import account, all in one write.
 
     `replaces` names an import account this one takes over from: it is ended
-    on this one's `starts_on`. `business` turns the business switch on or off.
+    on this one's `starts_on`. `tags` are the tags the account's rule adds to
+    every row of it; `[]` removes them, None leaves the rules alone.
     """
     clean = validate_import_account(fields, known_ledgers=known_ledgers)
-    business = _business_option(business)
+    tags = _tags_option(tags)
     init_db(db_path)
     with _connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -7505,26 +7533,26 @@ def create_import_account(
         )
         _write_import_account_ledgers(conn, cur.lastrowid, clean["ledgers"])
         _end_replaced(conn, replaced, clean["starts_on"])
-        if business is not None:
-            _set_business(conn, clean, business)
+        if tags is not None:
+            _set_account_tags(conn, clean, tags)
         return _fetch_import_account(conn, cur.lastrowid)
 
 
 def update_import_account(
     db_path: Path | str, account_id: int, *, known_ledgers=None, replaces: Any = None,
-    business: Any = None, **fields: Any,
+    tags: Any = None, **fields: Any,
 ) -> dict | None:
     """Merge a change onto a stored import account and validate the whole.
 
     ``ledgers``, when given, replaces the account's whole map. `replaces` and
-    `business` are as for `create_import_account`. A business account whose
-    source account is renamed keeps its switch: the rule moves with it.
+    `tags` are as for `create_import_account`. An account whose source
+    account is renamed keeps its tags: they move to the new account's rule.
     `None` back means no such account.
     """
     unknown = sorted(str(key) for key in set(fields) - set(IMPORT_ACCOUNT_FIELDS))
     if unknown:
         raise ValueError("unknown import account field(s): " + ", ".join(unknown))
-    business = _business_option(business)
+    tags = _tags_option(tags)
     init_db(db_path)
     with _connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -7553,17 +7581,17 @@ def update_import_account(
         moved = (clean["source"], clean["source_account"]) != (
             current["source"], current["source_account"],
         )
-        if moved and current["business"]:
-            _set_business(conn, current, False)
-            if business is None:
-                business = True
-        if business is not None:
-            _set_business(conn, clean, business)
+        if moved and current["tags"]:
+            _set_account_tags(conn, current, [])
+            if tags is None:
+                tags = current["tags"]
+        if tags is not None:
+            _set_account_tags(conn, clean, tags)
         return _fetch_import_account(conn, account_id)
 
 
 def delete_import_account(db_path: Path | str, account_id: int) -> bool:
-    """Delete an import account. Its business rule, an ordinary rule, stays."""
+    """Delete an import account. The rule adding its tags, an ordinary rule, stays."""
     init_db(db_path)
     with _connect(db_path) as conn:
         conn.execute(
@@ -9135,9 +9163,9 @@ def monarch_switch_routes(
 
 
 def _switch_include_rule(conn: sqlite3.Connection, tag: str) -> int:
-    return _add_business_rule(
+    return _add_tags_rule(
         conn, source="monarch-api",
-        conditions=[{"field": "tag", "op": "iexact", "value": tag}],
+        conditions=[{"field": "tag", "op": "iexact", "value": tag}], tags=[BUSINESS_TAG],
         name=f"Monarch tag {tag}", origin="migrated", field="include_tags",
         what=f"the Monarch tag {tag}",
     )

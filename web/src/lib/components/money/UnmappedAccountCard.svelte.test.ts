@@ -102,7 +102,7 @@ describe('UnmappedAccountCard, an account another source already imports', () =>
     ends_on: null,
     monarch_account: '',
     enabled: true,
-    business: false,
+    tags: [],
     ledgers: { main: 'Liabilities:Card:Rewards' },
     missing_ledgers: [],
   };
