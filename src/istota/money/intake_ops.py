@@ -19,6 +19,7 @@ import contextlib
 import fcntl
 import logging
 import os
+from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -112,6 +113,29 @@ def classifier_on(framework_config) -> bool:
         return False
     settings = getattr(framework_config, "money", None)
     return bool(getattr(settings, "classifier", False))
+
+
+def queue_classifier(framework_config, user_id: str | None, batch_ids: Iterable[int]) -> bool:
+    """Queue the model pass for each batch; True when any request was queued.
+
+    Nothing is queued with the classifier off or no user. A failure is
+    logged, never raised: the rows are stored and booked without the pass.
+    """
+    from istota.money import classify_requests
+
+    batch_ids = sorted(set(batch_ids))
+    if not batch_ids or not classifier_on(framework_config) or not user_id:
+        return False
+    queued = False
+    for batch_id in batch_ids:
+        try:
+            if classify_requests.queue_classification(
+                framework_config, user_id, batch_id,
+            ) is not None:
+                queued = True
+        except Exception:  # noqa: BLE001 - the rows are complete without the pass
+            logger.warning("money_import_classifier_queue_failed batch=%s", batch_id, exc_info=True)
+    return queued
 
 
 # -----------------------------------------------------------------------------
@@ -237,39 +261,57 @@ def apply_account_mappings(ctx, source: str, mappings: Any) -> list[dict]:
     return written
 
 
-def create_import_account(ctx, **fields) -> dict:
+def create_import_account(ctx, *, framework_config=None, user_id=None, **fields) -> dict:
     """Create an import account, then book the stored rows that waited on it.
 
     `{"import_account", "rebook"}`. Raises as `config_store.create_import_account`.
+    `framework_config` and `user_id` queue the model pass for rows it now
+    wants (`rebook_unmapped`).
     """
     account = config_store.create_import_account(
         ctx.db_path, known_ledgers=ledger_keys(ctx), **fields,
     )
-    return {"import_account": account, "rebook": rebook_unmapped(ctx, account)}
+    return {
+        "import_account": account,
+        "rebook": rebook_unmapped(
+            ctx, account, framework_config=framework_config, user_id=user_id,
+        ),
+    }
 
 
-def update_import_account(ctx, account_id: int, **fields) -> dict:
+def update_import_account(
+    ctx, account_id: int, *, framework_config=None, user_id=None, **fields,
+) -> dict:
     """Update an import account, then book the stored rows that waited on it.
 
     `{"import_account", "rebook"}`, both None for an unknown id. Raises as
-    `config_store.update_import_account`.
+    `config_store.update_import_account`. `framework_config` and `user_id`
+    as for the create.
     """
     account = config_store.update_import_account(
         ctx.db_path, account_id, known_ledgers=ledger_keys(ctx), **fields,
     )
     if account is None:
         return {"import_account": None, "rebook": None}
-    return {"import_account": account, "rebook": rebook_unmapped(ctx, account)}
+    return {
+        "import_account": account,
+        "rebook": rebook_unmapped(
+            ctx, account, framework_config=framework_config, user_id=user_id,
+        ),
+    }
 
 
-def rebook_unmapped(ctx, account: dict) -> dict:
-    """Book the stored rows flagged `unmapped_account` on this import account.
+def rebook_unmapped(ctx, account: dict, *, framework_config=None, user_id=None) -> dict:
+    """Classify again and book the stored rows flagged `unmapped_account` on
+    this import account (`intake.rebook_unmapped`), so the account's own tag
+    rule and any `ledger_account` condition reach them on save.
 
     Under the import lock. When an import or a sync holds it, nothing is
     rebooked here (`{"status": "skipped", "reason": "busy"}`): the next sync's
     `apply_source_changes` books every row whose account has been mapped.
     A commit's own mappings (`apply_account_mappings`) do not come here: a
-    file row is never stored unmapped, and the commit holds the lock.
+    file row is never stored unmapped, and the commit holds the lock. With
+    `[money] classifier` on, rows the model never answered are queued for it.
     """
     key = (account["source"], account["source_account"])
     with get_db(ctx.db_path) as conn:
@@ -281,16 +323,18 @@ def rebook_unmapped(ctx, account: dict) -> dict:
         ).fetchone()
     if waiting is None:
         return {"status": "ok", "booked": 0, "skipped": {}, "booking": None}
-    config = load_config(ctx, rules=False)
+    config = load_config(ctx)
     try:
         with import_lock(ctx.db_path):
             with get_db(ctx.db_path) as conn:
                 result = intake.rebook_unmapped(
-                    conn, source_accounts=[key], **_booking_config(config),
+                    conn, source_accounts=[key], rules=config["rules"],
+                    model_pass=classifier_on(framework_config), **_booking_config(config),
                 )
     except ImportBusy:
         logger.info("money_import_unmapped_rebook_skipped reason=busy")
         return {"status": "skipped", "reason": "busy"}
+    queue_classifier(framework_config, user_id, result.pending_batches)
     return result.as_dict()
 
 
@@ -385,8 +429,6 @@ def commit(ctx, batch_id: int, *, framework_config, user_id: str, account_mappin
     Raises `ImportBusy`, `intake.BatchNotFound`, `intake.BatchStateError`,
     `intake.UnmappedAccountsError` and `ValueError` (a bad mapping).
     """
-    from istota.money import classify_requests
-
     with import_lock(ctx.db_path):
         with get_db(ctx.db_path) as conn:
             batch = intake.batch_status(conn, batch_id)
@@ -400,14 +442,9 @@ def commit(ctx, batch_id: int, *, framework_config, user_id: str, account_mappin
         with get_db(ctx.db_path) as conn:
             result = intake.commit_batch(conn, batch_id, model_pass=model_pass, **config)
             batch = intake.batch_status(conn, batch_id)
-    queued = False
-    if batch["model_state"] == "pending":
-        try:
-            queued = classify_requests.queue_classification(
-                framework_config, user_id, batch_id,
-            ) is not None
-        except Exception:  # noqa: BLE001 - the import is complete without the pass
-            logger.warning("money_import_classifier_queue_failed batch=%s", batch_id, exc_info=True)
+    queued = batch["model_state"] == "pending" and queue_classifier(
+        framework_config, user_id, [batch_id],
+    )
     return {
         "batch": batch,
         "result": {**asdict(result), "booking": result.booking.as_dict()},

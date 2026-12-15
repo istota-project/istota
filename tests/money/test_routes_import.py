@@ -332,6 +332,44 @@ class TestCommit:
         assert body["batch"]["model_state"] == ""
         assert body["classifier_queued"] is False
 
+    def test_mapping_a_waiting_account_queues_the_classifier_for_its_rows(
+        self, ctx, framework,
+    ):
+        """ISSUE-1309: saving the import account classifies the waiting rows
+        again, and a row the model never answered is queued for it."""
+        from istota.money.core import intake
+        from istota.money.core.transactions import normalize_monarch_for_store
+
+        card = "160000000000000202"
+        rows = [normalize_monarch_for_store({
+            "id": "m-1", "date": "2026-12-02", "amount": -4.5, "pending": False,
+            "merchant": {"name": "Mystery Vendor"}, "plaidName": "MYSTERY 0042",
+            "category": {"name": "Nothing Known"},
+            "account": {"id": card, "displayName": "Other Card"}, "notes": "", "tags": [],
+        })]
+        config = intake_ops.load_config(ctx)
+        with get_db(ctx.db_path) as conn:
+            ingested = intake.ingest_rows(conn, "monarch-api", rows, kind="sync", **config)
+        assert ingested.unmapped == 1
+
+        client = TestClient(_app(ctx, framework))
+        resp = client.post(f"{API}/config/import-accounts", json={
+            "source": "monarch-api", "source_account": card,
+            "ledgers": {"household": "Liabilities:Example:Other"},
+        })
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["rebook"]["booked"] == 1
+        with get_db(ctx.db_path) as conn:
+            state = conn.execute(
+                "SELECT model_state FROM money_transactions WHERE source_id = 'm-1'"
+            ).fetchone()[0]
+        assert state == "pending"
+        with framework_db.get_db(framework.db_path) as conn:
+            keys = [r[0] for r in conn.execute(
+                "SELECT key FROM shared_kv WHERE namespace = '_money_classify'"
+            )]
+        assert keys == [f"request:alice:{ingested.batch_id}"]
+
     def test_retry_books_what_a_refusing_ledger_left(self, ctx, client):
         map_everyday(ctx)
         household = ctx.data_dir / "ledgers" / "household.beancount"

@@ -303,12 +303,9 @@ class TestTags:
         assert body["field"].startswith("tags")
         assert config_store.list_import_accounts(ctx.db_path) == []
 
-    def test_waiting_rows_reach_the_tagged_ledger_through_the_accounts_rule(
-        self, ctx, run, waiting,
-    ):
-        """What skill.md tells the model: rows already waiting keep the
-        classification they were stored with, so the new tags reach them
-        when the account's rule is applied, not when the account is saved."""
+    def test_waiting_rows_reach_the_tagged_ledger_on_save(self, ctx, run, waiting):
+        """ISSUE-1309: the rows already waiting are classified again when the
+        account is saved, so the account's own tag rule reaches them."""
         route_studio_on(ctx.db_path, "studio")
         body, code = run(
             "import-accounts", "add", "--from-row", str(waiting["m-1"]),
@@ -319,18 +316,4 @@ class TestTags:
         assert body["rebook"]["booked"] == 2
         for txn_id in waiting.values():
             monarch_entry(ctx.db_path, "household", txn_id)
-            with pytest.raises(AssertionError):
-                monarch_entry(ctx.db_path, "studio", txn_id)
-
-        rules, code = run("transaction-rules", "list", "--search", OTHER_CARD_ID)
-        assert code == 0, rules
-        [rule] = rules["rules"]
-        preview, code = run("transaction-rules", "apply", "--id", str(rule["id"]))
-        assert code == 0, preview
-        applied, code = run(
-            "transaction-rules", "apply", "--id", str(rule["id"]),
-            "--confirm", preview["token"],
-        )
-        assert code == 0, applied
-        for txn_id in waiting.values():
             monarch_entry(ctx.db_path, "studio", txn_id)

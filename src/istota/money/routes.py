@@ -4279,6 +4279,7 @@ async def api_import_accounts(
 @router.post("/config/import-accounts")
 async def api_import_accounts_create(
     request: Request,
+    user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
@@ -4296,7 +4297,10 @@ async def api_import_accounts_create(
         return refused
     known = _ledger_keys(user_ctx)
     try:
-        answer = await asyncio.to_thread(intake_ops.create_import_account, user_ctx, **body)
+        answer = await asyncio.to_thread(
+            intake_ops.create_import_account, user_ctx,
+            framework_config=_framework_config(request), user_id=user["username"], **body,
+        )
     except sqlite3.IntegrityError:
         # The uniqueness check and the insert race across processes.
         return _error(_DUPLICATE_IMPORT_ACCOUNT, 400, field="source_account")
@@ -4313,6 +4317,7 @@ async def api_import_accounts_create(
 async def api_import_accounts_update(
     account_id: int,
     request: Request,
+    user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
@@ -4335,7 +4340,8 @@ async def api_import_accounts_update(
     known = _ledger_keys(user_ctx)
     try:
         answer = await asyncio.to_thread(
-            intake_ops.update_import_account, user_ctx, account_id, **body,
+            intake_ops.update_import_account, user_ctx, account_id,
+            framework_config=_framework_config(request), user_id=user["username"], **body,
         )
     except sqlite3.IntegrityError:
         return _error(_DUPLICATE_IMPORT_ACCOUNT, 400, field="source_account")
