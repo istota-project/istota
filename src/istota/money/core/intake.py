@@ -4120,6 +4120,9 @@ class RebookResult:
     booked: int = 0
     # Per reason (`not_imported`, `before_start`, `after_end`), the rows skipped.
     skipped: dict[str, int] = field(default_factory=dict)
+    # Rows sent back to the model pass, and their batches, for the caller to queue.
+    pending: list[int] = field(default_factory=list)
+    pending_batches: list[int] = field(default_factory=list)
     booking: BookingResult = field(default_factory=BookingResult)
 
     def as_dict(self) -> dict:
@@ -4472,8 +4475,9 @@ def apply_source_changes(
     once flagged is not flagged again while its note stands (the user kept
     it, or removed it); a row back in a fetch loses the flag, the note and
     the count, and a row held as its replacement is released and booked. Last, rows waiting on an account that
-    now has an import account are booked (`rebook_unmapped`), which an
-    import-account save does too but may have left to the next sync.
+    now has an import account are classified again and booked
+    (`rebook_unmapped`), which an import-account save does too but may have
+    left to the next sync; their rows sent to the model are in `pending`.
     """
     ledgers = list(ledgers)
     categories = categories or {}
@@ -4615,11 +4619,28 @@ def apply_source_changes(
             accounts=accounts, categories=categories,
         )
     remapped = rebook_unmapped(
-        conn, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+        conn, ledgers=ledgers, routes=routes, accounts=accounts, rules=rules,
+        categories=categories, model_pass=model_pass,
     )
     result.remapped = remapped.as_dict()
+    result.pending = sorted(set(result.pending) | set(remapped.pending))
+    result.pending_batches = sorted(set(result.pending_batches) | set(remapped.pending_batches))
     merge_booking(result.booking, remapped.booking)
     return result
+
+
+def _same_classification(row: Mapping, columns: Mapping) -> bool:
+    """Whether reclassified `columns` book a stored row as it is booked now."""
+    return (
+        row["category_id"] == columns["category_id"]
+        and (row["payee"] or "") == (columns["payee"] or "")
+        and (row["notes"] or "") == (columns["notes"] or "")
+        and int(row["skip"]) == int(columns["skip"])
+        and set(_json_list(row["tags_json"])) == set(_json_list(columns["tags_json"]))
+        and set(_json_list(row["skip_ledgers_json"]))
+        == set(_json_list(columns["skip_ledgers_json"]))
+        and _json_object(row["book_json"]) == _json_object(columns["book_json"])
+    )
 
 
 def rebook_unmapped(
@@ -4628,46 +4649,96 @@ def rebook_unmapped(
     ledgers: Iterable[Any],
     routes: Sequence[dict],
     accounts: Sequence[dict],
+    rules: Sequence[rule_engine.CompiledRuleV2],
     categories: Mapping[int, Category] | None = None,
     source_accounts: Iterable[tuple[str, str]] | None = None,
+    model_pass: bool = False,
 ) -> RebookResult:
     """Book the stored rows that waited on an import account, now that it exists.
 
     Every row flagged `unmapped_account` whose `(source, source_account)` has
     an import account in `accounts` (only those in `source_accounts`, when
-    given) is planned again against it. One it takes loses the flag and is
-    booked. One it does not (disabled, before its `starts_on`, on or after its
-    `ends_on`) loses the flag too and takes the global skip as the user's
-    decision, so no rule rerun books it, with the reason in its review
-    detail. Rows on an account still unmapped keep waiting.
+    given) is planned again against it. One it takes loses the flag, is
+    classified again from `rules` with the ledger account the mapping now
+    gives it, as `apply_source_changes` classifies a row whose source changed
+    (a user's classification is kept), and is booked: the account's own tag
+    rule and any `ledger_account` condition could not match it while it
+    waited. With `model_pass` a row the model never answered and no firm rule
+    settles goes back to `pending`. A row the user accepted while it waited
+    keeps its acceptance when the classification comes out the same; when
+    it changes, the acceptance is cleared so the row is reviewed again. One
+    the account does not take (disabled,
+    before its `starts_on`, on or after its `ends_on`) loses the flag too and
+    takes the global skip as the user's decision, so no rule rerun books it,
+    with the reason in its review detail. Rows on an account still unmapped
+    keep waiting.
+
+    Rows are read and written inside one write transaction, so the
+    classifier, which re-reads a row before it writes its answer, cannot
+    land between the two.
     """
+    ledgers = list(ledgers)
+    categories = categories or {}
     by_key = _accounts_by_key(accounts)
+    ledger_accounts = ledger_accounts_by_key(routes, ledgers, accounts)
+    scoped_by_source: dict[str, list[rule_engine.CompiledRuleV2]] = {}
     wanted = None if source_accounts is None else {tuple(key) for key in source_accounts}
     result = RebookResult()
     touched: list[int] = []
+    pending: list[tuple[int, int]] = []
     now = _now()
     with _write_txn(conn):
         for found in conn.execute(
-            "SELECT id, source, source_account, txn_date, review_flags_json, review_detail_json"
-            f" FROM money_transactions WHERE {_FLAGGED_UNMAPPED} ORDER BY id"
+            f"SELECT * FROM money_transactions WHERE {_FLAGGED_UNMAPPED} ORDER BY id"
         ).fetchall():
             key = (found["source"], found["source_account"])
             account = by_key.get(key)
             if account is None or (wanted is not None and key not in wanted):
                 continue
-            flags = [flag for flag in _json_list(found["review_flags_json"])
-                     if flag != "unmapped_account"]
             detail = _json_object(found["review_detail_json"])
             detail.pop("unmapped_account", None)
             state = _range_state(account, found["txn_date"])
             if state is None:
+                sets: dict[str, Any] = {}
+                flags_json = found["review_flags_json"]
+                if found["class_method"] != "user":
+                    if found["source"] not in scoped_by_source:
+                        scoped_by_source[found["source"]] = rule_engine.rules_v2_in_scope(
+                            rules, found["source"],
+                        )
+                    sets = _reset_columns(
+                        dict(found), scoped_by_source[found["source"]], categories,
+                        _row_ledger_account(found, ledger_accounts),
+                    )
+                    if found["confirmed_at"] is not None:
+                        if _same_classification(found, sets):
+                            # The user accepted this classification; it stands as accepted.
+                            sets = {}
+                        else:
+                            # Their acceptance was of something else: back to Review.
+                            sets["confirmed_at"] = None
+                if sets:
+                    flags_json = sets["review_flags_json"]
+                    if (
+                        model_pass
+                        and wants_model(sets["class_method"], json.loads(sets["firm_slots_json"]))
+                        and not _json_object(found["model_json"])
+                    ):
+                        sets["model_state"] = "pending"
+                        pending.append((found["id"], found["batch_id"]))
+                sets["review_flags_json"] = json.dumps([
+                    flag for flag in _json_list(flags_json) if flag != "unmapped_account"
+                ])
+                sets["review_detail_json"] = json.dumps(detail)
+                assignments = ", ".join(f"{column} = ?" for column in sets)
                 conn.execute(
-                    "UPDATE money_transactions SET review_flags_json = ?, review_detail_json = ?,"
-                    " updated_at = ? WHERE id = ?",
-                    (json.dumps(flags), json.dumps(detail), now, found["id"]),
+                    f"UPDATE money_transactions SET {assignments}, updated_at = ? WHERE id = ?",
+                    (*sets.values(), now, found["id"]),
                 )
                 result.booked += 1
             else:
+                flags = [flag for flag in _json_list(found["review_flags_json"])
+                         if flag != "unmapped_account"]
                 detail["unmapped_account"] = {"skipped": state}
                 conn.execute(
                     "UPDATE money_transactions SET skip = 1, class_method = 'user',"
@@ -4678,14 +4749,22 @@ def rebook_unmapped(
                 )
                 _count(result.skipped, state)
             touched.append(found["id"])
+        result.pending = sorted(txn_id for txn_id, _batch in pending)
+        result.pending_batches = sorted({batch_id for _txn, batch_id in pending})
+        if result.pending_batches:
+            marks = ",".join("?" * len(result.pending_batches))
+            conn.execute(
+                f"UPDATE money_import_batches SET model_state = 'pending' WHERE id IN ({marks})",
+                result.pending_batches,
+            )
     if touched:
         result.booking = _sync(
             conn, touched, ledgers=ledgers, routes=routes, accounts=accounts,
             categories=categories,
         )
         logger.info(
-            "money_intake_rebooked_unmapped booked=%d skipped=%d",
-            result.booked, sum(result.skipped.values()),
+            "money_intake_rebooked_unmapped booked=%d skipped=%d pending=%d",
+            result.booked, sum(result.skipped.values()), len(result.pending),
         )
     return result
 
