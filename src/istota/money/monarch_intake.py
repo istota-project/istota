@@ -539,20 +539,65 @@ def _profile_ledgers(ctx, monarch) -> tuple[dict[str, str], list[dict]]:
     return adopts, problems
 
 
-def _include_tags(monarch) -> tuple[list[str], list[dict]]:
-    tags: dict[str, str] = {}
+def _include_rules(monarch, routes: list[dict]) -> tuple[list[dict], list[dict]]:
+    """One rule per Monarch include tag, adding the route tag of each profile
+    ledger that includes it (`{tag, adds}`), and a notice per profile with no
+    include tag. A profile ledger that takes everything needs no tag, so a
+    Monarch tag only such profiles include gets no rule.
+    """
+    route_tags = {
+        route["ledger"]: route["tag"] for route in routes if route["takes"] == "tagged"
+    }
+    rules: dict[str, dict] = {}
     notices = []
     for profile in monarch.profiles:
-        if not profile.tags.include:
+        ledger = profile.ledger.lower()
+        route_tag = route_tags.get(ledger)
+        if not profile.tags.include and route_tag:
             notices.append({
                 "kind": "no_include_tag", "profile": profile.name,
                 "message": f"the Monarch profile {profile.name} has no include tag: after the "
-                           f"switch {profile.ledger.lower()} takes only rows tagged "
-                           f"#{config_store.BUSINESS_TAG}",
+                           f"switch {ledger} takes only rows tagged #{route_tag}",
             })
         for tag in profile.tags.include:
-            tags.setdefault(tag.casefold(), tag)
-    return list(tags.values()), notices
+            rule = rules.setdefault(tag.casefold(), {"tag": tag, "adds": []})
+            if route_tag and route_tag not in rule["adds"]:
+                rule["adds"].append(route_tag)
+    return [rule for rule in rules.values() if rule["adds"]], notices
+
+
+def _route_problems(routes: list[dict], adopts: dict[str, str], archived) -> list[dict]:
+    return [{
+        "precondition": "profiles",
+        "message": f"the ledgers {' and '.join(ledgers)} would all take rows tagged #{tag}; "
+                   "give each profile's ledger a route on a tag of its own first",
+        "ledgers": ledgers,
+    } for tag, ledgers in config_store.switch_tag_collisions(routes, adopts, archived)]
+
+
+_CHANGE_LABELS = {
+    "takes": "takes", "tag": "tag", "default_contra": "default contra",
+    "hold_model_routing": "holding model-routed rows",
+}
+
+
+def _change_value(field: str, value) -> str:
+    if field == "tag":
+        return f"#{value}" if value else "no tag"
+    if field == "hold_model_routing":
+        return "on" if value else "off"
+    return str(value) if value else "none"
+
+
+def _route_notices(routes: list[dict]) -> list[dict]:
+    return [{
+        "kind": "route_changed", "ledger": route["ledger"], "changes": route["changes"],
+        "message": f"the switch changes the {route['ledger']} route: " + "; ".join(
+            f"{_CHANGE_LABELS[c['field']]} {_change_value(c['field'], c['before'])} "
+            f"becomes {_change_value(c['field'], c['after'])}"
+            for c in route["changes"]
+        ),
+    } for route in routes if route["changes"]]
 
 
 def _planned_settings(settings: list[dict], routes: list[dict], monarch) -> list[dict]:
@@ -657,9 +702,6 @@ def switch_to_store(
                        "first (ids " + ", ".join(str(r["id"]) for r in ledgerless) + ")",
             "rule_ids": [rule["id"] for rule in ledgerless],
         })
-    include_tags, include_notices = _include_tags(monarch)
-    notices.extend(include_notices)
-
     routes: list[dict] = []
     if household is not None:
         routes = config_store.monarch_switch_routes(
@@ -667,12 +709,18 @@ def switch_to_store(
             default_contras={p.ledger.lower(): p.sync.default_account for p in monarch.profiles},
             cutover=cutover,
         )
+        problems.extend(_route_problems(
+            routes, adopts, config_store.archived_ledgers(ctx.db_path),
+        ))
+        notices.extend(_route_notices(routes))
+    include_rules, include_notices = _include_rules(monarch, routes)
+    notices.extend(include_notices)
 
     if dry_run:
         return _switch_preview(
             ctx, monarch=monarch, settings=settings, routes=routes, payloads=payloads,
             cutover=cutover, household=household, problems=problems, notices=notices,
-            accounts=accounts, include_tags=include_tags, ledgerless=ledgerless,
+            accounts=accounts, include_rules=include_rules, ledgerless=ledgerless,
             rescope_ledger=rescope_ledger,
         )
     if problems:
@@ -681,7 +729,7 @@ def switch_to_store(
     with intake_ops.import_lock(ctx.db_path):
         written = config_store.apply_monarch_switch(
             ctx.db_path, routes=routes, adopts=adopts, known_ledgers=names,
-            include_tags=include_tags,
+            include_rules=include_rules,
             rescope=[{"id": r["id"], "updated_at": r["updated_at"]} for r in ledgerless],
             rescope_ledger=rescope_ledger,
         )
@@ -709,7 +757,7 @@ def switch_to_store(
 
 def _switch_preview(
     ctx, *, monarch, settings, routes, payloads, cutover, household, problems, notices,
-    accounts, include_tags, ledgerless, rescope_ledger,
+    accounts, include_rules, ledgerless, rescope_ledger,
 ) -> dict:
     config = intake_ops.load_config(ctx)
     planned = _planned_settings(settings, routes, monarch) if routes else config["routes"]
@@ -727,7 +775,7 @@ def _switch_preview(
         "status": "ok", "dry_run": True, "ready": not problems, "problems": problems,
         "notices": notices, "cutover": cutover, "household": household,
         "intake_mode": "store", "routes": routes, "accounts": accounts,
-        "include_rules": [{"tag": tag} for tag in include_tags],
+        "include_rules": include_rules,
         "rescope": [
             {"id": rule["id"], "name": rule["name"], "ledger": rescope_ledger}
             for rule in ledgerless

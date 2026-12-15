@@ -847,6 +847,188 @@ class TestSwitchApply:
         assert config_store.monarch_intake_mode(db_path) == "profiles"
 
 
+CONSULTING_TAG = "Consulting Work"
+
+
+def consulting_profile(db_path):
+    config_store.upsert_monarch_profile(
+        db_path, "consulting", ledger="consulting",
+        default_account="Assets:Consulting:Checking",
+    )
+    config_store.add_tag_filter(db_path, "consulting", "include", CONSULTING_TAG)
+
+
+def include_rules(db_path):
+    return {
+        rule["conditions"][0]["value"]: rule["actions"]
+        for rule in config_store.list_transaction_rules(db_path, source=MONARCH)
+        if rule["origin"] == "migrated" and rule["conditions"][0]["field"] == "tag"
+    }
+
+
+def set_routes(db_path, routes, known=("household", "studio", "consulting")):
+    tags = sorted({r["tag"] for r in routes if r.get("tag")})
+    if tags:
+        config_store.ensure_tags(db_path, tags)
+    config_store.replace_ledger_routes(db_path, routes, known_ledgers=list(known))
+
+
+class TestSwitchRouteTags:
+    """ISSUE-1307: each adopted ledger takes a tag of its own, a tagged route
+    already there keeps its tag, contra and hold, and the dry run says which
+    routes the switch changes."""
+
+    @pytest.fixture
+    def three(self, db_path):
+        studio_profile(db_path)
+        consulting_profile(db_path)
+        map_card(db_path)
+        return make_ctx(db_path, ledgers=ledgers(db_path, ("Household", "Studio", "Consulting")))
+
+    def test_two_profiles_book_into_their_own_ledgers_only(self, three, db_path):
+        result = switch(three, [payload("m-1")], cutover=days_ago(10))
+        assert result["status"] == "ok"
+        routes = routes_by_ledger(db_path)
+        tags = {ledger: routes[ledger]["tag"] for ledger in ("studio", "consulting")}
+        assert {routes[ledger]["takes"] for ledger in tags} == {"tagged"}
+        # The first profile ledger takes the business tag, the other its own name.
+        assert sorted(tags.values()) == ["business", "studio"]
+        rules = include_rules(db_path)
+        assert rules[INCLUDE_TAG] == [{"type": "tags", "add": [tags["studio"]]}]
+        assert rules[CONSULTING_TAG] == [{"type": "tags", "add": [tags["consulting"]]}]
+
+        sync(three, [
+            payload("m-studio", amount=-30.0, merchant="Sample Software Co",
+                    tags=[INCLUDE_TAG], when=days_ago(3)),
+            payload("m-consult", amount=-12.0, merchant="Sample Print Shop",
+                    tags=[CONSULTING_TAG], when=days_ago(3)),
+        ])
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        states = bookings(db_path)
+        assert {ledger for (tid, ledger) in states if tid == ids["m-studio"]} == {
+            "household", "studio",
+        }
+        assert {ledger for (tid, ledger) in states if tid == ids["m-consult"]} == {
+            "household", "consulting",
+        }
+
+    def test_a_tagged_route_keeps_its_tag_contra_and_hold(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        set_routes(db_path, [
+            {"ledger": "studio", "takes": "tagged", "tag": "studio",
+             "default_contra": "Assets:X", "hold_model_routing": False},
+        ], known=("household", "studio"))
+        ctx = make_ctx(db_path)
+        dry = switch(ctx, [payload("m-1")], dry_run=True)
+        assert dry["ready"] is True, dry["problems"]
+        planned = {r["ledger"]: r for r in dry["routes"]}
+        assert (planned["studio"]["tag"], planned["studio"]["default_contra"],
+                planned["studio"]["hold_model_routing"]) == ("studio", "Assets:X", False)
+        assert planned["studio"]["changes"] == []
+        assert dry["include_rules"] == [{"tag": INCLUDE_TAG, "adds": ["studio"]}]
+        assert "route_changed" not in [n["kind"] for n in dry["notices"]]
+
+        switch(ctx, [payload("m-1")])
+        studio = routes_by_ledger(db_path)["studio"]
+        assert (studio["takes"], studio["tag"], studio["default_contra"],
+                studio["hold_model_routing"]) == ("tagged", "studio", "Assets:X", False)
+        assert include_rules(db_path)[INCLUDE_TAG] == [{"type": "tags", "add": ["studio"]}]
+
+    def test_the_dry_run_names_a_route_it_changes(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        set_routes(db_path, [
+            {"ledger": "studio", "takes": "all", "default_contra": "Assets:X"},
+        ], known=("household", "studio"))
+        dry = switch(make_ctx(db_path), [payload("m-1")], dry_run=True)
+        planned = {r["ledger"]: r for r in dry["routes"]}
+        assert {c["field"] for c in planned["studio"]["changes"]} == {
+            "takes", "tag", "default_contra",
+        }
+        (notice,) = [n for n in dry["notices"] if n["kind"] == "route_changed"]
+        assert notice["ledger"] == "studio"
+        assert "#business" in notice["message"]
+
+    def test_the_no_include_tag_notice_names_the_routes_tag(self, db_path):
+        config_store.upsert_monarch_profile(
+            db_path, "studio", ledger="studio", default_account="Assets:Studio:Checking",
+        )
+        map_card(db_path)
+        set_routes(db_path, [
+            {"ledger": "studio", "takes": "tagged", "tag": "studio",
+             "default_contra": "Assets:X"},
+        ], known=("household", "studio"))
+        dry = switch(make_ctx(db_path), [payload("m-1")], dry_run=True)
+        (notice,) = [n for n in dry["notices"] if n["kind"] == "no_include_tag"]
+        assert "#studio" in notice["message"]
+
+    @staticmethod
+    def _tags(stored, adopts, household="household"):
+        routes = config_store.monarch_switch_routes(
+            stored, household=household, adopts=adopts,
+            default_contras={ledger: "Assets:X" for ledger in adopts}, cutover=days_ago(1),
+        )
+        return {r["ledger"]: r["tag"] for r in routes if r["takes"] == "tagged"}
+
+    def test_a_ledger_named_business_keeps_the_business_tag(self):
+        tags = self._tags([], {"studio": "Studio", "business": "Business"})
+        assert tags == {"studio": "studio", "business": "business"}
+
+    def test_a_default_tag_another_route_takes_gets_a_number(self):
+        stored = [{"ledger": "other", "takes": "tagged", "tag": "consulting",
+                   "default_contra": "Assets:O", "hold_model_routing": True,
+                   "books_from": None, "adopts_profile": "", "archived_at": None}]
+        tags = self._tags(stored, {"studio": "Studio", "consulting": "Consulting"})
+        assert tags == {"other": "consulting", "studio": "business",
+                        "consulting": "consulting-2"}
+        assert config_store.switch_tag_collisions(
+            [{"ledger": k, "takes": "tagged", "tag": v} for k, v in tags.items()],
+            {"studio": "Studio", "consulting": "Consulting"},
+        ) == []
+
+    def test_a_ledger_name_that_is_no_tag_is_made_one(self, db_path):
+        """A ledger found by its file's stem may hold a space."""
+        studio_profile(db_path)
+        studio_profile(db_path, name="workshop", ledger="studio llc")
+        map_card(db_path)
+        ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Household", "Studio", "Studio LLC")))
+        dry = switch(ctx, [payload("m-1")], dry_run=True)
+        assert dry["ready"] is True, dry["problems"]
+        planned = {r["ledger"]: r["tag"] for r in dry["routes"] if r["takes"] == "tagged"}
+        assert sorted(planned.values()) == ["business", "studio-llc"]
+        assert switch(ctx, [payload("m-1")])["status"] == "ok"
+        assert routes_by_ledger(db_path)["studio llc"]["tag"] == planned["studio llc"]
+
+    def test_an_archived_route_on_the_same_tag_is_no_collision(self):
+        routes = [{"ledger": "old", "takes": "tagged", "tag": "studio"},
+                  {"ledger": "studio", "takes": "tagged", "tag": "studio"}]
+        adopts = {"studio": "Studio"}
+        assert config_store.switch_tag_collisions(routes, adopts) != []
+        assert config_store.switch_tag_collisions(routes, adopts, {"old"}) == []
+
+    def test_a_profile_on_the_household_ledger_writes_no_include_rule(self, db_path):
+        studio_profile(db_path, name="home", ledger="household")
+        map_card(db_path)
+        dry = switch(make_ctx(db_path), [payload("m-1")], dry_run=True)
+        assert dry["include_rules"] == []
+
+    def test_two_adopted_ledgers_on_one_tag_are_refused(self, three, db_path):
+        set_routes(db_path, [
+            {"ledger": "studio", "takes": "tagged", "tag": "work",
+             "default_contra": "Assets:X"},
+            {"ledger": "consulting", "takes": "tagged", "tag": "work",
+             "default_contra": "Assets:Y"},
+        ])
+        dry = switch(three, [payload("m-1")], dry_run=True)
+        (problem,) = [p for p in dry["problems"] if p["precondition"] == "profiles"]
+        assert "studio" in problem["message"] and "consulting" in problem["message"]
+        assert "#work" in problem["message"]
+        with pytest.raises(config_store.SwitchRefused):
+            switch(three, [payload("m-1")])
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
+
+
 # -----------------------------------------------------------------------------
 # ISSUE-1288: store rows carry Monarch's account id, not its display name
 # -----------------------------------------------------------------------------

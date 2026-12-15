@@ -2522,6 +2522,13 @@ export interface SwitchAccountProposal {
   ready: boolean;
 }
 
+/** One field of a route the user set that the switch changes. */
+export interface SwitchRouteChange {
+  field: 'takes' | 'tag' | 'default_contra' | 'hold_model_routing';
+  before: string | boolean;
+  after: string | boolean;
+}
+
 export interface SwitchRoute {
   ledger: string;
   takes: LedgerTakes;
@@ -2530,6 +2537,8 @@ export interface SwitchRoute {
   hold_model_routing: boolean;
   books_from: string | null;
   adopts_profile: string;
+  /** Empty for a ledger whose route the user had not set, or one left as it was. */
+  changes: SwitchRouteChange[];
 }
 
 export interface SwitchPlan {
@@ -2542,7 +2551,8 @@ export interface SwitchPlan {
   household: string | null;
   routes: SwitchRoute[];
   accounts: SwitchAccountProposal[];
-  include_rules: { tag: string }[];
+  /** A Monarch include tag and the route tags of the ledgers it books into. */
+  include_rules: { tag: string; adds: string[] }[];
   rescope: { id: number; name: string; ledger: string }[];
   first_sync: { fetched: number; counts?: Record<string, number> };
   resync: { rows: number };
