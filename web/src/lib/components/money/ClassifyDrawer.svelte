@@ -343,6 +343,13 @@
       {/each}
     </div>
 
+    {#if row.model?.reason}
+      <div class="vstack model-reason" role="group" aria-label="Classifier">
+        <span class="caption">Classifier</span>
+        <p class="description">{row.model.reason}</p>
+      </div>
+    {/if}
+
     <Field label="Payee" optional wide error={errors.payee}>
       <Input
         bind:value={draft.value.payee}
@@ -514,6 +521,15 @@
 
   .present {
     --hstack-gap: var(--space-2);
+  }
+
+  .model-reason {
+    --vstack-gap: var(--space-1);
+  }
+
+  .model-reason p {
+    margin: 0;
+    max-width: none;
   }
 
   .result {

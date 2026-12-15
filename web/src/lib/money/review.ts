@@ -1,6 +1,7 @@
 import type {
   BookingReason,
   BookingState,
+  Category,
   ImportedBooking,
   ImportedTransaction,
   LedgerEntryDifference,
@@ -54,7 +55,7 @@ export const REVIEW_GROUPS: { key: ReviewGroupKey; title: string; note: string }
   {
     key: 'held',
     title: 'Held for a ledger',
-    note: 'These wait before booking into a ledger, or are in one it would not take them into now. Book into books or keeps them there; Leave out takes them out of it for good.',
+    note: 'These wait before booking into a ledger, or are in one it would not take them into now. Accept books or keeps them there; Leave out takes them out of it for good.',
   },
   {
     key: 'model_unsure',
@@ -135,6 +136,38 @@ export function classificationChips(row: ImportedTransaction): string[] {
   chips.push(row.category_label ?? 'No category');
   for (const tag of row.tags) chips.push(`#${tag}`);
   return chips;
+}
+
+/** Where a row's category lists its transactions: a ledger account and a year. */
+export interface CategoryLink {
+  ledger: string;
+  account: string;
+  year: number;
+}
+
+/**
+ * The ledger account a row's category books to, for a link to its other
+ * transactions that year. The account a booking actually wrote is the
+ * truth, the household ledger's first; a hand-edited entry is not followed,
+ * since it may no longer be the category. With nothing booked, the
+ * category's own account in the household ledger. Null for a row with no
+ * category or left out.
+ */
+export function categoryLink(
+  row: ImportedTransaction,
+  categories: Pick<Category, 'id' | 'account' | 'ledger_accounts'>[],
+  household: string,
+): CategoryLink | null {
+  if (row.skip || row.category_id === null) return null;
+  const year = Number(row.date.slice(0, 4));
+  const booked = row.bookings.filter((b) => b.state === 'booked' && b.posting_account);
+  const pick = booked.find((b) => b.ledger === household) ?? booked[0];
+  if (pick?.posting_account) return { ledger: pick.ledger, account: pick.posting_account, year };
+  if (!household) return null;
+  const category = categories.find((c) => c.id === row.category_id);
+  if (!category) return null;
+  const account = category.ledger_accounts[household.toLowerCase()] ?? category.account;
+  return account ? { ledger: household, account, year } : null;
 }
 
 export function bookingLedgers(row: ImportedTransaction, state: BookingState): string[] {
@@ -285,19 +318,28 @@ export function resetLine(item: ResetPreviewLedger): string {
   }
 }
 
-/** Only the classifier's hold is released by Accept; the others need Book into. */
+/**
+ * Only the classifier's hold is released by the accept call; the others need
+ * a book-into, which the page's Accept sends first (`heldLedgers`).
+ */
 export function acceptBooks(booking: ImportedBooking): boolean {
   return booking.reason === 'model_tag' || booking.reason === '';
 }
 
 /**
  * The ledgers the given rows are held for, each with the ids held there:
- * what the bulk Book into and Leave out act on.
+ * what the bulk Leave out acts on. `beyond_accept` keeps only the holds
+ * Accept does not release, which Accept books into first, so the one Accept
+ * books a row where its held line says it goes.
  */
-export function heldLedgers(rows: ImportedTransaction[]): { ledger: string; ids: number[] }[] {
+export function heldLedgers(
+  rows: ImportedTransaction[],
+  which: 'all' | 'beyond_accept' = 'all',
+): { ledger: string; ids: number[] }[] {
   const byLedger = new Map<string, number[]>();
   for (const row of rows) {
     for (const b of heldBookings(row)) {
+      if (which === 'beyond_accept' && acceptBooks(b)) continue;
       const ids = byLedger.get(b.ledger) ?? [];
       ids.push(row.id);
       byLedger.set(b.ledger, ids);

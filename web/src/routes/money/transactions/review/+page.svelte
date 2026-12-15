@@ -37,7 +37,7 @@
     otherLedgerNames,
     unmappedSourceAccounts,
   } from '$lib/money/importAccounts';
-  import { resetLine } from '$lib/money/review';
+  import { categoryLink, heldLedgers, resetLine } from '$lib/money/review';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import ReviewList from '$lib/components/money/ReviewList.svelte';
   import RuleFromRow from '$lib/components/money/RuleFromRow.svelte';
@@ -72,6 +72,17 @@
 
   const unmapped = $derived(unmappedSourceAccounts(rows));
   const categoryKinds = $derived(Object.fromEntries(categories.map((c) => [c.id, c.kind])));
+
+  function categoryHref(row: ImportedTransaction): string | null {
+    const link = categoryLink(row, categories, household);
+    if (!link) return null;
+    const query = new URLSearchParams({
+      ledger: link.ledger,
+      account: link.account,
+      year: String(link.year),
+    });
+    return `${base}/money/transactions/?${query}`;
+  }
   const household = $derived(householdLedger(ledgerSettings));
   const otherLedgers = $derived(otherLedgerNames(ledgerSettings, household));
 
@@ -194,13 +205,33 @@
     await load();
   }
 
+  /**
+   * Accept books a held row where its line says it goes: accept releases
+   * only the classifier's hold, so the rows held for another reason are
+   * booked into those ledgers first, then everything is accepted.
+   */
   function accept(ids: number[]) {
     if (ids.length === 0) return;
     const [first] = ids;
     const n = ids.length;
+    const holds = heldLedgers(
+      rows.filter((r) => ids.includes(r.id)),
+      'beyond_accept',
+    );
     void run(
       ids,
-      async () => (await acceptImportedTransactions(first, n > 1 ? ids : undefined)).booking,
+      async () => {
+        for (const held of holds) {
+          const [one, ...rest] = held.ids;
+          const booked = await bookImportedInto(
+            one,
+            held.ledger,
+            rest.length > 0 ? rest : undefined,
+          );
+          warnRefused(booked.booking);
+        }
+        return (await acceptImportedTransactions(first, n > 1 ? ids : undefined)).booking;
+      },
       `Accepted ${n} ${n === 1 ? 'transaction' : 'transactions'}`,
     );
     selected = [];
@@ -222,18 +253,6 @@
 
   function plural(n: number): string {
     return `${n} ${n === 1 ? 'transaction' : 'transactions'}`;
-  }
-
-  function bookInto(ids: number[], ledger: string) {
-    if (ids.length === 0) return;
-    const [first, ...rest] = ids;
-    void run(
-      ids,
-      async () =>
-        (await bookImportedInto(first, ledger, rest.length > 0 ? rest : undefined)).booking,
-      `Booked ${plural(ids.length)} into ${ledger}`,
-    );
-    selected = selected.filter((id) => !ids.includes(id));
   }
 
   function leaveOut(ids: number[], ledger: string) {
@@ -383,6 +402,7 @@
       {rows}
       {busy}
       {categoryKinds}
+      {categoryHref}
       {tags}
       bind:selected
       onAccept={accept}
@@ -390,7 +410,6 @@
       onRule={openRule}
       onDuplicate={decide}
       onReset={reset}
-      onBookInto={bookInto}
       onLeaveOut={leaveOut}
       onRemove={remove}
     >
@@ -492,6 +511,15 @@
 
   .unmapped {
     --vstack-gap: var(--space-2);
+  }
+
+  /* On a phone the mapping form has no border of its own; a rule parts it
+     from the account's rows. */
+  @media (max-width: 640px) {
+    .unmapped {
+      padding-bottom: var(--space-3);
+      border-bottom: 1px solid var(--border-subtle);
+    }
   }
 
   .reset-body {

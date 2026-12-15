@@ -73,7 +73,6 @@ const handlers = {
   onRule: vi.fn(),
   onDuplicate: vi.fn(),
   onReset: vi.fn(),
-  onBookInto: vi.fn(),
   onLeaveOut: vi.fn(),
   onRemove: vi.fn(),
 };
@@ -129,6 +128,14 @@ const MONARCH_ROWS = [
     description: 'SKYLINE AIR 2231',
     review_flags: ['unmapped_account'],
     bookings: [],
+    model: {
+      category_id: 2,
+      tags: [],
+      payee: null,
+      keyword: null,
+      confidence: 0.9,
+      reason: 'An airline fare on a travel card',
+    },
   }),
   importedRow({
     id: 14,
@@ -196,13 +203,17 @@ describe('ReviewList', () => {
     // Accept books a classifier's hold, so Accept stays the row's button.
     expect(within(heldGroup).getByRole('button', { name: 'Accept' })).toBeTruthy();
     expect(within(heldGroup).queryByRole('button', { name: 'Book into studio' })).toBeNull();
-    expect(within(section('Classified by the classifier')).getByText('A cafe name')).toBeTruthy();
+    expect(
+      within(section('Classified by the classifier')).getByLabelText(
+        "Classifier's note on BLUE HERON CAFE 12",
+      ),
+    ).toBeTruthy();
     expect(
       within(section('Edited in the ledger')).getByText('Edited in main by hand.'),
     ).toBeTruthy();
   });
 
-  it('shows the category as one chip with its last segment, tags and the source category', () => {
+  it('shows the category by its last segment, its tags and the source category', () => {
     const rows = [
       importedRow({
         id: 31,
@@ -352,14 +363,61 @@ describe('ReviewList', () => {
     render(ReviewList, { rows: MONARCH_ROWS, ...handlers });
     const unmapped = section('Unmapped account');
     expect(within(unmapped).getByText('Example Travel Card')).toBeTruthy();
-    // The row's only control is its menu.
+    // No decision: the row has its classifier note and its menu, nothing else.
     expect(
       within(unmapped)
         .getAllByRole('button')
         .map((b) => b.getAttribute('aria-label')),
-    ).toEqual(['More for SKYLINE AIR 2231']);
+    ).toEqual(["Classifier's note on SKYLINE AIR 2231", 'More for SKYLINE AIR 2231']);
     expect(screen.queryByLabelText('Select SKYLINE AIR 2231')).toBeNull();
     expect(await menuItems('SKYLINE AIR 2231')).not.toContain('Accept');
+  });
+
+  it('lays out a group with no checkboxes without the pick column, and a row with no button without its line', () => {
+    render(ReviewList, { rows: [...ROWS, ...MONARCH_ROWS], ...handlers });
+    const table = (name: string) => section(name).querySelector('table') as HTMLElement;
+    expect(table('Unmapped account').classList.contains('no-pick')).toBe(true);
+    expect(table('Possible duplicates').classList.contains('no-pick')).toBe(true);
+    expect(table('Classified by the classifier').classList.contains('no-pick')).toBe(false);
+    expect(table('Held for a ledger').classList.contains('no-pick')).toBe(false);
+
+    const row = (description: string) =>
+      screen.getAllByText(description)[0].closest('tr') as HTMLElement;
+    // The menu has its own cell, so a phone can put it beside the amount.
+    const menu = screen.getByLabelText('More for SKYLINE AIR 2231');
+    expect(menu.closest('td')?.classList.contains('col-menu')).toBe(true);
+    expect(row('SKYLINE AIR 2231').classList.contains('no-primary')).toBe(true);
+    const accept = within(row('BLUE HERON CAFE 12')).getByRole('button', { name: 'Accept' });
+    expect(accept.closest('td')?.classList.contains('col-act')).toBe(true);
+    expect(row('BLUE HERON CAFE 12').classList.contains('no-primary')).toBe(false);
+  });
+
+  it("keeps the classifier's note behind its button until it is asked for", async () => {
+    render(ReviewList, { rows: [...ROWS, ...MONARCH_ROWS], ...handlers });
+    const unmapped = section('Unmapped account');
+    const note = within(unmapped).getByLabelText("Classifier's note on SKYLINE AIR 2231");
+    expect(note.getAttribute('aria-expanded')).toBe('false');
+    expect(within(unmapped).queryByText('An airline fare on a travel card')).toBeNull();
+
+    await fireEvent.click(note);
+    expect(note.getAttribute('aria-expanded')).toBe('true');
+    expect(within(unmapped).getByText('An airline fare on a travel card')).toBeTruthy();
+    // One row's note opens alone.
+    expect(screen.queryByText('A cafe name')).toBeNull();
+
+    await fireEvent.click(note);
+    expect(within(unmapped).queryByText('An airline fare on a travel card')).toBeNull();
+    // A row the classifier never answered has no note to open.
+    expect(screen.queryByLabelText("Classifier's note on MERIDIAN MARKET")).toBeNull();
+  });
+
+  it('draws the category as text and the tags as the only pills beside it', () => {
+    render(ReviewList, { rows: ROWS, tags: REVIEW_TAGS, ...handlers });
+    const held = section('Held for a ledger');
+    const tag = within(held).getByText('#business');
+    const category = tag.closest('.cat-line')?.querySelector('.category');
+    expect(category?.classList.contains('badge')).toBe(false);
+    expect(tag.classList.contains('badge')).toBe(true);
   });
 
   it('says what Monarch changed and why the ledger is left to the user', () => {
@@ -372,31 +430,30 @@ describe('ReviewList', () => {
     expect(within(changed).getByText('Monarch: Food & Dining › Groceries')).toBeTruthy();
   });
 
-  it('books a held row into its ledger or leaves it out, one or several at a time', async () => {
+  it('accepts a held row with the one Accept, or leaves it out, one or several at a time', async () => {
     render(ReviewList, { rows: MONARCH_ROWS, ...handlers });
     const heldGroup = section('Held for a ledger');
     expect(
       within(heldGroup).getAllByText(/Held for studio: dated just before studio's cutover/),
     ).toHaveLength(2);
-    // Accept would not release this hold, so Book into is the button and Accept is in the menu.
-    expect(within(heldGroup).queryByRole('button', { name: 'Accept' })).toBeNull();
-    await fireEvent.click(
-      within(heldGroup).getAllByRole('button', { name: 'Book into studio' })[0],
-    );
-    expect(handlers.onBookInto).toHaveBeenCalledWith([15], 'studio');
+    // The line says where it goes; Accept is the one button, and nothing offers Book into.
+    expect(within(heldGroup).queryByRole('button', { name: 'Book into studio' })).toBeNull();
+    await fireEvent.click(within(heldGroup).getAllByRole('button', { name: 'Accept' })[0]);
+    expect(handlers.onAccept).toHaveBeenCalledWith([15]);
+    expect(await menuItems('TALLY CLOUD HOSTING 61')).not.toContain('Book into studio');
     await pick('TALLY CLOUD HOSTING 61', 'Leave out of studio');
     expect(handlers.onLeaveOut).toHaveBeenCalledWith([16], 'studio');
-    await pick('TALLY CLOUD HOSTING 61', 'Accept');
-    expect(handlers.onAccept).toHaveBeenCalledWith([16]);
     await fireEvent.click(screen.getByLabelText('Select NIMBUS DESIGN TOOLS 0041'));
     await fireEvent.click(screen.getByLabelText('Select TALLY CLOUD HOSTING 61'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Book 2 into studio' }));
-    expect(handlers.onBookInto).toHaveBeenLastCalledWith([15, 16], 'studio');
+    expect(screen.queryByRole('button', { name: 'Book 2 into studio' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Accept 2' }));
+    expect(handlers.onAccept).toHaveBeenLastCalledWith([15, 16]);
+    // The page clears the selection once an action lands; here it stays.
     await fireEvent.click(screen.getByRole('button', { name: 'Leave 2 out of studio' }));
     expect(handlers.onLeaveOut).toHaveBeenLastCalledWith([15, 16], 'studio');
   });
 
-  it('offers Keep in or Leave out for an entry booked before the cutover', async () => {
+  it('offers Accept or Leave out for an entry booked before the cutover', async () => {
     const booked = importedRow({
       id: 21,
       description: 'EXAMPLE HOSTING 9',
@@ -419,10 +476,9 @@ describe('ReviewList', () => {
     expect(
       within(heldGroup).getByText("Booked in studio, though dated before studio's cutover."),
     ).toBeTruthy();
-    await fireEvent.click(within(heldGroup).getByRole('button', { name: 'Keep in studio' }));
-    expect(handlers.onBookInto).toHaveBeenLastCalledWith([21], 'studio');
+    await fireEvent.click(within(heldGroup).getByRole('button', { name: 'Accept' }));
+    expect(handlers.onAccept).toHaveBeenLastCalledWith([21]);
     expect(await menuItems('EXAMPLE HOSTING 9')).toEqual([
-      'Accept',
       'Leave out of studio',
       'Change category…',
       'Always do this…',

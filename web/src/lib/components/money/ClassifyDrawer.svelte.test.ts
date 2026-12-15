@@ -101,6 +101,35 @@ async function pickCategory(dialog: HTMLElement, typed: string, option: string) 
 const optionNames = () => screen.getAllByRole('option').map((o) => (o.textContent ?? '').trim());
 
 describe('ClassifyDrawer', () => {
+  it("shows the classifier's reason in full, which a phone's review list cuts short", () => {
+    const reason = 'A code hosting subscription, matching Software; the business tag applies.';
+    render(ClassifyDrawer, {
+      transaction: importedRow({
+        ...ROW,
+        model: {
+          category_id: 12,
+          tags: [],
+          payee: null,
+          keyword: null,
+          confidence: 0.8,
+          reason,
+        },
+      }),
+      categories: REVIEW_CATEGORIES,
+      tags: REVIEW_TAGS,
+      ledgers: ['Main'],
+      onSaved,
+      onCancel,
+    });
+    const dialog = screen.getByRole('dialog', { name: 'Classify transaction' });
+    expect(within(dialog).getByText(reason)).toBeTruthy();
+  });
+
+  it('shows no classifier line for a row the classifier never answered', () => {
+    const dialog = mount();
+    expect(within(dialog).queryByText(/^Classifier/)).toBeNull();
+  });
+
   it('says which ledgers the transaction is in now, and follows a Book into', async () => {
     const studio = (state: 'excluded' | 'booked') => ({
       ledger: 'studio',

@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Review is easier to read and act on, on a phone and on a desktop.** A held row has one Accept button that books it into the ledger its line names, with Leave out in the menu. The classifier's reason waits behind a note button, the category links to that account's transactions, and the mapping form for an unmapped account no longer sits in a card inside a card on a phone. On a narrow desktop window the table scrolls sideways.
 - **Finishing or abandoning an assignment leaves nothing in the bell.** Your own completion adds nothing to the count, and its unread progress reports close with it, as does a report from a wake still running when you abandon it; the badge updates as soon as you act on the assignment's page instead of on the next poll.
 - **A notification with many buttons fits on a phone.** The assignment notice's five buttons wrap onto further rows inside the window instead of squeezing their labels over several lines and spilling past its left edge.
 - **CSV and TSV tables in the file viewer use one text size on a phone.** Longer cells, most often the ones written in quotes, were drawn larger than the rest of the table. Every cell now keeps the table's smaller size.

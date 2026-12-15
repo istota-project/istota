@@ -173,7 +173,7 @@ describe('Review page', () => {
     expect(screen.getByText('2 to review')).toBeTruthy();
   });
 
-  it('colours the category chip by the kind of the category it names', async () => {
+  it('colours the category by the kind of the category it names', async () => {
     const PAY = importedRow({
       id: 8,
       description: 'EXAMPLE PAYROLL',
@@ -188,6 +188,14 @@ describe('Review page', () => {
     // The categories load beside the rows, so the colour may land a tick later.
     await waitFor(() => expect(salary.classList.contains('tone-income')).toBe(true));
     expect(screen.getByText('Groceries').classList.contains('tone-expense')).toBe(true);
+  });
+
+  it("links a category to its account's transactions in the ledger the row booked to", async () => {
+    render(Page);
+    const link = (await screen.findByText('Groceries')).closest('a');
+    expect(link?.getAttribute('href')).toBe(
+      '/istota/money/transactions/?ledger=main&account=Expenses%3AFood%3AGroceries&year=2026',
+    );
   });
 
   it('accepts a row and reads the queue again, which drops it', async () => {
@@ -303,21 +311,47 @@ describe('Review page', () => {
     );
   });
 
-  it('books a held row into its ledger', async () => {
+  it('accepts a row held before the cutover by booking it into its ledger first', async () => {
     vi.mocked(getImportedTransactions).mockResolvedValue(listing([HELD]));
     vi.mocked(bookImportedInto).mockResolvedValue({
       status: 'ok',
       transactions: [HELD],
       booking: { ...NO_BOOKING, appended: 1 },
     });
+    vi.mocked(acceptImportedTransactions).mockResolvedValue({
+      status: 'ok',
+      transactions: [HELD],
+      booking: { ...NO_BOOKING },
+    });
     render(Page);
     await screen.findByText('NIMBUS DESIGN TOOLS 0041');
-    await fireEvent.click(screen.getByRole('button', { name: 'Book into studio' }));
-    await waitFor(() => expect(bookImportedInto).toHaveBeenCalledWith(5, 'studio', undefined));
-    expect(notifySuccess).toHaveBeenCalledWith(
-      'Booked 1 transaction into studio',
-      expect.anything(),
+    expect(screen.queryByRole('button', { name: 'Book into studio' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    await waitFor(() => expect(acceptImportedTransactions).toHaveBeenCalledWith(5, undefined));
+    expect(bookImportedInto).toHaveBeenCalledWith(5, 'studio', undefined);
+    // Accept alone would leave this hold, so the booking goes first.
+    expect(vi.mocked(bookImportedInto).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(acceptImportedTransactions).mock.invocationCallOrder[0],
     );
+    expect(notifySuccess).toHaveBeenCalledWith('Accepted 1 transaction', expect.anything());
+  });
+
+  it("accepts a classifier's hold without booking into it first, since accept releases it", async () => {
+    const proposed = importedRow({
+      ...HELD,
+      bookings: [{ ...HELD.bookings[0], reason: 'model_tag' }],
+    });
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([proposed]));
+    vi.mocked(acceptImportedTransactions).mockResolvedValue({
+      status: 'ok',
+      transactions: [proposed],
+      booking: { ...NO_BOOKING, appended: 1 },
+    });
+    render(Page);
+    await screen.findByText('NIMBUS DESIGN TOOLS 0041');
+    await fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    await waitFor(() => expect(acceptImportedTransactions).toHaveBeenCalledWith(5, undefined));
+    expect(bookImportedInto).not.toHaveBeenCalled();
   });
 
   it('shows what Reset would write and resets only once confirmed', async () => {

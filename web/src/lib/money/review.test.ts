@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   REVIEW_GROUPS,
   bookingLedgers,
+  categoryLink,
   classificationChips,
   divergedLine,
   groupReviewRows,
@@ -330,6 +331,28 @@ describe('heldLedgers', () => {
       { ledger: 'studio', ids: [1, 2] },
     ]);
   });
+
+  it('names only the holds Accept must book past, for Accept to release them first', () => {
+    const hold = (ledger: string, reason: 'model_tag' | 'before_books_from', state = 'held') => ({
+      ledger,
+      state: state as 'held' | 'booked',
+      reason,
+      entry_id: null,
+      posting_account: null,
+      contra_account: null,
+      booked_at: null,
+    });
+    const rows = [
+      importedRow({ id: 1, bookings: [hold('studio', 'model_tag')] }),
+      importedRow({ id: 2, bookings: [hold('studio', 'before_books_from')] }),
+      // Booked before the cutover: Accept keeps it in by booking it there.
+      importedRow({ id: 3, bookings: [hold('archive', 'before_books_from', 'booked')] }),
+    ];
+    expect(heldLedgers(rows, 'beyond_accept')).toEqual([
+      { ledger: 'archive', ids: [3] },
+      { ledger: 'studio', ids: [2] },
+    ]);
+  });
 });
 
 describe('divergedLine', () => {
@@ -463,5 +486,67 @@ describe('resetLine', () => {
     expect(resetLine({ ...base, action: 'none', reason: 'gone', entry: null })).toBe(
       'household: writes nothing; the entry is gone and the transaction no longer books there.',
     );
+  });
+});
+
+describe('categoryLink', () => {
+  const groceries = {
+    id: 7,
+    account: 'Expenses:Food:Groceries',
+    ledger_accounts: { studio: 'Expenses:Studio:Supplies' },
+  };
+  const booking = (ledger: string, state: 'booked' | 'held' | 'diverged', account: string) => ({
+    ledger,
+    state,
+    reason: '' as const,
+    entry_id: state === 'held' ? null : 'e1',
+    posting_account: state === 'held' ? null : account,
+    contra_account: null,
+    booked_at: null,
+  });
+
+  it('opens the account the row booked to, in the household ledger first', () => {
+    const row = importedRow({
+      date: '2025-11-03',
+      category_id: 7,
+      bookings: [
+        booking('studio', 'booked', 'Expenses:Studio:Supplies'),
+        booking('main', 'booked', 'Expenses:Food:Groceries'),
+      ],
+    });
+    expect(categoryLink(row, [groceries], 'main')).toEqual({
+      ledger: 'main',
+      account: 'Expenses:Food:Groceries',
+      year: 2025,
+    });
+  });
+
+  it("falls back to the category's account in the household ledger when nothing booked yet", () => {
+    const row = importedRow({ date: '2026-12-01', category_id: 7, bookings: [] });
+    expect(categoryLink(row, [groceries], 'main')).toEqual({
+      ledger: 'main',
+      account: 'Expenses:Food:Groceries',
+      year: 2026,
+    });
+    // A ledger with its own account for the category uses that one.
+    expect(categoryLink(row, [groceries], 'Studio')?.account).toBe('Expenses:Studio:Supplies');
+  });
+
+  it('does not follow a hand-edited entry, which may no longer be the category', () => {
+    const row = importedRow({
+      date: '2026-12-01',
+      category_id: 7,
+      bookings: [booking('main', 'diverged', 'Expenses:Home:Repair')],
+    });
+    expect(categoryLink(row, [groceries], 'main')?.account).toBe('Expenses:Food:Groceries');
+  });
+
+  it('has nowhere to go without a category, or for a row left out', () => {
+    const none = (over: Parameters<typeof importedRow>[0], household = 'main') =>
+      categoryLink(importedRow({ bookings: [], ...over }), [groceries], household);
+    expect(none({ category_id: null })).toBeNull();
+    expect(none({ category_id: 7, skip: true })).toBeNull();
+    expect(none({ category_id: 99 })).toBeNull();
+    expect(none({ category_id: 7 }, '')).toBeNull();
   });
 });
