@@ -501,10 +501,10 @@ def _fetch_market_data(
     """
     Pre-fetch market data for the NYSE phase ``session`` and format it.
 
-    Before the open: the last session's close, then pre-market futures. While
-    open: index levels labelled intraday, never as a close. After the close
-    (weekends and holidays included): the last session's close, dated, plus
-    futures while Globex trades.
+    While the regular session is open: index levels labelled intraday, never as
+    a close. Outside it (before the open, after the close, weekends and
+    holidays): the last session's close, dated, then futures while Globex
+    trades, with their change from the last 16:00 ET settlement.
 
     Args:
         market_config: Market configuration dict (``futures``, ``indices``)
@@ -518,14 +518,17 @@ def _fetch_market_data(
         from ..markets import (
             format_market_section, get_futures_quotes, get_index_quotes, get_session_closes,
         )
-        from ..markets.session import OPEN_PHASE, PRE_OPEN, as_of_label, session_date_label
+        from ..markets.session import (
+            OPEN_PHASE, as_of_label, clock_label, last_settlement,
+            session_date_label, settlement_label,
+        )
 
-        as_of = as_of_label(session, reader_tz)
         sections: list[str] = []
         if session.phase == OPEN_PHASE:
             quotes = get_index_quotes(market_config.get("indices"))
             if quotes:
-                sections.append(format_market_section(f"Intraday (as of {as_of})", quotes))
+                label = f"Intraday (as of {as_of_label(session, reader_tz)})"
+                sections.append(format_market_section(label, quotes))
         else:
             closes = get_session_closes(market_config.get("indices"), session.last_close)
             if closes:
@@ -533,11 +536,16 @@ def _fetch_market_data(
                 sections.append(format_market_section(
                     label, closes, session_date=session.last_close,
                 ))
-            if session.phase == PRE_OPEN or session.futures_open:
-                futures = get_futures_quotes(market_config.get("futures"))
+            if session.futures_open:
+                settled = last_settlement(session.now_et)
+                futures = get_futures_quotes(
+                    market_config.get("futures"), since=settled, now=session.now_et,
+                )
                 if futures:
-                    name = "Pre-market futures" if session.phase == PRE_OPEN else "Futures"
-                    sections.append(format_market_section(f"{name} (as of {as_of})", futures))
+                    stamps = [q.timestamp for q in futures if q.timestamp]
+                    as_of = clock_label(min(stamps) if stamps else session.now_et, reader_tz)
+                    label = f"Futures (as of {as_of}, change since {settlement_label(settled)})"
+                    sections.append(format_market_section(label, futures))
         return "\n\n".join(sections) or None
     except ImportError:
         # yfinance not installed - silently skip

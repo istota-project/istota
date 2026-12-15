@@ -18,6 +18,7 @@ from istota.skills.markets import (
     cmd_summary,
     format_market_section,
     format_quote,
+    get_futures_quotes,
     get_session_closes,
 )
 
@@ -244,6 +245,58 @@ class TestGetSessionCloses:
         with patch.dict(sys.modules, {"yfinance": yf}):
             [quote] = get_session_closes(["^GSPC"], date(2026, 12, 14))
         assert quote.session_date == date(2026, 12, 11)
+
+
+class TestGetFuturesQuotes:
+    """Price and baseline from one hourly series; the change runs from the settlement."""
+
+    @staticmethod
+    def _yf(bars):
+        import pandas as pd
+
+        index = pd.DatetimeIndex([pd.Timestamp(start, tz="America/New_York") for start, _ in bars])
+        frame = pd.DataFrame({"Close": [value for _, value in bars]}, index=index)
+        mock_yf = MagicMock()
+        mock_yf.Ticker.return_value.history.return_value = frame
+        return mock_yf
+
+    @staticmethod
+    def _et(*args):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        return datetime(*args, tzinfo=ZoneInfo("America/New_York"))
+
+    BARS = [
+        ("2026-12-11 14:00", 7087.5), ("2026-12-11 15:00", 7067.25),
+        ("2026-12-11 16:00", 7068.75), ("2026-12-13 18:00", 7091.75),
+        ("2026-12-13 23:00", 7109.0), ("2026-12-14 00:00", 7103.5),
+    ]
+
+    def test_the_change_runs_from_the_settlement_not_the_previous_hour(self):
+        # Monday 00:30 ET. fast_info would measure from Sunday's 23:00 bar.
+        with patch.dict(sys.modules, {"yfinance": self._yf(self.BARS)}):
+            [quote] = get_futures_quotes(
+                ["ES=F"], since=self._et(2026, 12, 11, 16, 0), now=self._et(2026, 12, 14, 0, 30))
+        assert quote.price == 7103.5
+        assert quote.change == pytest.approx(7103.5 - 7067.25)
+        assert quote.timestamp == self._et(2026, 12, 14, 0, 30)
+
+    def test_a_completed_bar_is_current_at_its_end(self):
+        with patch.dict(sys.modules, {"yfinance": self._yf(self.BARS)}):
+            [quote] = get_futures_quotes(
+                ["ES=F"], since=self._et(2026, 12, 11, 16, 0), now=self._et(2026, 12, 14, 2, 0))
+        assert quote.timestamp == self._et(2026, 12, 14, 1, 0)
+
+    def test_a_stale_series_is_left_out(self):
+        # Globex closed for a holiday: the last trade is hours old.
+        with patch.dict(sys.modules, {"yfinance": self._yf(self.BARS)}):
+            assert get_futures_quotes(
+                ["ES=F"], since=self._et(2026, 12, 11, 16, 0), now=self._et(2026, 12, 14, 5, 0)) == []
+
+    def test_no_bar_before_the_settlement_is_left_out(self):
+        with patch.dict(sys.modules, {"yfinance": self._yf(self.BARS[3:])}):
+            assert get_futures_quotes(
+                ["ES=F"], since=self._et(2026, 12, 11, 16, 0), now=self._et(2026, 12, 14, 0, 30)) == []
 
 
 class TestDefaults:
