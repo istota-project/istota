@@ -228,7 +228,7 @@
           <Field label="Reminder days">
             <Input type="text" inputmode="numeric" bind:value={reminderDays} placeholder="3" />
           </Field>
-          <Field label="Notifications" hint="Where overdue notices go.">
+          <Field label="Notifications" hint="Overdue notices go to the bell. Enter none to turn them off.">
             <Input type="text" bind:value={notifications} />
           </Field>
           <Field label="Days until overdue">

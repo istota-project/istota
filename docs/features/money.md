@@ -226,6 +226,14 @@ A stored total does not change when a service's rate changes later, so an invoic
 
 `invoice generate --entry UID` bills exactly the named entries and ignores `--period`; repeat `--entry` for more. Every named entry must exist and be unbilled, or nothing is written. In the web UI an unbilled entry's menu has **Generate invoice**, and the Invoices page has **Generate invoices** with optional client, entity and period filters. Both show a preview of the invoices, totals and entries before anything is issued. From the work page the issue is refused when the entry changed since the page loaded; from the Invoices page, a result that differs from the preview is shown as an error with the invoices that were issued. No email is sent to clients from either surface. **New manual invoice** takes the same lines as `invoice create`.
 
+### Scheduled invoicing and its notices
+
+A client with a monthly schedule is invoiced by the daily scheduled run on its schedule day (the last day of a shorter month), unless it was already invoiced that month. Every run that generates invoices leaves a notification in the bell listing each one, with its client and total, and pushes a short notice. When generation fails for a due client, the others are still invoiced, the bell gets a warning naming the client and the error, and the next day's run tries again.
+
+**Reminders.** A client's **Reminder days** (default 3) opens a window that many days before its next generation. The first scheduled run in that window leaves one reminder in the bell saying when the invoice generates and how much uninvoiced work it will bill, or that there is none yet. It fires once per generation. Set it to 0 to turn reminders off.
+
+**Overdue notices.** An unpaid invoice is overdue once its due date (the issue date plus the client's terms in days) and the client's **Days until overdue** have passed; a client with 0 takes the invoicing default. The scheduled run leaves one notice per overdue invoice in the bell. It fires once per invoice and stays until the invoice is paid or voided, or you dismiss it. A client whose terms are a label rather than a number of days has no due date and gets no overdue notice. Overdue notices go to the bell and its delivery settings; set the client's **Notifications** (or the invoicing default) to `none` to turn them off.
+
 ### Voiding
 
 `invoice void NUMBER [--reason TEXT] [--replaced-by N,N] [--force] [--delete-pdf]`, or **Void invoice…** on an invoice's menu, voids the invoice and releases its entries so they can be billed again. The invoice stays on record with its total, the date it was voided, the reason and the invoices that replace it. Every replacement number must already exist; nothing links a void to its replacements automatically. A paid invoice needs `--force` (in the web dialog, a second checkbox) and keeps a note that it had been paid. Voiding an invoice twice is refused.

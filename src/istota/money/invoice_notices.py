@@ -1,0 +1,123 @@
+"""What scheduled invoicing tells the user: reminders before a monthly
+generation, and overdue notices for unpaid invoices (ISSUE-1310).
+
+Both are computed here and written to the bell by
+``notifications.resolvers.invoice_schedule``; ``run-scheduled`` is the one
+caller. Each fires once: a reminder is recorded in
+``invoice_schedule_state.last_reminder_at``, an overdue notice in
+``invoice_overdue_notified``, which a payment or a void clears.
+"""
+
+from __future__ import annotations
+
+import calendar
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+
+from istota.money import db, work
+from istota.money.core.invoicing import build_line_items
+from istota.money.core.models import ClientConfig, InvoicingConfig
+
+NOTICES_OFF = frozenset({"none", "off"})
+
+
+@dataclass(frozen=True)
+class Reminder:
+    client_key: str
+    client_name: str
+    generates_on: date
+    entry_count: int
+    total: float
+
+
+@dataclass(frozen=True)
+class Overdue:
+    number: str
+    client_key: str
+    client_name: str
+    due_on: date
+    overdue_since: date
+    total: float
+
+
+def _generation_day(year: int, month: int, schedule_day: int) -> date:
+    return date(year, month, min(schedule_day, calendar.monthrange(year, month)[1]))
+
+
+def next_generation(client: ClientConfig, last_generation_at: str | None, today: date) -> date:
+    """The day the scheduler will next generate this monthly client's invoice."""
+    this_month = _generation_day(today.year, today.month, client.schedule_day)
+    generated = (
+        last_generation_at is not None
+        and last_generation_at[:7] == today.isoformat()[:7]
+    )
+    if today < this_month and not generated:
+        return this_month
+    year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+    return _generation_day(year, month, client.schedule_day)
+
+
+def reminders_due(config: InvoicingConfig, conn, data_dir: Path, today: date) -> list[Reminder]:
+    """Monthly clients whose reminder window has opened and who have not had one.
+
+    The window is ``reminder_days`` before the next generation, up to the day
+    before it; ``reminder_days = 0`` turns reminders off. A reminder recorded
+    on or after the window opened counts, so it fires once per generation.
+    """
+    due = []
+    for key, client in config.clients.items():
+        if client.schedule != "monthly" or client.reminder_days <= 0:
+            continue
+        state = db.get_invoice_schedule_state(conn, key)
+        generates_on = next_generation(
+            client, state.last_generation_at if state else None, today,
+        )
+        opens = generates_on - timedelta(days=client.reminder_days)
+        if not opens <= today < generates_on:
+            continue
+        if state and state.last_reminder_at and state.last_reminder_at[:10] >= opens.isoformat():
+            continue
+        entries = work.get_uninvoiced_entries(data_dir, client=key)
+        total = round(sum(i.amount for i in build_line_items(entries, config.services)), 2)
+        due.append(Reminder(key, client.name, generates_on, len(entries), total))
+    return due
+
+
+def _terms_days(terms) -> int | None:
+    return terms if isinstance(terms, int) and not isinstance(terms, bool) else None
+
+
+def overdue_notices_on(config: InvoicingConfig, client: ClientConfig | None) -> bool:
+    """The client's ``notifications`` setting, else the default; ``none`` or ``off`` turns them off."""
+    setting = (client.notifications if client and client.notifications else config.notifications)
+    return setting.strip().lower() not in NOTICES_OFF
+
+
+def overdue_due(config: InvoicingConfig, conn, data_dir: Path, today: date) -> list[Overdue]:
+    """Unpaid invoices past their terms plus ``days_until_overdue``, not yet notified.
+
+    An invoice whose client has label terms ("NET 15" as text) has no due date
+    and is never overdue here, as on the invoice itself.
+    """
+    from istota.money.invoice_review import open_invoices
+
+    notified = db.get_notified_overdue_invoices(conn)
+    found = []
+    for invoice in open_invoices(config, data_dir):
+        if invoice.number in notified:
+            continue
+        client = config.clients.get(invoice.client)
+        if client is None or not overdue_notices_on(config, client):
+            continue
+        terms = _terms_days(client.terms)
+        if terms is None or invoice.date is None:
+            continue
+        grace = client.days_until_overdue or config.days_until_overdue
+        due_on = invoice.date + timedelta(days=terms)
+        overdue_since = due_on + timedelta(days=grace + 1)
+        if today < overdue_since:
+            continue
+        found.append(Overdue(invoice.number, invoice.client, client.name,
+                             due_on, overdue_since, invoice.total))
+    return found

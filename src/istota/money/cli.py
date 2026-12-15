@@ -1808,6 +1808,9 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
     """
     from istota.money import config_store
     from istota.money.core.invoicing import check_scheduled_invoices, generate_invoices_for_period
+    from datetime import date
+
+    from istota.money.invoice_notices import overdue_due, reminders_due
 
     error = _tolerance_error(tolerance)
     if error:
@@ -1845,11 +1848,59 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
 
     data_dir = _require_data_dir(ctx)
     db_conn = _require_db(ctx)
+    today = date.today()
 
     try:
         due_clients = check_scheduled_invoices(
-            config, db_conn, data_dir=data_dir,
+            config, db_conn, today=today, data_dir=data_dir,
         )
+        all_results = []
+        failed = []
+        for client_key in due_clients:
+            # One client's failure must not cost the others their invoices,
+            # and it goes in the bell, not only in a log line (ISSUE-1310).
+            try:
+                results = generate_invoices_for_period(
+                    config=config, config_path=ctx.invoicing_config_path,
+                    accounting_path=accounting_path, data_dir=data_dir,
+                    client_filter=client_key, dry_run=dry_run,
+                    invoice_output_dir=invoice_output_dir,
+                    db_path=ctx.db_path, record_schedule=True, user_root=ctx.user_root,
+                )
+            except Exception as exc:
+                logging.getLogger("istota.money.cli").warning(
+                    "scheduled invoice generation failed for %s", client_key, exc_info=True,
+                )
+                failed.append((client_key, f"{type(exc).__name__}: {exc}"))
+                continue
+            all_results.extend(results)
+        for invoice_result in all_results:
+            for web_only in ("entry_uids", "entry_descriptions"):
+                invoice_result.pop(web_only, None)
+
+        reminders = overdue = []
+        notice_errors = []
+        if not dry_run:
+            # The notices are read from the work store; one it cannot read
+            # costs the notices, reported below, never the run.
+            for kind, find in (("reminders", reminders_due), ("overdue", overdue_due)):
+                try:
+                    found = find(config, db_conn, data_dir, today)
+                except Exception as exc:
+                    logging.getLogger("istota.money.cli").warning(
+                        "scheduled invoice %s not checked", kind, exc_info=True,
+                    )
+                    notice_errors.append(f"{kind}: {type(exc).__name__}: {exc}")
+                    continue
+                if kind == "reminders":
+                    reminders = found
+                else:
+                    overdue = found
+            _publish_schedule_notices(
+                ctx, config, db_conn, today, generated=all_results, failed=failed,
+                reminders=reminders, overdue=overdue,
+            )
+
         if not due_clients:
             out = {
                 "status": "ok",
@@ -1858,36 +1909,25 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
                     [c for c in config.clients.values() if c.schedule == "monthly"]
                 ),
             }
-            if monarch_result is not None:
-                out["monarch"] = monarch_result
-            _apply_monarch_status(out, monarch_result)
-            _attach_sweep(out, swept)
-            _output(out)
-            return
-
-        all_results = []
-        for client_key in due_clients:
-            results = generate_invoices_for_period(
-                config=config, config_path=ctx.invoicing_config_path,
-                accounting_path=accounting_path, data_dir=data_dir,
-                client_filter=client_key, dry_run=dry_run,
-                invoice_output_dir=invoice_output_dir,
-                db_path=ctx.db_path, record_schedule=True, user_root=ctx.user_root,
-            )
-            all_results.extend(results)
-        for invoice_result in all_results:
-            for web_only in ("entry_uids", "entry_descriptions"):
-                invoice_result.pop(web_only, None)
-
-        total = sum(r["total"] for r in all_results)
-        out = {
-            "status": "ok",
-            "dry_run": dry_run,
-            "clients_due": due_clients,
-            "invoice_count": len(all_results),
-            "total": round(total, 2),
-            "invoices": all_results,
-        }
+        else:
+            out = {
+                "status": "ok",
+                "dry_run": dry_run,
+                "clients_due": due_clients,
+                "invoice_count": len(all_results),
+                "total": round(sum(r["total"] for r in all_results), 2),
+                "invoices": all_results,
+            }
+        if reminders:
+            out["reminders"] = [
+                {"client": r.client_key, "generates_on": r.generates_on.isoformat(),
+                 "entries": r.entry_count, "total": r.total}
+                for r in reminders
+            ]
+        if overdue:
+            out["overdue"] = [o.number for o in overdue]
+        if notice_errors:
+            out["notice_errors"] = notice_errors
         if all_results and match_invoices and not dry_run:
             matching = _match_after_change(ctx, config, tolerance=tolerance,
                                            deliver_reviews=True)
@@ -1896,10 +1936,39 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
         if monarch_result is not None:
             out["monarch"] = monarch_result
         _apply_monarch_status(out, monarch_result)
+        if failed:
+            out["generation_errors"] = [{"client": c, "error": e} for c, e in failed]
+            if out["status"] != "error":
+                out["status"] = "partial_error" if all_results else "error"
+                if out["status"] == "error":
+                    out["error"] = f"invoice generation failed for {len(failed)} client(s)"
         _attach_sweep(out, swept)
         _output(out)
     finally:
         db_conn.close()
+
+
+def _publish_schedule_notices(ctx, config, db_conn, today, *, generated, failed,
+                              reminders, overdue) -> None:
+    """Write the run's bell rows, then record the reminders and overdue
+    notices that were written, so each fires once."""
+    from istota.money import db
+    from istota.notifications.resolvers import invoice_schedule
+
+    names = [(config.clients[key].name if key in config.clients else key, error)
+             for key, error in failed]
+    written = invoice_schedule.publish(
+        ctx.framework_config, ctx.framework_db_path, ctx.active_user,
+        generated=generated, failed=names, reminders=reminders, overdue=overdue,
+        month=today.isoformat()[:7],
+    )
+    if written is None:
+        return
+    for reminder in reminders:
+        db.set_invoice_schedule_reminder(db_conn, reminder.client_key)
+    for number in written:
+        db.mark_invoice_overdue_notified(db_conn, number)
+    db_conn.commit()
 
 
 # =============================================================================

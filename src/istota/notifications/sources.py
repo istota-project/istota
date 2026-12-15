@@ -297,6 +297,7 @@ def _register_all() -> None:
             "connected_service",
             "health_panel",
             "invoice_match",
+            "invoice_schedule",
             "task_alert",
             "message_relay",
             "relay_question",
