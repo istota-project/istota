@@ -336,8 +336,9 @@ def cmd_run(args):
             # The floor won, so the clamp could not deliver the fit it exists to
             # produce and the command will overrun the ceiling anyway. Worth its
             # own line: the caller gets no envelope at all in this case — the
-            # proxy kills the command with empty stdout — so the log is the only
-            # place the deployment can say what went wrong.
+            # proxy kills the command with empty stdout. Under the proxy this
+            # line goes to stderr, which the kill discards; the daemon's record
+            # is the proxy's "killed at the ceiling" line.
             logger.warning(
                 "the %ss proxy ceiling for code_review cannot fit a review at "
                 "all: %ss reserved for assembly and overrun slack, plus the "
@@ -585,7 +586,9 @@ def cmd_run(args):
                 # what went wrong at its start, while a truncated answer is
                 # nearest to being finished at its end. Marked as the reviewer's
                 # own words rather than run on into the line, since the diff can
-                # be an outside contributor's and this is the daemon journal.
+                # be an outside contributor's. Under the skill proxy this process
+                # has no log handler and an INFO line is dropped; the proxy logs
+                # the envelope's summary instead (`_log_code_review_result`).
                 logger.info(
                     "code_review %s wrote %d characters before it stopped; "
                     "last %d, reviewer's own text: %s",
@@ -646,8 +649,8 @@ def cmd_run(args):
     # `agent_timeout_seconds` comes back from the engine, which was handed the
     # already-clamped value. These two are what make it readable: without the
     # configured number there is nothing to compare it against, and the clamp's
-    # own warning goes to the daemon journal, which the model that invoked this
-    # CLI has no route to. Derived from the comparison rather than from a flag
+    # own warning lands on stderr beside the envelope, where a caller reading
+    # only the JSON never looks. Derived from the comparison rather than from a flag
     # set at the clamp, and `<` rather than `!=`, so that the two cases where
     # the clamp runs without costing anything — a budget already at the floor,
     # and one the floor raised — report honestly. The question a caller is

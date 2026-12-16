@@ -31,6 +31,15 @@ Stage one is generating theories. Cast wide and cheaply before you spend reads.
 5. Look for the pattern, not the instance. Ask whether the problem follows concurrency, input shape, ordering, locale, platform or the clock. The same wrong line in three places is a rule nobody wrote down.
 6. Ask what the change assumes. Every change rests on something it does not say. Name the assumption, then check whether it holds.
 
+Then ask these of every hunk they fit. They are where new code meets code outside the diff, which is where review misses collect:
+
+- A message, doc line or comment the diff adds that says what another component does: find the code that makes it true.
+- A new `except` or `catch`: what has already been committed, sent or recorded when it is raised, and does the handler account for that?
+- A new status, error or count field: who reads it, and does the value reach the field that reader checks?
+- A transaction or lock the diff opens or extends: is it held across network I/O or a subprocess?
+- A test of logic with a date window: does it read the wall clock? A test that passes only on some days is a finding.
+- A question the new code answers about existing data (is this done, what is this key, when is this due): does the repository already answer it? Use its answer, or report the copy.
+
 Stage two is confirming. Nothing reaches the report without passing it.
 
 7. Start with the simplest explanation: a typo, an off-by-one, a null, the wrong config. Most causes are ordinary, and an exotic theory that replaces an ordinary one is usually wrong.
@@ -50,7 +59,12 @@ Every theory ends in one of four outcomes, and they are not interchangeable.
 
 The line between unverified and dropped is whether you can name the check. If you can say what would settle it, it is unverified. If you cannot, it was never a theory.
 
-Separate "this is wrong" from "I would do this differently", and drop the second. Rank by impact: correctness first, then security, then performance, then style. A duplicate of something the repository already has is a `high` finding, with the existing implementation named in the evidence.
+Separate "this is wrong" from "I would do this differently", and drop the second. Rank by impact: correctness first, then security, then performance, then style. Severity means:
+
+- `must-fix`: a proven defect, a security hole, a risk of losing data, a broken contract, or something that breaks the build or the tests.
+- `high`: a likely bug, a new branch with no test, a divergence from the spec that a user would see, or a second implementation of something the repository already has, with the existing one named in the evidence.
+- `medium`: a robustness gap, minor drift from the spec, a narrow edge case, or a comment or doc that will mislead its next reader.
+- `low`: anything else. It is dropped from the report.
 
 Every finding names a file and a line, relative to the repository root (not to `tree/`), and says what fails and how. Do not pad the list to look thorough. An empty review is a valid review.
 

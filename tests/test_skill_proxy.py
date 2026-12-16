@@ -191,6 +191,68 @@ class TestProxyCredentialLookup:
             })
         assert resp["returncode"] == 0
 
+    @patch("istota.sandbox.skill_proxy.run_capture")
+    def test_a_code_review_call_leaves_one_daemon_line(self, mock_run, sock_path, caplog):
+        """The CLI's own INFO lines are dropped in its process, so the proxy logs
+        the envelope's summary, an `ok` review included (ISSUE-1311)."""
+        head = "a" * 40
+        envelope = {
+            "status": "ok", "range": "origin/main...HEAD", "head": head,
+            "files_changed": 3, "reviewer": {"tools": False, "tools_reason": "sandbox_refused"},
+            "snapshot": {"truncated": True}, "agent_timeout_seconds": 300,
+            "agent_timeout_configured": 480, "agent_timeout_clamped": True,
+            "counts": {"must-fix": 1, "high": 0, "medium": 0},
+            "findings": [{"claim": "CLAIM-TEXT"}], "ruled_out": [], "dropped_findings": 2,
+        }
+        mock_run.return_value = MagicMock(
+            stdout=json.dumps(envelope), stderr="", returncode=0,
+        )
+        with caplog.at_level("INFO", logger="istota.sandbox.skill_proxy"):
+            with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}, task_id=7):
+                resp = self._send_request(sock_path, {
+                    "skill": "code_review", "args": ["run"],
+                })
+        assert json.loads(resp["stdout"]) == envelope
+        lines = [r.getMessage() for r in caplog.records if "code_review result" in r.getMessage()]
+        assert len(lines) == 1
+        for field in (
+            "task_id=7", "status=ok", f"head={head}", "tools=off",
+            "tools_reason=sandbox_refused", "snapshot_truncated=True",
+            "clamped=True", "must-fix=1", "dropped=2",
+        ):
+            assert field in lines[0], field
+        assert "CLAIM-TEXT" not in lines[0]
+
+    @patch("istota.sandbox.skill_proxy.run_capture")
+    def test_a_code_review_call_with_no_envelope_says_so(self, mock_run, sock_path, caplog):
+        mock_run.return_value = MagicMock(stdout="Traceback ...", stderr="", returncode=1)
+        with caplog.at_level("INFO", logger="istota.sandbox.skill_proxy"):
+            with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}):
+                self._send_request(sock_path, {"skill": "code_review", "args": ["run"]})
+        warnings = [
+            r.getMessage() for r in caplog.records
+            if r.levelname == "WARNING" and "code_review result" in r.getMessage()
+        ]
+        assert warnings == ["code_review result task_id=None: no envelope (returncode=1)"]
+
+    @patch("istota.sandbox.skill_proxy.run_capture")
+    def test_a_code_review_killed_at_the_ceiling_still_leaves_a_line(
+        self, mock_run, sock_path, caplog,
+    ):
+        """The run nobody gets an envelope for is the one most worth a record."""
+        mock_run.side_effect = subprocess.TimeoutExpired("code_review", 540)
+        with caplog.at_level("INFO", logger="istota.sandbox.skill_proxy"):
+            with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}, task_id=9):
+                resp = self._send_request(sock_path, {"skill": "code_review", "args": ["run"]})
+        assert resp["returncode"] == 124
+        warnings = [
+            r.getMessage() for r in caplog.records
+            if r.levelname == "WARNING" and "code_review result" in r.getMessage()
+        ]
+        assert len(warnings) == 1
+        assert warnings[0].startswith("code_review result task_id=9: no envelope (killed at the ")
+        assert "s proxy ceiling)" in warnings[0]
+
 
 class TestProxyScopedCredentials:
     """Test credential scoping via allowed_credentials and skill_credential_map."""

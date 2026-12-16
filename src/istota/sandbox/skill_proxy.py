@@ -364,6 +364,32 @@ def _owners_own_turn(conn, task_id: int, user_id: str, *, own_addresses=None) ->
             and turn_author(conn, task, own_addresses=own_addresses) == "own")
 
 
+def _log_code_review_result(task_id, stdout: str, returncode: int, *, why: str = "") -> None:
+    """One daemon-side line per `code_review` call, `ok` reviews and kills included.
+
+    The CLI's own log lines never get here: a skill process configures no
+    logging, so INFO is dropped and anything louder goes to the model's stderr,
+    which a kill at the ceiling discards. Never raises; the envelope still goes
+    back to the caller as it came.
+    """
+    try:
+        envelope = json.loads(stdout)
+    except (TypeError, ValueError):
+        envelope = None
+    if not isinstance(envelope, dict):
+        logger.warning(
+            "code_review result task_id=%s: no envelope (%s)",
+            task_id, why or f"returncode={returncode}",
+        )
+        return
+    try:
+        from istota.skills.code_review.engine import review_summary
+
+        logger.info("code_review result task_id=%s %s", task_id, review_summary(envelope))
+    except Exception:
+        logger.warning("code_review result task_id=%s: unreadable envelope", task_id)
+
+
 class _RequestTooLarge(Exception):
     """A request passed `MAX_REQUEST_BYTES`."""
 
@@ -963,12 +989,19 @@ class SkillProxy:
                     self._skill_slots.release()
                     for pid in spawned:
                         self.revoke_pid(pid)
+                if skill == "code_review":
+                    _log_code_review_result(self.task_id, result.stdout, result.returncode)
                 self._send_response(conn, {
                     "stdout": result.stdout,
                     "stderr": result.stderr,
                     "returncode": result.returncode,
                 })
             except subprocess.TimeoutExpired:
+                if skill == "code_review":
+                    _log_code_review_result(
+                        self.task_id, "", 124,
+                        why=f"killed at the {skill_timeout}s proxy ceiling",
+                    )
                 self._send_response(conn, {
                     "stdout": "",
                     "stderr": f"Skill command timed out after {skill_timeout}s",
@@ -979,6 +1012,10 @@ class SkillProxy:
                     "proxy_output_limit task_id=%s skill=%s limit=%d",
                     self.task_id, skill, e.limit,
                 )
+                if skill == "code_review":
+                    _log_code_review_result(
+                        self.task_id, "", 1, why=f"output passed {e.limit} bytes",
+                    )
                 self._send_response(conn, {
                     "stdout": "",
                     "stderr": (
@@ -988,6 +1025,10 @@ class SkillProxy:
                     "returncode": 1,
                 })
             except Exception as e:
+                if skill == "code_review":
+                    _log_code_review_result(
+                        self.task_id, "", 1, why=f"failed to run: {type(e).__name__}",
+                    )
                 self._send_response(conn, {
                     "stdout": "",
                     "stderr": f"Failed to run skill: {e}",

@@ -1471,29 +1471,50 @@ def _snapshot_dict(snapshot: Snapshot | None) -> dict | None:
     }
 
 
-def _log_run(envelope: dict, started: float) -> None:
-    """One INFO line per review that reached the model. Never the findings' text.
+def review_summary(envelope: dict) -> str:
+    """The envelope as one log line's fields. Never the findings' text.
 
-    Findings and ruled-out theories are model text about a diff that may be an
-    outside contributor's, and this is the daemon journal; counts are what an
-    operator sizing the feature needs.
+    Findings, ruled-out theories and `error` are model text about a diff that
+    may be an outside contributor's; counts and flags are what tells a weak
+    review from a degraded one afterwards. Also read by the skill proxy, which
+    logs it daemon-side: this process configures no logging, so its own INFO
+    lines go nowhere when the proxy runs it. `range` comes from the caller's
+    argv, hence `%r`.
     """
-    counts = envelope["counts"]
-    snapshot = envelope["snapshot"] or {}
+    counts = envelope.get("counts") or {}
+    snapshot = envelope.get("snapshot") or {}
+    reviewer = envelope.get("reviewer") or {}
+    head = str(envelope.get("head") or "-")
+    if head != "-" and not _OBJECT_ID.match(head):
+        head = "?"
+    return (
+        f"status={envelope.get('status', '-')} reason={envelope.get('reason', '-')} "
+        f"range={envelope.get('range', '')!r} head={head} "
+        f"files={envelope.get('files_changed', '-')} empty={envelope.get('empty', False)} "
+        f"rounds={envelope.get('rounds', '-')} "
+        f"tools={'on' if reviewer.get('tools') else 'off'} "
+        f"tools_reason={reviewer.get('tools_reason') or '-'} "
+        f"snapshot_files={snapshot.get('files', '-')} "
+        f"snapshot_bytes={snapshot.get('bytes', '-')} "
+        f"snapshot_truncated={snapshot.get('truncated', '-')} "
+        f"agent_timeout={envelope.get('agent_timeout_seconds', '-')} "
+        f"configured={envelope.get('agent_timeout_configured', '-')} "
+        f"clamped={envelope.get('agent_timeout_clamped', '-')} "
+        f"must-fix={counts.get('must-fix', 0)} high={counts.get('high', 0)} "
+        f"medium={counts.get('medium', 0)} ruled_out={len(envelope.get('ruled_out') or [])} "
+        f"dropped={envelope.get('dropped_findings', 0)}"
+    )
+
+
+def _log_run(envelope: dict, started: float) -> None:
+    """One INFO line per review that reached the model.
+
+    Dropped on every shipped path: the CLI runs as a subprocess with no log
+    handler, under the proxy and the scheduler alike. Kept for a process that
+    configures logging; the proxy's own line is the daemon's record.
+    """
     logger.info(
-        "code_review range=%r status=%s files=%d snapshot_files=%s snapshot_bytes=%s "
-        "tools=%s must-fix=%d high=%d medium=%d ruled_out=%d wall=%.1fs",
-        envelope["range"],
-        envelope["status"],
-        envelope["files_changed"],
-        snapshot.get("files", "-"),
-        snapshot.get("bytes", "-"),
-        "on" if envelope["reviewer"]["tools"] else "off",
-        counts.get("must-fix", 0),
-        counts.get("high", 0),
-        counts.get("medium", 0),
-        len(envelope["ruled_out"]),
-        time.monotonic() - started,
+        "code_review %s wall=%.1fs", review_summary(envelope), time.monotonic() - started,
     )
 
 
@@ -1568,6 +1589,9 @@ def run_review(
 
     envelope = {
         "range": rng,
+        # The commit the reviewer read. `range` is symbolic (`origin/main...HEAD`),
+        # so without this nothing says whether the branch tip is what was reviewed.
+        "head": bundle.head,
         "files_changed": len(bundle.files),
         "lines_changed": bundle.lines,
         "truncated": bundle.truncated,
