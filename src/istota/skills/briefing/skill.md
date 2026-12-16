@@ -50,7 +50,7 @@ Here Semafor's item carried an article URL so its name links to it; NYT stays pl
 
 **Markets**
 
-The pre-fetched market data comes in labelled blocks, each a bold label naming what the prices are and when, such as `**Close (Mon 14 Dec):**`, `**Pre-market futures (as of 12:00am ET / 6:00am CET):**` or `**Intraday (as of 11:42am ET):**`. Keep every label with its day and time, then one line per quote with a 🟢/🔴/⚪ indicator based on change direction, bold the name:
+The pre-fetched market data comes in labelled blocks, each a bold label naming what the prices are and when, such as `**Close (Mon 14 Dec):**`, `**Futures (as of 12:00am ET / 6:00am CET, change since Mon 4:00pm ET):**` or `**Intraday (as of 11:42am ET):**`. Keep every label with its day and time, then one line per quote with a 🟢/🔴/⚪ indicator based on change direction, bold the name:
 **Close (Mon 14 Dec):**
 🟢 **S&P 500**: 6,104.75 (+30.25, +0.50%)
 🔴 **Nasdaq Composite**: 21,857.50 (-45.00, -0.21%)

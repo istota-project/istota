@@ -8,7 +8,7 @@ import pytest
 from istota.briefings.sources import SourceContext
 from istota.config import BrowserConfig, Config, UserConfig
 from istota.skills.markets import MarketQuote
-from istota.skills.markets.session import nyse_holidays, session_at
+from istota.skills.markets.session import last_settlement, nyse_holidays, session_at
 
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -69,6 +69,20 @@ class TestThePhase:
         assert session_at(_at(timezone.utc, 2026, 12, 14, 22, 30)).futures_open is False
 
 
+class TestTheSettlement:
+    @pytest.mark.parametrize("instant, settled", [
+        # Tuesday 00:00 ET: Monday's settlement.
+        (_at(WARSAW, 2026, 12, 15, 6, 0), "2026-12-14T16:00:00-05:00"),
+        # 16:30 ET: the settlement half an hour ago.
+        (_at(timezone.utc, 2026, 12, 14, 21, 30), "2026-12-14T16:00:00-05:00"),
+        # Sunday evening and Monday before the open: Friday's.
+        (_at(timezone.utc, 2026, 12, 20, 23, 30), "2026-12-18T16:00:00-05:00"),
+        (_at(timezone.utc, 2026, 12, 21, 13, 0), "2026-12-18T16:00:00-05:00"),
+    ])
+    def test_the_last_weekday_four_pm(self, instant, settled):
+        assert last_settlement(instant).isoformat() == settled
+
+
 def _config(tmp_path, tz="UTC"):
     return Config(
         db_path=tmp_path / "istota.db",
@@ -85,7 +99,7 @@ def quotes(monkeypatch):
 
     asked = {"futures": 0, "intraday": 0, "closes": []}
 
-    def futures(symbols=None):
+    def futures(symbols=None, *, since, now):
         asked["futures"] += 1
         return [MarketQuote("ES=F", "S&P 500 E-mini", 6000.0, 10.0, 0.17)]
 
@@ -125,7 +139,7 @@ class TestTheMarketsSource:
         gs = self._run(tmp_path, _at(WARSAW, 2026, 12, 15, 6, 0), tz="Europe/Warsaw")
         assert quotes["closes"] == [date(2026, 12, 14)]
         assert "Close (Mon 14 Dec)" in gs.text
-        assert "Pre-market futures (as of 12:00am ET / 6:00am CET)" in gs.text
+        assert "Futures (as of 12:00am ET / 6:00am CET, change since Mon 4:00pm ET)" in gs.text
 
     def test_a_saturday_morning_in_europe_shows_fridays_close(self, tmp_path, quotes):
         gs = self._run(tmp_path, _at(WARSAW, 2026, 12, 19, 6, 0), tz="Europe/Warsaw")
