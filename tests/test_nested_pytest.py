@@ -24,13 +24,9 @@ TESTS_DIR = nested_pytest.REPO / "tests"
 
 #: Modules allowed to spawn pytest without the helper, and why, keyed by path
 #: under `tests/`. An entry here is a decision on the record; it is not a place
-#: to park a module somebody did not want to convert.
-#:
-#: `live/native_eval/cases.py` grades a fixture repository the model edited,
-#: not this repo's conftest, and its runner reads a check that raises as a
-#: failed case. The helper's `pytest.fail` is a `BaseException`, so a timeout
-#: there would abort the whole eval run instead of failing one case.
-EXEMPT: set[str] = {"live/native_eval/cases.py"}
+#: to park a module somebody did not want to convert. Empty since the live
+#: evals, whose case checks were the one entry, moved to istota-test-harness.
+EXEMPT: set[str] = set()
 
 #: The spelling every nested pytest in this tree uses.
 #:
