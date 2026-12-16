@@ -86,7 +86,7 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
 # autoupdater is off so the pinned version stays the one that runs, and doctor
 # compares the running `claude --version` with ISTOTA_CLAUDE_CODE_VERSION.
 ARG INSTALL_CLAUDE_CODE=1
-ARG CLAUDE_CODE_VERSION=2.1.296
+ARG CLAUDE_CODE_VERSION=2.1.347
 RUN set -eu; \
     if [ "${INSTALL_CLAUDE_CODE}" = "1" ]; then \
         [ -n "${CLAUDE_CODE_VERSION}" ] || { echo "CLAUDE_CODE_VERSION is empty" >&2; exit 1; }; \
