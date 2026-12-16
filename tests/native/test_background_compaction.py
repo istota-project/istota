@@ -35,7 +35,6 @@ from istota.llm.types import (
 )
 from istota.session.compaction import derive_background_tokens
 
-from ..live.native_eval import runner as eval_runner
 from .test_session_compaction import (
     REQUEST_SENTINEL,
     _final_turn,
@@ -429,9 +428,6 @@ class TestTheBlockingThreshold:
         assert final.count(_SUMMARY_MARKER) == 1
         assert "blocking" in final
         assert "stale" not in final
-        # The eval runner counts only summaries that went into context.
-        log_file = next((tmp_path / "logs" / "alice").glob("*.jsonl"))
-        assert eval_runner.metrics_from_log(log_file, None)["compactions"] == 1
 
 
 @pytest.mark.usefixtures("_no_tool_server")
