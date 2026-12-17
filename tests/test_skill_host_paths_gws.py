@@ -24,11 +24,16 @@ them cannot tell a resolving implementation from one that merely approves.
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from istota.sandbox.host_paths import skill_file_env
 from istota.skills.google_workspace import main, scan_argv
 from tests.support.skill_cli import run_skill_main
 
@@ -523,3 +528,255 @@ class TestMain:
 
         assert execs == [("gws", ["gws", "drive", "files", "list"])]
         assert Path.cwd().resolve() == tmp_path.resolve()
+
+
+# A stand-in for gws 0.22.5's own `--attach` rule, run through a real exec so the
+# cwd, the staging tree and the reaping are the ones the proxy hands it (#1314).
+_FAKE_GWS = '''#!{python}
+import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+attached = []
+it = iter(args)
+for token in it:
+    if token in ("-a", "--attach"):
+        attached.append(next(it))
+    elif token.startswith("--attach="):
+        attached.append(token.split("=", 1)[1])
+    elif token.startswith("-a") and not token.startswith("--"):
+        attached.append(token[2:])
+
+cwd = Path.cwd().resolve()
+for value in attached:
+    resolved = Path(value).resolve()
+    if not resolved.is_relative_to(cwd):
+        print(f"error[validation]: --attach {{value!r}} resolves to {{str(resolved)!r}} "
+              "which is outside the current directory", file=sys.stderr)
+        sys.exit(3)
+
+tree = [[str(p.relative_to(cwd)), p.stat().st_mode & 0o777] for p in sorted(cwd.rglob("*"))]
+print(json.dumps({{
+    "cwd": str(cwd),
+    "cwd_mode": cwd.stat().st_mode & 0o777,
+    "tree": tree,
+    "attached": [Path(v).read_text() for v in attached],
+}}))
+'''
+
+
+def _run_gws_skill(argv, *, env, path_dir):
+    """`main` in a child, so its exec replaces the child and not pytest."""
+    code = (
+        "import sys\n"
+        "from istota.skills.google_workspace import main\n"
+        "sys.argv = ['google_workspace', *sys.argv[1:]]\n"
+        "main()\n"
+    )
+    child_env = {**env, "PATH": f"{path_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    return subprocess.run(
+        [sys.executable, "-c", code, *argv],
+        env=child_env, capture_output=True, text=True, timeout=60,
+    )
+
+
+def _send(spelled: list[str]) -> list[str]:
+    return ["gmail", "+send", "--to", "a@example.com", "--subject", "t",
+            "--body", "t", *spelled, "--dry-run"]
+
+
+_SPELLINGS = {
+    "-a PATH": lambda p: ["-a", p],
+    "--attach PATH": lambda p: ["--attach", p],
+    "-aPATH": lambda p: [f"-a{p}"],
+    "--attach=PATH": lambda p: [f"--attach={p}"],
+}
+
+
+class TestGmailAttachments:
+    """gws accepts an `--attach` path only inside its cwd (#1314).
+
+    From v0.48.0 the copies were staged beside the cwd rather than in it, so
+    every `gmail +send -a` failed in gws itself before reaching Google.
+    """
+
+    @pytest.fixture
+    def workspace_file(self, mount):
+        path = mount / "Users" / "alice" / "scan.txt"
+        path.write_text("scanned")
+        return path
+
+    @pytest.fixture
+    def child_env(self, mount):
+        env = {
+            key: os.environ[key]
+            for key in ("HOME", "LANG", "LC_ALL", "TMPDIR", "VIRTUAL_ENV")
+            if key in os.environ
+        }
+        env.update(
+            NEXTCLOUD_MOUNT_PATH=str(mount),
+            ISTOTA_USER_ID="alice",
+            GOOGLE_WORKSPACE_CLI_TOKEN="test-token",
+        )
+        return env
+
+    @pytest.fixture
+    def fake_gws(self, tmp_path):
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        gws = bin_dir / "gws"
+        gws.write_text(_FAKE_GWS.format(python=sys.executable))
+        gws.chmod(0o755)
+        return bin_dir
+
+    @pytest.mark.parametrize("spelling", list(_SPELLINGS))
+    def test_an_attachment_is_inside_gws_cwd(
+        self, spelling, workspace_file, child_env, fake_gws,
+    ):
+        with skill_file_env(child_env) as env:
+            host_files = Path(env["ISTOTA_HOST_FILES_DIR"])
+            run = _run_gws_skill(
+                _send(_SPELLINGS[spelling](str(workspace_file))),
+                env=env, path_dir=fake_gws,
+            )
+            assert run.returncode == 0, run.stderr
+            assert "outside the current directory" not in run.stderr
+            seen = json.loads(run.stdout)
+            assert seen["attached"] == ["scanned"]
+            # #1059: nothing in gws's cwd is writable at exec time.
+            assert seen["cwd_mode"] & 0o222 == 0
+            assert seen["tree"], "the copy is not in the cwd"
+            assert all(mode & 0o222 == 0 for _, mode in seen["tree"]), seen["tree"]
+            assert Path(seen["cwd"]).is_relative_to(host_files.resolve())
+        # The proxy's staging lifetime reaps the read-only tree the exec left.
+        assert not host_files.exists()
+
+    def test_drive_upload_still_works_through_the_exec(
+        self, workspace_file, child_env, fake_gws,
+    ):
+        with skill_file_env(child_env) as env:
+            run = _run_gws_skill(
+                ["drive", "+upload", str(workspace_file)], env=env, path_dir=fake_gws,
+            )
+        assert run.returncode == 0, run.stderr
+
+    @pytest.mark.skipif(shutil.which("gws") is None, reason="gws is not installed here")
+    @pytest.mark.parametrize("spelling", ["-a PATH", "-aPATH", "--attach=PATH"])
+    def test_the_real_gws_accepts_the_staged_attachment(
+        self, spelling, workspace_file, child_env, tmp_path,
+    ):
+        """gws fetches the Discovery document before it checks `--attach`, and
+        the config dir is fresh on every call, so this needs the network."""
+        empty = tmp_path / "no-fake"
+        empty.mkdir()
+        with skill_file_env(child_env) as env:
+            run = _run_gws_skill(
+                _send(_SPELLINGS[spelling](str(workspace_file))),
+                env=env, path_dir=empty,
+            )
+        output = run.stderr + run.stdout
+        if "discoveryError" in output:
+            pytest.skip("gws could not fetch its Discovery document")
+        assert "outside the current directory" not in output
+        assert run.returncode == 0, output
+
+
+class TestTheStagingIsReapedInProcess:
+    """The non-exec paths unwind the copies themselves (#1314)."""
+
+    @pytest.fixture(autouse=True)
+    def host_files(self, tmp_path, monkeypatch):
+        root = tmp_path / "host-files"
+        root.mkdir()
+        monkeypatch.setenv("ISTOTA_HOST_FILES_DIR", str(root))
+        monkeypatch.delenv("GOOGLE_WORKSPACE_CLI_CONFIG_DIR", raising=False)
+        return root
+
+    def test_an_exec_failure_leaves_nothing_behind(
+        self, mount, report, host_files, monkeypatch,
+    ):
+        def _no_gws(file, args):
+            raise FileNotFoundError(2, "No such file or directory", file)
+
+        monkeypatch.setattr(os, "execvp", _no_gws)
+        run = run_skill_main(main, ["gmail", "+send", "-a", str(report)])
+
+        assert run.envelope.get("reason") == "gws_missing", run.envelope
+        assert list(host_files.iterdir()) == []
+
+    def test_a_refusal_after_a_copy_leaves_nothing_behind(
+        self, mount, report, host_files, monkeypatch,
+    ):
+        monkeypatch.setattr(os, "execvp", lambda *a: pytest.fail("gws must not run"))
+        run = run_skill_main(
+            main, ["gmail", "+send", "-a", str(report), "-a", "/etc/passwd"],
+        )
+
+        assert run.envelope.get("reason") == "host_path_refused", run.envelope
+        assert list(host_files.iterdir()) == []
+
+
+class TestWhatGmailMayMail:
+    """Mail takes `email --attach`'s rule, not the read rule (#1314).
+
+    Every path under the `gmail` service leaves the task, so it takes the
+    `EGRESS` roots: the user's workspace and the task's deferred dir, never the
+    channel directory or the copy of an attachment somebody sent.
+    """
+
+    @pytest.fixture
+    def roots(self, mount, tmp_path, monkeypatch):
+        channel = mount / "Channels" / "room1"
+        channel.mkdir(parents=True)
+        (channel / "minutes.txt").write_text("x")
+        attachments = tmp_path / "attachments"
+        attachments.mkdir()
+        (attachments / "sent.pdf").write_text("x")
+        deferred = tmp_path / "deferred"
+        deferred.mkdir()
+        (deferred / "out.csv").write_text("x")
+        monkeypatch.setenv("ISTOTA_CONVERSATION_TOKEN", "room1")
+        monkeypatch.setenv("ISTOTA_ATTACHMENTS_DIR", str(attachments))
+        monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(deferred))
+        return {
+            "channel": channel / "minutes.txt",
+            "attachment": attachments / "sent.pdf",
+            "deferred": deferred / "out.csv",
+        }
+
+    @pytest.mark.parametrize("which", ["channel", "attachment"])
+    @pytest.mark.parametrize("argv", [
+        lambda p: ["gmail", "+send", "-a", p],
+        lambda p: ["gmail", "+forward", f"--attach={p}"],
+        lambda p: ["gmail", "+reply", f"-a{p}"],
+        lambda p: ["gmail", "users", "messages", "send", "--upload", p],
+        lambda p: ["gmail:v1", "+send", "-a", p],
+        lambda p: ["--format", "json", "gmail", "+send", "-a", p],
+    ], ids=["+send -a", "+forward --attach=", "+reply -aPATH", "raw --upload",
+            "versioned service", "after a global flag"])
+    def test_a_shared_file_cannot_be_mailed(self, which, argv, roots):
+        out, refusal = scan_argv(argv(str(roots[which])))
+
+        assert out == []
+        assert refusal is not None
+
+    def test_the_tasks_deferred_dir_can(self, roots):
+        out, refusal = scan_argv(["gmail", "+send", "-a", str(roots["deferred"])])
+
+        assert refusal is None, refusal
+        assert out[-1] == str(roots["deferred"].resolve())
+
+    def test_a_workspace_file_can(self, roots, report):
+        out, refusal = scan_argv(["gmail", "+send", "-a", str(report)])
+
+        assert refusal is None, refusal
+        assert out[-1] == str(report.resolve())
+
+    @pytest.mark.parametrize("which", ["channel", "attachment"])
+    def test_drive_upload_keeps_the_read_rule(self, which, roots):
+        """skill.md documents this: telling an upload from a read needs every
+        gws verb, so only the mail service is narrowed."""
+        out, refusal = scan_argv(["drive", "+upload", str(roots[which])])
+
+        assert refusal is None, refusal
+        assert out[-1] == str(roots[which].resolve())

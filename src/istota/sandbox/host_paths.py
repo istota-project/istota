@@ -476,12 +476,17 @@ def skill_file_env(env: dict[str, str]):
 
 
 @contextmanager
-def stage_resolved(path: str | Path, *, readonly: bool = False):
-    """A private copy for a consumer that only accepts a pathname."""
+def stage_resolved(
+    path: str | Path, *, readonly: bool = False, parent: str | Path | None = None,
+):
+    """A private copy for a consumer that only accepts a pathname.
+
+    The copy goes under `parent` when given, else `$ISTOTA_HOST_FILES_DIR`.
+    """
+    if parent is None:
+        parent = os.environ.get("ISTOTA_HOST_FILES_DIR")
     with os.fdopen(open_resolved(path), "rb") as source:
-        with tempfile.TemporaryDirectory(
-            prefix="istota-host-file-", dir=os.environ.get("ISTOTA_HOST_FILES_DIR"),
-        ) as directory:
+        with tempfile.TemporaryDirectory(prefix="istota-host-file-", dir=parent) as directory:
             staged = Path(directory) / Path(path).name
             with staged.open("xb") as target:
                 shutil.copyfileobj(source, target)

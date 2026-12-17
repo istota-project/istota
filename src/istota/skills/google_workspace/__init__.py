@@ -2,15 +2,18 @@
 
 The external CLI's argument grammar is not available here. The scanner keeps
 its existing classification: absolute paths, traversal, existing relative
-names and attached flag values are scoped as reads. Opaque Google identifiers
-pass through. Each admitted regular file is copied through a confined fd,
-then made read-only. Directory arguments are refused.
+names and attached flag values are scoped as reads, or as `EGRESS` under the
+`gmail` service, whose file arguments are all mailed out (#1314). Opaque
+Google identifiers pass through. Each admitted regular file is copied through
+a confined fd, then made read-only. Directory arguments are refused.
 
 Relative input names are interpreted in the user's workspace. Execution uses
-an empty, non-writable private cwd, so an unrecognized relative output cannot
-write into that workspace. Local output files are unsupported; use stdout.
-The parent skill launcher owns the staging directory and removes it after
-exit or timeout. Keeping exec lets that parent terminate gws itself.
+a private, non-writable cwd holding only the read-only copies, so an
+unrecognized relative output cannot write into that workspace. The copies
+are inside it because gws accepts an `--attach` path only under its cwd.
+Local output files are unsupported; use stdout. The parent skill launcher
+owns the staging directory and removes it after exit or timeout. Keeping
+exec lets that parent terminate gws itself.
 
 One verb is the skill's own rather than gws's: `connect-link` (`connect.py`).
 """
@@ -24,8 +27,15 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from istota.sandbox.host_paths import resolve_host_path, stage_resolved, user_workspace_root
+from istota.sandbox.host_paths import (
+    memory_refusal,
+    resolve_host_path,
+    resolve_in_roots,
+    stage_resolved,
+    user_workspace_root,
+)
 from istota.skills._cli import fail
+from istota.skills._hostpath import egress_roots
 
 logger = logging.getLogger("istota.skills.google_workspace")
 
@@ -72,11 +82,20 @@ def _is_path_shaped(token: str) -> bool:
         return False
 
 
-def _scoped(token: str, operation: str, stage=None) -> tuple[str | None, str | None]:
+def _scoped(
+    token: str, operation: str, stage=None, *, egress: bool = False,
+) -> tuple[str | None, str | None]:
     """The token's resolution, or the refusal. Never the token unchanged."""
-    resolved, error = resolve_host_path(
-        Path(token), writable=False, operation=f"gws {operation}",
-    )
+    if egress:
+        resolved, error = resolve_in_roots(
+            Path(token), egress_roots(), writable=False, operation=f"gws {operation}",
+        )
+        if error is None:
+            error = memory_refusal(resolved)
+    else:
+        resolved, error = resolve_host_path(
+            Path(token), writable=False, operation=f"gws {operation}",
+        )
     if error is not None:
         return None, error
     if stage is not None:
@@ -121,14 +140,16 @@ def _attached_values(token: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def _scan_token(token: str, stage=None) -> tuple[str | None, str | None]:
+def _scan_token(
+    token: str, stage=None, *, egress: bool = False,
+) -> tuple[str | None, str | None]:
     """One token, rewritten to its resolution where it names a host path."""
     if _is_path_shaped(token):
-        return _scoped(token, "argument", stage)
+        return _scoped(token, "argument", stage, egress=egress)
     for prefix, value, operation in _attached_values(token):
         if not _is_path_shaped(value):
             continue
-        resolved, error = _scoped(value, operation, stage)
+        resolved, error = _scoped(value, operation, stage, egress=egress)
         if error is not None:
             return None, error
         return f"{prefix}{resolved}", None
@@ -153,10 +174,19 @@ def scan_argv(argv: list[str], *, stage=None) -> tuple[list[str], str | None]:
     `-- --file=/etc/passwd` went through untouched. Scanning both readings of
     every token is the wide answer; making one of them conditional on a token
     gws may or may not honour is how the bypass got back in.
+
+    **Under `gmail` every path is mail**, so it takes `email --attach`'s
+    roots (`EGRESS`) rather than the read rule: `-a` on the helpers, and the
+    raw API's `--upload` on `messages.send`, `drafts.create` and `import`.
+    No gmail verb reads a local file for anything else. Any token naming the
+    service counts, wherever it stands, since the scan does not know where
+    gws's global flags end; a stray one only narrows. gws 0.22.5 also takes
+    `gmail:<version>` for the service, and refuses other case.
     """
+    egress = any(token == "gmail" or token.startswith("gmail:") for token in argv)
     out: list[str] = []
     for token in argv:
-        rewritten, error = _scan_token(token, stage)
+        rewritten, error = _scan_token(token, stage, egress=egress)
         if error is not None:
             return [], error
         out.append(rewritten)
@@ -220,8 +250,16 @@ def main() -> None:
         fail(refusal, reason="host_path_refused")
     scan_cwd = Path.cwd()
     with ExitStack() as stack:
+        # gws accepts an `--attach` path only under its cwd, so the copies
+        # are staged inside it, before it is made read-only (#1314).
+        directory = Path(
+            stack.enter_context(tempfile.TemporaryDirectory(dir=host_files, prefix="cwd-")),
+        ).resolve()
+
         def stage(path):
-            return stack.enter_context(stage_resolved(path, readonly=True))
+            return stack.enter_context(
+                stage_resolved(path, readonly=True, parent=directory),
+            )
 
         argv, refusal = scan_argv(sys.argv[1:], stage=stage)
         if refusal is not None:
@@ -234,8 +272,7 @@ def main() -> None:
         os.environ["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = stack.enter_context(
             tempfile.TemporaryDirectory(dir=host_files, prefix="config-"),
         )
-        directory = stack.enter_context(tempfile.TemporaryDirectory(dir=host_files, prefix="cwd-"))
-        Path(directory).chmod(0o500)
+        directory.chmod(0o500)
         try:
             os.chdir(directory)
             # Keep exec: the proxy must kill and reap gws itself on timeout.
@@ -250,4 +287,4 @@ def main() -> None:
             )
         finally:
             os.chdir(scan_cwd)
-            Path(directory).chmod(0o700)
+            directory.chmod(0o700)
