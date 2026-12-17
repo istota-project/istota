@@ -248,6 +248,23 @@ class Catalogue:
             info = replace(info, **override)
         return info
 
+    def served_by(self, provider: str, model_id: str) -> ModelInfo:
+        """The record for ``model_id`` as ``provider`` serves it.
+
+        By ``provider/model_id`` when a layer has that ref, else ``get`` on the
+        bare id. On a ref hit an override naming the ref wins; failing that, a
+        legacy `[brain.native] model_overrides` entry keyed by the bare id
+        applies, since that is how native's own model was always overridden.
+        """
+        ref = f"{provider}/{model_id}"
+        info = self._by_ref.get(ref)
+        if info is None:
+            return self.get(model_id)
+        override = self.overrides.get(ref)
+        if override is None and model_id in self.legacy_override_keys:
+            override = self.overrides.get(model_id)
+        return replace(info, **override) if override else info
+
     def models(self, provider: str | None = None) -> tuple[ModelInfo, ...]:
         """Every known model (overrides applied), optionally for one provider.
 
@@ -449,3 +466,8 @@ def set_fetched_catalog(entries: dict[str, ModelInfo] | None) -> None:
 def get_model_info(model_id: str) -> ModelInfo:
     """Return the record for a bare id or a ``provider/id`` reference."""
     return current_catalogue().get(model_id)
+
+
+def get_served_model_info(provider: str, model_id: str) -> ModelInfo:
+    """Return the record for ``model_id`` as ``provider`` serves it (``Catalogue.served_by``)."""
+    return current_catalogue().served_by(provider, model_id)

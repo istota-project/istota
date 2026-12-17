@@ -94,6 +94,30 @@ class TestLayers:
         assert cat.get("anthropic/claude-x").context_window == 1
         assert cat.get("claude-x").context_window == 200_000
 
+    def test_served_by_reads_the_ref_then_the_bare_id(self):
+        cat = build_catalogue(
+            shipped=[_m("claude-x", context_window=1)],
+            overrides={"claude-x": {"context_window": 2}, "local-y": {"context_window": 3}},
+            legacy_override_keys=["claude-x", "local-y"],
+        )
+        # Legacy bare-id override over the provider's own record.
+        assert cat.served_by("anthropic", "claude-x").context_window == 2
+        assert cat.served_by("anthropic", "claude-x").provider == "anthropic"
+        # Nothing under the ref: the bare id, legacy override over the default.
+        assert cat.served_by("local", "local-y").context_window == 3
+        ref_wins = build_catalogue(
+            shipped=[_m("claude-x", context_window=1)],
+            overrides={"claude-x": {"context_window": 2}, "anthropic/claude-x": {"context_window": 4}},
+        )
+        assert ref_wins.served_by("anthropic", "claude-x").context_window == 4
+        # A `[models.overrides]` key with no provider is not legacy: it names
+        # no model, so it reaches nothing here either.
+        not_legacy = build_catalogue(
+            shipped=[_m("claude-x", context_window=1)],
+            overrides={"claude-x": {"context_window": 9}},
+        )
+        assert not_legacy.served_by("anthropic", "claude-x").context_window == 1
+
     def test_a_discovered_model_is_reached_by_bare_id_and_ref(self):
         cat = build_catalogue(discovered={"openrouter": [_m("x/y", provider="openrouter")]})
         assert cat.get("x/y") is cat.get("openrouter/x/y")

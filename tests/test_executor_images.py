@@ -807,8 +807,8 @@ class TestVisionDroppedNote:
         config = _make_config(tmp_path)
         config.brain = BrainConfig(kind="native")
         monkeypatch.setattr(
-            "istota.llm.catalog.get_model_info",
-            lambda mid: ModelInfo(
+            "istota.brain.native.native_model_info",
+            lambda mid, **_kw: ModelInfo(
                 id=mid, context_window=200_000, max_output_tokens=8192,
                 supports_vision=False,
             ),
@@ -832,14 +832,49 @@ class TestVisionDroppedNote:
         assert "rerouted" not in result.lower()
         assert "ran on" in result.lower()
 
-    def _run_fallback(self, tmp_path, ocr, monkeypatch, *, supports_vision):
+    def test_a_bare_claude_id_on_the_anthropic_provider_is_not_called_blind(
+        self, tmp_path, ocr,
+    ):
+        """ISSUE-1313: the note reads the record the brain read. On native's
+        `anthropic` provider a bare Claude id is the shipped model, which
+        has vision, so the brain sent the pixels and no note may say otherwise."""
+        from istota.brain.claude_code import OPUS
+        from istota.config import NativeBrainConfig
+
+        config = _make_config(tmp_path)
+        config.brain = BrainConfig(
+            kind="native", native=NativeBrainConfig(provider="anthropic", model=OPUS),
+        )
+        img = _png(tmp_path / "inbox" / "shot.png")
+        brain = _CaptureBrain(
+            BrainResult(
+                success=True, result_text="the answer", stop_reason="completed",
+                model_used=OPUS,
+            ),
+            kind="native",
+        )
+        brain.model_namespace = "openai_compat"
+
+        with db.get_db(config.db_path) as conn:
+            task = _task(conn, attachments=[str(img)])
+            ok, result, _a, _t = _run(config, task, brain, conn)
+
+        assert ok
+        assert "shot.png" not in result
+
+    def _run_fallback(
+        self, tmp_path, ocr, monkeypatch, *, supports_vision, native=None, fb_model="fb-model",
+    ):
+        """``supports_vision=None`` leaves the real catalogue lookup in place."""
         from istota.brain._fallback import reset_availability_breaker
+        from istota.config import NativeBrainConfig
         from istota.llm.catalog import ModelInfo
 
         reset_availability_breaker()
         config = _make_config(tmp_path)
         config.brain = BrainConfig(
             kind="claude_code", fallback="native", fallback_cooldown_seconds=0,
+            native=native or NativeBrainConfig(),
         )
         img = _png(tmp_path / "inbox" / "shot.png")
         primary = _CaptureBrain(
@@ -851,19 +886,20 @@ class TestVisionDroppedNote:
         fb = _CaptureBrain(
             BrainResult(
                 success=True, result_text="the answer", stop_reason="completed",
-                model_used="fb-model",
+                model_used=fb_model,
             ),
             kind="native",
         )
         fb.model_namespace = "openai_compat"
 
-        monkeypatch.setattr(
-            "istota.llm.catalog.get_model_info",
-            lambda mid: ModelInfo(
-                id=mid, context_window=200_000, max_output_tokens=8192,
-                supports_vision=supports_vision,
-            ),
-        )
+        if supports_vision is not None:
+            monkeypatch.setattr(
+                "istota.brain.native.native_model_info",
+                lambda mid, **_kw: ModelInfo(
+                    id=mid, context_window=200_000, max_output_tokens=8192,
+                    supports_vision=supports_vision,
+                ),
+            )
         monkeypatch.setattr(
             executor, "_with_user_provider_key", lambda bc, *a, **k: bc,
         )
@@ -895,6 +931,21 @@ class TestVisionDroppedNote:
     ):
         ok, result = self._run_fallback(
             tmp_path, ocr, monkeypatch, supports_vision=True,
+        )
+        assert ok
+        assert "shot.png" not in result
+
+    def test_a_fallback_to_native_on_anthropic_reads_the_record_it_ran_on(
+        self, tmp_path, ocr, monkeypatch
+    ):
+        # ISSUE-1313, through `_crossing_provider`: the fallback runs on
+        # native's `anthropic` provider, where a bare Claude id has vision.
+        from istota.brain.claude_code import OPUS
+        from istota.config import NativeBrainConfig
+
+        ok, result = self._run_fallback(
+            tmp_path, ocr, monkeypatch, supports_vision=None,
+            native=NativeBrainConfig(provider="anthropic", model=OPUS), fb_model=OPUS,
         )
         assert ok
         assert "shot.png" not in result

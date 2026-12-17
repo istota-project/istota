@@ -71,6 +71,31 @@ class TestNativeCompleterUsage:
         assert kw["model"] == "claude-sonnet-4-6"
         assert kw["success"] is True
 
+    def test_a_bare_claude_id_on_the_anthropic_provider_is_priced(self):
+        # ISSUE-1313: the completer runs on native's provider, so with no
+        # reported cost the turn is priced from that provider's record.
+        from istota.brain.claude_code import OPUS
+        from istota.llm.catalog import get_model_info
+        from istota.llm.providers import ProviderSpec
+
+        provider = MockProvider([
+            AssistantMessage(
+                content=[TextContent(text='{"relevant_ids": []}')],
+                usage=Usage(input_tokens=1_000_000, output_tokens=0, cost_usd=None),
+                model=OPUS,
+            )
+        ])
+        spec = ProviderSpec(id="anthropic", kind="anthropic", base_url="https://api.anthropic.com")
+        seen = []
+        with patch("istota.llm.make_provider", return_value=provider):
+            completer = _build_native_completer(
+                NativeBrainConfig(model=OPUS), 30.0, spec=spec,
+                on_usage=lambda usage, **kw: seen.append(usage),
+            )
+        completer("prompt")
+        shipped = get_model_info(f"anthropic/{OPUS}")
+        assert seen[0].cost_usd == pytest.approx(shipped.input_price_per_mtok)
+
     def test_a_failed_turn_that_measured_nothing_writes_no_row(self):
         """The shape `openai_compat` actually emits on an error.
 

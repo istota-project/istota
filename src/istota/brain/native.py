@@ -63,7 +63,7 @@ from istota.agent.types import (
     StopDecision,
 )
 from istota.llm import make_provider
-from istota.llm.catalog import get_model_info
+from istota.llm.catalog import get_model_info, get_served_model_info
 from istota.llm.openai_compat import (
     carries_strict_tools,
     is_reasoning_rejection,
@@ -688,6 +688,23 @@ def make_session_log(req: BrainRequest, cfg) -> SessionLogWriter:
     return SessionLogWriter(resolve_session_log_dir(req.db_path, cfg.dir), ident, policy)
 
 
+def native_model_info(model: str, *, provider: str | None, home: str | None):
+    """The catalogue record native uses for ``model`` on ``provider``.
+
+    On a listed provider other than ``home`` (native's default), by ref only,
+    as a routed attempt is: its bare id is that provider's model, not one the
+    catalogue guesses by id. On the home provider, by ref first and then the
+    bare id, so a bare Claude id on `anthropic` reaches the shipped file
+    (ISSUE-1313). With no provider, the bare id. The executor's vision note
+    asks this too, so it says what the brain did.
+    """
+    if provider and home and provider != home:
+        return get_model_info(f"{provider}/{model}")
+    if provider:
+        return get_served_model_info(provider, model)
+    return get_model_info(model)
+
+
 def _spec_from_native_config(config):
     """The provider spec a bare `NativeBrainConfig` implies, or `None`. Never raises."""
     try:
@@ -1077,9 +1094,9 @@ class NativeBrain:
     # (``brain._resolve``) is asked about refs: ``<native's provider>/<id>``
     # goes to the wire as ``<id>``. A ref of another provider that
     # `[brain.native] providers` lists is routed there (`_route`); anything
-    # else is sent as written, as it always was, and the catalogue is asked
-    # by that wire id, so a bare Claude id on native keeps the metadata (and
-    # so the wire features) it had.
+    # else is sent as written, as it always was. The catalogue is asked as
+    # the provider serves it (`native_model_info`): a bare Claude id on the
+    # `anthropic` provider is the shipped record, on another provider the bare id.
 
     @property
     def _provider_id(self) -> str | None:
@@ -1377,11 +1394,7 @@ class NativeBrain:
         pinned = self._info_ref
         if pinned is not None and model == pinned[0]:
             return get_model_info(pinned[1])
-        if self._bound_elsewhere:
-            # By ref, as a routed attempt is: a listed provider's bare id is
-            # that provider's model, not one the catalogue guesses by id.
-            return get_model_info(f"{self._spec.id}/{model}")
-        return get_model_info(model)
+        return native_model_info(model, provider=self._provider_id, home=self._home_id)
 
     def _max_turns(self, req: BrainRequest) -> int:
         """The turn cap for this request: the configured one, lowered by
