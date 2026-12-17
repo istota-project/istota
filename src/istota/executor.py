@@ -2158,6 +2158,30 @@ def _target_reaches(config, target_kind: str | None, provider_id: str | None) ->
     )
 
 
+def _ran_on_provider(
+    task, config, primary_kind: str | None, fallback_kind: str | None,
+) -> tuple[str | None, str | None]:
+    """``(provider, home)``: the provider the attempt's answer came from, the
+    fallback's when one ran (``fallback_kind``) else the primary's, as
+    ``_task_brain`` and ``_run_fallback`` bound them, and native's default
+    provider. A provider with no record runs on home, as ``NativeBrain.bound_to``
+    does. Never raises."""
+    from .brain import native_providers
+    from .brain._resolve import effective_provider, native_provider_id
+
+    try:
+        home = native_provider_id(config)
+        if fallback_kind:
+            provider = _crossing_provider(task, config, primary_kind, fallback_kind)
+        else:
+            provider = effective_provider(config, primary_kind, getattr(task, "provider", None))
+        if provider and provider not in native_providers(config.brain):
+            provider = home
+        return provider, home
+    except Exception:  # noqa: BLE001 - the vision note degrades to the bare id
+        return None, None
+
+
 def _crossing_provider(task, config, origin_kind: str | None, target_kind: str | None) -> str | None:
     """The provider a fallback to ``target_kind`` runs on (D22).
 
@@ -2941,12 +2965,16 @@ def _append_vision_dropped_note(
     )
 
 
-def brain_delivers_vision(kind: str, model: str) -> bool | None:
+def brain_delivers_vision(
+    kind: str, model: str, *, provider: str | None = None, home: str | None = None,
+) -> bool | None:
     """Whether a brain of `kind` would give `model` the pixels, or None.
 
     `None` is "cannot tell", and the callers treat it as no note rather than as
     a negative — claiming an answer was written blind when it may not have been
-    is the same class of false statement this whole change removes.
+    is the same class of false statement this whole change removes. For native,
+    `provider` is the one the attempt ran on and `home` native's default, so
+    the record is the one the brain read (`brain.native.native_model_info`).
     """
     if kind == "claude_code":
         # Delivery is Claude Code's own `Read`, available on any model the CLI
@@ -2955,9 +2983,10 @@ def brain_delivers_vision(kind: str, model: str) -> bool | None:
         return True
     if kind == "native":
         try:
-            from .llm.catalog import get_model_info
+            from .brain.native import native_model_info
 
-            return bool(get_model_info(model).supports_vision)
+            info = native_model_info(model, provider=provider, home=home)
+            return bool(info.supports_vision)
         except Exception:
             return None
     return None
@@ -3056,7 +3085,9 @@ def _build_native_completer(
         if message is None:
             return None
         if on_usage is not None:
-            _report_native_usage(on_usage, message, native_config.model)
+            _report_native_usage(
+                on_usage, message, native_config.model, provider=getattr(spec, "id", None),
+            )
         # An `error` turn carries an error message where the answer would be;
         # returning it would feed prose to a JSON parser. None is the fail-open
         # signal the callers already handle.
@@ -3081,7 +3112,9 @@ def _close_provider(provider) -> None:
         logger.debug("closing a one-shot provider failed", exc_info=True)
 
 
-def _report_native_usage(on_usage, message, requested_model: str) -> None:
+def _report_native_usage(
+    on_usage, message, requested_model: str, *, provider: str | None = None,
+) -> None:
     """Convert one native turn's usage to the shared vocabulary and report it.
 
     Never raises: telemetry must not turn a working triage into a fail-open one.
@@ -3107,8 +3140,8 @@ def _report_native_usage(on_usage, message, requested_model: str) -> None:
     saying the turn was free, which is a measurement.
     """
     try:
+        from istota.brain.native import native_model_info
         from istota.usage import telemetry as usage_types
-        from istota.llm.catalog import get_model_info
         from istota.session.usage import TaskUsage
 
         if message.usage.total_tokens == 0 and message.usage.cost_usd is None:
@@ -3116,7 +3149,9 @@ def _report_native_usage(on_usage, message, requested_model: str) -> None:
 
         model = message.model or requested_model
         accumulated = TaskUsage()
-        accumulated.add(message.usage, get_model_info(model))
+        # The completer runs on native's default provider, so `home` is it too.
+        info = native_model_info(model, provider=provider, home=provider)
+        accumulated.add(message.usage, info)
         on_usage(
             usage_types.from_task_usage(
                 accumulated, cost_reported=message.usage.cost_usd is not None
@@ -10580,7 +10615,12 @@ def execute_task(
         # an answer produced without the picture and have nothing say so.
         if success and req.images:
             _ran_kind = _fallback_kind if _ran_fallback else _primary_kind
-            _can_see = brain_delivers_vision(_ran_kind, actual_model)
+            _ran_provider, _home_provider = _ran_on_provider(
+                task, config, _primary_kind, _fallback_kind if _ran_fallback else None,
+            )
+            _can_see = brain_delivers_vision(
+                _ran_kind, actual_model, provider=_ran_provider, home=_home_provider,
+            )
             if _can_see is False:
                 # A model that declares no vision support. Not gated on a
                 # fallback having run: the fact that matters is that the answer

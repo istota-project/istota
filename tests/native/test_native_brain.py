@@ -2128,3 +2128,59 @@ class TestOneHourWritePricing:
         # No breakpoints, so no ttl on the wire: the write was not a 1h write.
         run = self._run(tmp_path, monkeypatch, "1h", caching=False)
         assert run.usage.cost_usd == 3.75
+
+
+class TestHomeProviderCatalogueRecord:
+    """ISSUE-1313: on its home provider native asks the catalogue for the model
+    as that provider serves it (`<provider>/<id>`), so a bare Claude id on the
+    `anthropic` provider gets the shipped record, not the 200k default with no
+    reasoning and no price."""
+
+    def teardown_method(self):
+        from istota.llm.catalog import set_model_overrides
+
+        set_model_overrides({})
+
+    def _brain(self, provider, *, spec_id="anthropic", kind="anthropic", model, effort=""):
+        from istota.llm.providers import ProviderSpec
+
+        spec = ProviderSpec(id=spec_id, kind=kind, base_url="https://api.anthropic.com")
+        return NativeBrain(NativeBrainConfig(model=model, effort=effort), provider=provider, spec=spec)
+
+    def test_a_bare_claude_id_on_the_anthropic_provider_sends_its_effort(self, tmp_path):
+        from istota.brain.claude_code import OPUS
+        from istota.llm.catalog import get_model_info
+
+        provider = MockProvider([
+            AssistantMessage(
+                content=[TextContent(text="done")],
+                usage=Usage(input_tokens=1_000_000, output_tokens=0, cost_usd=None),
+                stop_reason="end_turn",
+            )
+        ])
+        brain = self._brain(provider, model=OPUS, effort="medium")
+        req = _req("hi", tmp_path)
+        req.model = ""
+        result = brain.execute(req)
+
+        shipped = get_model_info(f"anthropic/{OPUS}")
+        assert provider.calls[0]["reasoning_effort"] == "medium"
+        assert result.effort_used == "medium"
+        assert brain._model_info(OPUS).context_window == shipped.context_window
+        assert result.usage.cost_usd == pytest.approx(shipped.input_price_per_mtok)
+
+    def test_a_legacy_bare_id_override_still_applies_over_the_record(self):
+        from istota.brain.claude_code import OPUS
+        from istota.llm.catalog import set_model_overrides
+
+        set_model_overrides({OPUS: {"context_window": 123}})
+        info = self._brain(None, model=OPUS)._model_info(OPUS)
+        assert info.context_window == 123
+        assert info.reasoning is True
+
+    def test_a_model_the_provider_does_not_list_falls_back_to_the_bare_id(self):
+        from istota.llm.catalog import set_model_overrides
+
+        set_model_overrides({"qwen-local": {"context_window": 7}})
+        brain = self._brain(None, spec_id="local", kind="openai_compat", model="qwen-local")
+        assert brain._model_info("qwen-local").context_window == 7

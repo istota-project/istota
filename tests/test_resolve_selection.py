@@ -289,11 +289,11 @@ class TestTheBrainsDelegate:
         assert brain.resolve_model_name("anthropic/claude-sonnet-5") == "anthropic/claude-sonnet-5"
         assert brain.resolve_model_name("general") == "z-ai/glm-5"
 
-    def test_a_bare_claude_id_on_native_keeps_its_metadata(self):
-        """The wire id is what native asks the catalogue about, so a bare
-        Claude id on an `anthropic` native provider still gets the default
-        record, and with it the wire features it had (no strict schemas,
-        no reasoning_effort, no vision)."""
+    def test_a_bare_claude_id_on_native_goes_as_written_and_reads_its_record(self):
+        """A bare Claude id goes to the wire as written. The catalogue's bare
+        lookup still misses it, which keeps strict schemas off (the provider
+        asks by bare id), while the brain itself asks as its provider serves
+        the id and gets the shipped record (ISSUE-1313)."""
         from istota.brain.native import NativeBrain
         from istota.config import NativeBrainConfig
         from istota.llm.catalog import get_model_info
@@ -305,3 +305,4 @@ class TestTheBrainsDelegate:
         assert wire == "claude-sonnet-5-5"
         info = get_model_info(wire)
         assert not info.supports_structured_outputs and not info.supports_thinking
+        assert brain._model_info(wire) == get_model_info(f"anthropic/{wire}")
