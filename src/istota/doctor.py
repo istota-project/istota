@@ -11129,6 +11129,38 @@ def check_email_sender_flags(config: "Config", probe: bool) -> CheckResult:
     )
 
 
+def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
+    """Whether any user trusts every address, and so skips both mail gates.
+
+    A count rather than user ids or patterns, since the detail reaches the boot
+    log and the admin Health pane. Reads config only.
+    """
+    from istota.mail.outbound_policy import matches_every_address
+
+    name = "email.catch_all_trust"
+    catch_all_users = 0
+    for user in config.users.values():
+        if any(matches_every_address(entry) for entry in user.trusted_email_senders):
+            catch_all_users += 1
+    if not catch_all_users:
+        return CheckResult(
+            name, OK, "no user's trusted senders match every address",
+            scope=DEPLOYMENT,
+        )
+    return CheckResult(
+        name, WARN,
+        f"{catch_all_users} user(s) have a trusted sender pattern that matches "
+        "every address",
+        remedy=(
+            "A catch-all trusted sender skips the inbound gate and the outbound "
+            "approval for every address. A user who wants mail to go out without "
+            "approval can choose that in Settings, Preferences, Sending mail. "
+            "Narrow the pattern otherwise."
+        ),
+        scope=DEPLOYMENT,
+    )
+
+
 def check_email_sender_match(config: "Config", probe: bool) -> CheckResult:
     """Whether mail from a user's own address is trusted on its `From:` alone.
 
@@ -12156,6 +12188,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("email.confirmation_answers", check_email_confirmation_answers),
     ("email.sender_match", check_email_sender_match),
     ("email.sender_flags", check_email_sender_flags),
+    ("email.catch_all_trust", check_email_catch_all_trust),
     ("mail.connect_verified", check_mail_connect_verified),
     ("mail.account_isolation", check_mail_account_isolation),
     ("sandbox.masks", check_sandbox_masks),
@@ -12358,6 +12391,7 @@ CHECK_SCOPES: dict[str, str] = {
     "email.confirmation_answers": DEPLOYMENT,
     "email.sender_match": DEPLOYMENT,
     "email.sender_flags": DEPLOYMENT,
+    "email.catch_all_trust": DEPLOYMENT,
     # Image: it builds the TLS context and reads nothing a deployment provides.
     "mail.connect_verified": IMAGE,
     "mail.account_isolation": DEPLOYMENT,

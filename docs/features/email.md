@@ -130,7 +130,7 @@ One list, two meanings. `trusted_email_senders` decides both that this person's 
 
 That is a deliberate trade — the alternative is two lists that drift apart — but it has one consequence worth knowing: every entry written before the outbound gate shipped was made under the narrower inbound-only meaning, and those entries now carry the wider one. Read your list once (`!trust` with no argument prints it) if that matters to you.
 
-A catch-all pattern (`*`, `*@*`) therefore turns the `untrusted` outbound policy off entirely. It is logged when it happens, but narrow the pattern rather than relying on the log.
+A catch-all pattern (`*`, `*@*`) therefore turns the `untrusted` outbound policy off entirely, and the inbound gate with it. It used to be the only way for one user to have mail go out without approval. It is not the way now: choose "Don't approve outgoing mail" under [your own policy](#choosing-your-own-policy) instead, which leaves the inbound gate as it was. A catch-all is logged the first time a send checks it, and `istota doctor` warns (`email.catch_all_trust`) with a count of users who have one. Narrow the pattern rather than relying on either.
 
 Trust decides whose mail gets an answer and whether that answer waits for approval. It does not decide what the bot can reach for that person: see [what someone else's mail can reach](#what-someone-elses-mail-can-reach). Anything the bot can read on such a turn, including your `USER.md`, the sender can ask for, and the reply goes to everyone on the thread. Trust senders sparingly, and prefer narrow patterns over a domain or a catch-all.
 
@@ -224,9 +224,24 @@ Three policies, ordered `off < untrusted < all`:
 | `untrusted` | every recipient is trusted: one of your own addresses, a `trusted_email_senders` pattern, or an address you trusted at runtime |
 | `all` | every recipient is one of your own addresses |
 
-The operator sets a floor in `[email] outbound_approval_floor` (default `untrusted`). A user may tighten past it and never loosen below it, and a user who has never set their own policy follows the floor — so raising the floor reaches everyone.
+The operator sets two values in `[email]`:
 
-A user's own policy is set with `istota user ensure --outbound-approval <policy>`, or cleared back to following the floor with `--outbound-approval ""`. The `[users.X] outbound_approval` key in `config.toml` seeds the value **only for a user with no profile row yet**; on any instance that has already started once the DB row wins, so editing the TOML for an existing user does nothing. That is the general rule for per-user fields, and it is the one that bites here — use the CLI.
+- `outbound_approval_floor` (default `untrusted`) is the minimum. No user can choose a level below it, and a stored value below it counts as the floor. Raising the floor reaches everyone.
+- `outbound_approval_default` (default empty, which means the floor) is the level a user runs until they choose their own. It may sit above the floor and never below it. A value below the floor, or not one of the three levels, fails the config load.
+
+So an operator can start everyone on `untrusted` and still let a user choose `off`, by setting the floor to `off` and the default to `untrusted`.
+
+#### Choosing your own policy
+
+A user sets their own policy in Settings, Preferences, Sending mail. The list offers only the levels at or above the floor, and its first entry follows the server's default and names the level that is:
+
+- **Don't approve outgoing mail** (`off`): mail goes to anyone without asking you first, including replies that agree to a time, a price or a commitment.
+- **Approve mail to untrusted recipients** (`untrusted`): mail to people on your trusted list goes out at once. Anything else waits for your approval.
+- **Approve all outgoing mail** (`all`): every mail to someone other than you waits for your approval.
+
+When the floor is above `off`, the card says which level the server requires. A value stored before the floor was raised still shows, as an entry you cannot pick again, and counts as the floor. A field the settings plan manages shows as managed and cannot be changed here.
+
+An admin can set the same value in the admin user editor, or with `istota user ensure --outbound-approval <policy>`, and clear it back to the default with `--outbound-approval ""`. The `[users.X] outbound_approval` key in `config.toml` seeds the value **only for a user with no profile row yet**; on any instance that has already started once the DB row wins, so editing the TOML for an existing user does nothing. That is the general rule for per-user fields.
 
 An invalid floor fails the config load rather than falling back. There is no safe value to guess: `off` would disable a gate you asked for, and `untrusted` would override an operator who deliberately wrote `off`.
 
@@ -388,6 +403,7 @@ smtp_port = 587
 poll_folder = "INBOX"
 bot_email = "istota@example.com"
 outbound_approval_floor = "untrusted"  # off | untrusted | all
+# outbound_approval_default = ""       # what an unset user runs; "" is the floor
 ```
 
 SMTP credentials fall back to IMAP credentials if not set.
@@ -422,7 +438,7 @@ Where the server advertises the `UIDPLUS` capability (most do, including Dovecot
 email_addresses = ["alice@example.com"]
 trusted_email_senders = ["*@company.com", "boss@other.com"]
 alerts_channel = "room789"  # Talk room for confirmations/alerts
-outbound_approval = "all"   # tighten past the operator floor; "" follows it
+outbound_approval = "all"   # at or above the operator floor; "" follows the install default
 ```
 
-As above, `outbound_approval` here is read only when the user has no profile row yet. For an existing user set it with `istota user ensure --outbound-approval`.
+As above, `outbound_approval` here is read only when the user has no profile row yet. For an existing user it is set in Settings, Preferences, Sending mail, or by an admin with `istota user ensure --outbound-approval`.

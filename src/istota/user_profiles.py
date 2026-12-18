@@ -1639,7 +1639,7 @@ def validate_provisioning_fields(
     if "outbound_approval" in fields and fields["outbound_approval"] not in ("", *VALID_POLICIES):
         raise ValueError(
             f"--outbound-approval must be one of {', '.join(VALID_POLICIES)}, "
-            f"or '' to follow the operator floor; got {fields['outbound_approval']!r}"
+            f"or '' to follow the install default; got {fields['outbound_approval']!r}"
         )
     if "calendar_delivery" in updates and updates["calendar_delivery"] not in CALENDAR_DELIVERY_VALUES:
         raise ValueError("calendar_delivery must be invite or feed")
