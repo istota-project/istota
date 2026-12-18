@@ -45,6 +45,8 @@ from .claude_runtime_env import without_claude_runtime_env
 from .host_paths import ATTACHMENTS_DIR_VAR
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from istota import db
     from istota.config import Config
     from .network_proxy import NetworkProxy
@@ -235,6 +237,7 @@ def build_task_runtime(
     egress_subject: str | None = None,
     egress_log: Path | None = None,
     send_mail_policy: bool = False,
+    mail_trigger: "Mapping[str, object] | None" = None,
 ) -> TaskRuntime:
     """Build the model's environment and the per-task proxies for one attempt.
 
@@ -269,6 +272,10 @@ def build_task_runtime(
     in the proxy's snapshot, for the verb rules, and with ``send_mail_policy``
     (``Reach.send_mail_policy``) ``SEND_MAIL_POLICY_VAR`` beside it, so the email
     CLI's mail follows the user's setting rather than being held whole.
+
+    ``mail_trigger`` is ``Reach.mail_trigger``: on a job's correspondent posture the
+    message it is bound to, handed to the proxy's skill CLIs as JSON in
+    ``mail.job_posture.TRIGGER_VAR``, never the model's env. Absent otherwise.
 
     ``group_ids`` is the task's resolved group set
     (``room_scopes.task_group_ids``), handed to the proxy's skill CLIs as
@@ -576,6 +583,11 @@ def build_task_runtime(
             proxy_base_env[SEND_MAIL_POLICY_VAR] = "1"
         else:
             proxy_base_env.pop(SEND_MAIL_POLICY_VAR, None)
+        from istota.mail.job_posture import TRIGGER_VAR, trigger_env_value
+        if mail_trigger is not None:
+            proxy_base_env[TRIGGER_VAR] = trigger_env_value(dict(mail_trigger))
+        else:
+            proxy_base_env.pop(TRIGGER_VAR, None)
         if group_ids:
             from istota.sandbox.host_paths import TASK_GROUPS_VAR
             proxy_base_env[TASK_GROUPS_VAR] = ",".join(sorted(group_ids))

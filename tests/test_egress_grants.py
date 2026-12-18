@@ -182,6 +182,24 @@ class TestJobDigest:
         mail = {**self.BASE, "send_mail": "policy"}
         assert egress.job_digest(both) != egress.job_digest(mail)
 
+    @pytest.mark.parametrize("value", [None, ""])
+    def test_a_job_that_never_chose_a_mail_posture_digests_as_before(self, value):
+        import hashlib
+
+        before = hashlib.sha256()
+        for text in ("p", "", "", "", "", ""):
+            data = text.encode()
+            before.update(f"{len(data)}:".encode())
+            before.update(data)
+        assert egress.job_digest({**self.BASE, "mail_posture": value}) == before.hexdigest()
+
+    @pytest.mark.parametrize("value", ["owner", "correspondent"])
+    def test_choosing_a_mail_posture_is_part_of_the_approved_text(self, value):
+        """Turning the posture off is what widens what a stranger's mail reaches."""
+        chosen = {**self.BASE, "precheck": "x", "mail_posture": value}
+        assert egress.job_digest(chosen) != egress.job_digest({**self.BASE, "precheck": "x"})
+        assert "mail_posture" in egress.SHOWN_COLUMNS
+
     def test_send_mail_cannot_stand_in_for_text_at_the_end(self):
         """Name-tagged, so a value cannot be confused with a field that was empty."""
         policy = {**self.BASE, "send_mail": "policy"}

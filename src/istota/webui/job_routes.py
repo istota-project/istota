@@ -29,6 +29,7 @@ from istota.lib.date_parse import iso_utc
 from istota.lib.timezones import is_valid_timezone
 from istota.notifications.resolvers import cron_job as cron_job_source
 from istota.notifications.resolvers import egress_refused
+from istota.mail.job_posture import MAIL_POSTURE_VALUES
 from istota.rooms import egress
 from istota.storage import read_user_config_file
 from istota.webui.request_guards import BodyError, read_bounded_body
@@ -107,6 +108,8 @@ def _definition_from_file(job: cron_loader.CronJob) -> dict:
         "egress": list(job.egress),
         "egress_kept": list(job.egress_kept),
         "send_mail": job.send_mail,
+        "precheck": job.precheck,
+        "mail_posture": job.mail_posture,
     }
 
 
@@ -151,6 +154,8 @@ def _definition_from_row(row: db.ScheduledJob) -> dict:
         "egress": _row_egress(row),
         "egress_kept": [],
         "send_mail": row.send_mail if row.send_mail in egress.SEND_MAIL_VALUES else egress.SEND_MAIL_HELD,
+        "precheck": row.precheck or "",
+        "mail_posture": row.mail_posture if row.mail_posture in MAIL_POSTURE_VALUES else "",
     }
 
 

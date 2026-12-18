@@ -109,7 +109,9 @@ from istota.sandbox.shell_exec import pipefail_env
 from istota.sandbox.attachment_source import copy_fd, open_attachment, write_copy
 from istota.transport.web.room_uploads import ATTACHMENTS_DIR as SHARED_ATTACHMENTS_DIR
 from istota.sandbox.host_paths import workspace_roots
-from istota.sandbox.user_scope import is_within, paths_overlap, scoped_user_dir
+from istota.sandbox.user_scope import (
+    ROOM_NOTES_WITHHELD, is_within, paths_overlap, scoped_user_dir,
+)
 from .skills._group_access import GROUP_MEMORY_LABEL
 from istota.lib.untrusted import frame_untrusted
 from .skills.calendar import get_caldav_client, get_calendars_for_user
@@ -9290,6 +9292,10 @@ def execute_task(
     )
     _reach = _task_reach(config, conn, task, skill_index)
     _withheld = _reach.withheld
+    # A job's correspondent posture with no trigger to bind it to (#1325 4c).
+    if _reach.refusal is not None:
+        logger.warning("Task %s refused before the model: %s", task.id, _reach.refusal)
+        return False, _reach.refusal, None, None
 
     _holds_nothing = research or _reach.public
     if _holds_nothing:
@@ -9831,7 +9837,7 @@ def execute_task(
 
     # Load channel memory if in a conversation
     channel_memory = None
-    if task.conversation_token and not _reach.public:
+    if task.conversation_token and ROOM_NOTES_WITHHELD not in _withheld:
         try:
             channel_memory = read_channel_memory(config, task.conversation_token)
             if channel_memory is None:
@@ -10186,6 +10192,7 @@ def execute_task(
             egress_subject=_reach.egress_subject,
             egress_log=_egress_log,
             send_mail_policy=_reach.send_mail_policy,
+            mail_trigger=_reach.mail_trigger,
         )
         env = _runtime.env
         _proxy_ctx = _runtime.proxy_ctx

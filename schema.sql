@@ -467,6 +467,9 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     -- CRON.md's `precheck`: a command run as its own task before the prompt; exit
     -- 0 runs the prompt, exit 1 skips it. '' for none.
     precheck TEXT NOT NULL DEFAULT '',
+    -- CRON.md's `mail_posture`: '' derives it, 'correspondent' or 'owner' chooses
+    -- whether a job answering a connected account's mail runs restricted.
+    mail_posture TEXT NOT NULL DEFAULT '',
     UNIQUE(user_id, name)
 );
 

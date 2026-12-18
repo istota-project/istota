@@ -23,6 +23,7 @@ from .workspace import text_files
 from .workspace.text_files import MemoryMdLocked
 from .workspace.writes import open_or_create_dirs as _open_or_create_dirs
 from istota.sandbox.host_paths import owner_path_parts
+from istota.mail.job_posture import CORRESPONDENT, MAIL_POSTURE_VALUES
 from .storage import (
     OWNER_FILE_MAX_BYTES,
     USER_CONFIG_READ_CAP_BYTES,
@@ -536,6 +537,10 @@ class CronJob:
     # its output, exit 1 skips the run. Only beside `prompt`/`prompt_file`; anything
     # but a pure `istota-skill` invocation is an admin's, like `command`.
     precheck: str = ""
+    # How a job answering a connected account's mail runs: '' derives it,
+    # "correspondent" runs it restricted, "owner" as an ordinary job
+    # (`mail.job_posture`). Means nothing without a precheck.
+    mail_posture: str = ""
     # `skill:` entries the owner cannot approve today. Asks for nothing, and the file
     # keeps them, as it keeps a refused `model`.
     egress_kept: tuple[str, ...] = field(default=(), compare=False)
@@ -719,6 +724,33 @@ def _validate_send_mail(name: str, user_id: str, value, errors: list[str] | None
     if errors is not None:
         errors.append(f"Job '{name}': send_mail must be \"held\" or \"policy\", got {shown}")
     return egress.SEND_MAIL_HELD
+
+
+def _validate_mail_posture(
+    name: str, user_id: str, value, precheck: str, errors: list[str] | None = None,
+) -> str:
+    """What a job's `mail_posture` says. Anything else is unset, with an error,
+    which derives the posture rather than turning it off. `correspondent` without a
+    precheck has no trigger to bind to, so it is unset too."""
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str) or value not in MAIL_POSTURE_VALUES:
+        shown = repr(value[:80]) if isinstance(value, str) else type(value).__name__
+        logger.warning("Job '%s' (user %s): mail_posture %s is not correspondent or owner",
+                       name, user_id, shown)
+        if errors is not None:
+            errors.append(
+                f"Job '{name}': mail_posture must be \"correspondent\" or \"owner\", got {shown}"
+            )
+        return ""
+    if value == CORRESPONDENT and not precheck:
+        if errors is not None:
+            errors.append(
+                f"Job '{name}': mail_posture \"correspondent\" needs a precheck, "
+                "which is what binds it to one message"
+            )
+        return ""
+    return value
 
 
 def _validate_egress(
@@ -1191,6 +1223,8 @@ def _parse_jobs(
             egress=declared,
             send_mail=_validate_send_mail(name, user_id, j.get("send_mail"), errors),
             precheck=precheck,
+            mail_posture=_validate_mail_posture(
+                name, user_id, j.get("mail_posture"), precheck, errors),
             egress_kept=egress_kept,
             model_refused=model_refused,
             model_split=model_split,
@@ -1370,6 +1404,8 @@ def render_jobs_block(jobs: list[CronJob]) -> str:
             lines.append(_toml_string("send_mail", job.send_mail))
         if job.precheck:
             lines.append(_toml_string("precheck", job.precheck))
+        if job.mail_posture:
+            lines.append(_toml_string("mail_posture", job.mail_posture))
 
     if not lines:
         return ""
@@ -1620,6 +1656,7 @@ FILE_OWNED_COLUMNS = frozenset({
     "egress_request",
     "send_mail",
     "precheck",
+    "mail_posture",
 })
 
 #: Columns the daemon authors. The sync never writes one *from the file*, and
@@ -1732,6 +1769,7 @@ def _file_owned_values(
         "egress_request": json.dumps(list(fj.egress)) if fj.egress else None,
         "send_mail": fj.send_mail,
         "precheck": fj.precheck,
+        "mail_posture": fj.mail_posture,
     }
 
 
@@ -2287,6 +2325,7 @@ def _migrate_db_jobs_locked(conn, config, user_id: str, config_dir, overwrite: b
             egress=egress.declared_entries(j.egress_request),
             send_mail=j.send_mail if j.send_mail in egress.SEND_MAIL_VALUES else egress.SEND_MAIL_HELD,
             precheck=j.precheck or "",
+            mail_posture=j.mail_posture if j.mail_posture in MAIL_POSTURE_VALUES else "",
         ))
 
     if not _write_cron_md(config, user_id, file_jobs):
@@ -2978,6 +3017,14 @@ def validate_job_input(config, user_id: str, payload, stored: CronJob | None) ->
     job.send_mail = _form_text(payload, "send_mail", job.send_mail) or egress.SEND_MAIL_HELD
     if job.send_mail not in egress.SEND_MAIL_VALUES:
         raise JobFieldError("send_mail", "Mail a job sends is held, or follows your setting.")
+
+    job.mail_posture = _form_text(payload, "mail_posture", job.mail_posture)
+    if job.mail_posture not in MAIL_POSTURE_VALUES:
+        raise JobFieldError(
+            "mail_posture", "How a job answers mail is as a correspondent, or with your context.",
+        )
+    if job.mail_posture == CORRESPONDENT and not job.precheck:
+        raise JobFieldError("mail_posture", "Only a job with a precheck answers mail as a correspondent.")
     return job
 
 

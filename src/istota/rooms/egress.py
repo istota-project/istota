@@ -52,10 +52,11 @@ TASK_TEXT_COLUMNS = ("prompt", "command", "skill", "skill_args")
 #: The publish target sends a job's answer into other users' briefings, so an
 #: approval covers it, and a limited task can write it into CRON.md. `send_mail` is
 #: what the `mail` approval is of, so a model's edit of it drops that approval. The
-#: `precheck` runs in the job's sandbox and decides what its prompt reads.
+#: `precheck` runs in the job's sandbox and decides what its prompt reads. Turning
+#: `mail_posture` off is the change that widens what a stranger's mail can reach.
 DIGEST_COLUMNS = (
     *TASK_TEXT_COLUMNS, "publish_shared_kv", "publish_shared_kv_trusted", "send_mail",
-    "precheck",
+    "precheck", "mail_posture",
 )
 #: CRON.md's `send_mail`: a job's mail is held for its owner, or, once its owner has
 #: approved `mail:<digest>`, follows their Sending mail setting while it runs limited.
@@ -65,7 +66,7 @@ SEND_MAIL_VALUES = (SEND_MAIL_HELD, SEND_MAIL_POLICY)
 #: Digest columns added after approvals were granted on the digest. At its default
 #: such a column adds nothing, so a job that never set it keeps the digest its
 #: approvals name; otherwise it adds its name too, so two of them cannot trade text.
-_LATER_DIGEST_COLUMNS = frozenset({"send_mail", "precheck"})
+_LATER_DIGEST_COLUMNS = frozenset({"send_mail", "precheck", "mail_posture"})
 _JOB_ROW_COLUMNS = (
     "name, reach, once, egress_request, enabled, auto_disabled_at, " + ", ".join(DIGEST_COLUMNS)
 )
@@ -121,6 +122,7 @@ _UNDRAWN_RANGES = (
 #: The text fields `describe_subject` shows, all digested, in the order `istota egress list` prints them.
 SHOWN_COLUMNS = (
     "prompt", "command", "skill", "skill_args", "publish_shared_kv", "send_mail", "precheck",
+    "mail_posture",
 )
 
 _LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -1174,6 +1176,24 @@ def list_subject_names(conn: sqlite3.Connection, user_id: str) -> list[str]:
     return sorted(names)
 
 
+def _mail_posture_view(row: sqlite3.Row) -> dict:
+    """How the job answers mail as its row reads now, and how it would with
+    ``mail_posture`` unset, so the page can say what an explicit `owner` gave up."""
+    from istota.mail import job_posture
+
+    precheck = row["precheck"] or ""
+    send_mail = row["send_mail"] or SEND_MAIL_HELD
+    return {
+        "mail_posture_effective": job_posture.effective(
+            precheck=precheck, send_mail=send_mail, mail_posture=row["mail_posture"] or "",
+        ),
+        "mail_posture_default": (
+            job_posture.derived(precheck=precheck, send_mail=send_mail)
+            if precheck else job_posture.OWNER
+        ),
+    }
+
+
 def describe_subject(
     conn: sqlite3.Connection, user_id: str, subject: str, *, ceiling: str = REACH_LIMITED,
 ) -> dict:
@@ -1217,6 +1237,7 @@ def describe_subject(
                 for kind in ACCESS_REQUESTS
             },
             "mail_approved": f"{MAIL_REQUEST}:{job_digest(row)}" in grants,
+            **_mail_posture_view(row),
             **shown,
             "hidden_characters": any(shown[column] != (row[column] or "") for column in shown),
             "publish_shared_kv_trusted": bool(row["publish_shared_kv_trusted"]),

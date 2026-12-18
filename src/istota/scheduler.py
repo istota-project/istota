@@ -3558,6 +3558,11 @@ CORRESPONDENT_KEPT_SUFFIXES = _kept_suffix_map(
 #: same list.
 WEAK_TURN_KEPT_SUFFIXES = _kept_suffix_map("user_alerts", "subtasks", "istota_events")
 
+#: What the drain leaves of a job answering a connected account's mail as a
+#: correspondent (`rooms.scopes.job_mail_posture`). A correspondent's list less the
+#: bot mailbox's `email output`: a connected account replies through the seam.
+JOB_POSTURE_KEPT_SUFFIXES = _kept_suffix_map("user_alerts", "sender_flags", "istota_events")
+
 
 #: A public job's model is reading strangers' pages, with its own deferred directory
 #: to write in. It may spawn a subtask, which is public too (`Reach.public`), and
@@ -3594,7 +3599,8 @@ def _narrowed_turn_kept_suffixes(config: Config, task: db.Task) -> frozenset[str
 
     Their deferred directory is model-writable, so the skill-side refusals do
     not bind it. A correspondent's turn keeps `CORRESPONDENT_KEPT_SUFFIXES`,
-    a weak-surface turn `WEAK_TURN_KEPT_SUFFIXES`, each under its own allowance.
+    a weak-surface turn `WEAK_TURN_KEPT_SUFFIXES`, a job's correspondent posture
+    `JOB_POSTURE_KEPT_SUFFIXES`, each under its own allowance.
     A turn that cannot be read, or whose weakness cannot be read, is treated as
     a correspondent's with nothing widened: its writes are dropped, and the
     reply stays, since it still has the outbound gate to pass. A chain with a
@@ -3613,14 +3619,23 @@ def _narrowed_turn_kept_suffixes(config: Config, task: db.Task) -> frozenset[str
             )
             if author == "guest":
                 return frozenset()
-            if author == "own" and not scopes.is_weak_turn(conn, task):
+            weak = author == "own" and scopes.is_weak_turn(conn, task)
+            mail_posture = (
+                author == "own" and not weak and scopes.job_mail_posture(conn, task)[0]
+            )
+            if author == "own" and not weak and not mail_posture:
                 return None
             skill_index = load_skill_index(
                 config.skills_dir, bundled_dir=config.bundled_skills_dir,
             )
-            if author == "own":
+            if weak:
                 table = WEAK_TURN_KEPT_SUFFIXES
                 allowed = scopes.weak_turn_scopes(conn, task.user_id, skill_index=skill_index)
+            elif mail_posture:
+                table = JOB_POSTURE_KEPT_SUFFIXES
+                allowed = scopes.correspondent_scopes(
+                    conn, task.user_id, skill_index=skill_index,
+                ).scopes
             else:
                 allowed = scopes.correspondent_scopes(
                     conn, task.user_id, skill_index=skill_index,
