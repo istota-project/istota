@@ -1870,7 +1870,6 @@ def _draft_link_view(link) -> dict | None:
     from istota import db
     from istota.mail import drafts as outbound_drafts
     from istota.mail.draft_answers import review_digest
-    from istota.skills.email import plain_part
     from istota.webui import secret_links
 
     with db.get_db(_config.db_path) as conn:
@@ -1893,8 +1892,10 @@ def _draft_link_view(link) -> dict | None:
         "pending": draft.status == outbound_drafts.STATUS_PENDING,
         "from": sender, "to": draft.to_addrs, "cc": draft.cc_addrs, "bcc": len(draft.bcc_addrs),
         "subject": draft.subject,
-        # An HTML draft shows the text part it sends, never the HTML.
-        "body": plain_part(draft.body, content_type="html") if draft.html else draft.body,
+        # The stored body as text, HTML source included, as the chat's draft
+        # card shows it: the text part would drop an image or a link with no
+        # text, which is where a beacon in a stranger's mail would sit.
+        "body": draft.body, "html": draft.html,
         "attachments": [PurePosixPath(path).name for path in draft.attachments],
         "digest": review_digest(draft),
         "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at)),
@@ -2357,6 +2358,8 @@ async def _draft_link_form(request: Request, token: str, view: dict) -> HTMLResp
     if view["bcc"]:
         rows.append(("Bcc", f"{view['bcc']} {'address' if view['bcc'] == 1 else 'addresses'}"))
     rows.append(("Subject", escape(view["subject"] or "(no subject)")))
+    if view["html"]:
+        rows.append(("Format", "HTML, shown below as its source"))
     if view["attachments"]:
         rows.append(("Attached", escape(", ".join(view["attachments"]))))
     rows.append(("Link expires", escape(view["expires"])))
@@ -2424,6 +2427,23 @@ def _answer_draft_link(token: object, action: str, digest: object) -> dict:
         return {"result": "send", "link": link}
 
 
+def _draft_link_unsent(link_id: int, draft_id: int) -> None:
+    """Record a spent link's send as ``failed`` when its release sent nothing:
+    the draft is still pending. The link stays spent. Never raises."""
+    from istota import db
+
+    try:
+        with db.get_db(_config.db_path) as conn:
+            conn.execute(
+                "UPDATE secret_links SET outcome = 'failed' WHERE id = ? AND outcome = 'sent' "
+                "AND EXISTS (SELECT 1 FROM outbound_drafts WHERE id = ? AND status = 'pending')",
+                (link_id, draft_id),
+            )
+    except Exception as exc:
+        logger.warning("secret_link id=%s draft_review: could not record the failed send (%s)",
+                       link_id, type(exc).__name__)
+
+
 async def _draft_link_submit(request: Request, form, link) -> Response:
     """POST on a ``draft_review`` link: discard the draft, or spend the link and release it.
 
@@ -2450,6 +2470,7 @@ async def _draft_link_submit(request: Request, form, link) -> Response:
             request, "Something went wrong", "Nothing was sent. Go back and try again.", 500)
     result = outcome["result"]
     draft_id = link.params["draft_id"]
+    shown_digest = form.get("digest")
     if result in ("invalid", "refused"):
         if result == "refused":
             logger.info("secret_link id=%s draft_review: refused, the account changed since issue", link.id)
@@ -2470,7 +2491,18 @@ async def _draft_link_submit(request: Request, form, link) -> Response:
         return await _secret_link_page(
             request, "Discarded", "Nothing was sent. You can close this page.", 200, icon=_CIRCLE_CHECK_ICON)
     try:
-        await asyncio.to_thread(outbound_drafts.release, _config, draft_id, by="link")
+        await asyncio.to_thread(outbound_drafts.release, _config, draft_id, by="link",
+                                expect_digest=shown_digest)
+    except outbound_drafts.DraftChanged:
+        # Edited between this page's spend and the release's claim.
+        await asyncio.to_thread(_draft_link_unsent, link.id, draft_id)
+        logger.info("secret_link id=%s draft_review draft=%s: changed before the send",
+                    link.id, draft_id)
+        return await _secret_link_page(
+            request, "This email changed",
+            "It was edited while this page was sending it, so nothing was sent. This link is "
+            "used up; it is still waiting for your approval in !drafts and the notification bell.",
+            409)
     except outbound_drafts.DraftSentButUnrecorded:
         # Before DraftError, which it subclasses: the mail went out.
         logger.error("secret_link id=%s draft_review draft=%s: sent but unrecorded", link.id, draft_id)
@@ -2484,6 +2516,7 @@ async def _draft_link_submit(request: Request, form, link) -> Response:
     except Exception as exc:
         logger.warning("secret_link id=%s draft_review draft=%s: release failed: %s",
                        link.id, draft_id, type(exc).__name__)
+        await asyncio.to_thread(_draft_link_unsent, link.id, draft_id)
         detail = ("It is still waiting for your approval in !drafts and the notification bell. "
                   "This link is used up.")
         if isinstance(exc, outbound_drafts.DraftError):

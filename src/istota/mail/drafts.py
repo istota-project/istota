@@ -25,6 +25,7 @@ own. See its docstring.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -83,6 +84,13 @@ class DraftSentButUnrecorded(DraftError):
         )
         self.message_id = message_id
         self.cause = cause
+
+
+class DraftChanged(DraftError):
+    """The draft no longer digests as the caller showed it (`release(expect_digest=)`).
+
+    Nothing was claimed and nothing was sent; the draft stays pending.
+    """
 
 
 class DraftCorrupt(DraftError):
@@ -333,6 +341,27 @@ def hold(
     return cursor.fetchone()[0]
 
 
+def review_digest(draft: OutboundDraft) -> str:
+    """The digest of what a review shows for ``draft``, and of what release sends.
+
+    Every field that decides the mail is in it, Bcc and the account included,
+    so a page's GET and its POST, and the release after them, compare the same
+    thing. `mail.draft_answers` re-exports it.
+    """
+    shown = {
+        "to": list(draft.to_addrs),
+        "cc": list(draft.cc_addrs),
+        "bcc": list(draft.bcc_addrs),
+        "subject": draft.subject,
+        "body": draft.body,
+        "html": bool(draft.html),
+        "attachments": list(draft.attachments),
+        "account_id": draft.account_id,
+    }
+    encoded = json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def get(conn: sqlite3.Connection, draft_id: int) -> OutboundDraft | None:
     row = conn.execute(
         _SELECT_DRAFTS + " WHERE d.id = ?", (draft_id,),
@@ -578,10 +607,17 @@ def _confined_attachment(config: "Config", draft: OutboundDraft, path: str) -> P
     return resolved
 
 
-def release(config: "Config", draft_id: int, *, by: str = "system") -> str:
+def release(config: "Config", draft_id: int, *, by: str = "system",
+            expect_digest: str | None = None) -> str:
     """Send a pending draft and return the sent Message-ID.
 
     The only function here that touches SMTP.
+
+    ``expect_digest`` is the `review_digest` of the draft as a page showed it.
+    With it, the read and the claim run under one ``BEGIN IMMEDIATE``, and a
+    pending draft that no longer digests the same raises `DraftChanged` with
+    nothing claimed, so an edit landing after the page's own check is never
+    what goes out.
 
     **It opens its own connection**, unlike everything else in this module, and
     that is the whole design. Sending is an irreversible external act, so the
@@ -647,6 +683,8 @@ def release(config: "Config", draft_id: int, *, by: str = "system") -> str:
         sender = _account_sender(config, current["user_id"], account_id)
 
     with db.get_db(config.db_path) as conn:
+        if expect_digest is not None:
+            conn.execute("BEGIN IMMEDIATE")
         draft = get(conn, draft_id)
         if draft is None:
             raise DraftNotFound(f"no draft {draft_id}")
@@ -661,6 +699,11 @@ def release(config: "Config", draft_id: int, *, by: str = "system") -> str:
             # matters for a row that arrived later than the object it names.
             _close_notification(conn, draft.user_id, draft_id, by)
             return draft.sent_message_id
+
+        if (expect_digest is not None and draft.status == STATUS_PENDING
+                and review_digest(draft) != expect_digest):
+            conn.rollback()
+            raise DraftChanged(f"draft {draft_id} changed since it was shown")
 
         # The claim. rowcount, not the read above, is what decides.
         claimed = conn.execute(
