@@ -1,14 +1,19 @@
-"""Anthropic Messages API provider: the request side.
+"""Anthropic Messages API provider: request and response.
 
 Request bodies are built directly (`_build_request`) and read as plain data;
 no socket is opened. The breakpoint cases mirror `test_prompt_caching.py`'s
-`TestBreakpointPolicy` and `TestCacheTtl` for the Messages shapes.
+`TestBreakpointPolicy` and `TestCacheTtl` for the Messages shapes. The
+response side is fed literal SSE lines in the documented shapes, through
+`_parse_sse` or through `stream()` over the fake client in `_fake_http`.
 """
 
 import json
 
+import httpx
 import pytest
 
+from istota.brain.claude_code import is_usage_limit_error
+from istota.brain.native import _classify_native_error
 from istota.llm import catalog
 from istota.llm.anthropic_messages import (
     ANTHROPIC_THINKING_SOURCE,
@@ -17,7 +22,18 @@ from istota.llm.anthropic_messages import (
     AnthropicMessagesProvider,
     PrefillRefused,
 )
-from istota.llm.openai_compat import NO_VISION_TOOL_IMAGE_NOTE, scrub_secret
+from istota.llm.openai_compat import (
+    NO_VISION_TOOL_IMAGE_NOTE,
+    is_reasoning_rejection,
+    scrub_secret,
+)
+from istota.llm.provider import (
+    StreamDone,
+    StreamError,
+    TextDelta,
+    ThinkingDelta,
+    ToolCallDelta,
+)
 from istota.llm.types import (
     AssistantMessage,
     ImageContent,
@@ -27,8 +43,13 @@ from istota.llm.types import (
     ToolParameter,
     ToolResultMessage,
     ToolSchema,
+    Usage,
     UserMessage,
 )
+from istota.session.retry import _extract_retry_after, classify_error
+from istota.session.usage import price_usage
+
+from ._fake_http import FakeClient, FakeStreamResponse
 
 
 def _provider(**kw):
@@ -632,3 +653,604 @@ class TestCacheTtl:
         body = self._body(_provider(prompt_caching=True, prompt_cache_ttl="1h"), prompt_caching=False)
         assert "cache_control" not in json.dumps(body)
         assert '"ttl"' not in json.dumps(body)
+
+
+# --------------------------------------------------------------------------- #
+# The response: SSE parsing and the assembled message
+# --------------------------------------------------------------------------- #
+
+_TEXT_ONLY = """\
+event: message_start
+data: {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "content": [], "model": "claude-x", "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 25, "output_tokens": 1}}}
+
+event: content_block_start
+data: {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello"}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " world"}}
+
+event: content_block_stop
+data: {"type": "content_block_stop", "index": 0}
+
+event: message_delta
+data: {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"output_tokens": 15}}
+
+event: message_stop
+data: {"type": "message_stop"}
+"""
+
+# Thinking with an omitted display (an empty thinking_delta and a signature),
+# then text, then two tool calls whose input JSON arrives in pieces.
+_THINKING_TEXT_TOOLS = """\
+event: message_start
+data: {"type": "message_start", "message": {"id": "msg_2", "type": "message", "role": "assistant", "content": [], "model": "claude-x", "stop_reason": null, "usage": {"input_tokens": 100, "output_tokens": 1}}}
+
+event: content_block_start
+data: {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": ""}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "EqQBsig=="}}
+
+event: content_block_stop
+data: {"type": "content_block_stop", "index": 0}
+
+event: content_block_start
+data: {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Reading both."}}
+
+event: content_block_stop
+data: {"type": "content_block_stop", "index": 1}
+
+event: content_block_start
+data: {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_a", "name": "Read", "input": {}}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\\"file_path\\": "}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "\\"a.txt\\"}"}}
+
+event: content_block_stop
+data: {"type": "content_block_stop", "index": 2}
+
+event: content_block_start
+data: {"type": "content_block_start", "index": 3, "content_block": {"type": "tool_use", "id": "toolu_b", "name": "Read", "input": {}}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 3, "delta": {"type": "input_json_delta", "partial_json": "{\\"file_path\\": \\"b"}}
+
+event: content_block_delta
+data: {"type": "content_block_delta", "index": 3, "delta": {"type": "input_json_delta", "partial_json": ".txt\\", \\"limit\\": 5}"}}
+
+event: content_block_stop
+data: {"type": "content_block_stop", "index": 3}
+
+event: message_delta
+data: {"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 89}}
+
+event: message_stop
+data: {"type": "message_stop"}
+"""
+
+
+def _lines(sse: str) -> list[str]:
+    return sse.splitlines()
+
+
+async def _aiter(lines):
+    for line in lines:
+        yield line
+
+
+async def _parse(lines, provider=None):
+    provider = provider or _provider()
+    return [e async for e in provider._parse_sse(_aiter(lines), "claude-x")]
+
+
+def _frame(payload: dict) -> list[str]:
+    return [f"event: {payload['type']}", f"data: {json.dumps(payload)}", ""]
+
+
+def _message(*frames, stop_reason="end_turn", usage=None, message_stop=True) -> list[str]:
+    """A whole stream around ``frames``: message_start, the frames, the close."""
+    lines = _frame({
+        "type": "message_start",
+        "message": {"id": "msg_x", "role": "assistant", "content": [], "usage": usage or {}},
+    })
+    for frame in frames:
+        lines += _frame(frame)
+    if stop_reason is not None:
+        lines += _frame({"type": "message_delta", "delta": {"stop_reason": stop_reason}, "usage": {}})
+    if message_stop:
+        lines += _frame({"type": "message_stop"})
+    return lines
+
+
+def _text_block(index, text):
+    return [
+        {"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": text}},
+        {"type": "content_block_stop", "index": index},
+    ]
+
+
+def _thinking_block(index, text, signature):
+    return [
+        {"type": "content_block_start", "index": index,
+         "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+        {"type": "content_block_delta", "index": index, "delta": {"type": "thinking_delta", "thinking": text}},
+        {"type": "content_block_delta", "index": index, "delta": {"type": "signature_delta", "signature": signature}},
+        {"type": "content_block_stop", "index": index},
+    ]
+
+
+def _tool_block(index, call_id, name, partial_json):
+    return [
+        {"type": "content_block_start", "index": index,
+         "content_block": {"type": "tool_use", "id": call_id, "name": name, "input": {}}},
+        {"type": "content_block_delta", "index": index,
+         "delta": {"type": "input_json_delta", "partial_json": partial_json}},
+        {"type": "content_block_stop", "index": index},
+    ]
+
+
+class TestTextStream:
+    async def test_text_deltas_then_one_done(self):
+        events = await _parse(_lines(_TEXT_ONLY))
+        assert events[:-1] == [TextDelta(text="Hello"), TextDelta(text=" world")]
+        assert isinstance(events[-1], StreamDone)
+
+    async def test_the_assembled_message(self):
+        message = (await _parse(_lines(_TEXT_ONLY)))[-1].message
+        assert message.content == [TextContent(text="Hello world")]
+        assert message.text == "Hello world"
+        assert message.stop_reason == "end_turn"
+        assert message.model == "claude-x"
+        assert message.error_message is None
+
+    async def test_ping_and_an_unknown_event_are_skipped(self, caplog):
+        caplog.set_level("DEBUG", logger="istota.llm.anthropic_messages")
+        frames = [{"type": "ping"}, {"type": "future_event", "x": 1}, {"type": "future_event"}]
+        events = await _parse(_message(*frames, *_text_block(0, "ok")))
+        assert [type(e) for e in events] == [TextDelta, StreamDone]
+        assert events[-1].message.text == "ok"
+        unknown = [r for r in caplog.records if "future_event" in r.getMessage()]
+        assert len(unknown) == 1, "an unknown event type is logged once"
+
+    async def test_blank_event_and_non_json_lines_are_ignored(self):
+        lines = ["", ": a comment", "event: message_start", "data: not json"]
+        lines += _message(*_text_block(0, "ok"))
+        assert (await _parse(lines))[-1].message.text == "ok"
+
+    async def test_an_empty_text_block_is_dropped(self):
+        frames = _text_block(0, "") + _tool_block(1, "toolu_1", "Read", "{}")
+        message = (await _parse(_message(*frames, stop_reason="tool_use")))[-1].message
+        assert [type(c) for c in message.content] == [ToolCallContent]
+
+
+class TestThinkingAndTools:
+    async def test_the_event_sequence(self):
+        events = await _parse(_lines(_THINKING_TEXT_TOOLS))
+        assert events[:-1] == [
+            # The empty thinking_delta yields nothing: there is no text to show.
+            TextDelta(text="Reading both."),
+            ToolCallDelta(id="toolu_a", name="Read", arguments_delta=""),
+            ToolCallDelta(id="toolu_a", name="Read", arguments_delta='{"file_path": '),
+            ToolCallDelta(id="toolu_a", name="Read", arguments_delta='"a.txt"}'),
+            ToolCallDelta(id="toolu_b", name="Read", arguments_delta=""),
+            ToolCallDelta(id="toolu_b", name="Read", arguments_delta='{"file_path": "b'),
+            ToolCallDelta(id="toolu_b", name="Read", arguments_delta='.txt", "limit": 5}'),
+        ]
+        assert isinstance(events[-1], StreamDone)
+
+    async def test_the_assembled_blocks_in_wire_order(self):
+        message = (await _parse(_lines(_THINKING_TEXT_TOOLS)))[-1].message
+        assert message.content == [
+            ThinkingContent(
+                thinking="",
+                details=[{"type": "thinking", "thinking": "", "signature": "EqQBsig=="}],
+                source_field=ANTHROPIC_THINKING_SOURCE,
+            ),
+            TextContent(text="Reading both."),
+            ToolCallContent(id="toolu_a", name="Read", arguments={"file_path": "a.txt"}),
+            ToolCallContent(id="toolu_b", name="Read", arguments={"file_path": "b.txt", "limit": 5}),
+        ]
+        assert message.stop_reason == "tool_use"
+        assert message.text == "Reading both."
+
+    async def test_thinking_text_yields_thinking_deltas_and_lands_in_details(self):
+        events = await _parse(_message(*_thinking_block(0, "Let me check.", "sig-1"), *_text_block(1, "Done.")))
+        assert ThinkingDelta(thinking="Let me check.") in events
+        message = events[-1].message
+        assert message.content[0] == ThinkingContent(
+            thinking="Let me check.",
+            details=[{"type": "thinking", "thinking": "Let me check.", "signature": "sig-1"}],
+            source_field=ANTHROPIC_THINKING_SOURCE,
+        )
+        assert message.text == "Done."
+
+    async def test_interleaved_thinking_keeps_its_place(self):
+        # The API refuses a replay whose thinking blocks are moved, so a block
+        # between text and a tool call stays there rather than going first.
+        frames = (
+            _thinking_block(0, "", "sig-1")
+            + _text_block(1, "First.")
+            + _thinking_block(2, "", "sig-2")
+            + _tool_block(3, "toolu_1", "Read", '{"file_path": "x"}')
+        )
+        message = (await _parse(_message(*frames, stop_reason="tool_use")))[-1].message
+        assert [type(c) for c in message.content] == [
+            ThinkingContent, TextContent, ThinkingContent, ToolCallContent,
+        ]
+        assert [c.details[0]["signature"] for c in message.content if isinstance(c, ThinkingContent)] == [
+            "sig-1", "sig-2",
+        ]
+
+    async def test_a_redacted_block_is_kept_whole(self):
+        frames = [
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "redacted_thinking", "data": "EmwKAhgBEgy3va3pzix"}},
+            {"type": "content_block_stop", "index": 0},
+            *_text_block(1, "Answer."),
+        ]
+        events = await _parse(_message(*frames))
+        assert not any(isinstance(e, ThinkingDelta) for e in events)
+        message = events[-1].message
+        assert message.content[0] == ThinkingContent(
+            thinking="",
+            details=[{"type": "redacted_thinking", "data": "EmwKAhgBEgy3va3pzix"}],
+            source_field=ANTHROPIC_THINKING_SOURCE,
+        )
+        assert message.text == "Answer."
+
+    async def test_bad_tool_json_sets_arguments_error(self):
+        frames = _tool_block(0, "toolu_1", "Read", '{"file_path": "x"')
+        call = (await _parse(_message(*frames, stop_reason="tool_use")))[-1].message.tool_calls[0]
+        assert call.arguments == {}
+        assert call.arguments_error == "arguments are not valid JSON"
+
+    async def test_a_tool_with_no_input_deltas_has_empty_arguments(self):
+        frames = [
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Now", "input": {}}},
+            {"type": "content_block_stop", "index": 0},
+        ]
+        call = (await _parse(_message(*frames, stop_reason="tool_use")))[-1].message.tool_calls[0]
+        assert (call.id, call.name, call.arguments, call.arguments_error) == ("toolu_1", "Now", {}, None)
+
+    async def test_the_assembled_message_replays_byte_for_byte(self):
+        # Response to request: the next turn's body carries the blocks exactly
+        # as they came off the wire, in the same order.
+        message = (await _parse(_lines(_THINKING_TEXT_TOOLS)))[-1].message
+        results = [
+            ToolResultMessage(tool_call_id="toolu_a", content=[TextContent(text="A")]),
+            ToolResultMessage(tool_call_id="toolu_b", content=[TextContent(text="B")]),
+        ]
+        body = _body(messages=[_user("go"), message, *results])
+        assert body["messages"][1] == {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "", "signature": "EqQBsig=="},
+                {"type": "text", "text": "Reading both."},
+                {"type": "tool_use", "id": "toolu_a", "name": "Read", "input": {"file_path": "a.txt"}},
+                {"type": "tool_use", "id": "toolu_b", "name": "Read",
+                 "input": {"file_path": "b.txt", "limit": 5}},
+            ],
+        }
+
+
+class TestStopReasons:
+    @pytest.mark.parametrize(
+        "wire,istota",
+        [
+            ("end_turn", "end_turn"),
+            ("stop_sequence", "end_turn"),
+            ("tool_use", "tool_use"),
+            ("max_tokens", "max_tokens"),
+            ("model_context_window_exceeded", "max_tokens"),
+            ("refusal", "content_filter"),
+        ],
+    )
+    async def test_the_table(self, wire, istota):
+        message = (await _parse(_message(*_text_block(0, "x"), stop_reason=wire)))[-1].message
+        assert message.stop_reason == istota
+        assert message.error_message is None
+
+    @pytest.mark.parametrize("wire", ["pause_turn", "something_new"])
+    async def test_anything_else_is_an_error_naming_it(self, wire):
+        message = (await _parse(_message(*_text_block(0, "x"), stop_reason=wire)))[-1].message
+        assert message.stop_reason == "error"
+        assert wire in message.error_message
+
+
+class TestTruncation:
+    async def test_no_message_stop_and_no_stop_reason_is_an_error(self):
+        events = await _parse(_message(*_text_block(0, "partial"), stop_reason=None, message_stop=False))
+        assert isinstance(events[-1], StreamError)
+        message = events[-1].message
+        assert message.stop_reason == "error"
+        assert message.error_message == (
+            "Stream ended without completion (no message_stop); response likely truncated."
+        )
+        assert message.text == "partial"
+
+    async def test_a_stop_reason_without_message_stop_completes(self):
+        events = await _parse(_message(*_text_block(0, "whole"), message_stop=False))
+        assert isinstance(events[-1], StreamDone)
+        assert events[-1].message.stop_reason == "end_turn"
+
+    async def test_an_empty_stream_is_truncated(self):
+        events = await _parse([])
+        assert [type(e) for e in events] == [StreamError]
+
+
+class TestInStreamErrors:
+    def _error(self, error_type, message):
+        return {"type": "error", "error": {"type": error_type, "message": message}}
+
+    async def test_before_content(self):
+        events = await _parse(_message(self._error("overloaded_error", "Overloaded"), stop_reason=None))
+        assert [type(e) for e in events] == [StreamError]
+        message = events[0].message
+        assert message.stop_reason == "error"
+        assert message.error_message == "Provider error frame: HTTP 529: overloaded_error: Overloaded"
+        assert message.content == []
+        verdict = classify_error(message.error_message)
+        assert verdict.retryable and verdict.status_code == 529
+        assert _classify_native_error(message.error_message) == "transient_api_error"
+
+    async def test_after_content_keeps_the_text_so_far(self):
+        frames = [
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Half an "}},
+            self._error("api_error", "Internal server error"),
+        ]
+        events = await _parse(_message(*frames, stop_reason=None))
+        assert events[0] == TextDelta(text="Half an ")
+        message = events[-1].message
+        assert isinstance(events[-1], StreamError)
+        assert message.content == [TextContent(text="Half an ")]
+        assert message.error_message == "Provider error frame: HTTP 500: api_error: Internal server error"
+
+    @pytest.mark.parametrize(
+        "error_type,status",
+        [
+            ("overloaded_error", 529),
+            ("rate_limit_error", 429),
+            ("api_error", 500),
+            ("timeout_error", 504),
+            ("invalid_request_error", 400),
+            ("authentication_error", 401),
+            ("permission_error", 403),
+            ("not_found_error", 404),
+            ("request_too_large", 413),
+            ("billing_error", 402),
+        ],
+    )
+    async def test_the_status_table(self, error_type, status):
+        events = await _parse(_message(self._error(error_type, "m"), stop_reason=None))
+        assert events[-1].message.error_message == f"Provider error frame: HTTP {status}: {error_type}: m"
+
+    async def test_an_unknown_type_carries_no_status(self):
+        events = await _parse(_message(self._error("brand_new_error", "m"), stop_reason=None))
+        assert events[-1].message.error_message == "Provider error frame: brand_new_error: m"
+
+    async def test_the_key_is_scrubbed(self):
+        events = await _parse(_message(self._error("api_error", "echo sk-ant-test-key"), stop_reason=None))
+        assert "sk-ant-test-key" not in events[-1].message.error_message
+        assert "[redacted]" in events[-1].message.error_message
+
+
+# --------------------------------------------------------------------------- #
+# Usage
+# --------------------------------------------------------------------------- #
+
+_DOCUMENTED_USAGE = {
+    "input_tokens": 2048,
+    "cache_read_input_tokens": 1800,
+    "cache_creation_input_tokens": 248,
+    "output_tokens": 503,
+}
+
+
+class TestUsage:
+    async def test_the_documented_example(self):
+        # Anthropic's input_tokens leaves out cache reads and writes;
+        # Usage.input_tokens is the whole prompt with reads included.
+        message = (await _parse(_message(*_text_block(0, "x"), usage=_DOCUMENTED_USAGE)))[-1].message
+        assert message.usage == Usage(
+            input_tokens=3848,
+            output_tokens=503,
+            cache_read_tokens=1800,
+            cache_write_tokens=248,
+            cost_usd=None,
+        )
+
+    async def test_price_usage_prices_each_part_once(self):
+        message = (await _parse(_message(*_text_block(0, "x"), usage=_DOCUMENTED_USAGE)))[-1].message
+        info = catalog.get_model_info("anthropic/claude-opus-5-5")
+        assert (info.input_price_per_mtok, info.cache_read_price_per_mtok) == (4.0, 0.2)
+        assert info.cache_write_price_per_mtok == 5.0
+        expected = (
+            2048 * 4.0 + 1800 * 0.2 + 248 * 5.0 + 503 * info.output_price_per_mtok
+        ) / 1_000_000
+        assert price_usage(message.usage, info) == pytest.approx(expected)
+
+    async def test_message_delta_counts_replace_the_start(self):
+        lines = _frame({
+            "type": "message_start",
+            "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 5, "output_tokens": 1}},
+        })
+        for frame in _text_block(0, "x"):
+            lines += _frame(frame)
+        lines += _frame({
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"},
+            "usage": {"input_tokens": 12, "output_tokens": 40},
+        })
+        lines += _frame({"type": "message_stop"})
+        usage = (await _parse(lines))[-1].message.usage
+        # Fields present in message_delta win; the read count carries over.
+        assert usage == Usage(input_tokens=17, output_tokens=40, cache_read_tokens=5)
+
+    async def test_null_counts_read_as_zero(self):
+        usage = {"input_tokens": 3, "cache_read_input_tokens": None, "output_tokens": 2}
+        message = (await _parse(_message(*_text_block(0, "x"), usage=usage)))[-1].message
+        assert message.usage == Usage(input_tokens=3, output_tokens=2)
+
+
+# --------------------------------------------------------------------------- #
+# stream(): the request, HTTP errors and transport errors
+# --------------------------------------------------------------------------- #
+
+
+def _streaming(response=None, raise_exc=None, **kw):
+    provider = _provider(**kw)
+    provider._client = FakeClient(response=response, raise_exc=raise_exc)
+    return provider
+
+
+async def _stream(provider, messages=None, **kw):
+    messages = [_user("hi")] if messages is None else messages
+    return [e async for e in provider.stream("sys", messages, [], model="claude-x", **kw)]
+
+
+def _error_body(error_type, message, **extra):
+    error = {"type": error_type, "message": message, **extra}
+    return json.dumps({"type": "error", "error": error, "request_id": "req_011"}).encode()
+
+
+class TestStream:
+    async def test_posts_to_messages_and_parses_the_stream(self):
+        provider = _streaming(FakeStreamResponse(200, lines=_lines(_TEXT_ONLY)))
+        events = await _stream(provider)
+        assert provider._client.paths == ["/messages"]
+        assert provider._client.bodies[0]["stream"] is True
+        assert events[-1].message.text == "Hello world"
+
+    async def test_the_keywords_reach_the_body(self):
+        provider = _streaming(FakeStreamResponse(200, lines=_lines(_TEXT_ONLY)))
+        await _stream(provider, reasoning_effort="high", thinking="adaptive", prompt_caching=True)
+        body = provider._client.bodies[0]
+        assert body["thinking"] == {"type": "adaptive"}
+        assert body["output_config"] == {"effort": "high"}
+        assert "cache_control" in json.dumps(body)
+
+    async def test_a_prefill_is_refused_without_a_request(self):
+        provider = _streaming(FakeStreamResponse(200, lines=_lines(_TEXT_ONLY)))
+        messages = [_user("go"), AssistantMessage(content=[TextContent(text="Sure, ")])]
+        events = await _stream(provider, messages)
+        assert provider._client.bodies == []
+        assert [type(e) for e in events] == [StreamError]
+        assert events[0].message.stop_reason == "error"
+        assert events[0].message.error_message == "HTTP 400: " + PREFILL_REFUSAL
+
+
+class TestHttpErrors:
+    async def _error_message(self, status, body, headers=None):
+        provider = _streaming(FakeStreamResponse(status, body=body, headers=headers))
+        events = await _stream(provider)
+        assert [type(e) for e in events] == [StreamError]
+        assert events[0].message.stop_reason == "error"
+        return events[0].message.error_message
+
+    async def test_401_is_scrubbed_of_the_key(self):
+        body = _error_body("authentication_error", "invalid x-api-key sk-ant-test-key")
+        text = await self._error_message(401, body)
+        assert text.startswith('HTTP 401: {"type": "error"')
+        assert "sk-ant-test-key" not in text
+        assert "[redacted]" in text
+        assert classify_error(text).is_auth_error
+        assert _classify_native_error(text) == "error"
+
+    async def test_the_body_is_capped(self):
+        text = await self._error_message(400, _error_body("invalid_request_error", "x" * 2000))
+        assert len(text) == len("HTTP 400: ") + 500
+
+    async def test_429_carries_retry_after(self):
+        body = _error_body(
+            "rate_limit_error",
+            "This request would exceed the rate limit for your organization of 30,000 "
+            "input tokens per minute.",
+        )
+        text = await self._error_message(429, body, headers={"retry-after": "12"})
+        assert text.endswith("; retry-after: 12")
+        assert _extract_retry_after(text) == 12.0
+        verdict = classify_error(text)
+        assert verdict.is_rate_limit and verdict.retry_after == 12.0
+        # An ordinary rate limit waits and retries; it does not reroute.
+        assert _classify_native_error(text) == "transient_api_error"
+
+    async def test_retry_after_survives_a_long_body(self):
+        text = await self._error_message(
+            429, _error_body("rate_limit_error", "y" * 2000), headers={"Retry-After": "7"}
+        )
+        assert _extract_retry_after(text) == 7.0
+
+    async def test_no_retry_after_header_adds_nothing(self):
+        text = await self._error_message(529, _error_body("overloaded_error", "Overloaded"))
+        assert "retry-after" not in text
+        verdict = classify_error(text)
+        assert verdict.retryable and verdict.category == "transient" and verdict.status_code == 529
+        assert _classify_native_error(text) == "transient_api_error"
+
+    async def test_a_spend_cap_429_is_a_usage_limit(self):
+        # The documented signal is `error.details.error_code`; the message text
+        # is not documented, so this one names no limit of its own. It must
+        # reroute to the fallback rather than retry against a closed account.
+        body = _error_body(
+            "rate_limit_error",
+            "This request was rejected.",
+            details={"error_code": "enforced_spend_limit_reached"},
+        )
+        text = await self._error_message(429, body)
+        assert is_usage_limit_error(text)
+        assert _classify_native_error(text) == "usage_limit"
+
+    async def test_a_billing_402_is_a_usage_limit(self):
+        text = await self._error_message(402, _error_body("billing_error", "Your credit balance is too low."))
+        assert _classify_native_error(text) == "usage_limit"
+
+    async def test_400_prompt_too_long_is_overflow(self):
+        body = _error_body("invalid_request_error", "prompt is too long: 1048576 tokens > 1000000 maximum")
+        text = await self._error_message(400, body)
+        assert classify_error(text).is_context_overflow
+
+    async def test_400_naming_a_signature_is_a_reasoning_rejection(self):
+        body = _error_body(
+            "invalid_request_error",
+            "messages.1.content.0: Invalid `signature` in `thinking` block",
+        )
+        assert is_reasoning_rejection(await self._error_message(400, body))
+
+    async def test_a_body_that_is_not_utf8_still_reports(self):
+        text = await self._error_message(500, b"\xff\xfe broken")
+        assert text.startswith("HTTP 500: ")
+
+
+class TestTransportErrors:
+    async def test_a_connect_error_is_one_stream_error(self):
+        provider = _streaming(raise_exc=httpx.ConnectError("refused for sk-ant-test-key"))
+        events = await _stream(provider)
+        assert [type(e) for e in events] == [StreamError]
+        message = events[0].message
+        assert message.error_message.startswith("Connection error: ")
+        assert "sk-ant-test-key" not in message.error_message
+        assert _classify_native_error(message.error_message) == "transient_api_error"
+
+    async def test_a_timeout_is_one_stream_error(self):
+        provider = _streaming(raise_exc=httpx.ReadTimeout("read timed out"))
+        events = await _stream(provider)
+        assert [type(e) for e in events] == [StreamError]
+        assert events[0].message.error_message.startswith("Connection error: ")
