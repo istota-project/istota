@@ -85,6 +85,8 @@
         next.quick_notes_folder = next.quick_notes_folder ?? null;
         next.weak_turn_scopes = next.weak_turn_scopes ?? [];
         next.outbound_approval = next.outbound_approval ?? '';
+        next.answer_unknown_senders = next.answer_unknown_senders ?? '';
+        next.correspondent_user_md = next.correspondent_user_md ?? '';
       }
       profileDraft.reset(next);
       allModules = modResp.modules;
@@ -124,6 +126,8 @@
         quick_notes_folder: profile.quick_notes_folder ?? null,
         weak_turn_scopes: profile.weak_turn_scopes ?? [],
         outbound_approval: profile.outbound_approval ?? '',
+        answer_unknown_senders: profile.answer_unknown_senders ?? '',
+        correspondent_user_md: profile.correspondent_user_md ?? '',
       };
       // Send only what changed. The server writes each key it is given, so
       // sending the whole form makes an untouched field overwrite whatever set

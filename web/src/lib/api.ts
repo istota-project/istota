@@ -1149,6 +1149,9 @@ export function adminUserAction(userId: string, action: AdminUserAction) {
   });
 }
 
+/** A per-user mail correspondence setting: `''` is unset, `on` or `off` chosen. */
+export type CorrespondenceSetting = '' | 'on' | 'off';
+
 /** The profile fields an admin may set (`user_profiles.ADMIN_EDITABLE_FIELDS`). */
 export interface AdminUserProfile {
   display_name: string;
@@ -1157,6 +1160,12 @@ export interface AdminUserProfile {
   trusted_email_senders: string[];
   quiet_email_senders: string[];
   outbound_approval: '' | 'off' | 'untrusted' | 'all';
+  /** Whether a stranger's first mail is answered without asking; `''` follows
+   *  the server default. Absent on a backend that predates it. */
+  answer_unknown_senders?: CorrespondenceSetting;
+  /** Whether USER.md and skill notes load on a correspondent's turn; `''`
+   *  follows `answer_unknown_senders`. Absent on a backend that predates it. */
+  correspondent_user_md?: CorrespondenceSetting;
   disabled_skills: string[];
   disabled_modules: string[];
   /** `0` is the deployment default. */
@@ -1208,6 +1217,12 @@ export interface AdminUserDetail {
     /** What an unset value resolves to: the configured default, or the floor.
      *  Absent on a backend that predates it. */
     outbound_approval_default?: 'off' | 'untrusted' | 'all';
+    /** The values both correspondence settings take, `''` first. Absent on a
+     *  backend that predates them. */
+    answer_unknown_senders?: CorrespondenceSetting[];
+    correspondent_user_md?: CorrespondenceSetting[];
+    /** `[email] answer_unknown_senders_default`: what unset answering resolves to. */
+    answer_unknown_senders_default?: boolean;
     /** The `[email]` transport. */
     email_enabled: boolean;
     /** Email sign-in for the web UI — what the Login section needs. */
@@ -2719,6 +2734,20 @@ export interface UserProfile {
   outbound_approval_default?: string;
   // Read-only: what the stored value resolves to now.
   outbound_approval_effective?: string;
+  // Whether a stranger's first mail to the plus address is answered without
+  // asking: '' follows the server default. Absent on a server that predates it.
+  answer_unknown_senders?: string;
+  // Read-only: `[email] answer_unknown_senders_default`.
+  answer_unknown_senders_default?: boolean;
+  // Read-only: what the stored value resolves to now.
+  answer_unknown_senders_effective?: boolean;
+  // Whether USER.md and skill notes load on a correspondent's turn: '' follows
+  // answer_unknown_senders (left out while answering strangers).
+  correspondent_user_md?: string;
+  // Read-only: what '' resolves to with the stored answer_unknown_senders.
+  correspondent_user_md_default?: boolean;
+  // Read-only: what the stored value resolves to now.
+  correspondent_user_md_effective?: boolean;
 }
 
 export interface WeakTurnOptions {
