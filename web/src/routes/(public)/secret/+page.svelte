@@ -57,11 +57,14 @@
 
   const held = 'It is still waiting for your approval in !drafts and the notification bell.';
 
-  /** "to: subject", as the card names them: To and Cc, never Bcc. */
-  function what(d: DraftReview | null): string {
-    if (!d) return 'the email';
-    const to = [...d.to, ...d.cc].join(', ') || '(no recipients)';
-    return `${to}: ${d.subject || '(no subject)'}`;
+  /** The subject in quotes, or "the email" without one. */
+  function named(d: DraftReview | null): string {
+    return d?.subject ? `“${d.subject}”` : 'the email';
+  }
+
+  /** Who it was for, as the card names them: To and Cc, never Bcc. */
+  function recipients(d: DraftReview | null): string {
+    return d ? [...d.to, ...d.cc].join(', ') || 'no one' : 'no one';
   }
 
   function notice(state: string): Notice {
@@ -106,14 +109,14 @@
         return {
           heading: 'Email sent',
           variant: 'success',
-          body: `Sent to ${what(answeredDraft)}`,
+          body: `Sent ${named(answeredDraft)} to ${recipients(answeredDraft)}.`,
           after: 'You can close this page.',
         };
       case 'discarded':
         return {
           heading: 'Email discarded',
           variant: 'success',
-          body: `Discarded. Nothing was sent to ${what(answeredDraft)}`,
+          body: `Discarded ${named(answeredDraft)}. Nothing was sent to ${recipients(answeredDraft)}.`,
           after: 'You can close this page.',
         };
       case 'send_failed':
@@ -202,17 +205,19 @@
 {:else}
   <PublicPage {botName} {mark} title={heading} {lead}>
     {#if shown}
+      <!-- No title and no actions: the page heading names the state, and an
+           Alert given either draws a head row that would sit empty here. -->
       <Alert variant={shown.variant} role={answered ? 'status' : 'note'}>
         {#snippet children()}
           <p class="notice-body">{shown.body}</p>
           {#if shown.after}<p class="notice-after">{shown.after}</p>{/if}
         {/snippet}
-        {#snippet actions()}
-          {#if shown.reload}
-            <Button variant="secondary" size="sm" onclick={load}>{shown.reload}</Button>
-          {/if}
-        {/snippet}
       </Alert>
+      {#if shown.reload}
+        <div class="notice-actions control-row">
+          <Button variant="primary" onclick={load}>{shown.reload}</Button>
+        </div>
+      {/if}
     {:else if draft}
       <DraftCard
         draft={draftCardShape(draft)}
@@ -235,5 +240,8 @@
   .notice-after {
     margin: var(--space-2) 0 0;
     color: var(--text-secondary);
+  }
+  .notice-actions {
+    display: flex;
   }
 </style>

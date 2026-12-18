@@ -211,14 +211,14 @@ describe('answering', () => {
       'send',
       'sent',
       'Email sent',
-      'Sent to dana@example.org, sam@example.org: Re: Thursday',
+      'Sent “Re: Thursday” to dana@example.org, sam@example.org.',
     ],
     [
       'Discard',
       'discard',
       'discarded',
       'Email discarded',
-      'Discarded. Nothing was sent to dana@example.org, sam@example.org: Re: Thursday',
+      'Discarded “Re: Thursday”. Nothing was sent to dana@example.org, sam@example.org.',
     ],
   ])(
     '%s posts the token, the action, the digest and the CSRF token, then says what was answered',
@@ -245,6 +245,32 @@ describe('answering', () => {
       expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
     },
   );
+
+  it.each([
+    ['Send', 'sent', 'Sent the email to dana@example.org, sam@example.org.'],
+    [
+      'Discard',
+      'discarded',
+      'Discarded the email. Nothing was sent to dana@example.org, sam@example.org.',
+    ],
+  ])('%s of a draft with no subject says "the email"', async (label, state, words) => {
+    serve(pending({ ...PLAIN, subject: '' }), [200, { state, bot_name: 'Ada' }]);
+    render(Page);
+    await screen.findByText('(no subject)');
+    await fireEvent.click(button(label));
+    await screen.findByText(words);
+  });
+
+  it('draws a result with no empty head row above its text', async () => {
+    serve(pending(PLAIN), [200, { state: 'sent', bot_name: 'Ada' }]);
+    const { container } = render(Page);
+    await screen.findByText('Re: Thursday');
+    await fireEvent.click(button('Send'));
+    await waitFor(() => expect(heading()).toBe('Email sent'));
+    // An Alert given a title or actions draws a head row; the heading has the title.
+    expect(container.querySelector('.ui-alert')).not.toBeNull();
+    expect(container.querySelector('.ui-alert-head')).toBeNull();
+  });
 
   it('offers to read a changed draft again, and reads it', async () => {
     serve(pending(PLAIN), [409, { state: 'changed', bot_name: 'Ada' }]);

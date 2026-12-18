@@ -520,6 +520,19 @@ describe('the page placement (the signed-out review link)', () => {
     expect(buttonNamed(container, 'Edit')).toBeUndefined();
   });
 
+  it("gives Discard the pill variant on the page, whose label is full contrast, and keeps chat's", () => {
+    const onPage = mount(draft(), { placement: 'page' });
+    expect(buttonNamed(onPage.container, 'Discard')?.classList.contains('btn-pill')).toBe(true);
+    expect(buttonNamed(onPage.container, 'Discard')?.classList.contains('btn-secondary')).toBe(
+      false,
+    );
+    cleanup();
+    const inChat = mount(draft());
+    expect(buttonNamed(inChat.container, 'Discard')?.classList.contains('btn-secondary')).toBe(
+      true,
+    );
+  });
+
   it('shows a long body whole, with no expander', () => {
     const long = 'word '.repeat(400);
     const { container } = mount(draft({ body: long }), { placement: 'page' });

@@ -413,8 +413,10 @@
             onclick={startEdit}>Edit</Button
           >
         {/if}
+        <!-- `pill` on the page: the secondary's filled shape with the label at
+             full contrast, since a muted Discard there read as disabled. -->
         <Button
-          variant="secondary"
+          variant={page ? 'pill' : 'secondary'}
           size={buttonSize}
           class="draft-action"
           disabled={busy}

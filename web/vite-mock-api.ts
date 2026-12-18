@@ -7671,7 +7671,8 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
 // Two seeded links: open `/istota/secret?token=mock-draft-plain` and
 // `/istota/secret?token=mock-draft-html`. An answer spends the link for the
 // life of the dev server, as the real one does; restart it to answer again.
-// `mock-draft-gone` shows the dead link.
+// `mock-draft-gone` shows the dead link, and `mock-draft-edited` the plain
+// draft edited after the page loaded: its Send and Discard answer `changed`.
 const MOCK_DRAFT_REVIEWS: Record<string, Record<string, unknown>> = {
   'mock-draft-plain': {
     from: 'Istota (istota@example.com)',
@@ -7710,6 +7711,7 @@ const MOCK_DRAFT_REVIEWS: Record<string, Record<string, unknown>> = {
     digest: 'mock-digest-html',
   },
 };
+MOCK_DRAFT_REVIEWS['mock-draft-edited'] = MOCK_DRAFT_REVIEWS['mock-draft-plain'];
 const mockDraftReviewAnswers = new Map<string, string>();
 
 const draftReviewHandler: MockHandler = ({ url, method, body }) => {
@@ -7728,7 +7730,9 @@ const draftReviewHandler: MockHandler = ({ url, method, body }) => {
   const draft = MOCK_DRAFT_REVIEWS[token];
   if (!draft || mockDraftReviewAnswers.has(token))
     return { __status: 404, state: 'dead', ...common };
-  if (digest !== draft.digest) return { __status: 409, state: 'changed', ...common };
+  if (digest !== draft.digest || token === 'mock-draft-edited') {
+    return { __status: 409, state: 'changed', ...common };
+  }
   const state = action === 'discard' ? 'discarded' : 'sent';
   mockDraftReviewAnswers.set(token, state);
   return { state, ...common };
