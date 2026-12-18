@@ -40,6 +40,28 @@ def test_it_warns_with_a_count_for_catch_all_patterns():
         assert "*@*" not in text
 
 
+def test_with_the_floor_off_the_remedy_points_at_settings():
+    config = _config({"front": _trusting("*")})
+    config.email.outbound_approval_floor = "off"
+
+    remedy = _check(config).remedy
+
+    assert "Sending mail" in remedy
+    assert "outbound_approval_floor" not in remedy
+
+
+@pytest.mark.parametrize("floor", ["untrusted", "all"])
+def test_with_a_floor_above_off_the_remedy_says_to_lower_it(floor):
+    config = _config({"front": _trusting("*")})
+    config.email.outbound_approval_floor = floor
+
+    remedy = _check(config).remedy
+
+    assert f"floor is `{floor}`" in remedy
+    assert 'outbound_approval_floor = "off"' in remedy
+    assert "outbound_approval_default" in remedy
+
+
 @pytest.mark.parametrize("entry", ["*@partner.example", "partner@corp.example"])
 def test_a_pattern_naming_a_domain_or_address_is_ok(entry):
     result = _check(_config({"named": _trusting(entry)}))

@@ -505,6 +505,15 @@ class TestDefaultValidation:
             self._load(tmp_path, 'outbound_approval_default = "maybe"\n')
         assert "maybe" in str(excinfo.value)
 
+    def test_a_non_string_fails_the_load(self, tmp_path):
+        with pytest.raises(ValueError) as excinfo:
+            self._load(
+                tmp_path,
+                'outbound_approval_floor = "off"\n'
+                "outbound_approval_default = false\n",
+            )
+        assert "is not valid" in str(excinfo.value)
+
 
 # ---------------------------------------------------------------------------
 # 5. The settings round-trip through user_profiles

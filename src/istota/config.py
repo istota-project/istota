@@ -4415,8 +4415,13 @@ def _validate_outbound_approval_default(raw: object, floor: str) -> str:
     is refused rather than clamped: the two keys disagree, and the operator
     should hear it at once rather than find users on a policy neither key says.
     """
-    value = raw if isinstance(raw, str) else ""
-    value = value.strip()
+    if raw is not None and not isinstance(raw, str):
+        raise ValueError(
+            f"[email] outbound_approval_default={raw!r} is not valid. "
+            f"Use one of: {', '.join(OUTBOUND_APPROVAL_POLICIES)}, "
+            "or leave it empty to follow the floor."
+        )
+    value = (raw or "").strip()
     if not value:
         return ""
     if value not in OUTBOUND_APPROVAL_POLICIES:

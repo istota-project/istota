@@ -11147,15 +11147,29 @@ def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
             name, OK, "no user's trusted senders match every address",
             scope=DEPLOYMENT,
         )
+    floor = config.email.outbound_approval_floor
+    if floor == "off":
+        unheld = (
+            "A user who wants mail to go out without approval can choose that in "
+            "Settings, Preferences, Sending mail."
+        )
+    else:
+        # Settings offers only levels at or above the floor, so unheld mail is
+        # not on the list until the operator lowers it.
+        unheld = (
+            f"The outbound approval floor is `{floor}`, so no user can choose "
+            "unheld mail in Settings. To allow it, set `[email] "
+            'outbound_approval_floor = "off"` (and `outbound_approval_default` '
+            "to keep everyone else held), then the user can choose it in "
+            "Settings, Preferences, Sending mail."
+        )
     return CheckResult(
         name, WARN,
         f"{catch_all_users} user(s) have a trusted sender pattern that matches "
         "every address",
         remedy=(
             "A catch-all trusted sender skips the inbound gate and the outbound "
-            "approval for every address. A user who wants mail to go out without "
-            "approval can choose that in Settings, Preferences, Sending mail. "
-            "Narrow the pattern otherwise."
+            f"approval for every address. {unheld} Narrow the pattern otherwise."
         ),
         scope=DEPLOYMENT,
     )
