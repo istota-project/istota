@@ -57,6 +57,22 @@ describe('no second copy of the date coercion', () => {
     expect(filesMatching(/function (localDate|localToday)\(/)).toEqual([]);
   });
 
+  it('cuts no date out of a timestamp field by hand', () => {
+    // A slice of a UTC instant is the UTC day: tomorrow, after a western
+    // evening (#1331). `formatDate` and `formatDateTime` read either a naive
+    // wall-clock value or an instant correctly, so the slice is never needed.
+    // The wrapped `(x_at || '')` and `?? ''` forms are the same slice.
+    const EXEMPT: Record<string, string> = {
+      'routes/health/labs/panel/+page.svelte':
+        '`drawn_at` is a calendar date, cut to the `<input type="date">` value',
+    };
+    const hits = filesMatching(
+      /_at(\?|\s*(\|\||\?\?)\s*(''|""|``)\s*\))?\.(slice|substring|substr)\(0,/,
+    );
+    expect(hits.filter((f) => !(f in EXEMPT))).toEqual([]);
+    expect(Object.keys(EXEMPT).filter((f) => !hits.includes(f))).toEqual([]);
+  });
+
   it('splits seconds into days and hours nowhere', () => {
     // Narrower than a bare `86400`, deliberately: the relative-time ladders the
     // module does not own each divide by it too, and a guard matching those

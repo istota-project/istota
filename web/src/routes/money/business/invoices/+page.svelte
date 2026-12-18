@@ -159,7 +159,7 @@
   }
 
   function voidSummary(inv: InvoiceRow): string {
-    const parts = [`Voided ${formatDate(inv.voided_at?.slice(0, 10))}`];
+    const parts = [`Voided ${formatDate(inv.voided_at)}`];
     if (inv.void_reason) parts.push(inv.void_reason);
     if (inv.replaced_by.length > 0) parts.push(`Replaced by ${inv.replaced_by.join(', ')}`);
     return parts.join(' — ');

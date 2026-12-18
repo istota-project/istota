@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A voided invoice shows the day it was voided in your own time zone. An invoice voided in the evening west of Greenwich read as voided the next day. The portfolio pages' export dates and times now use the same date format as the rest of Money.
 - A task on the Claude Code brain can no longer learn a file's contents through a git branch name. Claude Code reads `.git/HEAD` in the task's folder itself, outside the sandbox and through any link placed there, and put the branch it named into its own prompt. Istota now turns off Claude Code's git status block.
 - The native brain no longer compacts on every turn when a model's context window is small next to Istota's own prompt. Compaction now leaves room for the system prompt and tools, keeps only as much recent history as fits, and stops trying for the rest of a task when no cut can make room, with a warning in the session log.
 - **The native brain on Anthropic caches its prompts and uses your effort setting.** It reached Claude through an endpoint that ignored both, so every turn paid full price for the whole prompt and the model ran at its own default effort. It now uses Anthropic's Messages API, with adaptive thinking on the models that take it, and cache reads and writes show in the task's usage and cost.
