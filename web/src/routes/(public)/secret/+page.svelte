@@ -215,7 +215,7 @@
       </Alert>
       {#if shown.reload}
         <div class="notice-actions control-row">
-          <Button variant="primary" onclick={load}>{shown.reload}</Button>
+          <Button variant="primary" size="md" onclick={load}>{shown.reload}</Button>
         </div>
       {/if}
     {:else if draft}
@@ -243,5 +243,10 @@
   }
   .notice-actions {
     display: flex;
+  }
+  /* The same weight and thumb height as the draft's Send and Discard. */
+  .notice-actions :global(button) {
+    flex: 1 1 10rem;
+    min-height: var(--touch-comfort);
   }
 </style>
