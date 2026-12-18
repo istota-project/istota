@@ -1,5 +1,9 @@
 # Skills Changelog
 
+## 2026-12-19
+- A scheduled job can answer new mail in an account the user connected: give it `precheck = "istota-skill email watch --account SLUG"` beside its prompt, and its prompt runs only when a new message arrives. `email watch` works only as a precheck. CRON.md also takes `send_mail = "policy"`, which asks the owner to let a limited job's mail follow their Sending mail setting, and `mail_posture`; the `schedules` skill describes all three
+- A job answering such mail usually runs as a correspondent: the email skill then reaches only the message its precheck found (`read`, `attachments`, `thread` on Gmail, `reply`, `reply-all`), and anything else fails with `posture_refused`. That is the job's limit, not a fault to retry around
+
 ## 2026-12-10
 - New `writing` skill: the full list of habits that make text read as machine-written, when to keep each, and how to edit text somebody else wrote. Pull it before you edit, tighten, proofread or rewrite a draft, or before you write a long piece other people will read
 - When you edit someone's text, keep every fact, name, number, quote and link, leave quotations and verbatim content alone, and match the writer's own voice when you have a sample of it
