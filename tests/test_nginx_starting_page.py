@@ -1,9 +1,11 @@
 """The page the stack's nginx shows while the web service is restarting.
 
 nginx serves `docker/nginx/starting.html` itself, so the page can reach nothing
-the app serves: the sigil is inlined and the colour tokens are copied from the
-login page. These tests hold both copies to their sources. What nginx does with
-the page is `tests/image/test_nginx_starting_page.py`.
+the app serves: the sigil is inlined and the pre-paint script is a copy of the
+web app's. These tests hold both copies to their sources; the colour tokens are
+held to the app's in `web/src/lib/styles/startingPage.test.ts`, which reads the
+installed `@minot/ui` sheet the way the app's own token tests do. What nginx
+does with the page is `tests/image/test_nginx_starting_page.py`.
 """
 
 from __future__ import annotations
@@ -12,14 +14,19 @@ import base64
 import re
 from pathlib import Path
 
-from istota.webui import app as webui_app
-
 REPO = Path(__file__).resolve().parent.parent
 PAGE = REPO / "docker" / "nginx" / "starting.html"
+APP_HTML = REPO / "web" / "src" / "app.html"
 TEMPLATE = REPO / "docker" / "nginx" / "istota.conf.template"
 SIGIL = REPO / "web" / "static" / "octopus-sigil.webp"
 
-ROOT_BLOCKS = re.compile(r"(:root(?:\[data-theme='light'\])?\s*\{[^}]*\})")
+
+def _head_script(html: str) -> list[str]:
+    """The first inline `<script>` in the head, one stripped line each, blanks dropped."""
+    head = html.split("</head>", 1)[0]
+    found = re.search(r"<script>(.*?)</script>", head, re.S)
+    assert found, "no inline script in the head"
+    return [line.strip() for line in found.group(1).splitlines() if line.strip()]
 
 
 def _locations(conf: str) -> dict[str, str]:
@@ -37,15 +44,12 @@ def test_the_inlined_sigil_is_the_apps_sigil():
     assert base64.b64decode(found.group(1)) == SIGIL.read_bytes()
 
 
-def test_the_colour_tokens_are_the_login_pages():
-    page_tokens = ROOT_BLOCKS.findall(PAGE.read_text())
-    login_tokens = ROOT_BLOCKS.findall(webui_app._LOGIN_PAGE_CSS)
-    assert len(login_tokens) == 2
-    assert page_tokens == login_tokens
-
-
-def test_the_theme_script_is_the_login_pages():
-    assert f"<script>{webui_app._LOGIN_PAGE_THEME_SCRIPT}</script>" in PAGE.read_text()
+def test_the_pre_paint_script_is_the_web_apps():
+    # The theme, the text scale and the iOS app's viewport lock, as the app
+    # itself applies them before its first paint.
+    app_script = _head_script(APP_HTML.read_text())
+    assert any("IstotaApp" in line for line in app_script)
+    assert _head_script(PAGE.read_text()) == app_script
 
 
 def test_the_page_loads_nothing_from_elsewhere():
