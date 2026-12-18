@@ -60,6 +60,22 @@ def cursor_key(job_id: int, account_slug: str) -> str:
     return f"job:{job_id}:{account_slug}"
 
 
+def forget_job_cursors(conn: sqlite3.Connection, user_id: str, job_id: int) -> int:
+    """Delete every account's cursor for ``job_id``, so its next run is a first run.
+
+    Called when a job is switched back on, let out of a suspension or deleted: a
+    cursor kept from before would have it answer the whole backlog. Returns the
+    number of rows deleted.
+    """
+    prefix = cursor_key(job_id, "")
+    cursor = conn.execute(
+        "DELETE FROM istota_kv WHERE user_id = ? AND namespace = ? "
+        "AND substr(key, 1, ?) = ?",
+        (user_id, NAMESPACE, len(prefix), prefix),
+    )
+    return cursor.rowcount
+
+
 def precheck_job_id(conn: sqlite3.Connection, task_id: int, user_id: str) -> int | None:
     """The scheduled job whose running precheck ``task_id`` is, or None.
 

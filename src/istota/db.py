@@ -13952,7 +13952,9 @@ def get_scheduled_job(conn: sqlite3.Connection, job_id: int) -> ScheduledJob | N
 
 
 def delete_scheduled_job(conn: sqlite3.Connection, job_id: int) -> None:
-    """Delete a scheduled job from the database, with what its owner approved for it."""
+    """Delete a scheduled job from the database, with what its owner approved for it
+    and its `email watch` cursors."""
+    from istota.mail import watch
     from istota.rooms import egress
 
     row = conn.execute(
@@ -13961,6 +13963,7 @@ def delete_scheduled_job(conn: sqlite3.Connection, job_id: int) -> None:
     conn.execute("DELETE FROM scheduled_jobs WHERE id = ?", (job_id,))
     if row is not None:
         egress.forget_subject(conn, row[0], egress.cron_subject(row[1]))
+        watch.forget_job_cursors(conn, row[0], job_id)
 
 
 def enable_scheduled_job(conn: sqlite3.Connection, job_id: int) -> None:
@@ -13977,11 +13980,17 @@ def enable_scheduled_job(conn: sqlite3.Connection, job_id: int) -> None:
     `disabled_at` goes with them: it records that the user's disable verb was
     used, and a running job carrying that stamp would be a lie to whoever reads
     the column next.
+
+    A job that was off or suspended also loses its `email watch` cursors, so it
+    starts from now rather than answering what arrived while it was stopped.
     """
     from istota.briefings.group_migrate import publisher_retired
+    from istota.mail import watch
     job = get_scheduled_job(conn, job_id)
     if job and publisher_retired(conn, job.user_id, job.name):
         raise ValueError("publisher_retired")
+    if job and (not job.enabled or job.auto_disabled_at is not None):
+        watch.forget_job_cursors(conn, job.user_id, job.id)
     conn.execute(
         """
         UPDATE scheduled_jobs

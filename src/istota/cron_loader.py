@@ -2001,6 +2001,12 @@ def sync_cron_jobs_to_db(
                 set_parts.append("auto_disabled_at = NULL")
                 set_parts.append("consecutive_failures = 0")
                 set_parts.append("last_error = NULL")
+            if (file_values["enabled"] and not existing.enabled) or (
+                changed_dispatch and existing.auto_disabled_at
+            ):
+                # Back on after a stop: from now, not from the backlog.
+                from istota.mail import watch
+                watch.forget_job_cursors(conn, user_id, existing.id)
             set_clause = ", ".join(set_parts)
             values.append(existing.id)
             conn.execute(

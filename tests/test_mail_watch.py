@@ -884,3 +884,124 @@ class TestImapUnreadable:
         imap["state"]["unparsed"]["full"].add(52)
         code, out = _imap_watch(capsys)
         assert code == 1 and out["cursor"] == "9:53"
+
+
+class TestTheCursorIsForgottenOnReEnable:
+    """A job switched back on, or let out of a suspension, starts as a first run:
+    a cursor left from before would have it answer the whole backlog. A deleted
+    job leaves none behind. Every verb reaches `watch.forget_job_cursors`."""
+
+    @pytest.fixture
+    def setup(self, tmp_path):
+        path = tmp_path / "jobs.db"
+        db.init_db(path)
+        config = Config(db_path=path, workspace_path=tmp_path / "mount",
+                        users={"alice": UserConfig()})
+        (tmp_path / "mount").mkdir()
+        with db.get_db(path) as conn:
+            job = _job(conn, "alice", "enquiries")
+            other = _job(conn, "alice", "other")
+            for job_id in (job, other):
+                for slug in ("work", "gmail"):
+                    db.kv_set(conn, "alice", watch.NAMESPACE, watch.cursor_key(job_id, slug), "7:43")
+            db.kv_set(conn, "alice", "notes", watch.cursor_key(job, "work"), "kept")
+            conn.commit()
+        return {"config": config, "path": path, "job": job, "other": other}
+
+    def _cursors(self, setup, job_id):
+        with db.get_db(setup["path"]) as conn:
+            return [
+                slug for slug in ("work", "gmail")
+                if db.kv_get(conn, "alice", watch.NAMESPACE, watch.cursor_key(job_id, slug))
+            ]
+
+    def _forgotten(self, setup):
+        assert self._cursors(setup, setup["job"]) == []
+        assert self._cursors(setup, setup["other"]) == ["work", "gmail"]
+        with db.get_db(setup["path"]) as conn:
+            assert db.kv_get(conn, "alice", "notes", watch.cursor_key(setup["job"], "work"))
+
+    def _set(self, setup, **columns):
+        with db.get_db(setup["path"]) as conn:
+            for column, value in columns.items():
+                conn.execute(f"UPDATE scheduled_jobs SET {column} = ? WHERE id = ?",
+                             (value, setup["job"]))
+            conn.commit()
+
+    @pytest.mark.parametrize("state", [
+        {"enabled": 0}, {"auto_disabled_at": "2026-01-01 00:00:00"},
+    ])
+    def test_the_shared_verb(self, setup, state):
+        from istota.cron_loader import set_job_enabled
+
+        self._set(setup, **state)
+        with db.get_db(setup["path"]) as conn:
+            set_job_enabled(setup["config"], conn, db.get_scheduled_job(conn, setup["job"]),
+                            True, by="web")
+        self._forgotten(setup)
+
+    def test_control_enabling_a_job_that_is_running_keeps_its_place(self, setup):
+        from istota.cron_loader import set_job_enabled
+
+        with db.get_db(setup["path"]) as conn:
+            set_job_enabled(setup["config"], conn, db.get_scheduled_job(conn, setup["job"]),
+                            True, by="web")
+        assert self._cursors(setup, setup["job"]) == ["work", "gmail"]
+
+    def test_cron_enable(self, setup):
+        import asyncio
+
+        from istota.commands import CommandContext, cmd_cron
+
+        self._set(setup, enabled=0)
+        with db.get_db(setup["path"]) as conn:
+            ctx = CommandContext(config=setup["config"], conn=conn, user_id="alice",
+                                 conversation_token="room1", args="enable enquiries",
+                                 surface="web")
+            assert "Enabled" in asyncio.run(cmd_cron(ctx))
+        self._forgotten(setup)
+
+    def test_the_job_page(self, setup):
+        from istota.webui.job_routes import _set_enabled
+
+        self._set(setup, enabled=0)
+        _set_enabled(setup["config"], "alice", str(setup["job"]), True)
+        self._forgotten(setup)
+
+    def test_cron_md_switching_it_back_on(self, setup):
+        from istota.cron_loader import CronJob, sync_cron_jobs_to_db
+
+        self._set(setup, enabled=0, cron_expression="*/5 * * * *", prompt="Answer enquiries")
+        with db.get_db(setup["path"]) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="*/5 * * * *", prompt="Answer enquiries"),
+                CronJob(name="other", cron="*/5 * * * *", prompt="Answer enquiries"),
+            ])
+        self._forgotten(setup)
+
+    def test_cron_md_lifting_a_suspension(self, setup):
+        from istota.cron_loader import CronJob, sync_cron_jobs_to_db
+
+        self._set(setup, auto_disabled_at="2026-01-01 00:00:00")
+        with db.get_db(setup["path"]) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="*/5 * * * *", prompt="Answer enquiries, briefly"),
+                CronJob(name="other", cron="*/5 * * * *", prompt="Answer enquiries"),
+            ])
+            assert db.get_scheduled_job(conn, setup["job"]).auto_disabled_at is None
+        self._forgotten(setup)
+
+    def test_cron_md_dropping_the_job(self, setup):
+        from istota.cron_loader import CronJob, sync_cron_jobs_to_db
+
+        with db.get_db(setup["path"]) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="other", cron="*/5 * * * *", prompt="Answer enquiries"),
+            ])
+        self._forgotten(setup)
+
+    def test_deleting_the_row(self, setup):
+        with db.get_db(setup["path"]) as conn:
+            db.delete_scheduled_job(conn, setup["job"])
+            conn.commit()
+        self._forgotten(setup)
