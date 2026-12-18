@@ -19,7 +19,7 @@ Two different failures look alike, and telling them apart is the difference betw
 - **No token at all**: the user has never connected their Google account, or disconnected it. Send them a connect link (below) rather than naming a settings page.
 - **Insufficient scope**: they are connected, but did not grant this service, or granted it read-only and the command writes. Google says so explicitly: `insufficientPermissions`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`, or a 403 mentioning scope. Tell them which service and level the command needs, and that Settings → Google Workspace shows what they granted and lets them change it. A change requires reconnecting: Google has to ask them again.
 
-Read-only is the conservative default on most instances, so **assume nothing about write access**. The write verbs below (`gmail +send` / `+reply`, `sheets +append`, `drive +upload`, `calendar +insert`, `docs documents create`, `chat spaces.messages create`) all need the read-and-write level for their service. An instance can also decline to offer a service at all, in which case no amount of reconnecting will help and the operator has to enable the API.
+Read-only is the conservative default on most instances, so **assume nothing about write access**. The write verbs below (`sheets +append`, `drive +upload`, `calendar +insert`, `docs documents create`, `chat spaces.messages create`) all need the read-and-write level for their service. An instance can also decline to offer a service at all, in which case no amount of reconnecting will help and the operator has to enable the API.
 
 ### Connecting from chat
 
@@ -62,8 +62,7 @@ istota-skill google_workspace calendar +agenda
 istota-skill google_workspace calendar +insert --calendarId primary --summary "Meeting" --start "2025-01-15T10:00:00" --end "2025-01-15T11:00:00"
 istota-skill google_workspace calendar events list --calendarId primary --timeMin "2025-01-15T00:00:00Z" --timeMax "2025-01-16T00:00:00Z"
 
-# Gmail
-istota-skill google_workspace gmail +send --to user@example.com --subject "Hello" --body "Message body"
+# Gmail (reading; sending is the email skill's, below)
 istota-skill google_workspace gmail users.messages list --userId me --query "is:unread"
 
 # Chat
@@ -75,9 +74,21 @@ istota-skill google_workspace chat spaces.messages create --parent "spaces/SPACE
 
 Any argument naming a file **on this machine** (`drive +upload /path/to/file.pdf` is the one the commands above use) must be inside the user's own workspace, their channel directory, the task's deferred directory, or the copy of an attachment you were sent. Anything else is refused before the command runs, with `"reason": "host_path_refused"`. Copy the file into the workspace first if it is somewhere else.
 
-**Under `gmail` the rule is narrower, the same as `email --attach`:** a file you attach (`-a`/`--attach` on `+send`, `+reply`, `+reply-all` and `+forward`) or upload through the raw API must be inside the user's own workspace or your task's own temp directory. Not the conversation's folder and not the copy of an attachment you were sent: those hold material other people put there, and mail takes it out of the task. Copy the file into the workspace and attach the copy.
+**Under `gmail` the rule is narrower, the same as `email --attach`:** a file you upload through the raw API (`--upload` on `drafts create`) must be inside the user's own workspace or your task's own temp directory. Not the conversation's folder and not the copy of an attachment you were sent: those hold material other people put there, and mail takes it out of the task. Copy the file into the workspace and attach the copy.
 
 Model Armor is not available through this skill: the `modelarmor` service and the `--sanitize` flag are refused before the command runs, with `"reason": "gws_argument_refused"`.
+
+### Sending Gmail goes through the email skill
+
+This skill does not send mail. `gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send` and `users drafts send` are refused before the command runs, with `"reason": "gws_argument_refused"`, and the message names the email verb to use. Send, reply and forward with the email skill's Gmail account instead, so the mail goes through the same approval check as any other mail:
+
+```bash
+istota-skill email send --account gmail --to user@example.com --subject "Hello" --body "Message body"
+istota-skill email reply MESSAGE_ID --account gmail --body "Thanks"
+istota-skill email forward MESSAGE_ID --account gmail --to user@example.com
+```
+
+Reading, labels and `drafts create` stay here. A draft you create waits in the user's Gmail until they send it themselves.
 
 Google's own identifiers are untouched: `--fileId`, `--parents FOLDER_ID`, spreadsheet ids and a `--query` containing a slash are not host paths and are passed through as written.
 
@@ -89,8 +100,6 @@ Relative input paths resolve against the user's workspace, so `+upload notes.pdf
 
 | Service | Command | Description |
 |---|---|---|
-| Gmail | `+send` | Send an email |
-| Gmail | `+reply` | Reply to a message |
 | Gmail | `+triage` | Triage inbox |
 | Sheets | `+read` | Read a range |
 | Sheets | `+append` | Append rows |
