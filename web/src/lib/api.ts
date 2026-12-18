@@ -6620,6 +6620,8 @@ export interface NetworkJob {
   send_mail?: 'held' | 'policy';
   /** Its owner approved this exact text to send mail under their Sending mail setting. */
   mail_approved?: boolean;
+  /** CRON.md's `precheck`, run before the prompt and part of the approved text. */
+  precheck?: string;
   /** The text fields above hold characters a browser draws as nothing, spelled out as `\u{…}`. */
   hidden_characters: boolean;
 }

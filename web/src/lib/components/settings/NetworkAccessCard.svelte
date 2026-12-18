@@ -75,6 +75,7 @@
     publish_shared_kv: 'Publish target',
     publish_shared_kv_trusted: 'Publish marked trusted (1 means yes)',
     send_mail: 'Mail it sends',
+    precheck: 'Precheck',
   };
 
   const job = $derived(subject.job);
@@ -236,6 +237,10 @@
 {#snippet jobText()}
   {#if job}
     {@render hiddenCharacters(false)}
+    {#if job.precheck}
+      <p>Runs this first, and runs the prompt only when it finds something:</p>
+      <pre class="job-text">{job.precheck}</pre>
+    {/if}
     {#if job.prompt}<pre class="job-text">{job.prompt}</pre>{/if}
     {#if job.command}<pre class="job-text">{job.command}</pre>{/if}
     {#if job.skill}<pre class="job-text">{job.skill} {job.skill_args}</pre>{/if}

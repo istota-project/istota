@@ -287,6 +287,16 @@ function checked(view: ReturnType<typeof within>, name: string) {
   return accessOption(view, name).getAttribute('aria-checked') === 'true';
 }
 
+it('the text an approval covers includes the precheck', async () => {
+  const precheck = "istota-skill email watch --account gmail --to 'flat+*@example.com'";
+  show(subject({ job: { ...job, precheck } }));
+  const view = await card();
+  await fireEvent.click(accessOption(view, 'Full access'));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(precheck)).toBeInTheDocument();
+  expect(dialog.getByText(job.prompt)).toBeInTheDocument();
+});
+
 it('full access shows the whole text and sends the digest the page rendered', async () => {
   show(subject());
   const view = await card();
