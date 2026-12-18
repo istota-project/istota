@@ -32,6 +32,7 @@
   import { timezoneOptions } from '$lib/settings/timezones';
   import { signInStateLabel } from '$lib/admin/signInState';
   import ScopeWideningField from './ScopeWideningField.svelte';
+  import { belowFloor, policyLabel } from '$lib/mail/outboundPolicy';
   import { notifySuccess } from '@minot/ui/stores/notices';
 
   /**
@@ -57,7 +58,6 @@
 
   // Same rule the server applies; the server still decides.
   const E164 = /^\+[1-9][0-9]{7,14}$/;
-  const POLICY_RANK: Record<string, number> = { off: 0, untrusted: 1, all: 2 };
   // `''` is bits-ui's "nothing picked" value, so the default gets a key of its own.
   const DEFAULT_POLICY = 'default';
   const WORKER_FIELDS = [
@@ -169,18 +169,14 @@
   const policyOptions = $derived.by((): SelectOption[] => {
     if (!detail) return [];
     const floor = detail.options.outbound_approval_floor;
+    // An older backend names no default; unset then resolved to the floor.
+    const fallback = detail.options.outbound_approval_default ?? floor;
     const stored = detail.profile.outbound_approval;
-    const labels: Record<string, string> = {
-      '': `Deployment default (${floor})`,
-      off: 'Off: send without approval',
-      untrusted: 'Approve mail to untrusted recipients',
-      all: 'Approve all outgoing mail',
-    };
     return detail.options.outbound_approval.map((value) => ({
       value: value || DEFAULT_POLICY,
-      label: labels[value] ?? value,
+      label: value ? policyLabel(value) : `Deployment default (${policyLabel(fallback)})`,
       // Below the floor is refused, unless it is what is already stored.
-      disabled: value !== '' && value !== stored && POLICY_RANK[value] < POLICY_RANK[floor],
+      disabled: value !== stored && belowFloor(value, floor),
     }));
   });
 
@@ -507,7 +503,7 @@
             badge={badge('outbound_approval')}
             hint={hint(
               'outbound_approval',
-              `The deployment floor is ${detail.options.outbound_approval_floor}; looser values are not available.`,
+              `This server requires at least: ${policyLabel(detail.options.outbound_approval_floor)}. Looser values are not available.`,
             )}
             error={errors.outbound_approval}
           >

@@ -6803,6 +6803,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
       },
       outbound_approval: ['', 'off', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
+      outbound_approval_default: 'untrusted',
       email_enabled: true,
       email_login_enabled: true,
       sms_enabled: true,
@@ -10801,6 +10802,13 @@ const handlers: MockHandler[] = [
         defaults: ['assignment', 'calendar', 'markets', 'skills', 'transcribe', 'webui', 'whisper'],
         choices: ['browse', 'contacts', 'relay'],
       },
+      // A floor of `off` with a default of `untrusted`: the install the
+      // Sending mail card exists for, so every level is on offer.
+      outbound_approval: '',
+      outbound_approval_options: ['', 'off', 'untrusted', 'all'],
+      outbound_approval_floor: 'off',
+      outbound_approval_default: 'untrusted',
+      outbound_approval_effective: 'untrusted',
       purposes: ['reply', 'alert', 'log', 'briefing', 'notification'],
       delivery_surfaces: ['email', 'ntfy', 'talk', 'web'],
       web_rooms: [
@@ -10866,10 +10874,23 @@ const handlers: MockHandler[] = [
       }
       if (url === '/istota/api/settings/profile' && method === 'PUT') {
         const patch = body as Record<string, unknown> | undefined;
+        if (patch && 'outbound_approval' in patch) {
+          const level = patch.outbound_approval;
+          const offered = mockProfile.outbound_approval_options as string[];
+          if (typeof level !== 'string' || !offered.includes(level)) {
+            return {
+              __status: 400,
+              detail: 'outbound_approval cannot be below the deployment floor (off)',
+            };
+          }
+        }
         if (patch && typeof patch === 'object') {
           for (const [k, v] of Object.entries(patch)) {
             mockProfile[k] = v;
           }
+          if ('outbound_approval' in patch)
+            mockProfile.outbound_approval_effective =
+              (patch.outbound_approval as string) || mockProfile.outbound_approval_default;
           if (Array.isArray(patch.disabled_modules)) {
             mockDisabledModules.clear();
             for (const m of patch.disabled_modules as unknown[]) {

@@ -53,10 +53,12 @@ trusted_email_senders = ["*@company.com", "boss@other.com"]
 quiet_email_senders = ["newsletter@example.com"]
 
 # This user's outbound email approval policy: off | untrusted | all.
-# Omit (or "") to follow [email] outbound_approval_floor, which is a minimum —
-# a value weaker than it has no effect. Seed-only: read when the user has no
-# profile row yet. For an existing user the DB row wins, so set it with
-# `istota user ensure --outbound-approval`.
+# Omit (or "") to follow [email] outbound_approval_default, which is the floor
+# when unset. [email] outbound_approval_floor is a minimum: a value weaker than
+# it has no effect. Seed-only: read when the user has no profile row yet. For
+# an existing user the DB row wins; the user sets it in Settings, Preferences,
+# Sending mail, and an admin with `istota user ensure --outbound-approval` or
+# the admin user editor.
 outbound_approval = "all"
 
 # What mail somebody else wrote may reach beyond email, skills, transcribe,

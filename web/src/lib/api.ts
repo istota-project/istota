@@ -1205,6 +1205,9 @@ export interface AdminUserDetail {
     weak_turn_options: WeakTurnOptions;
     outbound_approval: AdminUserProfile['outbound_approval'][];
     outbound_approval_floor: 'off' | 'untrusted' | 'all';
+    /** What an unset value resolves to: the configured default, or the floor.
+     *  Absent on a backend that predates it. */
+    outbound_approval_default?: 'off' | 'untrusted' | 'all';
     /** The `[email]` transport. */
     email_enabled: boolean;
     /** Email sign-in for the web UI — what the Login section needs. */
@@ -2704,6 +2707,18 @@ export interface UserProfile {
   sms_number_bound?: boolean;
   // Read-only: what the SMS access control offers.
   weak_turn_options?: WeakTurnOptions;
+  // Whether outgoing mail waits for approval: '' follows the server's default.
+  // A value below the floor is a 400 unless it is the stored one. Absent on a
+  // server that predates the user's own setting.
+  outbound_approval?: string;
+  // Read-only: '' and the levels at or above the floor, in order.
+  outbound_approval_options?: string[];
+  // Read-only: the level nobody may go below.
+  outbound_approval_floor?: string;
+  // Read-only: what '' resolves to (the configured default, or the floor).
+  outbound_approval_default?: string;
+  // Read-only: what the stored value resolves to now.
+  outbound_approval_effective?: string;
 }
 
 export interface WeakTurnOptions {
@@ -4084,6 +4099,8 @@ export interface ChatConfig {
   outbound_approval_effective?: string;
   /** The floor the user may tighten past but not loosen below. */
   outbound_approval_floor?: string;
+  /** What an unset value resolves to: the configured default, or the floor. */
+  outbound_approval_default?: string;
 }
 
 /**
