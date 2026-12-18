@@ -283,6 +283,9 @@ class EmailConfig:
     # `DRAFT_LINK_TTL_RANGE`. Its own key: `[secret_links] ttl_seconds` caps
     # at an hour, and a held mail is often answered the next day.
     draft_link_ttl_seconds: int = 86400
+    # After a task holds mail in a private Talk room or the private WhatsApp
+    # chat, post a notice there with a review link per draft. Off: no notice.
+    draft_links: bool = True
 
     @property
     def effective_smtp_user(self) -> str:

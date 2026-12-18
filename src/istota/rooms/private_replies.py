@@ -18,6 +18,8 @@ The delivery, each a plain function:
   names (a secret link's asking room, an assignment's home room) is one of the
   user's own. It admits the user's SMS chat, so a caller with a weak-surface
   rule (secret links) checks the destination's surface itself.
+  `draft_review_destination` narrows it to a private Talk room or the user's
+  WhatsApp chat, the rooms a held mail notice is posted in.
 - `deliver_private`, the record phase, inside the caller's transaction: one
   `role='system'` row in the member's room, tagged with `about_room_token` and
   keyed `private-<kind>:<reference>`. The key is unique across the whole
@@ -120,10 +122,10 @@ def room_label(room: db.Room | None, *, fallback: str = "a shared room") -> str:
 
 
 KINDS = ("whisper", "confirmation", "proposal", "answer_notice", "pass_on", "secret_link",
-         "assignment")
+         "assignment", "draft_review")
 #: The kinds addressed to the room they land in: the host's own text, sent with
 #: no ``re: <room>`` header.
-_SELF_ADDRESSED_KINDS = ("secret_link", "assignment")
+_SELF_ADDRESSED_KINDS = ("secret_link", "assignment", "draft_review")
 #: The kinds with no park behind them: no bell row is owed by anyone else, so
 #: one that reaches nobody becomes its own `private_note` bell row.
 _UNPARKED_KINDS = ("whisper", "pass_on")
@@ -296,6 +298,24 @@ def own_room_destination(conn, token: str | None, user_id: str) -> PrivateDestin
     return _checked(conn, room, user_id, surface=phone.surface, allow_phone=True)
 
 
+#: The surfaces a held mail notice is posted on: the two with no Send and
+#: Discard buttons of their own. Never SMS, which may not carry a link.
+DRAFT_REVIEW_SURFACES = ("talk", "whatsapp")
+
+
+def draft_review_destination(conn, token: str | None, user_id: str) -> PrivateDestination | None:
+    """``token`` as a room a held mail notice may be posted in, or None.
+
+    `own_room_destination`, kept to a private Talk room and the user's own
+    WhatsApp chat: web has its card beside the answer, and the notice's live
+    links must never go to SMS.
+    """
+    dest = own_room_destination(conn, token, user_id)
+    if dest is None or dest.surface not in DRAFT_REVIEW_SURFACES:
+        return None
+    return dest
+
+
 # ---------------------------------------------------------------------------
 # Linking
 # ---------------------------------------------------------------------------
@@ -308,6 +328,13 @@ REPLY_SNAPSHOT_CHARS = 1000
 SECRET_LINK_REFERENCE_PREFIX = "private-secret_link:"
 #: What a reply to or quote of a secret-link row reads as in the next prompt.
 SECRET_LINK_SNAPSHOT = "the secret link message"
+
+
+#: The delivery reference of a held mail notice (`mail.draft_answers`). Its body
+#: carries live review links, kept out of snapshots and previews like a secret link's.
+DRAFT_REVIEW_REFERENCE_PREFIX = "private-draft_review:"
+#: What a reply to or quote of a held mail notice reads as in the next prompt.
+DRAFT_REVIEW_SNAPSHOT = "the held mail notice"
 
 
 #: The delivery reference of an assignment notice posted to its home room.
@@ -323,11 +350,19 @@ def is_secret_link_reference(reference: object) -> bool:
     return isinstance(reference, str) and reference.startswith(SECRET_LINK_REFERENCE_PREFIX)
 
 
+def is_draft_review_reference(reference: object) -> bool:
+    """Whether a `messages.delivery_reference` (or Talk `referenceId`) names a held mail notice."""
+    return isinstance(reference, str) and reference.startswith(DRAFT_REVIEW_REFERENCE_PREFIX)
+
+
 def reply_snapshot(body: str | None, reference: object) -> str:
     """The prompt snapshot of a quoted parent: its body capped, fixed text for
-    a secret link, fenced as untrusted for an assignment notice."""
+    a secret link or a held mail notice, fenced as untrusted for an assignment
+    notice."""
     if is_secret_link_reference(reference):
         return SECRET_LINK_SNAPSHOT
+    if is_draft_review_reference(reference):
+        return DRAFT_REVIEW_SNAPSHOT
     snapshot = (body or "")[:REPLY_SNAPSHOT_CHARS]
     if isinstance(reference, str) and reference.startswith(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):
         return frame_untrusted(snapshot, ASSIGNMENT_NOTICE_LABEL)
@@ -756,7 +791,9 @@ def deliver_private(conn, config, *, user_id: str, about_token: str, kind: str,
 
     An ``assignment`` note's ``about_token`` is the home room itself, used only
     when `own_room_destination` accepts it; there is no fallback room, and the
-    caller owns the bell.
+    caller owns the bell. A ``draft_review`` note's is the room the mail was
+    held in, used only when `draft_review_destination` accepts it, and it never
+    reaches the bell: its body carries live links.
     """
     if kind not in KINDS:
         raise ValueError(f"unknown private reply kind: {kind!r}")
@@ -768,6 +805,8 @@ def deliver_private(conn, config, *, user_id: str, about_token: str, kind: str,
             dest = _secret_link_destination(conn, config, user_id, about)
         elif dest is None and kind == "assignment":
             dest = own_room_destination(conn, about, user_id)
+        elif dest is None and kind == "draft_review":
+            dest = draft_review_destination(conn, about, user_id)
         elif dest is None:
             dest = private_room_for(conn, config, user_id, about)
     except _Taken:

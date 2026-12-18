@@ -946,6 +946,46 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
     return f"note written ({outcome})"
 
 
+def _write_draft_notices(config, task) -> None:
+    """Post the hold notice for the mail ``task`` held, after its answer was
+    delivered, so the notice is the last thing the bot said in the room.
+
+    `mail.draft_answers.record_notice` decides whether one is due (a private
+    Talk room or the user's WhatsApp chat, `[email] draft_links` on) and
+    writes it with its review links; this is its own transaction, then the
+    push. A failure is a warning and never changes the task's outcome: the
+    hold and its bell row stand. Nothing here logs a link.
+    """
+    from istota.mail import draft_answers
+    from istota.rooms import private_replies
+    from istota.webui.origin import external_origin
+
+    if not config.email.draft_links or not config.web.enabled:
+        return
+    try:
+        host, scheme = external_origin(config)
+    except ValueError:
+        return
+    try:
+        with db.get_db(config.db_path) as conn:
+            if not draft_answers.has_pending_for_task(conn, task.user_id, task.id):
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            written = draft_answers.record_notice(
+                conn, config, task, base_url=f"{scheme}://{host}",
+            )
+            if written is not None:
+                db.log_task(conn, task.id, "info", "Held mail notice written")
+    except Exception as exc:
+        logger.warning("Task %d: could not write the held mail notice (%s)",
+                       task.id, type(exc).__name__)
+        return
+    if written is None:
+        return
+    delivery, body = written
+    run_coro(private_replies.send_private(config, delivery, body=body))
+
+
 def _record_email_note_step(config, task, decision: str) -> None:
     """Record, as the email task's last `task_logs` line, that its note step
     ran and what it decided (#651). Never fails the task."""
@@ -4054,6 +4094,9 @@ def _process_one_task(
 
     # Track what to post after DB transaction closes
     post_talk_message = None
+    # A retry or a requeue: this attempt is not the task's last, so its held
+    # mail notice waits for the attempt that is.
+    will_run_again = False
     # The delivered body, mirrored into the Talk room's web transcript when that
     # room is not the one the canonical row went to. See `_talk_result_mirror_body`.
     post_talk_mirror_body = None
@@ -5036,6 +5079,7 @@ def _process_one_task(
                 # Not a task failure — the daemon is going away and took the
                 # subprocess with it. Requeue without charging an attempt or
                 # setting a backoff; the next daemon claims it immediately.
+                will_run_again = True
                 db.release_task_for_restart(conn, task_id, result)
                 db.log_task(
                     conn, task_id, "warn",
@@ -5051,6 +5095,7 @@ def _process_one_task(
                 from .executor import task_deferred_dir
                 _purge_deferred_files_for_retry(task, task_deferred_dir(config, task))
             elif decision.will_retry:
+                will_run_again = True
                 delay = decision.delay_minutes
                 db.set_task_pending_retry(conn, task_id, result, delay)
                 # ISSUE-074: clear any deferred-op files this attempt accumulated
@@ -5725,6 +5770,11 @@ def _process_one_task(
                 web_result = result
             for dest in web_foreign_dests:
                 run_coro(web_transport.deliver(dest.channel, web_result, task=task))
+
+    # After every leg above, so the notice follows the answer in the room. A
+    # task that runs again, or waits on a question, posts it when it finishes.
+    if not dry_run and not will_run_again and not is_confirmation_request:
+        _write_draft_notices(config, task)
 
     # A confirmation prompt whose Talk push failed already has the right notice
     # written, so this is the deferred half of a decision made above rather than

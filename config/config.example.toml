@@ -523,6 +523,10 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # How long the one-use link to review a held email, and send or discard it,
 # stays usable, in seconds. Clamped to 300..172800.
 # draft_link_ttl_seconds = 86400
+#
+# After a task holds mail in a private Talk room or the user's WhatsApp chat,
+# post a notice there with a one-use review link for each held email.
+# draft_links = true
 
 # SMS uses one active provider. A complete inactive provider block remains
 # available for signed delivery callbacks after a provider switch.
