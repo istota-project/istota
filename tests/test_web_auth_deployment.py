@@ -86,9 +86,10 @@ def test_nginx_negative_control(path, token_path):
         assert_nginx_suppression(broken)
 
 
-# The calendar feed carries its bearer token in the path, so every request line
-# under the prefix is a credential (sharing/feed_routes.py).
-TOKEN_PREFIXES = ("/istota/calendar/",)
+# The calendar feed carries its bearer token in the path, and a signed-out
+# page's JSON GET carries its link's token in the query, so every request line
+# under these prefixes is a credential (sharing/feed_routes.py, webui/public_api.py).
+TOKEN_PREFIXES = ("/istota/calendar/", "/istota/public/api/")
 
 
 def assert_prefix_suppression(text):
@@ -180,12 +181,16 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
     pytest.importorskip("fastapi")
     from istota.webui import app as web_app
 
-    posts = sorted(route.path for route in web_app.auth_router.routes if "POST" in route.methods)
+    from istota.webui import public_api
+
+    routers = (web_app.auth_router, web_app.public_router)
+    posts = sorted(route.path for router in routers for route in router.routes if "POST" in route.methods)
     assert "/istota/login/email" in posts and "/istota/auth/set-password" in posts
-    assert "/istota/secret" in posts
+    assert "/istota/secret" in posts and "/istota/public/api/draft-review" in posts
     text = nginx_render(NGINX[0])
     # The secret link form carries a credential value at the store's cap.
     limits = {"/istota/secret": web_app._SECRET_FORM_BODY_LIMIT}
+    limits.update((path, public_api.BODY_LIMIT) for path in posts if path.startswith(public_api.PREFIX))
     for path in posts:
         limit = limits.get(path, web_app._AUTH_FORM_BODY_LIMIT)
         block = nginx_location_for(text, path)

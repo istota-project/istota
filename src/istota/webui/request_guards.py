@@ -31,6 +31,16 @@ class BodyError(Exception):
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
+def unique_fields(pairs):
+    """``pairs`` as a dict, refusing a name given twice (a JSON ``object_pairs_hook``)."""
+    fields = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError("duplicate field")
+        fields[name] = value
+    return fields
+
+
 def origin_key(url: str) -> tuple[str, str, int] | None:
     """A web URL's scheme, lowercased hostname and effective port, or None."""
     try:

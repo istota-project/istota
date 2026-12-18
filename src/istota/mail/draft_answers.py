@@ -1,9 +1,13 @@
 """Answering a held outbound draft away from its card: the review link and the notice.
 
-The review page (`webui/app.py`, the ``draft_review`` secret link) shows a
-draft and posts back the digest of what it showed. The POST sends or discards
-only when the draft still digests the same, so an edit between the page load
-and the press refuses rather than sending text the user never read.
+The review page (the ``draft_review`` secret link: the signed-out route
+``web/src/routes/(public)/secret``, served at the link's own address, over
+``/istota/public/api/draft-review`` in `webui/app.py`) shows a draft and posts back the digest of what it showed. The
+POST sends or discards only when the draft still digests the same, so an edit
+between the page load and the press refuses rather than sending text the user
+never read. For an HTML draft the page also lists every address the HTML loads
+or links to (`linked_urls`), since its readable text drops an image or a link
+with no text, which is where a beacon planted in a stranger's mail would sit.
 
 The hold notice (`record_notice`, written by `scheduler._write_draft_notices`
 after a task's answer is delivered) is the daemon's own message in a private
@@ -44,15 +48,154 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from html.parser import HTMLParser
 
 from istota import db
 from istota.mail.drafts import review_digest  # noqa: F401 - re-exported; the page imports it here
 
 logger = logging.getLogger(__name__)
+
+#: How many addresses `linked_urls` returns, and how much of each it keeps.
+LINKED_URLS_MAX = 100
+LINKED_URL_CHARS = 2048
+#: What an address is to the reader: fetched by the mail client when the mail
+#: is opened, opened only when clicked, or where a form in the mail is sent.
+URL_LOADED, URL_LINK, URL_FORM = "loaded", "link", "form"
+# Attributes whose value is one address, by what a mail client does with it.
+# `href` is a click everywhere but on `<link>`, which is fetched.
+_LOADED_ATTRIBUTES = frozenset({"src", "poster", "background", "data", "lowsrc", "dynsrc"})
+_LINK_ATTRIBUTES = frozenset({"href", "xlink:href", "cite", "longdesc", "ping"})
+# Tags whose `href` is fetched rather than clicked: `<link>`, and SVG's image
+# references (HTMLParser lowercases `feImage`).
+_LOADED_HREF_TAGS = frozenset({"link", "image", "use", "feimage"})
+_KIND_ORDER = {"loaded": 0, "form": 1, "link": 2}
+_FORM_ATTRIBUTES = frozenset({"action", "formaction"})
+_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)""", re.I)
+_CSS_IMPORT = re.compile(r"""@import\s+(?:"([^"]*)"|'([^']*)')""", re.I)
+_REFRESH_URL = re.compile(r"url\s*=\s*['\"]?([^'\"\s;]+)", re.I)
+
+
+class _UrlCollector(HTMLParser):
+    """Every address in an HTML document, in order, as written, with its kind.
+
+    Not `briefings/sources/_html.html_to_markdown`'s link pass, which drops a
+    link with no text, a non-http address and anything that looks like an
+    unsubscribe: exactly what this list exists to show.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, str]] = []
+        # CSS can spell `url(` with escapes (`\75 rl(`) the pattern below does
+        # not decode, so a backslash in CSS means the list may miss an address.
+        self.css_escaped = False
+        self._in_style = False
+
+    def handle_starttag(self, tag, attrs):
+        refresh = tag == "meta" and any(
+            name == "http-equiv" and (value or "").strip().lower() == "refresh" for name, value in attrs)
+        for name, value in attrs:
+            if value is None:
+                continue
+            if name in ("href", "xlink:href") and tag in _LOADED_HREF_TAGS:
+                self.found.append((value, URL_LOADED))
+            elif name in _LOADED_ATTRIBUTES:
+                self.found.append((value, URL_LOADED))
+            elif name in _LINK_ATTRIBUTES:
+                self.found.append((value, URL_LINK))
+            elif name in _FORM_ATTRIBUTES:
+                self.found.append((value, URL_FORM))
+            elif name in ("srcset", "imagesrcset"):
+                for candidate in value.split(","):
+                    self.found.extend((url, URL_LOADED) for url in candidate.split()[:1])
+            elif name == "style":
+                self._css(value)
+            elif name == "content" and refresh:
+                # The client goes there by itself on opening the mail.
+                self.found.extend((url, URL_LOADED) for url in _REFRESH_URL.findall(value))
+        if tag == "style":
+            self._in_style = True
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag == "style":
+            self._in_style = False
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self._in_style = False
+
+    def handle_data(self, data):
+        if self._in_style:
+            self._css(data)
+
+    def _css(self, text: str) -> None:
+        if "\\" in text:
+            self.css_escaped = True
+        for pattern in (_CSS_URL, _CSS_IMPORT):
+            for groups in pattern.findall(text):
+                self.found.append((next((g for g in groups if g), ""), URL_LOADED))
+
+
+def scan_linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> tuple[list[dict[str, str]], bool]:
+    """Every address an HTML mail loads or links to, and whether the list is complete.
+
+    Attributes (``src``, ``srcset``, ``poster``, ``background`` and the rest
+    of `_LOADED_ATTRIBUTES`, ``href`` on ``<link>`` and SVG's ``<image>``,
+    ``<use>`` and ``<feImage>`` as loaded, a form's ``action``), a meta
+    refresh, and ``url()`` and ``@import`` in a ``style`` attribute or a
+    ``<style>`` block. Each entry is ``{"url", "kind"}``, ``kind`` being
+    `URL_LOADED`, `URL_FORM` or `URL_LINK`. An address found as several kinds
+    is listed once, as loaded if it is ever loaded, since a load is what can
+    tell the sender the mail was opened. A value that is only a ``#fragment``
+    is left out, and so are ``data:`` and ``cid:``, which are inside the mail
+    rather than somewhere it reaches. Each address is kept as written, cut at
+    `LINKED_URL_CHARS`.
+
+    The list is ordered loaded, then form, then link, document order within
+    each, and cut at ``limit`` only after that, so links placed ahead of an
+    image cannot push the image off the list. It is incomplete when the cut
+    dropped anything, the HTML could not be read to the end, or the CSS holds
+    an escape the ``url(`` pattern does not decode.
+    """
+    collector = _UrlCollector()
+    complete = True
+    try:
+        collector.feed(html)
+        collector.close()
+    except Exception:
+        # What was read before the failure is still listed.
+        logger.warning("linked_urls: the HTML could not be read to the end")
+        complete = False
+    if collector.css_escaped:
+        complete = False
+    found: dict[str, str] = {}
+    for raw, kind in collector.found:
+        url = raw.strip()
+        lowered = url.lower()
+        if not url or url.startswith("#") or lowered.startswith(("data:", "cid:")):
+            continue
+        url = url[:LINKED_URL_CHARS]
+        if url in found:
+            if kind == URL_LOADED:
+                found[url] = URL_LOADED
+            continue
+        found[url] = kind
+    ordered = sorted(found.items(), key=lambda item: _KIND_ORDER[item[1]])
+    if len(ordered) > limit:
+        complete = False
+    return [{"url": url, "kind": kind} for url, kind in ordered[:limit]], complete
+
+
+def linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> list[dict[str, str]]:
+    """`scan_linked_urls`'s list alone."""
+    return scan_linked_urls(html, limit=limit)[0]
+
 
 #: How much of a subject a notice line shows.
 NOTICE_SUBJECT_CHARS = 120

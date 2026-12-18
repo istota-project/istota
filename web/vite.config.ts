@@ -41,6 +41,11 @@ export default defineConfig(({ command }) => {
             changeOrigin: true,
             ws: true,
           },
+          // The signed-out pages' JSON calls (`webui/public_api.py`).
+          '/istota/public/api': {
+            target: 'http://localhost:8766',
+            changeOrigin: true,
+          },
         },
       };
   return {

@@ -70,6 +70,10 @@
      a screen, and a form should widen with its text. */
   --setup-max: 36rem;
 
+  /* A signed-out page's column (`PublicPage.svelte`): wide enough to read an
+     email at a comfortable measure, in `rem` for the same reason. */
+  --public-max: 48rem;
+
   /* Chat row metrics: the message row's horizontal padding, the avatar column
 	   it opens with, the avatar inside that column, and the gap from that column to
 	   the message text. Tokens rather than literals in Message.svelte so the gutter

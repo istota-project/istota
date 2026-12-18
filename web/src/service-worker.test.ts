@@ -72,6 +72,12 @@ describe('the service worker router — what it leaves alone', () => {
     expect(route(`${base}/api/chat/rooms/1/messages?limit=50`)).toBe('passthrough');
     expect(route(`${base}/api/me`)).toBe('passthrough');
   });
+
+  it('never touches a signed-out page or its calls', () => {
+    // The page's address and its view carry a one-use token, answered no-store.
+    expect(route(`${base}/secret?token=abc`, { mode: 'navigate' })).toBe('passthrough');
+    expect(route(`${base}/public/api/draft-review?token=abc`)).toBe('passthrough');
+  });
 });
 
 describe('the service worker router — what it serves', () => {
@@ -104,9 +110,13 @@ describe('the service worker router — what it serves', () => {
 });
 
 describe('what the worker precaches', () => {
-  it('takes the whole bundle and every prerendered document', () => {
+  it('takes the whole bundle and every prerendered document but the signed-out pages', () => {
     for (const url of build) expect(PRECACHE_URLS).toContain(url);
-    for (const url of prerendered) expect(PRECACHE_URLS).toContain(url);
+    for (const url of prerendered.filter((u) => u !== `${base}/secret`)) {
+      expect(PRECACHE_URLS).toContain(url);
+    }
+    // Its address carries a one-use token, and the server answers it no-store.
+    expect(PRECACHE_URLS).not.toContain(`${base}/secret`);
   });
 
   it('takes an allowlist from the static directory rather than all of it', () => {

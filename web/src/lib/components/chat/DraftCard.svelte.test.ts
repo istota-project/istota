@@ -468,3 +468,150 @@ describe('a stub from the stream', () => {
     expect(container.textContent).toContain('Loading');
   });
 });
+
+describe('the recipients', () => {
+  it('lists To, Cc and Bcc on rows of their own, every Bcc address included', () => {
+    const { container } = mount(
+      draft({ cc: ['b@x.invalid'], bcc: ['c@x.invalid', 'd@x.invalid'] }),
+    );
+    const terms = [...container.querySelectorAll('.draft-fields dt')].map((dt) => dt.textContent);
+    expect(terms).toEqual(['To', 'Cc', 'Bcc', 'Subject']);
+    const values = [...container.querySelectorAll('.draft-fields dd')].map((dd) => dd.textContent);
+    expect(values).toContain('c@x.invalid, d@x.invalid');
+  });
+
+  it('has no Cc or Bcc row when there are none', () => {
+    const { container } = mount(draft());
+    const terms = [...container.querySelectorAll('.draft-fields dt')].map((dt) => dt.textContent);
+    expect(terms).toEqual(['To', 'Subject']);
+  });
+});
+
+describe('the page placement (the signed-out review link)', () => {
+  it('drops the head row the page heading already says, and keeps it in chat', () => {
+    const onPage = mount(draft(), { placement: 'page' });
+    expect(onPage.container.querySelector('.draft-head')).toBeNull();
+    expect(onPage.container.textContent).not.toMatch(/held for approval/i);
+    cleanup();
+    const inChat = mount(draft());
+    expect(inChat.container.querySelector('.draft-head')?.textContent).toMatch(
+      /held for approval/i,
+    );
+  });
+
+  it('marks the page card for its own surfaces, and not the chat card', () => {
+    // The page puts the card on --surface-card and the mail on --surface-base.
+    expect(
+      mount(draft(), { placement: 'page' }).container.querySelector('.page-card'),
+    ).not.toBeNull();
+    cleanup();
+    expect(mount(draft()).container.querySelector('.page-card')).toBeNull();
+  });
+
+  it('offers no Edit without an edit handler', () => {
+    const { container } = render(DraftCard, {
+      draft: draft(),
+      onApprove: () => true,
+      onDiscard: () => true,
+      placement: 'page',
+    });
+    expect(buttonNamed(container, 'Send')).toBeDefined();
+    expect(buttonNamed(container, 'Discard')).toBeDefined();
+    expect(buttonNamed(container, 'Edit')).toBeUndefined();
+  });
+
+  it("gives Discard the pill variant on the page, whose label is full contrast, and keeps chat's", () => {
+    const onPage = mount(draft(), { placement: 'page' });
+    expect(buttonNamed(onPage.container, 'Discard')?.classList.contains('btn-pill')).toBe(true);
+    expect(buttonNamed(onPage.container, 'Discard')?.classList.contains('btn-secondary')).toBe(
+      false,
+    );
+    cleanup();
+    const inChat = mount(draft());
+    expect(buttonNamed(inChat.container, 'Discard')?.classList.contains('btn-secondary')).toBe(
+      true,
+    );
+  });
+
+  it('shows a long body whole, with no expander', () => {
+    const long = 'word '.repeat(400);
+    const { container } = mount(draft({ body: long }), { placement: 'page' });
+    expect(container.querySelector('.draft-body')?.textContent).toBe(long);
+    expect(buttonNamed(container, 'Show the whole message')).toBeUndefined();
+  });
+});
+
+describe('an HTML draft with its readable text', () => {
+  const html = '<p>Hi</p><img src="https://t.example/o.gif">';
+
+  it('shows the text rendered, the addresses as text and the source behind a disclosure', () => {
+    const { container } = mount(
+      draft({
+        html: true,
+        body: html,
+        text: 'Hi **there**',
+        urls: [{ url: 'https://t.example/o.gif', kind: 'loaded' }],
+      }),
+    );
+    const text = container.querySelector('.draft-text')!;
+    expect(text.querySelector('strong')?.textContent).toBe('there');
+    expect(text.textContent).not.toContain('**');
+    expect(container.querySelector('.draft-urls li')?.textContent).toContain(
+      'https://t.example/o.gif',
+    );
+    expect(container.querySelector('.draft-urls li')?.textContent).toContain('Loaded when opened');
+    expect(container.querySelector('.draft-urls a')).toBeNull();
+    expect(container.querySelector('details .draft-source')?.textContent).toBe(html);
+    expect(container.querySelector('img[src="https://t.example/o.gif"]')).toBeNull();
+  });
+
+  it('lists what loads on opening first, each address labelled by its kind', () => {
+    const { container } = mount(
+      draft({
+        html: true,
+        body: html,
+        text: 'Hi',
+        urls: [
+          { url: 'https://a.example/link', kind: 'link' },
+          { url: 'https://f.example/post', kind: 'form' },
+          { url: 'https://t.example/o.gif', kind: 'loaded' },
+        ],
+      }),
+    );
+    const rows = [...container.querySelectorAll('.draft-urls li')].map((li) =>
+      li.textContent?.replace(/\s+/g, ' ').trim(),
+    );
+    expect(rows).toEqual([
+      'Loaded when opened https://t.example/o.gif',
+      'Form sends to https://f.example/post',
+      'Link https://a.example/link',
+    ]);
+  });
+
+  it('says so when the HTML reaches nothing', () => {
+    const { container } = mount(draft({ html: true, body: '<p>Hi</p>', text: 'Hi', urls: [] }));
+    expect(container.querySelector('.draft-urls')?.textContent).toContain('None.');
+  });
+
+  it('says the list may be incomplete only when the server says so', () => {
+    const urls = [{ url: 'https://a.example/', kind: 'link' as const }];
+    const cut = mount(
+      draft({ html: true, body: '<p>Hi</p>', text: 'Hi', urls, urls_complete: false }),
+    );
+    expect(cut.container.querySelector('.draft-urls')?.textContent).toContain(
+      'This list may be incomplete',
+    );
+    const whole = mount(
+      draft({ html: true, body: '<p>Hi</p>', text: 'Hi', urls, urls_complete: true }),
+    );
+    expect(whole.container.querySelector('.draft-urls')?.textContent).not.toContain(
+      'may be incomplete',
+    );
+  });
+
+  it('keeps the chat card as it was: an HTML draft without text shows its source', () => {
+    const { container } = mount(draft({ html: true, body: html }));
+    expect(container.querySelector('.draft-body')?.textContent).toBe(html);
+    expect(container.querySelector('.draft-urls')).toBeNull();
+  });
+});

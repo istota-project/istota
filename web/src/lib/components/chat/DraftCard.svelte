@@ -19,7 +19,20 @@
    * body is the thing they came for. `banner` is the page's own list above the
    * transcript, which is pinned chrome carrying drafts whose turn is not on
    * screen — there the card is competing with the transcript for the top of the
-   * pane, so it previews a line or two and expands on request.
+   * pane, so it previews a line or two and expands on request. `page` is the
+   * signed-out review page a held-mail link opens (`routes/(public)/secret`):
+   * the card is the page, so it has no head row (the page's heading and hold
+   * reason say it), the body is never collapsed, and Send and Discard are
+   * full-size buttons that stack on a phone. That page passes no `onEdit`,
+   * and a card without one offers no Edit.
+   *
+   * An HTML draft that arrives with its readable `text` (the review page's
+   * does; the chat's carries none) shows that text first, rendered as the mail
+   * card renders a converted text part (`renderUntrustedMarkdown`: no image
+   * drawn, a labelled link names its host), then every address the HTML loads
+   * or links to, each with its kind, then the source behind a disclosure: the
+   * text drops an image or a link with no text, which is where a beacon
+   * planted in a stranger's mail would sit.
    *
    * Three shapes, checked in this order, because the later ones assume content
    * the earlier ones do not have:
@@ -35,14 +48,17 @@
    * 3. `truncated` — the stream frame spent its byte budget; the full row comes
    *    from `GET /chat/drafts`, which the card asks for on mount.
    *
-   * **Everything here is a text node.** The subject and body are model-composed
-   * from a thread with a stranger, and the recipients are addresses off that
-   * thread. Rendering any of it as markup is the injection this whole feature
-   * exists to make harder, not easier.
+   * **Everything here is a text node**, but for that readable text, which goes
+   * through the untrusted-mail renderer. The subject and body are
+   * model-composed from a thread with a stranger, and the recipients are
+   * addresses off that thread. Rendering any of it as markup is the injection
+   * this whole feature exists to make harder, not easier.
    */
-  import { Icon, Button } from '@minot/ui';
+  import { Icon, Button, Disclosure, Badge } from '@minot/ui';
   import { Mail } from '@lucide/svelte';
-  import type { OutboundDraft } from '$lib/api';
+  import type { OutboundDraft, DraftUrl } from '$lib/api';
+  import { renderUntrustedMarkdown } from '$lib/markdown';
+  import { holdReasonLabel } from './holdReason';
 
   let {
     draft,
@@ -55,11 +71,12 @@
     draft: OutboundDraft;
     onApprove: (id: number) => Promise<boolean> | boolean;
     onDiscard: (id: number) => Promise<boolean> | boolean;
-    onEdit: (id: number, body: string) => Promise<boolean> | boolean;
+    /** Absent: no Edit button. */
+    onEdit?: (id: number, body: string) => Promise<boolean> | boolean;
     /** A stub arrived on the stream; ask for the full set. */
     onNeedsFullRow?: () => void;
     /** Which slot this card is in. See the module comment. */
-    placement?: 'turn' | 'banner';
+    placement?: 'turn' | 'banner' | 'page';
   } = $props();
 
   let busy = $state(false);
@@ -73,11 +90,29 @@
   const body = $derived(draft.body ?? '');
   const recipients = $derived([...(draft.to ?? []), ...(draft.cc ?? []), ...(draft.bcc ?? [])]);
   const actions = $derived(draft.actions_taken ?? []);
+  const page = $derived(placement === 'page');
+  const buttonSize = $derived(page ? 'md' : 'sm');
+  // The HTML draft's reading aids. The source stays what Send and Edit use.
+  const readable = $derived(draft.html === true && typeof draft.text === 'string');
+  // What the mail client fetches on opening first, since that is what can
+  // report the opening to the sender.
+  const KIND_ORDER: Record<DraftUrl['kind'], number> = { loaded: 0, form: 1, link: 2 };
+  const KIND_LABEL: Record<DraftUrl['kind'], string> = {
+    loaded: 'Loaded when opened',
+    form: 'Form sends to',
+    link: 'Link',
+  };
+  const urls = $derived(
+    [...(draft.urls ?? [])].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]),
+  );
+  const loadsSomething = $derived(urls.some((entry) => entry.kind === 'loaded'));
+  const textHtml = $derived(readable ? renderUntrustedMarkdown(draft.text ?? '') : '');
+  const reading = $derived(body);
   // Long bodies collapse to a readable preview with expand-in-place. The cut is
   // on the rendered text, never on what gets sent — `onEdit` posts `editBody`,
   // which is seeded from the full `body`.
   const PREVIEW_CHARS = 700;
-  const longBody = $derived(body.length > PREVIEW_CHARS);
+  const longBody = $derived(!page && !readable && reading.length > PREVIEW_CHARS);
   // The ellipsis is folded in here rather than written beside the interpolation
   // in the markup: the block is `white-space: pre-wrap`, so a second expression
   // beside it lets the formatter break the line and turn its indentation into
@@ -87,11 +122,11 @@
   // whose whole claim is that what you read is what is sent, a replacement
   // character reads as the message itself being damaged.
   const preview = $derived(
-    /[\uD800-\uDBFF]$/.test(body.slice(0, PREVIEW_CHARS))
-      ? body.slice(0, PREVIEW_CHARS - 1)
-      : body.slice(0, PREVIEW_CHARS),
+    /[\uD800-\uDBFF]$/.test(reading.slice(0, PREVIEW_CHARS))
+      ? reading.slice(0, PREVIEW_CHARS - 1)
+      : reading.slice(0, PREVIEW_CHARS),
   );
-  const shownBody = $derived(expanded || !longBody ? body : `${preview}…`);
+  const shownBody = $derived(expanded || !longBody ? reading : `${preview}…`);
 
   // ---- The banner's compact form ------------------------------------------
   // Shortening the preview was not enough on its own: a body carrying a blank
@@ -142,11 +177,7 @@
     }
   });
 
-  const reasonLabel = $derived(
-    draft.hold_reason === 'all_mode'
-      ? 'every outbound message needs approval'
-      : 'a recipient is not on your trusted list',
-  );
+  const reasonLabel = $derived(holdReasonLabel(draft.hold_reason));
 
   async function run(fn: () => Promise<boolean> | boolean) {
     if (busy) return;
@@ -166,14 +197,19 @@
   async function saveEdit() {
     const next = editBody;
     await run(async () => {
-      const ok = await onEdit(draft.id, next);
+      const ok = onEdit ? await onEdit(draft.id, next) : false;
       if (ok) editing = false;
       return ok;
     });
   }
 </script>
 
-<article class="draft-card" class:attention={sending || unreadable} aria-label="Held email">
+<article
+  class="draft-card"
+  class:attention={sending || unreadable}
+  class:page-card={page}
+  aria-label="Held email"
+>
   {#if unreadable}
     <div class="draft-head">
       <span class="micro-label">Held email &middot; unreadable</span>
@@ -225,7 +261,9 @@
         disabled={busy}
         onclick={() => run(() => onApprove(draft.id))}>Send</Button
       >
-      <Button variant="secondary" size="sm" disabled={busy} onclick={startEdit}>Edit</Button>
+      {#if onEdit}
+        <Button variant="secondary" size="sm" disabled={busy} onclick={startEdit}>Edit</Button>
+      {/if}
       <Button
         variant="secondary"
         size="sm"
@@ -239,15 +277,17 @@
       </button>
     </div>
   {:else}
-    <div class="draft-head">
-      <span class="micro-label"><Icon icon={Mail} size="xs" /> Held for approval</span>
-      <span class="caption">{reasonLabel}</span>
-      {#if placement === 'banner'}
-        <button class="draft-more link-action" type="button" onclick={() => (expanded = false)}>
-          Show less
-        </button>
-      {/if}
-    </div>
+    {#if !page}
+      <div class="draft-head">
+        <span class="micro-label"><Icon icon={Mail} size="xs" /> Held for approval</span>
+        <span class="caption">{reasonLabel}</span>
+        {#if placement === 'banner'}
+          <button class="draft-more link-action" type="button" onclick={() => (expanded = false)}>
+            Show less
+          </button>
+        {/if}
+      </div>
+    {/if}
 
     <dl class="draft-fields kv">
       {#if draft.from_line}
@@ -255,7 +295,15 @@
         <dd>{draft.from_line}</dd>
       {/if}
       <dt>To</dt>
-      <dd>{recipients.join(', ') || '(none)'}</dd>
+      <dd>{(draft.to ?? []).join(', ') || '(none)'}</dd>
+      {#if draft.cc?.length}
+        <dt>Cc</dt>
+        <dd>{draft.cc.join(', ')}</dd>
+      {/if}
+      {#if draft.bcc?.length}
+        <dt>Bcc</dt>
+        <dd>{draft.bcc.join(', ')}</dd>
+      {/if}
       <dt>Subject</dt>
       <dd>{draft.subject || '(no subject)'}</dd>
       {#if draft.attachments?.length}
@@ -282,11 +330,58 @@
         >
       </div>
     {:else}
-      <div class="draft-body">{shownBody}</div>
+      {#if readable}
+        <p class="caption">The email is HTML. Its text is below, then the source.</p>
+        <!-- The untrusted-mail renderer, as MailCard renders a converted text
+             part (#831): no image is drawn, a labelled link names its host. -->
+        <div class="draft-body draft-text markdown">{@html textHtml}</div>
+      {:else}
+        <div class="draft-body">{shownBody}</div>
+      {/if}
       {#if longBody}
         <button class="draft-more link-action" type="button" onclick={() => (expanded = !expanded)}>
           {expanded ? 'Show less' : 'Show the whole message'}
         </button>
+      {/if}
+
+      {#if readable}
+        <!-- Text nodes, never links: opening one is what a tracking address
+             is waiting for. -->
+        <div class="draft-urls">
+          <span class="micro-label">Addresses this email loads or links to</span>
+          {#if urls.length}
+            {#if loadsSomething}
+              <p class="caption">
+                One marked “Loaded when opened” is fetched as soon as the email is opened, which can
+                tell its sender it was read. A link is opened only if the reader clicks it.
+              </p>
+            {/if}
+            <ul class="list-reset">
+              {#each urls as entry, i (i)}
+                <li>
+                  <Badge
+                    size="sm"
+                    tone="subtle"
+                    variant={entry.kind === 'loaded' ? 'warn' : 'info'}
+                    uppercase={false}>{KIND_LABEL[entry.kind]}</Badge
+                  >
+                  <span class="mono">{entry.url}</span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="caption">None.</p>
+          {/if}
+          {#if draft.urls_complete === false}
+            <p class="caption">
+              This list may be incomplete. The HTML source below holds every address the email
+              reaches.
+            </p>
+          {/if}
+        </div>
+        <Disclosure summary="HTML source">
+          <div class="draft-body draft-source mono">{body}</div>
+        </Disclosure>
       {/if}
 
       {#if actions.length > 0}
@@ -305,17 +400,31 @@
         </div>
       {/if}
 
-      <div class="draft-actions">
+      <!-- On the page the row is the field tier (`control-row`), so the buttons
+           take the tall control height, and each fills its share of the row. -->
+      <div class="draft-actions" class:page-actions={page} class:control-row={page}>
         <Button
           variant="primary"
-          size="sm"
+          size={buttonSize}
+          class="draft-action"
           disabled={busy}
           onclick={() => run(() => onApprove(draft.id))}>Send</Button
         >
-        <Button variant="secondary" size="sm" disabled={busy} onclick={startEdit}>Edit</Button>
+        {#if onEdit}
+          <Button
+            variant="secondary"
+            size={buttonSize}
+            class="draft-action"
+            disabled={busy}
+            onclick={startEdit}>Edit</Button
+          >
+        {/if}
+        <!-- `pill` on the page: the secondary's filled shape with the label at
+             full contrast, since a muted Discard there read as disabled. -->
         <Button
-          variant="secondary"
-          size="sm"
+          variant={page ? 'pill' : 'secondary'}
+          size={buttonSize}
+          class="draft-action"
           disabled={busy}
           onclick={() => run(() => onDiscard(draft.id))}>Discard</Button
         >
@@ -420,6 +529,54 @@
     background: var(--surface-raised);
     border-radius: var(--radius-sm);
     padding: var(--space-2);
+  }
+  .draft-source {
+    font-size: var(--text-xs);
+  }
+  .draft-urls {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  /* On the review page the card is a card on the page, and the mail's own
+     text (body and HTML source) reads as the mail's page inside it. The chat
+     placements keep their surfaces. */
+  .draft-card.page-card {
+    background: var(--surface-card);
+  }
+  .page-card .draft-body {
+    background: var(--surface-base);
+  }
+  /* Rendered markdown, whose block elements carry their own breaks. */
+  .draft-text {
+    white-space: normal;
+  }
+  .draft-urls ul {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .draft-urls li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+  .draft-urls li .mono {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* The review page: Send and Discard share the row at one weight and a
+     thumb's height, and wrap to a column of their own where two do not fit
+     (by the basis, not a breakpoint: the card's width cap is the slot's). */
+  .page-actions {
+    margin-top: var(--space-2);
+  }
+  .page-actions :global(.draft-action) {
+    flex: 1 1 10rem;
+    min-height: var(--touch-comfort);
   }
   .draft-edit {
     width: 100%;

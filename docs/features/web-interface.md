@@ -281,7 +281,8 @@ A **Browsers** page lists each live browser instance (user, slot, idle time). It
 | `/istota/auth/reset` | Request a password-reset link (GET/POST) |
 | `/istota/auth/set-password` | Enrolment or reset form (GET/POST) |
 | `/istota/auth/local` | The Mac app's one-use login code, read from the URL fragment (GET/POST; `local_code` only) |
-| `/istota/secret` | A [secret link](../configuration/credentials.md#secret-links)'s form, or its Google connect page; the token in the query is the authority, with no login (GET/POST) |
+| `/istota/secret` | A [secret link](../configuration/credentials.md#secret-links)'s form, or its Google connect page; the token in the query is the authority, with no login (GET/POST). A held-mail review link gets the signed-out review page here, which needs JavaScript (GET) |
+| `/istota/public/api/draft-review` | The review page's view of a held draft (GET, `?token=`) and its Send or Discard (POST, JSON); no login, no access log |
 | `/istota/api/account/password` | Change password and end every session (POST) |
 | `/istota/api/admin/users` | List or create profiles and email identities |
 | `/istota/api/admin/users/{user_id}` | One user's settings (GET, PATCH); remove an email identity (DELETE); action suffixes: invite, reset, disable, logout-all (POST) |

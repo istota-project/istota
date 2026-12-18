@@ -69,6 +69,7 @@ from istota import user_profiles
 from istota.webui import auth as web_auth
 from istota.webui import auth_mail as web_auth_mail
 from istota.webui import mobile_auth
+from istota.webui import public_api
 from istota.webui.mobile_routes import read_handoff_fields
 from istota.webui.router_stubs import require_session_or_device, session_or_device as _session_or_device
 from istota.webui import shutdown as web_shutdown
@@ -940,21 +941,6 @@ button.btn { cursor: pointer; }
 .link-summary dt { flex: none; color: var(--text-muted); }
 .link-summary dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; }
 .link-summary code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
-/* A held draft's whole body on its review page, as text. */
-.draft-body {
-  margin: 0 0 1.25rem;
-  padding: 0.75rem 0.9rem;
-  max-height: 50vh;
-  overflow: auto;
-  text-align: left;
-  font-size: 0.85rem;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--surface-base);
-  border: 1px solid var(--border-subtle);
-  border-radius: 0.6rem;
-}
 .form-alert, .field-error {
   display: flex;
   align-items: flex-start;
@@ -1147,17 +1133,17 @@ _LOGIN_SIGIL_MARK = (
 _login_icon_memo: tuple[str, str] | None = None
 
 
-def _login_page_mark() -> str:
-    """The card's `<img>`: the bot icon inlined, or the sigil.
+def _login_icon_src() -> str | None:
+    """The bot icon as a ``data:`` URI, or None for the sigil.
 
-    Never raises. This runs on the unauthenticated login path and on the
-    sign-in failure path, and a decoration that could take either of those down
-    would be a worse bug than a missing picture.
+    Never raises. This runs on the unauthenticated login path, the sign-in
+    failure path and the signed-out pages' views, and a decoration that could
+    take any of those down would be a worse bug than a missing picture.
     """
     global _login_icon_memo
 
     if _config is None:
-        return _LOGIN_SIGIL_MARK
+        return None
     try:
         from istota import db  # noqa: PLC0415
         from istota.webui import avatars  # noqa: PLC0415
@@ -1165,13 +1151,13 @@ def _login_page_mark() -> str:
         with db.get_db(_config.db_path) as conn:
             content_hash = avatars.bot_avatar_hash(conn)
             if not content_hash:
-                return _LOGIN_SIGIL_MARK
+                return None
             memo = _login_icon_memo
             if memo is not None and memo[0] == content_hash:
                 return memo[1]
             icon = avatars.get_bot_avatar(conn)
         if icon is None:
-            return _LOGIN_SIGIL_MARK
+            return None
         encoded = base64.b64encode(icon.image).decode("ascii")
         # `mime` is read back from the column, and `get_bot_avatar` is written
         # as though that column were untrusted (it tolerates a NULL). Only
@@ -1181,16 +1167,20 @@ def _login_page_mark() -> str:
         # app has no CSP behind it. Escaped so the guarantee is this line's
         # rather than a different function's. The base64 needs none: it is
         # `[A-Za-z0-9+/=]` by construction.
-        mark = (
-            f'<img class="mark icon" '
-            f'src="data:{escape(icon.mime, quote=True)};base64,{encoded}" '
-            f'alt="" width="72" height="72">'
-        )
-        _login_icon_memo = (icon.content_hash, mark)
-        return mark
+        src = f"data:{escape(icon.mime, quote=True)};base64,{encoded}"
+        _login_icon_memo = (icon.content_hash, src)
+        return src
     except Exception:
         logger.debug("bot icon unavailable for the login page", exc_info=True)
+        return None
+
+
+def _login_page_mark() -> str:
+    """The card's `<img>`: the bot icon inlined, or the sigil. Never raises."""
+    src = _login_icon_src()
+    if src is None:
         return _LOGIN_SIGIL_MARK
+    return f'<img class="mark icon" src="{src}" alt="" width="72" height="72">'
 
 
 _AUTH_PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -1753,7 +1743,9 @@ async def set_password_submit(request: Request):
 # request-link`): a one-use form that stores one credential, opened from the
 # user's private chat. The token is the authority, so no login is needed, and
 # GET writes nothing, since link previews fetch it. A `draft_review` link,
-# issued by the daemon, shows one held outbound draft and sends or discards it.
+# issued by the daemon, gets the signed-out review page at this same address
+# (`_public_shell`), whose JSON calls are `draft_review_view` and
+# `draft_review_answer` below.
 _SECRET_LINK_PATH = "/istota/secret"
 _SECRET_LINK_HEADERS = {
     **_AUTH_PAGE_HEADERS,
@@ -1802,7 +1794,9 @@ def _secret_link_view(token: object) -> dict | None:
 
     For a credential name that already exists, the hosts are the ones the
     stored credential is bound to, which the save keeps, not the URL the link
-    carried. A ``google_connect`` link's view is `_google_link_view`'s.
+    carried. A ``google_connect`` link's view is `_google_link_view`'s. A
+    ``draft_review`` link's is the intent alone, since its page is the
+    signed-out route, which reads the draft through `draft_review_view`.
     """
     from istota import db
     from istota.credentials import local
@@ -1813,7 +1807,7 @@ def _secret_link_view(token: object) -> dict | None:
     if link is not None and link.intent == "google_connect":
         return _google_link_view(link)
     if link is not None and link.intent == "draft_review":
-        return _draft_link_view(link)
+        return {"intent": "draft_review", "link": link}
     if link is None or link.intent != "credential":
         return None
     name = link.params["name"]
@@ -1863,13 +1857,16 @@ def _google_link_view(link) -> dict | None:
 def _draft_link_view(link) -> dict | None:
     """What a live ``draft_review`` link's page shows: the held draft, read live.
 
-    None, so the dead-link page, when the account can no longer use the link,
+    None, so the dead-link answer, when the account can no longer use the link,
     or the draft is gone, unreadable or another user's. A draft no longer
-    pending is a view with ``pending`` False, so the page can say so.
+    pending is a view with ``pending`` False, so the page can say so. An HTML
+    draft also carries its readable text (the text part it would be sent
+    with) and every address its HTML loads or links to.
     """
     from istota import db
     from istota.mail import drafts as outbound_drafts
-    from istota.mail.draft_answers import review_digest
+    from istota.mail.draft_answers import review_digest, scan_linked_urls
+    from istota.skills.email import plain_part
     from istota.webui import secret_links
 
     with db.get_db(_config.db_path) as conn:
@@ -1882,6 +1879,7 @@ def _draft_link_view(link) -> dict | None:
             return None
     if draft is None or draft.user_id != link.user_id:
         return None
+    urls, urls_complete = scan_linked_urls(draft.body) if draft.html else ([], True)
     if draft.from_line:
         sender = draft.from_line
     else:
@@ -1890,15 +1888,17 @@ def _draft_link_view(link) -> dict | None:
     return {
         "intent": "draft_review", "link": link, "draft_id": draft.id,
         "pending": draft.status == outbound_drafts.STATUS_PENDING,
-        "from": sender, "to": draft.to_addrs, "cc": draft.cc_addrs, "bcc": len(draft.bcc_addrs),
-        "subject": draft.subject,
-        # The stored body as text, HTML source included, as the chat's draft
-        # card shows it: the text part would drop an image or a link with no
-        # text, which is where a beacon in a stranger's mail would sit.
+        "from": sender, "to": draft.to_addrs, "cc": draft.cc_addrs, "bcc": draft.bcc_addrs,
+        "subject": draft.subject, "hold_reason": draft.hold_reason,
+        # The stored body, HTML source included: what is sent, and what the
+        # digest covers. The text and the addresses are reading aids beside it.
         "body": draft.body, "html": draft.html,
+        "text": plain_part(draft.body, content_type="html") if draft.html else None,
+        "urls": urls, "urls_complete": urls_complete,
         "attachments": [PurePosixPath(path).name for path in draft.attachments],
         "digest": review_digest(draft),
-        "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at)),
+        "expires": secret_links.local_clock(
+            _config, link.user_id, secret_links.expiry(link.expires_at), with_date=True),
     }
 
 
@@ -2346,43 +2346,6 @@ def _bound_google_link(conn, binding: dict):
     return link if outcome == "consent_started" else None
 
 
-async def _draft_link_form(request: Request, token: str, view: dict) -> HTMLResponse:
-    """The held draft in full, as text, with Send and Discard posting what was shown."""
-    if not view["pending"]:
-        return await _secret_link_page(
-            request, "This email isn’t waiting any more",
-            "It was already sent or discarded. There is nothing more to do here.", 200)
-    rows = [("From", escape(view["from"])), ("To", escape(", ".join(view["to"])))]
-    if view["cc"]:
-        rows.append(("Cc", escape(", ".join(view["cc"]))))
-    if view["bcc"]:
-        rows.append(("Bcc", f"{view['bcc']} {'address' if view['bcc'] == 1 else 'addresses'}"))
-    rows.append(("Subject", escape(view["subject"] or "(no subject)")))
-    if view["html"]:
-        rows.append(("Format", "HTML, shown below as its source"))
-    if view["attachments"]:
-        rows.append(("Attached", escape(", ".join(view["attachments"]))))
-    rows.append(("Link expires", escape(view["expires"])))
-    hidden = (
-        f'<input type="hidden" name="token" value="{escape(token)}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "secret-link"))}">'
-        f'<input type="hidden" name="digest" value="{escape(view["digest"])}">'
-    )
-    body = (
-        '<dl class="link-summary">'
-        + "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in rows)
-        + "</dl>"
-        + f'<div class="draft-body">{escape(view["body"])}</div>'
-        + f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}'
-        '<input type="hidden" name="action" value="send">'
-        '<button class="btn btn-primary" type="submit">Send</button></form>'
-        f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}'
-        '<input type="hidden" name="action" value="discard">'
-        '<button class="btn-text" type="submit">Discard</button></form>'
-    )
-    return await _auth_form(request, "An email waiting for your approval", body, headers=_SECRET_LINK_HEADERS)
-
-
 def _answer_draft_link(token: object, action: str, digest: object) -> dict:
     """Spend a live ``draft_review`` link on a send or a discard, in one ``BEGIN IMMEDIATE``.
 
@@ -2444,87 +2407,56 @@ def _draft_link_unsent(link_id: int, draft_id: int) -> None:
                        link_id, type(exc).__name__)
 
 
-async def _draft_link_submit(request: Request, form, link) -> Response:
-    """POST on a ``draft_review`` link: discard the draft, or spend the link and release it.
+async def _draft_review_release(link, token: str, action: str, digest: str) -> JSONResponse:
+    """Discard the draft, or spend the link and release it; the answer as a state.
 
     The release runs after the spend has committed and outside its
     transaction, since `drafts.release` commits a claim of its own before
-    SMTP. The link stays spent whatever the release does, so this page never
-    retries a send whose outcome is unknown. Refusals are fixed texts.
+    SMTP. The link stays spent whatever the release does, so the page never
+    retries a send whose outcome is unknown. Every answer is a fixed state.
     """
-    from urllib.parse import quote
-
     from istota.mail import drafts as outbound_drafts
 
-    token = form.get("token", "")
-    action = form.get("action")
-    if action not in ("send", "discard"):
-        return await _secret_link_page(request, "This form was interrupted", "Reload the page and try again.", 400)
+    link_id, draft_id = link.id, link.params["draft_id"]
     try:
-        outcome = await asyncio.to_thread(_answer_draft_link, token, action, form.get("digest"))
+        outcome = await asyncio.to_thread(_answer_draft_link, token, action, digest)
     except outbound_drafts.DraftError:
         outcome = {"result": "resolved", "link": link}
     except Exception as exc:
-        logger.error("secret_link id=%s draft_review: answer failed: %s", link.id, type(exc).__name__)
-        return await _secret_link_page(
-            request, "Something went wrong", "Nothing was sent. Go back and try again.", 500)
+        logger.error("secret_link id=%s draft_review: answer failed: %s", link_id, type(exc).__name__)
+        return _public_answer("error", 500)
     result = outcome["result"]
-    draft_id = link.params["draft_id"]
-    shown_digest = form.get("digest")
     if result in ("invalid", "refused"):
         if result == "refused":
-            logger.info("secret_link id=%s draft_review: refused, the account changed since issue", link.id)
-        return await _secret_link_dead(request)
+            logger.info("secret_link id=%s draft_review: refused, the account changed since issue", link_id)
+        return _public_answer("dead", 404)
     if result == "resolved":
-        return await _secret_link_page(
-            request, "This email isn’t waiting any more",
-            "It was already sent or discarded. Nothing was done here.", 409)
+        return _public_answer("resolved", 409)
     if result == "changed":
-        body = (
-            "<p>It was edited after this page loaded, so nothing was sent or discarded.</p>"
-            f'<a class="btn btn-primary" href="{_SECRET_LINK_PATH}?token={escape(quote(token, safe=""))}">'
-            "Read it again</a>"
-        )
-        return await _auth_form(request, "This email changed", body, 409, headers=_SECRET_LINK_HEADERS)
+        return _public_answer("changed", 409)
     if result == "discarded":
-        logger.info("secret_link id=%s draft_review draft=%s: discarded", link.id, draft_id)
-        return await _secret_link_page(
-            request, "Discarded", "Nothing was sent. You can close this page.", 200, icon=_CIRCLE_CHECK_ICON)
+        logger.info("secret_link id=%s draft_review draft=%s: discarded", link_id, draft_id)
+        return _public_answer("discarded")
     try:
-        await asyncio.to_thread(outbound_drafts.release, _config, draft_id, by="link",
-                                expect_digest=shown_digest)
+        await asyncio.to_thread(outbound_drafts.release, _config, draft_id, by="link", expect_digest=digest)
     except outbound_drafts.DraftChanged:
-        # Edited between this page's spend and the release's claim.
-        await asyncio.to_thread(_draft_link_unsent, link.id, draft_id)
-        logger.info("secret_link id=%s draft_review draft=%s: changed before the send",
-                    link.id, draft_id)
-        return await _secret_link_page(
-            request, "This email changed",
-            "It was edited while this page was sending it, so nothing was sent. This link is "
-            "used up; it is still waiting for your approval in !drafts and the notification bell.",
-            409)
+        # Edited between the spend and the release's claim.
+        await asyncio.to_thread(_draft_link_unsent, link_id, draft_id)
+        logger.info("secret_link id=%s draft_review draft=%s: changed before the send", link_id, draft_id)
+        return _public_answer("changed_while_sending", 409)
     except outbound_drafts.DraftSentButUnrecorded:
         # Before DraftError, which it subclasses: the mail went out.
-        logger.error("secret_link id=%s draft_review draft=%s: sent but unrecorded", link.id, draft_id)
-        return await _secret_link_page(
-            request, "Sent, but not recorded",
-            "The email went out, but recording it failed. Do not send it again.", 500)
+        logger.error("secret_link id=%s draft_review draft=%s: sent but unrecorded", link_id, draft_id)
+        return _public_answer("sent_unrecorded", 500)
     except (outbound_drafts.DraftNotPending, outbound_drafts.DraftNotFound):
-        return await _secret_link_page(
-            request, "This email isn’t waiting any more",
-            "It is being sent, or was answered somewhere else. Nothing more was done here.", 409)
+        return _public_answer("resolved", 409)
     except Exception as exc:
         logger.warning("secret_link id=%s draft_review draft=%s: release failed: %s",
-                       link.id, draft_id, type(exc).__name__)
-        await asyncio.to_thread(_draft_link_unsent, link.id, draft_id)
-        detail = ("It is still waiting for your approval in !drafts and the notification bell. "
-                  "This link is used up.")
-        if isinstance(exc, outbound_drafts.DraftError):
-            return await _secret_link_page(request, "This email couldn’t be sent", detail, 409)
-        return await _secret_link_page(request, "Sending failed", detail, 502)
-    logger.info("secret_link id=%s draft_review draft=%s: sent", link.id, draft_id)
-    return await _secret_link_page(
-        request, "Sent", "The email is on its way. You can close this page.", 200, icon=_CIRCLE_CHECK_ICON)
+                       link_id, draft_id, type(exc).__name__)
+        await asyncio.to_thread(_draft_link_unsent, link_id, draft_id)
+        return _public_answer("send_failed", 409 if isinstance(exc, outbound_drafts.DraftError) else 502)
+    logger.info("secret_link id=%s draft_review draft=%s: sent", link_id, draft_id)
+    return _public_answer("sent")
 
 
 @auth_router.get("/secret")
@@ -2537,12 +2469,14 @@ async def secret_link_page(request: Request):
         view = None
     if view is None:
         return await _secret_link_dead(request)
+    if view["intent"] == "draft_review":
+        # The signed-out page, at this address: it reads the token from the
+        # query and asks `draft_review_view` for the rest.
+        return await _public_shell(request, _SECRET_LINK_SHELL)
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
         return await _secret_link_other_account(request)
     if view["intent"] == "google_connect":
         return await _google_link_page(request, token, view)
-    if view["intent"] == "draft_review":
-        return await _draft_link_form(request, token, view)
     return await _secret_link_form(request, token, view)
 
 
@@ -2563,7 +2497,7 @@ async def secret_link_submit(request: Request):
     except Exception as exc:
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         link = None
-    if link is None or link.intent not in ("credential", "google_connect", "draft_review"):
+    if link is None or link.intent not in ("credential", "google_connect"):
         return await _secret_link_dead(request)
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
         return await _secret_link_other_account(request)
@@ -2571,8 +2505,6 @@ async def secret_link_submit(request: Request):
         return await _secret_link_page(request, "This form expired", "Reload the page and try again.", 403)
     if link.intent == "google_connect":
         return await _google_link_submit(request, form, link)
-    if link.intent == "draft_review":
-        return await _draft_link_submit(request, form, link)
     action = form.get("action")
     if action not in ("save", "cancel"):
         return await _secret_link_page(request, "This form was interrupted", "Reload the page and try again.", 400)
@@ -2620,6 +2552,130 @@ async def secret_link_submit(request: Request):
         request, "Saved",
         f"The password for {link.params['name']} is stored. You can close this page and go back to the chat.",
         200, icon=_CIRCLE_CHECK_ICON)
+
+
+# Signed-out pages (`webui/public_api.py`): a SvelteKit route rendered bare,
+# whose document `_public_shell` serves at the address that carries its token,
+# and whose JSON calls live under `/istota/public/api/`, outside the body guard
+# on `/istota/api/` and out of nginx's access log.
+public_router = APIRouter(prefix=public_api.PREFIX)
+# The CSRF purpose every signed-out page's POST checks; the GET hands it out.
+_PUBLIC_CSRF = "public"
+# The prerendered route a secret link's address serves (`routes/(public)/secret`).
+_SECRET_LINK_SHELL = "secret"
+_DRAFT_REVIEW_FIELDS = frozenset({"token", "action", "digest"})
+
+
+async def _public_shell(request: Request, page: str) -> Response:
+    """A signed-out route's document, with `public_api.HEADERS`.
+
+    A checkout with no web build has none, and gets a plain page saying so.
+    """
+    response = public_api.shell_response(_STATIC_DIR, page)
+    if response is None:
+        logger.warning("public page %s: the web build has no document for it", page)
+        return await _secret_link_page(
+            request, "This page isn’t available here",
+            f"Ask whoever runs {_config.bot_name} to build the web app.", 503)
+    return response
+
+
+def _public_answer(state: str, status: int = 200, **fields) -> JSONResponse:
+    """`public_api.answer` with the bot's name, which every signed-out page heads with."""
+    return public_api.answer(state, status, bot_name=_config.bot_name, **fields)
+
+
+async def _public_view_answer(request: Request, state: str, status: int = 200, **fields) -> JSONResponse:
+    """A signed-out page's GET answer: `_public_answer` plus the bot's mark and a CSRF token.
+
+    ``mark`` is the bot icon as a ``data:`` URI, or None for the sigil, read on
+    the login page's own executor. ``csrf`` is the token the page's POST sends
+    back in `public_api.CSRF_HEADER`; asking for it sets the session cookie
+    the check reads.
+    """
+    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_icon_src)
+    return _public_answer(state, status, mark=mark, csrf=_csrf_token(request, _PUBLIC_CSRF), **fields)
+
+
+def _public_csrf_ok(request: Request, submitted: str) -> bool:
+    return _check_csrf(request, _PUBLIC_CSRF, submitted)
+
+
+async def _read_public_json(request: Request, fields: frozenset[str]) -> dict[str, str]:
+    """`public_api.read_json` with this app's origin and CSRF checks."""
+    return await public_api.read_json(
+        request, fields=fields, verify_origin=_verify_origin, verify_csrf=_public_csrf_ok)
+
+
+def _draft_review_lookup(token: object) -> dict | None:
+    """A live ``draft_review`` link's view, or None. Writes nothing."""
+    from istota.webui import secret_links
+
+    link = secret_links.peek(_config.db_path, token)
+    if link is None or link.intent != "draft_review":
+        return None
+    return _draft_link_view(link)
+
+
+def _draft_review_payload(view: dict) -> dict:
+    """The held draft as the page shows it. Raw values: the page renders text nodes."""
+    keys = ("from", "to", "cc", "bcc", "subject", "hold_reason", "html", "body", "text", "urls",
+            "urls_complete", "attachments", "digest")
+    return {key: view[key] for key in keys}
+
+
+@public_router.get("/draft-review")
+async def draft_review_view(request: Request):
+    """The held draft a ``draft_review`` link names, for the review page. Writes nothing.
+
+    ``dead`` (404) for an unknown, expired, used or superseded link, an account
+    changed since issue, or a draft gone, unreadable or another user's, so a
+    guess learns nothing; ``other_account`` (403) for a session of another
+    user; ``resolved`` for a draft no longer pending; else ``pending``.
+    """
+    token = request.query_params.get("token", "")
+    try:
+        view = await asyncio.to_thread(_draft_review_lookup, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return await _public_view_answer(request, "dead", 404)
+    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
+        return await _public_view_answer(request, "other_account", 403)
+    if not view["pending"]:
+        return await _public_view_answer(request, "resolved")
+    return await _public_view_answer(
+        request, "pending", draft=_draft_review_payload(view), expires=view["expires"])
+
+
+@public_router.post("/draft-review")
+async def draft_review_answer(request: Request):
+    """Send or discard the draft a ``draft_review`` link names: ``{token, action, digest}``.
+
+    The origin, the CSRF token and the JSON body are `_read_public_json`'s.
+    The spend, the checks before it and the release are `_answer_draft_link`
+    and `_draft_review_release`, so an answer is one state, never exception text.
+    """
+    from istota.webui import secret_links
+
+    try:
+        body = await _read_public_json(request, _DRAFT_REVIEW_FIELDS)
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    token, action, digest = body["token"], body["action"], body["digest"]
+    if action not in ("send", "discard"):
+        return _public_answer("invalid_request", 400)
+    try:
+        link = await asyncio.to_thread(secret_links.peek, _config.db_path, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        link = None
+    if link is None or link.intent != "draft_review":
+        return _public_answer("dead", 404)
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
+        return _public_answer("other_account", 403)
+    return await _draft_review_release(link, token, action, digest)
 
 
 # Email sign-in by code (ISSUE-574). The browser that asks holds a secret in its
@@ -21798,6 +21854,7 @@ async def api_location_restore_dismissed(
 
 app.include_router(api_router)
 app.include_router(auth_router)
+app.include_router(public_router)
 
 from istota.webui.mobile_routes import router as _mobile_router
 

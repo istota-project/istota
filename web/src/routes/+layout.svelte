@@ -25,6 +25,7 @@
   import { syncDeviceActions } from '$lib/stores/deviceActions';
   import { syncEnrollment } from '$lib/platform/pushEnrollment';
   import { shellRunsServiceWorker } from '$lib/platform/native';
+  import { isPublicPage, rendersBare } from '$lib/publicPages';
   import {
     canReadCachedUser,
     forgetLastUserId,
@@ -37,12 +38,13 @@
 
   let { children } = $props();
 
-  // The first-run setup page renders bare: its server has no `/api/me`, no
-  // notifications and no probe to answer, so nothing below asks it anything,
-  // the way `+error.svelte` sits outside the shell. Decided once, at load:
-  // setup never navigates into the app client-side (Sign in is a full load).
-  const setupRoute =
-    page.url.pathname === `${base}/setup` || page.url.pathname.startsWith(`${base}/setup/`);
+  // The first-run setup page and the signed-out pages render bare: setup's
+  // server has no `/api/me`, and a signed-out page has no session to ask it
+  // with (`expireSession` would send it to the login page), so nothing below
+  // asks either anything, the way `+error.svelte` sits outside the shell.
+  // Decided once, at load: neither navigates into the app client-side.
+  const bareRoute = rendersBare(page.url.pathname, base);
+  const publicPage = isPublicPage(page.url.pathname, base);
 
   let user: User | null = $state(null);
   let searchOpen = $state(false);
@@ -114,7 +116,7 @@
   // requests each page makes are what keep it current; this only adds the
   // window events and the probe schedule.
   onMount(() => {
-    if (!setupRoute) return startConnectivity();
+    if (!bareRoute) return startConnectivity();
   });
 
   // Ask for the origin's storage to be exempt from eviction, once.
@@ -130,7 +132,7 @@
   // to move into native storage. Logged rather than surfaced, because there is
   // nothing the user could do about it and nothing here fails if it is no.
   onMount(() => {
-    if (setupRoute) return;
+    if (bareRoute) return;
     if (typeof navigator === 'undefined' || typeof navigator.storage?.persist !== 'function') {
       return;
     }
@@ -166,7 +168,7 @@
   // Fire-and-forget: a registration that fails leaves the app exactly as it is
   // without one, which is what every other surface already runs.
   onMount(() => {
-    if (setupRoute || !shellRunsServiceWorker()) return;
+    if (bareRoute || !shellRunsServiceWorker()) return;
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     navigator.serviceWorker
       // Kit bundles the worker as a classic script for the build and serves it
@@ -397,7 +399,7 @@
 
   onMount(() => {
     console.log(`[istota] web ui ${__APP_VERSION__} (built ${__APP_BUILT_AT__})`);
-    if (setupRoute) return;
+    if (bareRoute) return;
     // Seeded before the load rather than after it. The load awaits `getMe()`
     // and then a first open of IndexedDB, which can spend three seconds, and a
     // connection that returned inside that window would otherwise be read as
@@ -499,7 +501,8 @@
 </script>
 
 <svelte:head>
-  <title>{pageTitle}</title>
+  <!-- A signed-out page titles its own tab, by its state (`PublicPage`). -->
+  {#if !publicPage}<title>{pageTitle}</title>{/if}
 </svelte:head>
 
 <!-- The overflow menu keeps the numeric pill; the inline links show a mark. -->
@@ -509,7 +512,7 @@
 
 <PageLoader />
 
-{#if setupRoute}
+{#if bareRoute}
   {@render children()}
 {:else}
   <LoadState {loading} {error}>
