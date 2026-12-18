@@ -67,6 +67,7 @@ NOT_WEB_UI_PAGES = {
     "= /istota/auth/set-password",
     "= /istota/secret",
     "^~ /istota/public/api/",
+    "= /istota/public/api/credential-link",
     "^~ /istota/calendar/",
 }
 

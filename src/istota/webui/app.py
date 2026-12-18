@@ -1073,12 +1073,6 @@ _MAIL_ICON = _lucide(
     '<rect x="2" y="4" width="20" height="16" rx="2"/>',
 )
 
-_LOCK_ICON = _lucide(
-    "lock",
-    '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>'
-    '<path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
-)
-
 _CIRCLE_CHECK_ICON = _lucide(
     "circle-check",
     '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
@@ -1740,12 +1734,12 @@ async def set_password_submit(request: Request):
 
 
 # Secret links (`webui/secret_links.py`, issued by `istota-credential
-# request-link`): a one-use form that stores one credential, opened from the
+# request-link`): a one-use page that stores one credential, opened from the
 # user's private chat. The token is the authority, so no login is needed, and
-# GET writes nothing, since link previews fetch it. A `draft_review` link,
-# issued by the daemon, gets the signed-out review page at this same address
-# (`_public_shell`), whose JSON calls are `draft_review_view` and
-# `draft_review_answer` below.
+# GET writes nothing, since link previews fetch it. A `credential` or
+# `draft_review` link gets the signed-out page at this same address
+# (`_public_shell`), whose JSON calls are on `public_router` below; a
+# `google_connect` link still gets its server-rendered form here.
 _SECRET_LINK_PATH = "/istota/secret"
 _SECRET_LINK_HEADERS = {
     **_AUTH_PAGE_HEADERS,
@@ -1753,18 +1747,10 @@ _SECRET_LINK_HEADERS = {
     "X-Robots-Tag": "noindex",
 }
 # A value and a username at the store's 8 KiB cap, each percent-encoded to up
-# to three times that, plus the two tokens. nginx caps the location at twice this.
+# to three times that in a form, or escaped to twice that in JSON (six for a
+# control character), plus the token. nginx caps the credential link's location
+# and the form's at twice this.
 _SECRET_FORM_BODY_LIMIT = 64 * 1024
-# The field goes back to a password before the form is sent, so a password
-# manager still offers to save it.
-_SECRET_REVEAL_SCRIPT = (
-    "(function(){var b=document.getElementById('secret-reveal'),"
-    "i=document.getElementById('secret-value');if(!b||!i)return;b.hidden=false;"
-    "b.addEventListener('click',function(){var s=i.type==='password';"
-    "i.type=s?'text':'password';b.textContent=s?'Hide':'Show';"
-    "b.setAttribute('aria-pressed',s?'true':'false');i.focus()});"
-    "i.form.addEventListener('submit',function(){i.type='password'})})();"
-)
 _SECRET_FIELD_LABELS = {"value": "The password", "username": "The username"}
 
 
@@ -1790,13 +1776,12 @@ def _secret_link_account_refusal(conn, user_id: str, *, vault: bool = True) -> b
 
 
 def _secret_link_view(token: object) -> dict | None:
-    """What the page shows for a live link, or None. Writes nothing.
+    """What the page shows for a live ``credential`` link, or None. Writes nothing.
 
     For a credential name that already exists, the hosts are the ones the
     stored credential is bound to, which the save keeps, not the URL the link
-    carried. A ``google_connect`` link's view is `_google_link_view`'s. A
-    ``draft_review`` link's is the intent alone, since its page is the
-    signed-out route, which reads the draft through `draft_review_view`.
+    carried. A ``google_connect`` link's view is `_google_link_view`'s, and a
+    ``draft_review`` link's `_draft_link_view`'s.
     """
     from istota import db
     from istota.credentials import local
@@ -1804,10 +1789,6 @@ def _secret_link_view(token: object) -> dict | None:
     from istota.webui import secret_links
 
     link = secret_links.peek(_config.db_path, token)
-    if link is not None and link.intent == "google_connect":
-        return _google_link_view(link)
-    if link is not None and link.intent == "draft_review":
-        return {"intent": "draft_review", "link": link}
     if link is None or link.intent != "credential":
         return None
     name = link.params["name"]
@@ -2079,84 +2060,11 @@ def _secret_link_error_text(field: str, message: str) -> str:
     return message if message.endswith(".") else message + "."
 
 
-def _secret_field_error(field_id: str, error: str) -> tuple[str, str]:
-    """The input's invalid attributes and the message under it, for the field the store refused."""
-    if not error:
-        return "", ""
-    attrs = f' aria-invalid="true" aria-describedby="{field_id}-error"'
-    message = (f'<p class="field-error" id="{field_id}-error" role="alert">'
-               f'{_CIRCLE_ALERT_ICON}<span>{escape(error)}</span></p>')
-    return attrs, message
-
-
 def _secret_link_caution(view: dict) -> str:
     """The page's copy of the caution a link not asked for cleanly carries (#1001), or nothing."""
     if not view.get("caution"):
         return ""
     return f'<p class="form-alert">{_CIRCLE_ALERT_ICON}<span>{escape(view["caution"])}</span></p>'
-
-
-async def _secret_link_form(
-    request: Request, token: str, view: dict, error: str = "", error_field: str = "", username: str = "",
-) -> HTMLResponse:
-    bot = escape(_config.bot_name)
-    # Beside the field it concerns; anything else above the form.
-    field = error_field if error_field in ("value", "username") and (
-        error_field == "value" or view["asks_username"]) else ""
-    used_on = ", ".join(view["hosts"]) if view["hosts"] else "No site yet"
-    rows = (
-        ("Credential", f'<code>{escape(view["name"])}</code>'),
-        ("Used on", escape(used_on)),
-        ("Account", escape(view["display_name"])),
-        ("Link expires", escape(view["expires"])),
-    )
-    body = '<dl class="link-summary">' + "".join(
-        f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in rows) + "</dl>"
-    body += _secret_link_caution(view)
-    if error and not field:
-        body += f'<p class="form-alert" role="alert">{_CIRCLE_ALERT_ICON}<span>{escape(error)}</span></p>'
-    user_invalid, user_error = _secret_field_error("secret-username", error if field == "username" else "")
-    value_invalid, value_error = _secret_field_error("secret-value", error if field == "value" else "")
-    hidden = (
-        f'<input type="hidden" name="token" value="{escape(token)}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "secret-link"))}">'
-    )
-    body += f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}<input type="hidden" name="action" value="save">'
-    if view["asks_username"]:
-        keep = view["username_set"]
-        described = " ".join(filter(None, (
-            "secret-username-help" if keep else "", "secret-username-error" if user_error else "")))
-        body += (
-            '<div class="form-field"><label for="secret-username">Username</label>'
-            '<input id="secret-username" type="text" name="username" autocomplete="username" '
-            'autocapitalize="off" autocorrect="off" spellcheck="false"'
-            f' value="{escape(username)}"'
-            + (' aria-invalid="true"' if user_error else "")
-            + (f' aria-describedby="{described}"' if described else "") + ">"
-            + user_error
-            + ('<p class="form-help" id="secret-username-help">Leave it empty to keep the stored one.</p>'
-               if keep else "")
-            + "</div>"
-        )
-    body += (
-        '<div class="form-field"><div class="password-label"><label for="secret-value">Password</label>'
-        '<button class="recovery reveal" type="button" id="secret-reveal" aria-controls="secret-value" '
-        'aria-pressed="false" hidden>Show</button></div>'
-        '<input id="secret-value" type="password" name="value" autocomplete="current-password" '
-        'autocapitalize="off" autocorrect="off" spellcheck="false" required'
-        + (value_invalid.replace('"secret-value-error"', '"secret-value-error secret-value-help"')
-           if value_invalid else ' aria-describedby="secret-value-help"')
-        + f'>{value_error}</div>'
-        f'<p class="form-help" id="secret-value-help">This goes straight to {bot}’s credential '
-        'store, not into the chat.</p>'
-        f'<button class="btn btn-primary" type="submit">{_LOCK_ICON}Save</button></form>'
-        f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}'
-        '<input type="hidden" name="action" value="cancel">'
-        '<button class="btn-text" type="submit">Cancel this link</button></form>'
-        f"<script>{_SECRET_REVEAL_SCRIPT}</script>"
-    )
-    headline = "Update a password" if view["existing"] else "Enter a password"
-    return await _auth_form(request, headline, body, 400 if error else 200, headers=_SECRET_LINK_HEADERS)
 
 
 _EXTERNAL_LINK_ICON = _lucide(
@@ -2459,99 +2367,60 @@ async def _draft_review_release(link, token: str, action: str, digest: str) -> J
     return _public_answer("sent")
 
 
-@auth_router.get("/secret")
-async def secret_link_page(request: Request):
-    token = request.query_params.get("token", "")
+def _peek_secret_link(token: object):
+    """The live link ``token`` names, or None, a failed read logged by its type only."""
+    from istota.webui import secret_links
+
     try:
-        view = await asyncio.to_thread(_secret_link_view, token)
+        return secret_links.peek(_config.db_path, token)
     except Exception as exc:
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
-        view = None
+        return None
+
+
+@auth_router.get("/secret")
+async def secret_link_page(request: Request):
+    """A secret link's address. Writes nothing.
+
+    A live ``credential`` or ``draft_review`` link gets the signed-out page,
+    which reads the token from the query and asks `secret_link_lookup` what it
+    is; every refusal after that is the page's. A ``google_connect`` link still
+    gets its server-rendered form, and anything else the one dead page.
+    """
+    token = request.query_params.get("token", "")
+    link = await asyncio.to_thread(_peek_secret_link, token)
+    if link is not None and link.intent in _SECRET_LINK_PAGE_INTENTS:
+        return await _public_shell(request, _SECRET_LINK_SHELL)
+    view = None
+    if link is not None and link.intent == "google_connect":
+        try:
+            view = await asyncio.to_thread(_google_link_view, link)
+        except Exception as exc:
+            logger.warning("secret_link lookup failed: %s", type(exc).__name__)
     if view is None:
         return await _secret_link_dead(request)
-    if view["intent"] == "draft_review":
-        # The signed-out page, at this address: it reads the token from the
-        # query and asks `draft_review_view` for the rest.
-        return await _public_shell(request, _SECRET_LINK_SHELL)
-    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
         return await _secret_link_other_account(request)
-    if view["intent"] == "google_connect":
-        return await _google_link_page(request, token, view)
-    return await _secret_link_form(request, token, view)
+    return await _google_link_page(request, token, view)
 
 
 @auth_router.post("/secret")
 async def secret_link_submit(request: Request):
-    from istota.credentials import names as secrets_vault
-    from istota.webui import secret_links
-
+    """The ``google_connect`` form. Every other intent posts JSON to its own route."""
     def refuse(headline, detail, status):
         return _secret_link_page(request, headline, detail, status)
 
     form, refused = await _read_auth_form(request, _SECRET_FORM_BODY_LIMIT, refuse)
     if refused is not None:
         return refused
-    token = form.get("token", "")
-    try:
-        link = await asyncio.to_thread(secret_links.peek, _config.db_path, token)
-    except Exception as exc:
-        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
-        link = None
-    if link is None or link.intent not in ("credential", "google_connect"):
+    link = await asyncio.to_thread(_peek_secret_link, form.get("token", ""))
+    if link is None or link.intent != "google_connect":
         return await _secret_link_dead(request)
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
         return await _secret_link_other_account(request)
     if not _check_csrf(request, "secret-link", form.get("csrf_token")):
         return await _secret_link_page(request, "This form expired", "Reload the page and try again.", 403)
-    if link.intent == "google_connect":
-        return await _google_link_submit(request, form, link)
-    action = form.get("action")
-    if action not in ("save", "cancel"):
-        return await _secret_link_page(request, "This form was interrupted", "Reload the page and try again.", 400)
-    value, username = form.get("value", ""), form.get("username", "")
-    value = value if isinstance(value, str) else ""
-    username = username if isinstance(username, str) else ""
-    try:
-        outcome = await asyncio.to_thread(_store_secret_link, token, action, value, username)
-    except _SecretLinkRace:
-        return await _secret_link_dead(request)
-    except Exception as exc:
-        # The type only: an exception's text could carry what was being stored.
-        logger.error("secret_link id=%s: store failed: %s", link.id, type(exc).__name__)
-        return await _secret_link_page(
-            request, "Something went wrong", "Nothing was stored. Go back and try again.", 500)
-    result = outcome["result"]
-    label = secrets_vault._label(link.params["name"])
-    if result in ("invalid", "refused"):
-        if result == "refused":
-            logger.info("secret_link id=%s name=%s: refused, the account changed since issue", link.id, label)
-        return await _secret_link_dead(request)
-    if result == "cancelled":
-        logger.info("secret_link id=%s name=%s: cancelled", link.id, label)
-        await asyncio.to_thread(_secret_link_notice, link, "cancelled")
-        return await _secret_link_page(request, "Link cancelled", "Nothing was stored. You can close this page.", 200)
-    if result == "closed":
-        logger.info("secret_link id=%s name=%s: closed after %s failures", link.id, label, outcome["failures"])
-        await asyncio.to_thread(_secret_link_notice, link, "closed")
-        return await _secret_link_page(
-            request, "This link is closed",
-            f"It failed too many times, so nothing was stored. Ask {_config.bot_name} for a new one.", 400)
-    if result == "retry":
-        logger.info("secret_link id=%s name=%s: refused field=%s", link.id, label, outcome["field"] or "-")
-        view = await asyncio.to_thread(_secret_link_view, token)
-        if view is None:
-            return await _secret_link_dead(request)
-        left = secret_links.MAX_FAILURES - outcome["failures"]
-        error = _secret_link_error_text(outcome["field"], outcome["message"])
-        error += f" {left} {'try' if left == 1 else 'tries'} left."
-        return await _secret_link_form(request, token, view, error, outcome["field"] or "", username)
-    logger.info("secret_link id=%s name=%s: stored (%s)", link.id, label,
-                "created" if outcome["created"] else "updated")
-    await asyncio.to_thread(_secret_link_notice, link, "stored")
-    return await _secret_link_page(
-        request, "Saved",
-        f"The password for {link.params['name']} is stored. You can close this page and go back to the chat.",
-        200, icon=_CIRCLE_CHECK_ICON)
+    return await _google_link_submit(request, form, link)
 
 
 # Signed-out pages (`webui/public_api.py`): a SvelteKit route rendered bare,
@@ -2563,6 +2432,9 @@ public_router = APIRouter(prefix=public_api.PREFIX)
 _PUBLIC_CSRF = "public"
 # The prerendered route a secret link's address serves (`routes/(public)/secret`).
 _SECRET_LINK_SHELL = "secret"
+# The intents that page renders; a `google_connect` link still gets its form.
+_SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review"})
+_CREDENTIAL_LINK_FIELDS = frozenset({"token", "action", "value", "username"})
 _DRAFT_REVIEW_FIELDS = frozenset({"token", "action", "digest"})
 
 
@@ -2601,10 +2473,11 @@ def _public_csrf_ok(request: Request, submitted: str) -> bool:
     return _check_csrf(request, _PUBLIC_CSRF, submitted)
 
 
-async def _read_public_json(request: Request, fields: frozenset[str]) -> dict[str, str]:
+async def _read_public_json(request: Request, fields: frozenset[str],
+                            limit: int = public_api.BODY_LIMIT) -> dict[str, str]:
     """`public_api.read_json` with this app's origin and CSRF checks."""
     return await public_api.read_json(
-        request, fields=fields, verify_origin=_verify_origin, verify_csrf=_public_csrf_ok)
+        request, fields=fields, verify_origin=_verify_origin, verify_csrf=_public_csrf_ok, limit=limit)
 
 
 def _draft_review_lookup(token: object) -> dict | None:
@@ -2676,6 +2549,108 @@ async def draft_review_answer(request: Request):
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
         return _public_answer("other_account", 403)
     return await _draft_review_release(link, token, action, digest)
+
+
+@public_router.get("/secret-link")
+async def secret_link_lookup(request: Request):
+    """Which page a secret link's address shows: ``live`` with its ``intent``, else ``dead`` (404).
+
+    Writes nothing. Only the intents the signed-out page renders are named;
+    each has its own view, which makes every other check.
+    """
+    link = await asyncio.to_thread(_peek_secret_link, request.query_params.get("token", ""))
+    if link is None or link.intent not in _SECRET_LINK_PAGE_INTENTS:
+        return await _public_view_answer(request, "dead", 404)
+    return await _public_view_answer(request, "live", intent=link.intent)
+
+
+def _credential_link_payload(view: dict) -> dict:
+    keys = ("name", "hosts", "existing", "asks_username", "username_set", "display_name")
+    return {key: view[key] for key in keys}
+
+
+@public_router.get("/credential-link")
+async def credential_link_view(request: Request):
+    """What a ``credential`` link's page shows. Writes nothing.
+
+    ``dead`` (400) for an unknown, expired, used or cancelled link, another
+    intent, or an account changed since issue, so a guess learns nothing;
+    ``other_account`` (403) for a session of another user; else ``pending``
+    with the credential, the expiry in the user's zone and the link's caution,
+    the fixed line a link not asked for cleanly carries in its message too.
+    """
+    token = request.query_params.get("token", "")
+    try:
+        view = await asyncio.to_thread(_secret_link_view, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return await _public_view_answer(request, "dead", 400)
+    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
+        return await _public_view_answer(request, "other_account", 403)
+    return await _public_view_answer(
+        request, "pending", credential=_credential_link_payload(view), expires=view["expires"],
+        caution=view["caution"])
+
+
+@public_router.post("/credential-link")
+async def credential_link_answer(request: Request):
+    """Save or cancel through a ``credential`` link: ``{token, action, value, username}``.
+
+    The origin, the CSRF token and the JSON body are `_read_public_json`'s, at
+    `_SECRET_FORM_BODY_LIMIT`, since the body carries a credential value. The
+    store is `_store_secret_link`. A refused value answers ``retry`` with the
+    field it concerns, the store's fixed sentence for it (which never holds the
+    value) and the tries left; every other answer is a state alone.
+    """
+    from istota.credentials import names as secrets_vault
+    from istota.webui import secret_links
+
+    try:
+        body = await _read_public_json(request, _CREDENTIAL_LINK_FIELDS, limit=_SECRET_FORM_BODY_LIMIT)
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    token, action = body["token"], body["action"]
+    if action not in ("save", "cancel"):
+        return _public_answer("invalid_request", 400)
+    link = await asyncio.to_thread(_peek_secret_link, token)
+    if link is None or link.intent != "credential":
+        return _public_answer("dead", 400)
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
+        return _public_answer("other_account", 403)
+    try:
+        outcome = await asyncio.to_thread(_store_secret_link, token, action, body["value"], body["username"])
+    except _SecretLinkRace:
+        return _public_answer("dead", 400)
+    except Exception as exc:
+        # The type only: an exception's text could carry what was being stored.
+        logger.error("secret_link id=%s: store failed: %s", link.id, type(exc).__name__)
+        return _public_answer("error", 500)
+    result = outcome["result"]
+    label = secrets_vault._label(link.params["name"])
+    if result in ("invalid", "refused"):
+        if result == "refused":
+            logger.info("secret_link id=%s name=%s: refused, the account changed since issue", link.id, label)
+        return _public_answer("dead", 400)
+    if result == "cancelled":
+        logger.info("secret_link id=%s name=%s: cancelled", link.id, label)
+        await asyncio.to_thread(_secret_link_notice, link, "cancelled")
+        return _public_answer("cancelled")
+    if result == "closed":
+        logger.info("secret_link id=%s name=%s: closed after %s failures", link.id, label, outcome["failures"])
+        await asyncio.to_thread(_secret_link_notice, link, "closed")
+        return _public_answer("closed", 400)
+    if result == "retry":
+        logger.info("secret_link id=%s name=%s: refused field=%s", link.id, label, outcome["field"] or "-")
+        field = outcome["field"] if outcome["field"] in _SECRET_FIELD_LABELS else None
+        return _public_answer(
+            "retry", 400, field=field, message=_secret_link_error_text(outcome["field"], outcome["message"]),
+            tries_left=secret_links.MAX_FAILURES - outcome["failures"])
+    logger.info("secret_link id=%s name=%s: stored (%s)", link.id, label,
+                "created" if outcome["created"] else "updated")
+    await asyncio.to_thread(_secret_link_notice, link, "stored")
+    return _public_answer("stored")
 
 
 # Email sign-in by code (ISSUE-574). The browser that asks holds a secret in its

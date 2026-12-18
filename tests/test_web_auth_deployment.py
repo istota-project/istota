@@ -17,8 +17,10 @@ from testbed.stack import lean_config
 
 REPO = Path(__file__).resolve().parent.parent
 # Email sign-in is a typed code (ISSUE-574), so set-password and a secret link
-# are the routes that carry a credential in their query string.
-TOKEN_PATHS = ("/istota/auth/set-password", "/istota/secret")
+# are the routes that carry a credential in their query string. A credential
+# link's JSON calls carry its token too, and its POST a credential value, so
+# they have an exact location of their own beside the signed-out prefix.
+TOKEN_PATHS = ("/istota/auth/set-password", "/istota/secret", "/istota/public/api/credential-link")
 # An upstream failure writes the request line to the error log (ISSUE-1024).
 QUIET_ERROR_LOG = "error_log stderr crit;"
 NGINX = ("docker/nginx/istota.conf.template",)
@@ -187,10 +189,15 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
     posts = sorted(route.path for router in routers for route in router.routes if "POST" in route.methods)
     assert "/istota/login/email" in posts and "/istota/auth/set-password" in posts
     assert "/istota/secret" in posts and "/istota/public/api/draft-review" in posts
+    assert "/istota/public/api/credential-link" in posts
     text = nginx_render(NGINX[0])
-    # The secret link form carries a credential value at the store's cap.
-    limits = {"/istota/secret": web_app._SECRET_FORM_BODY_LIMIT}
-    limits.update((path, public_api.BODY_LIMIT) for path in posts if path.startswith(public_api.PREFIX))
+    # A secret link's form and a credential link's JSON carry a credential
+    # value at the store's cap.
+    limits = {"/istota/secret": web_app._SECRET_FORM_BODY_LIMIT,
+              "/istota/public/api/credential-link": web_app._SECRET_FORM_BODY_LIMIT}
+    for path in posts:
+        if path.startswith(public_api.PREFIX):
+            limits.setdefault(path, public_api.BODY_LIMIT)
     for path in posts:
         limit = limits.get(path, web_app._AUTH_FORM_BODY_LIMIT)
         block = nginx_location_for(text, path)
