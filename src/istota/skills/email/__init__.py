@@ -4473,20 +4473,26 @@ def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
             found = mailbox.uids(AND(uid=U(str(start), "*")))
             return [int(uid) for uid in found if str(uid).isdecimal()]
 
+        # The headers each UID showed, for the stand-in when its body will not parse.
+        seen_by_uid: dict[str, watch.Seen] = {}
+
         def fetch_seen(uids: list[int]):
-            return _fetch_each(
+            seen = _fetch_each(
                 mailbox, AND(uid=",".join(str(uid) for uid in uids)), limit=None,
-                reverse=False, headers_only=True, unparsed=lambda uid: None,
-                build=lambda msg: watch.Seen(
-                    ref=str(msg.uid), sender=msg.from_ or "", to=tuple(msg.to or ()),
-                    cc=tuple(msg.cc or ()), subject=msg.subject or "",
+                reverse=False, headers_only=True, build=_watch_seen,
+                unparsed=lambda uid: (
+                    watch.Seen(ref=str(uid), sender="", unreadable=True)
+                    if str(uid).isdecimal() else None
                 ),
             )
+            seen_by_uid.update((s.ref, s) for s in seen)
+            return seen
 
         def read_full(uid: int):
             found = _fetch_each(
                 mailbox, AND(uid=str(uid)), limit=None, reverse=False,
-                build=_msg_to_email, unparsed=lambda uid: None,
+                build=_msg_to_email,
+                unparsed=lambda _uid: _unreadable_email(uid, seen_by_uid.get(str(uid))),
             )
             return found[0] if found else None
 
@@ -4495,6 +4501,49 @@ def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
             folder=folder, filters=filters, is_own=is_own, list_uids=list_uids,
             fetch_seen=fetch_seen, read_full=read_full,
         )
+
+
+#: The body `email watch` reports for a message imap-tools could not parse.
+UNREADABLE_BODY = "[This message could not be read]"
+
+
+def _watch_seen(msg):
+    """A message's headers for `email watch`, each read on its own, so one that
+    raises costs only itself and marks the message unreadable."""
+    from ...mail import watch
+    unreadable = False
+
+    def field(read, default):
+        nonlocal unreadable
+        try:
+            return read()
+        except Exception:  # noqa: BLE001 — a value for every field, as `_bare_envelope`
+            unreadable = True
+            return default
+
+    sender = field(lambda: msg.from_ or "", "")
+    to = field(lambda: tuple(msg.to or ()), ())
+    cc = field(lambda: tuple(msg.cc or ()), ())
+    subject = field(lambda: msg.subject or "", "")
+    return watch.Seen(
+        ref=str(msg.uid), sender=sender, to=to, cc=cc, subject=subject, unreadable=unreadable,
+    )
+
+
+def _unreadable_email(uid: int, seen) -> Email:
+    """The stand-in for a message whose body could not be parsed: the headers
+    the walk read, if any, and a fixed body."""
+    return Email(
+        id=str(uid),
+        subject=seen.subject if seen else "",
+        sender=seen.sender if seen else "",
+        date="",
+        body=UNREADABLE_BODY,
+        attachments=[],
+        to=seen.to if seen else (),
+        cc=seen.cc if seen else (),
+        body_text=UNREADABLE_BODY,
+    )
 
 
 def _watch_message(email: Email, max_body_chars: int) -> dict:

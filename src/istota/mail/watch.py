@@ -131,6 +131,7 @@ class Seen:
     to: tuple[str, ...] = ()
     cc: tuple[str, ...] = ()
     subject: str = ""
+    unreadable: bool = False       # a header could not be read, so no filter can rule it out
 
 
 @dataclass
@@ -144,7 +145,11 @@ class Outcome:
 
 
 def _decide(seen: Seen, *, filters: Filters, is_own: Callable[[str], bool]) -> bool:
-    if not seen.sender or is_own(seen.sender):
+    if seen.sender and is_own(seen.sender):
+        return False
+    if seen.unreadable:
+        return True
+    if not seen.sender:
         return False
     return filters.matches(seen.sender, seen.to + seen.cc, seen.subject)
 
@@ -314,6 +319,9 @@ def imap_next(
     ``uidvalidity`` and ``uidnext`` are the selected folder's own, read by the
     caller; ``list_uids(n)`` is the UIDs from ``n`` up, ``fetch_seen(uids)``
     their headers and ``read_full(uid)`` one whole message (None when gone).
+    A message that cannot be parsed is ``Seen.unreadable`` and reported, with a
+    stand-in from ``read_full``, so it is neither skipped for good nor left to
+    hold the job at its UID.
     """
     now = f"{uidvalidity}:{uidnext}"
     if cursor is None:

@@ -698,7 +698,8 @@ def _imap_message(uid, *, sender="dana@example.org", to=("enquiries@work.example
 @pytest.fixture
 def imap(store, channel, monkeypatch):
     """One fake mailbox: `uids` answers a UID range, `fetch` the UIDs it names."""
-    state = {"uidvalidity": 9, "uidnext": 51, "messages": {}, "fetches": [], "searches": []}
+    state = {"uidvalidity": 9, "uidnext": 51, "messages": {}, "fetches": [], "searches": [],
+             "unparsed": {"headers": set(), "full": set()}}
     mailbox = MagicMock()
     mailbox.__enter__ = MagicMock(return_value=mailbox)
     mailbox.__exit__ = MagicMock(return_value=False)
@@ -723,7 +724,15 @@ def imap(store, channel, monkeypatch):
         text = str(criteria)
         state["fetches"].append((text, kwargs))
         wanted = [int(u) for u in text.split("UID ", 1)[1].strip(")").split(",")]
-        return [state["messages"][u] for u in wanted if u in state["messages"]]
+        # What imap-tools' fetch hands back, through the skill's tolerant class,
+        # for a message it could not parse.
+        broken = state["unparsed"]["headers" if kwargs.get("headers_only") else "full"]
+        return [
+            email_skill._UnparsedMessage([(f"{u} (UID {u} FLAGS ())".encode(), b"")],
+                                         ValueError("a parse failure"))
+            if u in broken else state["messages"][u]
+            for u in wanted if u in state["messages"]
+        ]
 
     mailbox.uids.side_effect = uids
     mailbox.fetch.side_effect = fetch
@@ -822,3 +831,56 @@ class TestImap:
         imap["add"](_imap_message(51), _imap_message(52, to=("Enquiries+Flat@Work.Example",)))
         code, out = _imap_watch(capsys, "--to", "enquiries+*@work.example")
         assert out["trigger"]["uid"] == 52
+
+
+class TestImapUnreadable:
+    """A message imap-tools cannot parse is reported with a fixed body, so it is
+    neither skipped for good nor left to hold the job at its UID."""
+
+    def test_an_unreadable_body_is_reported_with_its_headers(self, store, imap, capsys):
+        _set_cursor(store, "work", "9:51")
+        imap["add"](_imap_message(52), _imap_message(53))
+        imap["state"]["unparsed"]["full"].add(52)
+        code, out = _imap_watch(capsys)
+        assert code == 0, out
+        assert out["trigger"]["uid"] == 52
+        assert out["cursor"] == "9:53" and out["more"] is True
+        assert out["message"]["from"] == "dana@example.org"
+        assert out["message"]["subject"] == "Is the flat free?"
+        assert email_skill.UNREADABLE_BODY in out["message"]["body"]
+        assert "When can I view it?" not in out["message"]["body"]
+
+    def test_a_message_with_nothing_readable_is_reported_past_the_filters(
+        self, store, imap, capsys,
+    ):
+        _set_cursor(store, "work", "9:51")
+        imap["add"](_imap_message(52, subject="Lunch"))
+        imap["state"]["unparsed"]["headers"].add(52)
+        imap["state"]["unparsed"]["full"].add(52)
+        code, out = _imap_watch(capsys, "--subject", "flat")
+        assert code == 0, out
+        assert out["trigger"]["uid"] == 52 and out["cursor"] == "9:53"
+        assert out["message"]["from"] == ""
+        assert email_skill.UNREADABLE_BODY in out["message"]["body"]
+
+    def test_one_unreadable_header_keeps_the_others(self, store, imap, capsys):
+        from unittest.mock import PropertyMock
+
+        _set_cursor(store, "work", "9:51")
+        message = _imap_message(52)
+        type(message).subject = PropertyMock(side_effect=UnicodeDecodeError(
+            "utf-8", b"\xff", 0, 1, "invalid start byte"))
+        imap["add"](message)
+        code, out = _imap_watch(capsys)
+        assert code == 0, out
+        assert out["trigger"]["uid"] == 52
+        assert out["message"]["from"] == "dana@example.org"
+        assert out["message"]["subject"] == ""
+        assert email_skill.UNREADABLE_BODY in out["message"]["body"]
+
+    def test_control_the_users_own_unreadable_mail_is_still_skipped(self, store, imap, capsys):
+        _set_cursor(store, "work", "9:51")
+        imap["add"](_imap_message(52, sender="alice@work.example"))
+        imap["state"]["unparsed"]["full"].add(52)
+        code, out = _imap_watch(capsys)
+        assert code == 1 and out["cursor"] == "9:53"
