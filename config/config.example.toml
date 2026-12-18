@@ -1063,13 +1063,20 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                                    #   model of its own; native's default provider uses
 #                                    #   [brain.native] model instead
 #
+# The kind picks the wire API: anthropic speaks Anthropic's Messages API
+# ({base_url}/v1/messages), the others the OpenAI-compatible chat API. A gateway
+# that speaks only the latter is openai_compat, whoever's models it serves.
+#
 # What the endpoint accepts. Omitted, each takes the kind's default: caching on
 # for anthropic; prompt_cache_key on for openrouter and for api.openai.com;
 # reported cost and the attribution headers for openrouter.
-#      prompt_caching = true         # cache_control breakpoints; a plain-OpenAI or
-#                                    #   local endpoint that rejects them needs false
+#      prompt_caching = true         # cache_control breakpoints, with cache reads and
+#                                    #   writes priced from the usage the endpoint
+#                                    #   reports; a plain-OpenAI or local endpoint
+#                                    #   that rejects them needs false
 #      prompt_cache_key = true       # a random per-attempt prompt_cache_key, so an
-#                                    #   attempt's requests reach one cache
+#                                    #   attempt's requests reach one cache; never
+#                                    #   sent to an anthropic provider
 #      prompt_cache_ttl = "5m"       # "5m" or "1h"; 1h writes cost 2x input, not
 #                                    #   1.25x. Endpoints that cache implicitly ignore it
 #      strict_tool_schemas = "auto"  # "off" | "auto" | "on": send tools with "strict":
@@ -1079,13 +1086,16 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #      reasoning_replay = "auto"     # "auto" | "on" | "off": send a turn's reasoning
 #                                    #   back within the attempt. "auto" structured
 #                                    #   reasoning_details only, "on" plain reasoning
-#                                    #   text too. A refused request is re-sent once
-#                                    #   without
+#                                    #   text too. On anthropic, Claude's signed
+#                                    #   thinking blocks, "auto" and "on" alike. A
+#                                    #   refused request is re-sent once without
 #      [providers.local.compat]
 #      cost_accounting = false       # send usage.include for a reported cost
 #      attribution_headers = false   # OpenRouter's HTTP-Referer / X-Title
 #      max_completion_tokens = false # send max_completion_tokens, not max_tokens
-#      reasoning_effort = true       # send reasoning_effort at all
+#      reasoning_effort = true       # send the effort at all (reasoning_effort, or
+#                                    #   output_config.effort on anthropic); the only
+#                                    #   one of these four anthropic reads
 #
 # Per-model patches over the catalogue, keyed by provider/id. One naming a
 # model no catalogue layer has is ignored.
