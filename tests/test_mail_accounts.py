@@ -237,7 +237,7 @@ class TestPermissionRule:
 
 
 class TestValidation:
-    @pytest.mark.parametrize("slug", ["bot", "Work", "", "a" * 33, "a/b", "-work", None])
+    @pytest.mark.parametrize("slug", ["bot", "gmail", "Work", "", "a" * 33, "a/b", "-work", None])
     def test_validate_slug_rejects(self, slug):
         with pytest.raises(MailAccountError):
             accounts.validate_slug(slug)
@@ -440,3 +440,73 @@ class TestMigration:
             tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "account_id" in columns
         assert "mail_accounts" in tables
+
+    def test_outbound_drafts_gains_account_backend(self, db_path):
+        with db.get_db(db_path) as c:
+            columns = {r[1] for r in c.execute("PRAGMA table_info(outbound_drafts)")}
+        assert "account_backend" in columns
+
+    def test_the_gmail_slug_is_refused_for_a_new_account(self, conn):
+        with pytest.raises(MailAccountError) as e:
+            _ensure(conn, slug="gmail")
+        assert e.value.field == "slug"
+
+
+class TestTheGmailSlugRename:
+    """`gmail` is the Google connection's account now, so a row that took the
+    name before is renamed, keeping its id and with it its passwords and drafts."""
+
+    def _row_named_gmail(self, conn, user, *, host="imap.gmail.com"):
+        # Written past the store, as a row from before the slug was reserved.
+        cursor = conn.execute(
+            "INSERT INTO mail_accounts (user_id, slug, imap_host, imap_username) "
+            "VALUES (?, 'gmail', ?, ?) RETURNING id",
+            (user, host, f"{user}@gmail.com"),
+        )
+        account_id = cursor.fetchone()[0]
+        conn.commit()
+        return account_id
+
+    def _migrate(self, db_path):
+        db.init_db(db_path)
+
+    def _slug(self, conn, account_id):
+        return conn.execute(
+            "SELECT slug FROM mail_accounts WHERE id = ?", (account_id,),
+        ).fetchone()[0]
+
+    def test_the_row_is_renamed_and_keeps_its_id(self, db_path, conn, caplog):
+        account_id = self._row_named_gmail(conn, "alice")
+        accounts.set_password(conn, "alice", account_id, "imap", "kept-secret")
+        held = _hold_draft(conn, account_id)
+        conn.commit()
+        with caplog.at_level("INFO"):
+            self._migrate(db_path)
+        assert self._slug(conn, account_id) == "gmail-imap"
+        assert accounts.get_account(conn, "alice", "gmail-imap").has_imap_password
+        assert accounts.get_account(conn, "alice", "gmail") is None
+        assert drafts.get(conn, held).account_id == account_id
+        assert "alice" in caplog.text and "gmail-imap" in caplog.text
+        assert "kept-secret" not in caplog.text
+
+    def test_a_taken_name_takes_the_next_number(self, db_path, conn):
+        _ensure(conn, slug="gmail-imap")
+        _ensure(conn, slug="gmail-imap-2")
+        account_id = self._row_named_gmail(conn, "alice")
+        self._migrate(db_path)
+        assert self._slug(conn, account_id) == "gmail-imap-3"
+
+    def test_each_user_is_renamed_on_their_own(self, db_path, conn):
+        _ensure(conn, user="bob", slug="gmail-imap")
+        alices = self._row_named_gmail(conn, "alice")
+        bobs = self._row_named_gmail(conn, "bob")
+        self._migrate(db_path)
+        assert self._slug(conn, alices) == "gmail-imap"
+        assert self._slug(conn, bobs) == "gmail-imap-2"
+
+    def test_a_second_run_changes_nothing(self, db_path, conn):
+        account_id = self._row_named_gmail(conn, "alice")
+        self._migrate(db_path)
+        self._migrate(db_path)
+        assert self._slug(conn, account_id) == "gmail-imap"
+        assert conn.execute("SELECT count(*) FROM mail_accounts").fetchone()[0] == 1

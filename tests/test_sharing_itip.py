@@ -1,9 +1,10 @@
 """Invitations for Istota's own calendar (`sharing/itip.py`), and what comes back.
 
 Outbound: an event applied under `invite` delivery is mailed to the user as an
-iMIP `REQUEST` (or `CANCEL`) through the one daemon send path,
-`skills/email.send_email(..., calendar=...)`, whose `text/calendar` part
-carries the same method in its Content-Type as in its body.
+iMIP `REQUEST` (or `CANCEL`) through the send seam, `mail.send.deliver`,
+whose message (`skills/email.build_message` with `calendar=`) has a
+`text/calendar` part carrying the same method in its Content-Type as in its
+body. A hold is refused there, not drafted.
 
 Inbound: `_msg_to_email` keeps every calendar part of a message, bounded. A
 `REPLY` for one of our UIDs is always consumed with no task, and applied only
@@ -30,7 +31,8 @@ import pytest
 
 from istota import db
 from istota.config import Config, EmailConfig, SiteConfig, UserConfig
-from istota.skills.email import Email, EmailEnvelope
+from istota.mail.send import OutboundMail
+from istota.skills.email import Email, EmailEnvelope, build_message
 
 icalendar = pytest.importorskip("icalendar")
 
@@ -191,21 +193,20 @@ def _body_method(part) -> str:
     return str(cal["METHOD"])
 
 
+def _built(mail: OutboundMail) -> EmailMessage:
+    msg, _ = build_message(mail, from_addr=BOT, domain="example.com")
+    return msg
+
+
 class TestTheOutboundMessage:
     @pytest.mark.parametrize("method", ["REQUEST", "CANCEL"])
     def test_the_content_type_method_is_the_body_method(self, config, method):
-        from istota.mail.support import get_email_config
-        from istota.skills.email import send_email
-
         _seed_event(config)
         event = _event(config)
         build = itip.build_request if method == "REQUEST" else itip.build_cancel
         ics = build(event, organizer=BOT, attendee=OWNER_ADDR, organizer_name="Zorg")
-        sent, smtp = _sent_messages()
-        with smtp:
-            send_email(to=OWNER_ADDR, subject="x", body="summary", config=get_email_config(config),
-                       calendar=(method, ics))
-        (msg,) = sent
+        msg = _built(OutboundMail(to=(OWNER_ADDR,), subject="x", body="summary",
+                                  calendar=(method, ics)))
         assert msg.get_content_type() == "multipart/alternative"
         part = msg.get_payload()[-1]
         assert part.get_content_type() == "text/calendar"
@@ -215,27 +216,17 @@ class TestTheOutboundMessage:
         assert msg.get_payload()[0].get_content_type() == "text/plain"
 
     def test_the_calendar_part_follows_an_html_part(self, config):
-        from istota.mail.support import get_email_config
-        from istota.skills.email import send_email
-
         _seed_event(config)
         ics = itip.build_request(_event(config), organizer=BOT, attendee=OWNER_ADDR)
-        sent, smtp = _sent_messages()
-        with smtp:
-            send_email(to=OWNER_ADDR, subject="x", body="text", html_body="<p>html</p>",
-                       config=get_email_config(config), calendar=("REQUEST", ics))
-        types = [p.get_content_type() for p in sent[0].get_payload()]
+        msg = _built(OutboundMail(to=(OWNER_ADDR,), subject="x", body="text",
+                                  html_body="<p>html</p>", calendar=("REQUEST", ics)))
+        types = [p.get_content_type() for p in msg.get_payload()]
         assert types == ["text/plain", "text/html", "text/calendar"]
 
-    def test_a_malformed_method_is_refused(self, config):
-        from istota.mail.support import get_email_config
-        from istota.skills.email import send_email
-
-        sent, smtp = _sent_messages()
-        with smtp, pytest.raises(ValueError):
-            send_email(to=OWNER_ADDR, subject="x", body="y", config=get_email_config(config),
-                       calendar=("REQUEST\r\nX-Evil: 1", b"BEGIN:VCALENDAR"))
-        assert sent == []
+    def test_a_malformed_method_is_refused(self):
+        with pytest.raises(ValueError):
+            _built(OutboundMail(to=(OWNER_ADDR,), subject="x", body="y",
+                                calendar=("REQUEST\r\nX-Evil: 1", b"BEGIN:VCALENDAR")))
 
     def test_a_request_names_the_organizer_and_one_attendee(self, config):
         _seed_event(config)
@@ -325,6 +316,20 @@ class TestTheSendOnApply:
         assert push.called
         assert all("Tax review" not in str(call) for call in push.call_args_list)
 
+    def test_a_held_invitation_is_not_sent_and_leaves_no_draft(self, config):
+        """The seam's ``on_hold="refuse"``: a hold is a failed send, not a draft."""
+        config.users[OWNER] = UserConfig(email_addresses=["not an address"])
+        sent, smtp = _sent_messages()
+        with smtp, patch("istota.notifications.delivery.send_notification", return_value=True):
+            _apply_file(config, [_create_op()])
+        assert sent == []
+        assert _event(config).invite_status == "send_failed"
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT COUNT(*) FROM notifications WHERE source = 'outbound_draft'",
+            ).fetchone()[0] == 0
+
     def test_no_address_stores_the_event_and_alerts_once(self, config):
         config.users[OWNER] = UserConfig(email_addresses=[])
         sent, smtp = _sent_messages()
@@ -363,6 +368,36 @@ class TestTheSendOnApply:
         assert methods == ["REQUEST", "REQUEST", "CANCEL"]
         assert _event(config).invite_status == "sent"
         assert _event(config, "after-1@istota.example.org").invite_status == "feed"
+
+    @pytest.mark.parametrize("read_fails", [True, False])
+    def test_a_failed_reach_read_refuses_an_invitation_to_the_bots_address(
+        self, config, monkeypatch, read_fails,
+    ):
+        """`task_is_limited` answers limited when the grant read raises.
+
+        The apply's own calendar check is held open, so the failure reaches only
+        the mail decision; the control sends the same invitation.
+        """
+        import sqlite3
+
+        from istota.rooms import scopes
+
+        config.users[OWNER] = UserConfig(email_addresses=[BOT])
+        monkeypatch.setattr(scopes, "withheld_for_task", lambda *a, **k: frozenset())
+        if read_fails:
+            def fails(conn, task):
+                raise sqlite3.OperationalError("database is locked")
+
+            monkeypatch.setattr(scopes, "_egress_for", fails)
+        sent, smtp = _sent_messages()
+        with smtp, patch("istota.notifications.store.deliver_pending"):
+            _apply_file(config, [_create_op()])
+        if read_fails:
+            assert sent == []
+            assert _event(config).invite_status == "send_failed"
+        else:
+            assert len(sent) == 1
+            assert _event(config).invite_status == "sent"
 
     def test_create_then_cancel_in_one_task_sends_nothing(self, config):
         sent, smtp = _sent_messages()

@@ -77,12 +77,15 @@ def send_auth_email(config: Config, to: str, subject: str, plain: str, html: str
         logger.warning("Auth email is not configured")
         return False
     try:
+        from istota.mail.send import OutboundMail, bot_sender, deliver
         from istota.mail.support import get_email_config
-        from istota.skills.email import send_email
 
-        send_email(to=to, subject=subject, body=plain, html_body=html,
-                   config=get_email_config(config), from_addr=config.email.bot_email,
-                   content_type="plain")
+        # Sent before an identity has a user, so the seam is given none.
+        deliver(
+            config, user_id="", sender=bot_sender(get_email_config(config)),
+            mail=OutboundMail(to=(to,), subject=subject, body=plain, html_body=html),
+            origin="system", limited=False, system_caller="auth_mail",
+        )
         return True
     except Exception:
         logger.warning("Auth email could not be sent")

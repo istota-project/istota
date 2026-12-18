@@ -752,6 +752,38 @@ class TestGoogleScopeSelection:
             ).fetchone()
         assert (state, by) == ("resolved", "disconnect")
 
+    async def test_disconnect_discards_pending_gmail_drafts(self, tmp_path, client, app):
+        # A held Gmail draft has no account row to outlive; with the
+        # connection gone nothing could ever send it.
+        from istota import db
+        from istota.mail import drafts
+        _patch_app(self._cfg(tmp_path))
+        cookies = await self._login(client, app)
+        held = {
+            "task_id": None, "room_token": None, "to_addrs": ["dana@example.org"],
+            "cc_addrs": [], "bcc_addrs": [], "subject": "s", "body": "b", "html": False,
+            "in_reply_to": None, "references": None, "attachments": [],
+            "origin_target": None, "hold_reason": "untrusted_recipient",
+        }
+        with db.get_db(self._db_path) as conn:
+            db.upsert_google_token(
+                conn, "alice", "a", "r", "2099-01-01T00:00:00+00:00", json.dumps([DRIVE_RO]),
+            )
+            gmail = drafts.hold(conn, user_id="alice", account_backend="gmail_api", **held)
+            bot = drafts.hold(conn, user_id="alice", **held)
+            bobs = drafts.hold(conn, user_id="bob", account_backend="gmail_api", **held)
+            conn.commit()
+        resp = await client.delete(
+            "/istota/api/google/disconnect", cookies=cookies,
+            headers={"Origin": "https://example.com"},
+        )
+        assert resp.status_code == 200 and resp.json()["was_connected"] is True
+        with db.get_db(self._db_path) as conn:
+            assert drafts.get(conn, gmail).status == "discarded"
+            assert drafts.get(conn, bot).status == "pending"
+            assert drafts.get(conn, bobs).status == "pending"
+            assert db.get_google_scopes(conn, "alice") is None
+
     async def test_status_requires_auth(self, tmp_path, client, app):
         _patch_app(self._cfg(tmp_path))
         resp = await client.get("/istota/api/google/status")

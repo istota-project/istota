@@ -25,6 +25,8 @@ from .test_draft_answers import _held, _notice
 from .test_draft_notices import wa_config as _wa_config_fixture
 from .test_private_replies import ALICE_JID, _phone_room, sent as _sent_fixture
 from .test_talk_draft_replies import SENT_ID, _Classifier, _lock_free
+from istota.mail import send as mail_send
+from istota.mail.send import Sent
 
 BAILEYS = db.WHATSAPP_BAILEYS_PROVIDER
 GROUP = "120363000000000001@g.us"
@@ -70,11 +72,12 @@ def classifier(monkeypatch, config):
 def smtp(monkeypatch, config):
     mails: list[dict] = []
 
-    def send_email(**kwargs):
-        mails.append({**kwargs, "lock_free": _lock_free(config.db_path)})
-        return SENT_ID
+    def smtp_backend(cfg, sender, mail):
+        mails.append({"to": ", ".join(mail.to), "lock_free": _lock_free(config.db_path)})
+        return Sent(SENT_ID, None, "saved")
 
-    monkeypatch.setattr("istota.skills.email.send_email", send_email)
+    # The send seam's SMTP backend: release, the gate above it, is real.
+    monkeypatch.setitem(mail_send._BACKENDS, "smtp", smtp_backend)
     return mails
 
 

@@ -17,6 +17,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.support.mail_sends import capture_sends
+
 from istota import confirmations, db
 from istota.skills.email import Email, EmailEnvelope
 from istota.transport.email import inbound as _inbound
@@ -319,8 +321,7 @@ class TestTheRequestMessageId:
         with (
             patch.object(delivery, "resolve_destinations",
                          return_value=[Destination("email", None)]),
-            patch("istota.skills.email.send_email", return_value=REQUEST_ID),
-            patch("istota.mail.support.get_email_config"),
+            capture_sends(message_id=REQUEST_ID),
         ):
             delivery.send_confirmation_prompt(config, HOST, "body", task_id=9)
         with db.get_db(db_path) as conn:

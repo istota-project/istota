@@ -18,6 +18,7 @@ from istota.webui import auth
 pytest.importorskip("fastapi")
 from tests import test_web_auth_routes as routes
 from tests.support import web_sign_in as page
+from tests.support.mail_sends import capture_sends
 
 # The route fixtures, shared rather than copied.
 configured = routes.configured
@@ -249,17 +250,14 @@ async def redeem(client, code, token=None):
 
 
 @pytest.fixture
-def mailbox(configured, monkeypatch):
-    from istota.skills import email as mail
-
+def mailbox(configured):
     configured._config.email.enabled = True
-    sent = MagicMock()
-    monkeypatch.setattr(mail, "send_email", sent)
-    return sent
+    with capture_sends() as sends:
+        yield sends
 
 
 def emailed_code(mailbox):
-    return re.search(r"^(\d{6})$", mailbox.call_args.kwargs["body"], re.M)[1]
+    return re.search(r"^(\d{6})$", mailbox.calls[-1].mail.body, re.M)[1]
 
 
 async def test_the_sign_in_page_gets_a_token_for_a_code_request(client):
@@ -274,8 +272,8 @@ async def test_code_sign_in_end_to_end(client, configured, mailbox):
     assert response.json()["state"] == "sent"
     routes.assert_public_headers(response)
     code = emailed_code(mailbox)
-    assert code in mailbox.call_args.kwargs["subject"]
-    assert "http" not in mailbox.call_args.kwargs["body"]
+    assert code in mailbox.calls[-1].mail.subject
+    assert "http" not in mailbox.calls[-1].mail.body
     signed_in = await redeem(client, code)
     assert signed_in.status_code == 200
     assert signed_in.json() == {"state": "redirect", "bot_name": "Istota", "redirect": "/istota/"}
@@ -324,7 +322,7 @@ async def test_request_responses_do_not_disclose_identity(client, configured, ma
     disabled = await request_code(client)
     assert known.content == unknown.content == disabled.content
     assert known.status_code == unknown.status_code == disabled.status_code == 200
-    assert mailbox.call_count == 1
+    assert len(mailbox) == 1
 
 
 @pytest.mark.parametrize("email", ["", "   ", "a" * 321])

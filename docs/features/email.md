@@ -231,7 +231,9 @@ You get one prompt per sender per window, counted apart from prompts about the s
 
 ## Sending email
 
-Outbound emails use SMTP. The `[email] bot_email` address is plus-addressed as `bot+user_id@domain` so replies route back to the correct user.
+Mail from the bot's mailbox and from connected IMAP accounts goes out over SMTP; mail from the [Gmail account](#gmail) goes out through the Gmail API. The `[email] bot_email` address is plus-addressed as `bot+user_id@domain` so replies route back to the correct user.
+
+Every outgoing mail goes through one send function, whichever mailbox it leaves from. It applies the [outbound approval gate](#the-outbound-approval-gate) to mail the bot writes for a user, sends mail a user approved without asking again, and sends mail Istota writes on its own account (sign-in links, notifications, group briefings, TASKS.md notices, the operator's test mail) ungated, logging which of those sent it. A test fails if anything sends mail around it.
 
 Email output uses a deferred file pattern: the task writes a JSON file to its temp dir, and the scheduler sends the email after task completion.
 
@@ -300,15 +302,23 @@ One state needs a human rather than a button. If the process dies between claimi
 
 Recipients and threading are not editable, only the body. An editable recipient list is a gate you can be talked through.
 
-The check runs twice, in two different places, and both are deliberate. The `send` and `reply` verbs check before they do anything, so the refusal reaches the model in-turn, worded so it can tell you the message is waiting instead of retrying with different arguments. The delivery leg checks again immediately before the message leaves — and that second one is what makes the guarantee true rather than conventional, because it is the only point every path passes through. A reply the task defers through `email output`, a hand-written deferred file, a scheduled job's mail: all of them arrive there.
+A held draft from the Gmail account says it will go out from "your Gmail account" in `!drafts`, the web chat card and the review page, and approving it sends it through Gmail. If Gmail has been disconnected or narrowed to read-only since it was held, approving refuses with "Gmail is no longer connected for sending" and the draft stays waiting; discard it, or reconnect Google with Gmail at read and write and approve it again. Disconnecting Google discards its waiting Gmail drafts.
 
-That second check is what an earlier version of this gate was missing. It covered the two verbs and not `email output`, which is the one the model actually reaches for when replying to the message that created the task — so the first adversarial exchange after the gate shipped held nothing, and two messages reached an address that had been explicitly declined.
+The check is in the send function every outgoing mail passes through, so there is one decision and nothing to keep in step. The `send`, `reply`, `reply-all` and `forward` verbs reach it during the turn, so a hold reaches the model in-turn, worded so it can tell you the message is waiting instead of retrying with different arguments. A reply the task defers through `email output`, a hand-written deferred file and a scheduled job's mail reach it in the delivery leg, after the task. It holds for every mailbox: the bot's, a connected account and Gmail.
+
+A scheduled job whose network access is limited runs under `all`, whatever your own policy says, so its mail to anyone but you is held. That covers a reply it defers with `email output` as well as `email send`. Mail from such a job that names the bot's own address is refused rather than held.
+
+The delivery leg is what an earlier version of this gate was missing. It covered the two verbs and not `email output`, which is the one the model actually reaches for when replying to the message that created the task — so the first adversarial exchange after the gate shipped held nothing, and two messages reached an address that had been explicitly declined.
 
 A reply held at the delivery leg raises a notification the moment it is held. That is not decoration: the assistant finished its turn believing the reply went out, and has usually already told you so, and the draft card is in a chat you may not have open, so without the notice the hold could go unseen until the 24-hour reminder. `!drafts` releases or discards it. Where your alert route is exactly one private Talk room or your WhatsApp chat, a review link goes there as a separate message too, unless the mail was held in a private Talk or WhatsApp chat, where the notice after the answer already carries one. Approving sends the reply threaded onto the original message, from the recipients and headers snapshotted at hold time.
 
 One fidelity note. A held message stores a single body, so a briefing held on its way into an email thread is released as plain text, losing the HTML alternative with its article links. What you approve is what is sent, which is the property worth keeping; the links are the cost.
 
 One thing worth knowing about what an inbound approval means. Answering `yes` to an inbound confirmation prompt approves *reading* that message and admits its sender to that one thread, so their later mail on it passes the inbound gate. It writes no trust row, so it does not authorize mailing that sender back — the reply is held separately under whatever policy applies. Answering `yes trust` does authorize both, because it adds the address to your trusted list.
+
+### Forwarding a message
+
+`email forward <id> --to ...` sends a message the bot read on to someone else, from any mailbox the bot can send from. The new mail's subject is `Fwd:` and the original subject, and its body is a note you or the bot wrote, then the original's From, Date, Subject and To lines and its plain-text body. A forward starts a new conversation rather than replying in the old one; on Gmail it is filed in the original's thread. The original's attachments are not copied by themselves: the bot saves the ones you want into your workspace and attaches them, so a forward held for approval can still send them later. A forward goes through the approval gate like any send.
 
 ## Mail the bot sends
 
@@ -387,9 +397,9 @@ What stays the same and what does not:
 
 - **Nothing polls an account.** Mail arriving there does not start a task, and a reply to something the bot sent from your account lands in your mailbox, not in a [thread room](#email-thread-rooms). Sends from an account create no thread room.
 - **Your accounts are yours.** No setting lets another user's task read them, and they are not offered when a correspondent's mail runs on an email thread: the bot can read your accounts only on a turn you wrote. In a room other people can read, the bot asks before quoting mail from your account there.
-- **No delete.** The bot cannot delete mail in a connected account.
+- **No delete.** The bot cannot delete mail in a connected IMAP account. On [Gmail](#gmail) it can move a message to Trash, after you confirm.
 - **Passwords.** They are stored encrypted with the other secrets, and given to the email skill for one call at a time. They never appear in the model's environment, in logs or in an error message.
-- **Microsoft 365 and Gmail.** Exchange Online no longer allows password sign-in over IMAP, so a Microsoft 365 mailbox cannot be connected this way. Gmail is already reachable through the Google Workspace connection.
+- **Microsoft 365 and Gmail.** Exchange Online no longer allows password sign-in over IMAP, so a Microsoft 365 mailbox cannot be connected this way. Gmail needs no password here: the Google connection is already an account, below.
 - **Snapshots.** `istota snapshot` and `istota apply` do not carry mail accounts, because a plan file would then hold mail passwords. After restoring from a snapshot, connect the accounts again. A database restore (`istota migrate restore-workspace`) carries them with everything else.
 
 Operators can manage accounts from the command line with `istota mail-account {list,ensure,set-password,clear-password,remove,test}`. Passwords are read from stdin only:
@@ -411,6 +421,19 @@ max_per_user = 10
 ```
 
 An account's servers are reached from the daemon, and an address that is not public (a LAN address, loopback, the stack's own network) is refused unless [`[private_hosts]`](../configuration/reference.md#private_hosts) grants the hostname to `mail_accounts`. If the host is already in the table for another consumer, add `"mail_accounts"` to its existing list: a second line for the same host is a TOML error. The address is checked when the connection is made and the connection goes to the address that was checked. Certificates are verified as for the bot's mailbox (see below), with no way to turn that off. On a multi-user install with no working sandbox, the web UI refuses to store account passwords, as it refuses vault credentials, and `istota doctor` warns.
+
+### Gmail
+
+A user who [connected Google](google-workspace.md) with Gmail has a Gmail account in the email skill, slug `gmail`, with no second step. Its permission follows what they granted: Gmail read-only is `read`, read and write is `read_send`. `email accounts` lists it, or shows it unavailable when Google asks the user to connect again. Nothing is stored for it beyond the Google connection itself, so disconnecting Google removes it.
+
+- **Reading.** The bot lists, reads, searches and downloads attachments as on any account. Folders are Gmail labels, `search` takes Gmail's own query syntax (`from:alice@example.com newer_than:7d`), and a thread is the thread as Gmail groups it.
+- **Sending.** Send, reply, reply-all and forward go out from the user's Gmail address through the Gmail API, through the same [outbound approval gate](#the-outbound-approval-gate). Gmail keeps the sent copy itself. A reply-all leaves out the Gmail address and the bot's own addresses, as it does from any connected account. A held draft is an ordinary draft, approved from `!drafts`, a reply to its notice, the review link, the bell or web chat, and sent through Gmail when approved. Under the `off` policy Gmail sends go out unheld, as other mail does.
+- **Changes.** With read and write, the bot can mark messages and move one to Trash, after you confirm. It cannot delete permanently.
+- **Not available.** Sender digests (`from-senders`, `newsletters`) do not work on Gmail; the bot uses a Gmail search instead.
+- **Scheduled jobs.** A job whose network access is limited needs the `skill:google_workspace` approval on its Network access card before it can reach Gmail this way too, since that is the approval the same mailbox needs through Google Workspace.
+- **Operator settings.** `[mail_accounts]` does not apply to Gmail. Google's scope ceiling does: sending needs `gmail.modify` in `[google_workspace] scopes`, and the default holds `gmail.readonly` only.
+
+Sending Gmail through the Google Workspace skill is refused; it used to bypass the approval gate. An existing connected account a user had named `gmail` was renamed to `gmail-imap` on upgrade, keeping its passwords and drafts.
 
 ## Configuration
 

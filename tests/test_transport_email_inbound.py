@@ -384,38 +384,6 @@ class TestGetEmailConfig:
 
 
 # =============================================================================
-# TestSendEmailReturnsMessageId
-# =============================================================================
-
-
-class TestSendEmailReturnsMessageId:
-    _config = EmailConfig(
-        imap_host="imap.test", imap_port=993,
-        imap_user="u", imap_password="p",
-        smtp_host="smtp.test", smtp_port=587,
-        bot_email="bot@test.com",
-    )
-
-    def test_send_email_returns_message_id(self):
-        from istota.skills.email import send_email
-        with patch("istota.skills.email._send_smtp"):
-            result = send_email(
-                to="alice@test.com", subject="Hello", body="Hi", config=self._config,
-            )
-        assert result.startswith("<") and result.endswith(">")
-        assert "@test.com>" in result
-
-    def test_reply_to_email_returns_message_id(self):
-        from istota.skills.email import reply_to_email
-        with patch("istota.skills.email._send_smtp"):
-            result = reply_to_email(
-                to_addr="alice@test.com", subject="Hello", body="Reply",
-                config=self._config, in_reply_to="<orig@test.com>",
-            )
-        assert result.startswith("<") and result.endswith(">")
-
-
-# =============================================================================
 # TestDeferredSentEmail
 # =============================================================================
 

@@ -98,7 +98,7 @@ class TestMinting:
 
         Two trusted recipients rather than the spec's trusted and stranger: a
         stranger on `email send` is held by the outbound gate under the default
-        `untrusted` floor (`skills/email._outbound_gate`, through
+        `untrusted` floor (`mail.send.deliver`, through
         `recipients_require_hold`), and a held draft mints nothing until it is
         released. A stranger already on a thread being admitted is the mixed
         thread's fourth step.

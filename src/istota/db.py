@@ -361,6 +361,42 @@ class SharedBlockConfigRow:
     updated_at: str | None = None
 
 
+def _migrate_reserved_mail_slugs(conn: sqlite3.Connection) -> None:
+    """Rename a connected mail account slugged ``gmail`` to ``gmail-imap[-N]``.
+
+    ``gmail`` names the Google connection's account now. The row keeps its id,
+    so its passwords and drafts follow it. A fresh database has no table yet;
+    a second run finds nothing to rename.
+    """
+    present = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_accounts'"
+    ).fetchone()
+    if not present:
+        return
+    rows = conn.execute(
+        "SELECT id, user_id FROM mail_accounts WHERE slug = 'gmail' ORDER BY id"
+    ).fetchall()
+    for row in rows:
+        taken = {
+            r[0] for r in conn.execute(
+                "SELECT slug FROM mail_accounts WHERE user_id = ?", (row[1],),
+            )
+        }
+        new_slug = "gmail-imap"
+        number = 2
+        while new_slug in taken:
+            new_slug = f"gmail-imap-{number}"
+            number += 1
+        conn.execute(
+            "UPDATE mail_accounts SET slug = ?, updated_at = datetime('now') WHERE id = ?",
+            (new_slug, row[0]),
+        )
+        logger.info(
+            "mail accounts: renamed user %s's account 'gmail' to %r; "
+            "'gmail' is the Google connection now", row[1], new_slug,
+        )
+
+
 def _backfill_briefing_output(conn: sqlite3.Connection) -> None:
     """Hoist a legacy ``__output__`` component key into the ``output`` column.
 
@@ -889,6 +925,13 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # is strict for the same reason: `hold` writes it and release reads it on
     # every draft, so a swallowed lock would stop all held mail, not one field.
     sqlite_util.add_columns(conn, "outbound_drafts", {"account_id": "INTEGER"})
+    # 'gmail_api' for a draft held for the Gmail account, which has no
+    # `mail_accounts` row; NULL otherwise. Strict for `account_id`'s reason.
+    sqlite_util.add_columns(conn, "outbound_drafts", {"account_backend": "TEXT"})
+    # The Gmail thread a held Gmail draft is sent on; NULL otherwise. Strict
+    # for the same reason: `hold` writes it on every draft.
+    sqlite_util.add_columns(conn, "outbound_drafts", {"gmail_thread_id": "TEXT"})
+    _migrate_reserved_mail_slugs(conn)
 
     # Briefing configs: real `output` delivery column (retire-legacy-briefing-
     # components spec). Previously smuggled into components JSON under the

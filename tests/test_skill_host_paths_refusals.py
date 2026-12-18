@@ -207,6 +207,11 @@ CASES: dict[tuple[str, str, str], Case] = {
         main="istota.skills.email",
         patch=("istota.skills.email", "cmd_reply"),
     ),
+    ("email", "forward", "attach"): Case(
+        argv=lambda p: ["forward", "17", "--to", "someone@example.com", "--attach", p],
+        main="istota.skills.email",
+        patch=("istota.skills.email", "cmd_forward"),
+    ),
 
     # -- Stage 5: the reads ------------------------------------------------- #
     ("email", "send", "body_file"): Case(

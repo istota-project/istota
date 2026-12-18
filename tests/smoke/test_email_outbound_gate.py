@@ -1,8 +1,8 @@
 """The outbound approval gate on a thread reply, on both lean email profiles.
 
 A reply to an email thread goes through `transport.email.outbound`'s
-`_hold_if_unapproved`, which asks `mail.outbound_policy.recipients_require_hold`
-about every To and Cc address. Under the default `untrusted` floor (profile
+`_send_task_mail` to the send seam, `mail.send.deliver`, which asks
+`mail.outbound_policy.recipients_require_hold` about every To and Cc address. Under the default `untrusted` floor (profile
 `email`) a recipient that `Config.is_trusted_email_sender` does not clear holds
 the whole message; under `all` (profile `email-hold-all`) only the user's own
 addresses go out unapproved. A held reply is an `outbound_drafts` row, the

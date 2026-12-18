@@ -38,6 +38,7 @@ from istota.sandbox.host_paths import path_under_roots
 
 if TYPE_CHECKING:
     from istota.config import Config
+    from istota.mail.send import Sender
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,9 @@ STATUS_PENDING = "pending"
 STATUS_SENDING = "sending"
 STATUS_SENT = "sent"
 STATUS_DISCARDED = "discarded"
+
+GMAIL_BACKEND = "gmail_api"
+ACCOUNT_BACKENDS = (None, GMAIL_BACKEND)
 
 
 class DraftError(Exception):
@@ -131,6 +135,10 @@ class OutboundDraft:
     # bot-box draft or an account that has gone.
     account_label: str | None = None
     account_address: str | None = None
+    # 'gmail_api' for the Gmail account (no `account_id`); None otherwise.
+    account_backend: str | None = None
+    # The Gmail thread a Gmail reply or forward goes out on; None otherwise.
+    gmail_thread_id: str | None = None
 
     @property
     def from_line(self) -> str | None:
@@ -139,6 +147,8 @@ class OutboundDraft:
         Deleting an account discards its pending drafts, so an account draft
         with no account is one whose account went while it was being sent.
         """
+        if self.account_backend == GMAIL_BACKEND:
+            return "your Gmail account"
         if self.account_id is None:
             return None
         # Both columns are NOT NULL, so NULL from the join means no row.
@@ -155,7 +165,7 @@ class OutboundDraft:
         Genuinely the envelope: :func:`hold` normalizes each address to a bare
         addr-spec, one per element, so this list, the policy decision and the
         SMTP recipients are the same set. Storing raw entries would break that
-        — ``send_email`` re-parses with ``getaddresses``, so one stored string
+        — ``build_message`` re-parses with ``getaddresses``, so one stored string
         holding two addresses becomes two envelope recipients while this
         property reports one.
         """
@@ -209,7 +219,7 @@ def normalize_addresses(values: list[str], *, field: str) -> list[str]:
     two addresses is split; a ``Name <addr>`` form is reduced to the address.
 
     Raises on anything that does not yield a usable address, including a value
-    with an embedded newline — `send_email` sets ``To``/``Cc`` without running
+    with an embedded newline — `build_message` sets ``To``/``Cc`` without running
     them through ``_sanitize_header``, so such a value would raise deep inside
     the email package at release time rather than being refused now.
     """
@@ -274,6 +284,8 @@ def _row(row: sqlite3.Row) -> OutboundDraft:
         account_id=row["account_id"],
         account_label=row["account_label"],
         account_address=row["account_address"],
+        account_backend=row["account_backend"],
+        gmail_thread_id=row["gmail_thread_id"],
     )
 
 
@@ -296,11 +308,15 @@ def hold(
     hold_reason: str,
     reply_to: str | None = None,
     account_id: int | None = None,
+    account_backend: str | None = None,
+    gmail_thread_id: str | None = None,
 ) -> int:
     """Record a held draft and return its id.
 
     ``account_id`` is the connected mail account the draft goes out through,
-    ``None`` for the bot box. :func:`release` re-checks it.
+    ``None`` for the bot box. :func:`release` re-checks it. ``account_backend``
+    is ``"gmail_api"`` for the Gmail account, which has no ``account_id``;
+    ``gmail_thread_id`` is the Gmail thread such a draft is released on.
 
     Everything needed to send later is stored now. See the module docstring for
     why the threading headers in particular are snapshotted rather than
@@ -316,6 +332,16 @@ def hold(
     bcc_addrs = normalize_addresses(bcc_addrs, field="bcc")
     if not to_addrs:
         raise DraftError("a draft needs at least one To recipient")
+    if account_backend not in ACCOUNT_BACKENDS:
+        raise DraftError(f"unknown account backend {account_backend!r}")
+    if account_backend is not None and account_id is not None:
+        raise DraftError("a Gmail draft names no connected account row")
+    if gmail_thread_id is not None:
+        from istota.mail.gmail_api import GMAIL_ID
+        if account_backend != GMAIL_BACKEND:
+            raise DraftError("only a Gmail draft names a Gmail thread")
+        if not isinstance(gmail_thread_id, str) or not GMAIL_ID.fullmatch(gmail_thread_id):
+            raise DraftError("the Gmail thread id is not one Gmail gives")
 
     cursor = conn.execute(
         """
@@ -323,8 +349,9 @@ def hold(
             user_id, task_id, room_token, status,
             to_addrs, cc_addrs, bcc_addrs,
             subject, body, html, in_reply_to, "references", reply_to,
-            attachments, origin_target, hold_reason, account_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            attachments, origin_target, hold_reason, account_id, account_backend,
+            gmail_thread_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (
@@ -335,7 +362,8 @@ def hold(
             subject or "", body or "", 1 if html else 0,
             in_reply_to, references, reply_to,
             json.dumps(list(attachments or [])),
-            origin_target, hold_reason or "", account_id,
+            origin_target, hold_reason or "", account_id, account_backend,
+            gmail_thread_id,
         ),
     )
     return cursor.fetchone()[0]
@@ -358,6 +386,11 @@ def review_digest(draft: OutboundDraft) -> str:
         "attachments": list(draft.attachments),
         "account_id": draft.account_id,
     }
+    # Only when set, so the digest of every other draft is what it was.
+    if draft.account_backend is not None:
+        shown["account_backend"] = draft.account_backend
+    if draft.gmail_thread_id is not None:
+        shown["gmail_thread_id"] = draft.gmail_thread_id
     encoded = json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -561,6 +594,32 @@ def discard(conn: sqlite3.Connection, draft_id: int, *, by: str = "system") -> N
         logger.warning("discarded draft %d but could not update its card: %s", draft_id, e)
 
 
+def discard_backend_drafts(
+    conn: sqlite3.Connection, user_id: str, backend: str, *, by: str = "system",
+) -> int:
+    """Discard ``user_id``'s pending drafts held for ``backend``; how many.
+
+    For a backend whose account is a connection rather than a row, so the
+    caller removing the connection removes what could only go out through it,
+    as `accounts.delete_account` does for a row. A draft a release claimed in
+    the meantime is being sent and is left alone. Writes in the caller's
+    transaction.
+    """
+    rows = conn.execute(
+        "SELECT id FROM outbound_drafts WHERE user_id = ? AND account_backend = ? "
+        "AND status = ? ORDER BY id",
+        (user_id, backend, STATUS_PENDING),
+    ).fetchall()
+    discarded = 0
+    for row in rows:
+        try:
+            discard(conn, row["id"], by=by)
+        except DraftNotPending:
+            continue
+        discarded += 1
+    return discarded
+
+
 def _confined_attachment(config: "Config", draft: OutboundDraft, path: str) -> Path:
     """Resolve a stored attachment path and confine it to its owner's workspace.
 
@@ -611,7 +670,8 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             expect_digest: str | None = None) -> str:
     """Send a pending draft and return the sent Message-ID.
 
-    The only function here that touches SMTP.
+    The only function here that sends, through the seam as ``approved``: the
+    user approved this mail as it stands, so nothing gates it again.
 
     ``expect_digest`` is the `review_digest` of the draft as a page showed it.
     With it, the read and the claim run under one ``BEGIN IMMEDIATE``, and a
@@ -654,22 +714,33 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     account deleted, turned off, downgraded to read or missing its password is
     a `DraftError` and the draft stays pending. It writes no `sent_emails` row
     and registers no thread, since nothing polls that mailbox for the reply.
+    **A draft whose ``account_backend`` is ``gmail_api``** goes out through
+    Gmail the same way, re-checked by `_gmail_sender`.
     """
     from istota import db
+    from istota.mail import send as mail_send
     from istota.mail.support import get_email_config
-    from istota.skills.email import text_part_is_markdown, plain_part, send_email
+    from istota.skills.email import text_part_is_markdown, plain_part
 
     with db.get_db(config.db_path) as conn:
         current = conn.execute(
-            "SELECT user_id, account_id, status FROM outbound_drafts WHERE id = ?",
+            "SELECT user_id, account_id, account_backend, status FROM outbound_drafts "
+            "WHERE id = ?",
             (draft_id,),
         ).fetchone()
     account_id = current["account_id"] if current else None
+    account_backend = current["account_backend"] if current else None
 
     # How the draft goes out, decided before the claim so a refusal leaves it
-    # pending with the reason. `sender` stays None for the bot box.
+    # pending with the reason. `sender` stays None for an account draft whose
+    # row was not pending at the check.
     sender = None
-    if account_id is None:
+    if account_backend == GMAIL_BACKEND:
+        # Checked before `account_id`: a NULL one here is no bot-box draft.
+        if current["status"] == STATUS_PENDING:
+            with db.get_db(config.db_path) as conn:
+                sender = _gmail_sender(conn, config, current["user_id"])
+    elif account_id is None:
         email_config = get_email_config(config)
         if not config.email.enabled or not email_config.smtp_host:
             # Checked on `smtp_host` specifically: an empty host resolves to
@@ -677,6 +748,7 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             # whatever local MTA happens to be listening rather than refusing.
             # Reads as a config error, not a transient send failure.
             raise DraftError("email sending is not configured on this instance")
+        sender = mail_send.bot_sender(email_config)
     elif current["status"] == STATUS_PENDING:
         # The account may have been turned off, downgraded to read or lost
         # its password since the hold.
@@ -775,43 +847,39 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             return
         logger.info("draft %d returned to pending: %s", draft_id, reason)
 
-    if draft.account_id != account_id or (account_id is not None and sender is None):
-        # The account was not checked for this claim: the column moved, or the
+    if (draft.account_id != account_id or draft.account_backend != account_backend
+            or sender is None):
+        # The account was not checked for this claim: a column moved, or the
         # row was mid-send at the check and came back to pending since.
         _revert("the sending account was not checked for this claim")
         raise DraftError(f"draft {draft_id} changed while being sent; try again")
 
-    outcome: dict = {}
-    if sender is None:
-        sending = {"config": email_config, "from_addr": config.email.bot_email}
-    else:
-        sending = {
-            "config": sender.config, "from_addr": sender.from_address,
-            "from_name": sender.from_name, "sent_folder": sender.sent_folder,
-            "outcome": outcome,
-        }
-
     try:
-        attachments = [
-            str(_confined_attachment(config, draft, p)) for p in draft.attachments
-        ]
-        message_id = send_email(
-            to=", ".join(draft.to_addrs),
+        attachments = tuple(
+            _confined_attachment(config, draft, p) for p in draft.attachments
+        )
+        mail = mail_send.OutboundMail(
+            to=tuple(draft.to_addrs),
+            cc=tuple(draft.cc_addrs),
+            bcc=tuple(draft.bcc_addrs),
             subject=draft.subject,
             body=draft.body,
-            **sending,
-            content_type="html" if draft.html else "plain",
-            cc=draft.cc_addrs or None,
-            bcc=draft.bcc_addrs or None,
-            attachments=attachments or None,
+            html=draft.html,
+            attachments=attachments,
             reply_to=draft.reply_to,
             in_reply_to=draft.in_reply_to,
             references=draft.references,
+            gmail_thread_id=draft.gmail_thread_id,
+        )
+        sent = mail_send.deliver(
+            config, user_id=draft.user_id, sender=sender, mail=mail,
+            origin="approved", limited=False, task_id=draft.task_id,
         )
     except Exception:
         _revert("send failed")
         raise
-    if outcome.get("sent_copy") == "failed":
+    message_id = sent.message_id
+    if account_id is not None and sent.sent_copy == "failed":
         logger.warning(
             "released draft %d from mail account %s; its sent copy failed",
             draft_id, account_id,
@@ -837,10 +905,10 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
                 "resolved_at = datetime('now') WHERE id = ? AND status = ?",
                 (STATUS_SENT, message_id, draft_id, STATUS_SENDING),
             )
-            # Nothing polls a connected account, so a `sent_emails` row or a
-            # thread room for its mail would wait for a reply that never
-            # arrives through istota.
-            if account_id is None:
+            # Nothing polls a connected account or Gmail, so a `sent_emails`
+            # row or a thread room for its mail would wait for a reply that
+            # never arrives through istota.
+            if sender.kind == "bot":
                 _record_provenance(conn, config, draft, message_id, sent_text,
                                    markdown=markdown)
             # The card on the room's row for this mail, if it has one
@@ -914,14 +982,6 @@ def _record_provenance(
         )
 
 
-@dataclass
-class _AccountSender:
-    config: object  # the email skill's EmailConfig
-    from_address: str
-    from_name: str
-    sent_folder: str
-
-
 _UNSENDABLE = {
     "mail_accounts_disabled": "connected mail accounts are turned off on this instance",
     "account_not_found": "the mail account this draft was written from no longer exists or is turned off",
@@ -930,7 +990,7 @@ _UNSENDABLE = {
 }
 
 
-def _account_sender(config: "Config", user_id: str, account_id: int) -> _AccountSender:
+def _account_sender(config: "Config", user_id: str, account_id: int) -> "Sender":
     """How an account draft goes out, or a `DraftError` naming why it cannot.
 
     The same refusals as the private channel, through the one function the
@@ -938,6 +998,7 @@ def _account_sender(config: "Config", user_id: str, account_id: int) -> _Account
     """
     from istota import db
     from istota.mail import accounts
+    from istota.mail.send import Sender
     from istota.skills.email import account_email_config
 
     resolved = accounts.resolve_for_daemon(
@@ -957,9 +1018,37 @@ def _account_sender(config: "Config", user_id: str, account_id: int) -> _Account
         account, accounts.login_blocks(resolved),
         private_hosts=config.mail_accounts.private_hosts, readonly=False,
     )
-    return _AccountSender(
-        config=email_config, from_address=account.from_address,
-        from_name=account.from_name, sent_folder=account.sent_folder,
+    return Sender(
+        backend="smtp", kind="account", email_config=email_config,
+        from_addr=account.from_address, from_name=account.from_name,
+        sent_folder=account.sent_folder, account_id=account_id,
+    )
+
+
+GMAIL_GONE = "Gmail is no longer connected for sending"
+
+
+def _gmail_sender(conn: sqlite3.Connection, config: "Config", user_id: str) -> "Sender":
+    """How a Gmail draft goes out, or a `DraftError` when it cannot.
+
+    The grant is read again, since Google may have been disconnected, refused
+    or cut to read-only since the hold. The token is minted here rather than
+    over the skill proxy's channel: release runs in the daemon or the web
+    process, which hold the key, and a human approved the mail as it stands.
+    """
+    from istota.credentials import google_tokens
+    from istota.mail import gmail_api
+    from istota.mail.send import Sender
+
+    access = gmail_api.gmail_access(conn, config, user_id)
+    if access is None or access.refused or access.level != "full":
+        raise DraftError(GMAIL_GONE)
+    token = google_tokens.access_token_for(conn, config, user_id)
+    if not token:
+        raise DraftError(GMAIL_GONE)
+    return Sender(
+        backend="gmail_api", kind="gmail", email_config=None, from_addr=None,
+        gmail_token=token,
     )
 
 

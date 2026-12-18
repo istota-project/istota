@@ -210,11 +210,49 @@ def _enter_workspace() -> str | None:
     return None
 
 
+_GMAIL_SEND_HELPERS = {
+    "+send": "istota-skill email send --account gmail --to ... --subject ... --body ...",
+    "+reply": "istota-skill email reply <id> --account gmail --body ...",
+    "+reply-all": "istota-skill email reply-all <id> --account gmail --body ...",
+    "+forward": "istota-skill email forward <id> --account gmail --to ...",
+}
+_GMAIL_RAW_SEND = "istota-skill email send --account gmail --to ... --subject ... --body ..."
+
+
+def _gmail_send_pointer(argv: list[str]) -> str | None:
+    """The email verb to use instead, when this argv sends Gmail; else None.
+
+    Mail sent here would never meet the outbound gate (#1315), so every send
+    goes through the email skill's Gmail account. A bare `send` token is
+    refused too: it covers `users messages send` and `users drafts send`, and
+    no Gmail read verb takes one, so a stray match only narrows.
+
+    Exact tokens are enough for gws 0.22.5, measured with `--dry-run`: the
+    service is a whole token, `gmail` or `gmail:<version>` (any case in the
+    version, none in the name); every resource, method and helper is matched
+    whole and case-sensitively, with no inferred prefix and no alias; a dotted
+    path or a `--` before a subcommand is refused; and there is no raw-request
+    verb. Re-measure when the pinned gws moves.
+    """
+    if not any(token == "gmail" or token.startswith("gmail:") for token in argv):
+        return None
+    for token in argv:
+        if token in _GMAIL_SEND_HELPERS:
+            return _GMAIL_SEND_HELPERS[token]
+    for token in argv:
+        if token == "send" or token.endswith(".send"):
+            return _GMAIL_RAW_SEND
+    return None
+
+
 # Model Armor builds its request host from a template's location
 # (`modelarmor.{location}.rep.googleapis.com`, gws 0.22.5), unvalidated through
 # `--sanitize`, and `#`, `?` or `\` there moves the host, so the token goes
 # where the argv says (#1059). Every other helper calls a fixed Google host.
-# Re-check this when the pinned gws moves.
+# Gmail settings verbs that could forward mail (`sendAs`, `forwardingAddresses`,
+# `autoForwarding`, filters) need `gmail.settings.*` scopes `google_scopes`
+# never requests, so they are unreachable rather than refused here.
+# Re-check both when the pinned gws moves.
 def refused_argument(argv: list[str]) -> str | None:
     """Why gws must not run with this argv, or None."""
     for token in argv:
@@ -223,6 +261,12 @@ def refused_argument(argv: list[str]) -> str | None:
                 "Model Armor (the modelarmor service and --sanitize) is not "
                 "available through this skill."
             )
+    pointer = _gmail_send_pointer(argv)
+    if pointer is not None:
+        return (
+            "Sending Gmail is not available through this skill. Use the email "
+            f"skill's Gmail account instead: {pointer}"
+        )
     return None
 
 

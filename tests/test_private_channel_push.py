@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from tests.support.mail_sends import capture_sends
+
 from istota import db
 from istota.config import (
     Config, EmailConfig, NextcloudConfig, SchedulerConfig, TalkConfig, UserConfig,
@@ -61,9 +63,9 @@ def ntfy(monkeypatch):
 
 @pytest.fixture
 def smtp():
-    """The SMTP seam every mail the bot sends goes through."""
-    with patch("istota.skills.email.send_email", return_value="<x@example.com>") as send:
-        yield send
+    """Every mail the bot sends, at the send seam's backend."""
+    with capture_sends() as sends:
+        yield sends
 
 
 def _email_thread(conn, name="Thread"):
@@ -111,7 +113,7 @@ class TestNoHeadsUpMail:
         # A web room is read from the transcript: nothing was pushed, so the
         # park's own bell row is still owed.
         assert delivered is False
-        smtp.assert_not_called()
+        assert len(smtp) == 0
         (row,) = _rows(config, "SELECT body FROM messages WHERE room_token=?", (web,))
         assert row["body"] == "Shall I?"
 
@@ -127,7 +129,7 @@ class TestNoHeadsUpMail:
         with patch("istota.notifications.store.deliver_pending"):
             assert asyncio.run(private_replies.send_private(
                 config, delivery, body="Only for you.")) is False
-        smtp.assert_not_called()
+        assert len(smtp) == 0
         assert _rows(config, "SELECT title FROM notifications WHERE source='task_alert'") == [
             {"title": "Private note about Thread"}]
 

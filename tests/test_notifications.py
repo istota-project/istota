@@ -1,8 +1,11 @@
 """Configuration loading for istota.notifications.delivery module."""
 
+import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
+
+from tests.support.mail_sends import capture_sends
 
 from istota.config import (
     BriefingConfig,
@@ -232,16 +235,29 @@ class TestSendConfirmationPrompt:
 
 
 class TestSendEmail:
-    @patch("istota.skills.email.send_email")
-    @patch("istota.mail.support.get_email_config")
-    def test_sends_email(self, mock_get_config, mock_send):
+    def test_sends_system_mail_from_the_bot(self, caplog):
         config = Config(
             email=EmailConfig(enabled=True, bot_email="bot@test.com"),
             users={"alice": UserConfig(email_addresses=["alice@test.com"])},
         )
-        result = _send_email(config, "alice", "Subject", "Body")
+        ids = []
+        with caplog.at_level(logging.INFO, logger="istota.mail.send"), \
+                capture_sends(message_id="<n@test.com>") as sends:
+            result = _send_email(config, "alice", "Subject", "Body", message_ids=ids)
         assert result is True
-        mock_send.assert_called_once()
+        assert sends.mail.to == ("alice@test.com",)
+        assert (sends.mail.subject, sends.mail.body) == ("Subject", "Body")
+        assert sends.sender.from_addr == "bot@test.com"
+        assert ids == ["<n@test.com>"]
+        assert "mail.send system caller=notification recipients=1" in caplog.text
+
+    def test_a_failed_send_is_false(self):
+        config = Config(
+            email=EmailConfig(enabled=True, bot_email="bot@test.com"),
+            users={"alice": UserConfig(email_addresses=["alice@test.com"])},
+        )
+        with capture_sends(side_effect=OSError("connection reset")):
+            assert _send_email(config, "alice", "Subject", "Body") is False
 
     def test_returns_false_without_email_addresses(self):
         config = Config(

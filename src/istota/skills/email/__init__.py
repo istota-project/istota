@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, getaddresses, parsedate_to_datetime
+from html import unescape as _html_unescape
 from itertools import zip_longest
 from pathlib import Path
 
@@ -30,18 +31,17 @@ from istota.lib.filenames import (
 from istota.sandbox.host_paths import (
     TURN_AUTHOR_VAR,
     mkdir_resolved,
-    path_under_roots,
     read_resolved,
     read_resolved_text,
     resolve_in_roots,
-    user_workspace_root,
     write_resolved,
 )
 from istota.sandbox import credential_shim
+from istota.mail.send import OutboundMail
 from istota.skills._cli import error_envelope, fail, parse_and_resolve, run_skill_cli
 from istota.skills._credref import SecretValue
 from istota.skills._hostpath import EGRESS, WRITE, host_path
-from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
+from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited
 from istota.lib.untrusted import frame_untrusted
 from istota.lib.duration_parse import DurationTooLong, parse_duration
 
@@ -176,6 +176,8 @@ class Email:
     # decoded bytes; bounded by `sharing.itip.MAX_PARTS` and `MAX_PART_BYTES`.
     # The inbound iTIP intercept reads these, since the poller holds no raw message.
     calendar_parts: tuple[bytes, ...] = ()
+    # Gmail's own thread id; None for IMAP, which has none.
+    thread_id: str | None = None
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -831,13 +833,8 @@ def _download(
         raise ValueError("config is required")
 
     mkdir_resolved(target_dir)
-    dest_root = target_dir
-
-    downloaded = []
-    declared: list[str] = []
+    parts: list = []
     found = False
-    written = 0
-    over_count = 0
     with imap_session(config) as mailbox:
         _select(mailbox, folder, config)
         if expected_uidvalidity:
@@ -847,58 +844,82 @@ def _download(
 
         for msg in mailbox.fetch(AND(uid=email_id), mark_seen=False):
             found = True
-            for att in msg.attachments:
-                if not isinstance(att.filename, str) or not att.filename:
-                    continue
-                declared.append(att.filename)
-                # Before any path work, and logged once below: the sender
-                # chooses how many parts there are.
-                if max_count is not None and len(downloaded) >= max_count:
-                    over_count += 1
-                    continue
-                file_path = _attachment_destination(dest_root, att.filename, email_id)
-                if file_path is None:
-                    continue
-                # Distinct names can sanitise to one (`a:b.pdf`, `a?b.pdf`), and
-                # the write truncates, so the second would replace the first.
-                file_path = _unclaimed_name(file_path, downloaded)
-                payload = att.payload or b""
-                if max_total_bytes is not None and written + len(payload) > max_total_bytes:
-                    logger.warning(
-                        "Skipping attachment %s on email %s: it would take "
-                        "the download past its %d byte budget",
-                        file_path.name, email_id, max_total_bytes,
-                    )
-                    continue
-                try:
-                    write_resolved(file_path, payload)
-                except OSError as e:
-                    # One attachment, not the message. The names are the
-                    # sender's and they are no longer flattened to a basename,
-                    # so a *pair* of them decides what `mkdir(parents=True)`
-                    # and `os.open` are handed: `x` then `x/y.pdf` makes the
-                    # second call raise `FileExistsError`, and the reverse
-                    # order makes it `IsADirectoryError`. Both are `OSError`,
-                    # neither is a symlink or a traversal, and both were
-                    # unreachable while every name was a basename. Uncaught,
-                    # `transport/email/inbound.py`'s per-message handler files
-                    # the message with no task ever built — deterministically,
-                    # so the retry ladder never clears it, which hands a
-                    # sender a way to suppress ingest of their own message.
-                    logger.warning(
-                        "Skipping attachment %s on email %s: %s",
-                        file_path.name, email_id, e,
-                    )
-                    continue
-                written += len(payload)
-                downloaded.append(file_path)
+            parts.extend(
+                (att.filename, lambda att=att: att.payload or b"") for att in msg.attachments
+            )
+    downloaded, declared = _save_attachments(
+        parts, target_dir, email_id,
+        max_total_bytes=max_total_bytes, max_count=max_count,
+    )
+    return AttachmentDownload(saved=downloaded, declared=declared, found=found)
+
+
+def _save_attachments(
+    parts, dest_root: Path, email_id: str, *,
+    max_total_bytes: int | None, max_count: int | None,
+) -> tuple[list[Path], list[str]]:
+    """Write ``(filename, payload_of)`` parts under ``dest_root``: ``(saved, declared)``.
+
+    Shared by the IMAP download and the Gmail arm of `attachments`.
+    ``payload_of`` is called only for a part that will be written, so a Gmail
+    part refused by name or by the count cap costs no request.
+    """
+    downloaded: list[Path] = []
+    declared: list[str] = []
+    written = 0
+    over_count = 0
+    for filename, payload_of in parts:
+        if not isinstance(filename, str) or not filename:
+            continue
+        declared.append(filename)
+        # Before any path work, and logged once below: the sender
+        # chooses how many parts there are.
+        if max_count is not None and len(downloaded) >= max_count:
+            over_count += 1
+            continue
+        file_path = _attachment_destination(dest_root, filename, email_id)
+        if file_path is None:
+            continue
+        # Distinct names can sanitise to one (`a:b.pdf`, `a?b.pdf`), and
+        # the write truncates, so the second would replace the first.
+        file_path = _unclaimed_name(file_path, downloaded)
+        payload = payload_of()
+        if max_total_bytes is not None and written + len(payload) > max_total_bytes:
+            logger.warning(
+                "Skipping attachment %s on email %s: it would take "
+                "the download past its %d byte budget",
+                file_path.name, email_id, max_total_bytes,
+            )
+            continue
+        try:
+            write_resolved(file_path, payload)
+        except OSError as e:
+            # One attachment, not the message. The names are the
+            # sender's and they are no longer flattened to a basename,
+            # so a *pair* of them decides what `mkdir(parents=True)`
+            # and `os.open` are handed: `x` then `x/y.pdf` makes the
+            # second call raise `FileExistsError`, and the reverse
+            # order makes it `IsADirectoryError`. Both are `OSError`,
+            # neither is a symlink or a traversal, and both were
+            # unreachable while every name was a basename. Uncaught,
+            # `transport/email/inbound.py`'s per-message handler files
+            # the message with no task ever built — deterministically,
+            # so the retry ladder never clears it, which hands a
+            # sender a way to suppress ingest of their own message.
+            logger.warning(
+                "Skipping attachment %s on email %s: %s",
+                file_path.name, email_id, e,
+            )
+            continue
+        written += len(payload)
+        downloaded.append(file_path)
 
     if over_count:
         logger.warning(
             "Skipped %d attachments on email %s past its cap of %d",
             over_count, email_id, max_count,
         )
-    return AttachmentDownload(saved=downloaded, declared=declared, found=found)
+    return downloaded, declared
 
 
 def attachment_count_cap(value: int) -> int | None:
@@ -1140,81 +1161,50 @@ def _recipients(to: str, cc=None, bcc=None) -> list[str]:
     return seen
 
 
-def send_email(
-    to: str,
-    subject: str,
-    body: str,
-    config: EmailConfig | None = None,
-    from_addr: str | None = None,
-    content_type: str = "plain",
-    cc=None,
-    bcc=None,
-    attachments: list[str] | None = None,
-    reply_to: str | None = None,
-    in_reply_to: str | None = None,
-    references: str | None = None,
-    html_body: str | None = None,
-    message_id: str | None = None,
+def _address_domain(address: str) -> str:
+    """The domain a Message-ID is minted under."""
+    return address.split("@")[-1] if "@" in address else "localhost"
+
+
+def build_message(
+    mail: OutboundMail,
+    *,
+    from_addr: str,
     from_name: str = "",
-    sent_folder: str = BOT_SENT_FOLDER,
-    outcome: dict | None = None,
-    calendar: tuple[str, bytes] | None = None,
-) -> str:
-    """Send an email. Returns the generated Message-ID.
+    domain: str,
+    keep_bcc: bool = False,
+) -> tuple[EmailMessage, list[str]]:
+    """The RFC 822 message for ``mail`` and its envelope recipients.
 
-    ``calendar`` is ``(method, ics)`` for an iMIP invitation: a
-    ``text/calendar; method=<method>`` part after the text (and HTML) parts of
-    a ``multipart/alternative``. See `_set_body`.
-
-    ``cc`` / ``bcc`` may be a string or a list of addresses. ``attachments`` is
-    a list of local file paths. ``reply_to`` sets the Reply-To header;
-    ``in_reply_to`` / ``references`` set the threading headers (used by the
-    reply verbs). Bcc recipients receive the mail but the Bcc header is never
-    transmitted.
-
-    ``html_body``, when non-empty, makes the message ``multipart/alternative``:
-    ``body`` becomes the ``text/plain`` fallback and ``html_body`` the
-    ``text/html`` part (``content_type`` is then unused). Omitted or empty, the
-    single-part behaviour is unchanged.
-
-    ``from_name`` goes on the From line beside the address. ``sent_folder`` is
-    where a copy is appended, ``""`` for none. ``outcome``, when given, gets
-    ``sent_copy`` set to ``saved``, ``failed`` or ``none``: a failed copy does
-    not fail a delivered send, and a dict rather than a second return value
-    because every caller reads the return as the Message-ID.
+    A fresh Message-ID under ``domain`` unless ``mail.message_id`` fixes one.
+    The Bcc header is set only with ``keep_bcc``, for a backend that removes it
+    itself; the SMTP backend never transmits it and carries Bcc in the envelope.
     """
-    if config is None:
-        raise ValueError("config is required")
-
-    from_address = from_addr or config.bot_email
-    domain = from_address.split("@")[-1] if "@" in from_address else "localhost"
-
-    message_id = message_id or _generate_message_id(domain)
     msg = EmailMessage()
-    msg["To"] = to
-    if cc:
-        msg["Cc"] = ", ".join(cc) if isinstance(cc, (list, tuple)) else cc
-    msg["Subject"] = _sanitize_header(subject)
-    msg["From"] = _from_header(from_address, from_name)
+    msg["To"] = ", ".join(mail.to)
+    if mail.cc:
+        msg["Cc"] = ", ".join(mail.cc)
+    if keep_bcc and mail.bcc:
+        msg["Bcc"] = ", ".join(mail.bcc)
+    msg["Subject"] = _sanitize_header(mail.subject)
+    msg["From"] = _from_header(from_addr, from_name)
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = message_id
-    if reply_to:
-        msg["Reply-To"] = _sanitize_header(reply_to)
-    if in_reply_to:
-        msg["In-Reply-To"] = _sanitize_header(in_reply_to)
-    if references:
-        msg["References"] = _sanitize_header(references)
-    elif in_reply_to:
-        msg["References"] = _sanitize_header(in_reply_to)
-    _set_body(msg, body, content_type=content_type, html_body=html_body, calendar=calendar)
-    if attachments:
-        _attach_files(msg, attachments)
-
-    recipients = _recipients(to, cc, bcc)
-    sent_copy = _send_smtp(msg, config, recipients=recipients, sent_folder=sent_folder)
-    if outcome is not None:
-        outcome["sent_copy"] = sent_copy
-    return message_id
+    msg["Message-ID"] = mail.message_id or _generate_message_id(domain)
+    if mail.reply_to:
+        msg["Reply-To"] = _sanitize_header(mail.reply_to)
+    if mail.in_reply_to:
+        msg["In-Reply-To"] = _sanitize_header(mail.in_reply_to)
+    if mail.references:
+        msg["References"] = _sanitize_header(mail.references)
+    elif mail.in_reply_to:
+        msg["References"] = _sanitize_header(mail.in_reply_to)
+    _set_body(
+        msg, mail.body, content_type="html" if mail.html else "plain",
+        html_body=mail.html_body, calendar=mail.calendar,
+    )
+    if mail.attachments:
+        _attach_files(msg, [str(a) for a in mail.attachments])
+    return msg, _recipients(list(mail.to), list(mail.cc), list(mail.bcc))
 
 
 def _from_header(address: str, name: str = "") -> str:
@@ -1247,67 +1237,6 @@ def mark_email(
         # EXPUNGE, removing mail another client flagged \Deleted (ISSUE-799).
         _uid_command(mailbox, "STORE", _single_uid(email_id), op, f"({flag})")
     return True
-
-
-def reply_to_email(
-    to_addr: str,
-    subject: str,
-    body: str,
-    config: EmailConfig | None = None,
-    from_addr: str | None = None,
-    in_reply_to: str | None = None,
-    references: str | None = None,
-    content_type: str = "plain",
-    html_body: str | None = None,
-    cc: list[str] | None = None,
-    from_name: str = "",
-    sent_folder: str = BOT_SENT_FOLDER,
-) -> str:
-    """Send a reply email with proper threading headers.
-
-    ``cc`` makes it a reply-all: the addresses go on the Cc line, and SMTP
-    takes the envelope recipients from To and Cc.
-
-    ``html_body`` behaves as in :func:`send_email` — non-empty makes the reply
-    ``multipart/alternative`` with ``body`` as the plain-text fallback.
-
-    Returns the generated Message-ID.
-    """
-    if config is None:
-        raise ValueError("config is required")
-
-    # Build reply subject
-    reply_subject = subject
-    if not reply_subject.lower().startswith("re:"):
-        reply_subject = f"Re: {reply_subject}"
-    reply_subject = _sanitize_header(reply_subject)
-
-    from_address = from_addr or config.bot_email
-    domain = from_address.split("@")[-1] if "@" in from_address else "localhost"
-
-    message_id = _generate_message_id(domain)
-    msg = EmailMessage()
-    msg["To"] = to_addr
-    if cc:
-        msg["Cc"] = ", ".join(cc)
-    msg["Subject"] = reply_subject
-    msg["From"] = _from_header(from_address, from_name)
-    msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = message_id
-
-    # Threading headers (sanitize to strip folded newlines from original email)
-    if in_reply_to:
-        msg["In-Reply-To"] = _sanitize_header(in_reply_to)
-    if references:
-        msg["References"] = _sanitize_header(references)
-    elif in_reply_to:
-        # If no references but we have in_reply_to, use that as references
-        msg["References"] = _sanitize_header(in_reply_to)
-
-    _set_body(msg, body, content_type=content_type, html_body=html_body)
-
-    _send_smtp(msg, config, sent_folder=sent_folder)
-    return message_id
 
 
 # Socket timeout for SMTP. Without one the constructors inherit the global
@@ -1900,6 +1829,9 @@ def _config_from_env() -> EmailConfig:
 # wrote. There is no implicit default: a bare verb is the bot box or an error.
 
 BOT_SLUG = "bot"
+# The user's Google connection, read through the Gmail API. Resolved live from
+# the grant each time: no `mail_accounts` row, so the slug is reserved there.
+GMAIL_SLUG = "gmail"
 
 # The verbs' closed refusal set. `reason` in the error envelope is always one
 # of these, or of `mail_connect.ERROR_REASONS`.
@@ -1908,6 +1840,11 @@ ACCOUNT_REASONS = (
     "scope_not_applicable", "permission_denied", "not_supported_for_account",
     "password_missing", "account_channel_unavailable", "not_owner_turn",
     "mail_accounts_disabled", "folder_not_found", "folder_not_supported",
+    "gmail_not_connected", "gmail_not_granted_to_task", "gmail_read_only",
+    "reconnect_needed",
+    # A Gmail call that failed (`mail.gmail_api.GmailError`, its `reconnect`
+    # read as `reconnect_needed`).
+    "gmail_refused", "not_found", "message_too_large", "gmail_unavailable",
 )
 
 # The channel's refusals that are the channel's own business rather than the
@@ -1915,11 +1852,12 @@ ACCOUNT_REASONS = (
 # can do nothing different about any of them.
 _CHANNEL_FAULTS = frozenset({
     "skill_not_permitted", "invalid_credential_request", "mail_account_error",
+    "gmail_token_error",
 })
 
 @dataclass
 class Account:
-    """The mailbox a verb reads: the bot box, or one the user connected."""
+    """The mailbox a verb reads: the bot box, one the user connected, or Gmail."""
     slug: str
     label: str
     is_bot: bool
@@ -1928,8 +1866,10 @@ class Account:
     sent_folder: str           # "" = no copy
     from_address: str
     from_name: str
-    config: EmailConfig
+    config: EmailConfig | None  # None for Gmail, which is no IMAP server
     account_id: int | None = None  # the `mail_accounts` id; None for the bot box
+    backend: str = "imap"      # "smtp" (bot box) | "imap" (a row) | "gmail_api"
+    gmail_token: str | None = field(default=None, repr=False)  # gmail_api only
 
 
 class ArgumentError(ValueError):
@@ -1981,6 +1921,8 @@ def _effective_permission(row, app_config) -> str:
 def _shown_slug(slug: str) -> str:
     """``slug`` if it is one, so model input is not echoed in an error as-is."""
     from ...mail.accounts import MailAccountError, validate_slug
+    if slug == GMAIL_SLUG:
+        return slug
     try:
         return validate_slug(slug)
     except MailAccountError:
@@ -2014,8 +1956,10 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
         return Account(
             slug=BOT_SLUG, label="Bot mailbox", is_bot=True, permission="read_send",
             default_folder=_DEFAULT_FOLDER, sent_folder=BOT_SENT_FOLDER,
-            from_address=bot.bot_email, from_name="", config=bot,
+            from_address=bot.bot_email, from_name="", config=bot, backend="smtp",
         )
+    if slug == GMAIL_SLUG:
+        return _resolve_gmail(purpose=purpose, changes=changes)
 
     user_id = _user_id()
     app_config = _account_settings()
@@ -2063,6 +2007,116 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
         from_address=row.from_address, from_name=row.from_name, config=config,
         account_id=row.id,
     )
+
+
+def _gmail_access(app_config, user_id: str):
+    from ... import db
+    from ...mail import gmail_api
+    if not getattr(app_config.google_workspace, "enabled", False):
+        return None
+    with db.get_db(app_config.db_path) as conn:
+        return gmail_api.gmail_access(conn, app_config, user_id)
+
+
+def _resolve_gmail(*, purpose: str, changes: bool) -> Account:
+    """The Gmail account, with a token minted over the private channel.
+
+    Refused here first, from the grant, so a verb the grant cannot serve asks
+    the channel for nothing; the channel checks everything again and also
+    asks whether this turn and this task may reach Gmail. A change that is not
+    a send (``mark``, ``delete``) asks for a ``send`` token, since the daemon
+    gives one only on a read-and-write grant. `[mail_accounts]` does not apply:
+    the Google scope ceiling is the operator's control here.
+    """
+    access = _gmail_access(_account_settings(), _user_id())
+    if access is None:
+        raise AccountError("gmail_not_connected", _GMAIL_MESSAGES["gmail_not_connected"], GMAIL_SLUG)
+    if access.refused:
+        raise AccountError("reconnect_needed", _GMAIL_MESSAGES["reconnect_needed"], GMAIL_SLUG)
+    changing = purpose == "send" or changes
+    if changing and access.level != "full":
+        raise AccountError("gmail_read_only", _GMAIL_MESSAGES["gmail_read_only"], GMAIL_SLUG)
+    token = _fetch_gmail_token("send" if changing else "read")
+    return Account(
+        slug=GMAIL_SLUG, label="Gmail", is_bot=False, permission=access.permission,
+        default_folder=_DEFAULT_FOLDER, sent_folder="", from_address="", from_name="",
+        config=None, backend="gmail_api", gmail_token=token,
+    )
+
+
+_GMAIL_MESSAGES = {
+    "account_channel_unavailable": (
+        "Gmail can only be reached from a task's own skill call, through the "
+        "skill proxy. It is not reachable here."
+    ),
+    "not_owner_turn": (
+        "Gmail cannot be reached on this turn: the message being answered was "
+        "not written by the account's owner."
+    ),
+    "gmail_not_connected": (
+        "Gmail is not connected. The user can connect Google with Gmail access "
+        "under Settings > Connections."
+    ),
+    "gmail_not_granted_to_task": (
+        "Google Workspace is not available to this task, so Gmail cannot be "
+        "reached from it."
+    ),
+    "gmail_read_only": (
+        "Gmail is connected read-only. The user can allow Gmail read and write "
+        "under Settings > Connections."
+    ),
+    "reconnect_needed": (
+        "Google refused the stored connection. The user can reconnect Google "
+        "under Settings > Connections."
+    ),
+    "gmail_refused": (
+        "Gmail refused the request. The user's Google connection may not allow "
+        "it; they can check it under Settings > Connections."
+    ),
+    "not_found": "Gmail has no message or attachment with that id.",
+    "message_too_large": "The message is over Gmail's 35 MB limit.",
+    "gmail_unavailable": "Gmail did not answer. Try again later.",
+}
+
+# `GmailError.reason` as the verbs' reason; `reconnect` is the account's
+# `reconnect_needed`, so the model meets one name for one condition.
+_GMAIL_ERROR_REASONS = {
+    "reconnect": "reconnect_needed",
+    "gmail_refused": "gmail_refused",
+    "not_found": "not_found",
+    "message_too_large": "message_too_large",
+    "gmail_unavailable": "gmail_unavailable",
+}
+
+
+def _fetch_gmail_token(purpose: str) -> str:
+    """A Gmail token from the private channel, or `AccountError`."""
+    try:
+        return credential_shim.fetch_gmail_token(
+            purpose, credential_fd=os.environ.get("ISTOTA_CRED_FD"),
+        )
+    except credential_shim.ProxyError as e:
+        reason = str(e)
+    if reason in _CHANNEL_FAULTS:
+        logger.warning("email accounts: channel refused a Gmail token: %s", reason)
+    if reason not in _GMAIL_MESSAGES:
+        reason = "account_channel_unavailable"
+    raise AccountError(reason, _GMAIL_MESSAGES[reason], GMAIL_SLUG)
+
+
+def _refuse_gmail(args, verb: str, hint: str = "") -> None:
+    """Refuse ``--account gmail`` for a verb with no Gmail arm, before any token is minted."""
+    if _account_arg(args) == GMAIL_SLUG:
+        raise AccountError(
+            "not_supported_for_account",
+            f"'{verb}' does not work on the Gmail account.{hint}", GMAIL_SLUG,
+        )
+
+
+_GMAIL_SEARCH_HINT = (
+    " Use `email search --account gmail` with a Gmail query such as "
+    "`from:news@example.com newer_than:7d`."
+)
 
 
 def account_email_config(row, login: dict, *, private_hosts, readonly: bool) -> EmailConfig:
@@ -2255,6 +2309,11 @@ def _exception_envelope(exc: BaseException, args) -> dict:
         return error_envelope(str(exc), reason=exc.reason, account=exc.account)
     if isinstance(exc, ArgumentError):
         return error_envelope(str(exc))
+    from ...mail.gmail_api import GmailError
+    if isinstance(exc, GmailError):
+        reason = _GMAIL_ERROR_REASONS.get(exc.reason, "gmail_unavailable")
+        logger.warning("email: gmail failed: %s (status %s)", reason, exc.status)
+        return error_envelope(_GMAIL_MESSAGES[reason], reason=reason, account=GMAIL_SLUG)
     account = getattr(args, "resolved_account", None)
     if isinstance(account, Account) and not account.is_bot:
         folder_error = None
@@ -2554,9 +2613,276 @@ def _listing(account: Account, folder: str, scope: str | None, envelopes) -> dic
     return result
 
 
+# --- The Gmail account's read arm -------------------------------------------
+#
+# The IMAP arm's envelopes, built from Gmail's REST answers (`mail.gmail_api`).
+# A Gmail message id is global, so `--folder` is a label filter on `list` and
+# `search` and nothing else reads it.
+
+def _gmail_parts_fields(depth: int) -> str:
+    fields = "filename,mimeType"
+    for _ in range(depth):
+        fields = f"filename,mimeType,parts({fields})"
+    return fields
+
+
+# What `list` asks of each message: headers and the parts tree's filenames,
+# which say whether it has attachments, and no body.
+_GMAIL_LIST_FIELDS = (
+    "id,threadId,labelIds,snippet,internalDate,"
+    f"payload(headers,{_gmail_parts_fields(4)})"
+)
+# Gmail's ceiling on one page of `messages.list`.
+_GMAIL_MAX_PAGE = 500
+
+
+def _is_gmail_account(account: Account) -> bool:
+    return account.backend == "gmail_api"
+
+
+def _gmail_headers(message: dict) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for header in (message.get("payload") or {}).get("headers") or []:
+        if not isinstance(header, dict):
+            continue
+        name, value = header.get("name"), header.get("value")
+        if isinstance(name, str) and isinstance(value, str):
+            found.setdefault(name.lower(), []).append(value)
+    return found
+
+
+def _gmail_header(headers: dict[str, list[str]], name: str) -> str | None:
+    values = headers.get(name)
+    return values[0] if values else None
+
+
+def _gmail_id_header(headers: dict[str, list[str]], name: str) -> str | None:
+    """A message-identifier header on one line, as `_decoded_header_str` gives it."""
+    value = _gmail_header(headers, name)
+    return " ".join(value.split()) if value else value
+
+
+def _gmail_parts(payload: dict) -> list[dict]:
+    """``payload`` and every part under it, breadth first."""
+    found: list[dict] = []
+    queue: list = [payload]
+    while queue:
+        part = queue.pop(0)
+        if not isinstance(part, dict):
+            continue
+        found.append(part)
+        queue.extend(part.get("parts") or [])
+    return found
+
+
+def _gmail_attachment_parts(message: dict) -> list[dict]:
+    return [
+        part for part in _gmail_parts(message.get("payload") or {})
+        if isinstance(part.get("filename"), str) and part["filename"]
+    ]
+
+
+def _gmail_email(message: dict) -> Email:
+    """A Gmail message (``format=full``) as the IMAP arm's `Email`."""
+    from ...mail import gmail_api
+    headers = _gmail_headers(message)
+    people = getaddresses(headers.get("from", [])[:1])
+    to_people = getaddresses(headers.get("to", []))
+    cc_people = getaddresses(headers.get("cc", []))
+    display_names: dict[str, str] = {}
+    for name, address in people + to_people + cc_people:
+        if name and address:
+            display_names.setdefault(address.lower(), name)
+    sender = people[0][1] if people and people[0][1] else "unknown"
+    attachment_parts = _gmail_attachment_parts(message)
+    plain, html_body = gmail_api.message_bodies(message.get("payload") or {})
+    thread_id = message.get("threadId")
+    return Email(
+        id=str(message.get("id") or ""),
+        subject=_gmail_header(headers, "subject") or "(no subject)",
+        sender=sender,
+        date=_gmail_header(headers, "date") or "",
+        body=plain or html_body,
+        attachments=[part["filename"] for part in attachment_parts],
+        message_id=_gmail_id_header(headers, "message-id"),
+        references=_gmail_id_header(headers, "references"),
+        to=tuple(address for _, address in to_people if address),
+        cc=tuple(address for _, address in cc_people if address),
+        body_text=plain,
+        body_html=html_body,
+        in_reply_to=_gmail_id_header(headers, "in-reply-to"),
+        attachment_manifest=[
+            {
+                "filename": part["filename"],
+                "size": (part.get("body") or {}).get("size"),
+                "content_type": part.get("mimeType"),
+            }
+            for part in attachment_parts
+        ],
+        display_names=display_names,
+        thread_id=thread_id if isinstance(thread_id, str) else None,
+    )
+
+
+def _gmail_envelope(message: dict) -> EmailEnvelope:
+    email = _gmail_email(message)
+    labels = message.get("labelIds") or []
+    snippet = message.get("snippet")
+    snippet = " ".join(_html_unescape(snippet).split()) if isinstance(snippet, str) else ""
+    return EmailEnvelope(
+        id=email.id,
+        subject=email.subject,
+        sender=email.sender,
+        date=email.date,
+        is_read="UNREAD" not in labels,
+        snippet=snippet[:200],
+        has_attachments=bool(email.attachment_manifest),
+        to=email.to,
+        cc=email.cc,
+        references=email.references,
+        in_reply_to=email.in_reply_to,
+    )
+
+
+def _gmail_label_id(account: Account, folder: str, client) -> str:
+    """The id of the label called ``folder``, or `AccountError` naming it.
+
+    A system label's id is its name (`INBOX`, `SENT`, `STARRED`), matched
+    case-insensitively as IMAP matches `INBOX`; a user label matches exactly.
+    """
+    from ...mail import gmail_api
+    if folder.upper() == _DEFAULT_FOLDER:
+        return _DEFAULT_FOLDER
+    labels = gmail_api.list_labels(account.gmail_token, client=client).get("labels") or []
+    labels = [label for label in labels if isinstance(label, dict)]
+    for label in labels:
+        if label.get("name") == folder and isinstance(label.get("id"), str):
+            return label["id"]
+    for label in labels:
+        name = label.get("name")
+        if (label.get("type") == "system" and isinstance(name, str)
+                and name.upper() == folder.upper() and isinstance(label.get("id"), str)):
+            return label["id"]
+    raise AccountError(
+        "folder_not_found",
+        f"Gmail has no label called {folder!r}. `email folders --account gmail` "
+        "lists what it has.", GMAIL_SLUG,
+    )
+
+
+def _gmail_list(account: Account, folder: str | None, *, q: str, limit: int) -> list[EmailEnvelope]:
+    """Envelopes for the messages ``q`` matches under the label ``folder``.
+
+    A message removed between the listing and its own read is left out.
+    """
+    from ...mail import gmail_api
+    page = max(1, min(int(limit or 20), _GMAIL_MAX_PAGE))
+    envelopes: list[EmailEnvelope] = []
+    with gmail_api.new_client() as client:
+        label_ids = [_gmail_label_id(account, folder, client)] if folder else []
+        listed = gmail_api.list_messages(
+            account.gmail_token, q=q or None, label_ids=label_ids, max_results=page,
+            client=client,
+        )
+        for item in (listed.get("messages") or [])[:page]:
+            message_id = item.get("id") if isinstance(item, dict) else None
+            if not isinstance(message_id, str):
+                continue
+            try:
+                message = gmail_api.get_message(
+                    account.gmail_token, message_id, format="full",
+                    fields=_GMAIL_LIST_FIELDS, client=client,
+                )
+            except gmail_api.GmailError as e:
+                if e.reason == "not_found":
+                    continue
+                raise
+            envelopes.append(_gmail_envelope(message))
+    return envelopes
+
+
+def _gmail_list_query(args) -> str:
+    """`list`'s `--since`, `--from` and `--unread` as a Gmail query."""
+    terms = []
+    since = _parse_since(getattr(args, "since", None))
+    if since:
+        terms.append(f"after:{since.strftime('%Y/%m/%d')}")
+    from_addr = getattr(args, "from_addr", None)
+    if from_addr:
+        terms.append('from:"' + from_addr.replace('"', "") + '"')
+    if getattr(args, "unread", False):
+        terms.append("is:unread")
+    return " ".join(terms)
+
+
+def _gmail_message(account: Account, email_id) -> tuple[dict | None, dict | None]:
+    """One Gmail message, ``format=full``: ``(message, None)`` or ``(None, envelope)``."""
+    from ...mail import gmail_api
+    try:
+        message = gmail_api.get_message(account.gmail_token, email_id, format="full")
+    except gmail_api.GmailError as e:
+        if e.reason == "not_found":
+            return None, {"status": "not_found", "id": email_id, "account": account.slug}
+        raise
+    return message, None
+
+
+def _gmail_thread(account: Account, email_id) -> tuple[list[Email] | None, dict | None]:
+    """The messages of ``email_id``'s thread, as Gmail groups them."""
+    from ...mail import gmail_api
+    try:
+        found = gmail_api.get_message(account.gmail_token, email_id, format="minimal")
+    except gmail_api.GmailError as e:
+        if e.reason == "not_found":
+            return None, {"status": "not_found", "id": email_id, "account": account.slug}
+        raise
+    thread = gmail_api.get_thread(account.gmail_token, found.get("threadId"), format="full")
+    return [_gmail_email(m) for m in thread.get("messages") or [] if isinstance(m, dict)], None
+
+
+def _gmail_download(account: Account, message: dict, dest: Path, *, max_count) -> list[Path]:
+    """Save ``message``'s attachments under ``dest``, fetching each one as it is written."""
+    from ...mail import gmail_api
+    email_id = str(message.get("id") or "")
+    mkdir_resolved(dest)
+    with gmail_api.new_client() as client:
+        def payload_of(part: dict):
+            body = part.get("body") or {}
+            attachment_id = body.get("attachmentId")
+            if attachment_id:
+                answer = gmail_api.get_attachment(
+                    account.gmail_token, email_id, attachment_id, client=client,
+                )
+                return gmail_api.b64url_bytes(answer.get("data") or "")
+            return gmail_api.b64url_bytes(body.get("data") or "")
+
+        parts = [
+            (part["filename"], lambda part=part: payload_of(part))
+            for part in _gmail_attachment_parts(message)
+        ]
+        saved, _ = _save_attachments(
+            parts, dest, email_id, max_total_bytes=None, max_count=max_count,
+        )
+    return saved
+
+
+def _gmail_id_error(email_id) -> dict | None:
+    from ...mail.gmail_api import GMAIL_ID
+    if isinstance(email_id, str) and GMAIL_ID.fullmatch(email_id):
+        return None
+    return {
+        "status": "error",
+        "error": "give one Gmail message id, as `email list --account gmail` shows it",
+        "account": GMAIL_SLUG,
+    }
+
+
 def cmd_list(args):
     """List mailbox envelopes, scoped, with snippet + has_attachments."""
     account, scope, folder = _reading(args)
+    if _is_gmail_account(account):
+        envelopes = _gmail_list(account, folder, q=_gmail_list_query(args), limit=args.limit)
+        return _listing(account, folder, None, envelopes)
 
     crit_terms: dict = {}
     since = _parse_since(getattr(args, "since", None))
@@ -2628,6 +2954,9 @@ def _read_one(account: Account, scope: str, folder: str, email_id):
     The bot box checks the message is in scope; a connected account's mail is
     all the user's.
     """
+    if _is_gmail_account(account):
+        message, err = _gmail_message(account, email_id)
+        return (_gmail_email(message) if message is not None else None), err
     if account.is_bot:
         app_config, user_id = _scope_context()
         email, err = _read_scoped(
@@ -2649,6 +2978,7 @@ def cmd_read(args):
     email, err = _read_one(account, scope, folder, args.id)
     if err is not None:
         return err
+    thread = {"thread_id": email.thread_id} if _is_gmail_account(account) else {}
     return {
         "status": "ok",
         "account": account.slug,
@@ -2657,6 +2987,7 @@ def cmd_read(args):
         "notice": _UNTRUSTED_NOTICE,
         "email": {
             "id": email.id,
+            **thread,
             "subject": email.subject,
             "from": email.sender,
             "to": list(email.to),
@@ -2699,6 +3030,11 @@ def cmd_search(args):
     if not (args.query or "").strip():
         raise ArgumentError("search query is required")
     account, scope, folder = _reading(args)
+    if _is_gmail_account(account):
+        # Gmail's query syntax, over the whole mailbox unless a label is named.
+        label = folder if getattr(args, "folder", None) is not None else None
+        envelopes = _gmail_list(account, label, q=args.query, limit=args.limit)
+        return _listing(account, label, None, envelopes)
     envelopes = search_emails(
         args.query, folder=folder, limit=args.limit, config=account.config,
     )
@@ -2756,6 +3092,11 @@ def _thread_members(root: Email, candidates: list[Email]) -> list[Email]:
 def cmd_thread(args):
     """Return a message's reply chain in order, scoped."""
     account, scope, folder = _reading(args)
+    if _is_gmail_account(account):
+        members, err = _gmail_thread(account, args.id)
+        if err is not None:
+            return err
+        return _thread_envelope(account, folder, members)
     root, err = _read_one(account, scope, folder, args.id)
     if err is not None:
         return err
@@ -2777,6 +3118,10 @@ def cmd_thread(args):
                 if owner_in_scope(resolve_email_owner(app_config, conn, m), scope, user_id)
             ]
 
+    return _thread_envelope(account, folder, members)
+
+
+def _thread_envelope(account: Account, folder: str, members: list[Email]) -> dict:
     return {
         "status": "ok",
         "account": account.slug,
@@ -2814,7 +3159,12 @@ def cmd_attachments(args):
     available to the model in the turn that asked.
     """
     account, scope, folder = _reading(args)
-    email, err = _read_one(account, scope, folder, args.id)
+    gmail_message = None
+    if _is_gmail_account(account):
+        gmail_message, err = _gmail_message(account, args.id)
+        email = _gmail_email(gmail_message) if gmail_message is not None else None
+    else:
+        email, err = _read_one(account, scope, folder, args.id)
     if err is not None:
         return err
 
@@ -2824,10 +3174,13 @@ def cmd_attachments(args):
     max_count = attachment_count_cap(
         load_config(apply_db_overlays=False).scheduler.email_max_attachments,
     )
-    saved = download_attachments(
-        args.id, target_dir=dest, folder=folder, config=account.config,
-        max_count=max_count,
-    )
+    if gmail_message is not None:
+        saved = _gmail_download(account, gmail_message, dest, max_count=max_count)
+    else:
+        saved = download_attachments(
+            args.id, target_dir=dest, folder=folder, config=account.config,
+            max_count=max_count,
+        )
     # Matched on the leaf, since a kept name may carry a directory component
     # and the manifest carries the name as the sender spelled it.
     skipped, skipped_count = attachments_not_saved(
@@ -2867,6 +3220,7 @@ def cmd_from_senders(args):
     instead of N harness task spawns. Uses server-side SEARCH so it never
     truncates at an arbitrary head slice.
     """
+    _refuse_gmail(args, args.command, _GMAIL_SEARCH_HINT)
     senders = _split_csv(args.senders)
     if not senders:
         return {"status": "error", "error": "--senders requires at least one address"}
@@ -2910,14 +3264,25 @@ def cmd_accounts(args):
     listed = []
     if _bot_box_configured():
         listed.append({
-            "slug": BOT_SLUG, "label": "Bot mailbox", "permission": "read_send",
-            "available": True,
+            "slug": BOT_SLUG, "label": "Bot mailbox", "backend": "smtp",
+            "permission": "read_send", "available": True,
         })
     app_config = _account_settings()
-    for row in _users_accounts(app_config, _user_id()):
+    user_id = _user_id()
+    gmail = _gmail_access(app_config, user_id)
+    if gmail is not None:
+        entry = {
+            "slug": GMAIL_SLUG, "label": "Gmail", "backend": "gmail_api",
+            "permission": gmail.permission, "available": not gmail.refused,
+        }
+        if gmail.refused:
+            entry["reason"] = "reconnect_needed"
+        listed.append(entry)
+    for row in _users_accounts(app_config, user_id):
         entry = {
             "slug": row.slug,
             "label": row.label,
+            "backend": "imap",
             "permission": _effective_permission(row, app_config),
             "has_smtp": row.smtp_host is not None,
             "default_folder": row.default_folder,
@@ -2937,6 +3302,12 @@ def cmd_folders(args):
     args.resolved_account = account
     if account.is_bot:
         return {"status": "ok", "account": account.slug, "folders": [_DEFAULT_FOLDER]}
+    if _is_gmail_account(account):
+        from ...mail import gmail_api
+        labels = gmail_api.list_labels(account.gmail_token).get("labels") or []
+        names = [label["name"] for label in labels
+                 if isinstance(label, dict) and isinstance(label.get("name"), str)]
+        return {"status": "ok", "account": account.slug, "folders": names}
     with imap_session(account.config) as mailbox:
         names = [info.name for info in mailbox.folder.list()]
     return {"status": "ok", "account": account.slug, "folders": names}
@@ -3124,26 +3495,22 @@ def _read_body(args) -> str:
     return body
 
 
-def _reply_subject(subject: str) -> str:
-    reply_subject = subject or ""
-    if not reply_subject.lower().startswith("re:"):
-        reply_subject = f"Re: {reply_subject}"
-    return _sanitize_header(reply_subject)
+def reply_subject(subject: str) -> str:
+    """The subject of a reply: ``Re:`` added once, never twice."""
+    subject = subject or ""
+    if not subject.lower().startswith("re:"):
+        subject = f"Re: {subject}"
+    return _sanitize_header(subject)
 
 
 # --- Outbound approval gate -----------------------------------------------
 #
-# The one place every outward verb funnels through. It lives here rather than in
-# the skill proxy (which would need to parse per-skill argv to find recipients,
-# putting email knowledge in a generic dispatcher) or the scheduler (which sees
-# the task only after SMTP has already run). This module runs host-side under
-# the proxy, outside the sandbox, so the model cannot reach around it.
-#
-# It is deliberately **not** in `send_email` itself. That function is also the
-# send path for briefing delivery and for `outbound_drafts.release` — gating it
-# would hold every briefing and re-hold every approval the user just granted,
-# forever. The gate belongs to the *verbs the model invokes*, which is what
-# `send`, `reply` and `reply-all` are.
+# `send`, `reply`, `reply-all` and `forward` hand their mail to
+# `mail.send.deliver` with origin `user`, which runs the approval policy,
+# writes the draft on a hold and otherwise sends. What stays here is what only the CLI has: the identity and
+# task from its environment, and the envelope the model reads back. This module
+# runs host-side under the proxy, outside the sandbox, so the model cannot
+# reach around it.
 #
 # There is no `--confirmed` escape. A self-supplied flag is not a gate; the
 # failure being fixed is a model talking itself past a rule under third-party
@@ -3161,7 +3528,7 @@ def _gate_error(message: str) -> dict:
     }
 
 
-def _task_context(conn, user_id: str) -> tuple[int | None, str | None, str | None]:
+def _task_context(app_config, user_id: str) -> tuple[int | None, str | None, str | None]:
     """``(task_id, room_token, origin_target)`` for the task making this send.
 
     ``origin_target`` is stamped onto the ``sent_emails`` row at release so a
@@ -3175,6 +3542,8 @@ def _task_context(conn, user_id: str) -> tuple[int | None, str | None, str | Non
     same rule `_record_sent_email_direct` follows. A disagreement means the env
     is not describing this task, so we attribute the draft to nobody rather than
     to someone else's conversation.
+
+    Opens the database only when the env names a task.
     """
     raw = os.environ.get("ISTOTA_TASK_ID", "").strip()
     if not raw.isdecimal():
@@ -3182,16 +3551,17 @@ def _task_context(conn, user_id: str) -> tuple[int | None, str | None, str | Non
     from ... import db
     from ...transport import routing
 
-    task = db.get_task(conn, int(raw))
-    if task is None:
-        return None, None, None
-    if task.user_id != user_id:
-        logger.warning(
-            "outbound gate: task %s belongs to another user; holding the draft "
-            "unattributed", raw,
-        )
-        return None, None, None
-    origin = routing.origin_descriptor(task, conn)
+    with db.get_db(app_config.db_path) as conn:
+        task = db.get_task(conn, int(raw))
+        if task is None:
+            return None, None, None
+        if task.user_id != user_id:
+            logger.warning(
+                "outbound gate: task %s belongs to another user; holding the draft "
+                "unattributed", raw,
+            )
+            return None, None, None
+        origin = routing.origin_descriptor(task, conn)
     room = origin[len("room:"):] if origin and origin.startswith("room:") else None
     return task.id, room, origin
 
@@ -3258,240 +3628,130 @@ def _held_message(reason: str, held: list[str]) -> str:
     )
 
 
-def _unholdable_attachments(paths: list[str]) -> list[str]:
-    """Which of `paths` a released draft would refuse. Usually none.
+def _outbound_gate(result) -> dict:
+    """The envelope for a mail `deliver` held or refused.
 
-    `outbound_drafts._confined_attachment` confines a released attachment to
-    `{mount}/Users/{uid}` and nothing else, on a durability argument rather
-    than a sharing one: a pending draft is designed to sit indefinitely and
-    the task's temp directory does not survive that long. The `EGRESS` stamp
-    on `--attach` admits that directory, so the two sets differ by exactly
-    one root and this is where the difference is caught.
-
-    It is deliberately *not* a second copy of the release-time check. That one
-    re-resolves at release because the workspace stays writable in between and
-    a path validated hours ago can be swapped; this one only asks whether the
-    path is somewhere that will still exist, so that the refusal arrives in
-    the turn that asked instead of landing on the user who approved the draft.
-
-    Returns `[]` when no workspace root resolves at all, which is the same
-    posture `_confined_attachment` takes from the other direction: it raises
-    there rather than being second-guessed here, and refusing every hold on a
-    deployment this CLI cannot introspect would be worse than letting the
-    release be the judge.
-    """
-    root = user_workspace_root()
-    if root is None:
-        return []
-    return [
-        path for path in paths
-        if not path_under_roots(Path(path).resolve(), [root])
-    ]
-
-
-def _outbound_gate(
-    *,
-    to: list[str],
-    cc: list[str],
-    bcc: list[str],
-    subject: str,
-    body: str,
-    html: bool,
-    attachments: list[str],
-    reply_to: str | None = None,
-    in_reply_to: str | None = None,
-    references: str | None = None,
-    account_id: int | None = None,
-) -> tuple[dict | None, list[str]]:
-    """``(None, attachment_paths)`` to send, else ``(envelope, [])``.
-
-    ``account_id`` is the connected account a held draft goes out through on
-    release, ``None`` for the bot box. The policy is the same either way: it
-    looks at the recipients, not at the From address.
-
-    A hold is a **successful** outcome (`status: "held"`, exit 0) — the verb did
+    A hold is a **successful** outcome (`status: "held"`, exit 0): the verb did
     what it was asked, and a non-zero exit invites the model to retry with
-    different arguments. A gate that could not run returns `status: "error"`
-    and exits non-zero, which is the one case where these verbs fail.
-
-    The second element carries the attachment paths back to the caller, which
-    attaches those. Since ISSUE-447 they arrive already resolved: `--attach` is
-    declared `EGRESS` on the parser and `parse_and_resolve` rewrites the value
-    on the namespace, so there is no unresolved original left anywhere for a
-    caller to re-open. The element stays on the return rather than the callers
-    reading `args.attach` directly, because a hold has to carry the same list
-    into the draft and one source for it is what keeps the two in step. Held
-    and direct do not answer *identically*, and the one root they differ by is
-    named at the hold below.
+    different arguments. A refusal returns `status: "error"` and exits
+    non-zero, which is the one case where these verbs fail.
     """
-    from istota import db
-    from istota.mail import drafts
-    from istota.notifications.resolvers import outbound_draft as draft_source
-    from istota.mail.outbound_policy import effective_policy, recipients_require_hold
+    from istota.mail.send import Held
+
+    if isinstance(result, Held):
+        held = list(result.held_recipients)
+        return {
+            "status": "held",
+            "needs_confirmation": True,
+            "draft_id": result.draft_id,
+            "reason": result.reason,
+            "held_recipients": held,
+            "message": _held_message(result.reason, held),
+        }
+    if result.reason == EGRESS_LIMITED_REASON:
+        return error_envelope(result.message, reason=EGRESS_LIMITED_REASON)
+    return _gate_error(result.message)
+
+
+def _deliver_user_mail(sender, mail: OutboundMail):
+    """Send ``mail`` through the seam as the user's own; ``Sent`` or an envelope.
+
+    The envelope is a hold or a refusal, from :func:`_outbound_gate`. A
+    backend's exception propagates, for `_exception_envelope` to classify.
+
+    The policy is read here once before the seam reads it again, so that `off`
+    opens no database: the task context is looked up only when a hold could
+    need it. Opening first made an unreachable or merely busy database fail a
+    send on an instance that had switched the gate off.
+    """
+    from istota.mail import send as mail_send
+    from istota.mail.outbound_policy import effective_policy
 
     user_id = os.environ.get("ISTOTA_USER_ID", "").strip()
     if not user_id:
         # No identity, no policy. The verb is reachable from an operator shell
         # this way, and refusing there is the right trade: an unattributed send
         # is exactly the one nothing would have held.
-        return _gate_error("ISTOTA_USER_ID is not set, so no approval policy applies"), []
-
-    # Already resolved, and already narrowed to what the user owns: the
-    # `EGRESS` stamp on `--attach` did both at parse time, under every policy
-    # and before this gate could be switched off. That the scoping is not
-    # reachable-around by setting the policy to `off` used to be a property of
-    # where the call sat in this function; it is now a property of the verb.
-    send_paths = list(attachments)
+        return _gate_error("ISTOTA_USER_ID is not set, so no approval policy applies")
 
     try:
         from ...config import load_config
         app_config = load_config()
     except Exception as e:  # noqa: BLE001 — any load failure is a refusal
-        return _gate_error(f"the configuration could not be loaded ({e})"), []
+        return _gate_error(f"the configuration could not be loaded ({e})")
 
-    if egress_limited():
-        from ...mail.ownership import is_bot_address
-
-        recipients = [e for e in (*to, *cc, *bcc) if isinstance(e, str)]
-        if any(is_bot_address(app_config, addr) for _, addr in getaddresses(recipients)):
-            # From a connected account this comes back as the user's own attended
-            # turn, at full reach with open egress. Refused, not held: approving a
-            # draft reads as sending a mail, not as granting that.
-            return error_envelope(
-                limited_refusal("Mail to this assistant's own address"),
-                reason=EGRESS_LIMITED_REASON,
-            ), []
-
-    # Resolved before the connection is opened, so `off` costs no database at
-    # all. Opening first made an unreachable or merely busy DB fail a send on an
-    # instance that had deliberately switched the gate off — a path that never
-    # touched the framework DB before this feature existed.
-    if effective_policy(app_config, user_id) == "off":
-        return None, send_paths
-
-    entries = [*to, *cc, *bcc]
+    limited = egress_limited()
+    task_id = room_token = origin_target = None
     try:
-        with db.get_db(app_config.db_path) as conn:
-            reason = recipients_require_hold(app_config, conn, user_id, entries)
-            if reason is None:
-                return None, send_paths
-
-            # Which entries failed, re-asking the same predicate one at a time
-            # rather than reimplementing it. Named because the model has to tell
-            # the user *who* the message is waiting on.
-            held = [
-                e for e in entries
-                if isinstance(e, str)
-                and recipients_require_hold(app_config, conn, user_id, [e])
-            ]
-            # `EGRESS` scoped the list at parse, under every policy and
-            # before this gate could be switched off — that is what brought
-            # the held and direct paths together, and what `_holdable_
-            # attachments` used to do on this branch alone.
-            #
-            # **A hold asks one more question, and it is a different rule
-            # rather than a leftover of that one.** `EGRESS` admits the
-            # task's own temp directory, because what it excludes is material
-            # *other people* put there. A draft is released hours later, by
-            # which time the scheduler has swept that directory — so
-            # `outbound_drafts._confined_attachment` re-checks against
-            # `{mount}/Users/{uid}` alone, and a path this branch let through
-            # would be a draft the user approves and that then fails at
-            # release, returns to `pending`, and is nagged about for as long
-            # as it sits there. Refused here instead, in the turn that asked,
-            # where the model can copy the file into the workspace and retry.
-            unholdable = _unholdable_attachments(send_paths)
-            if unholdable:
-                return _gate_error(
-                    "a held message is sent after this task is over, when its "
-                    "temp directory is gone, so an attachment has to be in the "
-                    "user's own workspace: "
-                    + ", ".join(Path(p).name for p in unholdable)
-                    + ". Copy it into the workspace and attach the copy."
-                ), []
-            paths = send_paths
-            task_id, room_token, origin_target = _task_context(conn, user_id)
-            draft_id = drafts.hold(
-                conn,
-                user_id=user_id,
-                task_id=task_id,
-                room_token=room_token,
-                to_addrs=list(to),
-                cc_addrs=list(cc),
-                bcc_addrs=list(bcc),
-                subject=subject or "",
-                body=body or "",
-                html=html,
-                in_reply_to=in_reply_to,
-                references=references,
-                reply_to=reply_to,
-                attachments=paths,
-                origin_target=origin_target,
-                hold_reason=reason,
-                account_id=account_id,
-            )
-            # Written and **not** delivered. This runs in the skill proxy's
-            # short-lived child process, and `deliver_pending` fans out through
-            # Talk and ntfy — network I/O in a subprocess whose whole job is to
-            # answer one CLI verb. The user learns about the draft from the
-            # bell; the model learns about it from this function's own return
-            # value, which is the surface that matters in-turn.
-            #
-            # On the caller's connection, inside the transaction `hold` just
-            # wrote in: a second connection here would wait out the full 30s
-            # busy timeout on that write lock.
-            draft_source.write(
-                conn, user_id, draft_id=draft_id,
-                title=draft_source.title_for(to[0] if to else ""),
-                body=draft_source.delivery_body_for(
-                    subject, draft_id,
-                    draft_source.visible_recipients(to, cc, bcc),
-                    config=app_config,
-                ),
-                room_token=room_token,
-            )
-    except drafts.DraftError as e:
-        return _gate_error(f"the draft could not be stored ({e})"), []
+        if effective_policy(app_config, user_id, limited=limited) != "off":
+            task_id, room_token, origin_target = _task_context(app_config, user_id)
     except Exception as e:  # noqa: BLE001 — a gate that fails open is not a gate
         logger.warning("outbound gate: refusing to send: %s", e)
-        return _gate_error(f"the approval check could not run ({e})"), []
+        return _gate_error(f"the approval check could not run ({e})")
 
-    return {
-        "status": "held",
-        "needs_confirmation": True,
-        "draft_id": draft_id,
-        "reason": reason,
-        "held_recipients": held,
-        "message": _held_message(reason, held),
-    }, []
+    result = mail_send.deliver(
+        app_config,
+        user_id=user_id,
+        sender=sender,
+        mail=mail,
+        origin="user",
+        limited=limited,
+        task_id=task_id,
+        room_token=room_token,
+        origin_target=origin_target,
+    )
+    if isinstance(result, mail_send.Sent):
+        return result
+    return _outbound_gate(result)
 
 
-def _sender_options(account: Account, outcome: dict) -> dict:
-    """`send_email`'s From and sent-copy options for a connected account.
+def _sender_for(account: Account):
+    """The seam's `Sender` for the mailbox a verb sends from."""
+    from istota.mail.send import Sender, bot_sender
 
-    Empty for the bot box, whose From and sent folder are `send_email`'s
-    defaults. ``outcome`` collects what happened to the sent copy.
-    """
     if account.is_bot:
-        return {}
-    return {
-        "from_addr": account.from_address, "from_name": account.from_name,
-        "sent_folder": account.sent_folder, "outcome": outcome,
-    }
+        return bot_sender(account.config)
+    if _is_gmail_account(account):
+        # No From address unless a verb already asked Gmail for it; the
+        # backend asks otherwise.
+        return Sender(
+            backend="gmail_api", kind="gmail", email_config=None,
+            from_addr=account.from_address or None, gmail_token=account.gmail_token,
+        )
+    return Sender(
+        backend="smtp",
+        kind="account",
+        email_config=account.config,
+        from_addr=account.from_address,
+        from_name=account.from_name,
+        sent_folder=account.sent_folder,
+        account_id=account.account_id,
+    )
 
 
-def _sent_fields(account: Account, outcome: dict) -> dict:
+def _sent_fields(account: Account, sent) -> dict:
     """What a send from a connected account adds to its envelope.
 
     A sent-copy failure is a warning beside a delivered message, not an error.
-    The bot box's envelope keeps the shape it always had.
+    Gmail names the thread the message went into. The bot box's envelope
+    keeps the shape it always had.
     """
     if account.is_bot:
         return {}
-    sent_copy = outcome.get("sent_copy", "none")
-    if sent_copy == "failed":
+    if sent.sent_copy == "failed":
         logger.warning("email: account %s sent copy failed", account.slug)
-    return {"account": account.slug, "sent_copy": sent_copy}
+    fields = {"account": account.slug, "sent_copy": sent.sent_copy}
+    if _is_gmail_account(account):
+        fields["thread_id"] = sent.gmail_thread_id
+    return fields
+
+
+def _own_address(account: Account) -> str:
+    """The address the mailbox sends as, asked of Gmail once for the Gmail account."""
+    if _is_gmail_account(account) and not account.from_address:
+        from ...mail import gmail_api
+        account.from_address = gmail_api.account_address(account.gmail_token)
+    return account.from_address
 
 
 def _record_sent(account: Account, *args, **kwargs) -> None:
@@ -3508,44 +3768,30 @@ def cmd_send(args):
     """Send an email via CLI (with optional cc/bcc/attachments/reply-to)."""
     account = resolve_account(_account_arg(args), purpose="send")
     args.resolved_account = account
-    config = account.config
     body = _read_body(args)
     content_type = "html" if args.html else "plain"
     cc = _split_csv(getattr(args, "cc", None))
     bcc = _split_csv(getattr(args, "bcc", None))
+    # Already resolved, and narrowed to what the user owns: `--attach` is
+    # `EGRESS`, so `parse_and_resolve` rewrote the value on the namespace under
+    # every policy, before the gate could be switched off (ISSUE-447). One list
+    # goes to the seam, so a hold and a send carry the same files.
     attachments = list(getattr(args, "attach", None) or [])
 
-    held, send_paths = _outbound_gate(
-        to=[args.to],
-        cc=cc,
-        bcc=bcc,
+    mail = OutboundMail(
+        to=(args.to,),
+        cc=tuple(cc),
+        bcc=tuple(bcc),
         subject=args.subject,
         body=body,
         html=bool(args.html),
-        attachments=attachments,
-        reply_to=getattr(args, "reply_to", None),
-        account_id=account.account_id,
-    )
-    if held is not None:
-        return held
-
-    outcome: dict = {}
-    message_id = send_email(
-        to=args.to,
-        subject=args.subject,
-        body=body,
-        config=config,
-        **_sender_options(account, outcome),
-        content_type=content_type,
-        cc=cc or None,
-        bcc=bcc or None,
-        # The gate's copy of the list rather than `attachments` directly, so
-        # the held and direct branches attach the same thing. Both are already
-        # resolved — the `EGRESS` stamp rewrote the value on the namespace —
-        # so there is no unresolved original left to re-open.
-        attachments=send_paths or None,
+        attachments=tuple(Path(a) for a in attachments),
         reply_to=getattr(args, "reply_to", None),
     )
+    result = _deliver_user_mail(_sender_for(account), mail)
+    if isinstance(result, dict):
+        return result
+    message_id = result.message_id
 
     _record_sent(
         account, message_id, args.to, args.subject, cc=cc,
@@ -3560,7 +3806,7 @@ def cmd_send(args):
         "cc": cc,
         "subject": args.subject,
         "attachments": [Path(a).name for a in attachments],
-        **_sent_fields(account, outcome),
+        **_sent_fields(account, result),
     }
 
 
@@ -3581,14 +3827,36 @@ def _is_bot_address(addr: str, bot_email: str) -> bool:
     return bool(re.fullmatch(rf"{re.escape(local)}\+[^@]+@{re.escape(domain)}", addr))
 
 
+def _bot_address_check(account: Account):
+    """Whether an address is the bot's, for a reply-all from a connected account.
+
+    On the bot box `_own_address` is the bot's address already. From another
+    account a copy to the bot would come back as a new turn, and on a limited
+    task the send seam refuses the whole reply for it, so the bot is left out
+    as it is on the bot box. Its address is the config's (`mail.ownership`),
+    the predicate the seam refuses with; a config that will not load leaves
+    nothing out here and fails the send at the gate instead.
+    """
+    if account.is_bot:
+        return lambda addr: False
+    try:
+        from ...config import load_config
+        from ...mail.ownership import is_bot_address
+
+        config = load_config()
+    except Exception:  # noqa: BLE001 - the gate refuses the send itself
+        return lambda addr: False
+    return lambda addr: is_bot_address(config, addr)
+
+
 def cmd_reply(args):
     """Reply (or reply-all) to a fetched message, threaded.
 
     Scoped on the bot box. From a connected account the original is read from
-    that account and the reply goes out through it.
+    that account and the reply goes out through it; on Gmail, into the
+    original's thread.
     """
     account, scope, folder = _reading(args, purpose="send")
-    email_config = account.config
     orig, err = _read_one(account, scope, folder, args.id)
     if err is not None:
         return err
@@ -3599,54 +3867,43 @@ def cmd_reply(args):
     to_addr = orig.sender
     cc: list[str] = []
     if reply_all:
-        bot_email = email_config.bot_email or ""
+        bot_email = _own_address(account) or ""
+        is_bot = _bot_address_check(account)
         exclude = {_addr_only(orig.sender).lower()}
         for addr in list(orig.to) + list(orig.cc):
             bare = _addr_only(addr).lower()
-            if not bare or bare in exclude or _is_bot_address(bare, bot_email):
+            if not bare or bare in exclude or _is_bot_address(bare, bot_email) or is_bot(bare):
                 continue
             exclude.add(bare)
             cc.append(addr)
 
-    subject = _reply_subject(orig.subject)
+    subject = reply_subject(orig.subject)
     references = orig.references or ""
     if orig.message_id:
         references = (references + " " + orig.message_id).strip()
 
     attachments = list(getattr(args, "attach", None) or [])
-    # The gate runs *after* the threading headers are derived, so a held draft
-    # carries the snapshot from the message we already fetched. Re-deriving them
-    # at release would be a second IMAP round trip that can fail or come back
-    # different — and by then the message may have been moved or deleted.
-    held, send_paths = _outbound_gate(
-        to=[to_addr],
-        cc=cc,
-        bcc=[],
+    # The threading headers are derived before the seam is asked, so a held
+    # draft carries the snapshot from the message we already fetched.
+    # Re-deriving them at release would be a second IMAP round trip that can
+    # fail or come back different, and by then the message may have moved.
+    mail = OutboundMail(
+        to=(to_addr,),
+        cc=tuple(cc),
         subject=subject,
         body=body,
         html=bool(getattr(args, "html", False)),
-        attachments=attachments,
+        attachments=tuple(Path(a) for a in attachments),
         in_reply_to=orig.message_id,
         references=references or None,
-        account_id=account.account_id,
+        gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
     )
-    if held is not None:
-        return held
+    result = _deliver_user_mail(_sender_for(account), mail)
+    if isinstance(result, dict):
+        return result
+    message_id = result.message_id
 
     content_type = "html" if getattr(args, "html", False) else "plain"
-    outcome: dict = {}
-    message_id = send_email(
-        to=to_addr,
-        subject=subject,
-        body=body,
-        config=email_config,
-        **_sender_options(account, outcome),
-        content_type=content_type,
-        cc=cc or None,
-        attachments=send_paths or None,
-        in_reply_to=orig.message_id,
-        references=references or None,
-    )
     _record_sent(
         account, message_id, to_addr, subject, cc=cc, in_reply_to=orig.message_id,
         references=references or None,
@@ -3660,7 +3917,87 @@ def cmd_reply(args):
         "cc": cc,
         "subject": subject,
         "in_reply_to": orig.message_id,
-        **_sent_fields(account, outcome),
+        **_sent_fields(account, result),
+    }
+
+
+_FORWARD_PREFIX = re.compile(r"\s*fwd?:", re.IGNORECASE)
+
+
+def forward_subject(subject: str) -> str:
+    """The subject of a forward: ``Fwd:`` added once, never twice."""
+    subject = subject or ""
+    if not _FORWARD_PREFIX.match(subject):
+        subject = f"Fwd: {subject}"
+    return _sanitize_header(subject)
+
+
+def _forwarded_body(note: str | None, orig: Email) -> str:
+    """The user's note, then the original's headers and plain-text body."""
+    name = orig.display_names.get(orig.sender.lower())
+    sender = f"{name} <{orig.sender}>" if name else orig.sender
+    if orig.body_text:
+        original = orig.body_text
+    elif orig.body_html:
+        original = plain_part(orig.body_html, content_type="html")
+    else:
+        original = orig.body
+    lines = [note, ""] if note else []
+    lines += [
+        "---------- Forwarded message ---------",
+        f"From: {sender}",
+        f"Date: {orig.date}",
+        f"Subject: {orig.subject}",
+        f"To: {', '.join(orig.to)}",
+        "",
+        original or "",
+    ]
+    return "\n".join(lines)
+
+
+def cmd_forward(args):
+    """Forward a message as a new one, held like any send.
+
+    No threading headers: a forward starts a conversation. On Gmail it is
+    filed in the original's thread. The original's attachments are not copied:
+    the model saves them with `attachments` and passes them with `--attach`,
+    so a held forward's files are in the workspace, where release can reach
+    them.
+    """
+    account, scope, folder = _reading(args, purpose="send")
+    orig, err = _read_one(account, scope, folder, args.id)
+    if err is not None:
+        return err
+
+    cc = _split_csv(getattr(args, "cc", None))
+    bcc = _split_csv(getattr(args, "bcc", None))
+    attachments = list(getattr(args, "attach", None) or [])
+    subject = forward_subject(orig.subject)
+    body = _forwarded_body(getattr(args, "body", None), orig)
+    mail = OutboundMail(
+        to=(args.to,),
+        cc=tuple(cc),
+        bcc=tuple(bcc),
+        subject=subject,
+        body=body,
+        attachments=tuple(Path(a) for a in attachments),
+        gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
+    )
+    result = _deliver_user_mail(_sender_for(account), mail)
+    if isinstance(result, dict):
+        return result
+    message_id = result.message_id
+
+    _record_sent(account, message_id, args.to, subject, cc=cc, body=body)
+    return {
+        "status": "ok",
+        "message_id": message_id,
+        "to": args.to,
+        "cc": cc,
+        "subject": subject,
+        "forwarded": orig.id,
+        "attachments": [Path(a).name for a in attachments],
+        **_sent_fields(account, result),
     }
 
 
@@ -3693,6 +4030,8 @@ def _single_uid_error(email_id) -> dict | None:
 
 def cmd_mark(args):
     """Flag an email read/unread/flagged. Gated behind --confirmed."""
+    if _account_arg(args) == GMAIL_SLUG:
+        return _gmail_mark(args)
     err = _single_uid_error(args.id)
     if err is not None:
         return err
@@ -3714,7 +4053,9 @@ def cmd_mark(args):
 
 
 def cmd_delete(args):
-    """Delete an email. Gated behind --confirmed."""
+    """Delete an email, or move a Gmail one to the trash. Gated behind --confirmed."""
+    if _account_arg(args) == GMAIL_SLUG:
+        return _gmail_trash(args)
     _refuse_account(args, "delete")
     err = _single_uid_error(args.id)
     if err is not None:
@@ -3730,6 +4071,42 @@ def cmd_delete(args):
     if not ok:
         return {"status": "error", "error": f"failed to delete email {args.id}"}
     return {"status": "ok", "id": args.id, "deleted": True}
+
+
+# Gmail's labels for each `mark` action: ``(add, remove)``.
+_GMAIL_MARKS = {
+    "read": ((), ("UNREAD",)),
+    "unread": (("UNREAD",), ()),
+    "flagged": (("STARRED",), ()),
+}
+
+
+def _gmail_mark(args):
+    """`mark` on Gmail: a label change. Needs a read-and-write grant."""
+    from ...mail import gmail_api
+    err = _gmail_id_error(args.id)
+    if err is not None:
+        return err
+    if not getattr(args, "confirmed", False):
+        return _confirmation_required("mark", args.id, f"marking it {args.action}")
+    account, _, _ = _reading(args, changes=True)
+    add, remove = _GMAIL_MARKS[args.action]
+    gmail_api.modify_labels(account.gmail_token, args.id, add=add, remove=remove)
+    return {"status": "ok", "id": args.id, "action": args.action, "account": account.slug}
+
+
+def _gmail_trash(args):
+    """`delete` on Gmail moves the message to the trash: `gmail.modify` cannot delete."""
+    from ...mail import gmail_api
+    err = _gmail_id_error(args.id)
+    if err is not None:
+        return err
+    if not getattr(args, "confirmed", False):
+        return _confirmation_required("delete", args.id, "moving it to the Gmail trash")
+    account = resolve_account(GMAIL_SLUG, purpose="read", changes=True)
+    args.resolved_account = account
+    gmail_api.trash(account.gmail_token, args.id)
+    return {"status": "ok", "id": args.id, "trashed": True, "account": account.slug}
 
 
 def build_parser():
@@ -3772,27 +4149,27 @@ def build_parser():
 
     # read
     p_read = sub.add_parser("read", help="Read one email (headers, plain+html, attachments)")
-    p_read.add_argument("id", help="Email UID")
+    p_read.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
     _add_reading(p_read)
 
     p_signup = sub.add_parser("signup-inbox", help="Read filed signup mail for your own credential")
     p_signup.add_argument("--slug", required=True)
 
     # search
-    p_search = sub.add_parser("search", help="Raw IMAP SEARCH (scoped)")
-    p_search.add_argument("query", help="Raw IMAP SEARCH criteria string")
+    p_search = sub.add_parser("search", help="Raw IMAP SEARCH, or a Gmail query on --account gmail (scoped)")
+    p_search.add_argument("query", help="Raw IMAP SEARCH criteria string, or Gmail query syntax on --account gmail")
     p_search.add_argument("--limit", type=int, default=20, help="Max envelopes to return")
     _add_reading(p_search)
 
     # thread
     p_thread = sub.add_parser("thread", help="A message's reply chain, in order (scoped)")
-    p_thread.add_argument("id", help="Email UID of any message in the thread")
+    p_thread.add_argument("id", help="Email UID of any message in the thread (a Gmail message id on --account gmail)")
     p_thread.add_argument("--window", type=int, default=200, help="How many recent messages to scan")
     _add_reading(p_thread)
 
     # attachments
     p_att = sub.add_parser("attachments", help="Download an email's attachments (scoped)")
-    p_att.add_argument("id", help="Email UID")
+    p_att.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
     # `WRITE`: what lands here stays in the task's own working context — the
     # user reads it back and `/chat/files` serves it — so this is the task's
     # roots less the read-only ones, not the narrower `EGRESS` pair.
@@ -3838,7 +4215,7 @@ def build_parser():
     # reply / reply-all
     for verb in ("reply", "reply-all"):
         p_reply = sub.add_parser(verb, help=f"{verb.capitalize()} to a fetched message (threaded)")
-        p_reply.add_argument("id", help="Email UID to reply to")
+        p_reply.add_argument("id", help="Email UID to reply to (a Gmail message id on --account gmail)")
         p_reply.add_argument("--body", help="Reply body text")
         host_path(
             p_reply, "--body-file", mode=EGRESS,
@@ -3853,6 +4230,18 @@ def build_parser():
             p_reply.add_argument("--all", action="store_true", help="Reply to all recipients")
         _add_reading(p_reply)
 
+    p_fwd = sub.add_parser("forward", help="Forward a fetched message as a new one")
+    p_fwd.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
+    p_fwd.add_argument("--to", required=True, help="Recipient email address")
+    p_fwd.add_argument("--cc", help="Cc recipients (comma-separated)")
+    p_fwd.add_argument("--bcc", help="Bcc recipients (comma-separated; never transmitted in headers)")
+    p_fwd.add_argument("--body", help="A note above the forwarded message")
+    host_path(
+        p_fwd, "--attach", mode=EGRESS, action="append",
+        help="Attach a file from your own workspace (repeatable); the original's are not copied",
+    )
+    _add_reading(p_fwd)
+
     sub.add_parser("accounts", help="The mailboxes --account can name")
 
     p_folders = sub.add_parser("folders", help="The folders a mailbox has")
@@ -3860,15 +4249,15 @@ def build_parser():
 
     # mark (gated)
     p_mark = sub.add_parser("mark", help="Flag an email read/unread/flagged (requires --confirmed)")
-    p_mark.add_argument("id", help="Email UID")
+    p_mark.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
     p_mark.add_argument("action", choices=["read", "unread", "flagged"])
     p_mark.add_argument("--confirmed", action="store_true", help="Confirm this destructive action")
     _add_account(p_mark)
     _add_folder(p_mark)
 
     # delete (gated)
-    p_del = sub.add_parser("delete", help="Delete an email (requires --confirmed)")
-    p_del.add_argument("id", help="Email UID")
+    p_del = sub.add_parser("delete", help="Delete an email; on --account gmail, move it to Trash (requires --confirmed)")
+    p_del.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
     p_del.add_argument("--confirmed", action="store_true", help="Confirm this destructive action")
     _add_account(p_del)
 
@@ -3922,6 +4311,7 @@ def main(argv=None):
         "send": cmd_send,
         "reply": cmd_reply,
         "reply-all": cmd_reply,
+        "forward": cmd_forward,
         "mark": cmd_mark,
         "delete": cmd_delete,
         "output": cmd_output,

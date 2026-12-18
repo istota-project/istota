@@ -25,6 +25,7 @@ from istota.skills.email import Email, EmailEnvelope
 from istota.transport.email import threads
 from istota.transport.email.inbound import poll_emails
 from istota.transport.email.outbound import deliver_email_result
+from tests.support.mail_sends import capture_sends
 
 HOST = "carol"
 HOST_ADDR = "carol@test.com"
@@ -100,10 +101,9 @@ def _task(config, task_id):
 
 def _deliver(config, task_id, body="Thursday works."):
     envelope = json.dumps({"subject": "", "body": body, "format": "plain"})
-    with patch("istota.transport.email.outbound.reply_to_email",
-               return_value=f"<out-{task_id}@test.com>") as reply:
+    with capture_sends(message_id=f"<out-{task_id}@test.com>") as sent:
         assert asyncio.run(deliver_email_result(config, _task(config, task_id), envelope))
-    return reply
+    return sent
 
 
 def _drafts(config):
@@ -121,8 +121,8 @@ class TestNoAnnouncementOnEmail:
         (task_id,) = _start_thread(config)
         reply = _deliver(config, task_id)
         reply2 = _deliver(config, task_id)
-        assert reply.call_args.kwargs["body"] == "Thursday works."
-        assert reply2.call_args.kwargs["body"] == "Thursday works."
+        assert reply.mail.body == "Thursday works."
+        assert reply2.mail.body == "Thursday works."
         with db.get_db(config.db_path) as conn:
             row = conn.execute(
                 "SELECT announced_at FROM room_policy WHERE room_token = ?",
@@ -141,14 +141,14 @@ class TestTheDisclosureFooter:
     def test_every_mail_carries_it_when_on(self, config):
         config.email.thread_disclosure_footer = True
         (task_id,) = _start_thread(config)
-        first = _deliver(config, task_id).call_args.kwargs["body"]
-        second = _deliver(config, task_id).call_args.kwargs["body"]
+        first = _deliver(config, task_id).mail.body
+        second = _deliver(config, task_id).mail.body
         assert first == f"Thursday works.\n\n--\n{self.FOOTER}"
         assert second == first
         # A newcomer is Cc'd on a later message; the next mail still carries it.
         (task2,) = _poll(config, sender=HOST_ADDR, to=(BOT, ALICE), cc=(BOB, DAVE),
                          message_id="<c2@test.com>", body="Zorg, and Dave?")
-        third = _deliver(config, task2, "Dave too.").call_args.kwargs["body"]
+        third = _deliver(config, task2, "Dave too.").mail.body
         assert third == f"Dave too.\n\n--\n{self.FOOTER}"
 
     def test_the_veto_still_works_by_mail_with_the_footer_off(self, config):
@@ -288,9 +288,9 @@ class TestTheHostsOwnQuestion:
                            message_id="<c2@test.com>", body="Zorg, Thursday?",
                            auth=PASS)
         reply = _deliver(strict, task_id)
-        assert reply.call_count == 1
-        assert reply.call_args.kwargs["to_addr"] == HOST_ADDR
-        assert reply.call_args.kwargs["cc"] == [ALICE, BOB]
+        assert len(reply) == 1
+        assert reply.mail.to == (HOST_ADDR,)
+        assert reply.mail.cc == (ALICE, BOB)
         assert _drafts(strict) == 0
 
     def test_an_unauthenticated_one_is_held(self, strict):
@@ -299,7 +299,7 @@ class TestTheHostsOwnQuestion:
                            message_id="<c2@test.com>", body="Zorg, Thursday?",
                            auth=FAIL)
         reply = _deliver(strict, task_id)
-        reply.assert_not_called()
+        assert len(reply) == 0
         assert _drafts(strict) == 1
 
     def test_without_authserv_id_a_pass_is_not_trusted_to_release(self, strict):
@@ -312,7 +312,7 @@ class TestTheHostsOwnQuestion:
                            message_id="<c2@test.com>", body="Zorg, my calendar?",
                            auth=PASS)
         reply = _deliver(strict, task_id)
-        reply.assert_not_called()
+        assert len(reply) == 0
         assert _drafts(strict) == 1
 
     def test_a_statement_naming_the_bot_runs_but_is_held(self, strict):
@@ -321,7 +321,7 @@ class TestTheHostsOwnQuestion:
                            message_id="<c2@test.com>",
                            body="Hi all,\n\nZorg booked the table for 7.", auth=PASS)
         reply = _deliver(strict, task_id)
-        reply.assert_not_called()
+        assert len(reply) == 0
         assert _drafts(strict) == 1
 
     def test_a_thread_that_gained_a_recipient_since_is_held(self, strict):
@@ -335,7 +335,7 @@ class TestTheHostsOwnQuestion:
                      message_id="<a3@ext.example>", body="Adding Eve.") == []
         strict.users[HOST].trusted_email_senders = []
         reply = _deliver(strict, task_id)
-        reply.assert_not_called()
+        assert len(reply) == 0
         assert _drafts(strict) == 1
 
     def test_a_correspondents_question_is_still_held_for_the_host(self, strict):
@@ -348,7 +348,7 @@ class TestTheHostsOwnQuestion:
         # It runs as the host at full reach; the outbound gate still holds it.
         assert _task(strict, task_id).guest_participant_id is None
         reply = _deliver(strict, task_id)
-        reply.assert_not_called()
+        assert len(reply) == 0
         assert _drafts(strict) == 1
 
     def test_another_task_posting_into_the_thread_is_held(self, strict):
@@ -358,5 +358,5 @@ class TestTheHostsOwnQuestion:
             task_id = db.create_task(conn, prompt="digest", user_id=HOST,
                                      source_type="email", conversation_token=token)
         reply = _deliver(strict, task_id)
-        reply.assert_not_called()
+        assert len(reply) == 0
         assert _drafts(strict) == 1

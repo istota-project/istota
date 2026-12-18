@@ -22,7 +22,9 @@ from istota.mail.support import get_email_config
 from istota.lib.llm_json import find_fenced_block
 from istota.notifications.resolvers import outbound_draft as draft_source
 from istota.notifications.store import RaiseResult, deliver_pending
-from ...skills.email import text_part_is_markdown, plain_part, reply_to_email, send_email
+from istota.mail import send as mail_send
+from istota.mail.send import Held, OutboundMail, Refused, Sent
+from ...skills.email import text_part_is_markdown, plain_part, reply_subject
 from . import threads as email_threads
 
 # NOTE: the briefing skill's body helpers (``strip_markdown`` /
@@ -189,170 +191,112 @@ def _consume_deferred_email_output(config: "Config", task: db.Task) -> None:
         )
 
 
-def _hold_if_unapproved(
+def _send_task_mail(
     config: "Config",
     task: db.Task,
+    mail: OutboundMail,
     *,
-    to_addr: str,
-    subject: str,
-    body: str,
-    html: bool,
-    in_reply_to: str | None = None,
-    references: str | None = None,
-    cc_addrs: list[str] | None = None,
+    approved: bool = False,
     room_token: str | None = None,
-) -> tuple[bool, int | None]:
-    """``(may_send, draft_id)`` for one outbound message on the delivery leg.
+) -> Sent | Held | Refused:
+    """One task's mail from the bot box, through the send seam.
 
-    ``cc_addrs`` are checked with ``to_addr``, so a reply-all holds when any
-    recipient would; ``room_token`` names the room a held draft shows in when
-    it is not the task's own (an approved post into an email thread room).
+    Origin ``user``, at the task's own reach (`mail.send.task_is_limited`), so
+    a limited job's mail follows ``all`` here as it does in the CLI. With
+    ``approved`` (the host's own question on the thread, ISSUE-607) the mail
+    goes out as ``approved`` and nothing gates it. ``room_token`` names the
+    room a held draft shows in when it is not the task's own (an approved post
+    into an email thread room). A hold is announced before this returns; a
+    backend's exception propagates.
 
-    ``(True, None)`` sends. ``(False, id)`` was held as a draft. ``(False,
-    None)`` means the check could not run and the send is refused.
-
-    **Why the check lives here as well as in the CLI verbs.** ``_outbound_gate``
-    in the email skill covers ``send`` / ``reply``, which are the two verbs the
-    model rarely reaches for on this path. It replies with ``email output``,
-    which writes a deferred file and returns; the mail leaves later, from this
-    function, through a branch that consulted no policy at all (ISSUE-246). The
-    spec excluded ``output`` on the reasoning that its recipient had already
-    cleared the *inbound* gate, and both halves of that fail: a plain ``yes`` at
+    **Why the gate runs here as well as in the CLI verbs.** ``send``,
+    ``reply`` and ``reply-all`` reach the seam themselves, but those are the
+    verbs the model rarely reaches for on this path. It replies with ``email
+    output``, which writes a deferred file and returns; the mail leaves later,
+    from here, through a branch that once consulted no policy at all
+    (ISSUE-246). Clearing the *inbound* gate is no grant: a plain ``yes`` at
     an inbound prompt authorizes one message and writes no trust row, and a
     reply on a thread from one of its people clears the inbound gate on the
-    strength of that alone (ISSUE-234 narrowed the route to the correspondent;
-    clearing it was never a grant).
+    strength of that alone (ISSUE-234). So this covers ``email output``, a
+    hand-written deferred file, the scheduler's gap-case delivery, and any
+    future path that sends through the transport.
 
-    So this is the backstop that makes the guarantee true rather than
-    conventional. It covers ``email output``, a hand-written deferred file, the
-    scheduler's gap-case delivery, and any future path that reaches SMTP through
-    the transport. The CLI checks stay: they refuse in-turn, in words the model
-    can act on, which this one cannot do — by the time delivery runs the task has
-    already reported success.
-
-    A hold must not fail the task for that same reason, so the caller reports
-    ``True``. A check that *cannot run* is different: nothing was sent and
-    nothing was held, so there is no draft to recover from, and the caller
-    reports a genuine delivery failure. Refusing rather than sending is the
-    point — a gate that fails open on a busy database is not a gate.
+    A hold must not fail the task, since by the time delivery runs the task
+    has already reported success: callers report it as delivered. A
+    ``Refused`` is different: nothing was sent and nothing was held, so the
+    caller reports a genuine delivery failure. Refusing rather than sending is
+    the point; a gate that fails open on a busy database is not a gate.
     """
-    from istota.mail.outbound_policy import effective_policy, recipients_require_hold
-
-    # Resolved before any connection is opened, so `off` costs no database —
-    # matching the skill-side gate, where the same ordering keeps an unreachable
-    # DB from failing sends on an instance that deliberately switched this off.
-    try:
-        if effective_policy(config, task.user_id) == "off":
-            return True, None
-    except Exception as e:  # noqa: BLE001 — a policy we can't resolve is not "off"
-        logger.error(
-            "Outbound gate: could not resolve the approval policy for task %d "
-            "(%s); refusing to send", task.id, e,
-        )
-        return False, None
-
-    if config.users.get(task.user_id) is None:
-        # Every authorization source hangs off the user's config, so an
-        # unhydrated user holds all their mail. Said once here because the
-        # symptom — an approval queue filling up — reads as a policy decision
-        # rather than as the config problem it is.
-        logger.warning(
-            "Outbound gate: user %s has no config entry, so no address can be "
-            "trusted and every message will be held", task.user_id,
-        )
-
-    from istota.mail import drafts
+    from istota.mail.outbound_policy import effective_policy
     from ...transport import routing
 
-    try:
-        with db.get_db(config.db_path) as conn:
-            cc = list(cc_addrs or [])
-            reason = recipients_require_hold(
-                config, conn, task.user_id, [to_addr, *cc],
-            )
-            if reason is None:
-                return True, None
+    sender = mail_send.bot_sender(get_email_config(config))
+    if approved:
+        return mail_send.deliver(
+            config, user_id=task.user_id, sender=sender, mail=mail,
+            origin="approved", limited=False, task_id=task.id,
+        )
 
-            origin = routing.origin_descriptor(task, conn)
-            room = (
-                origin[len("room:"):]
-                if origin and origin.startswith("room:")
-                else None
+    limited = False
+    origin = room = None
+    try:
+        limited = mail_send.task_is_limited(None, config, task)
+        # The room and origin a draft is filed under are read only when the
+        # policy can hold, so `off` reads nothing more.
+        if effective_policy(config, task.user_id, limited=limited) != "off":
+            if config.users.get(task.user_id) is None:
+                # Every authorization source hangs off the user's config, so
+                # an unhydrated user holds all their mail. Said here because
+                # the symptom, an approval queue filling up, reads as a policy
+                # decision rather than as the config problem it is.
+                logger.warning(
+                    "Outbound gate: user %s has no config entry, so no address "
+                    "can be trusted and every message will be held", task.user_id,
+                )
+            with db.get_db(config.db_path) as conn:
+                origin = routing.origin_descriptor(task, conn)
+            room = room_token or (
+                origin[len("room:"):] if origin and origin.startswith("room:") else None
             )
-            if room_token:
-                room = room_token
-            try:
-                draft_id = drafts.hold(
-                    conn,
-                    user_id=task.user_id,
-                    task_id=task.id,
-                    room_token=room,
-                    to_addrs=[to_addr],
-                    cc_addrs=cc,
-                    bcc_addrs=[],
-                    subject=subject or "",
-                    body=body or "",
-                    html=html,
-                    # Snapshotted rather than re-derived: `release` sends from
-                    # the row, and the inbound message it threads onto may be
-                    # gone by the time the user answers.
-                    in_reply_to=in_reply_to,
-                    references=references,
-                    attachments=[],
-                    origin_target=origin,
-                    hold_reason=reason,
-                )
-                # The durable record, on the gate's own connection inside the
-                # transaction that just wrote the draft. Not inside
-                # `drafts.hold`: its other caller is the email skill CLI, a
-                # short-lived host-side subprocess the skill proxy spawns, and a
-                # raise there would put `send_notification`'s Talk and ntfy
-                # fan-out in that child process.
-                held_notification = draft_source.write(
-                    conn, task.user_id, draft_id=draft_id,
-                    title=draft_source.title_for(to_addr),
-                    body=draft_source.delivery_body_for(
-                        subject, draft_id,
-                        draft_source.visible_recipients([to_addr, *cc]),
-                        config=config,
-                    ),
-                    room_token=room,
-                )
-            except drafts.DraftError as e:
-                # The decision was made and only the recording failed — an
-                # unparseable recipient, most likely, since this leg's address
-                # comes from an inbound header. Logged apart from the
-                # could-not-decide case because it is deterministic: a replay
-                # fails identically, so this is a message to go and look at
-                # rather than a transient to retry.
-                logger.error(
-                    "Outbound gate: task %d's reply to %r must be held but "
-                    "could not be recorded as a draft (%s); refusing to send. "
-                    "The composed body is left in the task's deferred dir.",
-                    task.id, to_addr, e,
-                )
-                return False, None
     except Exception as e:  # noqa: BLE001 — see the docstring: never fall through
         logger.error(
             "Outbound gate: the approval check could not run for task %d (%s); "
-            "refusing to send to %s", task.id, e, to_addr,
+            "refusing to send", task.id, type(e).__name__,
         )
-        return False, None
+        return Refused(mail_send.GATE_UNAVAILABLE, f"the approval check could not run ({e})")
+
+    result = mail_send.deliver(
+        config, user_id=task.user_id, sender=sender, mail=mail, origin="user",
+        limited=limited, task_id=task.id, room_token=room, origin_target=origin,
+    )
+    if isinstance(result, Refused):
+        # A draft that could not be stored is in here too: the composed body
+        # is left in the task's deferred dir for that reason. The message is
+        # not logged, since it can quote an address.
+        logger.error(
+            "Outbound gate: task %d's mail was refused (%s); nothing was sent",
+            task.id, result.reason,
+        )
+    elif isinstance(result, Held):
+        _announce_held(config, task, result, mail)
+    return result
+
+
+def _announce_held(config: "Config", task: db.Task, held: Held, mail: OutboundMail) -> None:
+    """What the delivery leg owes the user once the seam has held a mail."""
+    from istota.mail import draft_answers
 
     logger.info(
-        "Outbound gate: held task %d's reply to %s as draft %d (%s)",
-        task.id, to_addr, draft_id, reason,
+        "Outbound gate: held task %d's mail as draft %d (%s)",
+        task.id, held.draft_id, held.reason,
     )
     _announce_hold(
-        config, task, to_addr=to_addr, subject=subject, draft_id=draft_id,
-        notification=held_notification,
+        config, task, to_addr=mail.to[0] if mail.to else "", subject=mail.subject,
+        draft_id=held.draft_id, notification=held.notification,
     )
     # After the alert, as its own note: the alert's body is copied into the
     # bell, its mirrors and ntfy, so it never carries the link.
-    from istota.mail import draft_answers
-
-    draft_answers.post_link_note(config, draft_id, origin="alert")
-    return False, draft_id
+    draft_answers.post_link_note(config, held.draft_id, origin="alert")
 
 
 def _announce_hold(
@@ -584,47 +528,39 @@ async def _send_thread_reply(
                 body = room_veto.with_email_footer(conn, config, thread_room, body)
         except Exception as e:  # noqa: BLE001 — the footer is a disclosure, not a gate
             logger.warning("Could not add the thread's disclosure footer: %s", e)
-    held_subject = subject
-    if held_subject and not held_subject.lower().startswith("re:"):
-        held_subject = f"Re: {held_subject}"
-    if approved:
-        may_send, draft_id = True, None
-    else:
-        may_send, draft_id = _hold_if_unapproved(
-            config, task,
-            to_addr=plan.to, cc_addrs=plan.cc, subject=held_subject, body=body,
-            html=content_type == "html", in_reply_to=plan.in_reply_to,
-            references=plan.references, room_token=room_token,
-        )
+    subject = reply_subject(subject)
+    mail = OutboundMail(
+        to=(plan.to,), cc=tuple(plan.cc), subject=subject, body=body,
+        html=content_type == "html", html_body=html_body,
+        in_reply_to=plan.in_reply_to, references=plan.references,
+    )
+
     def stamp(state: str, draft: int | None = None) -> None:
-        _stamp_thread_mail(config, message_id, plan, subject=held_subject,
+        _stamp_thread_mail(config, message_id, plan, subject=subject,
                            body=mailed, state=state, draft_id=draft,
                            markdown=markdown)
 
-    if not may_send:
-        if draft_id is None:
-            stamp("failed")
-            return False
-        stamp("held", draft_id)
-        _consume_deferred_email_output(config, task)
-        return True
-    _consume_deferred_email_output(config, task)
     try:
-        sent_message_id = reply_to_email(
-            to_addr=plan.to, subject=subject, body=body,
-            config=get_email_config(config), from_addr=config.email.bot_email,
-            in_reply_to=plan.in_reply_to, references=plan.references,
-            content_type=content_type, html_body=html_body, cc=plan.cc,
+        result = _send_task_mail(
+            config, task, mail, approved=approved, room_token=room_token,
         )
     except Exception as e:
         logger.error("Failed to send the thread reply-all (task %s): %s", task.id, e)
+        _consume_deferred_email_output(config, task)
         stamp("failed")
         return False
+    if isinstance(result, Refused):
+        stamp("failed")
+        return False
+    _consume_deferred_email_output(config, task)
+    if isinstance(result, Held):
+        stamp("held", result.draft_id)
+        return True
     stamp("sent")
     # Every recipient, so a Cc'd correspondent's reply reads as one the bot
     # wrote to (`thread_reply_from_correspondent` parses this as an address list).
     _record_sent_email(
-        config, task, sent_message_id, to_addr=", ".join([plan.to, *plan.cc]),
+        config, task, result.message_id, to_addr=", ".join([plan.to, *plan.cc]),
         subject=subject, in_reply_to=plan.in_reply_to, references=plan.references,
         to=[plan.to], cc=list(plan.cc), body=mailed, markdown=markdown,
     )
@@ -732,31 +668,17 @@ async def deliver_email_result(
             briefing_document["title"] if briefing_document is not None
             else _legacy_briefing_subject(task)
         )
-        may_send, draft_id = _hold_if_unapproved(
-            config, task,
-            to_addr=user_config.email_addresses[0],
-            subject=legacy_subject,
-            body=plain,
-            html=content_type == "html",
+        mail = OutboundMail(
+            to=(user_config.email_addresses[0],), subject=legacy_subject, body=plain,
+            html=content_type == "html", html_body=html_body,
         )
-        if not may_send:
-            # Held is not a failure; a gate that could not run is.
-            return draft_id is not None
         try:
-            email_config = get_email_config(config)
-            send_email(
-                to=user_config.email_addresses[0],
-                subject=legacy_subject,
-                body=plain,
-                config=email_config,
-                from_addr=config.email.bot_email,
-                content_type=content_type,
-                html_body=html_body,
-            )
-            return True
+            result = _send_task_mail(config, task, mail)
         except Exception as e:
             logger.error("Failed to send briefing email (task %s): %s", task.id, e)
             return False
+        # Held is not a failure; a refusal is.
+        return not isinstance(result, Refused)
     if parsed is None:
         logger.info(
             "No structured email output for task %d; skipping scheduler delivery "
@@ -831,44 +753,33 @@ async def deliver_email_result(
     else:
         subject = parsed["subject"] or f"[{config.bot_name}] {task.prompt[:80]}"
 
-    # Addressed to the user's own address, so both live policies clear it —
-    # checked anyway, because "this branch only ever mails the user" is an
-    # invariant of today's callers rather than of this function.
-    may_send, draft_id = _hold_if_unapproved(
-        config, task,
-        to_addr=user_config.email_addresses[0],
-        subject=subject,
-        body=body_text,
-        html=content_type == "html",
+    # Addressed to the user's own address, so every policy clears it: checked
+    # anyway, because "this branch only ever mails the user" is an invariant
+    # of today's callers rather than of this function, and a limited task's
+    # mail to the bot's own address is refused here.
+    address = user_config.email_addresses[0]
+    mail = OutboundMail(
+        to=(address,), subject=subject, body=body_text,
+        html=content_type == "html", html_body=html_body,
     )
-    if not may_send:
-        if draft_id is None:
-            return False
-        _consume_deferred_email_output(config, task)
-        return True
-    _consume_deferred_email_output(config, task)
-
     try:
-        email_config = get_email_config(config)
-        sent_message_id = send_email(
-            to=user_config.email_addresses[0],
-            subject=subject,
-            body=body_text,
-            config=email_config,
-            from_addr=config.email.bot_email,
-            content_type=content_type,
-            html_body=html_body,
-        )
-        _record_sent_email(
-            config, task, sent_message_id,
-            to_addr=user_config.email_addresses[0],
-            subject=subject,
-            to=[user_config.email_addresses[0]],
-            body=plain_part(body_text, content_type=content_type, html_body=html_body),
-            markdown=text_part_is_markdown(body_text, content_type=content_type,
-                                   html_body=html_body),
-        )
-        return True
+        result = _send_task_mail(config, task, mail)
     except Exception as e:
         logger.error("Failed to send email (task %s): %s", task.id, e)
+        _consume_deferred_email_output(config, task)
         return False
+    if isinstance(result, Refused):
+        return False
+    _consume_deferred_email_output(config, task)
+    if isinstance(result, Held):
+        return True
+    _record_sent_email(
+        config, task, result.message_id,
+        to_addr=address,
+        subject=subject,
+        to=[address],
+        body=plain_part(body_text, content_type=content_type, html_body=html_body),
+        markdown=text_part_is_markdown(body_text, content_type=content_type,
+                                       html_body=html_body),
+    )
+    return True

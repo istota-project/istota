@@ -35,6 +35,7 @@ from istota.executor_stream import TaskStreamAdapter
 from istota.scheduler import process_one_task
 
 from .support.briefing_rows import briefing_row
+from tests.support.mail_sends import capture_sends
 
 HOST = "carol"
 HOST_ADDR = "carol@test.com"
@@ -121,8 +122,7 @@ def _run(config, result, *, extra=()):
     with ExitStack() as stack:
         stack.enter_context(patch("istota.scheduler.execute_task",
                                   side_effect=_streaming_brain(result)))
-        stack.enter_context(patch("istota.transport.email.outbound.reply_to_email",
-                                  return_value="<out@test.com>"))
+        stack.enter_context(capture_sends(message_id="<out@test.com>"))
         for p in extra:
             stack.enter_context(p)
         return process_one_task(config)

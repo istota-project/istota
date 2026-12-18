@@ -1,0 +1,489 @@
+"""The one send seam: every outbound mail goes through :func:`deliver`.
+
+``deliver`` decides, by the mail's ``origin``, whether the outbound approval
+policy applies, and then holds the mail as an ``outbound_drafts`` row or hands
+it to a backend. Three origins:
+
+- ``user``: mail a task or a person composed. The bot-address refusal (on a
+  task limited to approved hosts) and ``recipients_require_hold`` run first.
+- ``approved``: mail a human approved as it stands (a released draft). No gate.
+- ``system``: mail the system sends on its own account (sign-in links, group
+  briefings, notifications). No gate, and one INFO line naming the caller, so
+  the exceptions are listed in the log rather than implied by who calls what.
+
+Recording a sent mail (``sent_emails``, thread rooms) and announcing a hold stay
+with the caller, which has the context this module does not.
+
+This module imports nothing from the email skill at load time: the skill
+imports :class:`OutboundMail` from here, and the SMTP backend reaches back into
+the skill only when it sends.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from email.utils import getaddresses
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Literal
+
+from istota.lib.egress_log import EGRESS_LIMITED_REASON, limited_refusal
+
+if TYPE_CHECKING:
+    import sqlite3
+
+    from istota.config import Config
+    from istota.db import Task
+    from istota.notifications.store import RaiseResult
+    from istota.skills.email import EmailConfig
+
+logger = logging.getLogger(__name__)
+
+Origin = Literal["user", "approved", "system"]
+
+_ORIGINS = ("user", "approved", "system")
+_ON_HOLD = ("draft", "refuse")
+
+#: Why ``deliver`` refused. ``EGRESS_LIMITED_REASON`` is the bot-address refusal.
+GATE_UNAVAILABLE = "gate_unavailable"
+ATTACHMENT_NOT_HOLDABLE = "attachment_not_holdable"
+HELD = "held"
+
+
+@dataclass(frozen=True)
+class OutboundMail:
+    """One message, as the caller composed it."""
+
+    to: tuple[str, ...]
+    cc: tuple[str, ...] = ()
+    bcc: tuple[str, ...] = ()
+    subject: str = ""
+    body: str = ""
+    html: bool = False                 # body is HTML
+    html_body: str | None = None       # an HTML alternative to a plain body
+    attachments: tuple[Path, ...] = ()
+    reply_to: str | None = None
+    in_reply_to: str | None = None
+    references: str | None = None
+    message_id: str | None = None      # group briefings fix theirs
+    calendar: tuple[str, bytes] | None = None
+    gmail_thread_id: str | None = None  # gmail_api only: the thread to send on
+
+
+@dataclass(frozen=True)
+class Sender:
+    """Which mailbox the mail leaves from, and through which backend.
+
+    ``sent_folder`` is where the SMTP backend appends a copy; ``None`` or ``""``
+    keeps none. :func:`bot_sender` fills in the bot box's.
+    """
+
+    backend: Literal["smtp", "gmail_api"]
+    kind: Literal["bot", "account", "gmail"]
+    email_config: "EmailConfig | None"  # smtp only
+    from_addr: str | None
+    from_name: str = ""
+    sent_folder: str | None = None      # smtp only
+    account_id: int | None = None       # kind == "account"
+    gmail_token: str | None = field(default=None, repr=False)  # gmail_api only
+
+
+@dataclass(frozen=True)
+class Sent:
+    message_id: str
+    gmail_thread_id: str | None
+    sent_copy: str                      # "saved", "failed" or "none"
+
+
+@dataclass(frozen=True)
+class Held:
+    """The mail is an ``outbound_drafts`` row, with its bell row beside it.
+
+    ``notification`` is that bell row's raise, for a caller in the daemon to
+    deliver once its own connection is closed (`deliver_pending`); the skill
+    CLI leaves it, since it must not push from a proxy's child process.
+    """
+
+    draft_id: int
+    reason: str
+    held_recipients: tuple[str, ...]
+    notification: "RaiseResult | None" = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class Refused:
+    """Nothing was sent and nothing was held.
+
+    For ``gate_unavailable`` and ``attachment_not_holdable`` the message says
+    what could not be done, for the caller to put in its own refusal; for the
+    bot-address refusal it is the whole text.
+    """
+
+    reason: str
+    message: str
+
+
+def bot_sender(email_config: "EmailConfig", *, from_name: str = "") -> Sender:
+    """The bot box over SMTP, with its sent folder."""
+    from istota.skills.email import BOT_SENT_FOLDER
+
+    return Sender(
+        backend="smtp", kind="bot", email_config=email_config,
+        from_addr=email_config.bot_email, from_name=from_name,
+        sent_folder=BOT_SENT_FOLDER,
+    )
+
+
+def _smtp_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
+    from istota.skills import email as email_skill
+
+    econf = sender.email_config
+    if econf is None:
+        raise ValueError("the smtp backend needs an email_config")
+    from_addr = sender.from_addr or econf.bot_email
+    msg, recipients = email_skill.build_message(
+        mail, from_addr=from_addr, from_name=sender.from_name,
+        domain=email_skill._address_domain(from_addr),
+    )
+    sent_copy = email_skill._send_smtp(
+        msg, econf, recipients=recipients, sent_folder=sender.sent_folder or "",
+    )
+    return Sent(str(msg["Message-ID"]), None, sent_copy)
+
+
+def _gmail_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
+    """Send through the Gmail API, on ``mail.gmail_thread_id`` when given.
+
+    Bcc stays in the message: Gmail removes the header itself and delivers to
+    it. Gmail keeps its own sent copy. With no ``from_addr`` (a released
+    draft) the account's address is asked of Gmail.
+    """
+    from email import policy
+
+    from istota.mail import gmail_api
+    from istota.skills import email as email_skill
+
+    token = sender.gmail_token
+    if not token:
+        raise ValueError("the gmail_api backend needs a token")
+    with gmail_api.new_client() as client:
+        from_addr = sender.from_addr or gmail_api.account_address(token, client=client)
+        msg, _ = email_skill.build_message(
+            mail, from_addr=from_addr, from_name=sender.from_name,
+            domain=email_skill._address_domain(from_addr), keep_bcc=True,
+        )
+        ours = str(msg["Message-ID"])
+        answer = gmail_api.send_raw(
+            token, msg.as_bytes(policy=policy.SMTP), thread_id=mail.gmail_thread_id,
+            client=client,
+        )
+        message_id = _stored_message_id(token, answer.get("id"), ours, client)
+    thread_id = answer.get("threadId")
+    return Sent(message_id, thread_id if isinstance(thread_id, str) else None, "saved")
+
+
+def _stored_message_id(token: str, gmail_id: object, ours: str, client) -> str:
+    """The Message-ID Gmail stored, which may replace ours; ours if it cannot be read.
+
+    The mail has gone by now, so nothing here may raise: a failure reported
+    as a failed send invites a second one.
+    """
+    from istota.mail import gmail_api
+
+    try:
+        stored = gmail_api.message_id_header(token, gmail_id, client=client)
+    except Exception as e:  # noqa: BLE001 — the send stands whatever the read-back does
+        logger.warning(
+            "mail.send: gmail sent the message, but the Message-ID read-back "
+            "failed (%s); keeping the one built here", type(e).__name__,
+        )
+        return ours
+    if not stored:
+        logger.warning(
+            "mail.send: gmail sent the message, but the read-back found no "
+            "Message-ID; keeping the one built here",
+        )
+        return ours
+    return stored
+
+
+_BACKENDS: dict[str, Callable[["Config", Sender, OutboundMail], Sent]] = {
+    "smtp": _smtp_backend,
+    "gmail_api": _gmail_backend,
+}
+
+
+def deliver(
+    config: "Config",
+    *,
+    user_id: str,
+    sender: Sender,
+    mail: OutboundMail,
+    origin: Origin,
+    limited: bool,
+    task_id: int | None = None,
+    room_token: str | None = None,
+    origin_target: str | None = None,
+    thread_key: str | None = None,
+    on_hold: Literal["draft", "refuse"] = "draft",
+    conn: "sqlite3.Connection | None" = None,
+    system_caller: str | None = None,
+) -> Sent | Held | Refused:
+    """Send ``mail``, hold it as a draft, or refuse it.
+
+    ``limited`` is whether the asking task may reach approved hosts only: the
+    policy is then ``all``, and mail to the bot's own address is refused.
+    ``on_hold="refuse"`` answers a hold with ``Refused("held")`` and writes
+    nothing. ``conn`` is used for the gate and the draft when given (and
+    committed after a hold); otherwise one is opened, and only when the policy
+    is not ``off``. ``thread_key`` is accepted and not read yet.
+
+    A backend's exception propagates unchanged.
+    """
+    if origin not in _ORIGINS:
+        raise ValueError(f"unknown origin {origin!r}")
+    if on_hold not in _ON_HOLD:
+        raise ValueError(f"unknown on_hold {on_hold!r}")
+    backend = _BACKENDS.get(sender.backend)
+    if backend is None:
+        raise ValueError(f"no backend {sender.backend!r}")
+    if origin == "system" and not system_caller:
+        raise ValueError("system mail must name its system_caller")
+
+    if origin == "user":
+        stopped = _gate(
+            config, user_id=user_id, sender=sender, mail=mail, limited=limited,
+            task_id=task_id, room_token=room_token, origin_target=origin_target,
+            on_hold=on_hold, conn=conn,
+        )
+        if stopped is not None:
+            return stopped
+    elif origin == "system":
+        count = len(getaddresses([*mail.to, *mail.cc, *mail.bcc]))
+        logger.info(
+            "mail.send system caller=%s recipients=%d", system_caller, count,
+        )
+
+    return backend(config, sender, mail)
+
+
+def _gate(
+    config: "Config",
+    *,
+    user_id: str,
+    sender: Sender,
+    mail: OutboundMail,
+    limited: bool,
+    task_id: int | None,
+    room_token: str | None,
+    origin_target: str | None,
+    on_hold: str,
+    conn: "sqlite3.Connection | None",
+) -> Held | Refused | None:
+    """``None`` to send; otherwise what ``deliver`` returns instead."""
+    from istota.mail.outbound_policy import effective_policy
+
+    entries = [*mail.to, *mail.cc, *mail.bcc]
+    if limited:
+        from istota.mail.ownership import is_bot_address
+
+        recipients = [e for e in entries if isinstance(e, str)]
+        if any(is_bot_address(config, addr) for _, addr in getaddresses(recipients)):
+            # From a connected account this comes back as the user's own
+            # attended turn, at full reach with open egress. Refused, not held:
+            # approving a draft reads as sending a mail, not as granting that.
+            return Refused(
+                EGRESS_LIMITED_REASON,
+                limited_refusal("Mail to this assistant's own address"),
+            )
+
+    # Resolved before any connection is opened, so `off` costs no database.
+    try:
+        if effective_policy(config, user_id, limited=limited) == "off":
+            return None
+    except Exception as e:  # noqa: BLE001 — a policy we can't resolve is not "off"
+        logger.warning(
+            "mail.send: refusing for user %s backend=%s: the policy could not "
+            "be resolved (%s)", user_id, sender.backend, type(e).__name__,
+        )
+        return Refused(GATE_UNAVAILABLE, f"the approval policy could not be resolved ({e})")
+
+    kwargs = dict(
+        user_id=user_id, sender=sender, mail=mail, entries=entries,
+        limited=limited, task_id=task_id, room_token=room_token,
+        origin_target=origin_target, on_hold=on_hold,
+    )
+    try:
+        if conn is not None:
+            return _check_and_hold(config, conn, **kwargs)
+        from istota import db
+
+        with db.get_db(config.db_path) as own:
+            return _check_and_hold(config, own, **kwargs)
+    except _DraftNotStored as e:
+        logger.warning(
+            "mail.send: refusing for user %s backend=%s: the draft could not be "
+            "stored (%s)", user_id, sender.backend, type(e.__cause__).__name__,
+        )
+        return Refused(GATE_UNAVAILABLE, f"the draft could not be stored ({e.__cause__})")
+    except Exception as e:  # noqa: BLE001 — a gate that fails open is not a gate
+        logger.warning(
+            "mail.send: refusing for user %s backend=%s: the approval check could "
+            "not run (%s)", user_id, sender.backend, type(e).__name__,
+        )
+        return Refused(GATE_UNAVAILABLE, f"the approval check could not run ({e})")
+
+
+class _DraftNotStored(Exception):
+    """``drafts.hold`` refused; the cause is the ``DraftError``."""
+
+
+def _check_and_hold(
+    config: "Config",
+    conn: "sqlite3.Connection",
+    *,
+    user_id: str,
+    sender: Sender,
+    mail: OutboundMail,
+    entries: list[str],
+    limited: bool,
+    task_id: int | None,
+    room_token: str | None,
+    origin_target: str | None,
+    on_hold: str,
+) -> Held | Refused | None:
+    from istota.mail import drafts
+    from istota.mail.outbound_policy import recipients_require_hold
+    from istota.notifications.resolvers import outbound_draft as draft_source
+
+    reason = recipients_require_hold(config, conn, user_id, entries, limited=limited)
+    if reason is None:
+        return None
+    if on_hold == "refuse":
+        return Refused(HELD, f"the outbound approval policy holds this message ({reason})")
+
+    # The predicate re-asked one entry at a time rather than reimplemented, so
+    # the caller can say whom the message is waiting on.
+    held = tuple(
+        e for e in entries
+        if isinstance(e, str)
+        and recipients_require_hold(config, conn, user_id, [e], limited=limited)
+    )
+
+    # A draft is released after this task is over, when its temp directory is
+    # gone, so a held attachment has to be in the user's own workspace.
+    unholdable = _unholdable_attachments(
+        config, user_id, [str(a) for a in mail.attachments],
+    )
+    if unholdable:
+        return Refused(
+            ATTACHMENT_NOT_HOLDABLE,
+            "a held message is sent after this task is over, when its temp "
+            "directory is gone, so an attachment has to be in the user's own "
+            "workspace: " + ", ".join(Path(p).name for p in unholdable)
+            + ". Copy it into the workspace and attach the copy.",
+        )
+
+    try:
+        draft_id = drafts.hold(
+            conn,
+            user_id=user_id,
+            task_id=task_id,
+            room_token=room_token,
+            to_addrs=list(mail.to),
+            cc_addrs=list(mail.cc),
+            bcc_addrs=list(mail.bcc),
+            subject=mail.subject or "",
+            body=mail.body or "",
+            html=mail.html,
+            in_reply_to=mail.in_reply_to,
+            references=mail.references,
+            reply_to=mail.reply_to,
+            attachments=[str(a) for a in mail.attachments],
+            origin_target=origin_target,
+            hold_reason=reason,
+            account_id=sender.account_id,
+            account_backend=drafts.GMAIL_BACKEND if sender.backend == "gmail_api" else None,
+            gmail_thread_id=mail.gmail_thread_id if sender.backend == "gmail_api" else None,
+        )
+    except drafts.DraftError as e:
+        conn.rollback()
+        raise _DraftNotStored() from e
+    try:
+        # On the same connection, inside the transaction `hold` just wrote in:
+        # a second connection would wait out the busy timeout on that lock.
+        notification = draft_source.write(
+            conn, user_id, draft_id=draft_id,
+            title=draft_source.title_for(mail.to[0] if mail.to else ""),
+            body=draft_source.delivery_body_for(
+                mail.subject, draft_id,
+                draft_source.visible_recipients(mail.to, mail.cc, mail.bcc),
+                config=config,
+            ),
+            room_token=room_token,
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return Held(draft_id, reason, held, notification)
+
+
+def _unholdable_attachments(config: "Config", user_id: str, paths: list[str]) -> list[str]:
+    """Which of ``paths`` a released draft would refuse. Usually none.
+
+    ``drafts._confined_attachment`` confines a released attachment to
+    ``config.workspace_root(user_id)`` and nothing else, because a pending
+    draft can sit for days and the task's temp directory does not last that
+    long. The skill's ``EGRESS`` stamp on ``--attach`` also admits that temp
+    directory, so this is where the two differ. The root is the one release
+    uses, read from config rather than a skill CLI's environment, so a daemon
+    caller gets the same answer.
+
+    Not a second copy of the release-time check, which re-resolves because
+    the workspace stays writable in between. This only asks whether the path
+    is somewhere that will still exist, so the refusal reaches the turn that
+    asked rather than the user who approves the draft. ``[]`` when there is
+    no workspace root: release refuses those itself.
+    """
+    from istota.sandbox.host_paths import path_under_roots
+
+    root = config.workspace_root(user_id)
+    if root is None:
+        return []
+    roots = [Path(root).resolve()]
+    return [p for p in paths if not path_under_roots(Path(p).resolve(), roots)]
+
+
+def task_is_limited(conn: "sqlite3.Connection | None", config: "Config", task: "Task") -> bool:
+    """Whether ``task``'s reach is limited to approved hosts.
+
+    The daemon's answer to what ``ISTOTA_EGRESS_LIMITED`` tells a skill CLI:
+    the same reach (`rooms.scopes.reach_for_task`), read for the task at hand.
+
+    Any failure answers True, since limited is this decision's closed side.
+    `executor._task_reach` and the strict-less `reach_for_task` narrow a failed
+    read to a guest's reach, which carries no ``egress_hosts`` and so would
+    read as unlimited here: a limited job's mail would follow the user's
+    policy and the bot address would not be refused.
+    """
+    from istota import db
+    from istota.mail.support import own_addresses
+    from istota.rooms import scopes
+    from istota.skills._loader import load_skill_index
+
+    try:
+        skill_index = load_skill_index(config.skills_dir, bundled_dir=config.bundled_skills_dir)
+        with db.get_db_if_present(config.db_path, conn) as c:
+            reach = scopes.reach_for_task(
+                c, task, skill_index=skill_index,
+                own_addresses=own_addresses(config, task.user_id),
+                config=config, strict=True,
+            )
+    except Exception as exc:  # noqa: BLE001 - a read failure limits
+        logger.warning(
+            "Could not read task %s's reach, treating its mail as limited: %s",
+            task.id, type(exc).__name__,
+        )
+        return True
+    return reach.egress_hosts is not None

@@ -439,12 +439,14 @@ class TestOutboundGate:
             _lock_free_probe(config, record, "delivered"),
         )
 
-        may_send, draft_id = outbound._hold_if_unapproved(
-            config, task, to_addr=STRANGER, subject="Re: hello",
-            body="the reply", html=False,
+        from istota.mail.send import Held, OutboundMail
+
+        held = outbound._send_task_mail(
+            config, task, OutboundMail(to=(STRANGER,), subject="Re: hello", body="the reply"),
         )
 
-        assert may_send is False and draft_id is not None
+        assert isinstance(held, Held)
+        draft_id = held.draft_id
         assert len(probe.calls) == 1
         assert probe.calls[0]["in_transaction"]
         assert probe.calls[0]["opened_during"] == 0
@@ -476,10 +478,15 @@ class TestSkillCliGate:
             lambda *a, **k: sent.append(a) or True,
         )
 
-        refusal, _paths = email_skill._outbound_gate(
-            to=[STRANGER], cc=[], bcc=[],
-            subject="hello", body="hi", html=False,
-            in_reply_to=None, references=None, reply_to=None, attachments=[],
+        from istota.mail.send import OutboundMail, bot_sender
+
+        econf = email_skill.EmailConfig(
+            imap_host="imap.test", imap_port=993, imap_user="u", imap_password="p",
+            smtp_host="smtp.test", smtp_port=587, bot_email="bot@test.invalid",
+        )
+        refusal = email_skill._deliver_user_mail(
+            bot_sender(econf),
+            OutboundMail(to=(STRANGER,), subject="hello", body="hi"),
         )
 
         assert refusal is not None and refusal["status"] == "held"

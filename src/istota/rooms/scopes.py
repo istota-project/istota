@@ -384,6 +384,7 @@ def reach_for_task(
     skill_index: Mapping[str, object],
     own_addresses: Collection[str] | None = None,
     config: "Config | None" = None,
+    strict: bool = False,
 ) -> Reach:
     """What one task may not reach and who wrote its turn, from its own row.
     The one derivation the executor's reach seams and the `skills` CLI's guard
@@ -412,7 +413,9 @@ def reach_for_task(
     and without it a correspondent's turn loads `USER.md` only where the user
     chose that. Any error reading the turn or the
     room withholds every scope, and an unreadable author loads no standing
-    memory.
+    memory. ``strict`` raises those errors instead, for a caller whose closed
+    side is not a guest's reach: that carries no ``egress_hosts``, so it reads
+    as unlimited to the mail decision (`mail.send.task_is_limited`).
     """
     if is_briefing_research(task):
         return Reach(_public_withheld(skill_index), "own")
@@ -421,6 +424,8 @@ def reach_for_task(
     try:
         author = turn_author(conn, task, own_addresses=own_addresses)
     except Exception as exc:
+        if strict:
+            raise
         logger.warning(
             "room_scopes: could not read who wrote task %s, withholding every "
             "scope: %s", task.id, exc,
@@ -436,6 +441,8 @@ def reach_for_task(
     try:
         weak = is_weak_turn(conn, task)
     except Exception as exc:
+        if strict:
+            raise
         logger.warning(
             "room_scopes: could not read whether task %s is a weak turn, "
             "withholding every scope: %s", task.id, exc,

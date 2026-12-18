@@ -974,12 +974,25 @@ class TestALimitedTask:
         monkeypatch.setenv("ISTOTA_EGRESS_LIMITED", "1")
         return skill_env
 
-    def _gate(self, **kw):
-        from istota.skills.email import _outbound_gate
+    def _gate(self, *, to=(STRANGER,), cc=(), bcc=(), account_id=None):
+        """The verbs' seam call, from the bot box or a connected account."""
+        from istota.mail.send import OutboundMail, Sender
+        from istota.skills.email import EmailConfig as SkillEmailConfig
+        from istota.skills.email import _deliver_user_mail
 
-        fields = {"to": [STRANGER], "cc": [], "bcc": [], "subject": "s", "body": "b",
-                  "html": False, "attachments": []}
-        return _outbound_gate(**{**fields, **kw})
+        econf = SkillEmailConfig(
+            imap_host="imap.test", imap_port=993, imap_user="u", imap_password="p",
+            smtp_host="smtp.test", smtp_port=587, bot_email=BOT,
+        )
+        sender = Sender(
+            backend="smtp", kind="bot" if account_id is None else "account",
+            email_config=econf, from_addr=BOT, account_id=account_id,
+        )
+        mail = OutboundMail(to=tuple(to), cc=tuple(cc), bcc=tuple(bcc),
+                            subject="s", body="b")
+        with patch("istota.skills.email._send_smtp", return_value="none") as smtp:
+            result = _deliver_user_mail(sender, mail)
+        return result, smtp
 
     def test_the_flag_is_the_policy(self, limited):
         from istota.mail.outbound_policy import effective_policy
@@ -1008,8 +1021,11 @@ class TestALimitedTask:
         assert result["status"] == "held"
 
     def test_the_users_own_address_goes_out(self, limited):
-        held, _ = self._gate(to=[OWN])
-        assert held is None
+        from istota.mail.send import Sent
+
+        result, smtp = self._gate(to=[OWN])
+        assert isinstance(result, Sent)
+        smtp.assert_called_once()
 
     @pytest.mark.parametrize("fields", [
         {"to": [BOT]},
@@ -1020,10 +1036,10 @@ class TestALimitedTask:
         {"to": [OWN], "bcc": ["bot+alice@test.invalid"]},
     ])
     def test_mail_to_the_bot_is_refused_with_no_draft(self, limited, fields):
-        refused, paths = self._gate(account_id=7, **fields)
+        refused, smtp = self._gate(account_id=7, **fields)
         assert refused["status"] == "error"
         assert refused["reason"] == "egress_limited"
-        assert paths == []
+        smtp.assert_not_called()
         assert _pending(limited) == []
 
     def test_refused_when_the_bot_is_listed_as_an_own_address(self, limited):
@@ -1042,5 +1058,168 @@ class TestALimitedTask:
 
     def test_an_open_task_is_held_as_before(self, skill_env, monkeypatch):
         monkeypatch.delenv("ISTOTA_EGRESS_LIMITED", raising=False)
-        held, _ = self._gate(to=[BOT], account_id=7)
+        held, smtp = self._gate(to=[BOT], account_id=7)
         assert held["status"] == "held"
+        smtp.assert_not_called()
+        assert _pending(skill_env)[0].account_id == 7
+
+
+class TestALimitedTaskOnTheDeliveryLeg:
+    """The daemon reads the task's own reach, which its environment does not carry.
+
+    `ISTOTA_EGRESS_LIMITED` is set only in a skill CLI's environment, so before
+    the delivery leg went through the seam a limited job's `email output` was
+    gated on the user's policy alone. `mail.send.task_is_limited` answers for
+    the task instead.
+    """
+
+    def _job(self, config):
+        from istota.rooms import egress
+
+        with db.get_db(config.db_path) as conn:
+            job_id = conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt) "
+                "VALUES ('alice', 'digest', '0 9 * * *', 'Read the news.')",
+            ).lastrowid
+            egress.add_grant(conn, "alice", "cron:digest", "news.example.com",
+                             decided_via="cli")
+            task_id = db.create_task(
+                conn, prompt="Read the news.", user_id="alice", source_type="scheduled",
+                scheduled_job_id=job_id,
+            )
+            conn.commit()
+            return db.get_task(conn, task_id)
+
+    @staticmethod
+    def _output():
+        import json
+
+        return json.dumps({"subject": "Digest", "body": "The news.", "format": "plain"})
+
+    @pytest.fixture
+    def bot_listed_first(self, config, tmp_path):
+        """The user lists the bot's plus address as their first own address."""
+        config.temp_dir = tmp_path / "tmp"
+        config.users["alice"].email_addresses = ["bot+alice@test.invalid", OWN]
+        return config
+
+    async def test_its_output_to_the_bots_address_is_refused(self, bot_listed_first):
+        from istota.transport.email.outbound import deliver_email_result
+
+        task = self._job(bot_listed_first)
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp:
+            ok = await deliver_email_result(bot_listed_first, task, self._output())
+        smtp.assert_not_called()
+        assert ok is False
+        assert _pending(bot_listed_first) == []
+
+    async def test_control_an_attended_task_sends_it(self, bot_listed_first):
+        from istota.transport.email.outbound import deliver_email_result
+
+        with db.get_db(bot_listed_first.db_path) as conn:
+            task_id = db.create_task(conn, prompt="Mail me the news.", user_id="alice",
+                                     source_type="web")
+            conn.commit()
+            task = db.get_task(conn, task_id)
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp:
+            ok = await deliver_email_result(bot_listed_first, task, self._output())
+        assert ok is True
+        smtp.assert_called_once()
+
+    @pytest.mark.parametrize("source", ["scheduled", "web"])
+    def test_mail_to_anyone_else_is_held_only_for_the_limited_task(self, config, tmp_path, source):
+        """The user has approval off; only the task's reach turns the gate on."""
+        from istota.mail.send import Held, OutboundMail, Sent
+        from istota.transport.email import outbound
+
+        config.temp_dir = tmp_path / "tmp"
+        config.email.outbound_approval_floor = "off"
+        config.users["alice"].outbound_approval = "off"
+        if source == "scheduled":
+            task = self._job(config)
+        else:
+            with db.get_db(config.db_path) as conn:
+                task = db.get_task(conn, db.create_task(
+                    conn, prompt="Mail them.", user_id="alice", source_type="web"))
+        mail = OutboundMail(to=(STRANGER,), subject="s", body="b")
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp, \
+                patch.object(outbound, "deliver_pending") as push:
+            result = outbound._send_task_mail(config, task, mail)
+        if source == "scheduled":
+            smtp.assert_not_called()
+            assert isinstance(result, Held)
+            assert [d.id for d in _pending(config)] == [result.draft_id]
+            push.assert_called_once()
+        else:
+            assert isinstance(result, Sent)
+            smtp.assert_called_once()
+            assert _pending(config) == []
+
+    @staticmethod
+    def _reach_read_fails(monkeypatch):
+        """The grant read raises past `_egress_for`'s own guard, as a locked table does."""
+        import sqlite3
+
+        from istota.rooms import scopes
+
+        def fails(conn, task):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(scopes, "_egress_for", fails)
+
+    @pytest.mark.parametrize("source", ["scheduled", "web"])
+    def test_a_failed_reach_read_holds_mail_to_a_trusted_address(
+        self, config, tmp_path, monkeypatch, source,
+    ):
+        """Limited is the closed side: the executor's guest fallback carries no hosts."""
+        from istota.mail.send import Held, OutboundMail
+        from istota.transport.email import outbound
+
+        config.temp_dir = tmp_path / "tmp"
+        if source == "scheduled":
+            task = self._job(config)
+        else:
+            with db.get_db(config.db_path) as conn:
+                task = db.get_task(conn, db.create_task(
+                    conn, prompt="Mail them.", user_id="alice", source_type="web"))
+        self._reach_read_fails(monkeypatch)
+        mail = OutboundMail(to=(TRUSTED,), subject="s", body="b")
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp, \
+                patch.object(outbound, "deliver_pending"):
+            result = outbound._send_task_mail(config, task, mail)
+        smtp.assert_not_called()
+        assert isinstance(result, Held)
+
+    def test_control_the_same_mail_from_an_attended_task_is_sent(self, config, tmp_path):
+        from istota.mail.send import OutboundMail, Sent
+        from istota.transport.email import outbound
+
+        config.temp_dir = tmp_path / "tmp"
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, db.create_task(
+                conn, prompt="Mail them.", user_id="alice", source_type="web"))
+        mail = OutboundMail(to=(TRUSTED,), subject="s", body="b")
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp:
+            result = outbound._send_task_mail(config, task, mail)
+        assert isinstance(result, Sent)
+        smtp.assert_called_once()
+
+    def test_a_failed_reach_read_refuses_the_bots_address_with_the_gate_off(
+        self, config, tmp_path, monkeypatch,
+    ):
+        from istota.lib.egress_log import EGRESS_LIMITED_REASON
+        from istota.mail.send import OutboundMail, Refused
+        from istota.transport.email import outbound
+
+        config.temp_dir = tmp_path / "tmp"
+        config.email.outbound_approval_floor = "off"
+        config.users["alice"].outbound_approval = "off"
+        task = self._job(config)
+        self._reach_read_fails(monkeypatch)
+        mail = OutboundMail(to=(BOT,), subject="s", body="b")
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp:
+            result = outbound._send_task_mail(config, task, mail)
+        smtp.assert_not_called()
+        assert isinstance(result, Refused)
+        assert result.reason == EGRESS_LIMITED_REASON
+        assert _pending(config) == []

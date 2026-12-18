@@ -8,7 +8,7 @@ on the thread's task is the host's private room's alone (#665): the thread room
 shows no card for it and refuses a confirm sent from it.
 """
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -17,6 +17,7 @@ from istota.config import Config, EmailConfig, SiteConfig, UserConfig, WebConfig
 from istota.mail import drafts as outbound_drafts
 from istota.transport.email.private_room import email_conversation_token
 from istota.rooms.scopes import is_email_thread_room
+from tests.support.mail_sends import capture_sends
 
 try:
     import authlib  # noqa: F401
@@ -320,11 +321,10 @@ class TestWhatStaysOpen:
                 hold_reason="untrusted_recipient",
             )
         cookies = await _login(client)
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@example.com>"
+        with capture_sends(message_id="<sent@example.com>") as sent:
             resp = await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
             )
         assert resp.status_code == 200, resp.text
-        assert send.call_count == 1
+        assert len(sent) == 1

@@ -1,11 +1,12 @@
 """Auth message content and the shared SMTP boundary."""
 
 import html
-from unittest.mock import patch
+import logging
 
 import pytest
 
 from istota.config import Config
+from tests.support.mail_sends import capture_sends
 
 
 @pytest.mark.parametrize("builder,ttl,unit", [("build_enrol_email", 168, "hours"),
@@ -56,22 +57,30 @@ def test_disabled_mail_returns_false_and_logs(caplog):
     from istota.webui.auth_mail import send_auth_email
     config = Config()
     config.email.enabled = False
-    with patch("istota.skills.email.send_email") as send:
+    with capture_sends() as sends:
         assert not send_auth_email(config, "alice@example.com", "Subject", "Plain", "HTML")
-    send.assert_not_called()
+    assert len(sends) == 0
     assert "not configured" in caplog.text and "alice@example.com" not in caplog.text
 
 
-def test_send_uses_multipart_and_sanitizes_failures(caplog):
+def test_send_is_system_mail_from_the_bot_with_both_parts(caplog):
     from istota.webui.auth_mail import send_auth_email
     config = Config()
     config.email.enabled = True
     config.email.bot_email = "bot@example.com"
-    with patch("istota.skills.email.send_email") as send:
+    with caplog.at_level(logging.INFO, logger="istota.mail.send"), capture_sends() as sends:
         assert send_auth_email(config, "alice@example.com", "Subject", "Plain", "HTML")
-        assert send.call_args.kwargs["body"] == "Plain"
-        assert send.call_args.kwargs["html_body"] == "HTML"
-        assert send.call_args.kwargs["from_addr"] == config.email.bot_email
-        send.side_effect = RuntimeError("private token or address")
+    assert sends.mail.to == ("alice@example.com",)
+    assert (sends.mail.body, sends.mail.html_body) == ("Plain", "HTML")
+    assert sends.sender.kind == "bot" and sends.sender.from_addr == "bot@example.com"
+    assert "mail.send system caller=auth_mail recipients=1" in caplog.text
+
+
+def test_a_failed_send_is_false_and_logs_nothing_private(caplog):
+    from istota.webui.auth_mail import send_auth_email
+    config = Config()
+    config.email.enabled = True
+    config.email.bot_email = "bot@example.com"
+    with capture_sends(side_effect=RuntimeError("private token or address")):
         assert not send_auth_email(config, "alice@example.com", "Subject", "Plain", "HTML")
     assert "private token" not in caplog.text and "alice@example.com" not in caplog.text

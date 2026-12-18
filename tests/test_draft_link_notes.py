@@ -24,6 +24,7 @@ from .test_draft_notices import (
     talk_participants as _talk_participants_fixture, wa_config as _wa_config_fixture,
 )
 from .test_private_replies import _phone_room, sent as _sent_fixture
+from istota.mail.send import Held, OutboundMail
 
 # Fixtures from the neighbouring modules, bound under the names tests request.
 sent = _sent_fixture
@@ -228,9 +229,11 @@ class TestTheHoldAlert:
 
         with patch.object(outbound, "deliver_pending", side_effect=deliver), \
                 patch("istota.async_runtime.run_coro", side_effect=asyncio.run):
-            return outbound._hold_if_unapproved(
-                config, task, to_addr=STRANGER, subject="Re: hello", body="the reply", html=False,
+            held = outbound._send_task_mail(
+                config, task, OutboundMail(to=(STRANGER,), subject="Re: hello", body="the reply"),
             )
+        assert isinstance(held, Held)
+        return held.draft_id
 
     def test_a_roomless_hold_sends_a_link_only_note_and_no_link_in_the_alert(
             self, wa_config, sent):
@@ -240,9 +243,8 @@ class TestTheHoldAlert:
         task = _email_task(wa_config)
         delivered = []
 
-        may_send, draft_id = self._hold_reply(wa_config, task, delivered)
+        draft_id = self._hold_reply(wa_config, task, delivered)
 
-        assert may_send is False and draft_id is not None
         (row,) = _notices(wa_config)
         assert row["delivery_reference"] == (
             f"private-draft_review:{task.id}-alert-{draft_id}:link")
@@ -263,9 +265,8 @@ class TestTheHoldAlert:
         _route_alerts(wa_config, "ntfy")
         delivered = []
 
-        may_send, draft_id = self._hold_reply(wa_config, _email_task(wa_config), delivered)
+        self._hold_reply(wa_config, _email_task(wa_config), delivered)
 
-        assert may_send is False and draft_id is not None
         assert _notices(wa_config) == [] and _links(wa_config) == [] and sent == []
         assert len(delivered) == 1
 
@@ -277,9 +278,8 @@ class TestTheHoldAlert:
         _route_alerts(wa_config, "whatsapp")
         task = _get_task(wa_config, _task(wa_config, room, source_type="scheduled"))
 
-        may_send, draft_id = self._hold_reply(wa_config, task, [])
+        draft_id = self._hold_reply(wa_config, task, [])
 
-        assert may_send is False
         with db.get_db(wa_config.db_path) as conn:
             assert drafts.get(conn, draft_id).room_token == room
         assert _notices(wa_config) == [] and _links(wa_config) == [] and sent == []

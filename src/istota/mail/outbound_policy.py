@@ -74,7 +74,9 @@ def below_floor(value: str, floor: str) -> bool:
     return _ORDER[value] < _ORDER[floor]
 
 
-def effective_policy(config: "Config", user_id: str) -> str:
+def effective_policy(
+    config: "Config", user_id: str, *, limited: bool | None = None,
+) -> str:
     """The user's setting, else the install default, raised to the operator
     floor on the ``off < untrusted < all`` ordering.
 
@@ -91,9 +93,13 @@ def effective_policy(config: "Config", user_id: str) -> str:
 
     A skill CLI of a task limited to approved hosts answers ``all`` whatever
     either setting says, so its mail to anyone but the user is held. Only the
-    daemon sets that variable, and only in a CLI's environment.
+    daemon sets that variable, and only in a CLI's environment. ``limited``
+    states it instead: the daemon passes the task's own reach, which its
+    environment does not carry. ``None`` reads the environment.
     """
-    if egress_limited():
+    if limited is None:
+        limited = egress_limited()
+    if limited:
         return "all"
     user = config.users.get(user_id)
     chosen = getattr(user, "outbound_approval", "") if user else ""
@@ -252,8 +258,12 @@ def recipients_require_hold(
     conn: sqlite3.Connection,
     user_id: str,
     recipients: list[str],
+    *,
+    limited: bool | None = None,
 ) -> str | None:
     """``None`` to send. Otherwise the ``hold_reason`` string.
+
+    ``limited`` is :func:`effective_policy`'s.
 
     The single decision point — the skill and the tests both call this, and
     nothing reimplements the predicate.
@@ -285,7 +295,7 @@ def recipients_require_hold(
             "it from the remaining two."
         )
 
-    policy = effective_policy(config, user_id)
+    policy = effective_policy(config, user_id, limited=limited)
     if policy == "off":
         return None
 

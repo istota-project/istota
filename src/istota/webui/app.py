@@ -17058,14 +17058,27 @@ async def google_disconnect(
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
-    """Remove Google OAuth tokens for the current user."""
+    """Remove Google OAuth tokens for the current user.
+
+    The Gmail account is the connection itself, so its pending drafts go with
+    it, in the same transaction as the token row.
+    """
     from istota import db
+    from istota.mail import drafts
     from istota.notifications.resolvers import connected_service
     with db.get_db(_config.db_path) as conn:
         connected_service.resolve_for_service(
             conn, user["username"], "google", by="disconnect",
         )
+        discarded = drafts.discard_backend_drafts(
+            conn, user["username"], drafts.GMAIL_BACKEND, by="system",
+        )
         deleted = db.delete_google_token(conn, user["username"])
+    if discarded:
+        logger.info(
+            "Google disconnect discarded %d held Gmail draft(s) for user %s",
+            discarded, user["username"],
+        )
     if deleted:
         logger.info("Google account disconnected for user %s", user["username"])
     return {"ok": True, "was_connected": deleted}

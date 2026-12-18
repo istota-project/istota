@@ -594,9 +594,13 @@ def _process_deferred_istota_events(
     deferred.unlink(path)
     if report.invitations:
         # After the commit, so no SMTP exchange runs under the write lock.
+        from istota.mail.send import task_is_limited
         from istota.sharing import itip
 
-        itip.deliver_invitations(config, task.user_id, report.invitations)
+        itip.deliver_invitations(
+            config, task.user_id, report.invitations,
+            limited=task_is_limited(None, config, task),
+        )
     return report.applied
 
 

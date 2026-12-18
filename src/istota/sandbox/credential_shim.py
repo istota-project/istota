@@ -370,6 +370,38 @@ def fetch_mail_account(account_id: int, purpose: str, *, credential_fd: str | No
     return {"imap": reply["imap"], "smtp": smtp}
 
 
+GMAIL_TOKEN_REASONS = frozenset({
+    "account_channel_unavailable", "skill_not_permitted", "invalid_credential_request",
+    "gmail_not_connected", "not_owner_turn", "gmail_not_granted_to_task",
+    "gmail_read_only", "reconnect_needed", "gmail_token_error",
+})
+
+
+def fetch_gmail_token(purpose: str, *, credential_fd: str | None) -> str:
+    """A Gmail access token for ``purpose`` (``read`` or ``send``), minted per call
+    over the invocation's private channel.
+
+    A ``ProxyError``'s message is always one of ``GMAIL_TOKEN_REASONS``. There is
+    no public fallback.
+    """
+    if credential_fd is None:
+        raise ProxyError("account_channel_unavailable")
+    try:
+        reply = _request({"type": "gmail_token", "purpose": purpose}, credential_fd=credential_fd)
+    except ProxyError:
+        raise ProxyError("account_channel_unavailable") from None
+    if not isinstance(reply, dict):
+        raise ProxyError("gmail_token_error")
+    if reply.get("ok") is False:
+        reason = reply.get("reason")
+        raise ProxyError(reason if isinstance(reason, str) and reason in GMAIL_TOKEN_REASONS
+                         else "gmail_token_error")
+    token = reply.get("token")
+    if set(reply) != {"token"} or not isinstance(token, str) or not token:
+        raise ProxyError("gmail_token_error")
+    return token
+
+
 def list_entries() -> list[str]:
     """The vault entry names this task can read, with no values. Not charged.
 

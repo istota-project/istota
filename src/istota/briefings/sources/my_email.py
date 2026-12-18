@@ -26,21 +26,18 @@ prompt assembly. Source config::
 
 from __future__ import annotations
 
-import base64
 import logging
 from datetime import datetime, timezone
 
-import httpx
-
 from istota.briefings.models import parse_my_email_account
 from istota.briefings.sources import GatheredSource, SourceContext
+from istota.mail import gmail_api
 
 logger = logging.getLogger(__name__)
 
 KIND = "my_email"
 MAX_MESSAGES = 50
 DEFAULT_LOOKBACK_HOURS = 24
-GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me/"
 _GMAIL_LEVELS = ("readonly", "full")
 
 
@@ -320,14 +317,6 @@ def _item(sender, subject, date, body, max_chars: int) -> dict:
 # ---------------------------------------------------------------------------
 
 
-class _GmailError(Exception):
-    pass
-
-
-def _gmail_client() -> httpx.Client:
-    return httpx.Client(timeout=20.0, follow_redirects=False)
-
-
 def _resolve_gmail(ctx: SourceContext, lookback_hours: float) -> GatheredSource:
     from istota.briefings.sources.email import _cutoff_dt
     from istota.credentials import google_tokens
@@ -336,35 +325,31 @@ def _resolve_gmail(ctx: SourceContext, lookback_hours: float) -> GatheredSource:
     gw = getattr(ctx.app_config, "google_workspace", None)
     if gw is None or not gw.enabled:
         return _empty(title, "(Gmail unavailable: Google is not set up on this installation)")
-    if _gmail_level(ctx.conn, ctx.app_config, ctx.user_id) not in _GMAIL_LEVELS:
+    if gmail_api.gmail_access(ctx.conn, ctx.app_config, ctx.user_id) is None:
         return _empty(title, "(Gmail unavailable: Gmail access is not granted)")
     token = google_tokens.access_token_for(ctx.conn, ctx.app_config, ctx.user_id)
     if not token:
         return _empty(title, "(Gmail unavailable: reconnect Google in Settings)")
 
     cutoff = _cutoff_dt(lookback_hours, ctx.now)
-    headers = {"Authorization": f"Bearer {token}"}
     max_chars = int(ctx.module_config.max_source_chars)
     try:
-        with _gmail_client() as client:
-            listing = _gmail_get(client, "messages", headers, params={
-                "q": f"in:inbox after:{int(cutoff.timestamp())}",
-                "maxResults": MAX_MESSAGES,
-            })
+        with gmail_api.new_client() as client:
+            listing = gmail_api.list_messages(
+                token, q=f"in:inbox after:{int(cutoff.timestamp())}",
+                max_results=MAX_MESSAGES, client=client,
+            )
             items = []
             for ref in (listing.get("messages") or [])[:MAX_MESSAGES]:
                 message_id = str(ref.get("id") or "")
-                if not message_id.isalnum():
+                if not gmail_api.GMAIL_ID.fullmatch(message_id):
                     continue
-                message = _gmail_get(client, f"messages/{message_id}", headers, params={"format": "full"})
+                message = gmail_api.get_message(token, message_id, format="full", client=client)
                 item = _gmail_item(message, cutoff, max_chars)
                 if item is not None:
                     items.append(item)
-    except _GmailError as e:
-        return _empty(title, f"(Gmail read failed: {e})")
-    except httpx.HTTPError as e:
-        logger.warning("my_email: Gmail unreachable: %s", type(e).__name__)
-        return _empty(title, "(Gmail read failed: unreachable)")
+    except gmail_api.GmailError as e:
+        return _empty(title, f"(Gmail read failed: {_gmail_failure(e)})")
 
     if not items:
         return _empty(title, f"(no Gmail in your inbox in the last {int(lookback_hours)}h)")
@@ -375,19 +360,16 @@ def _resolve_gmail(ctx: SourceContext, lookback_hours: float) -> GatheredSource:
     )
 
 
-def _gmail_get(client: httpx.Client, path: str, headers: dict, *, params: dict) -> dict:
-    response = client.get(GMAIL_BASE + path, headers=headers, params=params)
-    if response.status_code == 401:
-        raise _GmailError("Google rejected the connection; reconnect it in Settings")
-    if response.status_code == 403:
-        raise _GmailError("Google refused Gmail access")
-    if not 200 <= response.status_code < 300:
-        logger.warning("my_email: Gmail answered %s for %s", response.status_code, path.split("/")[0])
-        raise _GmailError(f"Gmail answered {response.status_code}")
-    try:
-        return response.json()
-    except ValueError:
-        raise _GmailError("Gmail sent an unreadable answer") from None
+def _gmail_failure(error) -> str:
+    if error.reason == "reconnect":
+        return "Google rejected the connection; reconnect it in Settings"
+    if error.reason == "gmail_refused":
+        return "Google refused Gmail access"
+    if error.status is None:
+        return "unreachable"
+    if 200 <= error.status < 300:
+        return "Gmail sent an unreadable answer"
+    return f"Gmail answered {error.status}"
 
 
 def _gmail_item(message: dict, cutoff: datetime, max_chars: int) -> dict | None:
@@ -401,7 +383,7 @@ def _gmail_item(message: dict, cutoff: datetime, max_chars: int) -> dict | None:
         return None
     payload = message.get("payload") or {}
     headers = {h.get("name", "").lower(): h.get("value", "") for h in payload.get("headers") or []}
-    plain, html = _gmail_bodies(payload)
+    plain, html = gmail_api.message_bodies(payload)
     if plain:
         body = plain
     elif html:
@@ -410,26 +392,3 @@ def _gmail_item(message: dict, cutoff: datetime, max_chars: int) -> dict | None:
         body = message.get("snippet") or ""
     return _item(headers.get("from"), headers.get("subject"),
                  received or datetime.fromtimestamp(0, tz=timezone.utc), body, max_chars)
-
-
-def _gmail_bodies(part: dict) -> tuple[str, str]:
-    """The first text/plain and the first text/html body under ``part``."""
-    plain = html = ""
-    stack = [part]
-    while stack:
-        current = stack.pop(0)
-        mime = (current.get("mimeType") or "").lower()
-        data = (current.get("body") or {}).get("data")
-        if data and mime == "text/plain" and not plain:
-            plain = _b64decode(data)
-        elif data and mime == "text/html" and not html:
-            html = _b64decode(data)
-        stack.extend(current.get("parts") or [])
-    return plain, html
-
-
-def _b64decode(data: str) -> str:
-    try:
-        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", errors="replace")
-    except (ValueError, TypeError):
-        return ""

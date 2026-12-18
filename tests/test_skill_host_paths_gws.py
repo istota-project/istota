@@ -419,6 +419,68 @@ class TestMain:
         assert run.exit_code == 1, run.stdout
         assert run.envelope.get("reason") == "gws_argument_refused", run.envelope
 
+    @pytest.mark.parametrize(("argv", "pointer"), [
+        (["gmail", "+send", "--to", "a@example.com", "--subject", "s", "--body", "b"],
+         "istota-skill email send --account gmail"),
+        (["gmail", "+reply", "--message-id", "18c2f0a1b2c3d4e5", "--body", "b"],
+         "istota-skill email reply <id> --account gmail"),
+        (["gmail", "+reply-all", "--message-id", "18c2f0a1b2c3d4e5", "--body", "b"],
+         "istota-skill email reply-all <id> --account gmail"),
+        (["gmail", "+forward", "--message-id", "18c2f0a1b2c3d4e5", "--to", "a@example.com"],
+         "istota-skill email forward <id> --account gmail"),
+        (["gmail", "users", "messages", "send", "--params", '{"userId": "me"}'],
+         "istota-skill email send --account gmail"),
+        (["gmail", "users", "drafts", "send", "--params", '{"userId": "me"}'],
+         "istota-skill email send --account gmail"),
+        (["gmail", "users.messages.send", "--params", '{"userId": "me"}'],
+         "istota-skill email send --account gmail"),
+        (["--format", "json", "gmail:v1", "+send", "--to", "a@example.com"],
+         "istota-skill email send --account gmail"),
+        # Spellings gws 0.22.5 accepts for a send, measured with --dry-run.
+        (["gmail:V1", "users", "messages", "send", "--params", '{"userId": "me"}'],
+         "istota-skill email send --account gmail"),
+        (["--dry-run", "gmail", "users", "messages", "send", "--params", '{"userId": "me"}'],
+         "istota-skill email send --account gmail"),
+        (["gmail", "--api-version", "v1", "users", "messages", "send"],
+         "istota-skill email send --account gmail"),
+        (["gmail", "users", "messages", "--dry-run", "send"],
+         "istota-skill email send --account gmail"),
+    ])
+    def test_a_gmail_send_is_refused_and_names_the_email_verb(
+        self, mount, monkeypatch, argv, pointer,
+    ):
+        """#1315: mail sent through gws never met the outbound gate. Sending
+        moved to the email skill's Gmail account, so every gws send spelling
+        is refused and the refusal says which email verb to use instead."""
+        monkeypatch.setattr(os, "execvp", lambda *a: pytest.fail("gws must not run"))
+        monkeypatch.chdir(mount)
+
+        run = run_skill_main(main, argv)
+
+        assert run.exit_code == 1, run.stdout
+        assert run.envelope.get("reason") == "gws_argument_refused", run.envelope
+        assert pointer in run.envelope.get("error", ""), run.envelope
+
+    @pytest.mark.parametrize("argv", [
+        ["gmail", "users", "messages", "list", "--params", '{"userId": "me", "q": "is:unread"}'],
+        ["gmail", "users.messages", "list", "--query", "is:unread"],
+        ["gmail", "+triage"],
+        ["gmail", "users", "drafts", "create", "--params", '{"userId": "me"}'],
+        ["gmail", "users", "labels", "list", "--params", '{"userId": "me"}'],
+        ["chat", "+send", "--space", "spaces/AAAA", "--text", "hello"],
+        ["chat", "spaces.messages", "create", "--parent", "spaces/AAAA"],
+    ])
+    def test_gmail_reads_drafts_and_other_services_still_run(self, mount, execs, monkeypatch, argv):
+        """The refusal is for Gmail sends only: reads, labels, a draft the
+        user sends from Gmail themselves, and other services' own `+send`
+        helpers reach gws unchanged."""
+        monkeypatch.chdir(mount)
+
+        run = run_skill_main(main, argv)
+
+        assert run.exit_code == 0, run.stdout
+        assert execs and execs[0][1][1:] == argv
+
     def test_a_missing_binary_is_a_structured_error(self, mount, monkeypatch):
         """#695: the image shipped without gws and every call died with a
         `FileNotFoundError` traceback rather than a deployment error."""
@@ -532,6 +594,8 @@ class TestMain:
 
 # A stand-in for gws 0.22.5's own `--attach` rule, run through a real exec so the
 # cwd, the staging tree and the reaping are the ones the proxy hands it (#1314).
+# The helpers that took `--attach` send mail and are refused now (#1315), so the
+# rule is applied to the raw API's `--upload` too, the file argument still left.
 _FAKE_GWS = '''#!{python}
 import json, os, sys
 from pathlib import Path
@@ -540,9 +604,9 @@ args = sys.argv[1:]
 attached = []
 it = iter(args)
 for token in it:
-    if token in ("-a", "--attach"):
+    if token in ("-a", "--attach", "--upload"):
         attached.append(next(it))
-    elif token.startswith("--attach="):
+    elif token.startswith(("--attach=", "--upload=")):
         attached.append(token.split("=", 1)[1])
     elif token.startswith("-a") and not token.startswith("--"):
         attached.append(token[2:])
@@ -580,16 +644,14 @@ def _run_gws_skill(argv, *, env, path_dir):
     )
 
 
-def _send(spelled: list[str]) -> list[str]:
-    return ["gmail", "+send", "--to", "a@example.com", "--subject", "t",
-            "--body", "t", *spelled, "--dry-run"]
+def _draft(spelled: list[str]) -> list[str]:
+    return ["gmail", "users", "drafts", "create", "--params", '{"userId": "me"}',
+            *spelled, "--dry-run"]
 
 
 _SPELLINGS = {
-    "-a PATH": lambda p: ["-a", p],
-    "--attach PATH": lambda p: ["--attach", p],
-    "-aPATH": lambda p: [f"-a{p}"],
-    "--attach=PATH": lambda p: [f"--attach={p}"],
+    "--upload PATH": lambda p: ["--upload", p],
+    "--upload=PATH": lambda p: [f"--upload={p}"],
 }
 
 
@@ -597,7 +659,9 @@ class TestGmailAttachments:
     """gws accepts an `--attach` path only inside its cwd (#1314).
 
     From v0.48.0 the copies were staged beside the cwd rather than in it, so
-    every `gmail +send -a` failed in gws itself before reaching Google.
+    every `gmail +send -a` failed in gws itself before reaching Google. The
+    send helpers are refused since #1315; a draft's `--upload` is the file
+    argument Gmail still takes here.
     """
 
     @pytest.fixture
@@ -636,7 +700,7 @@ class TestGmailAttachments:
         with skill_file_env(child_env) as env:
             host_files = Path(env["ISTOTA_HOST_FILES_DIR"])
             run = _run_gws_skill(
-                _send(_SPELLINGS[spelling](str(workspace_file))),
+                _draft(_SPELLINGS[spelling](str(workspace_file))),
                 env=env, path_dir=fake_gws,
             )
             assert run.returncode == 0, run.stderr
@@ -661,7 +725,7 @@ class TestGmailAttachments:
         assert run.returncode == 0, run.stderr
 
     @pytest.mark.skipif(shutil.which("gws") is None, reason="gws is not installed here")
-    @pytest.mark.parametrize("spelling", ["-a PATH", "-aPATH", "--attach=PATH"])
+    @pytest.mark.parametrize("spelling", list(_SPELLINGS))
     def test_the_real_gws_accepts_the_staged_attachment(
         self, spelling, workspace_file, child_env, tmp_path,
     ):
@@ -671,7 +735,7 @@ class TestGmailAttachments:
         empty.mkdir()
         with skill_file_env(child_env) as env:
             run = _run_gws_skill(
-                _send(_SPELLINGS[spelling](str(workspace_file))),
+                _draft(_SPELLINGS[spelling](str(workspace_file))),
                 env=env, path_dir=empty,
             )
         output = run.stderr + run.stdout
@@ -699,7 +763,9 @@ class TestTheStagingIsReapedInProcess:
             raise FileNotFoundError(2, "No such file or directory", file)
 
         monkeypatch.setattr(os, "execvp", _no_gws)
-        run = run_skill_main(main, ["gmail", "+send", "-a", str(report)])
+        run = run_skill_main(
+            main, ["gmail", "users", "drafts", "create", "--upload", str(report)],
+        )
 
         assert run.envelope.get("reason") == "gws_missing", run.envelope
         assert list(host_files.iterdir()) == []
@@ -709,7 +775,8 @@ class TestTheStagingIsReapedInProcess:
     ):
         monkeypatch.setattr(os, "execvp", lambda *a: pytest.fail("gws must not run"))
         run = run_skill_main(
-            main, ["gmail", "+send", "-a", str(report), "-a", "/etc/passwd"],
+            main, ["gmail", "users", "drafts", "create",
+                   "--upload", str(report), "--upload", "/etc/passwd"],
         )
 
         assert run.envelope.get("reason") == "host_path_refused", run.envelope

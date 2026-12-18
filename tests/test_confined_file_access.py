@@ -102,7 +102,7 @@ RESOLVE_THEN_COMPARE_ALLOWED = frozenset({
     "istota/skills/_loader.py::contained_overlay_dir",
     "istota/skills/browse/__init__.py::_workspace_relative",
     "istota/skills/developer/istota_dev.py::_same_path",
-    "istota/skills/email/__init__.py::_unholdable_attachments",
+    "istota/mail/send.py::_unholdable_attachments",
     "istota/skills/memory/__init__.py::_channel_md_path",
     "istota/skills/skills/__init__.py::_mount_relative",
     "istota/skills/whatsapp/__init__.py::with_file",

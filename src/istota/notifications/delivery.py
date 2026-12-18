@@ -350,17 +350,16 @@ def _send_email(
         return False
 
     try:
+        from istota.mail.send import OutboundMail, bot_sender, deliver
         from istota.mail.support import get_email_config
-        from istota.skills.email import send_email
-        email_config = get_email_config(config)
-        message_id = send_email(
-            to=user_config.email_addresses[0],
-            subject=subject,
-            body=body,
-            config=email_config,
-            from_addr=config.email.bot_email,
-            content_type="plain",
+        sent = deliver(
+            config, user_id=user_id, sender=bot_sender(get_email_config(config)),
+            mail=OutboundMail(
+                to=(user_config.email_addresses[0],), subject=subject, body=body,
+            ),
+            origin="system", limited=False, system_caller="notification",
         )
+        message_id = sent.message_id
         if message_ids is not None and isinstance(message_id, str) and message_id:
             message_ids.append(message_id)
         return True

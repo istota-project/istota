@@ -54,7 +54,7 @@ ANSWER = "the scripted answer to your message"
 #: line. Measured, not guessed: the first version of this file did exactly that.
 #:
 #: No `subject` key, deliberately. Omitting it keeps the inbound subject, which
-#: `reply_to_email` then prefixes with `Re:` — the shape a correspondent's
+#: `reply_subject` then prefixes with `Re:` — the shape a correspondent's
 #: client threads on, and the one a real reply has.
 REPLY = json.dumps({"body": ANSWER, "format": "plain"})
 
