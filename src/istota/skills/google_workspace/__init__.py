@@ -226,6 +226,13 @@ def _gmail_send_pointer(argv: list[str]) -> str | None:
     goes through the email skill's Gmail account. A bare `send` token is
     refused too: it covers `users messages send` and `users drafts send`, and
     no Gmail read verb takes one, so a stray match only narrows.
+
+    Exact tokens are enough for gws 0.22.5, measured with `--dry-run`: the
+    service is a whole token, `gmail` or `gmail:<version>` (any case in the
+    version, none in the name); every resource, method and helper is matched
+    whole and case-sensitively, with no inferred prefix and no alias; a dotted
+    path or a `--` before a subcommand is refused; and there is no raw-request
+    verb. Re-measure when the pinned gws moves.
     """
     if not any(token == "gmail" or token.startswith("gmail:") for token in argv):
         return None

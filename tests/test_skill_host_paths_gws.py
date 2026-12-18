@@ -436,6 +436,15 @@ class TestMain:
          "istota-skill email send --account gmail"),
         (["--format", "json", "gmail:v1", "+send", "--to", "a@example.com"],
          "istota-skill email send --account gmail"),
+        # Spellings gws 0.22.5 accepts for a send, measured with --dry-run.
+        (["gmail:V1", "users", "messages", "send", "--params", '{"userId": "me"}'],
+         "istota-skill email send --account gmail"),
+        (["--dry-run", "gmail", "users", "messages", "send", "--params", '{"userId": "me"}'],
+         "istota-skill email send --account gmail"),
+        (["gmail", "--api-version", "v1", "users", "messages", "send"],
+         "istota-skill email send --account gmail"),
+        (["gmail", "users", "messages", "--dry-run", "send"],
+         "istota-skill email send --account gmail"),
     ])
     def test_a_gmail_send_is_refused_and_names_the_email_verb(
         self, mount, monkeypatch, argv, pointer,
