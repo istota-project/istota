@@ -31,6 +31,13 @@
     OUTBOUND_POLICY_TEXT,
     policyLabel,
   } from '$lib/mail/outboundPolicy';
+  import {
+    answersUnknownSenders,
+    answerUnknownOptions,
+    choiceValue,
+    correspondentUserMdOptions,
+    storedValue,
+  } from '$lib/mail/correspondence';
 
   const settings = getUserSettings();
   const profile = $derived(settings.profile);
@@ -83,6 +90,28 @@
     belowFloor('off', mailFloor)
       ? `This server requires at least: ${policyLabel(mailFloor)}.`
       : undefined,
+  );
+
+  // Mail from other people. The profile default follows the answering choice
+  // as it stands in the form, so changing the first select renames the second's
+  // default before anything is saved.
+  const answeringUnknown = $derived(
+    answersUnknownSenders(
+      profile?.answer_unknown_senders,
+      profile?.answer_unknown_senders_default ?? false,
+    ),
+  );
+  const unknownSenderOptions = $derived(
+    answerUnknownOptions(
+      profile?.answer_unknown_senders_default ?? false,
+      'Use the default for this server',
+    ),
+  );
+  const othersManaged = $derived(
+    isManaged(profile, 'answer_unknown_senders') || isManaged(profile, 'correspondent_user_md'),
+  );
+  const profileOnTurnOptions = $derived(
+    correspondentUserMdOptions(!answeringUnknown, 'Use the default'),
   );
 
   // Appearance. Both are client-local (localStorage, per browser), so they
@@ -326,6 +355,46 @@
             disabled={isManaged(profile, 'outbound_approval')}
             onValueChange={(v) => {
               if (profile) profile.outbound_approval = v === DEFAULT_POLICY ? '' : v;
+            }}
+          />
+        </Field>
+      </Card>
+    {/if}
+
+    <!-- Absent on a server that predates the two settings. -->
+    {#if profile.answer_unknown_senders_default !== undefined}
+      <Card
+        title="Mail from other people"
+        description="How Istota handles mail someone else sends to your Istota address."
+      >
+        {#snippet status()}
+          {#if othersManaged}<Badge size="sm">{MANAGED_BADGE}</Badge>{/if}
+        {/snippet}
+        <Field
+          label="Mail from people you don't know"
+          description="Applies to the first mail someone sends to your Istota address. Mail that claims to be from you, mail from flagged senders and mail over your volume limit is still held. People added to an existing thread are still asked about. Replies follow your Sending mail setting."
+        >
+          <Select
+            value={choiceValue(profile.answer_unknown_senders)}
+            options={unknownSenderOptions}
+            fullWidth
+            disabled={isManaged(profile, 'answer_unknown_senders')}
+            onValueChange={(v) => {
+              if (profile) profile.answer_unknown_senders = storedValue(v);
+            }}
+          />
+        </Field>
+        <Field
+          label="Your profile on correspondents' turns"
+          description="When Istota answers someone else's mail, it can read your USER.md and skill notes. Leave them out if people you don't know can reach it."
+        >
+          <Select
+            value={choiceValue(profile.correspondent_user_md)}
+            options={profileOnTurnOptions}
+            fullWidth
+            disabled={isManaged(profile, 'correspondent_user_md')}
+            onValueChange={(v) => {
+              if (profile) profile.correspondent_user_md = storedValue(v);
             }}
           />
         </Field>

@@ -66,6 +66,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from istota import db as _db
 from istota import user_profiles
+from istota.mail import correspondence
 from istota.webui import auth as web_auth
 from istota.webui import auth_mail as web_auth_mail
 from istota.webui import mobile_auth
@@ -3414,6 +3415,9 @@ def _admin_user_options(config) -> dict:
         "outbound_approval": ["", *VALID_POLICIES],
         "outbound_approval_floor": config.email.outbound_approval_floor,
         "outbound_approval_default": install_default(config),
+        "answer_unknown_senders": list(correspondence.SETTING_VALUES),
+        "answer_unknown_senders_default": bool(config.email.answer_unknown_senders_default),
+        "correspondent_user_md": list(correspondence.SETTING_VALUES),
         "email_enabled": config.email.enabled,
         "email_login_enabled": config.web.has_method("email"),
         "sms_enabled": config.sms.enabled,
@@ -19367,6 +19371,8 @@ _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "disabled_modules":       {"type": "list[str]"},
     "weak_turn_scopes":       {"type": "weak_turn_scopes"},
     "outbound_approval":      {"type": "outbound_approval"},
+    "answer_unknown_senders": {"type": "enum", "values": correspondence.SETTING_VALUES},
+    "correspondent_user_md":  {"type": "enum", "values": correspondence.SETTING_VALUES},
     "max_foreground_workers": {"type": "int"},
     "max_background_workers": {"type": "int"},
     # Admin-only, below: the authority table says who may send them.
@@ -20097,6 +20103,9 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
     with _db.get_db(_config.db_path) as conn:
         managed = sorted(user_profiles.managed_fields(conn, user["username"]))
     floor = _config.email.outbound_approval_floor
+    answers_unknown = correspondence.resolve_answer_unknown_senders(
+        _config, profile.answer_unknown_senders, user["username"],
+    )
     return {"profile": {
         # Fields the deployment re-writes on every converge; the PUT refuses an
         # edit to them, so the page renders them disabled.
@@ -20140,6 +20149,19 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "outbound_approval_default": install_default(_config),
         "outbound_approval_effective": resolve_policy(
             _config, profile.outbound_approval, user["username"],
+        ),
+        # Stored values (`""` for unset), what unset resolves to and what the
+        # row resolves to now, from the row for the same reason as above.
+        "answer_unknown_senders": profile.answer_unknown_senders or "",
+        "answer_unknown_senders_default": bool(_config.email.answer_unknown_senders_default),
+        "answer_unknown_senders_effective": answers_unknown,
+        "correspondent_user_md": profile.correspondent_user_md or "",
+        "correspondent_user_md_default": not answers_unknown,
+        "correspondent_user_md_effective": correspondence.correspondent_loads_user_md(
+            _config,
+            answer_unknown_senders=profile.answer_unknown_senders,
+            correspondent_user_md=profile.correspondent_user_md,
+            user_id=user["username"],
         ),
         # The SMS control is shown only with a number bound; the number itself
         # is an operator-bound identity this page does not show.

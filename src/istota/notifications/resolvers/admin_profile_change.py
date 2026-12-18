@@ -87,6 +87,8 @@ PLAN_FIELDS = {
     "trusted_email_senders": "trusted email senders",
     "quiet_email_senders": "quiet email senders",
     "outbound_approval": "outbound mail approval",
+    "answer_unknown_senders": "answering unknown senders",
+    "correspondent_user_md": "your profile on correspondents' turns",
     "correspondent_scopes": "correspondent access",
     "weak_turn_scopes": "SMS access",
     "disabled_skills": "disabled skills",

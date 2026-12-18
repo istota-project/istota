@@ -24,6 +24,7 @@ PROFILE_FIELDS = {
     "email_addresses": list, "trusted_email_senders": list, "quiet_email_senders": list,
     "disabled_skills": list, "disabled_modules": list, "routing": dict,
     "default_destination": str, "default_room": str, "outbound_approval": str,
+    "answer_unknown_senders": str, "correspondent_user_md": str,
     "external_turn_display": str, "relay_delivery": str, "calendar_delivery": str,
     "sms_phone_number": str,
     "max_foreground_workers": int, "max_background_workers": int,

@@ -286,6 +286,11 @@ class EmailConfig:
     # or above it. Empty means the floor, so an install that never sets this
     # behaves as before. A user may still pick anything at or above the floor.
     outbound_approval_default: str = ""
+    # Whether first-contact mail to a user's plus address from a sender with no
+    # trust and no thread runs without asking the user, for every user who has
+    # not chosen (`user_profiles.answer_unknown_senders`). Changes nothing
+    # outbound. See istota.mail.correspondence.
+    answer_unknown_senders_default: bool = False
     # How long a held draft's one-use review link stays usable, clamped to
     # `DRAFT_LINK_TTL_RANGE`. Its own key: `[secret_links] ttl_seconds` caps
     # at an hour, and a held mail is often answered the next day.
@@ -1109,6 +1114,11 @@ class UserConfig:
     # Unset rather than a concrete value so that raising the default or the
     # floor reaches every user who never touched it.
     outbound_approval: str = ""
+    # "" (unset) | on | off, resolved by istota.mail.correspondence. Unset
+    # answering follows [email] answer_unknown_senders_default; unset
+    # correspondent_user_md is on unless answering resolves on.
+    answer_unknown_senders: str = ""
+    correspondent_user_md: str = ""
     # How an external-origin turn renders in web chat: full | collapsed | hidden.
     # Body only — the turn itself is always in the transcript, because a bot
     # answer with no question above it is the defect the inbound mirror exists
@@ -3855,6 +3865,8 @@ def _parse_user_data(user_data: dict, user_id: str) -> UserConfig:
         # No `or` fallback: "" is a meaningful value here (follow the floor),
         # not an absent one.
         outbound_approval=str(user_data.get("outbound_approval", "") or ""),
+        answer_unknown_senders=_on_off_setting(user_data.get("answer_unknown_senders", "")),
+        correspondent_user_md=_on_off_setting(user_data.get("correspondent_user_md", "")),
         external_turn_display=str(
             user_data.get("external_turn_display", "collapsed") or "collapsed",
         ),
@@ -4385,6 +4397,15 @@ def _validate_authserv_id(raw: object) -> str:
             value,
         )
     return value
+
+
+def _on_off_setting(raw: object) -> str:
+    """A `[users.X]` tri-state: a TOML boolean is read as the choice it spells,
+    and a string in any case, since `true` or `"Off"` would otherwise resolve as
+    unset, and unset `correspondent_user_md` loads `USER.md`."""
+    if isinstance(raw, bool):
+        return "on" if raw else "off"
+    return str(raw or "").strip().lower()
 
 
 def _validate_outbound_approval_floor(raw: object) -> str:

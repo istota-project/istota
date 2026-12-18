@@ -4987,7 +4987,7 @@ def build_allowed_tools(
         # A guest's turn takes no outbound action beyond its reply (multiplayer
         # D2), and a query or a URL is one: the host's notes about the room may be in
         # its prompt. A correspondent's turn is the same unless the user allowed
-        # `web` (`Reach.web_tools_load`): USER.md is in its prompt. Native builds
+        # `web` (`Reach.web_tools_load`): USER.md can be in its prompt. Native builds
         # only what this list names, and the tool harness's `--tools` and
         # `istota_web` follow it.
         return tools
@@ -9027,6 +9027,7 @@ def _task_reach(
             reach = room_scopes.reach_for_task(
                 c, task, skill_index=skill_index,
                 own_addresses=email_support.own_addresses(config, task.user_id),
+                config=config,
             )
     except Exception as exc:  # noqa: BLE001 — an unopenable DB restricts
         logger.warning(
@@ -9664,7 +9665,8 @@ def execute_task(
     # prompt this task would have had with no overlay at all; `doctor`'s
     # `config.skill_overlays` is what reports the refusal, once, on a cadence.
     # A user's overlays are their memory, so a shared room that withholds it
-    # loads none. A correspondent's turn keeps them, as it keeps `USER.md`.
+    # loads none. A correspondent's turn keeps them, as it keeps `USER.md`,
+    # unless the user's `correspondent_user_md` leaves both out.
     if not _reach.standing_memory_loads:
         _overlay_dir, _overlay_fd = None, None
     else:

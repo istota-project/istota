@@ -3,7 +3,7 @@
 Per-user data lives in three DB tables and (optionally) the user's Nextcloud workspace:
 
 1. **DB tables** (authoritative)
-   - `user_profiles` — display_name, timezone, channels, worker overrides, email lists, SMS phone binding, trusted senders, quiet senders, disabled_skills, **disabled_modules**, **delivery routing** (`default_destination` + a purpose-keyed `routing` table, and `default_room`), `default_briefings`, `briefing_email_html`, `timezone_follow_location`, `outbound_approval`, `correspondent_scopes`, `weak_turn_scopes`, `external_turn_display`, `relay_delivery`, `calendar_delivery`, `google_scopes`, `quick_notes_folder`, `show_nav_unread_badges`, `chat_read_on_view`, and the push settings (`push_chat_alerts`, `push_preview`, `push_inbox_categories`)
+   - `user_profiles` — display_name, timezone, channels, worker overrides, email lists, SMS phone binding, trusted senders, quiet senders, disabled_skills, **disabled_modules**, **delivery routing** (`default_destination` + a purpose-keyed `routing` table, and `default_room`), `default_briefings`, `briefing_email_html`, `timezone_follow_location`, `outbound_approval`, `answer_unknown_senders`, `correspondent_user_md`, `correspondent_scopes`, `weak_turn_scopes`, `external_turn_display`, `relay_delivery`, `calendar_delivery`, `google_scopes`, `quick_notes_folder`, `show_nav_unread_badges`, `chat_read_on_view`, and the push settings (`push_chat_alerts`, `push_preview`, `push_inbox_categories`)
    - `user_resources` — folder mounts (`folder`) and internal `shared_file` organizer state. Only `folder` is declarable after the Resources sunset; the other path-shaped types were retired (calendars are CalDAV-discovered, todo/reminders/notes are workspace-convention files).
    - `briefing_configs` — briefing schedules. `enabled=0` mutes a briefing without deletion.
    - `secrets` — Fernet-encrypted credentials (Karakeep, Monarch, Tumblr, Overland ingest token, ntfy, etc.). See [credentials](credentials.md) for the full per-user inventory.
@@ -60,6 +60,18 @@ quiet_email_senders = ["newsletter@example.com"]
 # Sending mail, and an admin with `istota user ensure --outbound-approval` or
 # the admin user editor.
 outbound_approval = "all"
+
+# Whether a stranger's first mail to this user's plus-address runs without
+# asking them: on | off. Omit (or "") to follow
+# [email] answer_unknown_senders_default. Seed-only, as above: the user sets it
+# in Settings, Preferences, Mail from other people, and an admin with
+# `istota user ensure --answer-unknown-senders` or the admin user editor.
+answer_unknown_senders = "on"
+
+# Whether USER.md and skill overlays load when Istota answers someone else's
+# mail: on | off. Omit (or "") for on, unless answer_unknown_senders resolves
+# on for this user. Seed-only, as above (`--correspondent-user-md`).
+correspondent_user_md = "off"
 
 # What mail somebody else wrote may reach beyond email, skills, transcribe,
 # whisper and markets: skill names, plus `web` for the native web tools.

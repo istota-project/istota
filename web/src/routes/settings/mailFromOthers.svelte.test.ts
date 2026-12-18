@@ -1,0 +1,191 @@
+/**
+ * Preferences → Mail from other people: whether a stranger's first mail is
+ * answered without asking, and whether USER.md loads on a correspondent's turn
+ * (the mail-answer-unknown-senders spec, Stage 4). Each default names what it
+ * resolves to; the profile default follows the answering choice in the form.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
+import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import type { User, UserProfile } from '$lib/api';
+
+function profile(overrides: Partial<UserProfile> = {}): UserProfile {
+  return {
+    managed: [],
+    user_id: 'alice',
+    display_name: 'Alice',
+    timezone: 'UTC',
+    email_addresses: [],
+    trusted_email_senders: [],
+    quiet_email_senders: [],
+    log_channel: '',
+    alerts_channel: '',
+    disabled_skills: [],
+    disabled_modules: [],
+    max_foreground_workers: 0,
+    max_background_workers: 0,
+    routing: {},
+    default_destination: 'talk',
+    default_room: '',
+    briefing_email_html: true,
+    timezone_follow_location: false,
+    show_nav_unread_badges: false,
+    external_turn_display: 'collapsed',
+    relay_delivery: '',
+    weak_turn_scopes: [],
+    sms_number_bound: false,
+    outbound_approval: '',
+    outbound_approval_options: ['', 'off', 'untrusted', 'all'],
+    outbound_approval_floor: 'off',
+    outbound_approval_default: 'untrusted',
+    outbound_approval_effective: 'untrusted',
+    answer_unknown_senders: '',
+    answer_unknown_senders_default: false,
+    answer_unknown_senders_effective: false,
+    correspondent_user_md: '',
+    correspondent_user_md_default: true,
+    correspondent_user_md_effective: true,
+    ...overrides,
+  };
+}
+
+const api = vi.hoisted(() => ({}) as ApiDouble);
+vi.mock('$lib/api', () => api);
+const current = vi.hoisted(() => ({ profile: null as UserProfile | null }));
+await fillApiDouble(api, {
+  getModules: vi.fn(async () => ({ modules: [], skills: [] })),
+  getProfile: vi.fn(async () => ({ profile: current.profile })),
+  updateProfile: vi.fn(async () => ({ ok: true, fields: [] })),
+});
+
+vi.mock('$lib/platform/native', () => ({
+  isNativeShell: vi.fn(() => false),
+  shellVersion: vi.fn(() => null),
+  shellAtLeast: vi.fn(() => false),
+  shellRunsServiceWorker: vi.fn(() => false),
+  deviceModel: vi.fn(() => 'iPhone'),
+  onKeyboardGeometry: vi.fn(() => () => {}),
+}));
+
+import PreferencesPage from './preferences/+page.svelte';
+import SettingsLayout from './+layout.svelte';
+import Harness from '$lib/currentUserHarness.test.svelte';
+import { selectName } from '$lib/test/select';
+
+const person: User = {
+  username: 'alice',
+  display_name: 'Alice',
+  bot_name: 'Istota',
+  is_admin: false,
+  features: {
+    chat: true,
+    feeds: false,
+    location: false,
+    money: false,
+    health: false,
+    briefings: false,
+    google_workspace: false,
+    google_workspace_enabled: false,
+    admin: false,
+  },
+};
+
+const ANSWER = "Mail from people you don't know";
+const PROFILE = "Your profile on correspondents' turns";
+
+async function mount() {
+  render(Harness, { component: PreferencesPage, layout: SettingsLayout, user: person });
+  await screen.findByRole('heading', { name: 'Preferences' });
+}
+
+function trigger(label: string) {
+  return screen.getByRole('button', { name: selectName(label) });
+}
+
+async function pick(label: string, option: string) {
+  const button = trigger(label);
+  await fireEvent.pointerDown(button, { pointerType: 'mouse', button: 0 });
+  await fireEvent.pointerUp(button, { pointerType: 'mouse', button: 0 });
+  await fireEvent.click(button);
+  const choice = await screen.findByRole('option', { name: option });
+  await fireEvent.pointerUp(choice, { pointerType: 'mouse', button: 0 });
+  await fireEvent.click(choice);
+}
+
+afterEach(() => cleanup());
+beforeEach(() => {
+  vi.clearAllMocks();
+  current.profile = profile();
+});
+
+describe('the Mail from other people card', () => {
+  it('names what each default resolves to', async () => {
+    await mount();
+    expect(await screen.findByRole('heading', { name: 'Mail from other people' })).toBeTruthy();
+    expect(trigger(ANSWER)).toHaveTextContent(
+      'Use the default for this server (Ask me before answering)',
+    );
+    expect(trigger(PROFILE)).toHaveTextContent('Use the default (Include my profile)');
+  });
+
+  it('follows an install that answers strangers by default', async () => {
+    current.profile = profile({ answer_unknown_senders_default: true });
+    await mount();
+    expect(trigger(ANSWER)).toHaveTextContent(
+      'Use the default for this server (Answer without asking)',
+    );
+    expect(trigger(PROFILE)).toHaveTextContent('Use the default (Leave my profile out)');
+  });
+
+  it('moves the profile default with the answering choice, and saves only that field', async () => {
+    await mount();
+    await pick(ANSWER, 'Answer without asking');
+    expect(trigger(PROFILE)).toHaveTextContent('Use the default (Leave my profile out)');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({
+        answer_unknown_senders: 'on',
+      }),
+    );
+  });
+
+  it('saves an explicit profile choice, and the default as an empty value', async () => {
+    current.profile = profile({ answer_unknown_senders: 'on', correspondent_user_md: '' });
+    await mount();
+    await pick(PROFILE, 'Include my profile');
+    await pick(ANSWER, 'Use the default for this server (Ask me before answering)');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({
+        answer_unknown_senders: '',
+        correspondent_user_md: 'on',
+      }),
+    );
+  });
+
+  it('reports a refused save', async () => {
+    api.updateProfile.mockRejectedValueOnce(
+      new Error('answer_unknown_senders must be one of: , on, off'),
+    );
+    await mount();
+    await pick(ANSWER, 'Answer without asking');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/answer_unknown_senders must be one of/)).toBeInTheDocument();
+  });
+
+  it('shows a managed choice with no way to change it', async () => {
+    current.profile = profile({
+      managed: ['answer_unknown_senders'],
+      answer_unknown_senders: 'on',
+    });
+    await mount();
+    expect(trigger(ANSWER)).toBeDisabled();
+    expect(trigger(PROFILE)).not.toBeDisabled();
+  });
+
+  it('is not shown by a server that predates the settings', async () => {
+    current.profile = profile({ answer_unknown_senders_default: undefined });
+    await mount();
+    expect(screen.queryByRole('heading', { name: 'Mail from other people' })).toBeNull();
+  });
+});

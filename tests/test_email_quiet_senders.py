@@ -165,6 +165,20 @@ class TestQuietBranch:
         assert task_ids == []
         conf.assert_not_called()
 
+    def test_answering_unknown_senders_leaves_a_quiet_sender_quiet(self, db_path, tmp_path):
+        """#1325: the switch answers strangers; a quiet sender is still filed."""
+        cfg = _config(db_path, tmp_path, quiet_email_senders=["*@stratechery.com"],
+                      answer_unknown_senders="on")
+        env = _env("ben@stratechery.com")
+        mail = _mail("ben@stratechery.com", to=("bot+alice@test.com",))
+        assert _run_poll(cfg, env, mail) == []
+        with db.get_db(db_path) as conn:
+            row = conn.execute(
+                "SELECT routing_method, task_id, answered_unknown FROM processed_emails "
+                "WHERE email_id=?", ("1",),
+            ).fetchone()
+        assert tuple(row) == ("quiet", None, 0)
+
     def test_own_address_not_quiet_still_processed_normally(self, db_path, tmp_path):
         cfg = _config(db_path, tmp_path, quiet_email_senders=[])
         env = _env("alice@personal.com")

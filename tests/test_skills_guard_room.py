@@ -202,6 +202,28 @@ class TestACorrespondentsTurn:
         assert "calendar" in _list(capsys)
         assert "# calendar body" in _show("calendar", capsys)
 
+    def test_the_profile_setting_keeps_the_overlay_back(self, env, monkeypatch, capsys):
+        from istota import user_profiles
+        from istota.skills.skills import cmd_overlay
+
+        config, shared, _solo = env
+        user_profiles.ensure_profile(config.db_path, "alice")
+        user_profiles.update_profile(config.db_path, "alice", correspondent_user_md="off")
+        self._turn(config, monkeypatch, shared)
+        assert "Elm Street" not in _show("weather", capsys)
+        with pytest.raises(SystemExit):
+            cmd_overlay(argparse.Namespace(name="weather"))
+        assert "memory_withheld" in capsys.readouterr().out
+
+    def test_answering_unknown_senders_keeps_it_back_too(self, env, monkeypatch, capsys):
+        from istota import user_profiles
+
+        config, shared, _solo = env
+        user_profiles.ensure_profile(config.db_path, "alice")
+        user_profiles.update_profile(config.db_path, "alice", answer_unknown_senders="on")
+        self._turn(config, monkeypatch, shared)
+        assert "Elm Street" not in _show("weather", capsys)
+
     def test_control_the_set_alone_with_no_task_still_refuses(self, env, monkeypatch, capsys):
         from istota.skills.skills import cmd_overlay
 

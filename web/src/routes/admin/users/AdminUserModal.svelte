@@ -33,6 +33,13 @@
   import { signInStateLabel } from '$lib/admin/signInState';
   import ScopeWideningField from './ScopeWideningField.svelte';
   import { belowFloor, policyLabel } from '$lib/mail/outboundPolicy';
+  import {
+    answersUnknownSenders,
+    answerUnknownOptions,
+    choiceValue,
+    correspondentUserMdOptions,
+    storedValue,
+  } from '$lib/mail/correspondence';
   import { notifySuccess } from '@minot/ui/stores/notices';
 
   /**
@@ -179,6 +186,26 @@
       disabled: value !== stored && belowFloor(value, floor),
     }));
   });
+
+  // Absent on a backend that predates the two correspondence settings.
+  const showCorrespondence = $derived(
+    !!detail?.options.answer_unknown_senders && !!detail?.options.correspondent_user_md,
+  );
+  const unknownSenderOptions = $derived(
+    answerUnknownOptions(
+      detail?.options.answer_unknown_senders_default ?? false,
+      'Deployment default',
+    ),
+  );
+  const profileOnTurnOptions = $derived(
+    correspondentUserMdOptions(
+      !answersUnknownSenders(
+        form?.answer_unknown_senders,
+        detail?.options.answer_unknown_senders_default ?? false,
+      ),
+      'Default',
+    ),
+  );
 
   const correspondentOptions = $derived(
     (detail?.options.correspondent_scopes ?? []).map((name) => ({
@@ -521,6 +548,48 @@
               }}
             />
           </Field>
+          {#if showCorrespondence}
+            <Field
+              label="Mail from people they don't know"
+              badge={badge('answer_unknown_senders')}
+              hint={hint(
+                'answer_unknown_senders',
+                'A first mail to their Istota address from someone with no trust and no thread. Self-claims, flagged senders and mail over the volume limit are still held.',
+              )}
+              error={errors.answer_unknown_senders}
+            >
+              <Select
+                value={choiceValue(form.answer_unknown_senders)}
+                options={unknownSenderOptions}
+                ariaLabel="Mail from people they don't know"
+                fullWidth
+                disabled={locked('answer_unknown_senders')}
+                onValueChange={(v) => {
+                  if (form) form.answer_unknown_senders = storedValue(v);
+                }}
+              />
+            </Field>
+            <Field
+              label="Their profile on correspondents' turns"
+              badge={badge('correspondent_user_md')}
+              hint={hint(
+                'correspondent_user_md',
+                'Whether USER.md and skill notes load when Istota answers mail someone else wrote.',
+              )}
+              error={errors.correspondent_user_md}
+            >
+              <Select
+                value={choiceValue(form.correspondent_user_md)}
+                options={profileOnTurnOptions}
+                ariaLabel="Their profile on correspondents' turns"
+                fullWidth
+                disabled={locked('correspondent_user_md')}
+                onValueChange={(v) => {
+                  if (form) form.correspondent_user_md = storedValue(v);
+                }}
+              />
+            </Field>
+          {/if}
           <ScopeWideningField
             label="Also available to mail from others"
             subject="Mail someone else wrote"

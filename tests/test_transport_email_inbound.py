@@ -1013,6 +1013,159 @@ class TestEmailConfirmationGate:
         assert task.talk_response_id is None
 
 
+def _answered_unknown(config, task_id):
+    with db.get_db(config.db_path) as conn:
+        return conn.execute(
+            "SELECT answered_unknown FROM processed_emails WHERE task_id = ?", (task_id,),
+        ).fetchone()[0]
+
+
+class TestAnsweringUnknownSenders:
+    """#1325 gap 2: `answer_unknown_senders` clears the gate for first contact
+    at the plus-address only, records that it did, and grants nothing."""
+
+    @staticmethod
+    def _stranger(id="au1", sender="stranger@evil.com", **kw):
+        return _email(id=id, sender=sender, to=("bot+carol@test.com",),
+                      message_id=f"<{id}@evil.com>", **kw)
+
+    def test_first_contact_runs_without_asking_and_is_recorded(self, mail_config, caplog):
+        config = mail_config(_users("carol", answer_unknown_senders="on"))
+
+        with (
+            patch("istota.transport.email.threads._admit_approved_mail") as admit,
+            caplog.at_level("INFO", logger=_INBOUND),
+        ):
+            task_ids, send = _poll_prompted(config, self._stranger())
+
+        (task_id,) = task_ids
+        task = _task(config, task_id)
+        assert task.status == "pending"
+        assert task.confirmation_prompt is None
+        assert db.is_canonical_room_token(task.conversation_token)
+        send.assert_not_called()
+        admit.assert_not_called()
+        assert _answered_unknown(config, task_id) == 1
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM trusted_email_senders").fetchone()[0] == 0
+        lines = [r.getMessage() for r in caplog.records
+                 if r.getMessage().startswith("answered unknown sender")]
+        assert lines == [f"answered unknown sender user=carol task={task_id}"]
+        assert "stranger@evil.com" not in lines[0]
+
+    def test_control_switch_off_still_asks(self, mail_config):
+        config = mail_config(_users("carol"))
+
+        (task_id,), send = _poll_prompted(config, self._stranger())
+
+        assert _task(config, task_id).status == "pending_confirmation"
+        send.assert_called_once()
+        assert _answered_unknown(config, task_id) == 0
+
+    def test_the_install_default_reaches_an_unset_user(self, mail_config):
+        config = mail_config(_users("carol"), answer_unknown_senders_default=True)
+
+        (task_id,) = _poll(config, self._stranger())
+
+        assert _task(config, task_id).status == "pending"
+        assert _answered_unknown(config, task_id) == 1
+
+    def test_a_user_who_said_no_is_asked_whatever_the_default(self, mail_config):
+        config = mail_config(_users("carol", answer_unknown_senders="off"),
+                             answer_unknown_senders_default=True)
+
+        (task_id,), _ = _poll_prompted(config, self._stranger())
+
+        assert _task(config, task_id).status == "pending_confirmation"
+        assert _answered_unknown(config, task_id) == 0
+
+    def test_a_trusted_sender_is_not_counted_as_unknown(self, mail_config):
+        config = mail_config(_users("carol", answer_unknown_senders="on",
+                                    trusted_email_senders=["friend@trusted.com"]))
+
+        (task_id,) = _poll(config, self._stranger(sender="friend@trusted.com"))
+
+        assert _task(config, task_id).status == "pending"
+        assert _answered_unknown(config, task_id) == 0
+
+    def test_mail_claiming_the_users_own_address_keeps_its_gate(self, mail_config):
+        config = mail_config(_users("carol", answer_unknown_senders="on"),
+                             confirm_sender_match="gate")
+
+        (task_id,), _ = _poll_prompted(config, self._stranger(sender="carol@test.com"))
+
+        assert _task(config, task_id).status == "pending_confirmation"
+        assert _answered_unknown(config, task_id) == 0
+
+    def test_the_own_address_in_from_with_the_plus_address_in_cc_keeps_it(self, mail_config):
+        config = mail_config(_users("carol", answer_unknown_senders="on"),
+                             confirm_sender_match="gate")
+
+        (task_id,), _ = _poll_prompted(config, _email(
+            id="au7", sender="carol@test.com", to=("friend@else.example",),
+            cc=("bot+carol@test.com",), message_id="<au7@test.com>",
+        ))
+
+        assert _task(config, task_id).status == "pending_confirmation"
+        assert _answered_unknown(config, task_id) == 0
+
+    def test_a_stranger_on_a_thread_the_bot_started_is_still_asked(self, mail_config):
+        """A Message-ID the bot issued routes the mail into an existing thread,
+        so it is not first contact (decision 6)."""
+        config = mail_config(_users("carol", answer_unknown_senders="on"))
+        _sent(config, "<orig@test.com>", user_id="carol", to_addr="ext@x.com")
+
+        (task_id,), _ = _poll_prompted(config, self._stranger(
+            id="au8", subject="Re: Hello", references="<orig@test.com>",
+        ))
+
+        assert _task(config, task_id).status == "pending_confirmation"
+        assert _answered_unknown(config, task_id) == 0
+
+    @staticmethod
+    def _room_marked(config, root):
+        with db.get_db(config.db_path) as conn:
+            token = db.resolve_room_token(conn, "email", root)
+            return token is not None and db.room_answered_unknown(conn, token)
+
+    def test_the_room_it_opens_is_marked(self, mail_config):
+        config = mail_config(_users("carol", answer_unknown_senders="on"))
+        (task_id,) = _poll(config, self._stranger(id="au9"))
+        assert _answered_unknown(config, task_id) == 1
+        assert self._room_marked(config, "<au9@evil.com>")
+
+    def test_the_room_is_marked_when_the_first_mail_is_only_recorded(self, mail_config):
+        """The host on Cc and the bot not named: the turn is recorded with no
+        task, and the room it opened is still one answering let the stranger
+        into."""
+        config = mail_config(_users("carol", answer_unknown_senders="on"))
+        created = _poll(config, self._stranger(id="au10", cc=("carol@test.com",)))
+        assert created == []
+        assert self._room_marked(config, "<au10@evil.com>")
+
+    def test_control_a_trusted_senders_room_is_not_marked(self, mail_config):
+        config = mail_config(_users("carol", answer_unknown_senders="on",
+                                    trusted_email_senders=["friend@trusted.com"]))
+        _poll(config, self._stranger(id="au11", sender="friend@trusted.com"))
+        assert not self._room_marked(config, "<au11@evil.com>")
+
+    def test_an_older_database_gains_the_column(self, db_path):
+        import sqlite3
+
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("INSERT INTO processed_emails (email_id, sender_email) VALUES ('old', 'a@b.c')")
+        conn.execute("ALTER TABLE processed_emails DROP COLUMN answered_unknown")
+        conn.commit()
+        conn.close()
+
+        db.init_db(db_path)
+
+        with db.get_db(db_path) as conn:
+            assert conn.execute(
+                "SELECT answered_unknown FROM processed_emails WHERE email_id = 'old'",
+            ).fetchone()[0] == 0
+
+
 class TestSenderMatchConfirmationGate:
     """ISSUE-227 — ``confirm_sender_match`` used to be unreachable: the route is
     *defined* by the sender being one of the user's own addresses, and the trust
