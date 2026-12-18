@@ -13,6 +13,7 @@
     SignedValue,
     StatTile,
     StatusDot,
+    Timestamp,
   } from '@minot/ui';
   import {
     conversionCsvUrl,
@@ -124,8 +125,8 @@
     <div class="vstack statement">
       {#if conversion.previously_imported_at}
         <Alert appearance="inline" variant="info">
-          This file was imported on {conversion.previously_imported_at.slice(0, 10)}. Importing it
-          again stores nothing that is already stored.
+          This file was imported on <Timestamp value={conversion.previously_imported_at} />.
+          Importing it again stores nothing that is already stored.
         </Alert>
       {/if}
       {#if reconciliation?.state === 'mismatch'}
