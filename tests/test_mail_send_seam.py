@@ -525,6 +525,32 @@ class TestTaskIsLimited:
             conn.commit()
             assert send.task_is_limited(conn, loaded, db.get_task(conn, task_id)) is False
 
+    @pytest.mark.parametrize("read", ["turn_author", "is_weak_turn", "_egress_for"])
+    def test_a_read_that_fails_answers_limited(self, loaded, monkeypatch, read):
+        """`reach_for_task` narrows these to a guest's reach, which carries no hosts."""
+        import sqlite3
+
+        from istota.rooms import scopes
+
+        def fails(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(scopes, read, fails)
+        with db.get_db(loaded.db_path) as conn:
+            task_id = db.create_task(conn, prompt="Hi", user_id=USER, source_type="web")
+            conn.commit()
+            assert send.task_is_limited(conn, loaded, db.get_task(conn, task_id)) is True
+
+    def test_a_database_that_will_not_open_answers_limited(self, loaded, monkeypatch):
+        import sqlite3
+
+        def fails(*args, **kwargs):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        task = db.Task(id=1, prompt="Hi", user_id=USER, source_type="web", status="running")
+        monkeypatch.setattr(db, "get_db", fails)
+        assert send.task_is_limited(None, loaded, task) is True
+
 
 
 class TestTheOperatorTestMail:

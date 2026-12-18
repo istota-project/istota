@@ -369,6 +369,36 @@ class TestTheSendOnApply:
         assert _event(config).invite_status == "sent"
         assert _event(config, "after-1@istota.example.org").invite_status == "feed"
 
+    @pytest.mark.parametrize("read_fails", [True, False])
+    def test_a_failed_reach_read_refuses_an_invitation_to_the_bots_address(
+        self, config, monkeypatch, read_fails,
+    ):
+        """`task_is_limited` answers limited when the grant read raises.
+
+        The apply's own calendar check is held open, so the failure reaches only
+        the mail decision; the control sends the same invitation.
+        """
+        import sqlite3
+
+        from istota.rooms import scopes
+
+        config.users[OWNER] = UserConfig(email_addresses=[BOT])
+        monkeypatch.setattr(scopes, "withheld_for_task", lambda *a, **k: frozenset())
+        if read_fails:
+            def fails(conn, task):
+                raise sqlite3.OperationalError("database is locked")
+
+            monkeypatch.setattr(scopes, "_egress_for", fails)
+        sent, smtp = _sent_messages()
+        with smtp, patch("istota.notifications.store.deliver_pending"):
+            _apply_file(config, [_create_op()])
+        if read_fails:
+            assert sent == []
+            assert _event(config).invite_status == "send_failed"
+        else:
+            assert len(sent) == 1
+            assert _event(config).invite_status == "sent"
+
     def test_create_then_cancel_in_one_task_sends_nothing(self, config):
         sent, smtp = _sent_messages()
         with smtp:

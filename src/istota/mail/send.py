@@ -459,10 +459,31 @@ def task_is_limited(conn: "sqlite3.Connection | None", config: "Config", task: "
     """Whether ``task``'s reach is limited to approved hosts.
 
     The daemon's answer to what ``ISTOTA_EGRESS_LIMITED`` tells a skill CLI:
-    the same reach (`executor._task_reach`), read for the task at hand.
+    the same reach (`rooms.scopes.reach_for_task`), read for the task at hand.
+
+    Any failure answers True, since limited is this decision's closed side.
+    `executor._task_reach` and the strict-less `reach_for_task` narrow a failed
+    read to a guest's reach, which carries no ``egress_hosts`` and so would
+    read as unlimited here: a limited job's mail would follow the user's
+    policy and the bot address would not be refused.
     """
-    from istota.executor import _task_reach
+    from istota import db
+    from istota.mail.support import own_addresses
+    from istota.rooms import scopes
     from istota.skills._loader import load_skill_index
 
-    skill_index = load_skill_index(config.skills_dir, bundled_dir=config.bundled_skills_dir)
-    return _task_reach(config, conn, task, skill_index).egress_hosts is not None
+    try:
+        skill_index = load_skill_index(config.skills_dir, bundled_dir=config.bundled_skills_dir)
+        with db.get_db_if_present(config.db_path, conn) as c:
+            reach = scopes.reach_for_task(
+                c, task, skill_index=skill_index,
+                own_addresses=own_addresses(config, task.user_id),
+                config=config, strict=True,
+            )
+    except Exception as exc:  # noqa: BLE001 - a read failure limits
+        logger.warning(
+            "Could not read task %s's reach, treating its mail as limited: %s",
+            task.id, type(exc).__name__,
+        )
+        return True
+    return reach.egress_hosts is not None
