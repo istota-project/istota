@@ -573,11 +573,12 @@ class TestAccountsVerb:
         code, out = run(capsys, "accounts")
         assert code == 0, out
         assert out["accounts"] == [
-            {"slug": "bot", "label": "Bot mailbox", "permission": "read_send", "available": True},
-            {"slug": "home", "label": "Home", "permission": "read_send", "has_smtp": True,
-             "default_folder": "Inbox/Main", "available": True},
-            {"slug": "work", "label": "Work", "permission": "read", "has_smtp": False,
-             "default_folder": "INBOX", "available": True},
+            {"slug": "bot", "label": "Bot mailbox", "backend": "smtp",
+             "permission": "read_send", "available": True},
+            {"slug": "home", "label": "Home", "backend": "imap", "permission": "read_send",
+             "has_smtp": True, "default_folder": "Inbox/Main", "available": True},
+            {"slug": "work", "label": "Work", "backend": "imap", "permission": "read",
+             "has_smtp": False, "default_folder": "INBOX", "available": True},
         ]
         text = json.dumps(out)
         for private in ("imap.work.example", "alice@work.example", "smtp.home.example",
@@ -609,6 +610,157 @@ class TestAccountsVerb:
         store["config"].mail_accounts = MailAccountsConfig(enabled=False)
         code, out = run(capsys, "accounts")
         assert [a["slug"] for a in out["accounts"]] == ["bot"]
+
+
+GMAIL_TOKEN = "ya29.alice-gmail-token"
+GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
+DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+
+
+@pytest.fixture
+def google(store, monkeypatch):
+    """Google Workspace on, and a recorder for every token the daemon mints."""
+    from istota.config import GoogleWorkspaceConfig
+    store["config"].google_workspace = GoogleWorkspaceConfig(
+        enabled=True, client_id="id", client_secret="secret",
+        scopes=[GMAIL_READONLY, GMAIL_MODIFY, DRIVE_READONLY],
+    )
+    minted = []
+
+    def access_token_for(conn, cfg, user_id):
+        minted.append(user_id)
+        return GMAIL_TOKEN
+
+    monkeypatch.setattr("istota.credentials.google_tokens.access_token_for", access_token_for)
+
+    def grant(scopes, *, refused=False):
+        with db.get_db(store["path"]) as conn:
+            conn.execute(
+                "INSERT INTO google_oauth_tokens (user_id, access_token, refresh_token, "
+                "token_expiry, scopes, refused_at) VALUES (?, ?, ?, ?, ?, ?)",
+                ("alice", b"x", b"x", "2099-01-01T00:00:00", json.dumps(scopes),
+                 "2026-01-01 00:00:00" if refused else None),
+            )
+            conn.commit()
+
+    return {"grant": grant, "minted": minted}
+
+
+class TestTheGmailAccount:
+    """The Google connection is an account, `gmail`, resolved live from the
+    grant: no `mail_accounts` row, and its token minted over the channel."""
+
+    def _gmail(self, out):
+        return [a for a in out["accounts"] if a["slug"] == "gmail"]
+
+    def test_listed_with_the_grants_permission(self, store, google, capsys):
+        google["grant"]([GMAIL_MODIFY])
+        code, out = run(capsys, "accounts")
+        assert code == 0, out
+        assert self._gmail(out) == [{
+            "slug": "gmail", "label": "Gmail", "backend": "gmail_api",
+            "permission": "read_send", "available": True,
+        }]
+        assert google["minted"] == []
+
+    def test_a_readonly_grant_lists_read(self, store, google, capsys):
+        google["grant"]([GMAIL_READONLY])
+        [entry] = self._gmail(run(capsys, "accounts")[1])
+        assert entry["permission"] == "read"
+
+    def test_a_refused_grant_asks_to_reconnect(self, store, google, capsys):
+        google["grant"]([GMAIL_READONLY], refused=True)
+        [entry] = self._gmail(run(capsys, "accounts")[1])
+        assert entry["available"] is False
+        assert entry["reason"] == "reconnect_needed"
+
+    def test_not_listed_without_a_gmail_grant(self, store, google, capsys):
+        assert self._gmail(run(capsys, "accounts")[1]) == []
+        google["grant"]([DRIVE_READONLY])
+        assert self._gmail(run(capsys, "accounts")[1]) == []
+
+    def test_not_listed_with_google_off(self, store, google, capsys):
+        google["grant"]([GMAIL_MODIFY])
+        store["config"].google_workspace.enabled = False
+        assert self._gmail(run(capsys, "accounts")[1]) == []
+
+    def test_listed_with_connected_accounts_off(self, store, google, capsys):
+        # The Google scope ceiling is the operator's control here, not
+        # `[mail_accounts]`.
+        google["grant"]([GMAIL_MODIFY])
+        store["config"].mail_accounts = MailAccountsConfig(enabled=False, allow_send=False)
+        [entry] = self._gmail(run(capsys, "accounts")[1])
+        assert entry["permission"] == "read_send"
+
+    def test_resolves_with_a_token_from_the_channel(self, store, google, channel):
+        google["grant"]([GMAIL_READONLY])
+        account = email_skill.resolve_account("gmail", purpose="read")
+        assert account.backend == "gmail_api"
+        assert account.gmail_token == GMAIL_TOKEN
+        assert account.permission == "read"
+        assert account.is_bot is False and account.account_id is None
+        assert GMAIL_TOKEN not in repr(account)
+        assert google["minted"] == ["alice"]
+
+    def test_the_other_backends_are_named(self, store, bot_box, channel):
+        assert email_skill.resolve_account(None, purpose="read").backend == "smtp"
+        assert email_skill.resolve_account("work", purpose="read").backend == "imap"
+
+    def test_resolves_with_connected_accounts_off(self, store, google, channel):
+        google["grant"]([GMAIL_MODIFY])
+        store["config"].mail_accounts = MailAccountsConfig(enabled=False)
+        assert email_skill.resolve_account("gmail", purpose="send").permission == "read_send"
+
+    @pytest.mark.parametrize("purpose, changes", [("send", False), ("read", True)])
+    def test_a_readonly_grant_refuses_a_change_before_the_channel(
+        self, store, google, channel, purpose, changes,
+    ):
+        google["grant"]([GMAIL_READONLY])
+        with pytest.raises(email_skill.AccountError) as raised:
+            email_skill.resolve_account("gmail", purpose=purpose, changes=changes)
+        assert raised.value.reason == "gmail_read_only"
+        assert raised.value.account == "gmail"
+        assert google["minted"] == []
+
+    def test_no_grant_is_not_connected(self, store, google, channel):
+        with pytest.raises(email_skill.AccountError) as raised:
+            email_skill.resolve_account("gmail", purpose="read")
+        assert raised.value.reason == "gmail_not_connected"
+        assert google["minted"] == []
+
+    def test_a_refused_grant_needs_a_reconnect(self, store, google, channel):
+        google["grant"]([GMAIL_READONLY], refused=True)
+        with pytest.raises(email_skill.AccountError) as raised:
+            email_skill.resolve_account("gmail", purpose="read")
+        assert raised.value.reason == "reconnect_needed"
+
+    def test_the_channels_refusal_is_the_answer(self, store, google, channel):
+        # A limited job with no `skill:google_workspace` grant.
+        from istota.sandbox.host_paths import WITHHELD_SCOPES_VAR
+        google["grant"]([GMAIL_MODIFY])
+        channel.base_env = {WITHHELD_SCOPES_VAR: "google_workspace"}
+        with pytest.raises(email_skill.AccountError) as raised:
+            email_skill.resolve_account("gmail", purpose="read")
+        assert raised.value.reason == "gmail_not_granted_to_task"
+        assert google["minted"] == []
+
+    def test_no_channel_is_unavailable(self, store, google):
+        google["grant"]([GMAIL_READONLY])
+        with pytest.raises(email_skill.AccountError) as raised:
+            email_skill.resolve_account("gmail", purpose="read")
+        assert raised.value.reason == "account_channel_unavailable"
+
+    def test_a_verb_with_no_gmail_arm_refuses_without_reaching_imap(
+        self, store, google, channel, imap, capsys,
+    ):
+        google["grant"]([GMAIL_MODIFY])
+        code, out = run(capsys, "folders", "--account", "gmail")
+        assert code == 1
+        assert out["reason"] == "not_supported_for_account"
+        assert out["account"] == "gmail"
+        assert imap["calls"] == []
+        assert GMAIL_TOKEN not in json.dumps(out)
 
 
 class TestFoldersVerb:

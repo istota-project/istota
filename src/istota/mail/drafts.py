@@ -47,6 +47,9 @@ STATUS_SENDING = "sending"
 STATUS_SENT = "sent"
 STATUS_DISCARDED = "discarded"
 
+GMAIL_BACKEND = "gmail_api"
+ACCOUNT_BACKENDS = (None, GMAIL_BACKEND)
+
 
 class DraftError(Exception):
     """Base for draft-store refusals."""
@@ -132,6 +135,8 @@ class OutboundDraft:
     # bot-box draft or an account that has gone.
     account_label: str | None = None
     account_address: str | None = None
+    # 'gmail_api' for the Gmail account (no `account_id`); None otherwise.
+    account_backend: str | None = None
 
     @property
     def from_line(self) -> str | None:
@@ -275,6 +280,7 @@ def _row(row: sqlite3.Row) -> OutboundDraft:
         account_id=row["account_id"],
         account_label=row["account_label"],
         account_address=row["account_address"],
+        account_backend=row["account_backend"],
     )
 
 
@@ -297,11 +303,13 @@ def hold(
     hold_reason: str,
     reply_to: str | None = None,
     account_id: int | None = None,
+    account_backend: str | None = None,
 ) -> int:
     """Record a held draft and return its id.
 
     ``account_id`` is the connected mail account the draft goes out through,
-    ``None`` for the bot box. :func:`release` re-checks it.
+    ``None`` for the bot box. :func:`release` re-checks it. ``account_backend``
+    is ``"gmail_api"`` for the Gmail account, which has no ``account_id``.
 
     Everything needed to send later is stored now. See the module docstring for
     why the threading headers in particular are snapshotted rather than
@@ -317,6 +325,10 @@ def hold(
     bcc_addrs = normalize_addresses(bcc_addrs, field="bcc")
     if not to_addrs:
         raise DraftError("a draft needs at least one To recipient")
+    if account_backend not in ACCOUNT_BACKENDS:
+        raise DraftError(f"unknown account backend {account_backend!r}")
+    if account_backend is not None and account_id is not None:
+        raise DraftError("a Gmail draft names no connected account row")
 
     cursor = conn.execute(
         """
@@ -324,8 +336,8 @@ def hold(
             user_id, task_id, room_token, status,
             to_addrs, cc_addrs, bcc_addrs,
             subject, body, html, in_reply_to, "references", reply_to,
-            attachments, origin_target, hold_reason, account_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            attachments, origin_target, hold_reason, account_id, account_backend
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (
@@ -336,7 +348,7 @@ def hold(
             subject or "", body or "", 1 if html else 0,
             in_reply_to, references, reply_to,
             json.dumps(list(attachments or [])),
-            origin_target, hold_reason or "", account_id,
+            origin_target, hold_reason or "", account_id, account_backend,
         ),
     )
     return cursor.fetchone()[0]
@@ -359,6 +371,9 @@ def review_digest(draft: OutboundDraft) -> str:
         "attachments": list(draft.attachments),
         "account_id": draft.account_id,
     }
+    # Only when set, so the digest of every other draft is what it was.
+    if draft.account_backend is not None:
+        shown["account_backend"] = draft.account_backend
     encoded = json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -562,6 +577,32 @@ def discard(conn: sqlite3.Connection, draft_id: int, *, by: str = "system") -> N
         logger.warning("discarded draft %d but could not update its card: %s", draft_id, e)
 
 
+def discard_backend_drafts(
+    conn: sqlite3.Connection, user_id: str, backend: str, *, by: str = "system",
+) -> int:
+    """Discard ``user_id``'s pending drafts held for ``backend``; how many.
+
+    For a backend whose account is a connection rather than a row, so the
+    caller removing the connection removes what could only go out through it,
+    as `accounts.delete_account` does for a row. A draft a release claimed in
+    the meantime is being sent and is left alone. Writes in the caller's
+    transaction.
+    """
+    rows = conn.execute(
+        "SELECT id FROM outbound_drafts WHERE user_id = ? AND account_backend = ? "
+        "AND status = ? ORDER BY id",
+        (user_id, backend, STATUS_PENDING),
+    ).fetchall()
+    discarded = 0
+    for row in rows:
+        try:
+            discard(conn, row["id"], by=by)
+        except DraftNotPending:
+            continue
+        discarded += 1
+    return discarded
+
+
 def _confined_attachment(config: "Config", draft: OutboundDraft, path: str) -> Path:
     """Resolve a stored attachment path and confine it to its owner's workspace.
 
@@ -664,16 +705,22 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
 
     with db.get_db(config.db_path) as conn:
         current = conn.execute(
-            "SELECT user_id, account_id, status FROM outbound_drafts WHERE id = ?",
+            "SELECT user_id, account_id, account_backend, status FROM outbound_drafts "
+            "WHERE id = ?",
             (draft_id,),
         ).fetchone()
     account_id = current["account_id"] if current else None
+    account_backend = current["account_backend"] if current else None
 
     # How the draft goes out, decided before the claim so a refusal leaves it
     # pending with the reason. `sender` stays None for an account draft whose
     # row was not pending at the check.
     sender = None
-    if account_id is None:
+    if account_backend == GMAIL_BACKEND:
+        # A NULL `account_id` must not read as the bot box here.
+        if current["status"] == STATUS_PENDING:
+            raise DraftError("sending a held Gmail draft is not available on this instance")
+    elif account_id is None:
         email_config = get_email_config(config)
         if not config.email.enabled or not email_config.smtp_host:
             # Checked on `smtp_host` specifically: an empty host resolves to

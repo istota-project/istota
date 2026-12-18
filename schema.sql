@@ -865,6 +865,10 @@ CREATE TABLE IF NOT EXISTS outbound_drafts (
     -- (`mail_accounts.id`); NULL = the bot box. Not a foreign key: release
     -- re-reads the account by (user_id, id) and refuses one that is gone.
     account_id    INTEGER,
+    -- 'gmail_api' for the Gmail account, which is the user's Google connection
+    -- and has no `mail_accounts` row (so `account_id` is NULL); NULL for the
+    -- bot box and every IMAP/SMTP account. `/google/disconnect` discards these.
+    account_backend TEXT,
     -- Decorative: `PRAGMA foreign_keys` is never enabled on this database, and
     -- `cleanup_old_tasks` prunes tasks at `task_retention_days` (7) while a
     -- draft is designed to outlive that, so `task_id` is *expected* to dangle.

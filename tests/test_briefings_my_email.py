@@ -21,6 +21,7 @@ from istota import db
 from istota.briefings import models
 from istota.briefings.sources import SourceContext, resolve_source
 from istota.config import Config, EmailConfig, GoogleWorkspaceConfig, UserConfig
+from istota.mail import gmail_api
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)
 GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
@@ -183,7 +184,7 @@ class TestGoogleAccount:
             "istota.credentials.google_tokens.access_token_for",
             lambda c, config, uid: f"token-for-{uid}",
         )
-        monkeypatch.setattr(my_email, "_gmail_client", lambda: httpx.Client(transport=_gmail_transport(calls)))
+        monkeypatch.setattr(gmail_api, "new_client", lambda: httpx.Client(transport=_gmail_transport(calls)))
 
         gs = resolve_source("my_email", {"account": "google", "lookback_hours": 24}, _ctx(cfg, conn))
 
@@ -200,24 +201,31 @@ class TestGoogleAccount:
         assert int(calls[0].url.params["maxResults"]) <= my_email.MAX_MESSAGES
 
     def test_no_request_without_a_gmail_grant(self, cfg, conn, monkeypatch):
-        import istota.briefings.sources.my_email as my_email
-
         _grant(conn, "alice", [DRIVE_READONLY])
-        monkeypatch.setattr(my_email, "_gmail_client", lambda: pytest.fail("no Gmail call without the grant"))
+        monkeypatch.setattr(gmail_api, "new_client", lambda: pytest.fail("no Gmail call without the grant"))
         gs = resolve_source("my_email", {"account": "google"}, _ctx(cfg, conn))
         assert gs.ok is False
         assert "gmail" in gs.provenance.lower()
 
     def test_a_rejected_token_is_an_empty_source(self, cfg, conn, monkeypatch):
-        import istota.briefings.sources.my_email as my_email
-
         _grant(conn, "alice", [GMAIL_READONLY])
         calls: list[httpx.Request] = []
         monkeypatch.setattr("istota.credentials.google_tokens.access_token_for", lambda c, config, uid: "stale")
-        monkeypatch.setattr(my_email, "_gmail_client", lambda: httpx.Client(transport=_gmail_transport(calls, status=401)))
+        monkeypatch.setattr(gmail_api, "new_client", lambda: httpx.Client(transport=_gmail_transport(calls, status=401)))
         gs = resolve_source("my_email", {"account": "google"}, _ctx(cfg, conn))
         assert gs.ok is False
         assert gs.items == []
+        assert "reconnect it in Settings" in gs.provenance
+
+    def test_an_unreachable_gmail_is_an_empty_source(self, cfg, conn, monkeypatch):
+        def handler(request):
+            raise httpx.ConnectError("boom", request=request)
+        _grant(conn, "alice", [GMAIL_READONLY])
+        monkeypatch.setattr("istota.credentials.google_tokens.access_token_for", lambda c, config, uid: "t")
+        monkeypatch.setattr(gmail_api, "new_client", lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+        gs = resolve_source("my_email", {"account": "google"}, _ctx(cfg, conn))
+        assert gs.ok is False
+        assert gs.provenance == "(Gmail read failed: unreachable)"
 
 
 # ---------------------------------------------------------------------------

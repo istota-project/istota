@@ -1211,3 +1211,47 @@ class TestAccountDrafts:
         assert sent.sender.account_id is None
         thread.assert_called_once()
         assert conn.execute("SELECT count(*) FROM sent_emails").fetchone()[0] == 1
+
+
+class TestGmailDrafts:
+    """A draft held for the Gmail account is marked by `account_backend`, with
+    no `account_id`: the account is the Google connection, not a row. Until
+    the Gmail backend can release it, it must never fall through to the bot
+    box, which is what a NULL `account_id` alone would mean."""
+
+    def test_hold_records_the_backend(self, conn):
+        gmail = _hold(conn, account_backend="gmail_api")
+        bot = _hold(conn)
+        assert drafts.get(conn, gmail).account_backend == "gmail_api"
+        assert drafts.get(conn, gmail).account_id is None
+        assert drafts.get(conn, bot).account_backend is None
+
+    def test_an_unknown_backend_is_refused(self, conn):
+        with pytest.raises(DraftError):
+            _hold(conn, account_backend="smtp")
+
+    def test_the_review_digest_tells_a_gmail_draft_from_the_bot_boxs(self, conn):
+        gmail = drafts.get(conn, _hold(conn, account_backend="gmail_api"))
+        bot = drafts.get(conn, _hold(conn))
+        assert drafts.review_digest(gmail) != drafts.review_digest(bot)
+
+    def test_a_gmail_draft_is_never_released_through_the_bot_box(self, conn, config):
+        draft_id = _hold(conn, account_backend="gmail_api")
+        with capture_sends() as sent:
+            with pytest.raises(DraftError, match="Gmail"):
+                drafts.release(config, draft_id)
+        assert len(sent) == 0
+        assert drafts.get(conn, draft_id).status == "pending"
+
+    def test_discarding_the_backends_drafts_leaves_the_rest(self, conn):
+        gmail = _hold(conn, account_backend="gmail_api")
+        bob = _hold(conn, user_id="bob", account_backend="gmail_api")
+        bot = _hold(conn)
+        done = _hold(conn, account_backend="gmail_api")
+        drafts.discard(conn, done, by="web")
+        conn.commit()
+        assert drafts.discard_backend_drafts(conn, "alice", "gmail_api", by="system") == 1
+        conn.commit()
+        assert drafts.get(conn, gmail).status == "discarded"
+        assert drafts.get(conn, bob).status == "pending"
+        assert drafts.get(conn, bot).status == "pending"

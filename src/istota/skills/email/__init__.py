@@ -1807,6 +1807,9 @@ def _config_from_env() -> EmailConfig:
 # wrote. There is no implicit default: a bare verb is the bot box or an error.
 
 BOT_SLUG = "bot"
+# The user's Google connection, read through the Gmail API. Resolved live from
+# the grant each time: no `mail_accounts` row, so the slug is reserved there.
+GMAIL_SLUG = "gmail"
 
 # The verbs' closed refusal set. `reason` in the error envelope is always one
 # of these, or of `mail_connect.ERROR_REASONS`.
@@ -1815,6 +1818,8 @@ ACCOUNT_REASONS = (
     "scope_not_applicable", "permission_denied", "not_supported_for_account",
     "password_missing", "account_channel_unavailable", "not_owner_turn",
     "mail_accounts_disabled", "folder_not_found", "folder_not_supported",
+    "gmail_not_connected", "gmail_not_granted_to_task", "gmail_read_only",
+    "reconnect_needed",
 )
 
 # The channel's refusals that are the channel's own business rather than the
@@ -1822,11 +1827,12 @@ ACCOUNT_REASONS = (
 # can do nothing different about any of them.
 _CHANNEL_FAULTS = frozenset({
     "skill_not_permitted", "invalid_credential_request", "mail_account_error",
+    "gmail_token_error",
 })
 
 @dataclass
 class Account:
-    """The mailbox a verb reads: the bot box, or one the user connected."""
+    """The mailbox a verb reads: the bot box, one the user connected, or Gmail."""
     slug: str
     label: str
     is_bot: bool
@@ -1835,8 +1841,10 @@ class Account:
     sent_folder: str           # "" = no copy
     from_address: str
     from_name: str
-    config: EmailConfig
+    config: EmailConfig | None  # None for Gmail, which is no IMAP server
     account_id: int | None = None  # the `mail_accounts` id; None for the bot box
+    backend: str = "imap"      # "smtp" (bot box) | "imap" (a row) | "gmail_api"
+    gmail_token: str | None = field(default=None, repr=False)  # gmail_api only
 
 
 class ArgumentError(ValueError):
@@ -1888,6 +1896,8 @@ def _effective_permission(row, app_config) -> str:
 def _shown_slug(slug: str) -> str:
     """``slug`` if it is one, so model input is not echoed in an error as-is."""
     from ...mail.accounts import MailAccountError, validate_slug
+    if slug == GMAIL_SLUG:
+        return slug
     try:
         return validate_slug(slug)
     except MailAccountError:
@@ -1921,8 +1931,10 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
         return Account(
             slug=BOT_SLUG, label="Bot mailbox", is_bot=True, permission="read_send",
             default_folder=_DEFAULT_FOLDER, sent_folder=BOT_SENT_FOLDER,
-            from_address=bot.bot_email, from_name="", config=bot,
+            from_address=bot.bot_email, from_name="", config=bot, backend="smtp",
         )
+    if slug == GMAIL_SLUG:
+        return _resolve_gmail(purpose=purpose, changes=changes)
 
     user_id = _user_id()
     app_config = _account_settings()
@@ -1970,6 +1982,94 @@ def resolve_account(slug: str | None, *, purpose: str, changes: bool = False) ->
         from_address=row.from_address, from_name=row.from_name, config=config,
         account_id=row.id,
     )
+
+
+def _gmail_access(app_config, user_id: str):
+    from ... import db
+    from ...mail import gmail_api
+    if not getattr(app_config.google_workspace, "enabled", False):
+        return None
+    with db.get_db(app_config.db_path) as conn:
+        return gmail_api.gmail_access(conn, app_config, user_id)
+
+
+def _resolve_gmail(*, purpose: str, changes: bool) -> Account:
+    """The Gmail account, with a token minted over the private channel.
+
+    Refused here first, from the grant, so a verb the grant cannot serve asks
+    the channel for nothing; the channel checks everything again and also
+    asks whether this turn and this task may reach Gmail. A change that is not
+    a send (``mark``, ``delete``) asks for a ``send`` token, since the daemon
+    gives one only on a read-and-write grant. `[mail_accounts]` does not apply:
+    the Google scope ceiling is the operator's control here.
+    """
+    access = _gmail_access(_account_settings(), _user_id())
+    if access is None:
+        raise AccountError("gmail_not_connected", _GMAIL_MESSAGES["gmail_not_connected"], GMAIL_SLUG)
+    if access.refused:
+        raise AccountError("reconnect_needed", _GMAIL_MESSAGES["reconnect_needed"], GMAIL_SLUG)
+    changing = purpose == "send" or changes
+    if changing and access.level != "full":
+        raise AccountError("gmail_read_only", _GMAIL_MESSAGES["gmail_read_only"], GMAIL_SLUG)
+    token = _fetch_gmail_token("send" if changing else "read")
+    return Account(
+        slug=GMAIL_SLUG, label="Gmail", is_bot=False, permission=access.permission,
+        default_folder=_DEFAULT_FOLDER, sent_folder="", from_address="", from_name="",
+        config=None, backend="gmail_api", gmail_token=token,
+    )
+
+
+_GMAIL_MESSAGES = {
+    "account_channel_unavailable": (
+        "Gmail can only be reached from a task's own skill call, through the "
+        "skill proxy. It is not reachable here."
+    ),
+    "not_owner_turn": (
+        "Gmail cannot be reached on this turn: the message being answered was "
+        "not written by the account's owner."
+    ),
+    "gmail_not_connected": (
+        "Gmail is not connected. The user can connect Google with Gmail access "
+        "under Settings > Connections."
+    ),
+    "gmail_not_granted_to_task": (
+        "Google Workspace is not available to this task, so Gmail cannot be "
+        "reached from it."
+    ),
+    "gmail_read_only": (
+        "Gmail is connected read-only. The user can allow Gmail read and write "
+        "under Settings > Connections."
+    ),
+    "reconnect_needed": (
+        "Google refused the stored connection. The user can reconnect Google "
+        "under Settings > Connections."
+    ),
+}
+
+
+def _fetch_gmail_token(purpose: str) -> str:
+    """A Gmail token from the private channel, or `AccountError`."""
+    try:
+        return credential_shim.fetch_gmail_token(
+            purpose, credential_fd=os.environ.get("ISTOTA_CRED_FD"),
+        )
+    except credential_shim.ProxyError as e:
+        reason = str(e)
+    if reason in _CHANNEL_FAULTS:
+        logger.warning("email accounts: channel refused a Gmail token: %s", reason)
+    if reason not in _GMAIL_MESSAGES:
+        reason = "account_channel_unavailable"
+    raise AccountError(reason, _GMAIL_MESSAGES[reason], GMAIL_SLUG)
+
+
+def _imap_only(account: Account) -> Account:
+    """``account``, unless it is Gmail, which a verb with no Gmail arm refuses."""
+    if account.backend == "gmail_api":
+        raise AccountError(
+            "not_supported_for_account",
+            "This verb does not work on the Gmail account.", GMAIL_SLUG,
+        )
+    return account
 
 
 def account_email_config(row, login: dict, *, private_hosts, readonly: bool) -> EmailConfig:
@@ -2118,7 +2218,7 @@ def _reading(args, *, purpose: str = "read", changes: bool = False) -> tuple[Acc
             "--scope applies to the bot mailbox only; every message in a "
             "connected account is yours. Drop --scope.", _shown_slug(slug),
         )
-    account = resolve_account(slug, purpose=purpose, changes=changes)
+    account = _imap_only(resolve_account(slug, purpose=purpose, changes=changes))
     args.resolved_account = account
     return account, getattr(args, "scope", None) or "all", _folder_arg(args, account)
 
@@ -2817,14 +2917,25 @@ def cmd_accounts(args):
     listed = []
     if _bot_box_configured():
         listed.append({
-            "slug": BOT_SLUG, "label": "Bot mailbox", "permission": "read_send",
-            "available": True,
+            "slug": BOT_SLUG, "label": "Bot mailbox", "backend": "smtp",
+            "permission": "read_send", "available": True,
         })
     app_config = _account_settings()
-    for row in _users_accounts(app_config, _user_id()):
+    user_id = _user_id()
+    gmail = _gmail_access(app_config, user_id)
+    if gmail is not None:
+        entry = {
+            "slug": GMAIL_SLUG, "label": "Gmail", "backend": "gmail_api",
+            "permission": gmail.permission, "available": not gmail.refused,
+        }
+        if gmail.refused:
+            entry["reason"] = "reconnect_needed"
+        listed.append(entry)
+    for row in _users_accounts(app_config, user_id):
         entry = {
             "slug": row.slug,
             "label": row.label,
+            "backend": "imap",
             "permission": _effective_permission(row, app_config),
             "has_smtp": row.smtp_host is not None,
             "default_folder": row.default_folder,
@@ -2840,7 +2951,7 @@ def cmd_accounts(args):
 
 def cmd_folders(args):
     """The folders a mailbox has, for ``--folder``."""
-    account = resolve_account(_account_arg(args), purpose="read")
+    account = _imap_only(resolve_account(_account_arg(args), purpose="read"))
     args.resolved_account = account
     if account.is_bot:
         return {"status": "ok", "account": account.slug, "folders": [_DEFAULT_FOLDER]}
@@ -3283,7 +3394,7 @@ def _record_sent(account: Account, *args, **kwargs) -> None:
 
 def cmd_send(args):
     """Send an email via CLI (with optional cc/bcc/attachments/reply-to)."""
-    account = resolve_account(_account_arg(args), purpose="send")
+    account = _imap_only(resolve_account(_account_arg(args), purpose="send"))
     args.resolved_account = account
     body = _read_body(args)
     content_type = "html" if args.html else "plain"

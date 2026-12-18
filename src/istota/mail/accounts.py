@@ -40,7 +40,9 @@ SECRET_SERVICE = "mail_account"
 PERMISSIONS = ("read", "read_send")
 SECURITY_MODES = ("tls", "starttls")
 PURPOSES = ("read", "send")
-RESERVED_SLUGS = frozenset({"bot"})
+# `bot` is the bot box; `gmail` is the Google connection's account, which has
+# no row (`mail/gmail_api.py`). `db._migrate_reserved_mail_slugs` renamed rows.
+RESERVED_SLUGS = frozenset({"bot", "gmail"})
 DEFAULT_MAX_ACCOUNTS = 10
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")

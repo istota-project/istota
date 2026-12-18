@@ -719,7 +719,7 @@ class SkillProxy:
                 self._send_response(conn, {"ok": False, "reason": "wallet_channel_unavailable"})
                 return
 
-            if req_type == "mail_account":
+            if req_type in ("mail_account", "gmail_token"):
                 self._send_response(conn, {"ok": False, "reason": "account_channel_unavailable"})
                 return
 
@@ -1048,7 +1048,8 @@ class SkillProxy:
         """A private endpoint owned by one skill invocation, never a task.
 
         ``skill`` is the skill this proxy is about to spawn, never a name from
-        a request; the channel serves a ``mail_account`` only to ``email``.
+        a request; the channel serves a ``mail_account`` or a ``gmail_token``
+        only to ``email``.
         """
         server, child = socket.socketpair()
         server.settimeout(timeout + CONNECTION_SLACK_SECONDS)
@@ -1090,7 +1091,8 @@ class SkillProxy:
                         return
                     req_type = request.get("type") if isinstance(request, dict) else None
                     if req_type not in ("vault_credential", "vault_entry", "vault_otp", "wallet_card",
-                                        "mail_account", "vault_recovery_target", "vault_recovery_set",
+                                        "mail_account", "gmail_token",
+                                        "vault_recovery_target", "vault_recovery_set",
                                         "vault_secret_capture", "vault_recovery_fill"):
                         self._send_response(conn, {
                             "error": "Private channel accepts credential reads only",
@@ -1109,6 +1111,8 @@ class SkillProxy:
                         self._serve_wallet_card(conn, request)
                     elif req_type == "mail_account":
                         self._serve_mail_account(conn, request, skill)
+                    elif req_type == "gmail_token":
+                        self._serve_gmail_token(conn, request, skill)
                     elif req_type == "vault_otp":
                         self._serve_vault_otp(conn, request)
                     elif req_type == "vault_entry":
@@ -1221,6 +1225,79 @@ class SkillProxy:
             self.task_id, account_id, purpose,
         )
         self._send_response(conn, accounts.login_blocks(resolved))
+
+    def _serve_gmail_token(self, conn: socket.socket, request: dict, skill: str | None) -> None:
+        """A Gmail access token for ``self.user_id``'s Google connection, to ``email``.
+
+        The email CLI holds no master key, so it cannot read the stored token;
+        this mints one per call, which also keeps an expired one out of a long
+        task. The request contributes only the purpose. A task withholding
+        ``google_workspace`` (a limited job with no ``skill:google_workspace``
+        grant) is refused, since gws needs that approval for the same mailbox.
+        Not charged against the vault fetch budget.
+        """
+        purpose = request.get("purpose")
+        logged_purpose = purpose if purpose in ("read", "send") else None
+
+        def refuse(reason: str) -> None:
+            logger.info(
+                "gmail_token refused task_id=%s purpose=%s reason=%s",
+                self.task_id, logged_purpose, reason,
+            )
+            self._send_response(conn, {"ok": False, "reason": reason})
+
+        if skill != "email":
+            refuse("skill_not_permitted")
+            return
+        if purpose not in ("read", "send"):
+            refuse("invalid_credential_request")
+            return
+        if self.config is None or not self.user_id or self.task_id is None:
+            refuse("account_channel_unavailable")
+            return
+        from istota import db
+        from istota.credentials import google_tokens
+        from istota.mail import gmail_api
+        from istota.mail.support import own_addresses
+        from istota.sandbox.host_paths import WITHHELD_SCOPES_VAR
+
+        withheld = {
+            name.strip()
+            for name in (self.base_env.get(WITHHELD_SCOPES_VAR) or "").split(",")
+            if name.strip()
+        }
+        reason = None
+        token = None
+        try:
+            with db.get_db(self.config.db_path) as database:
+                access = gmail_api.gmail_access(database, self.config, self.user_id)
+                if access is None:
+                    reason = "gmail_not_connected"
+                elif not _owners_own_turn(
+                    database, self.task_id, self.user_id,
+                    own_addresses=own_addresses(self.config, self.user_id),
+                ):
+                    reason = "not_owner_turn"
+                elif "google_workspace" in withheld:
+                    reason = "gmail_not_granted_to_task"
+                elif purpose == "send" and access.level != "full":
+                    reason = "gmail_read_only"
+                else:
+                    token = google_tokens.access_token_for(database, self.config, self.user_id)
+                    if not token:
+                        reason = "reconnect_needed"
+        except Exception as exc:
+            logger.error(
+                "gmail_token failed task_id=%s purpose=%s exception=%s",
+                self.task_id, purpose, type(exc).__name__,
+            )
+            self._send_response(conn, {"ok": False, "reason": "gmail_token_error"})
+            return
+        if reason is not None:
+            refuse(reason)
+            return
+        logger.info("gmail_token served task_id=%s purpose=%s", self.task_id, purpose)
+        self._send_response(conn, {"token": token})
 
     def _spend_vault_fetch(
         self, private: bool, request_type: str, name: str,
