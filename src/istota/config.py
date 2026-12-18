@@ -5218,6 +5218,24 @@ def _non_negative_int(raw: object, key: str) -> object:
     return value
 
 
+def _thread_grant_idle_days(raw: object, key: str) -> object:
+    """``[email] thread_grant_idle_days``, where a negative value fails the load.
+
+    Not discarded with the default kept, as other counts are: a grant lets
+    mail out unasked, and an operator who typed ``-1`` meant something other
+    than 30 days, so the process stops rather than picking for them.
+    """
+    value = coerce_int(raw, key)
+    if value is _KEEP:
+        return _KEEP
+    if value < 0:
+        raise ValueError(
+            f"[email] thread_grant_idle_days={value} is not valid. Use 0 for "
+            "grants that never lapse, or a number of days."
+        )
+    return value
+
+
 def _positive_float(raw: object, key: str) -> object:
     """A number that must be greater than zero to mean anything.
 
@@ -6125,7 +6143,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
-    "email.thread_grant_idle_days": _non_negative_int,
+    "email.thread_grant_idle_days": _thread_grant_idle_days,
     "brain.claude_code.advisor_model": _advisor_model,
     # 0 means unlimited here, so a negative value cannot be clamped to 0 -- that
     # reads as the opposite of what someone typing one meant.

@@ -238,9 +238,15 @@ class TestTheConfigKey:
         path.write_text("[email]\nthread_grant_idle_days = 0\n")
         assert load_config(path).email.thread_grant_idle_days == 0
 
-    def test_a_negative_value_keeps_the_default_and_says_so(self, tmp_path):
+    def test_a_negative_value_fails_the_load_naming_the_key(self, tmp_path):
         path = tmp_path / "config.toml"
         path.write_text("[email]\nthread_grant_idle_days = -5\n")
+        with pytest.raises(ValueError, match=r"\[email\] thread_grant_idle_days"):
+            load_config(path)
+
+    def test_a_value_that_is_not_a_number_keeps_the_default_and_says_so(self, tmp_path):
+        path = tmp_path / "config.toml"
+        path.write_text('[email]\nthread_grant_idle_days = "soon"\n')
         with collect_problems() as problems:
             days = load_config(path).email.thread_grant_idle_days
         assert days == 30

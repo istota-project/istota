@@ -549,8 +549,9 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # draft_reply_decision_retention_days = 30  # 0 keeps them forever
 #
 # A thread's permission to mail someone without approval lapses after this
-# many days with no mail from the bot to them on that thread. 0: never.
-# Raising it brings older grants back unless they were revoked.
+# many days with no mail from the bot to them on that thread. 0: never; a
+# negative value fails the load. Raising it brings older grants back unless
+# they were revoked.
 # thread_grant_idle_days = 30
 
 # SMS uses one active provider. A complete inactive provider block remains
