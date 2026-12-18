@@ -500,11 +500,11 @@ JOB_SENT_ID = "m0job"
 
 
 def _thread_messages():
-    """The trigger's Gmail thread: the stranger's two messages, the user's own
-    earlier mail to somebody else, a third party, this job's reply and another
-    job's."""
+    """The trigger's Gmail thread, in the order Gmail received it: the user's own
+    earlier mail to somebody else, a third party's, the stranger's message, this
+    job's reply, another job's, and the stranger's answer to the job."""
     message = accounts_tests._gmail_message
-    return [
+    thread = [
         message("m0old", thread=THREAD, subject="Flat", sender="alice@gmail.example",
                 labels=("SENT",)),
         message("m0dan", thread=THREAD, subject="Re: Flat", sender="dana@example.org"),
@@ -516,6 +516,15 @@ def _thread_messages():
         message("m1fol", thread=THREAD, subject="Re: Flat", sender=STRANGER),
         message("m9far", thread="t9far", subject="Elsewhere", sender=STRANGER),
     ]
+    for minute, m in enumerate(thread):
+        m["internalDate"] = str(1780000000000 + minute * 60_000)
+    return thread
+
+
+def _set_sender(message, sender):
+    for header in message["payload"]["headers"]:
+        if header["name"] == "From":
+            header["value"] = sender
 
 
 @pytest.fixture
@@ -768,10 +777,42 @@ class TestTheThreadFilter:
         assert code == 0, out
         assert sorted(m["id"] for m in out["messages"]) == sorted([TRIGGER_ID, "m1fol", JOB_SENT_ID])
 
-    def test_without_records_only_the_senders(self, posture, gmail_api, capsys):
+    def test_before_the_job_has_replied_only_the_trigger(self, posture, gmail_api, capsys):
         posture["start"]()
         code, out = run(capsys, "thread", TRIGGER_ID)
-        assert sorted(m["id"] for m in out["messages"]) == sorted([TRIGGER_ID, "m1fol"])
+        assert code == 0, out
+        assert [m["id"] for m in out["messages"]] == [TRIGGER_ID]
+
+    @pytest.mark.parametrize("replied", [False, True])
+    def test_a_sender_spoofing_a_participant_sees_none_of_their_earlier_mail(
+        self, posture, gmail_api, capsys, replied,
+    ):
+        """`From` is the sender's to write. Mail threaded in under dana's address
+        must not put dana's earlier message on the thread in front of the job."""
+        _set_sender(gmail_api["messages"][TRIGGER_ID], "Dana <dana@example.org>")
+        if replied:
+            _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert code == 0, out
+        ids = [m["id"] for m in out["messages"]]
+        assert "m0dan" not in ids
+        assert ids == ([TRIGGER_ID, JOB_SENT_ID] if replied else [TRIGGER_ID])
+
+    def test_the_senders_later_mail_needs_gmails_clock_not_their_date(
+        self, posture, gmail_api, capsys,
+    ):
+        """A `Date` header after the job's reply does not make an earlier message
+        a later one; Gmail's own receive time decides."""
+        early = gmail_api["messages"]["m0dan"]
+        _set_sender(early, STRANGER)
+        for header in early["payload"]["headers"]:
+            if header["name"] == "Date":
+                header["value"] = "Fri, 01 Jan 2100 00:00:00 +0000"
+        _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert sorted(m["id"] for m in out["messages"]) == sorted([TRIGGER_ID, JOB_SENT_ID, "m1fol"])
 
     def test_control_an_owner_turn_sees_the_whole_thread(self, channel, gmail_api, capsys):
         code, out = run(capsys, "thread", TRIGGER_ID, "--account", "gmail")

@@ -3197,9 +3197,13 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
 
     Gmail threads a stranger's mail into an existing thread when it carries one of
     its Message-IDs, so the whole thread could put the user's earlier mail there,
-    to anyone, in front of a turn answering the stranger. Kept: messages from the
-    trigger's sender that the user did not send, and the ones this job sent there
-    (`mail_job_sends`).
+    to anyone, in front of a turn answering the stranger. Kept: the trigger, the
+    messages this job sent there (`mail_job_sends`), and messages from the
+    trigger's sender that the user did not send and that Gmail received after the
+    job's first send on the thread. ``From`` is the sender's to write, so keying on
+    it alone showed a spoofed participant's earlier mail; before the job has
+    replied the turn sees only the trigger. Gmail's ``internalDate`` is its own
+    receive time, where the ``Date`` header is the sender's.
     """
     from ...mail import gmail_api
 
@@ -3219,17 +3223,33 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
     if sender is None or sender == "unknown":
         sender = None
     job_sends = _posture_job_sends(thread_id)
+    send_times = [
+        _gmail_received_at(m) for m in messages if m.get("id") in job_sends
+    ]
+    known_send_times = [t for t in send_times if t is not None]
+    first_send = min(known_send_times) if known_send_times else None
     kept = []
     for message in messages:
         email = _gmail_email(message)
         labels = set(message.get("labelIds") or [])
-        from_the_sender = (
-            sender is not None and email.sender.lower() == sender
+        received = _gmail_received_at(message)
+        later_from_the_sender = (
+            sender is not None and first_send is not None
+            and email.sender.lower() == sender
             and not labels & {"SENT", "DRAFT"}
+            and received is not None and received > first_send
         )
-        if email.id == message_id or email.id in job_sends or from_the_sender:
+        if email.id == message_id or email.id in job_sends or later_from_the_sender:
             kept.append(email)
     return kept
+
+
+def _gmail_received_at(message: dict) -> int | None:
+    """When Gmail received ``message``, in milliseconds, or None unread."""
+    raw = message.get("internalDate")
+    if not isinstance(raw, str) or not raw.isdecimal():
+        return None
+    return int(raw)
 
 
 def _posture_job_sends(thread_id: str) -> set[str]:
