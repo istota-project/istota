@@ -247,9 +247,11 @@ class TestTheHostWasOnTheMail:
         mailed (`deliver_email_result` skips a task with no structured
         output), no thread row is stored, and the text is the bot answering
         the host alone, which owes a note with it as the remark
-        (`email_note_due`: outcome `none` with a remark)."""
+        (`email_note_due`: outcome `none` with a remark). The remark asks for
+        information, not approval: "shall I book it?" parks as a confirmation
+        since #1317."""
         nonce = flow.new_nonce()
-        remark = f"The room is free on Thursday, shall I book it {nonce}?"
+        remark = f"The room is free on Thursday {nonce}; which time suits you?"
         sent, friend = _present_thread(stack, email_people, nonce, [{"text": remark}])
         seen = flow.assert_outcome(stack, sent, _present(
             email_people, friend, bot=None, replied=False,
