@@ -183,19 +183,25 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
     pytest.importorskip("fastapi")
     from istota.webui import app as web_app
 
-    from istota.webui import public_api
+    from istota.webui import mobile_routes, public_api
 
     routers = (web_app.auth_router, web_app.public_router)
     posts = sorted(route.path for router in routers for route in router.routes if "POST" in route.methods)
     # Every sign-in posts JSON on the signed-out prefix, whose location keeps
     # no access log: set-password's body carries its link's token, the Mac
-    # app's its login code.
+    # app's its login code. The iOS app's approval is posted there too.
     assert {"/istota/public/api/sign-in", "/istota/public/api/sign-in-code/request",
             "/istota/public/api/sign-in-code", "/istota/public/api/reset",
-            "/istota/public/api/set-password", "/istota/public/api/local-sign-in"} <= set(posts)
+            "/istota/public/api/set-password", "/istota/public/api/local-sign-in",
+            "/istota/public/api/mobile-approve"} <= set(posts)
     assert not {"/istota/login/email", "/istota/auth/reset", "/istota/auth/sign-in-code",
                 "/istota/auth/sign-in-code/request", "/istota/auth/set-password",
-                "/istota/auth/local"} & set(posts)
+                "/istota/auth/local", "/istota/auth/mobile/authorize/{request_id}"} & set(posts)
+    # What still posts under /istota/auth/ is the iOS app's own handoff, read
+    # at its 4 KiB (`read_handoff_fields`), which nginx's location is held to.
+    handoff = {path for path in posts if path.startswith("/istota/auth/")}
+    assert handoff == {"/istota/auth/mobile/requests", "/istota/auth/mobile/pair",
+                       "/istota/auth/mobile/exchange"}
     assert "/istota/public/api/draft-review" in posts
     assert "/istota/public/api/credential-link" in posts and "/istota/public/api/google-link" in posts
     # A secret link's address is a document only; every link posts JSON.
@@ -206,8 +212,10 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
     for path in posts:
         if path.startswith(public_api.PREFIX):
             limits.setdefault(path, public_api.BODY_LIMIT)
+    for path in handoff:
+        limits[path] = mobile_routes.HANDOFF_BODY_LIMIT
     for path in posts:
-        limit = limits.get(path, web_app._AUTH_FORM_BODY_LIMIT)
+        limit = limits[path]
         block = nginx_location_for(text, path)
         assert block is not None, f"no location for {path}"
         found = re.search(r"client_max_body_size\s+(\S+);", block)

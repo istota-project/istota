@@ -1,7 +1,8 @@
 """Signing in through the sign-in pages' JSON calls, as the pages do.
 
 The pages are SvelteKit routes (`web/src/routes/(public)/login`, `auth/sign-in-code`,
-`auth/reset`, `auth/set-password`, `auth/local`); each reads its CSRF token from
+`auth/reset`, `auth/set-password`, `auth/local`, and the iOS app's approve page
+`auth/mobile/authorize/[request]`); each reads its CSRF token from
 the signed-out context call and posts JSON with it and the page's own origin. The plain functions take an async
 httpx client on the ASGI app, whose base URL is the site's origin; the `*_sync`
 ones take the deployment tiers' sync clients, which reach nginx at a published
@@ -17,6 +18,7 @@ CODE = "/istota/public/api/sign-in-code"
 RESET = "/istota/public/api/reset"
 SET_PASSWORD = "/istota/public/api/set-password"
 LOCAL_SIGN_IN = "/istota/public/api/local-sign-in"
+MOBILE_APPROVE = "/istota/public/api/mobile-approve"
 
 
 def origin(client) -> dict[str, str]:
@@ -77,6 +79,19 @@ async def local_sign_in(client, code: str, *, page_origin: str | None = None):
     token = await csrf(client, "local")
     headers = {"Origin": page_origin} if page_origin else origin(client)
     return await client.post(LOCAL_SIGN_IN, json={"code": code}, headers={**headers, "X-CSRF-Token": token})
+
+
+async def mobile_approval(client, request_id: str):
+    """The iOS app's approve page's view: who is signed in, for which installation."""
+    return await client.get(MOBILE_APPROVE, params={"request": request_id})
+
+
+async def approve_mobile(client, request_id: str, *, page_origin: str | None = None):
+    """The iOS app's approve page: its token from the context, then the approval."""
+    token = await csrf(client, "mobile-approve")
+    headers = {"Origin": page_origin} if page_origin else origin(client)
+    return await client.post(MOBILE_APPROVE, json={"request": request_id},
+                             headers={**headers, "X-CSRF-Token": token})
 
 
 def post_sync(client, path: str, body: dict, token: str, origin: str):

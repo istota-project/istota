@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import json
-import re
 import secrets
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import AsyncMock, MagicMock
@@ -14,10 +13,15 @@ import pytest
 from istota import db, user_profiles
 from istota.config import Config, SiteConfig, UserConfig, WebConfig
 from istota.webui import auth
+from tests import test_web_auth_routes as routes
 from tests.support import web_sign_in
 
 ROOT = "/istota/auth/mobile"
 PASSWORD = "a long example passphrase"
+# The approve page is one document for every request id (`[request]`, prerendered once).
+APPROVE_SHELL = "auth/mobile/authorize/request"
+COMPLETE_SHELL = "auth/mobile/complete"
+CALLBACK = ("com.cynium.istota.auth", "complete", "")
 
 
 @pytest.fixture
@@ -46,8 +50,15 @@ async def client(configured):
         yield client
 
 
-def csrf(response):
-    return re.search(r'name="csrf_token" value="([^"]+)"', response.text)[1]
+@pytest.fixture(autouse=True)
+def built(configured, tmp_path, monkeypatch):
+    """A web build holding the signed-out pages' prerendered documents, the app's two among them."""
+    static = tmp_path / "build"
+    for name in ("login", "auth/sign-in-code", "auth/reset", "auth/local", APPROVE_SHELL, COMPLETE_SHELL):
+        (static / f"{name}.html").parent.mkdir(parents=True, exist_ok=True)
+        (static / f"{name}.html").write_text(routes.SHELL)
+    monkeypatch.setattr(configured, "_STATIC_DIR", static)
+    return static
 
 
 def session(client):
@@ -76,18 +87,34 @@ def landing(response) -> str:
     return response.json()["redirect"]
 
 
-async def approve(client, attempt):
-    page = await client.get(attempt["authorize_path"])
-    assert page.status_code == 200
-    assert "alice" in page.text and "https://example.com/istota/" in page.text
-    response = await client.post(attempt["authorize_path"], data={"csrf_token": csrf(page)},
-                                 headers={"Origin": "https://example.com"})
-    assert response.status_code == 303, response.text
-    callback = urlsplit(response.headers["location"])
-    assert (callback.scheme, callback.netloc, callback.path) == ("com.cynium.istota.auth", "complete", "")
-    fields = parse_qs(callback.query)
-    assert set(fields) == {"request_id", "code", "state"}
+def state(response) -> str:
+    return response.json()["state"]
+
+
+def callback_fields(response) -> dict[str, str]:
+    """The approval's answer: the app's fixed callback, carrying exactly the three proofs."""
+    assert response.status_code == 200 and state(response) == "redirect", response.text
+    callback = urlsplit(response.json()["redirect"])
+    assert (callback.scheme, callback.netloc, callback.path) == CALLBACK
+    assert not callback.fragment
+    fields = parse_qs(callback.query, strict_parsing=True)
+    assert set(fields) == {"request_id", "code", "state"} and all(len(v) == 1 for v in fields.values())
     return {name: values[0] for name, values in fields.items()}
+
+
+async def approve(client, attempt, *, page_origin=None, username="alice",
+                  installation="https://example.com/istota/"):
+    """What the approve page does: its document, its view, then the approval with the context's token."""
+    page = await client.get(attempt["authorize_path"])
+    assert page.status_code == 200 and page.text == routes.SHELL
+    routes.assert_public_headers(page)
+    view = await web_sign_in.mobile_approval(client, attempt["request_id"])
+    assert view.status_code == 200 and state(view) == "pending", view.text
+    assert view.json()["account"]["username"] == username
+    assert view.json()["installation"] == installation
+    response = await web_sign_in.approve_mobile(client, attempt["request_id"], page_origin=page_origin)
+    routes.assert_public_headers(response)
+    return callback_fields(response)
 
 
 async def test_email_handoff_continues_login_and_creates_fresh_session(client, configured):
@@ -117,17 +144,15 @@ async def test_email_handoff_continues_login_and_creates_fresh_session(client, c
         assert receipt.status_code == 200
         assert receipt.json() == {"request_id": attempt["request_id"], "user_id": "alice"}
         assert receipt.headers["cache-control"] == "no-store"
-        assert (await native.get(response.headers["location"])).status_code == 200
+        landed = await native.get(response.headers["location"])
+        assert landed.status_code == 200 and landed.text == routes.SHELL
+        routes.assert_public_headers(landed)
         replay = await native.post(ROOT + "/exchange", data={
             "request_id": callback["request_id"], "code": callback["code"], "verifier": verifier,
         })
         assert replay.status_code == 409
         auth.bump_epoch(configured._config.db_path, "alice")
         assert (await native.get("/istota/api/mobile/session")).status_code == 401
-
-
-def in_app_sheet(page) -> bool:
-    return '<body class="in-app-sheet">' in page.text
 
 
 async def sheet(client, which="login") -> bool:
@@ -148,8 +173,9 @@ async def test_sign_in_pages_inside_the_app_sheet_drop_the_page_chrome(client, c
                                      await web_sign_in.csrf(client))
     assert refused.status_code == 400 and await sheet(client)
     await sign_in(client)
-    # The fresh session no longer holds the request; the authorize path still says where we are.
-    assert in_app_sheet(await client.get(attempt["authorize_path"]))
+    # The fresh session no longer holds the request; the app's own pages are the sheet's by definition.
+    assert not await sheet(client)
+    assert await sheet(client, "mobile-approve") and await sheet(client, "mobile-complete")
 
 
 async def test_a_browser_sign_in_keeps_the_full_page(client, configured, monkeypatch):
@@ -158,6 +184,14 @@ async def test_a_browser_sign_in_keeps_the_full_page(client, configured, monkeyp
                                      {"email": "alice@example.com", "password": "not the password"},
                                      await web_sign_in.csrf(client))
     assert refused.status_code == 400 and not await sheet(client)
+
+
+async def test_the_app_pages_context_hands_the_approve_page_alone_a_token(client):
+    approve_page = (await web_sign_in.context(client, "mobile-approve")).json()
+    assert approve_page["sheet"] is True
+    assert session(client)["csrf.mobile-approve"] == approve_page["csrf"]
+    complete_page = (await web_sign_in.context(client, "mobile-complete")).json()
+    assert complete_page["sheet"] is True and "csrf" not in complete_page
 
 
 @pytest.mark.parametrize("endpoint,content_type", [
@@ -255,19 +289,170 @@ async def test_chunked_native_requests_and_ordinary_api_body_guard(client, confi
         assert (await client.post(path, content=unread())).status_code == 401
 
 
+def approval_digest(configured):
+    with db.get_db(configured._config.db_path) as conn:
+        return conn.execute("SELECT code_digest FROM web_mobile_auth_requests").fetchone()[0]
+
+
+async def post_approval(client, request_id, token, **headers):
+    return await client.post(web_sign_in.MOBILE_APPROVE, json={"request": request_id},
+                             headers={**web_sign_in.origin(client), "X-CSRF-Token": token, **headers})
+
+
 async def test_approval_needs_live_session_csrf_and_explicit_action(client, configured):
     attempt, verifier, _ = await create(client)
-    assert (await client.post(attempt["authorize_path"], data={"csrf_token": "x"})).status_code == 401
+    token = await web_sign_in.csrf(client, "mobile-approve")
+    anonymous = await post_approval(client, attempt["request_id"], token)
+    assert anonymous.status_code == 401 and state(anonymous) == "signed_out"
     await sign_in(client)
-    page = await client.get(attempt["authorize_path"])
-    with db.get_db(configured._config.db_path) as conn:
-        row = conn.execute("SELECT code_digest FROM web_mobile_auth_requests").fetchone()
-    assert row[0] is None
-    bad = await client.post(attempt["authorize_path"], data={"csrf_token": "x"})
-    assert bad.status_code == 403
+    # The document and the view approve nothing.
+    assert (await client.get(attempt["authorize_path"])).status_code == 200
+    assert state(await web_sign_in.mobile_approval(client, attempt["request_id"])) == "pending"
+    assert approval_digest(configured) is None
+    token = await web_sign_in.csrf(client, "mobile-approve")
+    bad = await post_approval(client, attempt["request_id"], "x")
+    assert bad.status_code == 403 and state(bad) == "expired"
+    # A token for another page approves nothing either.
+    login_token = await web_sign_in.csrf(client, "login")
+    assert (await post_approval(client, attempt["request_id"], login_token)).status_code == 403
+    assert approval_digest(configured) is None
     auth.bump_epoch(configured._config.db_path, "alice")
-    stale = await client.post(attempt["authorize_path"], data={"csrf_token": csrf(page)})
-    assert stale.status_code == 401
+    stale = await post_approval(client, attempt["request_id"], token)
+    assert stale.status_code == 401 and state(stale) == "signed_out"
+    assert approval_digest(configured) is None
+
+
+async def test_the_old_form_post_is_gone(client, configured):
+    attempt, _, _ = await create(client)
+    await sign_in(client)
+    await client.get(attempt["authorize_path"])
+    response = await client.post(attempt["authorize_path"], data={"csrf_token": "x"},
+                                 headers=web_sign_in.origin(client))
+    assert response.status_code == 405
+    assert approval_digest(configured) is None
+
+
+async def test_the_view_says_who_without_a_session_or_a_live_request(client, configured):
+    attempt, _, _ = await create(client)
+    signed_out = await web_sign_in.mobile_approval(client, attempt["request_id"])
+    assert signed_out.status_code == 401 and state(signed_out) == "signed_out"
+    assert "account" not in signed_out.json()
+    routes.assert_public_headers(signed_out)
+    # The view parks nothing: only the document does, and only then sends to sign in.
+    assert "istota_session" not in client.cookies
+    await sign_in(client)
+    unknown = await web_sign_in.mobile_approval(client, secrets.token_urlsafe(32))
+    assert unknown.status_code == 400 and state(unknown) == "dead"
+    malformed = await web_sign_in.mobile_approval(client, "x")
+    assert malformed.status_code == 400 and state(malformed) == "dead"
+
+
+@pytest.mark.parametrize("mutation,status,code", [
+    ("expired", 410, "lapsed"), ("approved", 409, "used"), ("unknown", 400, "dead"),
+])
+async def test_an_approval_that_cannot_go_ahead_says_why(client, configured, mutation, status, code):
+    attempt, _, _ = await create(client)
+    await sign_in(client)
+    request_id = attempt["request_id"]
+    if mutation == "expired":
+        with db.get_db(configured._config.db_path) as conn:
+            conn.execute("UPDATE web_mobile_auth_requests SET expires_at=datetime('now','-1 second')")
+    elif mutation == "approved":
+        await approve(client, attempt)
+    else:
+        request_id = secrets.token_urlsafe(32)
+    response = await web_sign_in.approve_mobile(client, request_id)
+    assert response.status_code == status and state(response) == code
+    assert "redirect" not in response.json()
+    if mutation != "approved":
+        view = await web_sign_in.mobile_approval(client, request_id)
+        assert view.status_code == status and state(view) == code
+
+
+async def test_a_second_approval_mints_no_second_code(client, configured):
+    attempt, _, _ = await create(client)
+    await sign_in(client)
+    first = await approve(client, attempt)
+    digest = approval_digest(configured)
+    again = await web_sign_in.approve_mobile(client, attempt["request_id"])
+    assert again.status_code == 409 and state(again) == "used"
+    assert approval_digest(configured) == digest and first["code"]
+
+
+async def test_the_document_keeps_its_protocol_answer_for_an_exchanged_request(client, configured):
+    attempt, verifier, _ = await create(client)
+    await sign_in(client)
+    callback = await approve(client, attempt)
+    async with AsyncClient(transport=ASGITransport(app=configured.app), base_url="https://example.com") as native:
+        exchanged = await native.post(ROOT + "/exchange", data={
+            "request_id": callback["request_id"], "code": callback["code"], "verifier": verifier,
+        })
+        assert exchanged.status_code == 303
+    page = await client.get(attempt["authorize_path"])
+    assert page.status_code == 409 and page.json() == {"error": "mobile_handoff_failed"}
+    view = await web_sign_in.mobile_approval(client, attempt["request_id"])
+    assert view.status_code == 409 and state(view) == "used"
+
+
+async def test_an_approval_with_the_database_unavailable_is_503(client, configured):
+    attempt, _, _ = await create(client)
+    await sign_in(client)
+    token = await web_sign_in.csrf(client, "mobile-approve")
+    with db.get_db(configured._config.db_path) as conn:
+        conn.execute("DROP TABLE web_mobile_auth_requests")
+    response = await post_approval(client, attempt["request_id"], token)
+    assert response.status_code == 503 and state(response) == "unavailable"
+    view = await web_sign_in.mobile_approval(client, attempt["request_id"])
+    assert view.status_code == 503 and state(view) == "unavailable"
+
+
+async def test_an_approval_from_another_origin_or_as_a_form_is_refused(client, configured):
+    attempt, _, _ = await create(client)
+    await sign_in(client)
+    token = await web_sign_in.csrf(client, "mobile-approve")
+    cross = await post_approval(client, attempt["request_id"], token, Origin="https://other.example.com")
+    assert cross.status_code == 403 and state(cross) == "forbidden"
+    form = await client.post(web_sign_in.MOBILE_APPROVE, data={"request": attempt["request_id"]},
+                             headers={**web_sign_in.origin(client), "X-CSRF-Token": token})
+    assert form.status_code == 415 and state(form) == "invalid_request"
+    for body in ({}, {"request": attempt["request_id"], "next": "x"}, {"request": 1}):
+        shaped = await client.post(web_sign_in.MOBILE_APPROVE, json=body,
+                                   headers={**web_sign_in.origin(client), "X-CSRF-Token": token})
+        assert shaped.status_code == 400 and state(shaped) == "invalid_request"
+    assert approval_digest(configured) is None
+
+
+async def test_an_oversized_approval_is_refused_unread_without_a_session(client):
+    attempt, _, _ = await create(client)
+
+    async def unread():
+        pytest.fail("an anonymous approval body was read")
+        yield b"{}"
+
+    response = await client.post(web_sign_in.MOBILE_APPROVE, content=unread(),
+                                 headers={"Content-Type": "application/json", **web_sign_in.origin(client)})
+    assert response.status_code == 401 and state(response) == "signed_out"
+
+
+async def test_an_oversized_approval_is_not_read_past_the_limit(client, configured):
+    from istota.webui import public_api
+
+    attempt, _, _ = await create(client)
+    await sign_in(client)
+    token = await web_sign_in.csrf(client, "mobile-approve")
+    taken = 0
+
+    async def chunks():
+        nonlocal taken
+        for _ in range(64):
+            taken += 1024
+            yield b"x" * 1024
+
+    response = await client.post(web_sign_in.MOBILE_APPROVE, content=chunks(), headers={
+        "Content-Type": "application/json", **web_sign_in.origin(client), "X-CSRF-Token": token})
+    assert response.status_code == 413 and state(response) == "invalid_request"
+    assert taken <= public_api.BODY_LIMIT + 1024
+    assert approval_digest(configured) is None
 
 
 @pytest.mark.parametrize("mutation", ["disabled", "epoch", "method", "expired", "verifier", "code"])
@@ -402,12 +587,8 @@ async def test_no_auth_requires_configured_user_approval_and_receipt_cookie(clie
         "request_id": attempt["request_id"], "code": secrets.token_urlsafe(32), "verifier": verifier,
     })
     assert response.status_code == 400
-    page = await client.get(attempt["authorize_path"])
-    assert page.status_code == 200 and "alice" in page.text
-    response = await client.post(attempt["authorize_path"], data={"csrf_token": csrf(page)},
-                                 headers={"Origin": "http://localhost:8766"})
-    assert response.status_code == 303
-    code = parse_qs(urlsplit(response.headers["location"]).query)["code"][0]
+    code = (await approve(client, attempt, page_origin="http://localhost:8766",
+                          installation="http://localhost:8766/istota/"))["code"]
     response = await client.post(ROOT + "/exchange", data={
         "request_id": attempt["request_id"], "code": code, "verifier": verifier,
     })
@@ -476,16 +657,49 @@ async def test_local_code_continuation_keeps_host_guard(client, configured):
     assert response.status_code == 403
 
 
-async def test_approval_escapes_identity_and_uses_configured_installation(client, configured):
+async def test_approval_names_the_session_and_the_configured_installation(client, configured):
+    """The view hands the name over as data (the page renders it as text) and the
+    installation from `[site] hostname`, never from the request's own Host."""
     attempt, _, _ = await create(client)
-    user_profiles.update_profile(configured._config.db_path, "alice", display_name='<img src=x onerror="bad()">')
+    hostile = '<img src=x onerror="bad()">'
+    user_profiles.update_profile(configured._config.db_path, "alice", display_name=hostile)
     await sign_in(client)
     page = await client.get(attempt["authorize_path"], headers={"Host": "other.example.com",
                                                              "X-Forwarded-Host": "forwarded.example.com"})
-    assert page.status_code == 200
-    assert "&lt;img" in page.text and "<img src=x" not in page.text
-    assert "https://example.com/istota/" in page.text
-    assert "other.example.com" not in page.text and "forwarded.example.com" not in page.text
+    assert page.status_code == 200 and page.text == routes.SHELL
+    view = await client.get(web_sign_in.MOBILE_APPROVE, params={"request": attempt["request_id"]},
+                            headers={"Host": "other.example.com", "X-Forwarded-Host": "forwarded.example.com"})
+    assert view.status_code == 200
+    assert view.json()["account"] == {"display_name": hostile, "username": "alice"}
+    assert view.json()["installation"] == "https://example.com/istota/"
+    assert "other.example.com" not in view.text and "forwarded.example.com" not in view.text
+
+
+async def test_the_app_pages_are_the_signed_out_documents(client, configured):
+    attempt, _, _ = await create(client)
+    await sign_in(client)
+    for path in (attempt["authorize_path"], ROOT + "/complete"):
+        page = await client.get(path)
+        assert page.status_code == 200 and page.text == routes.SHELL
+        routes.assert_public_headers(page)
+    # A request id that names nothing keeps the protocol's own answer, before any session check.
+    client.cookies.clear()
+    gone = await client.get(ROOT + "/authorize/" + secrets.token_urlsafe(32))
+    assert gone.status_code == 400 and gone.json() == {"error": "mobile_handoff_failed"}
+    assert gone.headers["cache-control"] == "no-store"
+    # Signed out, the document parks the request and sends to sign in, as before.
+    parked = await client.get(attempt["authorize_path"])
+    assert parked.status_code == 302 and parked.headers["location"] == "/istota/login"
+    assert session(client)["mobile_login_request"] == attempt["request_id"]
+
+
+async def test_the_approval_drops_a_parked_request(client, configured):
+    """A request parked by a signed-in browser's earlier visit does not outlive its approval."""
+    attempt, _, _ = await create(client)
+    await sign_in(client)
+    routes.set_session(client, configured, {**session(client), "mobile_login_request": attempt["request_id"]})
+    await approve(client, attempt)
+    assert "mobile_login_request" not in session(client)
 
 
 async def test_invalid_proofs_and_unavailable_database_fail_closed(client, configured):
@@ -505,9 +719,11 @@ async def test_no_auth_receipt_rejects_disabled_account(client, configured):
     configured._config.site.hostname = "localhost:8766"
     client.base_url = "https://localhost:8766"
     attempt, verifier, _ = await create(client)
-    page = await client.get(attempt["authorize_path"])
-    approved = await client.post(attempt["authorize_path"], data={"csrf_token": csrf(page)})
-    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
+    # No-auth mode lets a post with no Origin through, as curl sends none.
+    token = await web_sign_in.csrf(client, "mobile-approve")
+    approved = await client.post(web_sign_in.MOBILE_APPROVE, json={"request": attempt["request_id"]},
+                                 headers={"X-CSRF-Token": token})
+    code = callback_fields(approved)["code"]
     exchanged = await client.post(ROOT + "/exchange", data={
         "request_id": attempt["request_id"], "code": code, "verifier": verifier,
     })

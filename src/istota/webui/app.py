@@ -1339,13 +1339,6 @@ def _render_login_error_page(
     return _render_form_page(bot_name, headline, body, mark, sheet=sheet)
 
 
-# What nginx's /istota/auth/ location is held to (ISSUE-777): every sign-in
-# posts JSON under /istota/public/api/ now, at `public_api.BODY_LIMIT`, the same
-# 16 KiB, and what still posts under /istota/auth/ is the iOS app's handoff,
-# which `read_handoff_fields` reads at 4 KiB.
-_AUTH_FORM_BODY_LIMIT = 16 * 1024
-
-
 @auth_router.get("/login")
 async def login(request: Request):
     """The sign-in page, or with ``?go=1`` the Nextcloud provider hop.
@@ -1555,59 +1548,114 @@ async def mobile_pair(request: Request):
 
 @auth_router.get("/auth/mobile/authorize/{request_id}")
 async def mobile_authorize_page(request: Request, request_id: str):
+    """The address the app opens in its sign-in sheet (``authorize_path``).
+
+    The protocol's answers are unchanged: a request that is not live is the
+    handoff error at its status, and a reader with no session has the request
+    parked and goes to sign in. A signed-in reader gets the signed-out page,
+    which asks `mobile_approval` whom it would connect and posts the approval.
+    """
     try:
         await asyncio.to_thread(mobile_auth.get_request, _config.db_path, request_id)
     except (mobile_auth.HandoffError, sqlite3.Error) as exc:
         return _mobile_error(exc)
     try:
-        user = await asyncio.to_thread(_require_api_auth, request)
+        await asyncio.to_thread(_require_api_auth, request)
     except _UnauthorizedException:
         # One server-owned id, bounded by the request's DB expiry. Never a URL
         # supplied by a caller, and separate from the provider's OAuth state.
         request.session[_MOBILE_LOGIN_KEY] = request_id
         return RedirectResponse("/istota/login", status_code=302, headers=_AUTH_PAGE_HEADERS)
-    from istota.webui.origin import external_origin
-
     try:
-        host, scheme = external_origin(_config)
+        _mobile_installation()
     except ValueError as exc:
         return _mobile_error(exc)
-    body = (
-        f'<p>Connect the Istota app as <strong>{escape(user["display_name"])}</strong> '
-        f'({escape(user["username"])}) on {escape(f"{scheme}://{host}/istota/")}?</p>'
-        f'<form method="post" action="{_MOBILE_ROOT}/authorize/{request_id}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "mobile-approve"))}">'
-        '<button class="btn btn-primary" type="submit">Connect app</button></form>'
-        '<p class="tagline">Approve only if you started this sign-in in the app. '
-        'To cancel, close this sign-in window.</p>'
-    )
-    return await _auth_form(request, "Connect the Istota app", body)
+    return await _public_shell(request, _MOBILE_APPROVE_SHELL)
 
 
-@auth_router.post("/auth/mobile/authorize/{request_id}")
-async def mobile_authorize(request: Request, request_id: str):
+# The one place an approval may send the sheet: the app's fixed callback, which
+# ASWebAuthenticationSession catches. The page follows it and nothing else.
+_MOBILE_CALLBACK = "com.cynium.istota.auth://complete"
+_MOBILE_APPROVE_FIELDS = frozenset({"request"})
+
+
+def _mobile_installation() -> str:
+    """The installation an approval names, from `[site] hostname` alone; ValueError without one."""
+    from istota.webui.origin import external_origin
+
+    host, scheme = external_origin(_config)
+    return f"{scheme}://{host}/istota/"
+
+
+def _handoff_answer(exc: Exception) -> JSONResponse:
+    """A handoff refusal as the approve page words it, at `_mobile_error`'s status."""
+    if isinstance(exc, mobile_auth.HandoffError):
+        state, status = {"replay": ("used", 409), "expired": ("lapsed", 410),
+                         "throttled": ("throttled", 429)}.get(str(exc), ("dead", 400))
+    else:
+        state, status = "unavailable", 503
+    return _public_answer(state, status)
+
+
+@public_router.get("/mobile-approve")
+async def mobile_approval(request: Request):
+    """Whom the app's sign-in would connect, for the approve page: ``?request=``. Writes nothing.
+
+    ``pending`` with ``account`` (the session's ``display_name`` and
+    ``username``, raw: the page renders text) and ``installation``;
+    ``signed_out`` (401) with no live session; for a request that is not
+    live, `_handoff_answer`'s ``dead``, ``used``, ``lapsed`` or
+    ``unavailable``. The page's CSRF token and ``sheet`` come from the context.
+    """
+    try:
+        await asyncio.to_thread(mobile_auth.get_request, _config.db_path, request.query_params.get("request", ""))
+    except (mobile_auth.HandoffError, sqlite3.Error) as exc:
+        return _handoff_answer(exc)
+    try:
+        user = await asyncio.to_thread(_require_api_auth, request)
+    except _UnauthorizedException:
+        return _public_answer("signed_out", 401)
+    try:
+        installation = _mobile_installation()
+    except ValueError:
+        return _public_answer("unavailable", 503)
+    return _public_answer("pending", installation=installation,
+                          account={"display_name": user["display_name"], "username": user["username"]})
+
+
+@public_router.post("/mobile-approve")
+async def mobile_approve(request: Request):
+    """Approve the app's sign-in for this session: ``{request}``, CSRF purpose ``mobile-approve``.
+
+    ``redirect`` to `_MOBILE_CALLBACK` with exactly ``request_id``, ``code``
+    and ``state``; ``signed_out`` (401) before the body is read, without a
+    live session or after its credential changed; `_handoff_answer`'s states
+    for a request `mobile_auth.approve_request` refuses, which rechecks the
+    session's method and epoch in the same transaction.
+    """
     try:
         user = await asyncio.to_thread(_require_api_auth, request)
         credential = await asyncio.to_thread(_session_auth, request)
     except _UnauthorizedException:
-        return JSONResponse({"error": "unauthorized"}, status_code=401, headers=_AUTH_PAGE_HEADERS)
+        return _public_answer("signed_out", 401)
     try:
-        fields = await read_handoff_fields(request, _config, json_body=False, names={"csrf_token"})
-        if not _check_csrf(request, "mobile-approve", fields["csrf_token"]):
-            raise BodyError(403, "form expired")
+        body = await _read_public_json(request, _MOBILE_APPROVE_FIELDS, purpose="mobile-approve")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    try:
         approval = await asyncio.to_thread(
-            mobile_auth.approve_request, _config, request_id, user_id=user["username"],
+            mobile_auth.approve_request, _config, body["request"], user_id=user["username"],
             method=credential["method"], epoch=credential["epoch"],
         )
-    except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
-        return _mobile_error(exc)
+    except (mobile_auth.HandoffError, sqlite3.Error) as exc:
+        return _handoff_answer(exc)
     from urllib.parse import urlencode
 
     request.session.pop(_MOBILE_LOGIN_KEY, None)
-    callback = "com.cynium.istota.auth://complete?" + urlencode({
+    callback = _MOBILE_CALLBACK + "?" + urlencode({
         "request_id": approval.request_id, "code": approval.code, "state": approval.state,
     })
-    return RedirectResponse(callback, status_code=303, headers=_AUTH_PAGE_HEADERS)
+    return _public_answer("redirect", redirect=callback)
 
 
 @auth_router.post("/auth/mobile/exchange")
@@ -1627,7 +1675,8 @@ async def mobile_exchange(request: Request):
 
 @auth_router.get("/auth/mobile/complete")
 async def mobile_complete(request: Request):
-    return await _auth_form(request, "Return to the Istota app", '<p>Your sign-in has been received.</p>')
+    """Where the exchange lands: the signed-out page. The app's exchange view runs no script and waits for a 200."""
+    return await _public_shell(request, _MOBILE_COMPLETE_SHELL)
 
 
 @auth_router.get("/auth/set-password")
@@ -2292,6 +2341,9 @@ _SIGN_IN_CODE_SHELL = "auth/sign-in-code"
 _RESET_SHELL = "auth/reset"
 _SET_PASSWORD_SHELL = "auth/set-password"
 _LOCAL_SIGN_IN_SHELL = "auth/local"
+# One document for every request id: the route is `[request]`, prerendered once.
+_MOBILE_APPROVE_SHELL = "auth/mobile/authorize/request"
+_MOBILE_COMPLETE_SHELL = "auth/mobile/complete"
 # Which CSRF tokens the context hands each sign-in page: ``csrf`` for its form,
 # and on the sign-in page ``code_csrf`` for the email-code request beside it.
 _SIGN_IN_PAGE_PURPOSES = {
@@ -2300,7 +2352,11 @@ _SIGN_IN_PAGE_PURPOSES = {
     "reset": ("reset", None),
     "set-password": ("set-password", None),
     "local": ("local-login", None),
+    "mobile-approve": ("mobile-approve", None),
 }
+# The app's own pages, under `_MOBILE_ROOT`: in its sheet by definition, as
+# `_in_app_sheet` says of that path, though the context is asked from another.
+_MOBILE_PAGES = frozenset({"mobile-approve", "mobile-complete"})
 _SIGN_IN_FIELDS = frozenset({"email", "password"})
 _EMAIL_FIELDS = frozenset({"email"})
 _CODE_FIELDS = frozenset({"code"})
@@ -2356,10 +2412,12 @@ async def public_context(request: Request):
     detect). With ``?page=`` one of `_SIGN_IN_PAGE_PURPOSES` it also hands out
     that page's CSRF tokens, which sets the session cookie, and on the sign-in
     page ``next``, the landing key `login` recorded, for the Nextcloud link.
-    Any other page gets no token, since nothing it shows posts.
+    Any other page gets no token, since nothing it shows posts. The app's own
+    pages (`_MOBILE_PAGES`) are always in the sheet.
     """
-    fields: dict = {"methods": list(_config.web.auth), "sheet": _in_app_sheet(request)}
-    purposes = _SIGN_IN_PAGE_PURPOSES.get(request.query_params.get("page", ""))
+    page = request.query_params.get("page", "")
+    fields: dict = {"methods": list(_config.web.auth), "sheet": _in_app_sheet(request) or page in _MOBILE_PAGES}
+    purposes = _SIGN_IN_PAGE_PURPOSES.get(page)
     if purposes is not None:
         form, code_request = purposes
         fields["csrf"] = _csrf_token(request, form)

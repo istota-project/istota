@@ -155,7 +155,7 @@ async def test_email_login_hands_the_password_and_code_forms_their_own_tokens(cl
     assert "user" not in session_value(client)
 
 
-@pytest.mark.parametrize("params", [{}, {"page": "google-link"}])
+@pytest.mark.parametrize("params", [{}, {"page": "google-link"}, {"page": "mobile-complete"}])
 async def test_a_context_for_no_sign_in_page_hands_out_no_token(client, params):
     answer = await client.get(page.CONTEXT, params=params)
     assert answer.status_code == 200
@@ -164,7 +164,8 @@ async def test_a_context_for_no_sign_in_page_hands_out_no_token(client, params):
 
 
 @pytest.mark.parametrize("which,purpose", [("sign-in-code", "sign-in-code"), ("reset", "reset"),
-                                           ("set-password", "set-password"), ("local", "local-login")])
+                                           ("set-password", "set-password"), ("local", "local-login"),
+                                           ("mobile-approve", "mobile-approve")])
 async def test_each_sign_in_page_gets_its_own_purpose(client, which, purpose):
     answer = (await page.context(client, which)).json()
     assert session_value(client)[f"csrf.{purpose}"] == answer["csrf"]
