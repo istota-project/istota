@@ -770,6 +770,7 @@ def held_mail_room_vetoed(conn, config: "Config", task) -> bool:
 
 
 def _admit_approved_mail(conn, config: "Config", task) -> str | None:
+    from istota.mail import thread_grants
     from istota.rooms.veto import is_vetoed
 
     from ..ingest import record_inbound, record_phone_turn
@@ -827,6 +828,12 @@ def _admit_approved_mail(conn, config: "Config", task) -> str | None:
     # `reply_all` reads the thread's latest stored mail by room token.
     conn.execute("UPDATE processed_emails SET thread_id = ? WHERE task_id = ?",
                  (room.token, task.id))
+    # The user's yes is a human act on this thread: Istota may answer the
+    # sender on it (`inbound_admit`). Only here; spec 4's answered-unknown
+    # admission never reaches this function and grants nothing.
+    for address in thread_grants.grantable(config, user_id, [row["sender_email"]]):
+        thread_grants.grant(conn, user_id=user_id, thread_key=room.token,
+                            address=address, source="inbound_admit", task_id=task.id)
     _point_task_at(conn, task, room.token, result.message_id,
                    host_absent=intake_facts(config, email, room.host).host_absent)
     return room.token

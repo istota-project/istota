@@ -56,6 +56,26 @@ def address_key(address: str | None) -> str | None:
     return key if "@" in key else None
 
 
+def grantable(config: Config, user_id: str, addresses) -> list[str]:
+    """The folded addresses a writer grants out of ``addresses``.
+
+    The bot's own addresses and the user's are left out: the gate clears the
+    user's anyway and never mails the bot's, so a grant on either is only a
+    line on the thread's page. Deduplicated, in the order given.
+    """
+    from istota.mail.ownership import is_bot_address  # noqa: PLC0415
+    from istota.mail.support import own_addresses  # noqa: PLC0415
+
+    own = own_addresses(config, user_id)
+    keys: list[str] = []
+    for address in addresses:
+        key = address_key(address)
+        if key is None or key in keys or key in own or is_bot_address(config, key):
+            continue
+        keys.append(key)
+    return keys
+
+
 def _stamp(now: datetime | None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime(_STAMP)
 

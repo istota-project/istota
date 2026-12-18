@@ -811,6 +811,176 @@ class TestAHeldMailStaysOutOfTheRoom:
         assert not any("EVIL-BODY" in r["body"] for r in rows)
 
 
+MALLORY = "mallory@elsewhere.example"
+
+
+def _grants(db_path):
+    return _rows(db_path, "SELECT thread_key, address, source, task_id, granted_at, "
+                          "last_used_at, revoked_at FROM email_thread_grants "
+                          "ORDER BY thread_key, address")
+
+
+def _admit_mallory(config):
+    """A newcomer on the host's thread, held and then approved with a yes."""
+    _start_thread(config)
+    (held,) = _poll(config, sender=MALLORY, to=(BOT,),
+                    message_id="<m1@elsewhere.example>", references=ROOT)
+    with db.get_db(config.db_path) as conn:
+        confirmations.approve(conn, db.get_task(conn, held), config=config)
+    return held
+
+
+class TestAYesGrantsTheNewcomer:
+    """`inbound_admit`: the user's yes to a held mail grants its sender on the
+    thread it is admitted to, and on nothing else."""
+
+    def test_a_yes_grants_the_sender_on_that_thread_only(self, config, db_path):
+        config.users[HOST].trusted_email_senders = []
+        held = _admit_mallory(config)
+
+        assert [(g["thread_key"], g["address"], g["source"], g["task_id"])
+                for g in _grants(db_path)] == [
+            (_room_token(config), MALLORY, "inbound_admit", held)]
+
+    def test_a_yes_to_a_first_contact_grants_on_the_room_it_mints(self, config, db_path):
+        config.users[HOST].trusted_email_senders = []
+        (held,) = _poll(config, sender=MALLORY, to=("bot+carol@test.com",),
+                        message_id="<first@elsewhere.example>", subject="Hello")
+        with db.get_db(db_path) as conn:
+            confirmations.approve(conn, db.get_task(conn, held), config=config)
+            token = db.get_task(conn, held).conversation_token
+        assert token is not None
+        assert [(g["thread_key"], g["address"], g["source"])
+                for g in _grants(db_path)] == [(token, MALLORY, "inbound_admit")]
+
+    def test_a_declined_mail_grants_nothing(self, config, db_path):
+        config.users[HOST].trusted_email_senders = []
+        _start_thread(config)
+        (held,) = _poll(config, sender=MALLORY, to=(BOT,),
+                        message_id="<m1@elsewhere.example>", references=ROOT)
+        with db.get_db(db_path) as conn:
+            confirmations.decline(conn, db.get_task(conn, held))
+        assert _grants(db_path) == []
+
+    def test_an_answered_unknown_first_contact_writes_no_grant(self, config, db_path):
+        """Spec 4's switch admits without a yes, so it grants nothing: only a
+        human act on the thread does."""
+        config.users[HOST].trusted_email_senders = []
+        config.users[HOST].answer_unknown_senders = "on"
+        config.email.outbound_approval_floor = "outside_threads"
+        (task_id,) = _poll(config, sender=MALLORY, to=("bot+carol@test.com",),
+                           message_id="<first@elsewhere.example>", subject="Hello")
+        with db.get_db(db_path) as conn:
+            task = db.get_task(conn, task_id)
+        assert task.status == "pending"
+        assert task.conversation_token is not None
+        assert _grants(db_path) == []
+
+    @pytest.mark.asyncio
+    async def test_a_cc_the_newcomer_adds_is_held_until_approved(self, config, db_path):
+        """The admitted correspondent Cc's someone new: their mail passes
+        inbound, the new person gets no grant, and the reply-all to them is
+        held whole. Approving it grants them on that thread."""
+        from istota.mail import drafts
+
+        config.users[HOST].trusted_email_senders = []
+        config.email.outbound_approval_floor = "outside_threads"
+        _admit_mallory(config)
+        token = _room_token(config)
+        (task_id,) = _poll(config, sender=MALLORY, to=(BOT,), cc=(HOST_ADDR, DAVE),
+                           message_id="<m2@elsewhere.example>",
+                           references=f"{ROOT} <m1@elsewhere.example>",
+                           body="Zorg, can Dave come too?")
+        assert [g["address"] for g in _grants(db_path)] == [MALLORY]
+        with db.get_db(db_path) as conn:
+            task = db.get_task(conn, task_id)
+        assert task.status == "pending" and task.conversation_token == token
+
+        with capture_sends() as sent:
+            assert await deliver_email_result(config, task, _structured()) is True
+        assert len(sent) == 0
+        [draft] = _rows(db_path, "SELECT id, to_addrs, cc_addrs FROM outbound_drafts")
+        assert DAVE in json.loads(draft["to_addrs"]) + json.loads(draft["cc_addrs"])
+        assert [g["address"] for g in _grants(db_path)] == [MALLORY]
+
+        with capture_sends(message_id="<released@test.com>") as sent:
+            drafts.release(config, draft["id"])
+        assert len(sent) == 1
+        assert [(g["thread_key"], g["address"], g["source"])
+                for g in _grants(db_path)] == [
+            (token, DAVE, "draft_release"), (token, MALLORY, "draft_release")]
+
+
+class TestNoGrantIsDerivedFromMail:
+    @pytest.mark.parametrize("policy", ["outside_threads", "untrusted"])
+    def test_inbound_mail_writes_and_refreshes_no_grant(self, config, db_path, policy):
+        """Mail arriving is never a human act on the thread: a new sender, a new
+        Cc on the thread and a granted correspondent's own reply leave the
+        grants table exactly as it was, `last_used_at` included."""
+        from istota.mail import thread_grants
+
+        config.users[HOST].trusted_email_senders = []
+        config.email.outbound_approval_floor = policy
+        _start_thread(config)
+        token = _room_token(config)
+        with db.get_db(db_path) as conn:
+            thread_grants.grant(conn, user_id=HOST, thread_key=token, address=ALICE,
+                                source="draft_release", task_id=None)
+            conn.commit()
+        before = _grants(db_path)
+
+        _poll(config, sender=MALLORY, to=(BOT,),
+              message_id="<m1@elsewhere.example>", references=ROOT)
+        _poll(config, sender=BOB, to=(BOT,), cc=(HOST_ADDR, DAVE),
+              message_id="<b2@ext.example>", references=ROOT, body="Zorg, adding Dave")
+        _poll(config, sender=ALICE, to=(BOT,), cc=(HOST_ADDR,),
+              message_id="<a2@ext.example>", references=f"{ROOT} <b2@ext.example>",
+              body="Zorg, Thursday?")
+        _poll(config, sender="new@elsewhere.example", to=("bot+carol@test.com",),
+              message_id="<n1@elsewhere.example>", subject="Hello")
+
+        assert _grants(db_path) == before
+
+
+class TestTheQuestionSaysWhatAYesGrants:
+    def _prompt(self, config, task_id):
+        with db.get_db(config.db_path) as conn:
+            return db.get_task(conn, task_id).confirmation_prompt
+
+    def test_a_thread_newcomer_under_outside_threads(self, config):
+        config.users[HOST].trusted_email_senders = []
+        config.email.outbound_approval_floor = "outside_threads"
+        _start_thread(config)
+        (held,) = _poll(config, sender=MALLORY, to=(BOT,),
+                        message_id="<m1@elsewhere.example>", references=ROOT)
+        prompt = self._prompt(config, held)
+        assert ("Answering yes also lets Zorg reply to them on this thread "
+                "without asking you. 'yes trust' lets it write to them anywhere."
+                ) in prompt
+        assert "Trusting also lets mail" not in prompt
+
+    def test_a_first_contact_under_outside_threads(self, config):
+        config.users[HOST].trusted_email_senders = []
+        config.email.outbound_approval_floor = "outside_threads"
+        (held,) = _poll(config, sender=MALLORY, to=("bot+carol@test.com",),
+                        message_id="<first@elsewhere.example>", subject="Hello")
+        prompt = self._prompt(config, held)
+        assert ("Answering yes starts a thread with them, and Zorg can reply on "
+                "it without asking you. 'yes trust' lets it write to them anywhere."
+                ) in prompt
+        assert "Trusting also lets mail" not in prompt
+
+    def test_under_untrusted_the_trust_note_is_unchanged(self, config):
+        config.users[HOST].trusted_email_senders = []
+        _start_thread(config)
+        (held,) = _poll(config, sender=MALLORY, to=(BOT,),
+                        message_id="<m1@elsewhere.example>", references=ROOT)
+        prompt = self._prompt(config, held)
+        assert ("Trusting also lets mail to this address go out without waiting "
+                "for your approval.") in prompt
+        assert "Answering yes" not in prompt
+
+
 class TestTheChainFindsTheRoom:
     def test_a_reply_naming_only_a_later_message_lands_in_the_same_room(
         self, config, db_path,

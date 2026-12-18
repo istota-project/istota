@@ -414,6 +414,94 @@ class TestRelease:
         assert drafts.get(conn, draft_id).status == "pending"
 
 
+def _grants(conn):
+    return [dict(r) for r in conn.execute(
+        "SELECT thread_key, address, source, task_id, last_used_at, revoked_at "
+        "FROM email_thread_grants ORDER BY address"
+    ).fetchall()]
+
+
+def _root_room(conn):
+    return db.resolve_room_token(conn, "email", "<root@example.invalid>")
+
+
+class TestReleaseGrants:
+    """Approving a held bot-box mail grants its recipients on its thread
+    (`draft_release`), under every policy, since the approval is the same
+    human act whatever the policy is."""
+
+    def test_every_recipient_is_granted_on_the_thread(self, conn, config):
+        task_id = db.create_task(conn, prompt="p", user_id="alice", source_type="web")
+        draft_id = _hold(conn, task_id=task_id, to_addrs=["Stranger <Stranger@Example.invalid>"],
+                         cc_addrs=["cc@x.invalid"], bcc_addrs=["bcc@x.invalid"])
+        with capture_sends(message_id="<new@test.invalid>"):
+            drafts.release(config, draft_id)
+
+        token = _root_room(conn)
+        assert token is not None
+        assert _grants(conn) == [
+            {"thread_key": token, "address": address, "source": "draft_release",
+             "task_id": task_id, "last_used_at": None, "revoked_at": None}
+            for address in ("bcc@x.invalid", "cc@x.invalid", "stranger@example.invalid")
+        ]
+
+    def test_a_released_fresh_send_grants_on_the_room_it_mints(self, conn, config):
+        draft_id = _hold(conn, in_reply_to=None, references=None)
+        with capture_sends(message_id="<fresh@test.invalid>"):
+            drafts.release(config, draft_id)
+        token = db.resolve_room_token(conn, "email", "<fresh@test.invalid>")
+        assert token is not None
+        assert [(g["thread_key"], g["address"]) for g in _grants(conn)] == [
+            (token, "stranger@example.invalid")]
+
+    def test_the_bot_and_the_users_own_addresses_are_not_granted(self, conn, config):
+        config.users["alice"].email_addresses = ["alice@home.invalid"]
+        draft_id = _hold(conn, cc_addrs=["Alice <ALICE@home.invalid>", "bot@test.invalid"])
+        with capture_sends(message_id="<new@test.invalid>"):
+            drafts.release(config, draft_id)
+        assert [g["address"] for g in _grants(conn)] == ["stranger@example.invalid"]
+
+    def test_mail_to_the_users_own_address_alone_grants_nothing(self, conn, config):
+        """No thread room: the mail lands in the private email room."""
+        config.users["alice"].email_addresses = ["alice@home.invalid"]
+        draft_id = _hold(conn, to_addrs=["alice@home.invalid"])
+        with capture_sends(message_id="<new@test.invalid>"):
+            drafts.release(config, draft_id)
+        assert _grants(conn) == []
+
+    def test_a_revoked_grant_is_renewed(self, conn, config):
+        from istota.mail import thread_grants
+
+        first = _hold(conn)
+        with capture_sends(message_id="<one@test.invalid>"):
+            drafts.release(config, first)
+        token = _root_room(conn)
+        assert thread_grants.revoke(conn, user_id="alice", thread_key=token,
+                                    address="stranger@example.invalid")
+        conn.commit()
+
+        second = _hold(conn, in_reply_to="<one@test.invalid>",
+                       references="<root@example.invalid> <one@test.invalid>")
+        with capture_sends(message_id="<two@test.invalid>"):
+            drafts.release(config, second)
+        [grant] = _grants(conn)
+        assert grant["thread_key"] == token and grant["revoked_at"] is None
+
+    def test_a_failed_grant_write_is_sent_but_unrecorded(self, conn, config):
+        """The mail went out and the bookkeeping did not: the existing
+        error path, never a swallow."""
+        from istota.mail.drafts import DraftSentButUnrecorded
+
+        draft_id = _hold(conn)
+        with capture_sends(message_id="<new@test.invalid>") as sent, \
+             patch("istota.mail.thread_grants.grant", side_effect=RuntimeError("locked")):
+            with pytest.raises(DraftSentButUnrecorded):
+                drafts.release(config, draft_id)
+        assert len(sent) == 1
+        assert drafts.get(conn, draft_id).status == "sending"
+        assert _grants(conn) == []
+
+
 # ---------------------------------------------------------------------------
 # 5. The stale-draft sweep
 # ---------------------------------------------------------------------------
@@ -1086,7 +1174,8 @@ class TestAccountDrafts:
 
     def _release(self, config, draft_id):
         with capture_sends(message_id="<acct@home.example>") as sent, \
-             patch("istota.transport.email.threads.register_sent_thread") as thread:
+             patch("istota.transport.email.threads.register_sent_thread",
+                   return_value=None) as thread:
             message_id = drafts.release(config, draft_id)
         return message_id, sent, thread
 
@@ -1203,6 +1292,14 @@ class TestAccountDrafts:
         conn.commit()
         assert drafts.get(conn, draft_id).status == "discarded"
 
+    def test_release_grants_nothing(self, conn, config, account):
+        """No thread room, so nowhere to grant."""
+        draft_id = _hold(conn, account_id=account.id)
+        with capture_sends(message_id="<acct@home.example>"):
+            drafts.release(config, draft_id)
+        assert drafts.get(conn, draft_id).status == "sent"
+        assert _grants(conn) == []
+
     def test_a_bot_box_draft_still_records_its_thread(self, conn, config, account):
         draft_id = _hold(conn)
         _, sent, thread = self._release(config, draft_id)
@@ -1263,7 +1360,8 @@ class TestGmailDrafts:
         draft_id = _hold(conn, account_backend="gmail_api", gmail_thread_id="18c0beef01")
         sends, backend = self._capture_gmail()
         with backend, capture_sends() as smtp, \
-             patch("istota.transport.email.threads.register_sent_thread") as thread:
+             patch("istota.transport.email.threads.register_sent_thread",
+                   return_value=None) as thread:
             message_id = drafts.release(config, draft_id)
         assert len(smtp) == 0
         assert message_id == "<CAGstored@mail.gmail.com>"
@@ -1280,6 +1378,14 @@ class TestGmailDrafts:
         # Nothing polls Gmail for the reply, as for a connected account.
         thread.assert_not_called()
         assert conn.execute("SELECT count(*) FROM sent_emails").fetchone()[0] == 0
+
+    def test_release_grants_nothing(self, conn, config, google):
+        draft_id = _hold(conn, account_backend="gmail_api", gmail_thread_id="18c0beef01")
+        sends, backend = self._capture_gmail()
+        with backend:
+            drafts.release(config, draft_id)
+        assert len(sends) == 1
+        assert _grants(conn) == []
 
     def test_release_needs_no_bot_box(self, conn, config, google):
         config.email.enabled = False
