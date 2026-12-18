@@ -172,6 +172,19 @@ class TestOnlyTheHostMayRevoke:
         again = await client.delete(_url(room.id, COLLEAGUE), cookies=alice, headers=ORIGIN)
         assert again.status_code == 404
 
+    async def test_a_lapsed_grant_can_be_revoked(self, client, db_path):
+        """Raising `thread_grant_idle_days` would bring a lapsed grant back, so
+        the host can revoke one before that."""
+        room = _thread_room(db_path)
+        _grant(db_path, room.token, COLLEAGUE,
+               now=datetime.now(timezone.utc) - timedelta(days=31))
+        alice = await _login(client, "alice")
+
+        resp = await client.delete(_url(room.id, COLLEAGUE), cookies=alice, headers=ORIGIN)
+
+        assert resp.status_code == 204
+        assert _revoked_at(db_path, room.token, COLLEAGUE) is not None
+
     async def test_no_grant_is_a_404(self, client, db_path):
         room = _thread_room(db_path)
         alice = await _login(client, "alice")

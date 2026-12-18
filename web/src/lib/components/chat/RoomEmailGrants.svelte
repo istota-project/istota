@@ -72,18 +72,19 @@
                 <span class="address">{g.address}</span>
                 {#if g.live}
                   <span class="caption">since <Timestamp value={g.granted_at} /></span>
-                  <button
-                    class="revoke button-reset caption"
-                    type="button"
-                    disabled={revoking !== null}
-                    aria-label={`Revoke ${g.address}`}
-                    onclick={() => revoke(g.address)}
-                  >
-                    Revoke
-                  </button>
                 {:else}
                   <span class="caption">lapsed</span>
                 {/if}
+                <!-- A lapsed grant comes back if the idle days are raised, so it is revocable too. -->
+                <button
+                  class="revoke button-reset caption"
+                  type="button"
+                  disabled={revoking !== null}
+                  aria-label={`Revoke ${g.address}`}
+                  onclick={() => revoke(g.address)}
+                >
+                  Revoke
+                </button>
               </li>
             {/each}
           </ul>

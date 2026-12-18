@@ -46,7 +46,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('RoomEmailGrants', () => {
-  it('lists each grant, live with Revoke and lapsed without', async () => {
+  it('lists each grant, live and lapsed, each with Revoke', async () => {
     getEmailThreadGrants.mockResolvedValue(grants());
     render(RoomEmailGrants, { roomId: 5 });
 
@@ -55,7 +55,8 @@ describe('RoomEmailGrants', () => {
     expect(screen.getByText('old@supplier.example')).toBeTruthy();
     expect(screen.getByText('lapsed')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Revoke vendor@supplier.example' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Revoke old@supplier.example' })).toBeNull();
+    // Raising the idle days would bring a lapsed grant back, so it can be revoked too.
+    expect(screen.getByRole('button', { name: 'Revoke old@supplier.example' })).toBeTruthy();
     expect(screen.queryByText(/only apply when Sending mail/)).toBeNull();
   });
 

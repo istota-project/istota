@@ -550,6 +550,7 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 #
 # A thread's permission to mail someone without approval lapses after this
 # many days with no mail from the bot to them on that thread. 0: never.
+# Raising it brings older grants back unless they were revoked.
 # thread_grant_idle_days = 30
 
 # SMS uses one active provider. A complete inactive provider block remains
