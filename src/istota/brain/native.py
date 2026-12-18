@@ -96,6 +96,7 @@ from istota.session.compaction import (
     find_cut_point,
     plan_image_pin,
     should_compact,
+    strip_reasoning,
 )
 from istota.session.loop_detection import _result_text, detect_repeated_tool_calls
 from istota.session.messages import CompactionSummaryMessage
@@ -2020,6 +2021,14 @@ class NativeBrain:
         # `_MAX_PROACTIVE_COMPACTION_FAILURES` the proactive path stops trying
         # and the overflow path is the only compaction left.
         compaction_state = {"summary": None, "details": None, "failures": 0}
+        # Anthropic's signed thinking is bound to the prefix it was produced
+        # under, so a block kept across a cut is refused with a 400. Every site
+        # that places a summary passes its kept tail through this.
+        reasoning_bound = getattr(self._provider, "reasoning_bound_to_prefix", False) is True
+
+        def _kept_tail(messages: list) -> list:
+            return strip_reasoning(messages) if reasoning_bound else messages
+
         # Background compaction: a summary started below the blocking threshold
         # and placed at a later boundary. One in flight at a time; `prefix` is
         # the snapshot it summarizes, checked by identity before it is placed.
@@ -2090,7 +2099,7 @@ class NativeBrain:
                     tokens_before=tokens_before,
                     details=outcome.details,
                 )
-                remaining = ctx.messages[cut:]
+                remaining = _kept_tail(ctx.messages[cut:])
                 compacted = (
                     [pin, summary_msg, *remaining]
                     if pin is not None
@@ -2269,7 +2278,7 @@ class NativeBrain:
                 cut = find_cut_point(ctx.messages, keep_recent_tokens=keep_recent)
                 if cut > 0:
                     to_compact = ctx.messages[:cut]
-                    remaining = ctx.messages[cut:]
+                    remaining = _kept_tail(ctx.messages[cut:])
                     # The task's own image attachments sit in the message at
                     # index 0 and `find_cut_point` walks back from the newest,
                     # so the first compaction is exactly the cut that drops
@@ -2676,6 +2685,9 @@ class NativeBrain:
                     break
                 compaction_state["summary"] = outcome.summary
                 compaction_state["details"] = outcome.details
+                # After the compaction record, which reads the kept tail back by
+                # identity: a stripped message is a copy.
+                recovery_ctx.messages = _kept_tail(recovery_ctx.messages)
                 # Clear the error markers so the post-continue re-check sees the
                 # continue's own outcome, not the prior overflow.
                 final_stop["reason"] = ""

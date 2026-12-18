@@ -50,6 +50,7 @@ from istota.session.retry import _extract_retry_after, classify_error
 from istota.session.usage import price_usage
 
 from ._fake_http import FakeClient, FakeStreamResponse
+from .test_session_compaction import _no_tool_server  # noqa: F401 — the fixture, used by name below
 
 
 def _provider(**kw):
@@ -1254,3 +1255,169 @@ class TestTransportErrors:
         events = await _stream(provider)
         assert [type(e) for e in events] == [StreamError]
         assert events[0].message.error_message.startswith("Connection error: ")
+
+
+# --------------------------------------------------------------------------- #
+# Round trip: the signature 400, and thinking across a compaction
+# --------------------------------------------------------------------------- #
+
+
+def _wire_blocks(body) -> list[dict]:
+    return [block for message in body["messages"] for block in message["content"]]
+
+
+def _thinking_on_the_wire(body) -> list[dict]:
+    return [b for b in _wire_blocks(body) if b["type"] in ("thinking", "redacted_thinking")]
+
+
+_SIGNATURE_REFUSAL = _error_body(
+    "invalid_request_error",
+    "messages.1.content.0: Invalid `signature` in `thinking` block. "
+    "The block is bound to a different conversation.",
+)
+
+
+class TestRoundTripThroughTheRetryingProvider:
+    """Two turns through `_RetryingProvider` over the real provider.
+
+    The second request replays the first turn's signed thinking block and is
+    refused with a 400 naming the signature. It is sent once more with replay
+    off, which drops both the block and the `thinking` field, and replay
+    stays off for the rest of the attempt.
+    """
+
+    async def test_a_signature_400_is_reissued_once_without_thinking(self):
+        from istota.brain.native import _RetryingProvider
+
+        tool_turn = _message(
+            *_thinking_block(0, "", "sig-turn-1"),
+            *_tool_block(1, "toolu_1", "Read", '{"file_path": "a.txt"}'),
+            stop_reason="tool_use",
+        )
+        inner = _provider()
+        inner._client = FakeClient(responses=[
+            FakeStreamResponse(200, lines=tool_turn),
+            FakeStreamResponse(400, body=_SIGNATURE_REFUSAL),
+            FakeStreamResponse(200, lines=_message(*_text_block(0, "done"))),
+            FakeStreamResponse(200, lines=_message(*_text_block(0, "again"))),
+        ])
+        disabled: list[str] = []
+        provider = _RetryingProvider(
+            inner, abort=None, on_feature_disabled=lambda name, _msg: disabled.append(name)
+        )
+
+        async def _turn(messages):
+            return [
+                e async for e in provider.stream(
+                    "sys", messages, [_tool()], model="claude-x", thinking="adaptive"
+                )
+            ]
+
+        first = (await _turn([_user("read a.txt")]))[-1]
+        assert isinstance(first, StreamDone)
+        messages = [
+            _user("read a.txt"),
+            first.message,
+            ToolResultMessage(tool_call_id="toolu_1", content=[TextContent(text="contents")]),
+        ]
+        second = await _turn(messages)
+
+        # The refusal never reached the caller: one answer, from the re-issue.
+        assert [type(e) for e in second if isinstance(e, (StreamDone, StreamError))] == [StreamDone]
+        assert second[-1].message.text == "done"
+        assert disabled == ["reasoning"]
+
+        bodies = inner._client.bodies
+        assert len(bodies) == 3
+        opening, refused, reissued = bodies
+        assert opening["thinking"] == {"type": "adaptive"}
+        # The refused request carried the block verbatim, and the field.
+        assert refused["thinking"] == {"type": "adaptive"}
+        assert _thinking_on_the_wire(refused) == [
+            {"type": "thinking", "thinking": "", "signature": "sig-turn-1"}
+        ]
+        # The re-issue carries neither, and keeps the rest of the turn.
+        assert "thinking" not in reissued
+        assert _thinking_on_the_wire(reissued) == []
+        assert [b["id"] for b in _wire_blocks(reissued) if b["type"] == "tool_use"] == ["toolu_1"]
+        assert [b["tool_use_id"] for b in _wire_blocks(reissued) if b["type"] == "tool_result"] == [
+            "toolu_1"
+        ]
+
+        # Off for the rest of the attempt, with no second refusal needed.
+        third = await _turn([*messages, second[-1].message, _user("once more")])
+        assert third[-1].message.text == "again"
+        assert len(bodies) == 4
+        assert "thinking" not in bodies[3]
+        assert _thinking_on_the_wire(bodies[3]) == []
+        assert disabled == ["reasoning"]
+
+
+def _bulky_thinking_turn() -> list[str]:
+    return _message(
+        *_thinking_block(0, "", "sig-before-the-cut"),
+        *_text_block(1, "z" * 20_000),
+        *_tool_block(2, "toolu_1", "Write", '{"file_path": "out.txt", "content": "hi"}'),
+        stop_reason="tool_use",
+        usage={"input_tokens": 5000, "output_tokens": 10},
+    )
+
+
+@pytest.mark.usefixtures("_no_tool_server")
+class TestThinkingAcrossACompaction:
+    """A proactive cut through `NativeBrain` over the real provider.
+
+    The first turn's signed block sits in the kept tail. Sent after the cut it
+    is the 400 a preserved-thinking model answers with, so the request after
+    the summary must carry no thinking block. The control patches the
+    provider's binding off and shows the block would otherwise be sent.
+    """
+
+    def _run(self, tmp_path):
+        from istota.brain import BrainRequest
+        from istota.brain.native import NativeBrain
+        from istota.config import NativeBrainConfig
+
+        inner = _provider()
+        inner._client = FakeClient(responses=[
+            FakeStreamResponse(200, lines=_bulky_thinking_turn()),
+            FakeStreamResponse(200, lines=_message(*_text_block(0, "## Goal\nwrite a file"))),
+            FakeStreamResponse(200, lines=_message(
+                *_text_block(0, "done"), usage={"input_tokens": 20, "output_tokens": 5}
+            )),
+        ])
+        brain = NativeBrain(
+            NativeBrainConfig(
+                model="claude-x", context_window=100, compaction_keep_recent_tokens=3000
+            ),
+            provider=inner,
+        )
+        result = brain.execute(BrainRequest(
+            prompt="write a file",
+            allowed_tools=["Write"],
+            cwd=tmp_path,
+            env={},
+            timeout_seconds=30,
+            model="claude-x",
+        ))
+        assert result.success is True, result.result_text
+        bodies = inner._client.bodies
+        assert len(bodies) == 3
+        summary, after = bodies[1], bodies[2]
+        assert "tools" not in summary
+        assert "[Summary of earlier conversation]" in json.dumps(after["messages"])
+        assert [b["id"] for b in _wire_blocks(after) if b["type"] == "tool_use"] == ["toolu_1"]
+        return after
+
+    def test_the_request_after_the_cut_carries_no_thinking(self, tmp_path):
+        after = self._run(tmp_path)
+        assert _thinking_on_the_wire(after) == []
+
+    def test_control_an_unbound_provider_would_send_the_signed_block(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(AnthropicMessagesProvider, "reasoning_bound_to_prefix", False)
+        after = self._run(tmp_path)
+        assert _thinking_on_the_wire(after) == [
+            {"type": "thinking", "thinking": "", "signature": "sig-before-the-cut"}
+        ]

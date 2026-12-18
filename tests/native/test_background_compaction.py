@@ -38,8 +38,11 @@ from istota.session.compaction import derive_background_tokens
 from .test_session_compaction import (
     REQUEST_SENTINEL,
     _final_turn,
+    _kept_tool_calls,
     _no_tool_server,  # noqa: F401 — the fixture, used by name below
     _read_session_log,
+    _thinking_blocks,
+    _thinking_tool_turn,
 )
 
 
@@ -476,3 +479,39 @@ class TestCancellation:
         )
         cuts = _compactions(records)
         assert [(c["trigger"], c["placed"]) for c in cuts] == [("overflow", True)]
+
+
+@pytest.mark.usefixtures("_no_tool_server")
+class TestThinkingAcrossAPlacedSummary:
+    """The placed summary's kept tail loses its thinking blocks when the
+    provider binds them to the prefix, and keeps them when it does not."""
+
+    def _placed(self, tmp_path, bound):
+        provider = _GatedProvider(
+            [_thinking_tool_turn(1, 4000), _thinking_tool_turn(2, 4000), _final_turn()],
+            [(_summary(), True)],
+            on_main={1: _release},
+        )
+        provider.reasoning_bound_to_prefix = bound
+        result, records = _run(tmp_path, provider)
+        assert result.success is True, result.result_text
+        (record,) = _compactions(records)
+        assert (record["trigger"], record["placed"], record["cut_index"]) == (
+            "background", True, 1,
+        )
+        first, second, third = _main_calls(provider)
+        # Before the placement the tail still replays; that is within one prefix.
+        assert len(_thinking_blocks(second["messages"])) == 1
+        assert _has_summary(third)
+        return third
+
+    def test_a_bound_provider_gets_the_tail_without_thinking(self, tmp_path):
+        third = self._placed(tmp_path, True)
+        assert _kept_tool_calls(third["messages"]) == ["c1", "c2"]
+        assert _thinking_blocks(third["messages"]) == []
+
+    def test_an_unbound_provider_keeps_the_tail_as_it_was(self, tmp_path):
+        third = self._placed(tmp_path, False)
+        assert [b.details[0]["signature"] for b in _thinking_blocks(third["messages"])] == [
+            "sig-1", "sig-2",
+        ]
