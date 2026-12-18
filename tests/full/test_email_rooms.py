@@ -575,7 +575,7 @@ class TestAHeldThreadReply:
 
 def _held_send(stack, web, nonce: str):
     """A task in the private room runs `email send` to a stranger. The
-    outbound gate holds it as a draft (`skills/email._outbound_gate`), and a
+    outbound gate holds it as a draft (`mail.send.deliver`), and a
     draft mints no thread until it is released."""
     stranger = flow.person("stranger", nonce)
     subject = f"Introduction {nonce}"

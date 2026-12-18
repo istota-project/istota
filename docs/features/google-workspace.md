@@ -1,6 +1,6 @@
 # Google Workspace
 
-Access Google Drive, Gmail, Calendar, Sheets, Docs, and Chat through the [Google Workspace CLI](https://github.com/googleworkspace/cli) (`gws`). The bot runs `gws` through the skill wrapper, `istota-skill google_workspace`, which returns structured JSON. [Contacts](contacts.md) uses the same Google connection through its own skill and the People API.
+Access Google Drive, Gmail, Calendar, Sheets, Docs, and Chat through the [Google Workspace CLI](https://github.com/googleworkspace/cli) (`gws`). The bot runs `gws` through the skill wrapper, `istota-skill google_workspace`, which returns structured JSON. [Contacts](contacts.md) uses the same Google connection through its own skill and the People API, and so does the [email skill's Gmail account](email.md#gmail), which is how the bot sends Gmail.
 
 The operator configures one OAuth client ID and secret for the instance. Each user then connects their own Google account and chooses which services Istota may access. Configuring the client does not grant access to any account or to an entire Workspace organization. Personal Google accounts can connect too, if the OAuth app's audience allows them.
 
@@ -147,8 +147,15 @@ The bot invokes `istota-skill google_workspace <args>` (the skill wrapper); the 
 - "Upload the Q1 report to my Google Drive"
 - "Create a spreadsheet with these expenses"
 - "What's on my Google Calendar this week?"
-- "Send an email via Gmail to user@example.com"
 - "Read the data from my Budget spreadsheet"
+
+### Gmail
+
+A user who connected Gmail also has a Gmail account in the [email skill](email.md#gmail), with no second step. The bot sends, replies to and forwards Gmail there, through the same [outbound approval gate](email.md#the-outbound-approval-gate) as every other mail: "Send an email from my Gmail to user@example.com" is held as a draft when the policy says so, and approving the draft sends it from Gmail.
+
+`gws` does not send Gmail. `gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send` and `users drafts send` are refused before `gws` runs (`gws_argument_refused`), and the refusal names the email command to use instead. Mail sent through `gws` never met the approval gate, which is why the path was removed rather than kept beside the new one. Reading Gmail, labels and creating a draft the user sends from Gmail themselves still work through `gws`.
+
+Sending from Gmail needs Gmail at read and write, which is `gmail.modify` in `scopes`. The default ceiling holds `gmail.readonly` only, so the operator has to add it, as before.
 
 ## Settings
 
@@ -160,9 +167,10 @@ The bot invokes `istota-skill google_workspace <args>` (the skill wrapper); the 
 - The access token is routed through the credential proxy (`GOOGLE_WORKSPACE_CLI_TOKEN` is stripped from the subprocess env and injected server-side)
 - Each call runs `gws` with a fresh, private config directory created outside the sandbox and removed after the call, so Google's API descriptions are fetched per call rather than cached where a task could plant one that sends the token elsewhere
 - `--sanitize` and the `modelarmor` service are refused (`gws_argument_refused`): Model Armor builds its host from an unvalidated location, which could send the token to another server
+- Every Gmail send verb is refused (`gws_argument_refused`), so all Gmail goes out through the email skill and its approval gate. Gmail settings verbs that could forward mail need scopes Istota never requests
 - Network isolation allowlists specific Google API hosts (googleapis.com subdomains) when the user's Google credentials are present (authorized via the credential set, decoupled from prompt-time skill selection)
 - Users can only access their own Google account data
-- The skill sends data to Google, so a scheduled job with limited network access needs a `skill:google_workspace` approval on its Network access card before it can use it (see [egress](../architecture/egress.md))
+- The skill sends data to Google, so a scheduled job with limited network access needs a `skill:google_workspace` approval on its Network access card before it can use it (see [egress](../architecture/egress.md)). The same approval is needed before such a job can reach Gmail through the email skill
 - Disconnect removes all stored tokens immediately
 - The per-user scope selection is clamped to the instance ceiling server-side, at connect time — a client asking for more than the operator offers gets the operator's level, not its own
 - The scopes stored from a consent are clamped to the ceiling too, since the scope list travels through the browser on its way to Google; the access token from that consent is never handed out when it carries more, and the first use refreshes it down
