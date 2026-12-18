@@ -188,13 +188,13 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
     routers = (web_app.auth_router, web_app.public_router)
     posts = sorted(route.path for router in routers for route in router.routes if "POST" in route.methods)
     assert "/istota/login/email" in posts and "/istota/auth/set-password" in posts
-    assert "/istota/secret" in posts and "/istota/public/api/draft-review" in posts
-    assert "/istota/public/api/credential-link" in posts
+    assert "/istota/public/api/draft-review" in posts
+    assert "/istota/public/api/credential-link" in posts and "/istota/public/api/google-link" in posts
+    # A secret link's address is a document only; every link posts JSON.
+    assert "/istota/secret" not in posts
     text = nginx_render(NGINX[0])
-    # A secret link's form and a credential link's JSON carry a credential
-    # value at the store's cap.
-    limits = {"/istota/secret": web_app._SECRET_FORM_BODY_LIMIT,
-              "/istota/public/api/credential-link": web_app._SECRET_FORM_BODY_LIMIT}
+    # A credential link's JSON carries a credential value at the store's cap.
+    limits = {"/istota/public/api/credential-link": web_app._SECRET_FORM_BODY_LIMIT}
     for path in posts:
         if path.startswith(public_api.PREFIX):
             limits.setdefault(path, public_api.BODY_LIMIT)

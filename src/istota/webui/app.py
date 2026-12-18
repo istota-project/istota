@@ -1073,17 +1073,6 @@ _MAIL_ICON = _lucide(
     '<rect x="2" y="4" width="20" height="16" rx="2"/>',
 )
 
-_CIRCLE_CHECK_ICON = _lucide(
-    "circle-check",
-    '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
-)
-
-_CIRCLE_ALERT_ICON = _lucide(
-    "circle-alert",
-    '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/>'
-    '<line x1="12" x2="12.01" y1="16" y2="16"/>',
-)
-
 
 # The mark at the top of both server-rendered cards: the deployment's bot icon
 # when an admin has set one, and the octopus sigil otherwise.
@@ -1736,20 +1725,17 @@ async def set_password_submit(request: Request):
 # Secret links (`webui/secret_links.py`, issued by `istota-credential
 # request-link`): a one-use page that stores one credential, opened from the
 # user's private chat. The token is the authority, so no login is needed, and
-# GET writes nothing, since link previews fetch it. A `credential` or
-# `draft_review` link gets the signed-out page at this same address
-# (`_public_shell`), whose JSON calls are on `public_router` below; a
-# `google_connect` link still gets its server-rendered form here.
-_SECRET_LINK_PATH = "/istota/secret"
+# GET writes nothing, since link previews fetch it. Every link's address is the
+# signed-out page (`_public_shell`), whose JSON calls are on `public_router`
+# below.
 _SECRET_LINK_HEADERS = {
     **_AUTH_PAGE_HEADERS,
     "Content-Security-Policy": "frame-ancestors 'none'",
     "X-Robots-Tag": "noindex",
 }
-# A value and a username at the store's 8 KiB cap, each percent-encoded to up
-# to three times that in a form, or escaped to twice that in JSON (six for a
-# control character), plus the token. nginx caps the credential link's location
-# and the form's at twice this.
+# A value and a username at the store's 8 KiB cap, each escaped to twice that
+# in JSON (six for a control character), plus the token. nginx caps the
+# credential link's location at twice this.
 _SECRET_FORM_BODY_LIMIT = 64 * 1024
 _SECRET_FIELD_LABELS = {"value": "The password", "username": "The username"}
 
@@ -2021,25 +2007,9 @@ def _secret_link_notice(link, kind: str) -> None:
         logger.warning("secret_link id=%s: notice could not be sent: %s", link.id, type(exc).__name__)
 
 
-async def _secret_link_page(request: Request, headline: str, detail: str, status_code: int,
-                            icon: str = "") -> HTMLResponse:
-    body = (f'<div class="result-icon">{icon}</div>' if icon else "") + f"<p>{escape(detail)}</p>"
-    return await _auth_form(request, headline, body, status_code, headers=_SECRET_LINK_HEADERS)
-
-
-async def _secret_link_dead(request: Request) -> HTMLResponse:
-    # One page for unknown, expired, used and cancelled, so a guess learns nothing.
-    return await _secret_link_page(
-        request, "This link has expired or was already used",
-        f"Ask {_config.bot_name} for a new one.", 400,
-    )
-
-
-async def _secret_link_other_account(request: Request) -> HTMLResponse:
-    return await _secret_link_page(
-        request, "This link belongs to another account",
-        "Sign out first, or open the link where you are not signed in.", 403,
-    )
+async def _secret_link_page(request: Request, headline: str, detail: str, status_code: int) -> HTMLResponse:
+    return await _auth_form(request, headline, f"<p>{escape(detail)}</p>", status_code,
+                            headers=_SECRET_LINK_HEADERS)
 
 
 async def _secret_link_signed_in_as(request: Request) -> str | None:
@@ -2060,19 +2030,6 @@ def _secret_link_error_text(field: str, message: str) -> str:
     return message if message.endswith(".") else message + "."
 
 
-def _secret_link_caution(view: dict) -> str:
-    """The page's copy of the caution a link not asked for cleanly carries (#1001), or nothing."""
-    if not view.get("caution"):
-        return ""
-    return f'<p class="form-alert">{_CIRCLE_ALERT_ICON}<span>{escape(view["caution"])}</span></p>'
-
-
-_EXTERNAL_LINK_ICON = _lucide(
-    "external-link",
-    '<path d="M15 3h6v6"/><path d="M10 14 21 3"/>'
-    '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
-)
-
 # A `google_connect` link's POST binds its user to this browser session for the
 # callback, which then needs no login. The keys live until the callback or the
 # link's own lifetime, whichever comes first.
@@ -2080,68 +2037,17 @@ _GOOGLE_LINK_USER_KEY = "secret_link_user"
 _GOOGLE_LINK_ID_KEY = "secret_link_id"
 _GOOGLE_LINK_UNTIL_KEY = "secret_link_until"
 _GOOGLE_CONNECTED_PATH = "/istota/google/connected"
+# The signed-out page an OAuth callback sends a failure to, with a fixed code in
+# `reason` that the page words (`routes/(public)/auth/error`).
+_PUBLIC_ERROR_PATH = "/istota/auth/error"
 
 
 def _google_oauth_ready() -> bool:
     return _oauth is not None and hasattr(_oauth, "google")
 
 
-async def _google_unavailable(request: Request) -> HTMLResponse:
-    return await _secret_link_page(
-        request, "Google isn’t set up here",
-        f"Ask whoever runs {_config.bot_name} to set up Google Workspace. This link still works "
-        "until it expires.", 503,
-    )
-
-
-async def _google_no_services(request: Request, status_code: int) -> HTMLResponse:
-    return await _secret_link_page(
-        request, "Choose Google services first",
-        "No Google services are selected for this account. Choose them in Settings, "
-        "Connections, then open this link again.", status_code,
-    )
-
-
-async def _google_not_connected(request: Request) -> HTMLResponse:
-    return await _secret_link_page(
-        request, "Google wasn’t connected",
-        f"Nothing was stored. Ask {_config.bot_name} for a new link to try again.", 400,
-    )
-
-
-async def _google_link_form(request: Request, token: str, view: dict) -> HTMLResponse:
-    rows = [("Account", escape(view["display_name"]))]
-    rows += [(escape(label), escape(level)) for label, level in view["services"]]
-    rows.append(("Link expires", escape(view["expires"])))
-    hidden = (
-        f'<input type="hidden" name="token" value="{escape(token)}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "secret-link"))}">'
-    )
-    body = (
-        '<dl class="link-summary">'
-        + "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in rows)
-        + "</dl>"
-        + _secret_link_caution(view)
-        + f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}'
-        '<input type="hidden" name="action" value="connect">'
-        '<p class="form-help">Google asks you to sign in and approve this access. The Google '
-        f'account you approve is connected to {escape(view["display_name"])} in '
-        f'{escape(_config.bot_name)}.</p>'
-        f'<button class="btn btn-primary" type="submit">{_EXTERNAL_LINK_ICON}Continue to Google</button>'
-        '</form>'
-        f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}'
-        '<input type="hidden" name="action" value="cancel">'
-        '<button class="btn-text" type="submit">Cancel this link</button></form>'
-    )
-    return await _auth_form(request, "Connect Google", body, headers=_SECRET_LINK_HEADERS)
-
-
-async def _google_link_page(request: Request, token: str, view: dict) -> HTMLResponse:
-    if not _google_oauth_ready():
-        return await _google_unavailable(request)
-    if not view["scopes"]:
-        return await _google_no_services(request, 200)
-    return await _google_link_form(request, token, view)
+def _public_error_redirect(reason: str) -> RedirectResponse:
+    return RedirectResponse(url=f"{_PUBLIC_ERROR_PATH}?reason={reason}", status_code=302)
 
 
 def _spend_google_link(token: object, outcome: str):
@@ -2183,45 +2089,42 @@ async def _google_authorize(request: Request, scopes: list[str]):
     )
 
 
-async def _google_link_submit(request: Request, form, link) -> Response:
-    """POST on a ``google_connect`` link: cancel it, or spend it and start Google's consent.
+async def _google_link_release(request: Request, token: str, action: str, link) -> JSONResponse:
+    """Cancel a ``google_connect`` link, or spend it and answer Google's consent address.
 
-    The redirect is built before the link is spent, so a failure reaching
-    Google leaves the link usable. The spend binds the link's user to this
-    browser session for `google_callback`.
+    The consent address is built before the link is spent, so a failure
+    reaching Google leaves the link usable. The spend binds the link's user to
+    this browser session for `google_callback`; authlib's own state goes into
+    the same session, so the page must navigate in this browser.
     """
-    token = form.get("token", "")
-    action = form.get("action")
-    if action not in ("connect", "cancel"):
-        return await _secret_link_page(request, "This form was interrupted", "Reload the page and try again.", 400)
     if action == "cancel":
         result, spent = await asyncio.to_thread(_spend_google_link, token, "cancelled")
         if result != "spent":
-            return await _secret_link_dead(request)
+            return _public_answer("dead", 400)
         logger.info("secret_link id=%s google_connect: cancelled", spent.id)
         await asyncio.to_thread(_secret_link_notice, spent, "cancelled")
-        return await _secret_link_page(request, "Link cancelled", "Nothing was connected. You can close this page.", 200)
+        return _public_answer("cancelled")
     if not _google_oauth_ready():
-        return await _google_unavailable(request)
+        return _public_answer("unavailable", 503)
     scopes = await asyncio.to_thread(_google_requested_scopes, link.user_id)
     if not scopes:
-        return await _google_no_services(request, 400)
+        return _public_answer("no_services", 400)
     try:
         redirect = await _google_authorize(request, scopes)
+        target = redirect.headers["location"]
     except Exception as exc:
         logger.error("secret_link id=%s google_connect: consent could not start: %s", link.id, type(exc).__name__)
-        return await _secret_link_page(
-            request, "Google couldn’t be reached", "Nothing was connected. Try this link again in a minute.", 502)
+        return _public_answer("google_unreachable", 502)
     result, spent = await asyncio.to_thread(_spend_google_link, token, "consent_started")
     if result != "spent":
         if result == "refused":
             logger.info("secret_link id=%s google_connect: refused, the account changed since issue", spent.id)
-        return await _secret_link_dead(request)
+        return _public_answer("dead", 400)
     request.session[_GOOGLE_LINK_USER_KEY] = spent.user_id
     request.session[_GOOGLE_LINK_ID_KEY] = spent.id
     request.session[_GOOGLE_LINK_UNTIL_KEY] = int(time.time()) + _config.secret_links.ttl_seconds
     logger.info("secret_link id=%s google_connect: consent started", spent.id)
-    return redirect
+    return _public_answer("redirect", redirect=target)
 
 
 def _pop_google_link_binding(request: Request) -> dict | None:
@@ -2380,47 +2283,25 @@ def _peek_secret_link(token: object):
 
 @auth_router.get("/secret")
 async def secret_link_page(request: Request):
-    """A secret link's address. Writes nothing.
+    """A secret link's address: the signed-out page, whatever the token. Reads and writes nothing.
 
-    A live ``credential`` or ``draft_review`` link gets the signed-out page,
-    which reads the token from the query and asks `secret_link_lookup` what it
-    is; every refusal after that is the page's. A ``google_connect`` link still
-    gets its server-rendered form, and anything else the one dead page.
+    The page reads the token from the query and asks `secret_link_lookup` what
+    it is, so a dead token gets the same document as a live one and the
+    page's one dead-link answer.
     """
-    token = request.query_params.get("token", "")
-    link = await asyncio.to_thread(_peek_secret_link, token)
-    if link is not None and link.intent in _SECRET_LINK_PAGE_INTENTS:
-        return await _public_shell(request, _SECRET_LINK_SHELL)
-    view = None
-    if link is not None and link.intent == "google_connect":
-        try:
-            view = await asyncio.to_thread(_google_link_view, link)
-        except Exception as exc:
-            logger.warning("secret_link lookup failed: %s", type(exc).__name__)
-    if view is None:
-        return await _secret_link_dead(request)
-    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return await _secret_link_other_account(request)
-    return await _google_link_page(request, token, view)
+    return await _public_shell(request, _SECRET_LINK_SHELL)
 
 
-@auth_router.post("/secret")
-async def secret_link_submit(request: Request):
-    """The ``google_connect`` form. Every other intent posts JSON to its own route."""
-    def refuse(headline, detail, status):
-        return _secret_link_page(request, headline, detail, status)
+@auth_router.get("/google/connected")
+async def google_connected(request: Request):
+    """Where a link-started Google connection ends. It says nothing about who."""
+    return await _public_shell(request, _GOOGLE_CONNECTED_SHELL)
 
-    form, refused = await _read_auth_form(request, _SECRET_FORM_BODY_LIMIT, refuse)
-    if refused is not None:
-        return refused
-    link = await asyncio.to_thread(_peek_secret_link, form.get("token", ""))
-    if link is None or link.intent != "google_connect":
-        return await _secret_link_dead(request)
-    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return await _secret_link_other_account(request)
-    if not _check_csrf(request, "secret-link", form.get("csrf_token")):
-        return await _secret_link_page(request, "This form expired", "Reload the page and try again.", 403)
-    return await _google_link_submit(request, form, link)
+
+@auth_router.get("/auth/error")
+async def public_error_page(request: Request):
+    """Where an OAuth callback sends a failure; the page words its ``reason`` code."""
+    return await _public_shell(request, _PUBLIC_ERROR_SHELL)
 
 
 # Signed-out pages (`webui/public_api.py`): a SvelteKit route rendered bare,
@@ -2430,12 +2311,15 @@ async def secret_link_submit(request: Request):
 public_router = APIRouter(prefix=public_api.PREFIX)
 # The CSRF purpose every signed-out page's POST checks; the GET hands it out.
 _PUBLIC_CSRF = "public"
-# The prerendered route a secret link's address serves (`routes/(public)/secret`).
+# The prerendered routes the server answers (`routes/(public)/<page>`).
 _SECRET_LINK_SHELL = "secret"
-# The intents that page renders; a `google_connect` link still gets its form.
-_SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review"})
+_GOOGLE_CONNECTED_SHELL = "google/connected"
+_PUBLIC_ERROR_SHELL = "auth/error"
+# The intents the secret link page renders; any other reads as dead there.
+_SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review", "google_connect"})
 _CREDENTIAL_LINK_FIELDS = frozenset({"token", "action", "value", "username"})
 _DRAFT_REVIEW_FIELDS = frozenset({"token", "action", "digest"})
+_GOOGLE_LINK_FIELDS = frozenset({"token", "action"})
 
 
 async def _public_shell(request: Request, page: str) -> Response:
@@ -2465,8 +2349,21 @@ async def _public_view_answer(request: Request, state: str, status: int = 200, *
     back in `public_api.CSRF_HEADER`; asking for it sets the session cookie
     the check reads.
     """
-    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_icon_src)
-    return _public_answer(state, status, mark=mark, csrf=_csrf_token(request, _PUBLIC_CSRF), **fields)
+    return _public_answer(state, status, mark=await _public_mark(),
+                          csrf=_csrf_token(request, _PUBLIC_CSRF), **fields)
+
+
+async def _public_mark() -> str | None:
+    return await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_icon_src)
+
+
+@public_router.get("/context")
+async def public_context(request: Request):
+    """What a signed-out page with no link of its own heads with: the bot's name and mark.
+
+    Hands out no CSRF token, since no page that reads only this posts anything.
+    """
+    return _public_answer("ok", mark=await _public_mark())
 
 
 def _public_csrf_ok(request: Request, submitted: str) -> bool:
@@ -2651,6 +2548,72 @@ async def credential_link_answer(request: Request):
                 "created" if outcome["created"] else "updated")
     await asyncio.to_thread(_secret_link_notice, link, "stored")
     return _public_answer("stored")
+
+
+def _google_link_lookup(token: object) -> dict | None:
+    """A live ``google_connect`` link's view, or None. Writes nothing."""
+    from istota.webui import secret_links
+
+    link = secret_links.peek(_config.db_path, token)
+    if link is None or link.intent != "google_connect":
+        return None
+    return _google_link_view(link)
+
+
+@public_router.get("/google-link")
+async def google_link_view(request: Request):
+    """What a ``google_connect`` link's page shows. Writes nothing.
+
+    ``dead`` (400) for an unknown, expired, used or cancelled link, another
+    intent, or an account changed since issue; ``other_account`` (403) for a
+    session of another user; ``unavailable`` (503) when Google is not set up
+    here and ``no_services`` when the user has none selected, both leaving the
+    link live; else ``pending`` with the account, the services the consent
+    would ask for, the expiry and the link's caution.
+    """
+    token = request.query_params.get("token", "")
+    try:
+        view = await asyncio.to_thread(_google_link_lookup, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return await _public_view_answer(request, "dead", 400)
+    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
+        return await _public_view_answer(request, "other_account", 403)
+    if not _google_oauth_ready():
+        return await _public_view_answer(request, "unavailable", 503)
+    if not view["scopes"]:
+        return await _public_view_answer(request, "no_services")
+    google = {
+        "account": view["display_name"],
+        "services": [{"label": label, "level": level} for label, level in view["services"]],
+    }
+    return await _public_view_answer(
+        request, "pending", google=google, expires=view["expires"], caution=view["caution"])
+
+
+@public_router.post("/google-link")
+async def google_link_answer(request: Request):
+    """Continue to Google or cancel through a ``google_connect`` link: ``{token, action}``.
+
+    The origin, the CSRF token and the JSON body are `_read_public_json`'s. A
+    continue answers ``redirect`` with Google's consent address, which the page
+    navigates to; the spend and the session binding are `_google_link_release`'s.
+    """
+    try:
+        body = await _read_public_json(request, _GOOGLE_LINK_FIELDS)
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    token, action = body["token"], body["action"]
+    if action not in ("connect", "cancel"):
+        return _public_answer("invalid_request", 400)
+    link = await asyncio.to_thread(_peek_secret_link, token)
+    if link is None or link.intent != "google_connect":
+        return _public_answer("dead", 400)
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
+        return _public_answer("other_account", 403)
+    return await _google_link_release(request, token, action, link)
 
 
 # Email sign-in by code (ISSUE-574). The browser that asks holds a secret in its
@@ -3169,9 +3132,10 @@ async def google_callback(request: Request):
     """Handle Google OAuth callback — store tokens in DB.
 
     Two ways in: a logged-in session, as before, or a session a
-    ``google_connect`` secret link bound to its user (`_google_link_submit`),
+    ``google_connect`` secret link bound to its user (`_google_link_release`),
     which needs no login. A logged-in session decides the user when there is
-    one. A link-bound callback ends on the link's card, never a raw error.
+    one. A link-bound callback that fails ends on the signed-out error page
+    with a fixed code, never a raw error.
     """
     binding = _pop_google_link_binding(request)
     try:
@@ -3185,12 +3149,12 @@ async def google_callback(request: Request):
 
     async def failed() -> Response:
         if user is None:
-            return await _google_not_connected(request)
+            return _public_error_redirect("google_not_connected")
         return RedirectResponse(url="/istota/settings/connections?google=error", status_code=302)
 
     if not _oauth or not hasattr(_oauth, "google"):
         if user is None:
-            return await _google_unavailable(request)
+            return _public_error_redirect("google_unavailable")
         return Response("Google Workspace not configured", status_code=500)
     try:
         token = await _oauth.google.authorize_access_token(request)
@@ -3272,15 +3236,6 @@ async def google_callback(request: Request):
         return RedirectResponse(url=_GOOGLE_CONNECTED_PATH, status_code=302)
     logger.info("Google account connected for user %s", user_id)
     return RedirectResponse(url="/istota/settings/connections?google=connected", status_code=302)
-
-
-@auth_router.get("/google/connected")
-async def google_connected(request: Request):
-    """Where a link-started Google connection ends. Static: it says nothing about who."""
-    return await _secret_link_page(
-        request, "Google connected", "You can close this page and go back to the chat.", 200,
-        icon=_CIRCLE_CHECK_ICON,
-    )
 
 
 # ============================================================================

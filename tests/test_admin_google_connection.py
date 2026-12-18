@@ -227,16 +227,30 @@ DRIVE_RO = f"{SCOPE_BASE}drive.readonly"
 GMAIL_MODIFY = f"{SCOPE_BASE}gmail.modify"
 CALLBACK = "/istota/google/callback"
 CONNECTED = "/istota/google/connected"
+VIEW = "/istota/public/api/google-link"
+LOOKUP = "/istota/public/api/secret-link"
+ERROR_PAGE = "/istota/auth/error"
+NOT_CONNECTED = f"{ERROR_PAGE}?reason=google_not_connected"
+GOOGLE = "https://accounts.google.com/o/oauth2/auth?state=example-state"
+ORIGIN = {"Origin": "https://example.com"}
+SHELL = '<!doctype html><html><head><script src="./_app/start.js"></script></head></html>'
+
+
+def _assert_public_headers(response):
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert response.headers["x-robots-tag"] == "noindex"
 
 
 class TestConnectingFromALink:
-    """A `google_connect` link opens a page with no login; its POST spends the
-    link, binds the link's user to the browser session and starts Google's
-    consent with that user's scopes, and the callback stores the token for
-    that user and nobody else."""
+    """A `google_connect` link opens the signed-out page with no login; its
+    JSON POST spends the link, binds the link's user to the browser session
+    and answers Google's consent address for that user's scopes, and the
+    callback stores the token for that user and nobody else."""
 
     @pytest.fixture
-    def app(self, config, monkeypatch):
+    def app(self, config, monkeypatch, tmp_path):
         import istota.webui.app as mod
         from starlette.responses import RedirectResponse
 
@@ -248,13 +262,18 @@ class TestConnectingFromALink:
         monkeypatch.setattr(mod, "_config", config)
         monkeypatch.setattr(mod.app.state, "istota_config", config, raising=False)
         oauth = MagicMock()
-        oauth.google.authorize_redirect = AsyncMock(
-            return_value=RedirectResponse("https://accounts.google.com/o/oauth2/auth"))
+        oauth.google.authorize_redirect = AsyncMock(return_value=RedirectResponse(GOOGLE))
         oauth.google.authorize_access_token = AsyncMock(return_value={
             "access_token": "test-access", "refresh_token": "test-refresh",
             "expires_in": 3600, "scope": DRIVE_RO,
         })
         monkeypatch.setattr(mod, "_oauth", oauth)
+        static = tmp_path / "build"
+        (static / "google").mkdir(parents=True)
+        (static / "auth").mkdir()
+        for page in ("secret", "google/connected", "auth/error"):
+            (static / f"{page}.html").write_text(SHELL)
+        monkeypatch.setattr(mod, "_STATIC_DIR", static)
         for user_id, name in (("alice", "Alice"), ("bob", "Bob")):
             user_profiles.ensure_profile(config.db_path, user_id, display_name=name)
         return mod
@@ -292,58 +311,75 @@ class TestConnectingFromALink:
             return [dict(r) for r in conn.execute(
                 "SELECT * FROM notifications WHERE user_id=? ORDER BY id", (user_id,))]
 
-    async def _csrf(self, client, token):
-        import re
+    async def _view(self, client, token):
+        return await client.get(VIEW, params={"token": token})
 
-        page = await client.get("/istota/secret", params={"token": token})
-        assert page.status_code == 200, page.text
-        return re.search(r'name="csrf_token" value="([^"]+)"', page.text)[1]
+    async def _csrf(self, client, token):
+        return (await self._view(client, token)).json()["csrf"]
 
     async def _post(self, client, token, action="connect", csrf=None):
+        """What the page sends: the token, the action, the origin and the view's CSRF token."""
         if csrf is None:
             csrf = await self._csrf(client, token)
-        return await client.post("/istota/secret",
-                                 data={"token": token, "csrf_token": csrf, "action": action})
+        return await client.post(VIEW, json={"token": token, "action": action},
+                                 headers={**ORIGIN, "X-CSRF-Token": csrf})
 
     async def _sign_in(self, app, client, username):
         app._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": username})
         assert (await client.get("/istota/callback", follow_redirects=False)).status_code == 302
 
-    async def test_the_page_names_the_account_and_services_and_writes_nothing(
+    async def test_the_address_is_the_page_and_writes_nothing(self, app, client, config):
+        token, link = self._issue(config)
+        before = self._row(config, link.id)
+        page = await client.get("/istota/secret", params={"token": token})
+        assert page.status_code == 200 and page.text == SHELL
+        _assert_public_headers(page)
+        lookup = await client.get(LOOKUP, params={"token": token})
+        assert lookup.json()["state"] == "live" and lookup.json()["intent"] == "google_connect"
+        assert self._row(config, link.id) == before
+        app._oauth.google.authorize_redirect.assert_not_awaited()
+
+    async def test_the_view_names_the_account_and_services_and_writes_nothing(
             self, app, client, config):
         token, link = self._issue(config)
         before = self._row(config, link.id)
         for _ in range(3):
-            page = await client.get("/istota/secret", params={"token": token})
-        assert page.status_code == 200
-        assert "Connect Google" in page.text and "Alice" in page.text
-        for words in ("Drive", "Read-only", "Gmail", "Read and write", "Continue to Google",
-                      "Cancel this link"):
-            assert words in page.text, words
-        assert page.headers["content-security-policy"] == "frame-ancestors 'none'"
-        assert page.headers["cache-control"] == "no-store"
+            view = await self._view(client, token)
+        assert view.status_code == 200
+        body = view.json()
+        assert body["state"] == "pending" and body["bot_name"] == "Ada" and body["csrf"]
+        assert body["google"] == {
+            "account": "Alice",
+            "services": [{"label": "Drive", "level": "Read-only"},
+                         {"label": "Gmail", "level": "Read and write"}],
+        }
+        assert "UTC" in body["expires"]
+        assert token not in view.text
+        _assert_public_headers(view)
         assert self._row(config, link.id) == before
+        assert self._notices(config) == []
         app._oauth.google.authorize_redirect.assert_not_awaited()
 
     @pytest.mark.parametrize("clean,cautioned", [(True, False), (False, True)])
     async def test_a_link_not_asked_for_cleanly_says_so(self, app, client, config, clean, cautioned):
         token, _ = self._issue(config, params={"clean": clean})
-        page = await client.get("/istota/secret", params={"token": token})
-        assert page.status_code == 200
-        assert ("partway through other work" in page.text) is cautioned
+        caution = (await self._view(client, token)).json()["caution"]
+        assert (caution is not None) is cautioned
         if cautioned:
-            assert "Only continue if you want to connect your own Google account" in page.text
-            assert page.text.index("partway through other work") < page.text.index("Continue to Google")
+            assert "partway through other work" in caution
+            assert "Only continue if you want to connect your own Google account" in caution
 
-    async def test_continue_goes_to_google_with_the_users_own_scopes(self, app, client, config):
+    async def test_continue_answers_googles_address_with_the_users_own_scopes(
+            self, app, client, config):
         from istota import user_profiles
 
         user_profiles.update_profile(config.db_path, "alice",
                                      google_scopes={"drive": "readonly", "gmail": "off"})
         token, link = self._issue(config)
         response = await self._post(client, token)
-        assert response.status_code in (302, 307)
-        assert response.headers["location"] == "https://accounts.google.com/o/oauth2/auth"
+        assert response.status_code == 200, response.text
+        assert response.json()["state"] == "redirect" and response.json()["redirect"] == GOOGLE
+        _assert_public_headers(response)
         redirect = app._oauth.google.authorize_redirect
         redirect.assert_awaited_once()
         assert redirect.call_args.args[1] == "https://example.com/istota/google/callback"
@@ -352,8 +388,11 @@ class TestConnectingFromALink:
         row = self._row(config, link.id)
         assert row["used_at"] is not None and row["outcome"] == "consent_started"
         # The link is spent: a second continue goes nowhere near Google.
-        page = await client.get("/istota/secret", params={"token": token})
-        assert page.status_code == 400 and "expired or was already used" in page.text
+        view = await self._view(client, token)
+        assert view.status_code == 400 and view.json()["state"] == "dead"
+        again = await self._post(client, token, csrf=view.json()["csrf"])
+        assert again.status_code == 400 and again.json()["state"] == "dead"
+        redirect.assert_awaited_once()
 
     async def test_the_callback_stores_the_token_for_the_link_user_and_clears_the_binding(
             self, app, client, config):
@@ -441,7 +480,7 @@ class TestConnectingFromALink:
         client.cookies.clear()
         client.cookies.update(bound)
         response = await client.get(CALLBACK)
-        assert response.status_code == 400 and "Google wasn" in response.text
+        assert response.status_code == 302 and response.headers["location"] == NOT_CONNECTED
         assert self._scopes(config, "alice") == [DRIVE_RO]
         assert self._row(config, link.id)["outcome"] == "connected"
         assert len(self._notices(config)) == 1
@@ -449,7 +488,7 @@ class TestConnectingFromALink:
     async def test_the_link_and_the_token_are_written_together(
             self, app, client, config, monkeypatch):
         # `upsert_google_token` commits, so the link must be marked before it:
-        # a failed mark stores no token and ends on the card, not a 500.
+        # a failed mark stores no token and ends on the error page, not a 500.
         import sqlite3
 
         from istota.webui import secret_links
@@ -461,7 +500,7 @@ class TestConnectingFromALink:
         await self._post(client, token)
         monkeypatch.setattr(secret_links, "finish_consent", locked)
         response = await client.get(CALLBACK)
-        assert response.status_code == 400 and "Google wasn" in response.text
+        assert response.status_code == 302 and response.headers["location"] == NOT_CONNECTED
         assert self._scopes(config, "alice") is None
         assert self._row(config, link.id)["outcome"] == "consent_started"
         assert self._notices(config) == []
@@ -482,24 +521,24 @@ class TestConnectingFromALink:
         assert response.status_code == 302 and response.headers["location"] == "/istota/login"
         assert self._scopes(config, "alice") is None
 
-    async def test_a_failed_exchange_ends_on_the_card(self, app, client, config):
+    async def test_a_failed_exchange_ends_on_the_error_page(self, app, client, config):
         app._oauth.google.authorize_access_token = AsyncMock(
             side_effect=RuntimeError("provider said access_denied for code=abc"))
         token, link = self._issue(config)
         await self._post(client, token)
         response = await client.get(CALLBACK)
-        assert response.status_code == 400
-        assert "Google wasn" in response.text and "code=abc" not in response.text
+        assert response.status_code == 302 and response.headers["location"] == NOT_CONNECTED
+        assert "code=abc" not in response.text
         assert self._scopes(config, "alice") is None
         assert self._row(config, link.id)["outcome"] == "consent_started"
         assert (await client.get(CALLBACK)).headers["location"] == "/istota/login"
 
-    async def test_no_refresh_token_ends_on_the_card(self, app, client, config):
+    async def test_no_refresh_token_ends_on_the_error_page(self, app, client, config):
         app._oauth.google.authorize_access_token = AsyncMock(return_value={"access_token": "a"})
         token, _ = self._issue(config)
         await self._post(client, token)
         response = await client.get(CALLBACK)
-        assert response.status_code == 400 and "Google wasn" in response.text
+        assert response.status_code == 302 and response.headers["location"] == NOT_CONNECTED
         assert self._scopes(config, "alice") is None
 
     async def test_an_account_removed_since_stores_nothing(self, app, client, config):
@@ -507,7 +546,17 @@ class TestConnectingFromALink:
         await self._post(client, token)
         del config.users["alice"]
         response = await client.get(CALLBACK)
-        assert response.status_code == 400 and "Google wasn" in response.text
+        assert response.status_code == 302 and response.headers["location"] == NOT_CONNECTED
+        assert self._scopes(config, "alice") is None
+
+    async def test_google_gone_by_the_callback_ends_on_the_error_page(
+            self, app, client, config, monkeypatch):
+        token, _ = self._issue(config)
+        await self._post(client, token)
+        monkeypatch.setattr(app, "_oauth", MagicMock(spec=["nextcloud"]))
+        response = await client.get(CALLBACK)
+        assert response.status_code == 302
+        assert response.headers["location"] == f"{ERROR_PAGE}?reason=google_unavailable"
         assert self._scopes(config, "alice") is None
 
     async def test_a_signed_in_owner_lands_on_the_connected_page(self, app, client, config):
@@ -522,22 +571,44 @@ class TestConnectingFromALink:
     async def test_another_accounts_session_is_refused(self, app, client, config):
         await self._sign_in(app, client, "bob")
         token, link = self._issue(config)
-        page = await client.get("/istota/secret", params={"token": token})
-        assert page.status_code == 403 and "another account" in page.text
-        assert self._row(config, link.id)["used_at"] is None
-
-    async def test_a_post_without_its_form_token_is_refused(self, app, client, config):
-        token, link = self._issue(config)
-        await client.get("/istota/secret", params={"token": token})
-        response = await self._post(client, token, csrf="forged")
-        assert response.status_code == 403
+        view = await self._view(client, token)
+        assert view.status_code == 403 and view.json()["state"] == "other_account"
+        assert "google" not in view.json()
+        answer = await self._post(client, token, csrf=view.json()["csrf"])
+        assert answer.status_code == 403 and answer.json()["state"] == "other_account"
         assert self._row(config, link.id)["used_at"] is None
         app._oauth.google.authorize_redirect.assert_not_awaited()
+
+    async def test_a_post_without_its_csrf_token_is_refused(self, app, client, config):
+        token, link = self._issue(config)
+        await self._view(client, token)
+        response = await self._post(client, token, csrf="forged")
+        assert response.status_code == 403 and response.json()["state"] == "expired"
+        assert self._row(config, link.id)["used_at"] is None
+        app._oauth.google.authorize_redirect.assert_not_awaited()
+
+    async def test_a_post_from_another_origin_is_refused(self, app, client, config):
+        token, link = self._issue(config)
+        csrf = await self._csrf(client, token)
+        response = await client.post(VIEW, json={"token": token, "action": "connect"},
+                                     headers={"Origin": "https://evil.example", "X-CSRF-Token": csrf})
+        assert response.status_code == 403 and response.json()["state"] == "forbidden"
+        assert self._row(config, link.id)["used_at"] is None
+
+    @pytest.mark.parametrize("body", [{"action": "store"}, {}, {"action": "connect", "extra": "x"}],
+                             ids=["unknown_action", "no_action", "extra_field"])
+    async def test_a_body_that_is_not_the_shape_is_refused(self, app, client, config, body):
+        token, link = self._issue(config)
+        csrf = await self._csrf(client, token)
+        response = await client.post(VIEW, json={"token": token, **body},
+                                     headers={**ORIGIN, "X-CSRF-Token": csrf})
+        assert response.status_code == 400 and response.json()["state"] == "invalid_request"
+        assert self._row(config, link.id)["used_at"] is None
 
     async def test_cancel_spends_the_link_and_tells_the_owner(self, app, client, config):
         token, link = self._issue(config)
         response = await self._post(client, token, action="cancel")
-        assert response.status_code == 200 and "Link cancelled" in response.text
+        assert response.status_code == 200 and response.json()["state"] == "cancelled"
         assert self._row(config, link.id)["outcome"] == "cancelled"
         (notice,) = self._notices(config)
         assert "cancelled" in notice["title"]
@@ -547,9 +618,11 @@ class TestConnectingFromALink:
             self, app, client, config, monkeypatch):
         monkeypatch.setattr(app, "_oauth", MagicMock(spec=["nextcloud"]))
         token, link = self._issue(config)
-        page = await client.get("/istota/secret", params={"token": token})
-        assert page.status_code == 503 and "set up" in page.text
-        assert "Continue to Google" not in page.text
+        view = await self._view(client, token)
+        assert view.status_code == 503 and view.json()["state"] == "unavailable"
+        assert "google" not in view.json()
+        answer = await self._post(client, token, csrf=view.json()["csrf"])
+        assert answer.status_code == 503 and answer.json()["state"] == "unavailable"
         assert self._row(config, link.id)["used_at"] is None
 
     async def test_no_services_selected_since_issue_keeps_the_link(self, app, client, config):
@@ -559,14 +632,36 @@ class TestConnectingFromALink:
         csrf = await self._csrf(client, token)
         user_profiles.update_profile(config.db_path, "alice",
                                      google_scopes={"drive": "off", "gmail": "off"})
-        page = await client.get("/istota/secret", params={"token": token})
-        assert "Continue to Google" not in page.text and "Settings" in page.text
+        view = await self._view(client, token)
+        assert view.status_code == 200 and view.json()["state"] == "no_services"
         response = await self._post(client, token, csrf=csrf)
-        assert response.status_code == 400
+        assert response.status_code == 400 and response.json()["state"] == "no_services"
         assert self._row(config, link.id)["used_at"] is None
         app._oauth.google.authorize_redirect.assert_not_awaited()
 
+    async def test_google_unreachable_keeps_the_link_and_says_only_that(
+            self, app, client, config):
+        app._oauth.google.authorize_redirect = AsyncMock(
+            side_effect=RuntimeError("metadata fetch failed for client example-google-client"))
+        token, link = self._issue(config)
+        response = await self._post(client, token)
+        assert response.status_code == 502 and response.json()["state"] == "google_unreachable"
+        assert "example-google-client" not in response.text and "metadata" not in response.text
+        assert self._row(config, link.id)["used_at"] is None
+
     async def test_the_connected_page(self, app, client):
         page = await client.get(CONNECTED)
-        assert page.status_code == 200
-        assert "Google connected" in page.text and "lucide-circle-check" in page.text
+        assert page.status_code == 200 and page.text == SHELL
+        _assert_public_headers(page)
+
+    @pytest.mark.parametrize("reason", ["google_not_connected", "google_unavailable", "nonsense"])
+    async def test_the_error_page_is_one_document_whatever_the_reason(self, app, client, reason):
+        page = await client.get(ERROR_PAGE, params={"reason": reason})
+        assert page.status_code == 200 and page.text == SHELL
+        _assert_public_headers(page)
+
+    async def test_the_context_names_the_bot_and_its_mark(self, app, client):
+        answer = await client.get("/istota/public/api/context")
+        assert answer.status_code == 200
+        assert answer.json() == {"state": "ok", "bot_name": "Ada", "mark": None}
+        _assert_public_headers(answer)

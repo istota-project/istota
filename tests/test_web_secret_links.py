@@ -194,19 +194,20 @@ class TestTheLinkAddress:
         assert answer.status_code == 404 and answer.json()["state"] == "dead"
         _assert_public_headers(answer)
 
-    async def test_a_google_link_is_not_this_pages_yet(self, client, configured, built):
+    async def test_a_google_link_is_this_page_too_but_not_this_view(self, client, configured, built):
         # The Google intent's own cases are in tests/test_admin_google_connection.py.
         token, _ = _issue(configured._config, intent="google_connect")
         page = await client.get("/istota/secret", params={"token": token})
-        assert page.status_code == 200 and "Connect Google" in page.text and page.text != SHELL
-        assert (await client.get(LINK, params={"token": token})).json()["state"] == "dead"
+        assert page.status_code == 200 and page.text == SHELL
+        lookup = (await client.get(LINK, params={"token": token})).json()
+        assert lookup["state"] == "live" and lookup["intent"] == "google_connect"
         assert (await _view(client, token)).json()["state"] == "dead"
 
-    async def test_the_old_form_post_no_longer_answers_a_credential(self, client, configured):
+    async def test_the_address_takes_no_form_post(self, client, configured):
         token, link = _issue(configured._config)
         answer = await client.post("/istota/secret", data={
             "token": token, "csrf_token": "x", "action": "save", "value": VALUE})
-        assert answer.status_code == 400 and "expired or was already used" in answer.text
+        assert answer.status_code == 405 and VALUE not in answer.text
         assert _link_row(configured._config, link.id)["failures"] == 0
         assert not _is_local(configured._config)
 
@@ -293,14 +294,19 @@ class TestDeadLinks:
         ((status, body),) = views
         assert status == 400 and json.loads(body)["state"] == "dead"
         assert (await client.get(VIEW)).json()["state"] == "dead"
-        # A dead token's address is the server's one dead page, whatever it was.
+        # A dead token's address is the same document as a live one's, and so
+        # is no token at all; the page's lookup then says dead, whatever it was.
         pages = {(p.status_code, p.text) for p in
                  [await client.get("/istota/secret", params={"token": t}) for t in tokens]}
-        assert len(pages) == 1
-        ((status, text),) = pages
-        assert status == 400
-        assert "expired or was already used" in text and "Ask Ada for a new one" in text
-        assert (await client.get("/istota/secret")).status_code == 400
+        pages.add(((r := await client.get("/istota/secret")).status_code, r.text))
+        assert pages == {(200, SHELL)}
+        lookups = set()
+        for token in tokens:
+            lookup = await client.get(LINK, params={"token": token})
+            body = lookup.json()
+            body.pop("csrf")
+            lookups.add((lookup.status_code, json.dumps(body, sort_keys=True)))
+        assert len(lookups) == 1 and next(iter(lookups))[0] == 404
 
 
 class TestAnotherAccount:

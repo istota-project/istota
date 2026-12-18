@@ -280,9 +280,10 @@ class TestTheLinkAddress:
         assert response.status_code == 503 and "build the web app" in response.text
         assert token not in response.text
 
-    async def test_an_unknown_token_still_gets_the_dead_page(self, client, configured, built):
+    async def test_an_unknown_token_gets_the_same_document(self, client, configured, built):
         response = await client.get("/istota/secret", params={"token": "nope"})
-        assert response.status_code == 400 and "expired or was already used" in response.text
+        assert response.status_code == 200 and response.text == SHELL
+        _assert_public_headers(response)
 
     @pytest.mark.parametrize("intent,params", [("credential", {"name": "site-login"}),
                                                 ("google_connect", {})])
@@ -303,12 +304,12 @@ class TestTheLinkAddress:
         assert row["used_at"] is None and row["outcome"] is None
         assert secret_links.peek(configured.db_path, token) == link
 
-    async def test_the_old_form_post_no_longer_answers_a_draft(self, client, configured):
+    async def test_the_address_takes_no_form_post(self, client, configured):
         token, link, draft_id = _held_link(configured)
         with patch("istota.skills.email.send_email") as send:
             response = await client.post("/istota/secret", data={
                 "token": token, "action": "send", "digest": review_digest(_draft(configured, draft_id))})
-        assert response.status_code == 400
+        assert response.status_code == 405
         send.assert_not_called()
         assert _link_row(configured, link.id)["used_at"] is None
 

@@ -112,13 +112,13 @@ location = /istota/auth/set-password {
 
 # A secret link (/istota/secret?token=): the token in the query is a
 # credential for one credential slot, so this path has no access log either.
-# Its Google form shares the cap the credential form had, twice the app's
-# 64 KiB (`_SECRET_FORM_BODY_LIMIT`). No starting page, for the reason
+# The address answers only GET, the signed-out page's document; the page posts
+# JSON under /istota/public/api/. No starting page, for the reason
 # set-password has none.
 location = /istota/secret {
     access_log off;
     error_log stderr crit;
-    client_max_body_size 128k;
+    client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
