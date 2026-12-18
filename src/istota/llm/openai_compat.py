@@ -61,6 +61,25 @@ _FINISH_REASON_MAP = {
     "error": "error",
 }
 
+
+# What a tool result's images become on a model without vision, so the
+# request still validates and the model is told what it did not see.
+NO_VISION_TOOL_IMAGE_NOTE = "[image output omitted: model has no vision support]"
+
+
+def scrub_secret(text: str, key: str) -> str:
+    """``text`` without ``key`` in it.
+
+    An error body can quote the key a request carried, and the error message
+    it becomes is logged and shown. A key under eight characters is a
+    placeholder, and replacing it would mangle the message. The one rule for
+    both providers.
+    """
+    if not key or len(key) < 8:
+        return text
+    return text.replace(key, "[redacted]")
+
+
 def _parse_reported_cost(usage_raw: dict) -> float | None:
     """Extract a provider-reported per-request cost (USD) from a usage object.
 
@@ -442,15 +461,8 @@ class OpenAICompatibleProvider:
         return False
 
     def scrub(self, text: str) -> str:
-        """``text`` without this provider's key in it.
-
-        An error body can quote the key a request carried, and the error
-        message it becomes is logged and shown. A key under eight characters
-        is a placeholder, and replacing it would mangle the message.
-        """
-        if len(self._api_key) < 8:
-            return text
-        return text.replace(self._api_key, "[redacted]")
+        """``text`` without this provider's key in it (`scrub_secret`)."""
+        return scrub_secret(text, self._api_key)
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client (frees pooled sockets/fds). NB-17."""
@@ -661,7 +673,7 @@ class OpenAICompatibleProvider:
                 "content": [
                     {
                         "type": "text",
-                        "text": "[image output omitted: model has no vision support]",
+                        "text": NO_VISION_TOOL_IMAGE_NOTE,
                     }
                 ],
             }

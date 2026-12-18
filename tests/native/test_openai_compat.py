@@ -36,6 +36,8 @@ from istota.llm.types import (
     UserMessage,
 )
 
+from ._fake_http import FakeClient, FakeStreamResponse
+
 
 async def _aiter(lines):
     for line in lines:
@@ -562,39 +564,6 @@ class TestWireIntegrity:
         calls = done.message.tool_calls
         assert len(calls) == 1
         assert calls[0].id  # non-empty synthesized id
-
-
-class FakeStreamResponse:
-    def __init__(self, status_code, body=b"", lines=None):
-        self.status_code = status_code
-        self._body = body
-        self._lines = lines or []
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def aread(self):
-        return self._body
-
-    async def aiter_lines(self):
-        for line in self._lines:
-            yield line
-
-
-class FakeClient:
-    def __init__(self, response=None, raise_exc=None):
-        self._response = response
-        self._raise = raise_exc
-        self.bodies: list[dict] = []
-
-    def stream(self, *a, **k):
-        self.bodies.append(k.get("json"))
-        if self._raise:
-            raise self._raise
-        return self._response
 
 
 class TestErrorEncoding:
