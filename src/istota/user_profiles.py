@@ -110,8 +110,9 @@ class UserProfile:
     # does not need naming twice. Read only through
     # `db.configured_delivery_room`; see ISSUE-477.
     default_room: str = ""
-    # Outbound email approval: '' (unset — follow the operator floor) | off |
-    # untrusted | all. Unset is a real value here, not a missing one.
+    # Outbound email approval: '' (unset — follow the install default, never
+    # below the floor) | off | untrusted | all. Unset is a real value here, not
+    # a missing one.
     outbound_approval: str = ""
     # External-origin turn body in web chat: full | collapsed | hidden.
     external_turn_display: str = "collapsed"
@@ -199,10 +200,13 @@ _E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
 # beside these tuples, not in them. `correspondent_scopes` is admin-only too: a
 # user widening their own correspondents' reach is the wrong direction.
 # `weak_turn_scopes` is in both: the risk is to the user's own number, and the
-# self PUT is a web session, a strong surface.
+# self PUT is a web session, a strong surface. `outbound_approval` is in both:
+# whether the user's own mail waits for them is their choice, and the operator
+# floor still binds every writer through `coerce_profile_field`.
 SELF_EDITABLE_FIELDS = (
     "display_name", "timezone", "log_channel", "alerts_channel",
     "email_addresses", "trusted_email_senders", "quiet_email_senders",
+    "outbound_approval",
     "disabled_skills", "disabled_modules",
     "default_destination", "default_room", "routing",
     "briefing_email_html", "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
@@ -1635,7 +1639,7 @@ def validate_provisioning_fields(
     if "outbound_approval" in fields and fields["outbound_approval"] not in ("", *VALID_POLICIES):
         raise ValueError(
             f"--outbound-approval must be one of {', '.join(VALID_POLICIES)}, "
-            f"or '' to follow the operator floor; got {fields['outbound_approval']!r}"
+            f"or '' to follow the install default; got {fields['outbound_approval']!r}"
         )
     if "calendar_delivery" in updates and updates["calendar_delivery"] not in CALENDAR_DELIVERY_VALUES:
         raise ValueError("calendar_delivery must be invite or feed")

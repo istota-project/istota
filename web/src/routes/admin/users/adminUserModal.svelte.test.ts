@@ -56,6 +56,7 @@ function detail(overrides: Partial<AdminUserDetail> = {}): AdminUserDetail {
       weak_turn_options: { defaults: ['calendar', 'markets'], choices: ['bookmarks', 'relay'] },
       outbound_approval: ['', 'off', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
+      outbound_approval_default: 'all',
       email_enabled: true,
       email_login_enabled: true,
       sms_enabled: true,
@@ -452,6 +453,21 @@ describe('the admin user editor', () => {
     );
     expect(within(bare).queryByRole('textbox', { name: /SMS number/ })).toBeNull();
     expect(within(bare).queryByRole('textbox', { name: 'WhatsApp number' })).toBeNull();
+  });
+
+  it('words outbound approval from the table the user sees, and holds the floor', async () => {
+    const { dialog } = await open();
+    const trigger = within(dialog).getByRole('button', { name: /^Outbound approval/ });
+    expect(trigger).toHaveTextContent('Deployment default (Approve all outgoing mail)');
+    await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
+    await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
+    await fireEvent.click(trigger);
+    const off = await screen.findByRole('option', { name: "Don't approve outgoing mail" });
+    expect(off).toHaveAttribute('data-disabled');
+    expect(
+      await screen.findByRole('option', { name: 'Approve mail to untrusted recipients' }),
+    ).not.toHaveAttribute('data-disabled');
+    expect(screen.queryByRole('option', { name: /Off: send without approval/ })).toBeNull();
   });
 
   it('asks before closing over unsaved changes', async () => {

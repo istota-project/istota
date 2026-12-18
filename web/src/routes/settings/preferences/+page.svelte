@@ -25,6 +25,12 @@
   import { getUserSettings } from '$lib/settings/userSettingsContext';
   import { formatList, parseList } from '@minot/ui/ui/parse';
   import { isManaged, managedBadge, MANAGED_BADGE } from '$lib/settings/managed';
+  import {
+    belowFloor,
+    isOutboundPolicy,
+    OUTBOUND_POLICY_TEXT,
+    policyLabel,
+  } from '$lib/mail/outboundPolicy';
 
   const settings = getUserSettings();
   const profile = $derived(settings.profile);
@@ -49,6 +55,35 @@
       ? [...current, name]
       : current.filter((stored) => stored !== name);
   }
+
+  // Sending mail. `''` is bits-ui's "nothing picked", so unset gets a key of
+  // its own. A stored value the server no longer offers (below a floor raised
+  // since, or unknown) stays listed, disabled, so the select can show it.
+  const DEFAULT_POLICY = 'default';
+  const mailFloor = $derived(profile?.outbound_approval_floor ?? 'untrusted');
+  const mailDefault = $derived(profile?.outbound_approval_default ?? mailFloor);
+  const mailPolicyOptions = $derived.by((): SelectOption[] => {
+    const offered = profile?.outbound_approval_options ?? [];
+    const stored = profile?.outbound_approval ?? '';
+    const values = stored && !offered.includes(stored) ? [...offered, stored] : offered;
+    return values.map((value) => ({
+      value: value || DEFAULT_POLICY,
+      label: value
+        ? policyLabel(value)
+        : `Use the default for this server (${policyLabel(mailDefault)})`,
+      description: isOutboundPolicy(value)
+        ? OUTBOUND_POLICY_TEXT[value].description
+        : isOutboundPolicy(mailDefault) && !value
+          ? OUTBOUND_POLICY_TEXT[mailDefault].description
+          : 'Not a level this server knows, so the default applies.',
+      disabled: !offered.includes(value),
+    }));
+  });
+  const mailFloorLine = $derived(
+    belowFloor('off', mailFloor)
+      ? `This server requires at least: ${policyLabel(mailFloor)}.`
+      : undefined,
+  );
 
   // Appearance. Both are client-local (localStorage, per browser), so they
   // apply on change with no Save step and no round-trip. Theme is also on the
@@ -273,6 +308,29 @@
         />
       </Field>
     </Card>
+
+    <!-- Absent on a server that predates the user's own setting. -->
+    {#if profile.outbound_approval_options}
+      <Card
+        title="Sending mail"
+        description="Whether mail Istota writes for you waits for your approval before it goes out. Mail to your own addresses never waits."
+      >
+        {#snippet status()}
+          {#if isManaged(profile, 'outbound_approval')}<Badge size="sm">{MANAGED_BADGE}</Badge>{/if}
+        {/snippet}
+        <Field label="Approval" description={mailFloorLine}>
+          <Select
+            value={profile.outbound_approval || DEFAULT_POLICY}
+            options={mailPolicyOptions}
+            fullWidth
+            disabled={isManaged(profile, 'outbound_approval')}
+            onValueChange={(v) => {
+              if (profile) profile.outbound_approval = v === DEFAULT_POLICY ? '' : v;
+            }}
+          />
+        </Field>
+      </Card>
+    {/if}
 
     <!-- Hidden with no number bound; the stored list stays and applies again
          once one is. -->
