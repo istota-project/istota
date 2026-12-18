@@ -1,7 +1,7 @@
 {
   "models": {
     "claude-opus-4-7": {"deprecated": true},
-    "claude-haiku-4-5": {"effort_map": {"low": null}},
+    "claude-haiku-4-5": {"effort_map": {"low": null}, "adaptive_thinking": false},
     "claude-sonnet-4-5": {"exclude": true},
     "claude-opus-6": {
       "name": "Claude Opus 6",

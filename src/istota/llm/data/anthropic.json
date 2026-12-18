@@ -14,6 +14,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -39,6 +40,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -64,6 +66,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -89,7 +92,14 @@
         "image"
       ],
       "reasoning": true,
-      "effort_map": {},
+      "adaptive_thinking": false,
+      "effort_map": {
+        "low": null,
+        "medium": null,
+        "high": null,
+        "xhigh": null,
+        "max": null
+      },
       "supports_tools": true,
       "supports_structured_outputs": true,
       "input_price_per_mtok": 1.0,
@@ -111,6 +121,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -144,6 +155,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": false,
       "effort_map": {},
       "supports_tools": true,
       "supports_structured_outputs": true,
@@ -166,6 +178,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "max": "max"
       },
@@ -190,6 +203,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -215,6 +229,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -240,6 +255,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -265,6 +281,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -290,6 +307,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "max": "max"
       },
@@ -314,6 +332,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"
@@ -339,6 +358,7 @@
         "image"
       ],
       "reasoning": true,
+      "adaptive_thinking": true,
       "effort_map": {
         "xhigh": "xhigh",
         "max": "max"

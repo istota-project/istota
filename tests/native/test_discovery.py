@@ -221,6 +221,19 @@ class TestMergeAnthropic:
     def test_lifecycle_marks_deprecated(self):
         assert self._merged()["claude-opus-4-5"].deprecated is True
 
+    def test_the_shipped_adaptive_thinking_is_kept(self):
+        merged = self._merged()
+        # The API says Opus 4.5 thinks; it still takes only manual thinking.
+        assert merged["claude-opus-4-5"].reasoning is True
+        assert merged["claude-opus-4-5"].adaptive_thinking is False
+        assert merged["claude-opus-5-5"].adaptive_thinking is True
+
+    def test_a_model_only_the_api_lists_is_adaptive_when_it_reasons(self):
+        merged = self._merged()
+        assert merged["claude-sonnet-6"].adaptive_thinking is True
+        assert merged["claude-mystery-1"].reasoning is False
+        assert merged["claude-mystery-1"].adaptive_thinking is False
+
 
 # --- the Anthropic fetch --------------------------------------------------------
 

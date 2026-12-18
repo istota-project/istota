@@ -59,6 +59,7 @@ RECORD_FIELDS = (
     "max_output_tokens",
     "input",
     "reasoning",
+    "adaptive_thinking",
     "effort_map",
     "supports_tools",
     "supports_structured_outputs",
@@ -132,6 +133,7 @@ def map_model(model: dict) -> dict:
     cost = model.get("cost") or {}
     modalities = (model.get("modalities") or {}).get("input") or ["text"]
     name = str(model.get("name") or model_id).removesuffix(" (latest)")
+    reasoning = bool(model.get("reasoning"))
     return {
         "id": model_id,
         "name": name,
@@ -141,7 +143,8 @@ def map_model(model: dict) -> dict:
         "context_window": int(limit.get("context") or 0),
         "max_output_tokens": int(limit.get("output") or 0),
         "input": [m for m in ("text", "image") if m in modalities],
-        "reasoning": bool(model.get("reasoning")),
+        "reasoning": reasoning,
+        "adaptive_thinking": reasoning,
         "effort_map": _effort_map(model),
         "supports_tools": bool(model.get("tool_call")),
         "supports_structured_outputs": bool(model.get("structured_output")),
@@ -213,6 +216,7 @@ def build(payload: dict, overrides: dict, api: dict[str, dict] | None = None) ->
     patches = overrides.get("models", {})
     if not isinstance(patches, dict):
         raise CatalogueError("overrides: 'models' must be an object")
+    adaptive_set = set()
     for mid, patch in patches.items():
         if not isinstance(patch, dict):
             raise CatalogueError(f"overrides: {mid} must be an object")
@@ -222,6 +226,8 @@ def build(payload: dict, overrides: dict, api: dict[str, dict] | None = None) ->
         if patch.get("exclude"):
             records.pop(mid, None)
             continue
+        if "adaptive_thinking" in patch:
+            adaptive_set.add(mid)
         if mid in records:
             records[mid].update(patch)
             continue
@@ -231,6 +237,12 @@ def build(payload: dict, overrides: dict, api: dict[str, dict] | None = None) ->
         record = map_model({"id": mid, "tool_call": True})
         record.update(patch)
         records[mid] = record
+
+    # A model takes adaptive thinking when it reasons, unless an override says
+    # otherwise: the Claude 4.5 family reasons and takes only manual thinking.
+    for mid, record in records.items():
+        if mid not in adaptive_set:
+            record["adaptive_thinking"] = bool(record["reasoning"])
 
     validate(list(records.values()))
     return sorted(

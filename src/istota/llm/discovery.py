@@ -366,16 +366,21 @@ def merge_anthropic(
     ``max`` supported with none is named as itself, since the clamp offers
     those two only when the map names them. A model only the API lists starts
     from the conservative default with ``price_source = "unknown"``.
+
+    The API does not say whether a model takes adaptive thinking, so the
+    shipped ``adaptive_thinking`` stays; a model only the API lists is adaptive
+    when it reasons, the update script's rule for a new model.
     """
     shipped_by_id = {m.id: m for m in shipped}
     out = []
     for model_id, fields in stated.items():
         base = shipped_by_id.get(model_id)
+        changes = {k: fields[k] for k in _STATED_FIELDS if k in fields}
         if base is None:
             base = replace(
                 catalog.declared_model({"id": model_id}, SHIPPED_PROVIDER), price_source="unknown",
             )
-        changes = {k: fields[k] for k in _STATED_FIELDS if k in fields}
+            changes["adaptive_thinking"] = bool(changes.get("reasoning", base.reasoning))
         effort_map = dict(base.effort_map)
         for level, supported in (fields.get("effort_supported") or {}).items():
             if level not in EFFORT_LEVELS:
