@@ -427,6 +427,20 @@ class OpenAICompatibleProvider:
         """
         return self._prompt_caching
 
+    @property
+    def wire_api(self) -> str:
+        """Which wire API this provider speaks, for the session log's header."""
+        return "chat_completions"
+
+    @property
+    def reasoning_bound_to_prefix(self) -> bool:
+        """Whether stored reasoning is only valid under the prefix it came from.
+
+        False here: reasoning kept in a compaction's tail is still valid after
+        it, so this provider's replay carries on across one.
+        """
+        return False
+
     def scrub(self, text: str) -> str:
         """``text`` without this provider's key in it.
 
@@ -456,6 +470,7 @@ class OpenAICompatibleProvider:
         reasoning_replay: str | None = None,
         cache_affinity_key: str | None = None,
         strict_tool_schemas: str | None = None,
+        thinking: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         body = self._build_chat_completion_request(
             system_prompt,
@@ -469,6 +484,7 @@ class OpenAICompatibleProvider:
             reasoning_replay=reasoning_replay,
             cache_affinity_key=cache_affinity_key,
             strict_tool_schemas=strict_tool_schemas,
+            thinking=thinking,
         )
         try:
             async with self._client.stream("POST", "/chat/completions", json=body) as resp:
@@ -507,6 +523,7 @@ class OpenAICompatibleProvider:
         reasoning_replay: str | None = None,
         cache_affinity_key: str | None = None,
         strict_tool_schemas: str | None = None,
+        thinking: str | None = None,
     ) -> dict:
         """Convert istota Message types to an OpenAI chat completions body.
 
@@ -516,6 +533,8 @@ class OpenAICompatibleProvider:
         ``"off"``. ``cache_affinity_key`` becomes ``prompt_cache_key`` only
         when this provider has the field on. ``strict_tool_schemas`` overrides
         the provider's mode the same way, and a refused one is re-sent ``"off"``.
+        ``thinking`` is taken and never sent: Anthropic's compat endpoint
+        answers ``thinking: adaptive`` with a 400.
         """
         replay = self._reasoning_replay if reasoning_replay is None else reasoning_replay
         wire: list[dict] = []

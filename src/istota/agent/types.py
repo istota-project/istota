@@ -136,6 +136,9 @@ class AgentLoopConfig:
     # Forwarded to ``provider.stream`` each turn. ``reasoning_effort`` is the
     # capability-gated effort tier (None = omit); ``render_tool_images`` lets the
     # provider render image-bearing tool results for vision models.
+    # ``thinking`` is ``"adaptive"`` where the model's record takes adaptive
+    # thinking, else None.
     reasoning_effort: str | None = None
+    thinking: str | None = None
     render_tool_images: bool = False
     abort: asyncio.Event | None = None

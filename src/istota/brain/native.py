@@ -953,12 +953,15 @@ class _RetryingProvider:
         reasoning_effort=None,
         render_tool_images=False,
         prompt_caching=None,
+        thinking=None,
     ):
         attempt = 0
         while True:
             # Forwarded only when set, so a turn call reaches the inner provider
             # with exactly the arguments it took before the override existed.
             extra = {} if prompt_caching is None else {"prompt_caching": prompt_caching}
+            if thinking is not None:
+                extra["thinking"] = thinking
             if self._cache_affinity_key is not None:
                 extra["cache_affinity_key"] = self._cache_affinity_key
             for feature in _REISSUABLE_FEATURES:
@@ -1683,6 +1686,10 @@ class NativeBrain:
             )
         stats["effort_requested"] = effort
         stats["effort_used"] = effort_level or ""
+        # Asked for whatever the effort, as the CLI does on the same model. The
+        # record decides it, never the provider: the Claude 4.5 models think
+        # only with a budget and answer adaptive with a 400.
+        thinking = "adaptive" if model_info.adaptive_thinking else None
 
         # --- session log --------------------------------------------------
         # Opened here, once the model and the effort are resolved, so the
@@ -1710,6 +1717,10 @@ class NativeBrain:
                 "model": model,
                 "effort": effort,
                 "reasoning_effort": reasoning_effort,
+                "thinking": thinking or "",
+                # Which wire API the provider speaks; an injected test double
+                # names none.
+                "api": getattr(self._provider, "wire_api", ""),
                 "max_turns": self._max_turns(req),
                 "max_tokens": self._config.max_tokens,
                 "context_window": (
@@ -2448,6 +2459,7 @@ class NativeBrain:
             tool_execution="parallel",
             max_tokens=self._config.max_tokens,
             reasoning_effort=reasoning_effort,
+            thinking=thinking,
             render_tool_images=supports_vision,
             abort=abort,
             get_steering_messages=(

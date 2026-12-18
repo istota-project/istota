@@ -68,6 +68,7 @@ class ReplayProvider:
         reasoning_replay: str | None = None,
         cache_affinity_key: str | None = None,
         strict_tool_schemas: str | None = None,
+        thinking: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         lines = read_fixture(self._path)
 
@@ -124,6 +125,7 @@ class RecordingProvider:
         reasoning_replay: str | None = None,
         cache_affinity_key: str | None = None,
         strict_tool_schemas: str | None = None,
+        thinking: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         body = self._inner._build_chat_completion_request(
             system_prompt,
@@ -137,6 +139,7 @@ class RecordingProvider:
             reasoning_replay=reasoning_replay,
             cache_affinity_key=cache_affinity_key,
             strict_tool_schemas=strict_tool_schemas,
+            thinking=thinking,
         )
         recorded: list[str] = []
         try:

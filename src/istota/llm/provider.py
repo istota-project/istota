@@ -80,4 +80,8 @@ class LLMProvider(Protocol):
         reasoning_replay: str | None = None,
         cache_affinity_key: str | None = None,
         strict_tool_schemas: str | None = None,
+        # ``"adaptive"`` asks for adaptive thinking; ``None`` asks for none.
+        # The brain decides it from the model's catalogue record; a provider
+        # whose endpoint has no such field takes it and sends nothing.
+        thinking: str | None = None,
     ) -> AsyncIterator[StreamEvent]: ...

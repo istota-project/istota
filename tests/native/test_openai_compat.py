@@ -588,8 +588,10 @@ class FakeClient:
     def __init__(self, response=None, raise_exc=None):
         self._response = response
         self._raise = raise_exc
+        self.bodies: list[dict] = []
 
     def stream(self, *a, **k):
+        self.bodies.append(k.get("json"))
         if self._raise:
             raise self._raise
         return self._response
@@ -980,3 +982,43 @@ class TestReasoningRejection:
         assert build("sometimes").reasoning_replay == "auto"
         assert build("off").reasoning_replay == "off"
         assert build("on").reasoning_replay == "on"
+
+
+class TestThinkingKeyword:
+    """The `thinking` keyword reaches every provider. This endpoint answers
+    `thinking: adaptive` with a 400, so it takes the keyword and sends nothing."""
+
+    def test_the_request_builder_takes_it_and_puts_nothing_on_the_wire(self):
+        msgs = [UserMessage(content=[TextContent(text="hi")])]
+        plain = _provider()._build_chat_completion_request(
+            "sys", msgs, [], "m", 100, reasoning_effort="high"
+        )
+        with_thinking = _provider()._build_chat_completion_request(
+            "sys", msgs, [], "m", 100, reasoning_effort="high", thinking="adaptive"
+        )
+        assert with_thinking == plain
+        assert "thinking" not in json.dumps(with_thinking)
+
+    async def test_stream_takes_it_and_sends_the_same_body(self):
+        lines = [
+            'data: {"choices":[{"delta":{"content":"hi"}}]}',
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ]
+        msgs = [UserMessage(content=[TextContent(text="hi")])]
+        bodies = []
+        for thinking in (None, "adaptive"):
+            p = OpenAICompatibleProvider(api_key="k", base_url="https://x/v1")
+            p._client = FakeClient(response=FakeStreamResponse(200, lines=lines))
+            events = [e async for e in p.stream("sys", msgs, [], model="m", thinking=thinking)]
+            assert isinstance(events[-1], StreamDone)
+            bodies.append(p._client.bodies[0])
+        assert bodies[0] == bodies[1]
+        assert "thinking" not in bodies[1]
+
+    def test_the_wire_api_is_chat_completions(self):
+        assert _provider().wire_api == "chat_completions"
+
+    def test_reasoning_is_not_bound_to_the_prefix(self):
+        # OpenRouter's reasoning replay keeps its behaviour across compaction.
+        assert _provider().reasoning_bound_to_prefix is False
