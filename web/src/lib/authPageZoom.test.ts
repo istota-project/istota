@@ -4,10 +4,10 @@ import { resolve } from 'node:path';
 import { VIEWPORT_LOCKED } from './zoomPin';
 
 /**
- * The server-rendered sign-in pages' pre-paint script locks the viewport in the
- * iOS app (ISSUE-821). nginx's starting page carries the same script, held
- * equal by tests/test_nginx_starting_page.py, so running that file's copy runs
- * the login page's.
+ * nginx's starting page, the one page the app does not serve, locks the
+ * viewport in the iOS app before first paint (ISSUE-821). Its pre-paint script
+ * is a copy of app.html's, held equal by tests/test_nginx_starting_page.py;
+ * this runs the copy where it lives.
  */
 
 const PLAIN_SAFARI =
@@ -15,7 +15,7 @@ const PLAIN_SAFARI =
 const SHELL = `${PLAIN_SAFARI} IstotaApp/0.2.0`;
 
 const html = readFileSync(resolve(process.cwd(), '../docker/nginx/starting.html'), 'utf8');
-const prePaint = /<script>(try\{[\s\S]*?)<\/script>/.exec(html)?.[1];
+const prePaint = /<script>([\s\S]*?)<\/script>/.exec(html.split('</head>')[0])?.[1];
 const initial = /<meta name="viewport" content="([^"]+)">/.exec(html)?.[1];
 
 let meta: HTMLMetaElement | null = null;
@@ -24,6 +24,7 @@ afterEach(() => {
   meta?.remove();
   meta = null;
   document.documentElement.removeAttribute('data-theme');
+  document.documentElement.removeAttribute('data-font-size');
 });
 
 function runPrePaint(ua: string): string {
@@ -36,7 +37,7 @@ function runPrePaint(ua: string): string {
   return meta.content;
 }
 
-describe('sign-in page pre-paint viewport lock', () => {
+describe('starting page pre-paint viewport lock', () => {
   it('finds the script and the viewport tag', () => {
     expect(prePaint).toBeTruthy();
     expect(initial).toBe('width=device-width, initial-scale=1');

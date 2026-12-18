@@ -122,15 +122,18 @@ class TestTheProxiedListenerAnswersOnlyTheUpstream:
             f"-H 'Host: {lima.DOMAIN}' -H 'X-Forwarded-For: {forged}, {client}' "
             f"-H 'X-Forwarded-Proto: https' -H 'Origin: https://{lima.DOMAIN}'"
         )
-        page = _curl_from_upstream(stack, f"{headers} http://{LISTENER}/istota/login")
-        cookie = re.search(r"(?im)^set-cookie:\s*([^=;\s]+=[^;\r\n]+)", page)
-        token = re.search(r'name="csrf_token" value="([^"]+)"', page)
-        assert cookie and token, f"no session cookie or login form:\n{page[:2000]}"
-        form = f"email=nobody-{uuid.uuid4().hex[:8]}@example.test&password=wrong&csrf_token={token.group(1)}"
+        # What the sign-in page does: its context hands out the token and the
+        # session cookie, and the password goes as JSON.
+        context = _curl_from_upstream(stack, f"{headers} 'http://{LISTENER}/istota/public/api/context?page=login'")
+        cookie = re.search(r"(?im)^set-cookie:\s*([^=;\s]+=[^;\r\n]+)", context)
+        token = re.search(r'"csrf":\s*"([^"]+)"', context)
+        assert cookie and token, f"no session cookie or sign-in token:\n{context[:2000]}"
+        body = json.dumps({"email": f"nobody-{uuid.uuid4().hex[:8]}@example.test", "password": "wrong"})
         _curl_from_upstream(stack, (
             f"{headers} -H {shlex.quote('Cookie: ' + cookie.group(1))} "
-            f"-H 'Content-Type: application/x-www-form-urlencoded' --data {shlex.quote(form)} "
-            f"http://{LISTENER}/istota/login/email"))
+            f"-H {shlex.quote('X-CSRF-Token: ' + token.group(1))} "
+            f"-H 'Content-Type: application/json' --data {shlex.quote(body)} "
+            f"http://{LISTENER}/istota/public/api/sign-in"))
         query = (
             "import sqlite3,json;c=sqlite3.connect('file:/data/db/istota.db?mode=ro',uri=True);"
             "print(json.dumps([r[0] for r in c.execute(\\\"select key from web_auth_attempts where kind='ip'\\\")]))"

@@ -24,7 +24,6 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
-from html import unescape
 from pathlib import Path
 
 import httpx
@@ -35,6 +34,7 @@ from testbed import stack as stack_support
 from testbed.services import build as build_service
 from testbed.services.model_endpoint import ENDPOINT_CREDENTIAL, SCRIPTED_MODEL
 
+from ..support import web_sign_in
 from ..conftest import (
     COMPOSE_FILE,
     LEAN_READY_TIMEOUT,
@@ -237,19 +237,14 @@ class TestTheStackBootsFromTheWebSetup:
     def test_the_first_admin_signs_in_with_the_setup_password(self, web_booted):
         port = web_booted.stack.published_port("nginx", 80)
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30, trust_env=False) as browser:
+            # The address setup hands over; the page fills the field from it.
             page = browser.get("/istota/login", params={"email": EMAIL})
             assert page.status_code == 200, page.text[-2000:]
-            form = re.search(r'<form\b[^>]*action="/istota/login/email"[^>]*>(.*?)</form>', page.text, re.S)
-            assert form is not None, "no password form on the login page"
-            fields = {
-                name: unescape(value)
-                for name, value in re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form[1])
-            }
-            assert fields.get("email") == EMAIL, "the login page did not take ?email= from the setup"
-            signed_in = browser.post(
-                "/istota/login/email", data={**fields, "email": EMAIL, "password": PASSWORD},
-            )
-            assert signed_in.status_code == 302, signed_in.text[-2000:]
+            context = browser.get(web_sign_in.CONTEXT, params={"page": "login"})
+            assert "email" in context.json()["methods"], context.text
+            # The page posts with the site's origin, which setup wrote as `localhost:8080`.
+            signed_in = web_sign_in.sign_in_sync(browser, EMAIL, PASSWORD, "http://localhost:8080")
+            assert web_sign_in.redirected(signed_in), signed_in.text[-2000:]
             me = browser.get("/istota/api/me")
             assert me.status_code == 200, me.text
             assert me.json()["username"] == USER_ID

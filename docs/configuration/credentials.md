@@ -128,7 +128,7 @@ The same kind of link connects a Google account from chat. That one opens Google
 
 ### The form
 
-The form shows the credential's name, the site it is used on, the account it is for and when the link expires. It asks for the password, and for a username when the link was made with `--username`. **Save** stores it; **Cancel this link** closes the link and stores nothing. You do not need to be signed in. If the browser is signed in to Istota as a different user, the page says the link belongs to another account and the link stays usable.
+The form shows the credential's name, the site it is used on, the account it is for and when the link expires. It asks for the password, and for a username when the link was made with `--username`. **Save** stores it; **Cancel this link** closes the link and stores nothing. You do not need to be signed in. If the browser is signed in to Istota as a different user, the page says the link belongs to another account and the link stays usable. The page needs JavaScript.
 
 Opening the link changes nothing. Chat apps fetch a link to show a preview, so only Save or Cancel uses it up. You can open it as often as you like until then.
 
@@ -188,7 +188,7 @@ The risk that remains is the one every emailed sign-in link carries. Whoever ope
 
 ### What the server does with the link
 
-The token is in the query string. On the stack, nginx keeps no access log for `/istota/secret` and the web process logs no access lines, and `istota-stack logs` removes the query string from every web address it prints. Log lines name the link's number and the credential's name, never the token, the value or the username. The pages are not cached, send no referrer, cannot be framed and ask search engines not to index them. Only a digest of each token is stored, and a link's record is deleted seven days after it expires.
+The token is in the query string, and the page sends it back to the server in the query or body of its own calls under `/istota/public/api/`. On the stack, nginx keeps no access log for `/istota/secret` or `/istota/public/api/` and the web process logs no access lines, and `istota-stack logs` removes the query string from every web address it prints. Log lines name the link's number and the credential's name, never the token, the value or the username. The pages are not cached, send no referrer, cannot be framed and ask search engines not to index them. Only a digest of each token is stored, and a link's record is deleted seven days after it expires.
 
 If you reply to or quote the link's message, on the web, in Talk or on WhatsApp, Istota's next task reads the quote as "the secret link message" and never sees the link. When the link goes to a web room, the Istota iOS app's push alert says "A link you asked for is in the chat" rather than showing the message. A link sent to Talk or WhatsApp is an ordinary message in that app, and its notification preview can show the link on your lock screen. The link still works only once.
 

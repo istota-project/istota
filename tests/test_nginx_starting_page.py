@@ -1,9 +1,11 @@
 """The page the stack's nginx shows while the web service is restarting.
 
 nginx serves `docker/nginx/starting.html` itself, so the page can reach nothing
-the app serves: the sigil is inlined and the colour tokens are copied from the
-login page. These tests hold both copies to their sources. What nginx does with
-the page is `tests/image/test_nginx_starting_page.py`.
+the app serves: the sigil is inlined and the pre-paint script is a copy of the
+web app's. These tests hold both copies to their sources; the colour tokens are
+held to the app's in `web/src/lib/styles/startingPage.test.ts`, which reads the
+installed `@minot/ui` sheet the way the app's own token tests do. What nginx
+does with the page is `tests/image/test_nginx_starting_page.py`.
 """
 
 from __future__ import annotations
@@ -12,14 +14,19 @@ import base64
 import re
 from pathlib import Path
 
-from istota.webui import app as webui_app
-
 REPO = Path(__file__).resolve().parent.parent
 PAGE = REPO / "docker" / "nginx" / "starting.html"
+APP_HTML = REPO / "web" / "src" / "app.html"
 TEMPLATE = REPO / "docker" / "nginx" / "istota.conf.template"
 SIGIL = REPO / "web" / "static" / "octopus-sigil.webp"
 
-ROOT_BLOCKS = re.compile(r"(:root(?:\[data-theme='light'\])?\s*\{[^}]*\})")
+
+def _head_script(html: str) -> list[str]:
+    """The first inline `<script>` in the head, one stripped line each, blanks dropped."""
+    head = html.split("</head>", 1)[0]
+    found = re.search(r"<script>(.*?)</script>", head, re.S)
+    assert found, "no inline script in the head"
+    return [line.strip() for line in found.group(1).splitlines() if line.strip()]
 
 
 def _locations(conf: str) -> dict[str, str]:
@@ -37,15 +44,12 @@ def test_the_inlined_sigil_is_the_apps_sigil():
     assert base64.b64decode(found.group(1)) == SIGIL.read_bytes()
 
 
-def test_the_colour_tokens_are_the_login_pages():
-    page_tokens = ROOT_BLOCKS.findall(PAGE.read_text())
-    login_tokens = ROOT_BLOCKS.findall(webui_app._LOGIN_PAGE_CSS)
-    assert len(login_tokens) == 2
-    assert page_tokens == login_tokens
-
-
-def test_the_theme_script_is_the_login_pages():
-    assert f"<script>{webui_app._LOGIN_PAGE_THEME_SCRIPT}</script>" in PAGE.read_text()
+def test_the_pre_paint_script_is_the_web_apps():
+    # The theme, the text scale and the iOS app's viewport lock, as the app
+    # itself applies them before its first paint.
+    app_script = _head_script(APP_HTML.read_text())
+    assert any("IstotaApp" in line for line in app_script)
+    assert _head_script(PAGE.read_text()) == app_script
 
 
 def test_the_page_loads_nothing_from_elsewhere():
@@ -54,9 +58,10 @@ def test_the_page_loads_nothing_from_elsewhere():
     assert "<link" not in page
 
 
-# The sign-in pages carved out of /istota/ for their body cap (ISSUE-777) are
-# still web UI pages, and the Mac app opens /istota/auth/local before `web` is up.
-WEB_UI_LOCATIONS = {"/istota/", "/istota/auth/", "= /istota/login/email"}
+# The pages under /istota/auth/, carved out of /istota/ for their body cap
+# (ISSUE-777), are still web UI pages, and the Mac app opens /istota/auth/local
+# before `web` is up.
+WEB_UI_LOCATIONS = {"/istota/", "/istota/auth/"}
 # Under /istota/ but not pages: the chat stream and the browser console's
 # websocket are APIs, and set-password's, a secret link's, the signed-out
 # pages' calls and the calendar feed's access logs are off, which an internal
@@ -67,6 +72,7 @@ NOT_WEB_UI_PAGES = {
     "= /istota/auth/set-password",
     "= /istota/secret",
     "^~ /istota/public/api/",
+    "= /istota/public/api/credential-link",
     "^~ /istota/calendar/",
 }
 
@@ -89,6 +95,22 @@ def test_every_web_ui_location_keeps_the_page_and_relative_redirects():
     for name in WEB_UI_LOCATIONS:
         assert "error_page 502 =503 /_istota_starting;" in locations[name], name
         assert "absolute_redirect off;" in locations[name], name
+
+
+def test_the_mac_apps_address_keeps_its_code_through_the_starting_page():
+    """The Mac app opens /istota/auth/local#<code> while `web` may still be
+    starting. nginx answers that address with this page, which reloads the
+    same address once the app is up, so the fragment the code is in survives
+    to the signed-out page that reads it."""
+    from tests.test_web_auth_deployment import nginx_location_for
+
+    block = nginx_location_for(TEMPLATE.read_text(), "/istota/auth/local")
+    assert "error_page 502 =503 /_istota_starting;" in block
+    page = PAGE.read_text()
+    assert "location.reload()" in page
+    assert "fetch(location.href" in page
+    # Navigating anywhere by URL would drop the fragment.
+    assert not re.search(r"location\.(?:href\s*=[^=]|assign\(|replace\()", page)
 
 
 def test_the_page_location_is_internal_and_marks_its_answer():

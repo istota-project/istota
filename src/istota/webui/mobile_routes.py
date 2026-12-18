@@ -1,6 +1,8 @@
 """Public mobile discovery and bounded handoff parsing.
 
-The auth router in app.py owns browser sessions, forms and continuations.
+The auth router in app.py owns browser sessions and continuations; the approve
+and complete pages are signed-out routes whose approval posts under the public
+prefix.
 """
 
 import json
@@ -15,6 +17,8 @@ from istota.webui.request_guards import BodyError, origin_key, read_bounded_body
 
 
 router = APIRouter()
+# The most a native handoff POST may carry; nginx's /istota/auth/ cap is twice this.
+HANDOFF_BODY_LIMIT = 4096
 
 
 @router.get("/config")
@@ -88,7 +92,7 @@ async def read_handoff_fields(request: Request, config, *, json_body: bool, name
                 raise ValueError("origin mismatch")
     except ValueError:
         raise BodyError(403, "origin refused") from None
-    raw = await read_bounded_body(request, 4096, require_length=False)
+    raw = await read_bounded_body(request, HANDOFF_BODY_LIMIT, require_length=False)
     try:
         text = raw.decode("utf-8", errors="strict")
         if json_body:

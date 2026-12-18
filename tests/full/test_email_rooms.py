@@ -40,14 +40,12 @@ asserted:
 
 from __future__ import annotations
 
-import re
 import secrets
 import subprocess
 import time
 import tomllib
 from dataclasses import dataclass, field
 from email.utils import parseaddr
-from html import unescape
 
 import httpx
 import pytest
@@ -69,6 +67,7 @@ from testbed.services import mail
 from testbed.stack import CONTAINER_CONFIG
 
 from ..support import email_flow as flow
+from ..support import web_sign_in
 from .conftest import alerts_token
 
 pytestmark = pytest.mark.full
@@ -130,16 +129,6 @@ class Web:
         return self.client.put(API + path, json=json)
 
 
-def _form_fields(page: str, action: str) -> dict[str, str]:
-    form = re.search(r'<form\b[^>]*action="' + re.escape(action) + r'"[^>]*>(.*?)</form>',
-                     page, re.S)
-    assert form is not None, f"Missing form: {action}"
-    return {
-        name: unescape(value)
-        for name, value in re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form[1])
-    }
-
-
 def _sign_in(stack, password: str, origin: str) -> httpx.Client:
     """A client signed in as testuser with the email identity's password.
 
@@ -149,13 +138,8 @@ def _sign_in(stack, password: str, origin: str) -> httpx.Client:
     port = stack.published_port("nginx", 80)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60,
                           trust_env=False, headers={"Origin": origin})
-    page = client.get("/istota/login")
-    assert page.status_code == 200, page.text
-    fields = _form_fields(page.text, "/istota/login/email")
-    signed_in = client.post("/istota/login/email", data={
-        **fields, "email": flow.HOST_ADDRESS, "password": password,
-    })
-    assert signed_in.status_code == 302, signed_in.text
+    signed_in = web_sign_in.sign_in_sync(client, flow.HOST_ADDRESS, password, origin)
+    assert web_sign_in.redirected(signed_in), signed_in.text
     me = client.get(API + "/me")
     assert me.status_code == 200 and me.json()["username"] == flow.HOST_ID, me.text
     return client

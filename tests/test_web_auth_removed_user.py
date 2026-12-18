@@ -19,6 +19,8 @@ from istota.config import Config, SiteConfig, UserConfig, WebConfig, _apply_user
 from istota.webui import auth as web_auth
 
 ORIGIN = {"Origin": "https://example.com"}
+# The callback's refusal of a user it does not know, on the signed-out error page.
+NOT_CONFIGURED = "/istota/auth/error?reason=user_not_configured"
 
 
 @pytest.fixture
@@ -51,7 +53,8 @@ def _client(mod):
 
 
 async def _sign_in_bob(client):
-    assert (await client.get("/istota/callback")).status_code == 302
+    response = await client.get("/istota/callback")
+    assert (response.status_code, response.headers["location"]) == (302, "/istota/")
     assert (await client.get("/istota/api/settings/profile")).status_code == 200
 
 
@@ -78,7 +81,7 @@ async def test_settings_do_not_bring_the_account_back(configured):
         await client.put("/istota/api/settings/profile", json={}, headers=ORIGIN)
     assert user_profiles.get_profile(configured._config.db_path, "bob") is None
     async with _client(configured) as fresh:
-        assert (await fresh.get("/istota/callback")).status_code == 403
+        assert (await fresh.get("/istota/callback")).headers["location"] == NOT_CONFIGURED
 
 
 async def test_re_adding_the_user_does_not_revive_the_old_cookie(configured):
@@ -118,5 +121,5 @@ async def test_a_fresh_sign_in_before_any_restart_is_refused(configured):
         assert user_profiles.delete_profile(configured._config.db_path, "bob")
         assert (await client.get("/istota/api/settings/profile")).status_code == 401
     async with _client(configured) as fresh:
-        assert (await fresh.get("/istota/callback")).status_code == 403
+        assert (await fresh.get("/istota/callback")).headers["location"] == NOT_CONFIGURED
     assert user_profiles.get_profile(configured._config.db_path, "bob") is None

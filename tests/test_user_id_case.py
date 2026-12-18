@@ -119,7 +119,7 @@ async def test_oauth_resolves_session_and_seed_to_stored_id(config, monkeypatch,
     monkeypatch.setattr(app, "_oauth", oauth)
     async with AsyncClient(transport=ASGITransport(app=app.app), base_url="https://example.com") as client:
         response = await client.get("/istota/callback")
-        assert response.status_code == 302
+        assert response.headers["location"] == "/istota/"
         me = await client.get("/istota/api/me")
         assert me.json()["username"] == "Alice"
     assert list(user_profiles.list_profiles(config.db_path)) == ["Alice"]
@@ -185,5 +185,6 @@ async def test_oauth_collision_during_seed_refuses_session(config, monkeypatch):
     monkeypatch.setattr(user_profiles, "ensure_profile_with_status", refuse)
     async with AsyncClient(transport=ASGITransport(app=app.app), base_url="https://example.com") as client:
         response = await client.get("/istota/callback")
-        assert response.status_code == 403
+        assert response.status_code == 302
+        assert response.headers["location"] == "/istota/auth/error?reason=sign_in_failed"
         assert (await client.get("/istota/api/me")).status_code == 401

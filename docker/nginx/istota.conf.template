@@ -64,27 +64,17 @@ location /istota/api/chat/ {
     proxy_read_timeout 3600s;
 }
 
-# The sign-in forms are posted with no session, so the upload cap above is far
-# too much for them (ISSUE-777). Twice the app's own 16 KiB limit
-# (`_AUTH_FORM_BODY_LIMIT`), so a body between the two gets the app's page and
-# nginx refuses only what no form could be. Each keeps `/istota/`'s starting
-# page and relative redirects: the Mac app opens /istota/auth/local before
-# `web` is healthy, and its code must survive the reload.
-location = /istota/login/email {
-    absolute_redirect off;
-    client_max_body_size 32k;
-    proxy_pass http://$upstream_web;
-    proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $forwarded_proto;
-    error_page 502 =503 /_istota_starting;
-}
-
+# What still posts under /istota/auth/ (the iOS app's own handoff: requests,
+# pair, exchange) is read with no session, so the upload cap above is far too
+# much for it (ISSUE-777). Twice the app's 4 KiB (`HANDOFF_BODY_LIMIT`), so
+# nginx refuses only what no handoff could be. It keeps `/istota/`'s starting
+# page and relative redirects: the Mac app opens /istota/auth/local#<code>
+# before `web` is healthy, and the page reloads that address, fragment and
+# all, once it is. Every sign-in, the Mac app's code and the iOS app's
+# approval included, posts JSON under /istota/public/api/ below.
 location /istota/auth/ {
     absolute_redirect off;
-    client_max_body_size 32k;
+    client_max_body_size 8k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -97,11 +87,13 @@ location /istota/auth/ {
 # Email login tokens are credentials; keep their query strings out of logs.
 # No starting page: its internal redirect would log the request line there.
 # The error log goes to `crit` in every location carrying a credential in its
-# URL, since an upstream failure logs the request line, query and all.
+# URL, since an upstream failure logs the request line, query and all. The
+# address answers only GET, the signed-out page's document; the page posts
+# JSON under /istota/public/api/.
 location = /istota/auth/set-password {
     access_log off;
     error_log stderr crit;
-    client_max_body_size 32k;
+    client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -112,13 +104,13 @@ location = /istota/auth/set-password {
 
 # A secret link (/istota/secret?token=): the token in the query is a
 # credential for one credential slot, so this path has no access log either.
-# Its form carries a credential value, so its cap is twice the app's 64 KiB
-# (`_SECRET_FORM_BODY_LIMIT`). No starting page, for the reason set-password
-# has none.
+# The address answers only GET, the signed-out page's document; the page posts
+# JSON under /istota/public/api/. No starting page, for the reason
+# set-password has none.
 location = /istota/secret {
     access_log off;
     error_log stderr crit;
-    client_max_body_size 128k;
+    client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -138,6 +130,21 @@ location ^~ /istota/public/api/ {
     access_log off;
     error_log stderr crit;
     client_max_body_size 32k;
+    proxy_pass http://$upstream_web;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+}
+
+# A credential link's JSON calls: the token in the query, as above, and a POST
+# carrying a credential value, so its cap is twice the app's 64 KiB
+# (`_SECRET_FORM_BODY_LIMIT`) rather than the prefix's.
+location = /istota/public/api/credential-link {
+    access_log off;
+    error_log stderr crit;
+    client_max_body_size 128k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;

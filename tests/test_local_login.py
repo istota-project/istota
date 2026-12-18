@@ -21,6 +21,7 @@ from istota import cli, db, setup_wizard, user_profiles
 from istota.config import Config, load_config
 from istota.webui import auth as web_auth
 from tests.support import parity
+from tests.support import web_sign_in as page
 
 pytest.importorskip("fastapi")
 from httpx import ASGITransport, AsyncClient  # noqa: E402
@@ -34,12 +35,15 @@ from tests.test_setup_web import READY, _draft, _finish, _make, _unlock  # noqa:
 # The fixtures, shared rather than copied.
 _cheap_password_hash = routes._cheap_password_hash
 configured = routes.configured
+built = routes.built
 _no_credentials_in_env = setup_container._no_credentials_in_env
 dirs = setup_web.dirs
 clock = setup_web.clock
 
 PORT = 8123
 HOST = f"localhost:{PORT}"
+# The address the Mac app opens, and so the origin its page posts from.
+ORIGIN = f"http://{HOST}"
 
 
 def mint(db_path, user_id="alice", ttl=60):
@@ -139,14 +143,14 @@ def _client(mod, host=HOST):
     return AsyncClient(transport=ASGITransport(app=mod.app), base_url=f"https://{host}")
 
 
-def _local_form(page):
-    return routes.csrf(page, "/istota/auth/local")
+async def _sign_in_with(client, code, page_origin=ORIGIN):
+    """What the page does: load at its address, read the context, post the fragment's code."""
+    assert (await client.get("/istota/auth/local")).status_code in (200, 503)
+    return await page.local_sign_in(client, code, page_origin=page_origin)
 
 
-async def _sign_in_with(client, code):
-    page = await client.get("/istota/auth/local")
-    assert page.status_code == 200, page.text
-    return await client.post("/istota/auth/local", data={"code": code, "csrf_token": _local_form(page)})
+def _state(response):
+    return response.json()["state"]
 
 
 @parity.witness("M1")
@@ -157,106 +161,169 @@ class TestOnlyTheAppsUserSignsInWithoutAPassword:
     async def test_no_session_gets_the_login_page(self, local):
         async with _client(local) as client:
             assert (await client.get("/istota/api/me")).status_code == 401
-            page = await client.get("/istota/login")
-        assert page.status_code == 200
-        assert 'action="/istota/auth/local"' not in page.text
+            context = await client.get("/istota/public/api/context", params={"page": "login"})
+        assert context.status_code == 200 and "local_code" in context.json()["methods"]
 
-    async def test_a_code_works_once_and_fails_the_second_time(self, local):
+    async def test_a_code_works_once_and_fails_the_second_time(self, local, built):
         code = mint(local._config.db_path)
         async with _client(local) as client:
             resp = await _sign_in_with(client, code)
-            assert resp.status_code == 302, resp.text
-            assert resp.headers["location"] == "/istota/"
+            assert resp.status_code == 200, resp.text
+            assert resp.json() == {"state": "redirect", "redirect": "/istota/", "bot_name": "Istota"}
             assert routes.session_value(client)["auth"]["method"] == "local_code"
             assert (await client.get("/istota/api/me")).status_code == 200
         async with _client(local) as other:
             again = await _sign_in_with(other, code)
-            assert again.status_code == 400
+            assert again.status_code == 400 and _state(again) == "dead"
             assert (await other.get("/istota/api/me")).status_code == 401
 
     async def test_an_expired_code_fails(self, local):
         code = mint(local._config.db_path)
         expire_tokens(local._config.db_path)
         async with _client(local) as client:
-            assert (await _sign_in_with(client, code)).status_code == 400
+            resp = await _sign_in_with(client, code)
+            assert resp.status_code == 400 and _state(resp) == "dead"
             assert (await client.get("/istota/api/me")).status_code == 401
 
-    async def test_a_foreign_host_is_refused(self, local):
+    async def test_a_foreign_host_is_refused(self, local, built):
         code = mint(local._config.db_path)
         async with _client(local, "evil.example") as client:
             assert (await client.get("/istota/login")).status_code == 403
             assert (await client.get("/istota/auth/local")).status_code == 403
-            resp = await client.post("/istota/auth/local", data={"code": code, "csrf_token": "x"})
-            assert resp.status_code == 403
+            assert (await client.get("/istota/public/api/context", params={"page": "local"})).status_code == 403
+            resp = await client.post(page.LOCAL_SIGN_IN, json={"code": code},
+                                     headers={"Origin": "http://evil.example", "X-CSRF-Token": "x"})
+            assert resp.status_code == 403 and resp.text == "Unknown host"
         # The refused request spent nothing.
         assert web_auth.consume_local_login(local._config.db_path, code) is not None
 
     @pytest.mark.parametrize("host", ["localhost:9999", "127.0.0.2:8123", "localhost.evil.example:8123"])
     async def test_the_right_name_on_the_wrong_port_or_a_lookalike_is_refused(self, local, host):
+        code = mint(local._config.db_path)
         async with _client(local, host) as client:
             assert (await client.get("/istota/login")).status_code == 403
+            resp = await client.post(page.LOCAL_SIGN_IN, json={"code": code},
+                                     headers={"Origin": ORIGIN, "X-CSRF-Token": "x"})
+            assert resp.status_code == 403
+        assert web_auth.consume_local_login(local._config.db_path, code) is not None
 
 
 class TestTheRoutes:
-    async def test_127_0_0_1_on_the_port_is_this_install(self, local):
+    async def test_127_0_0_1_on_the_port_is_this_install(self, local, built):
+        """The host guard lets the second name through; the post checks the
+        origin `[site] hostname` names, which is the address the app opens."""
         code = mint(local._config.db_path)
         async with _client(local, f"127.0.0.1:{PORT}") as client:
-            assert (await _sign_in_with(client, code)).status_code == 302
+            assert (await client.get("/istota/auth/local")).status_code == 200
+            context = await client.get("/istota/public/api/context", params={"page": "local"})
+            assert context.status_code == 200
+            assert page.redirected(await _sign_in_with(client, code))
 
-    async def test_the_page_keeps_the_code_out_of_history_and_the_log(self, local):
-        async with _client(local) as client:
-            page = await client.get("/istota/auth/local")
-        assert "location.hash" in page.text
-        assert "history.replaceState" in page.text
-        assert page.headers["cache-control"] == "no-store"
-        assert page.headers["referrer-policy"] == "no-referrer"
+    async def test_a_page_at_127_0_0_1_is_not_the_origin_the_post_takes(self, local):
+        code = mint(local._config.db_path)
+        async with _client(local, f"127.0.0.1:{PORT}") as client:
+            resp = await _sign_in_with(client, code, page_origin=f"http://127.0.0.1:{PORT}")
+        assert resp.status_code == 403 and _state(resp) == "forbidden"
+        assert web_auth.consume_local_login(local._config.db_path, code) is not None
 
-    async def test_with_a_code_the_page_draws_no_card_before_it_posts(self, local):
-        """The Mac app's window shows this page through the POST and the
-        redirect; the card would flash between two "Signing in…" screens."""
+    async def test_the_address_is_the_signed_out_page_and_writes_nothing(self, local, built):
+        """The code is in the fragment, so the address never sees it; the
+        document and the context spend nothing and set no session user."""
+        code = mint(local._config.db_path)
         async with _client(local) as client:
-            page = await client.get("/istota/auth/local")
-            login = await client.get("/istota/login")
-        head, _, body = page.text.partition("</head>")
-        assert 'classList.add("handoff")' in head and "html.handoff main" in head
-        assert 'id="local-login"' in body, "without a code the form is still there to type one into"
-        assert "handoff" not in login.text
+            shell = await client.get("/istota/auth/local")
+            context = await client.get("/istota/public/api/context", params={"page": "local"})
+            assert "user" not in routes.session_value(client)
+        assert shell.status_code == 200 and shell.text == routes.SHELL
+        routes.assert_public_headers(shell)
+        assert context.json()["csrf"]
+        assert web_auth.consume_local_login(local._config.db_path, code) is not None
+
+    async def test_the_context_hands_the_local_page_its_own_token(self, local):
+        """A token for another sign-in page does not post a login code."""
+        code = mint(local._config.db_path)
+        async with _client(local) as client:
+            login = await page.csrf(client, "login")
+            local_token = await page.csrf(client, "local")
+            assert login != local_token
+            resp = await client.post(page.LOCAL_SIGN_IN, json={"code": code},
+                                     headers={"Origin": ORIGIN, "X-CSRF-Token": login})
+        assert resp.status_code == 403 and _state(resp) == "expired"
+        assert web_auth.consume_local_login(local._config.db_path, code) is not None
 
     async def test_a_wrong_form_token_is_refused_and_spends_nothing(self, local):
         code = mint(local._config.db_path)
         async with _client(local) as client:
-            await client.get("/istota/auth/local")
-            resp = await client.post("/istota/auth/local", data={"code": code, "csrf_token": "forged"})
-        assert resp.status_code == 403
+            await page.context(client, "local")
+            resp = await client.post(page.LOCAL_SIGN_IN, json={"code": code},
+                                     headers={"Origin": ORIGIN, "X-CSRF-Token": "forged"})
+        assert resp.status_code == 403 and _state(resp) == "expired"
         assert web_auth.consume_local_login(local._config.db_path, code) is not None
+
+    async def test_a_post_without_its_origin_is_refused_and_spends_nothing(self, local):
+        code = mint(local._config.db_path)
+        async with _client(local) as client:
+            token = await page.csrf(client, "local")
+            resp = await client.post(page.LOCAL_SIGN_IN, json={"code": code}, headers={"X-CSRF-Token": token})
+        assert resp.status_code == 403 and _state(resp) == "forbidden"
+        assert web_auth.consume_local_login(local._config.db_path, code) is not None
+
+    async def test_the_old_form_post_is_gone(self, local):
+        code = mint(local._config.db_path)
+        async with _client(local) as client:
+            resp = await client.post("/istota/auth/local", data={"code": code, "csrf_token": "x"})
+        assert resp.status_code == 405
+        assert web_auth.consume_local_login(local._config.db_path, code) is not None
+
+    @pytest.mark.parametrize("body", [{}, {"code": 7}, {"code": "x", "extra": "y"}])
+    async def test_a_body_of_another_shape_is_refused(self, local, body):
+        code = mint(local._config.db_path)
+        async with _client(local) as client:
+            token = await page.csrf(client, "local")
+            resp = await client.post(page.LOCAL_SIGN_IN, json=body,
+                                     headers={"Origin": ORIGIN, "X-CSRF-Token": token})
+            assert "user" not in routes.session_value(client)
+        assert resp.status_code == 400 and _state(resp) == "invalid_request"
+        assert web_auth.consume_local_login(local._config.db_path, code) is not None
+
+    async def test_a_lookup_failure_is_unavailable_with_no_detail(self, local, monkeypatch):
+        def broken(*args):
+            raise RuntimeError("database at /secret/path is locked")
+
+        monkeypatch.setattr(web_auth, "consume_local_login", broken)
+        async with _client(local) as client:
+            resp = await _sign_in_with(client, "any-code")
+        assert resp.status_code == 503 and _state(resp) == "unavailable"
+        assert "secret" not in resp.text and "locked" not in resp.text
 
     async def test_without_the_method_there_is_no_route_and_no_host_rule(self, configured):
         code = mint(configured._config.db_path)
         async with _client(configured, "example.com") as client:
             assert (await client.get("/istota/auth/local")).status_code == 404
-            resp = await client.post("/istota/auth/local", data={"code": code, "csrf_token": "x"})
-            assert resp.status_code == 404
-            assert (await client.get("/istota/login")).status_code == 200
+            resp = await page.local_sign_in(client, code)
+            assert resp.status_code == 404 and _state(resp) == "method_off"
+            assert (await client.get("/istota/public/api/context")).status_code == 200
+        assert web_auth.consume_local_login(configured._config.db_path, code) is not None
 
     async def test_a_local_code_session_ends_when_the_method_is_turned_off(self, local):
         async with _client(local) as client:
-            assert (await _sign_in_with(client, mint(local._config.db_path))).status_code == 302
+            assert page.redirected(await _sign_in_with(client, mint(local._config.db_path)))
             local._config.web.auth = ["email"]
             assert (await client.get("/istota/api/me")).status_code == 401
 
     async def test_signing_out_everywhere_ends_it(self, local):
         async with _client(local) as client:
-            assert (await _sign_in_with(client, mint(local._config.db_path))).status_code == 302
+            assert page.redirected(await _sign_in_with(client, mint(local._config.db_path)))
             web_auth.bump_epoch(local._config.db_path, "alice")
             assert (await client.get("/istota/api/me")).status_code == 401
 
     async def test_a_login_page_with_only_local_codes_says_where_to_sign_in(self, local):
+        """The page says to open Istota from the Mac app when no other method is on."""
         local._config.web.auth = ["local_code"]
         async with _client(local) as client:
-            page = await client.get("/istota/login")
-        assert page.status_code == 200
-        assert 'name="password"' not in page.text
-        assert "app on this Mac" in page.text
+            context = await client.get("/istota/public/api/context", params={"page": "login"})
+        assert context.status_code == 200
+        assert context.json()["methods"] == ["local_code"]
 
 
 # ---------------------------------------------------------------------------

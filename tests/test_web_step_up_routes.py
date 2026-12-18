@@ -14,7 +14,7 @@ pytest.importorskip("fastapi")
 from istota import db
 from istota.webui import auth as web_auth
 from tests.test_web_auth_routes import (  # noqa: F401 -- fixtures
-    PASSWORD, _cheap_password_hash, client, configured, session_value, sign_in,
+    PASSWORD, _cheap_password_hash, client, configured, session_value, sign_in, signed_in,
 )
 
 ORIGIN = {"Origin": "https://example.com"}
@@ -51,7 +51,7 @@ async def _start(client, method=None, action="recovery_reveal"):
 
 async def test_the_method_is_email_where_the_install_can_mail(client, configured, mail):
     configured._config.email.enabled = True
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client, "email")
     assert body["method"] == "email"
     assert body["email_hint"] == "a•••@example.com"
@@ -61,7 +61,7 @@ async def test_the_method_is_email_where_the_install_can_mail(client, configured
 async def test_the_method_is_password_without_mail_and_no_mail_is_attempted(client, configured, mail, monkeypatch):
     calls = []
     monkeypatch.setattr(configured, "_send_step_up", lambda *args: calls.append(args))
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client)
     assert body["method"] == "password"
     assert body["methods"] == ["password"]
@@ -71,7 +71,7 @@ async def test_the_method_is_password_without_mail_and_no_mail_is_attempted(clie
 
 async def test_an_admin_action_offers_the_password_first_and_mails_nothing(client, configured, mail):
     configured._config.email.enabled = True
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client, action="admin_config_change")
     assert body["method"] == "password"
     assert body["methods"] == ["password", "email"]
@@ -89,7 +89,7 @@ async def test_a_credential_action_needs_the_mailed_code_wherever_mail_can_send(
     """The mailbox is the second factor for the vault: a phished password must
     not be enough to export or reveal (credentials-single-store's decision)."""
     configured._config.email.enabled = True
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client, action=action)
     assert body["method"] == "email" and body["methods"] == ["email"]
     assert len(mail) == 1
@@ -99,7 +99,7 @@ async def test_a_credential_action_needs_the_mailed_code_wherever_mail_can_send(
 
 async def test_a_password_does_not_reveal_recovery_codes_where_mail_can_send(client, configured, mail, recovery):
     configured._config.email.enabled = True
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client)
     refused = await client.post(RECOVERY, json={"step_up": {"request_id": body["request_id"], "password": PASSWORD}},
                                 headers=ORIGIN)
@@ -114,7 +114,7 @@ async def test_a_password_does_not_reveal_recovery_codes_where_mail_can_send(cli
 
 async def test_an_email_only_account_is_mailed_a_code_at_once(client, configured, mail):
     configured._config.email.enabled = True
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     with db.get_db(configured._config.db_path) as conn:
         conn.execute("UPDATE web_auth_identities SET password_hash='' WHERE user_id='alice'")
     body = await _start(client)
@@ -123,7 +123,7 @@ async def test_an_email_only_account_is_mailed_a_code_at_once(client, configured
 
 
 async def test_a_method_the_account_lacks_is_refused(client, configured, mail):
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     response = await client.post(STEP_UP, json={"action": "recovery_reveal", "method": "email"}, headers=ORIGIN)
     assert response.status_code == 400
     assert mail == []
@@ -131,7 +131,7 @@ async def test_a_method_the_account_lacks_is_refused(client, configured, mail):
 
 async def test_a_spent_public_mail_budget_does_not_block_a_confirmation_code(client, configured, mail):
     configured._config.email.enabled = True
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     with db.get_db(configured._config.db_path) as conn:
         for _ in range(configured._config.web.auth_mail_link_max_email):
             conn.execute("INSERT INTO web_auth_attempts (kind, key, at) VALUES ('mail_link', ?, ?)",
@@ -143,7 +143,7 @@ async def test_a_spent_public_mail_budget_does_not_block_a_confirmation_code(cli
 async def test_a_spent_code_budget_is_said_and_mails_nothing(client, configured, mail):
     configured._config.email.enabled = True
     configured._config.web.auth_step_up_mail_max = 1
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     await _start(client, "email")
     response = await client.post(STEP_UP, json={"action": "recovery_reveal", "method": "email"}, headers=ORIGIN)
     assert response.status_code == 429
@@ -154,7 +154,7 @@ async def test_a_spent_code_budget_is_said_and_mails_nothing(client, configured,
 
 
 async def test_a_right_password_reveals_and_a_wrong_one_is_refused(client, configured, mail, recovery, caplog):
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client)
     wrong = await client.post(RECOVERY, json={"step_up": {"request_id": body["request_id"], "password": "not it"}},
                               headers=ORIGIN)
@@ -170,7 +170,7 @@ async def test_a_right_password_reveals_and_a_wrong_one_is_refused(client, confi
 
 
 async def test_a_code_is_not_accepted_on_a_password_request(client, configured, recovery):
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client)
     with db.get_db(configured._config.db_path) as conn:
         conn.execute("UPDATE web_auth_step_ups SET code_hash=?",
@@ -184,7 +184,7 @@ async def test_a_code_is_not_accepted_on_a_password_request(client, configured, 
 
 async def test_a_password_is_not_accepted_on_an_email_request(client, configured, mail, recovery):
     configured._config.email.enabled = True
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client, "email")
     response = await client.post(RECOVERY, json={"step_up": {"request_id": body["request_id"], "password": PASSWORD}},
                                  headers=ORIGIN)
@@ -198,7 +198,7 @@ async def test_a_password_is_not_accepted_on_an_email_request(client, configured
 
 async def test_wrong_passwords_are_throttled_with_the_login_form(client, configured, recovery):
     configured._config.web.auth_throttle_max_email = 3
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client)
     reasons = []
     for _ in range(3):
@@ -215,10 +215,10 @@ async def test_wrong_passwords_are_throttled_with_the_login_form(client, configu
 async def test_another_sessions_request_is_refused(client, configured, recovery):
     from httpx import ASGITransport, AsyncClient
 
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client)
     async with AsyncClient(transport=ASGITransport(app=configured.app), base_url="https://example.com") as other:
-        assert (await sign_in(other)).status_code == 302
+        assert signed_in(await sign_in(other))
         response = await other.post(RECOVERY, json={"step_up": {"request_id": body["request_id"], "password": PASSWORD}},
                                     headers=ORIGIN)
     assert response.status_code == 403
@@ -229,7 +229,7 @@ async def test_another_sessions_request_is_refused(client, configured, recovery)
 
 
 async def test_an_expired_request_is_refused(client, configured, recovery):
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     body = await _start(client)
     with db.get_db(configured._config.db_path) as conn:
         conn.execute("UPDATE web_auth_step_ups SET expires_at=datetime('now', '-1 second')")
@@ -240,7 +240,7 @@ async def test_an_expired_request_is_refused(client, configured, recovery):
 
 
 async def test_no_password_and_no_mail_is_unavailable_with_a_way_out(client, configured, mail, recovery):
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     # As after signing in with an emailed code: no password, same session.
     with db.get_db(configured._config.db_path) as conn:
         conn.execute("UPDATE web_auth_identities SET password_hash='' WHERE user_id='alice'")
@@ -256,17 +256,17 @@ async def test_no_password_and_no_mail_is_unavailable_with_a_way_out(client, con
 
 async def test_correct_passwords_leave_the_sign_in_budget_alone(client, configured, recovery):
     configured._config.web.auth_throttle_max_email = 3
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     for _ in range(12):
         body = await _start(client)
         response = await client.post(RECOVERY, json={"step_up": {"request_id": body["request_id"], "password": PASSWORD}},
                                      headers=ORIGIN)
         assert response.status_code == 200, response.text
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
 
 
 async def test_a_live_password_request_is_handed_back(client, configured):
-    assert (await sign_in(client)).status_code == 302
+    assert signed_in(await sign_in(client))
     first, second = await _start(client), await _start(client)
     assert first == second
     with db.get_db(configured._config.db_path) as conn:
@@ -276,7 +276,7 @@ async def test_a_live_password_request_is_handed_back(client, configured):
 @pytest.mark.parametrize("email_sign_in", [True, False])
 async def test_the_unavailable_advice_matches_the_sign_in_methods(client, configured, email_sign_in):
     if email_sign_in:
-        assert (await sign_in(client)).status_code == 302
+        assert signed_in(await sign_in(client))
     else:
         configured._config.web.auth = ["nextcloud"]
         assert (await client.get("/istota/callback", follow_redirects=False)).status_code == 302
@@ -306,7 +306,7 @@ class TestTheBrowserConsoleAction:
 
     async def test_a_password_request_opens_and_its_password_redeems(self, client, configured, mail):
         configured._config.email.enabled = True
-        assert (await sign_in(client)).status_code == 302
+        assert signed_in(await sign_in(client))
         body = await _start(client, action=self.ACTION)
         assert body["method"] == "password"
         assert body["methods"] == ["password", "email"]
@@ -318,7 +318,7 @@ class TestTheBrowserConsoleAction:
 
     async def test_a_mailed_code_names_the_action_and_redeems(self, client, configured, mail):
         configured._config.email.enabled = True
-        assert (await sign_in(client)).status_code == 302
+        assert signed_in(await sign_in(client))
         body = await _start(client, "email", action=self.ACTION)
         assert body["method"] == "email"
         assert len(mail) == 1
