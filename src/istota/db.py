@@ -648,6 +648,10 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "processed_emails", {
         "attachments_held": "INTEGER NOT NULL DEFAULT 0",
     })
+    # First contact run without asking under `answer_unknown_senders`.
+    _add_columns(conn, "processed_emails", {
+        "answered_unknown": "INTEGER NOT NULL DEFAULT 0",
+    })
 
     # WhatsApp bindings: the adapter split (whatsapp-baileys-adapter spec).
     # `jid` is the Baileys-native identity and `provider` says which adapter
@@ -8476,6 +8480,7 @@ def _migrate_processed_emails_uidvalidity(conn: sqlite3.Connection) -> None:
                 in_reply_to TEXT,
                 mail_meta TEXT,
                 attachments_held INTEGER NOT NULL DEFAULT 0,
+                answered_unknown INTEGER NOT NULL DEFAULT 0,
                 UNIQUE (uidvalidity, email_id),
                 FOREIGN KEY (task_id) REFERENCES tasks(id)
             )
@@ -11476,6 +11481,7 @@ def mark_email_processed(
     in_reply_to: str | None = None,
     mail_meta: dict | None = None,
     attachments_held: bool = False,
+    answered_unknown: bool = False,
 ) -> int:
     """Record a processed email, keyed by (uidvalidity, email_id).
 
@@ -11485,15 +11491,18 @@ def mark_email_processed(
     ``mail_meta`` is the card metadata a held mail's approval copies onto its
     room row (`mail_card.received_mail_meta`). ``attachments_held`` marks a held
     mail whose attachments were left in the mailbox until it is approved.
+    ``answered_unknown`` marks first contact run without asking because the
+    user answers unknown senders.
     """
     cursor = conn.execute(
         """
-        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held, answered_unknown)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (uidvalidity, email_id, sender_email, subject, thread_id, message_id, references, user_id, task_id, routing_method, recipients, int(bool(host_asked)), in_reply_to,
-         json.dumps(mail_meta) if mail_meta is not None else None, int(bool(attachments_held))),
+         json.dumps(mail_meta) if mail_meta is not None else None, int(bool(attachments_held)),
+         int(bool(answered_unknown))),
     )
     return cursor.fetchone()[0]
 

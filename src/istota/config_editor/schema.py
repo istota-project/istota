@@ -126,6 +126,8 @@ RISKY_KEYS: frozenset[tuple[str, ...]] = frozenset({
     ("web", "trusted_proxy_hops"),
     ("email", "outbound_approval_floor"),
     ("email", "outbound_approval_default"),
+    # Answers a stranger's first mail without asking, for every user who never chose.
+    ("email", "answer_unknown_senders_default"),
     ("email", "confirm_sender_match"),
     ("security", "sandbox_enabled"),
     # Past "limited", a planted job can send what it was written with, or holds, anywhere.

@@ -74,6 +74,12 @@ class TestRiskyAndTables:
         for consumer in PRIVATE_HOST_CONSUMERS:
             assert (consumer, "private_hosts") not in schema.RISKY_KEYS
 
+    def test_the_mail_gate_defaults_are_risky(self):
+        """Each opens a gate for every user who never chose: outbound mail, or
+        a stranger's first mail answered without asking (#1325)."""
+        assert ("email", "outbound_approval_default") in schema.RISKY_KEYS
+        assert ("email", "answer_unknown_senders_default") in schema.RISKY_KEYS
+
     def test_granting_a_devbox_the_forge_tokens_is_risky(self):
         assert ("devbox", "forge_users") in schema.RISKY_KEYS
 

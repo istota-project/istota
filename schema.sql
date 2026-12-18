@@ -325,6 +325,9 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- A held mail's attachments are still in the mailbox: fetched when the
     -- approved task first runs (`transport/email/held_attachments.py`).
     attachments_held INTEGER NOT NULL DEFAULT 0,
+    -- First contact at the plus-address run without asking because the user
+    -- answers unknown senders (`mail/correspondence.py`): the audit trail.
+    answered_unknown INTEGER NOT NULL DEFAULT 0,
     UNIQUE (uidvalidity, email_id),
     FOREIGN KEY (task_id) REFERENCES tasks(id)
 );

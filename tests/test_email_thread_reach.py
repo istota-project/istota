@@ -688,6 +688,86 @@ class TestTheOfficeTurn:
             assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 0
 
 
+class TestAnsweringAStranger:
+    """#1325 gap 2: the same front-desk turn as `TestTheOfficeTurn` reached by
+    `answer_unknown_senders` instead of a catch-all trust entry. The inbound
+    gate is cleared and nothing outbound changes: the stranger is not trusted,
+    so under `untrusted` the reply waits for the user."""
+
+    @staticmethod
+    def _setup(config):
+        from istota.config import EmailConfig
+
+        config.email = EmailConfig(
+            enabled=True, imap_host="imap.test", imap_port=993, imap_user="user",
+            imap_password="pass", smtp_host="smtp.test", smtp_port=587,
+            bot_email="bot@test.com",
+        )
+        config.bot_name = "Zorg"
+        config.users["alice"] = UserConfig(email_addresses=["alice@test.com"],
+                                           answer_unknown_senders="on")
+        _user_md(config)
+
+    @staticmethod
+    def _turn(config, made, message_id):
+        from .test_email_thread_rooms import _poll
+
+        def _make(conn):
+            (task_id,) = _poll(config, sender=CORRESPONDENT,
+                               to=("bot+alice@test.com",), message_id=message_id,
+                               body="Are you open Sunday?")
+            made.append(task_id)
+            return task_id
+
+        return _make
+
+    def test_first_contact_is_a_correspondents_turn_without_a_yes(self, config):
+        self._setup(config)
+        made: list[int] = []
+
+        seen = _run(config, self._turn(config, made, "<u1@example.com>"))
+
+        assert "did not write this message" in seen["system"]
+        assert "calendar" in seen["disabled"]
+        assert _user_dir(config) not in _binds(seen["argv"])
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, made[0])
+            row = conn.execute(
+                "SELECT routing_method, answered_unknown FROM processed_emails "
+                "WHERE task_id = ?", (made[0],)).fetchone()
+            trusted = conn.execute("SELECT COUNT(*) FROM trusted_email_senders").fetchone()[0]
+        assert task.confirmation_prompt is None
+        assert db.is_canonical_room_token(task.conversation_token)
+        assert tuple(row) == ("plus_address", 1)
+        assert trusted == 0
+
+    @pytest.mark.asyncio
+    async def test_the_reply_is_held_under_untrusted(self, config):
+        from istota.executor import task_deferred_dir
+        from istota.mail.outbound_policy import effective_policy
+        from istota.scheduler import _drain_deferred_ops, post_result_to_email
+
+        self._setup(config)
+        assert effective_policy(config, "alice") == "untrusted"
+        made: list[int] = []
+
+        _run(config, self._turn(config, made, "<u2@example.com>"))
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, made[0])
+        directory = task_deferred_dir(config, task)
+        (directory / f"task_{task.id}_email_output.json").write_text(json.dumps(
+            {"subject": "", "body": "We open at ten.", "format": "plain"}))
+
+        _drain_deferred_ops(config, task, "done")
+        with patch("istota.transport.email.outbound.reply_to_email",
+                   return_value="<out@test.com>") as reply:
+            await post_result_to_email(config, task, "done")
+
+        reply.assert_not_called()
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 1
+
+
 CHANGELOG = "What's New in Skills"
 
 

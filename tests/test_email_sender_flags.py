@@ -895,6 +895,30 @@ class TestTheHold:
 
         assert _statuses_from(config, HELD_SENDER) == ["pending"]
 
+    def test_answering_unknown_senders_still_holds_a_flagged_one(self, make_config):
+        """#1325: the switch clears the trust gate, never the flag hold."""
+        config = _front_desk(make_config)
+        config.users["alice"].trusted_email_senders = []
+        config.users["alice"].answer_unknown_senders = "on"
+        _seed_flags(config)
+
+        (held,), sent = _budget._run_poll(config, _budget.FakeMailbox([1]))
+
+        assert _statuses_from(config, HELD_SENDER) == ["pending_confirmation"]
+        assert "held sender" in _stored_prompt(config, held)
+        assert len(_prompts(sent)) == 1
+
+    def test_control_answering_unknown_senders_runs_an_unflagged_one(self, make_config):
+        config = _front_desk(make_config)
+        config.users["alice"].trusted_email_senders = []
+        config.users["alice"].answer_unknown_senders = "on"
+        _seed_flags(config, times=2)
+
+        _, sent = _budget._run_poll(config, _budget.FakeMailbox([1]))
+
+        assert _statuses_from(config, HELD_SENDER) == ["pending"]
+        assert _prompts(sent) == []
+
     def test_an_unflagged_sender_runs(self, make_config):
         config = _front_desk(make_config)
         _seed_flags(config, "somebody-else@example.com")
