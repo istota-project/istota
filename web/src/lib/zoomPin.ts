@@ -32,3 +32,12 @@ export function pinViewportZoom() {
 export function releaseViewportZoom() {
   setViewport(isNativeShell() ? VIEWPORT_LOCKED : VIEWPORT_DEFAULT);
 }
+
+/**
+ * Lock the viewport for a page in the iOS app's sign-in sheet, which is the
+ * system browser and so not the native shell (ISSUE-821). Returns the unlock.
+ */
+export function lockViewportZoom(): () => void {
+  setViewport(VIEWPORT_LOCKED);
+  return () => setViewport(isNativeShell() ? VIEWPORT_LOCKED : VIEWPORT_DEFAULT);
+}

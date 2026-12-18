@@ -7850,9 +7850,54 @@ const googleLinkHandler: MockHandler = ({ url, method, body }) => {
   return { state: 'redirect', ...common, redirect: '/istota/google/connected' };
 };
 
+const MOCK_SIGN_IN_PAGES: Record<string, Record<string, unknown>> = {
+  login: { csrf: 'mock-csrf', code_csrf: 'mock-code-csrf', next: null },
+  'sign-in-code': { csrf: 'mock-csrf' },
+  reset: { csrf: 'mock-csrf' },
+};
+
 const publicContextHandler: MockHandler = ({ url, method }) => {
   if (!url.startsWith('/istota/public/api/context') || method !== 'GET') return undefined;
-  return { state: 'ok', bot_name: 'Istota', mark: null };
+  const signInPage = new URL(url, 'http://mock').searchParams.get('page') ?? '';
+  return {
+    state: 'ok',
+    bot_name: 'Istota',
+    mark: null,
+    methods: ['nextcloud', 'email'],
+    sheet: false,
+    ...(MOCK_SIGN_IN_PAGES[signInPage] ?? {}),
+  };
+};
+
+// The sign-in pages (`/istota/login`, `/istota/auth/sign-in-code`,
+// `/istota/auth/reset`). Each refusal is reached by what is typed: the
+// password `wrong` is refused, the address `throttled@example.com` is
+// throttled and `nobody` is no address; the code `000000` is wrong and
+// `111111` dead. Anything else signs in, landing on the dashboard. The
+// Nextcloud button's `/istota/login?go=1` is the real server's alone.
+const signInHandler: MockHandler = ({ url, method, body }) => {
+  if (method !== 'POST') return undefined;
+  const common = { bot_name: 'Istota' };
+  const fields = (body ?? {}) as Record<string, string>;
+  if (url === '/istota/public/api/sign-in') {
+    if (fields.password === 'wrong') return { __status: 400, state: 'failed', ...common };
+    return { state: 'redirect', ...common, redirect: '/istota/' };
+  }
+  if (url === '/istota/public/api/sign-in-code/request') {
+    if (!fields.email?.includes('@')) return { __status: 400, state: 'invalid_email', ...common };
+    if (fields.email === 'throttled@example.com') {
+      return { __status: 429, state: 'throttled', ...common };
+    }
+    return { state: 'sent', ...common };
+  }
+  if (url === '/istota/public/api/sign-in-code') {
+    const code = (fields.code ?? '').replace(/[\s-]/g, '');
+    if (code === '000000') return { __status: 400, state: 'bad', ...common };
+    if (code === '111111') return { __status: 400, state: 'dead', ...common };
+    return { state: 'redirect', ...common, redirect: '/istota/' };
+  }
+  if (url === '/istota/public/api/reset') return { state: 'sent', ...common };
+  return undefined;
 };
 
 const credentialLinkHandler: MockHandler = ({ url, method, body }) => {
@@ -10365,6 +10410,7 @@ const handlers: MockHandler[] = [
   credentialLinkHandler,
   googleLinkHandler,
   publicContextHandler,
+  signInHandler,
   workspaceHandler,
   searchHandler,
   ({ url, method, body }) => mockWalletRoutes(url, method, body),

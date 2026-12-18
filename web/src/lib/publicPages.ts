@@ -14,7 +14,14 @@
  */
 
 /** The signed-out routes, by path under the base. */
-export const PUBLIC_PAGES = ['/secret', '/google/connected', '/auth/error'] as const;
+export const PUBLIC_PAGES = [
+  '/secret',
+  '/google/connected',
+  '/auth/error',
+  '/login',
+  '/auth/sign-in-code',
+  '/auth/reset',
+] as const;
 
 const SETUP_PAGE = '/setup';
 

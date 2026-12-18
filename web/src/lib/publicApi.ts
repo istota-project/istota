@@ -74,12 +74,86 @@ export function publicPost<T extends object>(
   });
 }
 
-// ---- A secret link's address -------------------------------------------------
-
-/** What a page with no link of its own heads with: `ok`, the bot's name and mark. */
-export function getPublicContext(): Promise<PublicAnswer> {
-  return call<object>('/context', { method: 'GET' });
+/**
+ * `redirect` as an address the page may navigate to, or null for anything but
+ * a web address (a `javascript:` one). The server alone chooses where a page
+ * goes; this only refuses to go anywhere a link could not.
+ */
+export function webAddress(redirect: string | undefined): string | null {
+  if (!redirect) return null;
+  try {
+    const address = new URL(redirect, window.location.href);
+    return address.protocol === 'https:' || address.protocol === 'http:' ? address.href : null;
+  } catch {
+    return null;
+  }
 }
+
+// ---- The context -------------------------------------------------------------
+
+/** A sign-in method `[web] auth` may enable. */
+export type SignInMethod = 'nextcloud' | 'email' | 'local_code';
+
+/**
+ * What the server knows that the page cannot: the enabled sign-in `methods`,
+ * and `sheet`, whether the page is in the iOS app's sign-in sheet, which a
+ * page has no way to detect. A sign-in page's context adds its CSRF tokens:
+ * `csrf` for its form, and on the sign-in page `code_csrf` for the code
+ * request and `next`, the landing key the server recorded, for the Nextcloud
+ * link.
+ */
+export interface PublicContext {
+  methods?: SignInMethod[];
+  sheet?: boolean;
+  code_csrf?: string;
+  next?: string | null;
+}
+
+/** The pages whose context hands out CSRF tokens. */
+export type SignInPage = 'login' | 'sign-in-code' | 'reset';
+
+/** What a page heads with: `ok` with the bot's name and mark, and the context above. */
+export function getPublicContext(signInPage?: SignInPage): Promise<PublicAnswer & PublicContext> {
+  const query = signInPage ? `?${new URLSearchParams({ page: signInPage })}` : '';
+  return call<PublicContext>(`/context${query}`, { method: 'GET' });
+}
+
+// ---- Signing in ----------------------------------------------------------------
+
+/**
+ * A sign-in's answer: `redirect` with the server's landing, which the page
+ * navigates to, or a fixed state. The password form's every refusal is
+ * `failed`; the code request's are `invalid_email`, `throttled` and
+ * `unavailable`; a code's are `bad` (try again) and `dead` (ask again).
+ * `method_off` when email sign-in is off, and the convention's own states.
+ */
+export interface SignInResult {
+  redirect?: string;
+}
+
+export function signInWithPassword(
+  email: string,
+  password: string,
+  csrf: string,
+): Promise<PublicAnswer & SignInResult> {
+  return publicPost<SignInResult>('/sign-in', { email, password }, csrf);
+}
+
+/** `sent` whether or not the address can sign in; the page then asks for the code. */
+export function requestSignInCode(email: string, csrf: string): Promise<PublicAnswer> {
+  return publicPost<object>('/sign-in-code/request', { email }, csrf);
+}
+
+export function enterSignInCode(code: string, csrf: string): Promise<PublicAnswer & SignInResult> {
+  return publicPost<SignInResult>('/sign-in-code', { code }, csrf);
+}
+
+/** Always `sent` for a form that reached the server: nothing says whether the address exists. */
+export function requestPasswordReset(email: string, csrf: string): Promise<PublicAnswer> {
+  return publicPost<object>('/reset', { email }, csrf);
+}
+
+// ---- A secret link's address -------------------------------------------------
 
 /** The secret links the page at `/istota/secret` renders. */
 export type SecretLinkIntent = 'credential' | 'draft_review' | 'google_connect';

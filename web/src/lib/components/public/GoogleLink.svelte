@@ -17,7 +17,7 @@
   import { ExternalLink } from '@lucide/svelte';
   import { Alert, Button, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
-  import { answerGoogleLink, getGoogleLink, type GoogleLink } from '$lib/publicApi';
+  import { answerGoogleLink, getGoogleLink, webAddress, type GoogleLink } from '$lib/publicApi';
 
   interface Props {
     /** The link's token, from the page's address. */
@@ -148,22 +148,11 @@
     loading = false;
   }
 
-  /** Google's consent address, or null for anything but a web address (a `javascript:` one). */
-  function consentAddress(redirect: string | undefined): string | null {
-    if (!redirect) return null;
-    try {
-      const address = new URL(redirect, window.location.href);
-      return address.protocol === 'https:' || address.protocol === 'http:' ? address.href : null;
-    } catch {
-      return null;
-    }
-  }
-
   async function connect() {
     if (!google || busy) return;
     busy = 'connect';
     const result = await answerGoogleLink(token, 'connect', csrf);
-    const address = result.state === 'redirect' ? consentAddress(result.redirect) : null;
+    const address = result.state === 'redirect' ? webAddress(result.redirect) : null;
     if (address) {
       // The link is spent and this session bound to it, so the button stays
       // busy until the browser has left.

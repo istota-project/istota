@@ -38,9 +38,17 @@ describe('the signed-out pages', () => {
   it('name a nested page alone, not the server routes beside it', () => {
     expect(isPublicPage('/istota/google/connected', '/istota')).toBe(true);
     expect(isPublicPage('/istota/auth/error', '/istota')).toBe(true);
+    expect(isPublicPage('/istota/auth/reset', '/istota')).toBe(true);
+    expect(isPublicPage('/istota/auth/sign-in-code', '/istota')).toBe(true);
     expect(isPublicPage('/istota/google/connect', '/istota')).toBe(false);
     expect(isPublicPage('/istota/google/callback', '/istota')).toBe(false);
-    expect(isPublicPage('/istota/auth/reset', '/istota')).toBe(false);
+    expect(isPublicPage('/istota/auth/set-password', '/istota')).toBe(false);
+    expect(isPublicPage('/istota/auth/local', '/istota')).toBe(false);
+  });
+
+  it('take the sign-in page, not the server routes that start the same', () => {
+    expect(isPublicPage('/istota/login', '/istota')).toBe(true);
+    expect(isPublicPage('/istota/logout', '/istota')).toBe(false);
   });
 });
 

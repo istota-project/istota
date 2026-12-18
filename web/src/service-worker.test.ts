@@ -83,6 +83,12 @@ describe('the service worker router — what it leaves alone', () => {
       'passthrough',
     );
     expect(route(`${base}/public/api/context`)).toBe('passthrough');
+    // The sign-in pages, their calls, and the Nextcloud hop from the same address.
+    for (const path of ['/login?email=a%40example.com', '/login?go=1', '/auth/sign-in-code']) {
+      expect(route(`${base}${path}`, { mode: 'navigate' })).toBe('passthrough');
+    }
+    expect(route(`${base}/auth/reset`, { mode: 'navigate' })).toBe('passthrough');
+    expect(route(`${base}/public/api/sign-in`, { method: 'POST' })).toBe('passthrough');
   });
 });
 
@@ -118,7 +124,14 @@ describe('the service worker router — what it serves', () => {
 describe('what the worker precaches', () => {
   it('takes the whole bundle and every prerendered document but the signed-out pages', () => {
     for (const url of build) expect(PRECACHE_URLS).toContain(url);
-    const signedOut = [`${base}/secret`, `${base}/google/connected`, `${base}/auth/error`];
+    const signedOut = [
+      `${base}/secret`,
+      `${base}/google/connected`,
+      `${base}/auth/error`,
+      `${base}/login`,
+      `${base}/auth/sign-in-code`,
+      `${base}/auth/reset`,
+    ];
     for (const url of prerendered.filter((u) => !signedOut.includes(u))) {
       expect(PRECACHE_URLS).toContain(url);
     }

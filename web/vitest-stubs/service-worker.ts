@@ -26,7 +26,7 @@ export const files = [
 
 // With the trailing slash Kit actually emits, which is the whole reason the
 // navigation fallback tries more than one spelling of a path.
-// The last three are signed-out pages, which Kit writes with no slash
+// The rest are signed-out pages, which Kit writes with no slash
 // (`trailingSlash = 'never'`) and the worker must leave out.
 export const prerendered = [
   '/istota/',
@@ -35,6 +35,9 @@ export const prerendered = [
   '/istota/secret',
   '/istota/google/connected',
   '/istota/auth/error',
+  '/istota/login',
+  '/istota/auth/sign-in-code',
+  '/istota/auth/reset',
 ];
 
 export const version = 'test-version';
