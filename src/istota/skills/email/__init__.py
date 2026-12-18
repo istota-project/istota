@@ -3827,6 +3827,28 @@ def _is_bot_address(addr: str, bot_email: str) -> bool:
     return bool(re.fullmatch(rf"{re.escape(local)}\+[^@]+@{re.escape(domain)}", addr))
 
 
+def _bot_address_check(account: Account):
+    """Whether an address is the bot's, for a reply-all from a connected account.
+
+    On the bot box `_own_address` is the bot's address already. From another
+    account a copy to the bot would come back as a new turn, and on a limited
+    task the send seam refuses the whole reply for it, so the bot is left out
+    as it is on the bot box. Its address is the config's (`mail.ownership`),
+    the predicate the seam refuses with; a config that will not load leaves
+    nothing out here and fails the send at the gate instead.
+    """
+    if account.is_bot:
+        return lambda addr: False
+    try:
+        from ...config import load_config
+        from ...mail.ownership import is_bot_address
+
+        config = load_config()
+    except Exception:  # noqa: BLE001 - the gate refuses the send itself
+        return lambda addr: False
+    return lambda addr: is_bot_address(config, addr)
+
+
 def cmd_reply(args):
     """Reply (or reply-all) to a fetched message, threaded.
 
@@ -3846,10 +3868,11 @@ def cmd_reply(args):
     cc: list[str] = []
     if reply_all:
         bot_email = _own_address(account) or ""
+        is_bot = _bot_address_check(account)
         exclude = {_addr_only(orig.sender).lower()}
         for addr in list(orig.to) + list(orig.cc):
             bare = _addr_only(addr).lower()
-            if not bare or bare in exclude or _is_bot_address(bare, bot_email):
+            if not bare or bare in exclude or _is_bot_address(bare, bot_email) or is_bot(bare):
                 continue
             exclude.add(bare)
             cc.append(addr)

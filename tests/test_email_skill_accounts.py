@@ -1141,6 +1141,32 @@ class TestGmailSends:
         assert message["Cc"] == "erin@example.net"
         assert message["From"] == "alice@gmail.example"
 
+    @pytest.mark.parametrize("limited", [False, True])
+    def test_reply_all_leaves_out_the_bots_address(
+        self, store, channel, gmail, smtp, task_env, capsys, monkeypatch, limited,
+    ):
+        """As on the bot box: the bot is never mailed a copy of the user's own
+        reply. On a limited task that copy would refuse the whole reply."""
+        from istota.lib.egress_log import EGRESS_LIMITED_VAR
+
+        headers = gmail["messages"]["18c0ffee01"]["payload"]["headers"]
+        for header in headers:
+            if header["name"] == "Cc":
+                header["value"] = "erin@example.net, Istota <bot+alice@bot.example>"
+        if limited:
+            monkeypatch.setenv(EGRESS_LIMITED_VAR, "1")
+        _policy(store, "off")
+        code, out = self._run(capsys, gmail, "reply-all", "18c0ffee01", "--body", "Yes.")
+        assert code == 0, out
+        if limited:
+            assert out["status"] == "held", out
+            [draft] = _drafts(store)
+            assert json.loads(draft["cc_addrs"]) == ["erin@example.net"]
+        else:
+            assert out["cc"] == ["erin@example.net"]
+            _, message = self._upload(gmail)
+            assert message["Cc"] == "erin@example.net"
+
     def test_a_held_send_is_a_gmail_draft(self, store, channel, gmail, smtp, task_env, capsys):
         _policy(store, "all")
         code, out = self._run(capsys, gmail, "send", "--to", "dana@example.org",
@@ -1567,6 +1593,18 @@ class TestReplyFromAnAccount:
         _policy(store, "off")
         original = _message()
         original.to = ("alice@home.example", "lee@example.org")
+        imap["mailbox"].fetch.return_value = [original]
+        code, out = run(capsys, "reply-all", "7", "--body", "Yes.", "--account", "home")
+        assert code == 0, out
+        assert out["cc"] == ["lee@example.org"]
+
+    def test_reply_all_leaves_out_the_bots_address(
+        self, store, channel, imap, smtp, task_env, capsys,
+    ):
+        _policy(store, "off")
+        original = _message()
+        original.to = ("alice@home.example", "lee@example.org")
+        original.cc = ("bot@bot.example",)
         imap["mailbox"].fetch.return_value = [original]
         code, out = run(capsys, "reply-all", "7", "--body", "Yes.", "--account", "home")
         assert code == 0, out
