@@ -76,14 +76,18 @@ from dataclasses import dataclass
 from istota.llm.catalog import SHIPPED_PROVIDER, Catalogue, ModelInfo, current_catalogue
 from istota.llm.providers import brain_can_run, provider_kinds
 
-from ._aliases import split_effort
+from ._aliases import ROLE_FALLBACKS, split_effort
 from ._roles import AliasTable, current_alias_table
 
 #: The family shortcuts: each is the newest current `anthropic` model of it.
 FAMILY_SHORTCUTS: tuple[str, ...] = ("opus", "sonnet", "haiku")
 
-#: The default tier targets, in code: names, not ids.
+#: The default tier targets, in code: names, not ids. A fallback role
+#: (`ROLE_FALLBACKS`) takes its fallback's, so the two cannot drift.
 DEFAULT_TIER_TARGETS: dict[str, str] = {"fast": "haiku", "general": "sonnet", "smart": "opus"}
+DEFAULT_TIER_TARGETS.update(
+    {role: DEFAULT_TIER_TARGETS[fallback] for role, fallback in ROLE_FALLBACKS.items()}
+)
 
 #: The reserved alias for "the brain's own configured default".
 DEFAULT_ALIAS = "default"

@@ -16,7 +16,7 @@ from istota.brain._aliases import CANONICAL_ROLES, is_portable_alias
 
 class TestCanonicalRoles:
     def test_canonical_roles(self):
-        assert CANONICAL_ROLES == ("fast", "general", "smart")
+        assert CANONICAL_ROLES == ("fast", "general", "smart", "classifier")
 
 
 class TestIsPortableAlias:

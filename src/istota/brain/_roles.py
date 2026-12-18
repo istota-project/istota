@@ -50,7 +50,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from ._aliases import CANONICAL_ROLES
+from ._aliases import CANONICAL_ROLES, ROLE_FALLBACKS
 
 logger = logging.getLogger("istota.brain.aliases")
 
@@ -154,18 +154,9 @@ class AliasTable:
 
     def target(self, name: str, namespace: str) -> RoleTarget | None:
         """The per-namespace override, else the legacy flat one, else None."""
-        entry = self.overrides.get(name.lower())
-        if not entry:
-            return None
-        per_namespace = entry.get(namespace)
-        if per_namespace is not None:
-            return per_namespace
-        return entry.get(LEGACY_NAMESPACE)
+        return self.target_in(name, (namespace, LEGACY_NAMESPACE))
 
-    def target_in(self, name: str, keys) -> RoleTarget | None:  # noqa: ANN001
-        """The first of ``keys`` (namespace or provider ids, then ``"*"``)
-        that ``name`` has a target under, or None. ``brain._resolve.alias_keys``
-        says which keys a brain on a provider reads, and in what order."""
+    def _own_target(self, name: str, keys) -> RoleTarget | None:  # noqa: ANN001
         entry = self.overrides.get(name.lower())
         if not entry:
             return None
@@ -174,6 +165,26 @@ class AliasTable:
             if target is not None:
                 return target
         return None
+
+    def target_in(self, name: str, keys) -> RoleTarget | None:  # noqa: ANN001
+        """The first of ``keys`` (namespace or provider ids, then ``"*"``)
+        that ``name`` has a target under, or None. ``brain._resolve.alias_keys``
+        says which keys a brain on a provider reads, and in what order.
+
+        A role in ``ROLE_FALLBACKS`` with no model of its own under ``keys``
+        reads its fallback's target; an effort-only target of its own keeps
+        that model with its own effort.
+        """
+        own = self._own_target(name, keys)
+        fallback = ROLE_FALLBACKS.get(name.lower())
+        if fallback is None or (own is not None and own.model):
+            return own
+        inherited = self.target_in(fallback, keys)
+        if own is None:
+            return inherited
+        if inherited is None or not inherited.model:
+            return own
+        return RoleTarget(model=inherited.model, effort=own.effort)
 
     def names(self) -> tuple[str, ...]:
         return tuple(self.overrides)

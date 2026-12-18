@@ -571,7 +571,7 @@ class DevboxConfig:
 class ConversationConfig:
     enabled: bool = True
     lookback_count: int = 25
-    selection_model: str = "fast"  # role alias — resolves to HAIKU by default; operator-overridable
+    selection_model: str = "classifier"  # role alias: `fast` unless `[models.aliases] classifier` binds it
     selection_timeout: float = 30.0
     skip_selection_threshold: int = 3  # Include all messages if history ≤ this
     use_selection: bool = True  # If False, include all messages without LLM selection
@@ -620,7 +620,7 @@ class SpeechGateConfig:
     ack_reactions: dict[str, list[str]] = field(
         default_factory=lambda: {k: list(v) for k, v in DEFAULT_ACK_REACTIONS.items()}
     )
-    model: str = "fast"  # role alias, resolved per brain namespace; not a pin
+    model: str = "classifier"  # role alias, resolved per brain namespace; not a pin
     window_messages: int = 8  # transcript turns the classifier sees
     max_message_chars: int = 400  # per-turn cap inside the window
     # Covers a `claude` CLI cold start on a busy host: 4.4 to 7.6 s measured,
@@ -804,6 +804,12 @@ class SchedulerConfig:
     task_timeout_minutes: int = 30  # kill task execution after this
     # Robustness settings
     confirmation_timeout_minutes: int = 120  # auto-cancel pending_confirmation after this
+    # A model reads an answer the confirmation rule leaves undecided when it
+    # closes on a question naming an action (#1317). Off, or failed, the
+    # answer is delivered as it would be with no model.
+    confirmation_classifier: bool = True
+    confirmation_model: str = "classifier"
+    confirmation_timeout_seconds: float = 20.0
     stale_pending_warn_minutes: int = 30  # log warning for tasks pending longer than this
     stale_pending_fail_hours: int = 2  # auto-fail tasks pending longer than this
     max_retry_age_minutes: int = 60  # don't retry stuck tasks older than this
@@ -2578,7 +2584,7 @@ class MoneyModuleConfig:
     """
     autoclass_lookup: bool = True
     classifier: bool = True
-    classifier_model: str = "fast"
+    classifier_model: str = "classifier"
     classifier_timeout_seconds: float = 60.0
     classifier_max_rows: int = 400
     statement_conversion: bool = True

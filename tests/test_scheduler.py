@@ -401,6 +401,81 @@ class TestAsksForConfirmation:
             "Should I proceed is the bot's phrase. Is that clear?\n\n"
             "Click Confirm.")
 
+    @pytest.mark.parametrize("ask", [
+        "Shall I send this to landlord@example.org as written, or would you "
+        "like changes first?",
+        "Send this to Pat as written, or tell me what to change first?",
+        "Should I send this?",
+        "Want me to send it?",
+        "Do you want me to post it to the channel?",
+        "Would you like me to delete these 40 files?",
+        "Go ahead and book Tuesday at 2pm?",
+        "Before I do, shall I forward it to Bob?",
+        "**Shall I send it?**",
+        "Should I send this? (yes/no)",
+    ])
+    def test_1317_a_final_approval_question_parks(self, ask):
+        from istota.scheduler import asks_for_confirmation
+
+        assert asks_for_confirmation(f"Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\n{ask}")
+
+    def test_1317_an_approval_question_introducing_a_draft_parks(self):
+        from istota.scheduler import asks_for_confirmation
+
+        assert asks_for_confirmation(
+            "Shall I send this reply?\n\nHi Bob,\n\nThursday works.\n\nBest, Alice")
+
+    @pytest.mark.parametrize("text", [
+        "Would you like me to explain the rest?",
+        "Should I keep going with the summary?",
+        "Want me to look into it further?",
+        "Did they send it yet?",
+        "I sent it. Anything else?",
+        "Shall I send it? is what the bot asks.\n\nClick Confirm.",
+        "### Shall I send it?\n\nYes, once you approve the draft.",
+        "The bot asks \"Shall I send this?\" before a send.",
+        "Earlier I asked: should I send it? You said yes, so it went out.",
+        # Offers, advice and quoted questions: the verb after the opener is
+        # not one the rule takes, or the question points at nothing below.
+        "You have 3 new emails from Bob, Ann and the bank.\n\n"
+        "Want me to reply to any of these?",
+        "Your package left the depot.\n\nWant me to check whether the order shipped?",
+        "Netflix costs 15 a month.\n\n"
+        "Do you want me to look up how to cancel the subscription?",
+        "Here are your tasks.\n\nShould I order them by due date instead?",
+        "Noted.\n\nShould I remember that you prefer to pay by card?",
+        "**Should I pay off the car loan early?**\n\nProbably not: your rate is 2.9%.",
+        "Ann wrote this morning:\n\nWould you like me to book the venue for the 12th?"
+        "\n\nShe needs an answer by Friday.",
+        "Sent. Here is what I wrote:\n\nHi Bob,\n\n"
+        "Should I send the invoice to your office address?\n\nBest, Alice",
+    ])
+    def test_1317_other_questions_and_mentions_do_not_park(self, text):
+        from istota.scheduler import asks_for_confirmation
+
+        assert not asks_for_confirmation(text)
+
+    def test_1317_work_nobody_typed_keeps_the_phrase_rule(self):
+        from istota.scheduler import asks_for_confirmation
+
+        text = "Draft below.\n\nShall I send this to Pat?"
+        assert asks_for_confirmation(text)
+        assert not asks_for_confirmation(text, approval_questions=False)
+        assert asks_for_confirmation(
+            "Draft below.\n\nShould I proceed?", approval_questions=False)
+
+    def test_1317_the_classifier_sees_only_undecided_action_questions(self):
+        from istota.scheduler import approval_question_candidate
+
+        assert approval_question_candidate(
+            "Draft below.\n\nHi Pat,\n\nThe heater is broken.\n\n"
+            "Ready for me to send it to Pat?") is not None
+        assert approval_question_candidate("Good to post as is?") is not None
+        assert approval_question_candidate("I sent it. Anything else?") is None
+        assert approval_question_candidate("I will send it tomorrow.") is None
+        assert approval_question_candidate("Should I send this?") is None  # the rule decides
+        assert approval_question_candidate("") is None
+
     def test_final_paragraph_drops_quotes_and_fences(self):
         from istota.scheduler import final_paragraph
 

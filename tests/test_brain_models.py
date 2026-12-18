@@ -263,7 +263,7 @@ class TestBrainListAliases:
 
     def test_tiers_listed_before_shortcuts(self, brain):
         names = [a for a, *_ in brain.list_aliases()]
-        assert names[:3] == ["fast", "general", "smart"]
+        assert names[:4] == ["fast", "general", "smart", "classifier"]
 
     def test_no_effort_variant_rows(self, brain):
         names = [a for a, *_ in brain.list_aliases()]

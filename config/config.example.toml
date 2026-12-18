@@ -613,9 +613,9 @@ lookback_count = 25
 # Include all messages without selection if history <= this threshold (faster for short threads)
 skip_selection_threshold = 3
 # Model for selecting relevant context. Accepts a model id or provider/id ref,
-# a shortcut ("haiku"), or a role tier ("fast", the default: the newest Haiku in
-# the catalogue, operator-overridable via [models.aliases] below).
-selection_model = "fast"
+# a shortcut ("haiku"), or a role tier ("classifier", the default, which is
+# "fast" unless [models.aliases] below binds it).
+selection_model = "classifier"
 # Timeout for context selection
 selection_timeout = 30.0
 # Set to false to include all lookback messages without LLM selection (useful for testing)
@@ -648,8 +648,8 @@ disposition = "friendly"
 # WhatsApp groups instead of a reply, when the table below has none for it.
 # Empty turns reactions off everywhere.
 ack_reaction = "👍"
-# Classifier model. A role alias ("fast"), resolved per brain namespace.
-model = "fast"
+# Classifier model. A role alias ("classifier"), resolved per brain namespace.
+model = "classifier"
 # Transcript turns the classifier sees, and the per-turn character cap
 window_messages = 8
 max_message_chars = 400
@@ -678,7 +678,7 @@ celebration = ["🎉"]
 # and a few earlier classified descriptions as examples, to the model provider
 # chat already uses. Off, imports book from rules alone and nothing is sent.
 # classifier = true
-# classifier_model = "fast"
+# classifier_model = "classifier"
 # classifier_timeout_seconds = 60.0
 # Rows one run sends; the rest wait for the next run.
 # classifier_max_rows = 400
@@ -807,6 +807,12 @@ log_channel_show_skills = true
 # Robustness settings
 # Auto-cancel tasks awaiting confirmation after N minutes (default: 120 = 2 hours)
 confirmation_timeout_minutes = 120
+# When an answer ends on a question naming an action ("Ready to send it?")
+# that the phrase rule does not recognise, ask a model whether it asks for
+# approval. Off, failed or "no": the answer is delivered as usual.
+# confirmation_classifier = true
+# confirmation_model = "classifier"
+# confirmation_timeout_seconds = 20.0
 # Log warnings for tasks pending longer than N minutes (default: 30)
 stale_pending_warn_minutes = 30
 # Auto-fail tasks pending longer than N hours (default: 2)
@@ -1102,10 +1108,13 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # ============================================================================
 # Shipped defaults, by family (each the newest current model of that family in
 # the catalogue; `!models` shows what they resolve to today):
-#   fast    → haiku    (used by: context triage, skill classification)
-#   general → sonnet   (used by: sleep cycle extraction + USER.md curation)
-#   smart   → opus     (exists for `!model smart` from Talk + any code
-#                       path that wants "the best model")
+#   fast       → haiku    (the cheap tier; `classifier` follows it)
+#   general    → sonnet   (used by: sleep cycle extraction + USER.md curation)
+#   smart      → opus     (exists for `!model smart` from Talk + any code
+#                          path that wants "the best model")
+#   classifier → fast     (used by: the speech gate, context triage, the
+#                          money classifier, the confirmation detector;
+#                          bind it to move all of them)
 #   opus / sonnet / haiku   (shortcuts → the newest current model of each)
 # docs/configuration/reference.md describes both forms below in full.
 
