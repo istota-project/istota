@@ -1,8 +1,9 @@
-"""The send seam, `mail.send.deliver`, with its SMTP backend.
+"""The send seam, `mail.send.deliver`, with its SMTP and Gmail backends.
 
-The backend is faked at `mail.connect.open_smtp`, the one place an SMTP
-connection is built, so everything above it (the message, the envelope, the
-gate, the draft row and its bell row) is the real code.
+The SMTP backend is faked at `mail.connect.open_smtp`, the one place an SMTP
+connection is built, and Gmail at its HTTP transport, so everything above them
+(the message, the envelope, the gate, the draft row and its bell row) is the
+real code.
 """
 
 from __future__ import annotations
@@ -302,6 +303,141 @@ class TestTheSmtpBackend:
                     origin="approved", limited=False)
 
 
+GMAIL_TOKEN = "ya29.seam-token"
+GMAIL_ADDRESS = "alice@gmail.example"
+GMAIL_STORED_ID = "<CAGstored01@mail.gmail.com>"
+
+
+@pytest.fixture
+def gmail(monkeypatch):
+    """Gmail on an `httpx.MockTransport`: the send, the profile, the read-back."""
+    import httpx
+
+    from istota.mail import gmail_api
+
+    calls: list = []
+    state = {"send_status": 200, "read_back": 200}
+
+    def handler(request):
+        calls.append(request)
+        path = request.url.path
+        if path == "/upload/gmail/v1/users/me/messages/send":
+            if state["send_status"] != 200:
+                return httpx.Response(state["send_status"], text="limit for alice: detail")
+            return httpx.Response(200, json={"id": "18c0sent01", "threadId": "18c0beef01"})
+        if path.endswith("/profile"):
+            return httpx.Response(200, json={"emailAddress": GMAIL_ADDRESS})
+        if path.endswith("/messages/18c0sent01"):
+            if state["read_back"] != 200:
+                return httpx.Response(state["read_back"])
+            return httpx.Response(200, json={"id": "18c0sent01", "payload": {"headers": [
+                {"name": "Message-ID", "value": GMAIL_STORED_ID},
+            ]}})
+        return httpx.Response(500)
+
+    monkeypatch.setattr(
+        gmail_api, "new_client", lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    return {"calls": calls, "state": state}
+
+
+def _gmail_sender(**overrides):
+    fields = dict(backend="gmail_api", kind="gmail", email_config=None,
+                  from_addr=GMAIL_ADDRESS, gmail_token=GMAIL_TOKEN)
+    fields.update(overrides)
+    return Sender(**fields)
+
+
+def _uploaded(request):
+    """The upload's JSON metadata and the RFC 822 message it carried."""
+    import email
+    import json
+
+    boundary = request.headers["content-type"].split("boundary=", 1)[1].encode()
+    meta, rfc822 = request.content.split(b"--" + boundary)[1:3]
+    meta = json.loads(meta.partition(b"\r\n\r\n")[2])
+    message = email.message_from_bytes(rfc822.partition(b"\r\n\r\n")[2])
+    return meta, message
+
+
+class TestTheGmailBackend:
+    def _deliver(self, config, mail, *, origin="user", sender=None, **kwargs):
+        return deliver(config, user_id=USER, sender=sender or _gmail_sender(), mail=mail,
+                       origin=origin, limited=False, **kwargs)
+
+    def test_a_send_uploads_the_message_and_reads_its_id_back(self, tmp_path, gmail, smtp):
+        config = _config(tmp_path, floor="off")
+        mail = OutboundMail(to=(STRANGER,), bcc=(TRUSTED,), subject="Lunch", body="Tuesday.",
+                            gmail_thread_id="18c0beef01")
+        result = self._deliver(config, mail)
+        assert result == Sent(GMAIL_STORED_ID, "18c0beef01", "saved")
+        upload, read_back = gmail["calls"]
+        assert upload.headers["authorization"] == f"Bearer {GMAIL_TOKEN}"
+        meta, message = _uploaded(upload)
+        assert meta == {"threadId": "18c0beef01"}
+        assert message["From"] == GMAIL_ADDRESS
+        assert message["To"] == STRANGER
+        # Gmail removes Bcc itself and delivers to it.
+        assert message["Bcc"] == TRUSTED
+        assert message["Message-ID"].endswith("@gmail.example>")
+        assert read_back.url.params["format"] == "metadata"
+        assert smtp == []
+
+    def test_no_from_address_asks_gmail_for_the_accounts(self, tmp_path, gmail):
+        config = _config(tmp_path, floor="off")
+        self._deliver(config, OutboundMail(to=(OWN,), body="x"), sender=_gmail_sender(from_addr=None))
+        paths = [c.url.path.rsplit("/", 1)[-1] for c in gmail["calls"]]
+        assert paths == ["profile", "send", "18c0sent01"]
+        _, message = _uploaded(gmail["calls"][1])
+        assert message["From"] == GMAIL_ADDRESS
+
+    def test_a_failed_read_back_keeps_our_message_id(self, tmp_path, gmail, caplog):
+        config = _config(tmp_path, floor="off")
+        gmail["state"]["read_back"] = 503
+        with caplog.at_level(logging.WARNING, logger="istota.mail.send"):
+            result = self._deliver(config, OutboundMail(to=(OWN,), body="x"))
+        _, message = _uploaded(gmail["calls"][0])
+        assert result.message_id == message["Message-ID"]
+        assert result.gmail_thread_id == "18c0beef01"
+        assert "read-back" in caplog.text
+        assert GMAIL_TOKEN not in caplog.text
+
+    def test_a_refused_send_propagates(self, tmp_path, gmail):
+        from istota.mail.gmail_api import GmailError
+        config = _config(tmp_path, floor="off")
+        gmail["state"]["send_status"] = 413
+        with pytest.raises(GmailError) as raised:
+            self._deliver(config, OutboundMail(to=(OWN,), body="x"))
+        assert raised.value.reason == "message_too_large"
+        assert len(gmail["calls"]) == 1
+
+    def test_an_untrusted_recipient_is_held_as_a_gmail_draft(self, config, gmail):
+        result = self._deliver(config, OutboundMail(to=(STRANGER,), subject="S", body="B",
+                                                    gmail_thread_id="18c0beef01"))
+        assert isinstance(result, Held)
+        assert gmail["calls"] == []
+        [row] = _drafts(config)
+        assert row["account_backend"] == "gmail_api"
+        assert row["account_id"] is None
+
+    def test_control_an_smtp_hold_names_no_backend(self, config, smtp):
+        assert isinstance(_deliver(config, STRANGER), Held)
+        assert _drafts(config)[0]["account_backend"] is None
+
+    def test_approved_mail_sends_under_all(self, tmp_path, gmail):
+        db.init_db(tmp_path / "test.db")
+        config = _config(tmp_path, floor="all")
+        result = self._deliver(config, OutboundMail(to=(STRANGER,), body="x"), origin="approved")
+        assert isinstance(result, Sent)
+        assert _drafts(config) == []
+
+    def test_a_limited_task_may_not_mail_the_bot_from_gmail(self, config, gmail):
+        result = deliver(config, user_id=USER, sender=_gmail_sender(),
+                         mail=OutboundMail(to=(BOT,), body="x"), origin="user", limited=True)
+        assert isinstance(result, Refused) and result.reason == EGRESS_LIMITED_REASON
+        assert gmail["calls"] == []
+
+
 class TestBuildMessage:
     def test_headers_body_and_recipients(self):
         mail = OutboundMail(
@@ -429,7 +565,10 @@ SEND_CALLS = frozenset({
 #: settings it was given and sends nothing. By function, so a wrapper added
 #: beside `_send_smtp` in the skill is caught as well as one added elsewhere.
 SEND_ALLOWED = {
-    "mail/send.py": {"_smtp_backend": frozenset({"build_message", "_send_smtp"})},
+    "mail/send.py": {
+        "_smtp_backend": frozenset({"build_message", "_send_smtp"}),
+        "_gmail_backend": frozenset({"build_message", "send_raw"}),
+    },
     "skills/email/__init__.py": {
         "_send_smtp": frozenset({"_open_smtp"}),
         "_open_smtp": frozenset({"open_smtp"}),

@@ -145,6 +145,8 @@ class OutboundDraft:
         Deleting an account discards its pending drafts, so an account draft
         with no account is one whose account went while it was being sent.
         """
+        if self.account_backend == GMAIL_BACKEND:
+            return "your Gmail account"
         if self.account_id is None:
             return None
         # Both columns are NOT NULL, so NULL from the join means no row.
@@ -697,6 +699,8 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     account deleted, turned off, downgraded to read or missing its password is
     a `DraftError` and the draft stays pending. It writes no `sent_emails` row
     and registers no thread, since nothing polls that mailbox for the reply.
+    **A draft whose ``account_backend`` is ``gmail_api``** goes out through
+    Gmail the same way, re-checked by `_gmail_sender`.
     """
     from istota import db
     from istota.mail import send as mail_send
@@ -717,9 +721,10 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     # row was not pending at the check.
     sender = None
     if account_backend == GMAIL_BACKEND:
-        # A NULL `account_id` must not read as the bot box here.
+        # Checked before `account_id`: a NULL one here is no bot-box draft.
         if current["status"] == STATUS_PENDING:
-            raise DraftError("sending a held Gmail draft is not available on this instance")
+            with db.get_db(config.db_path) as conn:
+                sender = _gmail_sender(conn, config, current["user_id"])
     elif account_id is None:
         email_config = get_email_config(config)
         if not config.email.enabled or not email_config.smtp_host:
@@ -827,8 +832,9 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             return
         logger.info("draft %d returned to pending: %s", draft_id, reason)
 
-    if draft.account_id != account_id or (account_id is not None and sender is None):
-        # The account was not checked for this claim: the column moved, or the
+    if (draft.account_id != account_id or draft.account_backend != account_backend
+            or sender is None):
+        # The account was not checked for this claim: a column moved, or the
         # row was mid-send at the check and came back to pending since.
         _revert("the sending account was not checked for this claim")
         raise DraftError(f"draft {draft_id} changed while being sent; try again")
@@ -883,10 +889,10 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
                 "resolved_at = datetime('now') WHERE id = ? AND status = ?",
                 (STATUS_SENT, message_id, draft_id, STATUS_SENDING),
             )
-            # Nothing polls a connected account, so a `sent_emails` row or a
-            # thread room for its mail would wait for a reply that never
-            # arrives through istota.
-            if account_id is None:
+            # Nothing polls a connected account or Gmail, so a `sent_emails`
+            # row or a thread room for its mail would wait for a reply that
+            # never arrives through istota.
+            if sender.kind == "bot":
                 _record_provenance(conn, config, draft, message_id, sent_text,
                                    markdown=markdown)
             # The card on the room's row for this mail, if it has one
@@ -1000,6 +1006,33 @@ def _account_sender(config: "Config", user_id: str, account_id: int) -> "Sender"
         backend="smtp", kind="account", email_config=email_config,
         from_addr=account.from_address, from_name=account.from_name,
         sent_folder=account.sent_folder, account_id=account_id,
+    )
+
+
+GMAIL_GONE = "Gmail is no longer connected for sending"
+
+
+def _gmail_sender(conn: sqlite3.Connection, config: "Config", user_id: str) -> "Sender":
+    """How a Gmail draft goes out, or a `DraftError` when it cannot.
+
+    The grant is read again, since Google may have been disconnected, refused
+    or cut to read-only since the hold. The token is minted here rather than
+    over the skill proxy's channel: release runs in the daemon or the web
+    process, which hold the key, and a human approved the mail as it stands.
+    """
+    from istota.credentials import google_tokens
+    from istota.mail import gmail_api
+    from istota.mail.send import Sender
+
+    access = gmail_api.gmail_access(conn, config, user_id)
+    if access is None or access.refused or access.level != "full":
+        raise DraftError(GMAIL_GONE)
+    token = google_tokens.access_token_for(conn, config, user_id)
+    if not token:
+        raise DraftError(GMAIL_GONE)
+    return Sender(
+        backend="gmail_api", kind="gmail", email_config=None, from_addr=None,
+        gmail_token=token,
     )
 
 

@@ -200,6 +200,19 @@ def profile(token: str, *, client: httpx.Client | None = None) -> dict:
     return _request(token, "GET", API_BASE + "profile", client=client)
 
 
+def account_address(token: str, *, client: httpx.Client | None = None) -> str:
+    """The Gmail account's own address, which a sent message's From names."""
+    address = profile(token, client=client).get("emailAddress")
+    if not isinstance(address, str) or not _ADDRESS.fullmatch(address):
+        logger.warning("gmail: the profile named no usable address")
+        raise GmailError(None, "gmail_unavailable")
+    return address
+
+
+# One addr-spec on one line: it becomes the From header.
+_ADDRESS = re.compile(r"[^\s@<>,\"]+@[^\s@<>,\"]+")
+
+
 def send_raw(
     token: str, msg_bytes: bytes, *, thread_id: str | None = None,
     client: httpx.Client | None = None,

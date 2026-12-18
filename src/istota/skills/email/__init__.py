@@ -3505,9 +3505,9 @@ def reply_subject(subject: str) -> str:
 
 # --- Outbound approval gate -----------------------------------------------
 #
-# `send`, `reply` and `reply-all` hand their mail to `mail.send.deliver` with
-# origin `user`, which runs the approval policy, writes the draft on a hold and
-# otherwise sends. What stays here is what only the CLI has: the identity and
+# `send`, `reply`, `reply-all` and `forward` hand their mail to
+# `mail.send.deliver` with origin `user`, which runs the approval policy,
+# writes the draft on a hold and otherwise sends. What stays here is what only the CLI has: the identity and
 # task from its environment, and the envelope the model reads back. This module
 # runs host-side under the proxy, outside the sandbox, so the model cannot
 # reach around it.
@@ -3711,6 +3711,13 @@ def _sender_for(account: Account):
 
     if account.is_bot:
         return bot_sender(account.config)
+    if _is_gmail_account(account):
+        # No From address unless a verb already asked Gmail for it; the
+        # backend asks otherwise.
+        return Sender(
+            backend="gmail_api", kind="gmail", email_config=None,
+            from_addr=account.from_address or None, gmail_token=account.gmail_token,
+        )
     return Sender(
         backend="smtp",
         kind="account",
@@ -3722,17 +3729,29 @@ def _sender_for(account: Account):
     )
 
 
-def _sent_fields(account: Account, sent_copy: str) -> dict:
+def _sent_fields(account: Account, sent) -> dict:
     """What a send from a connected account adds to its envelope.
 
     A sent-copy failure is a warning beside a delivered message, not an error.
-    The bot box's envelope keeps the shape it always had.
+    Gmail names the thread the message went into. The bot box's envelope
+    keeps the shape it always had.
     """
     if account.is_bot:
         return {}
-    if sent_copy == "failed":
+    if sent.sent_copy == "failed":
         logger.warning("email: account %s sent copy failed", account.slug)
-    return {"account": account.slug, "sent_copy": sent_copy}
+    fields = {"account": account.slug, "sent_copy": sent.sent_copy}
+    if _is_gmail_account(account):
+        fields["thread_id"] = sent.gmail_thread_id
+    return fields
+
+
+def _own_address(account: Account) -> str:
+    """The address the mailbox sends as, asked of Gmail once for the Gmail account."""
+    if _is_gmail_account(account) and not account.from_address:
+        from ...mail import gmail_api
+        account.from_address = gmail_api.account_address(account.gmail_token)
+    return account.from_address
 
 
 def _record_sent(account: Account, *args, **kwargs) -> None:
@@ -3747,7 +3766,6 @@ def _record_sent(account: Account, *args, **kwargs) -> None:
 
 def cmd_send(args):
     """Send an email via CLI (with optional cc/bcc/attachments/reply-to)."""
-    _refuse_gmail(args, "send")
     account = resolve_account(_account_arg(args), purpose="send")
     args.resolved_account = account
     body = _read_body(args)
@@ -3788,7 +3806,7 @@ def cmd_send(args):
         "cc": cc,
         "subject": args.subject,
         "attachments": [Path(a).name for a in attachments],
-        **_sent_fields(account, result.sent_copy),
+        **_sent_fields(account, result),
     }
 
 
@@ -3813,11 +3831,10 @@ def cmd_reply(args):
     """Reply (or reply-all) to a fetched message, threaded.
 
     Scoped on the bot box. From a connected account the original is read from
-    that account and the reply goes out through it.
+    that account and the reply goes out through it; on Gmail, into the
+    original's thread.
     """
-    _refuse_gmail(args, args.command)
     account, scope, folder = _reading(args, purpose="send")
-    email_config = account.config
     orig, err = _read_one(account, scope, folder, args.id)
     if err is not None:
         return err
@@ -3828,7 +3845,7 @@ def cmd_reply(args):
     to_addr = orig.sender
     cc: list[str] = []
     if reply_all:
-        bot_email = email_config.bot_email or ""
+        bot_email = _own_address(account) or ""
         exclude = {_addr_only(orig.sender).lower()}
         for addr in list(orig.to) + list(orig.cc):
             bare = _addr_only(addr).lower()
@@ -3856,6 +3873,7 @@ def cmd_reply(args):
         attachments=tuple(Path(a) for a in attachments),
         in_reply_to=orig.message_id,
         references=references or None,
+        gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
     )
     result = _deliver_user_mail(_sender_for(account), mail)
     if isinstance(result, dict):
@@ -3876,7 +3894,87 @@ def cmd_reply(args):
         "cc": cc,
         "subject": subject,
         "in_reply_to": orig.message_id,
-        **_sent_fields(account, result.sent_copy),
+        **_sent_fields(account, result),
+    }
+
+
+_FORWARD_PREFIX = re.compile(r"\s*fwd?:", re.IGNORECASE)
+
+
+def forward_subject(subject: str) -> str:
+    """The subject of a forward: ``Fwd:`` added once, never twice."""
+    subject = subject or ""
+    if not _FORWARD_PREFIX.match(subject):
+        subject = f"Fwd: {subject}"
+    return _sanitize_header(subject)
+
+
+def _forwarded_body(note: str | None, orig: Email) -> str:
+    """The user's note, then the original's headers and plain-text body."""
+    name = orig.display_names.get(orig.sender.lower())
+    sender = f"{name} <{orig.sender}>" if name else orig.sender
+    if orig.body_text:
+        original = orig.body_text
+    elif orig.body_html:
+        original = plain_part(orig.body_html, content_type="html")
+    else:
+        original = orig.body
+    lines = [note, ""] if note else []
+    lines += [
+        "---------- Forwarded message ---------",
+        f"From: {sender}",
+        f"Date: {orig.date}",
+        f"Subject: {orig.subject}",
+        f"To: {', '.join(orig.to)}",
+        "",
+        original or "",
+    ]
+    return "\n".join(lines)
+
+
+def cmd_forward(args):
+    """Forward a message as a new one, held like any send.
+
+    No threading headers: a forward starts a conversation. On Gmail it is
+    filed in the original's thread. The original's attachments are not copied:
+    the model saves them with `attachments` and passes them with `--attach`,
+    so a held forward's files are in the workspace, where release can reach
+    them.
+    """
+    account, scope, folder = _reading(args, purpose="send")
+    orig, err = _read_one(account, scope, folder, args.id)
+    if err is not None:
+        return err
+
+    cc = _split_csv(getattr(args, "cc", None))
+    bcc = _split_csv(getattr(args, "bcc", None))
+    attachments = list(getattr(args, "attach", None) or [])
+    subject = forward_subject(orig.subject)
+    body = _forwarded_body(getattr(args, "body", None), orig)
+    mail = OutboundMail(
+        to=(args.to,),
+        cc=tuple(cc),
+        bcc=tuple(bcc),
+        subject=subject,
+        body=body,
+        attachments=tuple(Path(a) for a in attachments),
+        gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
+    )
+    result = _deliver_user_mail(_sender_for(account), mail)
+    if isinstance(result, dict):
+        return result
+    message_id = result.message_id
+
+    _record_sent(account, message_id, args.to, subject, cc=cc, body=body)
+    return {
+        "status": "ok",
+        "message_id": message_id,
+        "to": args.to,
+        "cc": cc,
+        "subject": subject,
+        "forwarded": orig.id,
+        "attachments": [Path(a).name for a in attachments],
+        **_sent_fields(account, result),
     }
 
 
@@ -4109,6 +4207,18 @@ def build_parser():
             p_reply.add_argument("--all", action="store_true", help="Reply to all recipients")
         _add_reading(p_reply)
 
+    p_fwd = sub.add_parser("forward", help="Forward a fetched message as a new one")
+    p_fwd.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
+    p_fwd.add_argument("--to", required=True, help="Recipient email address")
+    p_fwd.add_argument("--cc", help="Cc recipients (comma-separated)")
+    p_fwd.add_argument("--bcc", help="Bcc recipients (comma-separated; never transmitted in headers)")
+    p_fwd.add_argument("--body", help="A note above the forwarded message")
+    host_path(
+        p_fwd, "--attach", mode=EGRESS, action="append",
+        help="Attach a file from your own workspace (repeatable); the original's are not copied",
+    )
+    _add_reading(p_fwd)
+
     sub.add_parser("accounts", help="The mailboxes --account can name")
 
     p_folders = sub.add_parser("folders", help="The folders a mailbox has")
@@ -4178,6 +4288,7 @@ def main(argv=None):
         "send": cmd_send,
         "reply": cmd_reply,
         "reply-all": cmd_reply,
+        "forward": cmd_forward,
         "mark": cmd_mark,
         "delete": cmd_delete,
         "output": cmd_output,

@@ -151,8 +151,65 @@ def _smtp_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
     return Sent(str(msg["Message-ID"]), None, sent_copy)
 
 
+def _gmail_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent:
+    """Send through the Gmail API, on ``mail.gmail_thread_id`` when given.
+
+    Bcc stays in the message: Gmail removes the header itself and delivers to
+    it. Gmail keeps its own sent copy. With no ``from_addr`` (a released
+    draft) the account's address is asked of Gmail.
+    """
+    from email import policy
+
+    from istota.mail import gmail_api
+    from istota.skills import email as email_skill
+
+    token = sender.gmail_token
+    if not token:
+        raise ValueError("the gmail_api backend needs a token")
+    with gmail_api.new_client() as client:
+        from_addr = sender.from_addr or gmail_api.account_address(token, client=client)
+        msg, _ = email_skill.build_message(
+            mail, from_addr=from_addr, from_name=sender.from_name,
+            domain=email_skill._address_domain(from_addr), keep_bcc=True,
+        )
+        ours = str(msg["Message-ID"])
+        answer = gmail_api.send_raw(
+            token, msg.as_bytes(policy=policy.SMTP), thread_id=mail.gmail_thread_id,
+            client=client,
+        )
+        message_id = _stored_message_id(token, answer.get("id"), ours, client)
+    thread_id = answer.get("threadId")
+    return Sent(message_id, thread_id if isinstance(thread_id, str) else None, "saved")
+
+
+def _stored_message_id(token: str, gmail_id: object, ours: str, client) -> str:
+    """The Message-ID Gmail stored, which may replace ours; ours if it cannot be read.
+
+    The mail has gone by now, so nothing here may raise: a failure reported
+    as a failed send invites a second one.
+    """
+    from istota.mail import gmail_api
+
+    try:
+        stored = gmail_api.message_id_header(token, gmail_id, client=client)
+    except Exception as e:  # noqa: BLE001 — the send stands whatever the read-back does
+        logger.warning(
+            "mail.send: gmail sent the message, but the Message-ID read-back "
+            "failed (%s); keeping the one built here", type(e).__name__,
+        )
+        return ours
+    if not stored:
+        logger.warning(
+            "mail.send: gmail sent the message, but the read-back found no "
+            "Message-ID; keeping the one built here",
+        )
+        return ours
+    return stored
+
+
 _BACKENDS: dict[str, Callable[["Config", Sender, OutboundMail], Sent]] = {
     "smtp": _smtp_backend,
+    "gmail_api": _gmail_backend,
 }
 
 
@@ -346,6 +403,7 @@ def _check_and_hold(
             origin_target=origin_target,
             hold_reason=reason,
             account_id=sender.account_id,
+            account_backend=drafts.GMAIL_BACKEND if sender.backend == "gmail_api" else None,
         )
     except drafts.DraftError as e:
         conn.rollback()

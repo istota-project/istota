@@ -892,6 +892,7 @@ class TestACorrespondentsTurn:
         ["send", "--to", "a@example.com", "--subject", "s", "--body", "b"],
         ["reply", "1", "--body", "b"],
         ["reply-all", "1", "--body", "b"],
+        ["forward", "1", "--to", "a@example.com"],
         ["mark", "1", "read", "--confirmed"],
         ["delete", "1", "--confirmed"],
     ]

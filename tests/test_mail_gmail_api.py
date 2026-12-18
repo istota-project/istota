@@ -195,6 +195,17 @@ class TestReads:
         requests["answers"]["/profile"] = httpx.Response(200, json={"emailAddress": "a@example.org"})
         assert gmail_api.profile(TOKEN) == {"emailAddress": "a@example.org"}
 
+    def test_the_account_address_is_the_profiles(self, requests):
+        requests["answers"]["/profile"] = httpx.Response(200, json={"emailAddress": "a@example.org"})
+        assert gmail_api.account_address(TOKEN) == "a@example.org"
+
+    @pytest.mark.parametrize("answer", [{}, {"emailAddress": ""}, {"emailAddress": "a@b\r\nBcc: x"}])
+    def test_a_profile_with_no_usable_address_is_unavailable(self, requests, answer):
+        requests["answers"]["/profile"] = httpx.Response(200, json=answer)
+        with pytest.raises(GmailError) as raised:
+            gmail_api.account_address(TOKEN)
+        assert raised.value.reason == "gmail_unavailable"
+
 
 class TestErrors:
     @pytest.mark.parametrize("status, reason", [

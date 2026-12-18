@@ -802,6 +802,19 @@ def _gmail_message(
     }
 
 
+SENT_ID = "18c0sent01"
+SENT_MESSAGE_ID = "<CAGsent01@mail.gmail.com>"
+
+
+def _uploaded(request: httpx.Request):
+    """A Gmail send's JSON metadata and the RFC 822 message it uploaded."""
+    import email as email_lib
+    boundary = request.headers["content-type"].split("boundary=", 1)[1].encode()
+    meta, rfc822 = request.content.split(b"--" + boundary)[1:3]
+    return (json.loads(meta.partition(b"\r\n\r\n")[2]),
+            email_lib.message_from_bytes(rfc822.partition(b"\r\n\r\n")[2]))
+
+
 @pytest.fixture
 def gmail(google, monkeypatch):
     """Gmail on an `httpx.MockTransport`: every request recorded, answered by path."""
@@ -824,7 +837,19 @@ def gmail(google, monkeypatch):
         calls.append(request)
         if state["status"]:
             return httpx.Response(state["status"], text="quota for alice@gmail.example: secret detail")
+        if request.url.path == "/upload/gmail/v1/users/me/messages/send":
+            # Stored as Gmail stores a sent message, under an id and a
+            # Message-ID of its own, so the read-back has something to find.
+            meta, _ = _uploaded(request)
+            thread = meta.get("threadId") or "18c0new001"
+            messages[SENT_ID] = {
+                "id": SENT_ID, "threadId": thread, "labelIds": ["SENT"],
+                "payload": {"headers": [{"name": "Message-ID", "value": SENT_MESSAGE_ID}]},
+            }
+            return httpx.Response(200, json={"id": SENT_ID, "threadId": thread})
         path = request.url.path.removeprefix("/gmail/v1/users/me/")
+        if path == "profile":
+            return httpx.Response(200, json={"emailAddress": "alice@gmail.example"})
         parts = path.split("/")
         if path == "messages":
             return httpx.Response(200, json={"messages": [
@@ -1052,17 +1077,224 @@ class TestGmailReads:
         assert "search --account gmail" in out["error"] and "from:" in out["error"]
         assert gmail["calls"] == [] and gmail["minted"] == []
 
-    @pytest.mark.parametrize("argv", [
-        ["output", "--body", "hi"],
-        ["send", "--to", "dana@example.org", "--subject", "Hi", "--body", "Yes."],
-        ["reply", "18c0ffee01", "--body", "Yes."],
-        ["reply-all", "18c0ffee01", "--body", "Yes."],
-    ])
-    def test_writing_verbs_are_refused(self, store, channel, gmail, capsys, argv):
-        code, out = self._run(capsys, gmail, *argv)
+    def test_output_is_refused(self, store, channel, gmail, capsys):
+        code, out = self._run(capsys, gmail, "output", "--body", "hi")
         assert code == 1
         assert out["reason"] == "not_supported_for_account"
         assert gmail["calls"] == [] and gmail["minted"] == []
+
+
+class TestGmailSends:
+    """`send`, `reply`, `reply-all` and `forward` on `--account gmail`: through
+    the seam's Gmail backend, on the original's thread, with Gmail's own
+    Message-ID read back, and held like any other send."""
+
+    def _run(self, capsys, gmail, *argv):
+        code, out = run(capsys, *argv, "--account", "gmail")
+        assert GMAIL_TOKEN not in json.dumps(out)
+        return code, out
+
+    def _upload(self, gmail):
+        [upload] = [c for c in gmail["calls"] if c.url.path.startswith("/upload/")]
+        return _uploaded(upload)
+
+    def test_send_goes_out_through_gmail(self, store, channel, gmail, smtp, task_env, capsys):
+        _policy(store, "off")
+        code, out = self._run(capsys, gmail, "send", "--to", "dana@example.org",
+                              "--subject", "Lunch", "--body", "Tuesday works.",
+                              "--bcc", "lee@example.org")
+        assert code == 0, out
+        meta, message = self._upload(gmail)
+        assert meta == {}
+        assert message["From"] == "alice@gmail.example"
+        assert message["To"] == "dana@example.org"
+        assert message["Bcc"] == "lee@example.org"
+        assert out["status"] == "ok" and out["account"] == "gmail"
+        assert out["message_id"] == SENT_MESSAGE_ID
+        assert out["thread_id"] == "18c0new001"
+        assert out["sent_copy"] == "saved"
+        assert smtp["calls"] == []
+        # Nothing polls Gmail for the reply, so no sent-emails file.
+        assert list(task_env.iterdir()) == []
+
+    def test_reply_is_on_the_originals_thread(self, store, channel, gmail, smtp, task_env, capsys):
+        _policy(store, "off")
+        code, out = self._run(capsys, gmail, "reply", "18c0ffee01", "--body", "Yes.")
+        assert code == 0, out
+        meta, message = self._upload(gmail)
+        assert meta == {"threadId": "18c0beef01"}
+        assert message["To"] == "dana@example.org"
+        assert message["Subject"] == "Re: Quarterly numbers"
+        assert message["In-Reply-To"] == "<18c0ffee01@mail.example.org>"
+        assert out["in_reply_to"] == "<18c0ffee01@mail.example.org>"
+        assert out["thread_id"] == "18c0beef01"
+
+    def test_reply_all_leaves_out_the_accounts_own_address(
+        self, store, channel, gmail, smtp, task_env, capsys,
+    ):
+        _policy(store, "off")
+        code, out = self._run(capsys, gmail, "reply-all", "18c0ffee01", "--body", "Yes.")
+        assert code == 0, out
+        # To was alice@gmail.example and Cc erin@example.net.
+        assert out["cc"] == ["erin@example.net"]
+        _, message = self._upload(gmail)
+        assert message["Cc"] == "erin@example.net"
+        assert message["From"] == "alice@gmail.example"
+
+    def test_a_held_send_is_a_gmail_draft(self, store, channel, gmail, smtp, task_env, capsys):
+        _policy(store, "all")
+        code, out = self._run(capsys, gmail, "send", "--to", "dana@example.org",
+                              "--subject", "Lunch", "--body", "Tuesday works.")
+        assert code == 0, out
+        assert out["status"] == "held"
+        [draft] = _drafts(store)
+        assert draft["account_backend"] == "gmail_api" and draft["account_id"] is None
+        assert [c for c in gmail["calls"] if c.url.path.startswith("/upload/")] == []
+
+    @pytest.mark.parametrize("argv", [
+        ["send", "--to", "dana@example.org", "--subject", "Hi", "--body", "Yes."],
+        ["reply", "18c0ffee01", "--body", "Yes."],
+        ["forward", "18c0ffee01", "--to", "lee@example.org"],
+    ])
+    def test_a_readonly_grant_refuses_before_any_request(
+        self, store, channel, gmail, smtp, capsys, argv,
+    ):
+        with db.get_db(store["path"]) as conn:
+            conn.execute("DELETE FROM google_oauth_tokens")
+            conn.commit()
+        gmail["grant"]([GMAIL_READONLY])
+        code, out = self._run(capsys, gmail, *argv)
+        assert code == 1 and out["reason"] == "gmail_read_only"
+        assert gmail["calls"] == [] and gmail["minted"] == []
+
+    def test_a_refused_upload_is_a_reason(self, store, channel, gmail, smtp, task_env, capsys):
+        _policy(store, "off")
+        gmail["state"]["status"] = 413
+        code, out = self._run(capsys, gmail, "send", "--to", "dana@example.org",
+                              "--subject", "Lunch", "--body", "Tuesday works.")
+        assert code == 1
+        assert out["reason"] == "message_too_large" and out["account"] == "gmail"
+        assert "secret detail" not in json.dumps(out)
+
+    def test_forward_is_filed_with_the_original(self, store, channel, gmail, smtp, task_env, capsys):
+        _policy(store, "off")
+        code, out = self._run(capsys, gmail, "forward", "18c0ffee01", "--to", "lee@example.org",
+                              "--body", "FYI, see below.")
+        assert code == 0, out
+        meta, message = self._upload(gmail)
+        assert meta == {"threadId": "18c0beef01"}
+        assert message["Subject"] == "Fwd: Quarterly numbers"
+        assert message["To"] == "lee@example.org"
+        assert message["In-Reply-To"] is None and message["References"] is None
+        body = message.get_payload(decode=True).decode().replace("\r\n", "\n")
+        assert body.startswith("FYI, see below.\n\n---------- Forwarded message ---------\n")
+        assert "From: Dana Example <dana@example.org>\n" in body
+        assert "Subject: Quarterly numbers\n" in body
+        assert "To: alice@gmail.example\n" in body
+        assert body.rstrip().endswith("see attached")
+        assert out["status"] == "ok" and out["subject"] == "Fwd: Quarterly numbers"
+        assert out["forwarded"] == "18c0ffee01"
+
+    @pytest.mark.asyncio
+    async def test_held_mail_is_released_from_drafts_through_gmail(
+        self, store, channel, gmail, smtp, task_env, capsys,
+    ):
+        """The whole path: held on the turn, `!drafts send` from Talk, out
+        through Gmail with a freshly minted token, and the Message-ID Gmail
+        stored is what the draft records."""
+        from istota.commands import CommandContext, cmd_drafts
+        from istota.mail import drafts
+
+        _policy(store, "all")
+        code, out = self._run(capsys, gmail, "reply", "18c0ffee01", "--body", "Yes.")
+        assert out["status"] == "held"
+        draft_id = out["draft_id"]
+        minted_on_the_turn = list(gmail["minted"])
+        gmail["calls"].clear()
+
+        with db.get_db(store["path"]) as conn:
+            listing = await cmd_drafts(CommandContext(
+                config=store["config"], conn=conn, user_id="alice",
+                conversation_token="room-1", args="", surface="talk",
+            ))
+            assert "(from your Gmail account)" in listing
+            conn.commit()
+            text = await cmd_drafts(CommandContext(
+                config=store["config"], conn=conn, user_id="alice",
+                conversation_token="room-1", args=f"send {draft_id}", surface="talk",
+            ))
+        assert text.startswith(f"Sent #{draft_id}"), text
+        assert gmail["minted"] == minted_on_the_turn + ["alice"]
+        meta, message = self._upload(gmail)
+        assert message["In-Reply-To"] == "<18c0ffee01@mail.example.org>"
+        assert message["From"] == "alice@gmail.example"
+        assert smtp["calls"] == []
+        with db.get_db(store["path"]) as conn:
+            draft = drafts.get(conn, draft_id)
+        assert draft.status == "sent" and draft.sent_message_id == SENT_MESSAGE_ID
+
+
+class TestForward:
+    """`forward` on the bot box and a connected account: a new message, held
+    like any send, with the original below the user's note."""
+
+    def test_forward_from_a_connected_account(self, store, channel, imap, smtp, task_env, capsys):
+        _policy(store, "off")
+        code, out = run(capsys, "forward", "7", "--to", "lee@example.org",
+                        "--cc", "erin@example.net", "--account", "home")
+        assert code == 0, out
+        msg, to_addrs = smtp["sent"][0]
+        assert msg["From"] == "alice@home.example"
+        assert msg["Subject"] == "Fwd: Quarterly numbers"
+        assert to_addrs == ["lee@example.org", "erin@example.net"]
+        body = msg.get_content()
+        assert body.startswith("---------- Forwarded message ---------\nFrom: dana@example.org\n")
+        assert "To: alice@work.example\n" in body
+        assert "see attached" in body
+        assert out["account"] == "home" and out["forwarded"] == "7"
+        assert list(task_env.iterdir()) == []
+
+    def test_the_prefix_is_not_doubled(self, store, channel, imap, smtp, task_env, capsys):
+        _policy(store, "off")
+        imap["mailbox"].fetch.return_value = [_message(subject="FWD: Quarterly numbers")]
+        code, out = run(capsys, "forward", "7", "--to", "lee@example.org", "--account", "home")
+        assert out["subject"] == "FWD: Quarterly numbers"
+
+    def test_a_forward_is_held_like_a_send(self, store, channel, imap, smtp, task_env, capsys):
+        _policy(store, "untrusted")
+        code, out = run(capsys, "forward", "7", "--to", "lee@example.org", "--account", "home")
+        assert code == 0, out
+        assert out["status"] == "held"
+        [draft] = _drafts(store)
+        assert draft["account_id"] == store["home"]
+        assert draft["subject"] == "Fwd: Quarterly numbers"
+        assert smtp["calls"] == []
+
+    def test_a_read_account_cannot_forward(self, store, channel, imap, smtp, capsys):
+        code, out = run(capsys, "forward", "7", "--to", "lee@example.org", "--account", "work")
+        assert out["reason"] == "permission_denied"
+        assert imap["calls"] == [] and smtp["calls"] == []
+
+    def test_from_the_bot_box_it_is_recorded_for_replies(
+        self, store, bot_box, imap, smtp, task_env, capsys, monkeypatch,
+    ):
+        _policy(store, "off")
+        monkeypatch.setattr(email_skill, "_read_scoped",
+                            lambda *a, **k: (email_skill._msg_to_email(_message()), None))
+        code, out = run(capsys, "forward", "7", "--to", "lee@example.org")
+        assert code == 0, out
+        assert smtp["calls"][0][0].smtp_host == "smtp.bot.example"
+        assert [p.name for p in task_env.iterdir()] == [
+            f"task_{store['task_id']}_sent_emails.json",
+        ]
+
+    def test_a_correspondents_turn_cannot_forward(self, store, channel, imap, smtp, capsys,
+                                                  monkeypatch):
+        from istota.skills.email import TURN_AUTHOR_VAR
+        monkeypatch.setenv(TURN_AUTHOR_VAR, "correspondent")
+        code, out = run(capsys, "forward", "7", "--to", "lee@example.org", "--account", "home")
+        assert code == 1 and out["reason"] == "not_owner_turn"
+        assert imap["calls"] == [] and smtp["calls"] == []
 
 
 class TestGmailErrors:

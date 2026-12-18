@@ -1215,9 +1215,125 @@ class TestAccountDrafts:
 
 class TestGmailDrafts:
     """A draft held for the Gmail account is marked by `account_backend`, with
-    no `account_id`: the account is the Google connection, not a row. Until
-    the Gmail backend can release it, it must never fall through to the bot
-    box, which is what a NULL `account_id` alone would mean."""
+    no `account_id`: the account is the Google connection, not a row. It goes
+    out through the Gmail backend and never falls through to the bot box,
+    which is what a NULL `account_id` alone would mean."""
+
+    GMAIL_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
+    GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
+
+    @pytest.fixture
+    def google(self, conn, config, monkeypatch):
+        """Google connected with Gmail; `grant` sets what the grant holds."""
+        import json
+
+        from istota.config import GoogleWorkspaceConfig
+        config.google_workspace = GoogleWorkspaceConfig(
+            enabled=True, client_id="id", client_secret="secret",
+            scopes=[self.GMAIL_READONLY, self.GMAIL_MODIFY],
+        )
+        minted = []
+
+        def access_token_for(c, cfg, user_id):
+            minted.append(user_id)
+            return "ya29.release-token"
+
+        monkeypatch.setattr("istota.credentials.google_tokens.access_token_for", access_token_for)
+
+        def grant(scopes, *, refused=False):
+            conn.execute("DELETE FROM google_oauth_tokens")
+            conn.execute(
+                "INSERT INTO google_oauth_tokens (user_id, access_token, refresh_token, "
+                "token_expiry, scopes, refused_at) VALUES (?, ?, ?, ?, ?, ?)",
+                ("alice", b"x", b"x", "2099-01-01T00:00:00", json.dumps(scopes),
+                 "2026-01-01 00:00:00" if refused else None),
+            )
+            conn.commit()
+
+        grant([self.GMAIL_MODIFY])
+        return {"grant": grant, "minted": minted}
+
+    def _capture_gmail(self, message_id="<CAGstored@mail.gmail.com>"):
+        """The Gmail backend replaced, as `capture_sends` replaces SMTP's."""
+        from tests.support.mail_sends import Sends
+        sends = Sends(message_id, None)
+        return sends, patch.dict("istota.mail.send._BACKENDS", {"gmail_api": sends})
+
+    def test_release_sends_through_the_gmail_backend(self, conn, config, google):
+        draft_id = _hold(conn, account_backend="gmail_api")
+        sends, backend = self._capture_gmail()
+        with backend, capture_sends() as smtp, \
+             patch("istota.transport.email.threads.register_sent_thread") as thread:
+            message_id = drafts.release(config, draft_id)
+        assert len(smtp) == 0
+        assert message_id == "<CAGstored@mail.gmail.com>"
+        sender = sends.sender
+        assert sender.backend == "gmail_api" and sender.kind == "gmail"
+        assert sender.gmail_token == "ya29.release-token"
+        assert "ya29.release-token" not in repr(sender)
+        assert sender.account_id is None and sender.email_config is None
+        assert sends.mail.in_reply_to == "<parent@example.invalid>"
+        assert google["minted"] == ["alice"]
+        d = drafts.get(conn, draft_id)
+        assert d.status == "sent" and d.sent_message_id == "<CAGstored@mail.gmail.com>"
+        # Nothing polls Gmail for the reply, as for a connected account.
+        thread.assert_not_called()
+        assert conn.execute("SELECT count(*) FROM sent_emails").fetchone()[0] == 0
+
+    def test_release_needs_no_bot_box(self, conn, config, google):
+        config.email.enabled = False
+        draft_id = _hold(conn, account_backend="gmail_api")
+        sends, backend = self._capture_gmail()
+        with backend:
+            drafts.release(config, draft_id)
+        assert len(sends) == 1
+
+    @pytest.mark.parametrize("change", ["readonly", "refused", "gone", "workspace_off"])
+    def test_a_lost_connection_refuses_and_stays_pending(self, conn, config, google, change):
+        draft_id = _hold(conn, account_backend="gmail_api")
+        if change == "readonly":
+            google["grant"]([self.GMAIL_READONLY])
+        elif change == "refused":
+            google["grant"]([self.GMAIL_MODIFY], refused=True)
+            config.google_workspace.enabled = True
+        elif change == "gone":
+            conn.execute("DELETE FROM google_oauth_tokens")
+            conn.commit()
+        else:
+            config.google_workspace.enabled = False
+        sends, backend = self._capture_gmail()
+        with backend, capture_sends() as smtp:
+            with pytest.raises(DraftError, match="Gmail is no longer connected for sending"):
+                drafts.release(config, draft_id)
+        assert len(sends) == 0 and len(smtp) == 0
+        assert drafts.get(conn, draft_id).status == "pending"
+
+    def test_no_token_refuses_and_stays_pending(self, conn, config, google, monkeypatch):
+        monkeypatch.setattr("istota.credentials.google_tokens.access_token_for",
+                            lambda c, cfg, user_id: None)
+        draft_id = _hold(conn, account_backend="gmail_api")
+        sends, backend = self._capture_gmail()
+        with backend:
+            with pytest.raises(DraftError, match="Gmail is no longer connected"):
+                drafts.release(config, draft_id)
+        assert len(sends) == 0
+        assert drafts.get(conn, draft_id).status == "pending"
+
+    def test_a_gmail_failure_returns_the_draft_to_pending(self, conn, config, google):
+        from istota.mail.gmail_api import GmailError
+        draft_id = _hold(conn, account_backend="gmail_api")
+        from tests.support.mail_sends import Sends
+        failing = Sends(None, GmailError(413, "message_too_large"))
+        with patch.dict("istota.mail.send._BACKENDS", {"gmail_api": failing}):
+            with pytest.raises(GmailError):
+                drafts.release(config, draft_id)
+        assert drafts.get(conn, draft_id).status == "pending"
+
+    def test_the_from_line_is_the_gmail_account(self, conn, google):
+        from istota.commands import _draft_line
+        draft = drafts.get(conn, _hold(conn, account_backend="gmail_api"))
+        assert draft.from_line == "your Gmail account"
+        assert _draft_line(draft).endswith("(from your Gmail account)")
 
     def test_hold_records_the_backend(self, conn):
         gmail = _hold(conn, account_backend="gmail_api")
