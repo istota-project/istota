@@ -7785,7 +7785,74 @@ const secretLinkHandler: MockHandler = ({ url, method }) => {
     return { state: 'live', intent: 'credential', ...common };
   if (MOCK_DRAFT_REVIEWS[token] && !mockDraftReviewAnswers.has(token))
     return { state: 'live', intent: 'draft_review', ...common };
+  if (MOCK_GOOGLE_LINKS[token] && !mockGoogleSpent.has(token))
+    return { state: 'live', intent: 'google_connect', ...common };
   return { __status: 404, state: 'dead', ...common };
+};
+
+// ---- The Google connect link (`routes/(public)/secret`) --------------------
+// Open `/istota/secret?token=mock-google` (two services, with the caution a
+// link not asked for cleanly carries), `mock-google-none` (no services
+// selected), `mock-google-unset` (Google not set up here), `mock-google-down`
+// (Google unreachable on Continue) or `mock-google-other` (another account's).
+// Continue on `mock-google` answers the dev server's own connected page, since
+// the mock has no Google; a continue or a cancel spends the link. The pages a
+// callback ends on are `/istota/google/connected` and
+// `/istota/auth/error?reason=google_not_connected` (or `google_unavailable`).
+const MOCK_GOOGLE_SERVICES = [
+  { label: 'Drive', level: 'Read-only' },
+  { label: 'Gmail', level: 'Read and write' },
+];
+const MOCK_GOOGLE_LINKS: Record<string, Record<string, unknown>> = {
+  'mock-google': {
+    caution:
+      'This link was requested partway through other work. Only continue if you want to connect your own Google account.',
+  },
+  'mock-google-none': { no_services: true },
+  'mock-google-unset': { unavailable: true },
+  'mock-google-down': { unreachable: true, caution: null },
+  'mock-google-other': { other_account: true },
+};
+const mockGoogleSpent = new Set<string>();
+
+const googleLinkHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/google-link')) return undefined;
+  const common = { bot_name: 'Istota' };
+  if (method === 'GET') {
+    const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+    const link = MOCK_GOOGLE_LINKS[token];
+    const view = { ...common, mark: null, csrf: 'mock-csrf' };
+    if (!link || mockGoogleSpent.has(token)) return { __status: 400, state: 'dead', ...view };
+    if (link.other_account) return { __status: 403, state: 'other_account', ...view };
+    if (link.unavailable) return { __status: 503, state: 'unavailable', ...view };
+    if (link.no_services) return { state: 'no_services', ...view };
+    return {
+      state: 'pending',
+      ...view,
+      google: { account: 'Alex', services: MOCK_GOOGLE_SERVICES },
+      expires: '11:14 UTC',
+      caution: link.caution ?? null,
+    };
+  }
+  if (method !== 'POST') return undefined;
+  const { token, action } = (body ?? {}) as Record<string, string>;
+  const link = MOCK_GOOGLE_LINKS[token];
+  if (!link || mockGoogleSpent.has(token)) return { __status: 400, state: 'dead', ...common };
+  if (link.other_account) return { __status: 403, state: 'other_account', ...common };
+  if (action === 'cancel') {
+    mockGoogleSpent.add(token);
+    return { state: 'cancelled', ...common };
+  }
+  if (link.unavailable) return { __status: 503, state: 'unavailable', ...common };
+  if (link.no_services) return { __status: 400, state: 'no_services', ...common };
+  if (link.unreachable) return { __status: 502, state: 'google_unreachable', ...common };
+  mockGoogleSpent.add(token);
+  return { state: 'redirect', ...common, redirect: '/istota/google/connected' };
+};
+
+const publicContextHandler: MockHandler = ({ url, method }) => {
+  if (!url.startsWith('/istota/public/api/context') || method !== 'GET') return undefined;
+  return { state: 'ok', bot_name: 'Istota', mark: null };
 };
 
 const credentialLinkHandler: MockHandler = ({ url, method, body }) => {
@@ -10296,6 +10363,8 @@ const handlers: MockHandler[] = [
   draftReviewHandler,
   secretLinkHandler,
   credentialLinkHandler,
+  googleLinkHandler,
+  publicContextHandler,
   workspaceHandler,
   searchHandler,
   ({ url, method, body }) => mockWalletRoutes(url, method, body),

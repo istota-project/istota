@@ -76,8 +76,13 @@ export function publicPost<T extends object>(
 
 // ---- A secret link's address -------------------------------------------------
 
+/** What a page with no link of its own heads with: `ok`, the bot's name and mark. */
+export function getPublicContext(): Promise<PublicAnswer> {
+  return call<object>('/context', { method: 'GET' });
+}
+
 /** The secret links the page at `/istota/secret` renders. */
-export type SecretLinkIntent = 'credential' | 'draft_review';
+export type SecretLinkIntent = 'credential' | 'draft_review' | 'google_connect';
 
 /** `live` with the link's `intent`, else `dead` and the convention's own states. */
 export interface SecretLinkAnswer {
@@ -152,6 +157,48 @@ export function cancelCredentialLink(
     { token, action: 'cancel', value: '', username: '' },
     csrf,
   );
+}
+
+// ---- The Google connect link -------------------------------------------------
+
+/** What a Google connect link would connect, as its page shows it. */
+export interface GoogleLink {
+  /** The display name of the account the Google account is connected to. */
+  account: string;
+  /** Each service the consent asks for, with its access level, in the server's words. */
+  services: { label: string; level: string }[];
+}
+
+/**
+ * `pending` (with `google`, `expires` and `caution`), `no_services` and
+ * `unavailable` (both leave the link live), `dead`, `other_account`, and the
+ * convention's own states.
+ */
+export interface GoogleLinkAnswer {
+  google?: GoogleLink;
+  expires?: string;
+  caution?: string | null;
+}
+
+/**
+ * `redirect` with Google's consent address, which the page navigates to;
+ * `cancelled`; `no_services`, `unavailable` and `google_unreachable`, which
+ * leave the link live; `dead`, `other_account`, and the convention's own states.
+ */
+export interface GoogleLinkResult {
+  redirect?: string;
+}
+
+export function getGoogleLink(token: string): Promise<PublicAnswer & GoogleLinkAnswer> {
+  return publicGet<GoogleLinkAnswer>('/google-link', { token });
+}
+
+export function answerGoogleLink(
+  token: string,
+  action: 'connect' | 'cancel',
+  csrf: string,
+): Promise<PublicAnswer & GoogleLinkResult> {
+  return publicPost<GoogleLinkResult>('/google-link', { token, action }, csrf);
 }
 
 // ---- The held-mail review link ---------------------------------------------

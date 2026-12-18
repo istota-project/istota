@@ -77,6 +77,12 @@ describe('the service worker router — what it leaves alone', () => {
     // The page's address and its view carry a one-use token, answered no-store.
     expect(route(`${base}/secret?token=abc`, { mode: 'navigate' })).toBe('passthrough');
     expect(route(`${base}/public/api/draft-review?token=abc`)).toBe('passthrough');
+    // The end of a Google connection and an OAuth failure are answered no-store too.
+    expect(route(`${base}/google/connected`, { mode: 'navigate' })).toBe('passthrough');
+    expect(route(`${base}/auth/error?reason=google_not_connected`, { mode: 'navigate' })).toBe(
+      'passthrough',
+    );
+    expect(route(`${base}/public/api/context`)).toBe('passthrough');
   });
 });
 
@@ -112,11 +118,12 @@ describe('the service worker router — what it serves', () => {
 describe('what the worker precaches', () => {
   it('takes the whole bundle and every prerendered document but the signed-out pages', () => {
     for (const url of build) expect(PRECACHE_URLS).toContain(url);
-    for (const url of prerendered.filter((u) => u !== `${base}/secret`)) {
+    const signedOut = [`${base}/secret`, `${base}/google/connected`, `${base}/auth/error`];
+    for (const url of prerendered.filter((u) => !signedOut.includes(u))) {
       expect(PRECACHE_URLS).toContain(url);
     }
-    // Its address carries a one-use token, and the server answers it no-store.
-    expect(PRECACHE_URLS).not.toContain(`${base}/secret`);
+    // The server answers each no-store; the first's address carries a one-use token.
+    for (const url of signedOut) expect(PRECACHE_URLS).not.toContain(url);
   });
 
   it('takes an allowlist from the static directory rather than all of it', () => {

@@ -1,10 +1,9 @@
 <script lang="ts">
   /**
    * A one-use secret link, signed out. The web server answers
-   * `/istota/secret?token=` with this document for a live credential link and
-   * a held-mail review link (`draft_review`); a Google-connect link still gets
-   * its server-rendered form at the same address, and a dead token the
-   * server's one dead page.
+   * `/istota/secret?token=` with this document whatever the token: a
+   * credential link, a held-mail review link (`draft_review`), a Google
+   * connect link (`google_connect`), or a dead one.
    *
    * The token comes from the address. `getSecretLink` says which link it is,
    * and that link's own component reads its view and answers. A link that died
@@ -17,6 +16,7 @@
   import PublicPage from '$lib/components/public/PublicPage.svelte';
   import CredentialLink from '$lib/components/public/CredentialLink.svelte';
   import DraftReviewLink from '$lib/components/public/DraftReviewLink.svelte';
+  import GoogleLink from '$lib/components/public/GoogleLink.svelte';
   import { getSecretLink, type SecretLinkIntent } from '$lib/publicApi';
 
   const token = page.url.searchParams.get('token') ?? '';
@@ -76,6 +76,8 @@
   <CredentialLink {token} />
 {:else if intent === 'draft_review'}
   <DraftReviewLink {token} />
+{:else if intent === 'google_connect'}
+  <GoogleLink {token} />
 {:else}
   <PublicPage {botName} {mark} title={shown.heading}>
     <Alert variant={shown.variant} role="note">
