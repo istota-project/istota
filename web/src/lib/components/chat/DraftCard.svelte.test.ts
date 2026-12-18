@@ -468,3 +468,68 @@ describe('a stub from the stream', () => {
     expect(container.textContent).toContain('Loading');
   });
 });
+
+describe('the recipients', () => {
+  it('lists To, Cc and Bcc on rows of their own, every Bcc address included', () => {
+    const { container } = mount(
+      draft({ cc: ['b@x.invalid'], bcc: ['c@x.invalid', 'd@x.invalid'] }),
+    );
+    const terms = [...container.querySelectorAll('.draft-fields dt')].map((dt) => dt.textContent);
+    expect(terms).toEqual(['To', 'Cc', 'Bcc', 'Subject']);
+    const values = [...container.querySelectorAll('.draft-fields dd')].map((dd) => dd.textContent);
+    expect(values).toContain('c@x.invalid, d@x.invalid');
+  });
+
+  it('has no Cc or Bcc row when there are none', () => {
+    const { container } = mount(draft());
+    const terms = [...container.querySelectorAll('.draft-fields dt')].map((dt) => dt.textContent);
+    expect(terms).toEqual(['To', 'Subject']);
+  });
+});
+
+describe('the page placement (the signed-out review link)', () => {
+  it('offers no Edit without an edit handler', () => {
+    const { container } = render(DraftCard, {
+      draft: draft(),
+      onApprove: () => true,
+      onDiscard: () => true,
+      placement: 'page',
+    });
+    expect(buttonNamed(container, 'Send')).toBeDefined();
+    expect(buttonNamed(container, 'Discard')).toBeDefined();
+    expect(buttonNamed(container, 'Edit')).toBeUndefined();
+  });
+
+  it('shows a long body whole, with no expander', () => {
+    const long = 'word '.repeat(400);
+    const { container } = mount(draft({ body: long }), { placement: 'page' });
+    expect(container.querySelector('.draft-body')?.textContent).toBe(long);
+    expect(buttonNamed(container, 'Show the whole message')).toBeUndefined();
+  });
+});
+
+describe('an HTML draft with its readable text', () => {
+  const html = '<p>Hi</p><img src="https://t.example/o.gif">';
+
+  it('shows the text, the addresses as text and the source behind a disclosure', () => {
+    const { container } = mount(
+      draft({ html: true, body: html, text: 'Hi', urls: ['https://t.example/o.gif'] }),
+    );
+    expect(container.querySelector('.draft-body')?.textContent).toBe('Hi');
+    expect(container.querySelector('.draft-urls li')?.textContent).toBe('https://t.example/o.gif');
+    expect(container.querySelector('.draft-urls a')).toBeNull();
+    expect(container.querySelector('details .draft-source')?.textContent).toBe(html);
+    expect(container.querySelector('img[src="https://t.example/o.gif"]')).toBeNull();
+  });
+
+  it('says so when the HTML reaches nothing', () => {
+    const { container } = mount(draft({ html: true, body: '<p>Hi</p>', text: 'Hi', urls: [] }));
+    expect(container.querySelector('.draft-urls')?.textContent).toContain('None.');
+  });
+
+  it('keeps the chat card as it was: an HTML draft without text shows its source', () => {
+    const { container } = mount(draft({ html: true, body: html }));
+    expect(container.querySelector('.draft-body')?.textContent).toBe(html);
+    expect(container.querySelector('.draft-urls')).toBeNull();
+  });
+});

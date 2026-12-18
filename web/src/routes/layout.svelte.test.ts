@@ -427,7 +427,7 @@ describe('the setup route', () => {
   // render it bare and ask nothing first (web first-run setup, stage 6).
   const setupChild = createRawSnippet(() => ({ render: () => '<p>setup page</p>' }));
 
-  it.each(['/setup', '/setup/', '/setup/?step=model'])(
+  it.each(['/setup', '/setup/', '/setup/?step=model', '/secret?token=abc', '/secret/'])(
     'renders %s bare, with no identity request and no shell',
     async (path) => {
       page.url = new URL(`http://localhost${path}`);
@@ -445,15 +445,18 @@ describe('the setup route', () => {
     },
   );
 
-  it('still gates a route that merely starts with the same letters', async () => {
-    page.url = new URL('http://localhost/setupx/');
-    getMe.mockResolvedValue(person());
+  it.each(['/setupx/', '/secrets/'])(
+    'still gates %s, which merely starts with the same letters',
+    async (path) => {
+      page.url = new URL(`http://localhost${path}`);
+      getMe.mockResolvedValue(person());
 
-    render(Layout, { children: setupChild });
+      render(Layout, { children: setupChild });
 
-    expect(await screen.findByText('Alice')).toBeInTheDocument();
-    expect(getMe).toHaveBeenCalled();
-  });
+      expect(await screen.findByText('Alice')).toBeInTheDocument();
+      expect(getMe).toHaveBeenCalled();
+    },
+  );
 });
 
 it.each([true, false, undefined])(

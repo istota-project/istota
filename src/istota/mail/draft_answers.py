@@ -1,9 +1,13 @@
 """Answering a held outbound draft away from its card: the review link and the notice.
 
-The review page (`webui/app.py`, the ``draft_review`` secret link) shows a
-draft and posts back the digest of what it showed. The POST sends or discards
-only when the draft still digests the same, so an edit between the page load
-and the press refuses rather than sending text the user never read.
+The review page (the ``draft_review`` secret link: the signed-out route
+``web/src/routes/(public)/secret``, served at the link's own address, over
+``/istota/public/api/draft-review`` in `webui/app.py`) shows a draft and posts back the digest of what it showed. The
+POST sends or discards only when the draft still digests the same, so an edit
+between the page load and the press refuses rather than sending text the user
+never read. For an HTML draft the page also lists every address the HTML loads
+or links to (`linked_urls`), since its readable text drops an image or a link
+with no text, which is where a beacon planted in a stranger's mail would sit.
 
 The hold notice (`record_notice`, written by `scheduler._write_draft_notices`
 after a task's answer is delivered) is the daemon's own message in a private
@@ -44,15 +48,112 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from html.parser import HTMLParser
 
 from istota import db
 from istota.mail.drafts import review_digest  # noqa: F401 - re-exported; the page imports it here
 
 logger = logging.getLogger(__name__)
+
+#: How many addresses `linked_urls` returns, and how much of each it keeps.
+LINKED_URLS_MAX = 100
+LINKED_URL_CHARS = 2048
+# Attributes whose value is one address a mail client may fetch or open.
+_URL_ATTRIBUTES = frozenset({"href", "src", "poster", "background", "action", "formaction",
+                             "data", "cite", "longdesc", "lowsrc", "dynsrc"})
+_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)""", re.I)
+_CSS_IMPORT = re.compile(r"""@import\s+(?:"([^"]*)"|'([^']*)')""", re.I)
+_REFRESH_URL = re.compile(r"url\s*=\s*['\"]?([^'\"\s;]+)", re.I)
+
+
+class _UrlCollector(HTMLParser):
+    """Every address in an HTML document, in order, as written.
+
+    Not `briefings/sources/_html.html_to_markdown`'s link pass, which drops a
+    link with no text, a non-http address and anything that looks like an
+    unsubscribe: exactly what this list exists to show.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[str] = []
+        self._in_style = False
+
+    def handle_starttag(self, tag, attrs):
+        refresh = tag == "meta" and any(
+            name == "http-equiv" and (value or "").strip().lower() == "refresh" for name, value in attrs)
+        for name, value in attrs:
+            if value is None:
+                continue
+            if name in _URL_ATTRIBUTES:
+                self.found.append(value)
+            elif name in ("srcset", "imagesrcset"):
+                for candidate in value.split(","):
+                    self.found.extend(candidate.split()[:1])
+            elif name == "style":
+                self._css(value)
+            elif name == "content" and refresh:
+                self.found.extend(_REFRESH_URL.findall(value))
+        if tag == "style":
+            self._in_style = True
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag == "style":
+            self._in_style = False
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self._in_style = False
+
+    def handle_data(self, data):
+        if self._in_style:
+            self._css(data)
+
+    def _css(self, text: str) -> None:
+        for pattern in (_CSS_URL, _CSS_IMPORT):
+            for groups in pattern.findall(text):
+                self.found.append(next((g for g in groups if g), ""))
+
+
+def linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> list[str]:
+    """Every address an HTML mail loads or links to, de-duplicated, in order.
+
+    Attributes (``href``, ``src``, ``srcset``, ``poster``, ``background``,
+    ``action`` and the rest of `_URL_ATTRIBUTES`), a meta refresh, and ``url()``
+    and ``@import`` in a ``style`` attribute or a ``<style>`` block. A value
+    that is only a ``#fragment`` is left out, and so are ``data:`` and ``cid:``,
+    which are inside the mail rather than somewhere it reaches. Each address is
+    kept as written, cut at `LINKED_URL_CHARS`; at most ``limit`` are returned.
+    """
+    collector = _UrlCollector()
+    try:
+        collector.feed(html)
+        collector.close()
+    except Exception:
+        # What was read before the failure is still listed.
+        logger.warning("linked_urls: the HTML could not be read to the end")
+    seen: set[str] = set()
+    urls: list[str] = []
+    for raw in collector.found:
+        url = raw.strip()
+        lowered = url.lower()
+        if not url or url.startswith("#") or lowered.startswith(("data:", "cid:")):
+            continue
+        url = url[:LINKED_URL_CHARS]
+        if url in seen:
+            continue
+        seen.add(url)
+        urls.append(url)
+        if len(urls) >= limit:
+            break
+    return urls
+
 
 #: How much of a subject a notice line shows.
 NOTICE_SUBJECT_CHARS = 120

@@ -7667,6 +7667,70 @@ function mockSetupErrors(step: string): { field: string; message: string }[] {
   return errors;
 }
 
+// ---- The held-mail review link (`routes/(public)/secret`) ----------------
+// Two seeded links: open `/istota/secret?token=mock-draft-plain` and
+// `/istota/secret?token=mock-draft-html`. An answer spends the link for the
+// life of the dev server, as the real one does; restart it to answer again.
+// `mock-draft-gone` shows the dead link.
+const MOCK_DRAFT_REVIEWS: Record<string, Record<string, unknown>> = {
+  'mock-draft-plain': {
+    from: 'Istota (istota@example.com)',
+    to: ['dana.reyes@example.org'],
+    cc: ['sam.okafor@example.org'],
+    bcc: ['records@example.net', 'assistant@example.net'],
+    subject: 'Re: Thursday planning session',
+    hold_reason: 'untrusted_recipient',
+    html: false,
+    body:
+      'Hi Dana,\n\nThursday at two works. I have attached the agenda from last time so we can ' +
+      'pick up where we left off.\n\nSee you then,\nAlex',
+    text: null,
+    urls: [],
+    attachments: ['agenda.pdf'],
+    digest: 'mock-digest-plain',
+  },
+  'mock-draft-html': {
+    from: 'Work (alex@example.com)',
+    to: ['newsletter-replies@example.org'],
+    cc: [],
+    bcc: [],
+    subject: 'Your subscription',
+    hold_reason: 'all_mode',
+    html: true,
+    body:
+      '<p>Thanks for writing. Your account is <b>active</b>.</p>\n' +
+      '<p>Read the <a href="https://example.org/terms">updated terms</a>.</p>\n' +
+      '<img src="https://track.example.net/open.gif?id=8c1f&amp;u=alex" width="1" height="1" alt="">',
+    text: 'Thanks for writing. Your account is **active**.\n\nRead the [updated terms](https://example.org/terms).',
+    urls: ['https://example.org/terms', 'https://track.example.net/open.gif?id=8c1f&u=alex'],
+    attachments: [],
+    digest: 'mock-digest-html',
+  },
+};
+const mockDraftReviewAnswers = new Map<string, string>();
+
+const draftReviewHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/draft-review')) return undefined;
+  const common = { bot_name: 'Istota' };
+  if (method === 'GET') {
+    const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+    const draft = MOCK_DRAFT_REVIEWS[token];
+    const view = { ...common, mark: null, csrf: 'mock-csrf' };
+    if (!draft || mockDraftReviewAnswers.has(token))
+      return { __status: 404, state: 'dead', ...view };
+    return { state: 'pending', ...view, draft, expires: 'Sat 19 Dec, 10:59' };
+  }
+  if (method !== 'POST') return undefined;
+  const { token, action, digest } = (body ?? {}) as Record<string, string>;
+  const draft = MOCK_DRAFT_REVIEWS[token];
+  if (!draft || mockDraftReviewAnswers.has(token))
+    return { __status: 404, state: 'dead', ...common };
+  if (digest !== draft.digest) return { __status: 409, state: 'changed', ...common };
+  const state = action === 'discard' ? 'discarded' : 'sent';
+  mockDraftReviewAnswers.set(token, state);
+  return { state, ...common };
+};
+
 const setupHandler: MockHandler = ({ url, method, body }) => {
   if (!url.startsWith('/istota/api/setup/')) return undefined;
   const route = url.slice('/istota/api/setup'.length).split('?')[0];
@@ -10130,6 +10194,7 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
 
 const handlers: MockHandler[] = [
   setupHandler,
+  draftReviewHandler,
   workspaceHandler,
   searchHandler,
   ({ url, method, body }) => mockWalletRoutes(url, method, body),
@@ -22262,7 +22327,11 @@ export function mockApi(): Plugin {
       server.middlewares.use((req, res, next) => {
         // Money's routes live under /istota/api/money, already covered by the
         // /istota/api/ prefix — kept explicit so the intent survives a refactor.
-        if (!req.url?.startsWith('/istota/api/') && !req.url?.startsWith('/istota/money/api/'))
+        if (
+          !req.url?.startsWith('/istota/api/') &&
+          !req.url?.startsWith('/istota/money/api/') &&
+          !req.url?.startsWith('/istota/public/api/')
+        )
           return next();
 
         const method = req.method ?? 'GET';

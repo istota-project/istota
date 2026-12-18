@@ -5197,6 +5197,10 @@ export interface OutboundDraft {
   subject?: string;
   body?: string;
   html?: boolean;
+  /** An HTML draft's readable text: the review page's view carries it, chat's does not. */
+  text?: string | null;
+  /** Every address an HTML draft loads or links to, beside `text`. */
+  urls?: string[];
   to?: string[];
   cc?: string[];
   bcc?: string[];

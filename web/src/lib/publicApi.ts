@@ -1,0 +1,139 @@
+/**
+ * The signed-out pages' JSON calls: the web half of `webui/public_api.py`.
+ *
+ * Every call goes to `${base}/public/api/…`, outside `/api/`, and never through
+ * `apiFetch`, since there is no session to lose: a 401 here would mean nothing.
+ * Every answer is `{state, …}`, a fixed code the page words itself; nothing
+ * the server says is shown as text. A GET hands out `csrf`, which the page's
+ * POST sends back in `X-CSRF-Token`, with the session cookie the same GET set.
+ *
+ * Nothing throws. A request that never reached the server is `unreachable`
+ * with status 0; an answer that is not the shape is `error`.
+ */
+import { base } from '$app/paths';
+import type { OutboundDraft } from '$lib/api';
+
+/** What every signed-out answer carries beside its own fields. */
+export interface PublicAnswer {
+  state: string;
+  /** The HTTP status, or 0 when the request never got an answer. */
+  status: number;
+  bot_name?: string;
+  /** A GET's: the bot icon as a `data:` URI, or null for the sigil. */
+  mark?: string | null;
+  /** A GET's: what the page's POST sends back. */
+  csrf?: string;
+}
+
+async function call<T extends object>(path: string, init: RequestInit): Promise<PublicAnswer & T> {
+  let resp: Response;
+  try {
+    resp = await fetch(`${base}/public/api${path}`, {
+      ...init,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    });
+  } catch {
+    return { state: 'unreachable', status: 0 } as PublicAnswer & T;
+  }
+  let payload: unknown = null;
+  try {
+    payload = await resp.json();
+  } catch {
+    payload = null;
+  }
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    typeof (payload as PublicAnswer).state !== 'string'
+  ) {
+    return { state: 'error', status: resp.status } as PublicAnswer & T;
+  }
+  return { ...(payload as T), status: resp.status } as PublicAnswer & T;
+}
+
+/** A signed-out GET; `params` go in the query, which nginx keeps out of its log. */
+export function publicGet<T extends object>(
+  path: string,
+  params: Record<string, string>,
+): Promise<PublicAnswer & T> {
+  return call<T>(`${path}?${new URLSearchParams(params)}`, { method: 'GET' });
+}
+
+/** A signed-out POST of a JSON body, with the CSRF token the page's GET handed out. */
+export function publicPost<T extends object>(
+  path: string,
+  body: Record<string, string>,
+  csrf: string,
+): Promise<PublicAnswer & T> {
+  return call<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+    body: JSON.stringify(body),
+  });
+}
+
+// ---- The held-mail review link ---------------------------------------------
+
+/** A held draft as the review page reads it: raw values, rendered as text. */
+export interface DraftReview {
+  from: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  hold_reason: string;
+  html: boolean;
+  /** The stored body: for an HTML draft, its source. What is sent. */
+  body: string;
+  /** An HTML draft's readable text; null for plain text. */
+  text: string | null;
+  /** Every address an HTML draft loads or links to. */
+  urls: string[];
+  attachments: string[];
+  digest: string;
+}
+
+/**
+ * `pending` (with `draft` and `expires`), `resolved`, `dead`, `other_account`;
+ * after an answer also `sent`, `discarded`, `changed`, `changed_while_sending`,
+ * `send_failed`, `sent_unrecorded`; and the convention's own `forbidden`,
+ * `expired`, `invalid_request`, `error` and `unreachable`.
+ */
+export interface DraftReviewAnswer {
+  draft?: DraftReview;
+  expires?: string;
+}
+
+export function getDraftReview(token: string): Promise<PublicAnswer & DraftReviewAnswer> {
+  return publicGet<DraftReviewAnswer>('/draft-review', { token });
+}
+
+export function answerDraftReview(
+  token: string,
+  action: 'send' | 'discard',
+  digest: string,
+  csrf: string,
+): Promise<PublicAnswer> {
+  return publicPost<object>('/draft-review', { token, action, digest }, csrf);
+}
+
+/** The review's draft in the shape `DraftCard` takes. */
+export function draftCardShape(draft: DraftReview): OutboundDraft {
+  return {
+    id: 0,
+    status: 'pending',
+    from_line: draft.from,
+    to: draft.to,
+    cc: draft.cc,
+    bcc: draft.bcc,
+    subject: draft.subject,
+    hold_reason: draft.hold_reason,
+    html: draft.html,
+    body: draft.body,
+    text: draft.text,
+    urls: draft.urls,
+    attachments: draft.attachments,
+  };
+}

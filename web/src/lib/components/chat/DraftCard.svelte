@@ -19,7 +19,17 @@
    * body is the thing they came for. `banner` is the page's own list above the
    * transcript, which is pinned chrome carrying drafts whose turn is not on
    * screen — there the card is competing with the transcript for the top of the
-   * pane, so it previews a line or two and expands on request.
+   * pane, so it previews a line or two and expands on request. `page` is the
+   * signed-out review page a held-mail link opens (`routes/public/review`):
+   * the card is the page, so the body is never collapsed and the buttons are
+   * full size. That page passes no `onEdit`, and a card without one offers no
+   * Edit.
+   *
+   * An HTML draft that arrives with its readable `text` (the review page's
+   * does; the chat's carries none) shows that text first, then every address
+   * the HTML loads or links to, then the source behind a disclosure: the text
+   * drops an image or a link with no text, which is where a beacon planted in
+   * a stranger's mail would sit.
    *
    * Three shapes, checked in this order, because the later ones assume content
    * the earlier ones do not have:
@@ -40,7 +50,7 @@
    * thread. Rendering any of it as markup is the injection this whole feature
    * exists to make harder, not easier.
    */
-  import { Icon, Button } from '@minot/ui';
+  import { Icon, Button, Disclosure } from '@minot/ui';
   import { Mail } from '@lucide/svelte';
   import type { OutboundDraft } from '$lib/api';
 
@@ -55,11 +65,12 @@
     draft: OutboundDraft;
     onApprove: (id: number) => Promise<boolean> | boolean;
     onDiscard: (id: number) => Promise<boolean> | boolean;
-    onEdit: (id: number, body: string) => Promise<boolean> | boolean;
+    /** Absent: no Edit button. */
+    onEdit?: (id: number, body: string) => Promise<boolean> | boolean;
     /** A stub arrived on the stream; ask for the full set. */
     onNeedsFullRow?: () => void;
     /** Which slot this card is in. See the module comment. */
-    placement?: 'turn' | 'banner';
+    placement?: 'turn' | 'banner' | 'page';
   } = $props();
 
   let busy = $state(false);
@@ -73,11 +84,17 @@
   const body = $derived(draft.body ?? '');
   const recipients = $derived([...(draft.to ?? []), ...(draft.cc ?? []), ...(draft.bcc ?? [])]);
   const actions = $derived(draft.actions_taken ?? []);
+  const page = $derived(placement === 'page');
+  const buttonSize = $derived(page ? 'md' : 'sm');
+  // The HTML draft's reading aids. The source stays what Send and Edit use.
+  const readable = $derived(draft.html === true && typeof draft.text === 'string');
+  const urls = $derived(draft.urls ?? []);
+  const reading = $derived(readable ? (draft.text ?? '') : body);
   // Long bodies collapse to a readable preview with expand-in-place. The cut is
   // on the rendered text, never on what gets sent — `onEdit` posts `editBody`,
   // which is seeded from the full `body`.
   const PREVIEW_CHARS = 700;
-  const longBody = $derived(body.length > PREVIEW_CHARS);
+  const longBody = $derived(!page && reading.length > PREVIEW_CHARS);
   // The ellipsis is folded in here rather than written beside the interpolation
   // in the markup: the block is `white-space: pre-wrap`, so a second expression
   // beside it lets the formatter break the line and turn its indentation into
@@ -87,11 +104,11 @@
   // whose whole claim is that what you read is what is sent, a replacement
   // character reads as the message itself being damaged.
   const preview = $derived(
-    /[\uD800-\uDBFF]$/.test(body.slice(0, PREVIEW_CHARS))
-      ? body.slice(0, PREVIEW_CHARS - 1)
-      : body.slice(0, PREVIEW_CHARS),
+    /[\uD800-\uDBFF]$/.test(reading.slice(0, PREVIEW_CHARS))
+      ? reading.slice(0, PREVIEW_CHARS - 1)
+      : reading.slice(0, PREVIEW_CHARS),
   );
-  const shownBody = $derived(expanded || !longBody ? body : `${preview}…`);
+  const shownBody = $derived(expanded || !longBody ? reading : `${preview}…`);
 
   // ---- The banner's compact form ------------------------------------------
   // Shortening the preview was not enough on its own: a body carrying a blank
@@ -166,7 +183,7 @@
   async function saveEdit() {
     const next = editBody;
     await run(async () => {
-      const ok = await onEdit(draft.id, next);
+      const ok = onEdit ? await onEdit(draft.id, next) : false;
       if (ok) editing = false;
       return ok;
     });
@@ -225,7 +242,9 @@
         disabled={busy}
         onclick={() => run(() => onApprove(draft.id))}>Send</Button
       >
-      <Button variant="secondary" size="sm" disabled={busy} onclick={startEdit}>Edit</Button>
+      {#if onEdit}
+        <Button variant="secondary" size="sm" disabled={busy} onclick={startEdit}>Edit</Button>
+      {/if}
       <Button
         variant="secondary"
         size="sm"
@@ -255,7 +274,15 @@
         <dd>{draft.from_line}</dd>
       {/if}
       <dt>To</dt>
-      <dd>{recipients.join(', ') || '(none)'}</dd>
+      <dd>{(draft.to ?? []).join(', ') || '(none)'}</dd>
+      {#if draft.cc?.length}
+        <dt>Cc</dt>
+        <dd>{draft.cc.join(', ')}</dd>
+      {/if}
+      {#if draft.bcc?.length}
+        <dt>Bcc</dt>
+        <dd>{draft.bcc.join(', ')}</dd>
+      {/if}
       <dt>Subject</dt>
       <dd>{draft.subject || '(no subject)'}</dd>
       {#if draft.attachments?.length}
@@ -282,11 +309,38 @@
         >
       </div>
     {:else}
+      {#if readable}
+        <p class="caption">The email is HTML. Its text is below, then the source.</p>
+      {/if}
       <div class="draft-body">{shownBody}</div>
       {#if longBody}
         <button class="draft-more link-action" type="button" onclick={() => (expanded = !expanded)}>
           {expanded ? 'Show less' : 'Show the whole message'}
         </button>
+      {/if}
+
+      {#if readable}
+        <!-- Text nodes, never links: opening one is what a tracking address
+             is waiting for. -->
+        <div class="draft-urls">
+          <span class="micro-label">Addresses this email loads or links to</span>
+          {#if urls.length}
+            <p class="caption">
+              An image here is fetched when the email is opened, which can tell its sender it was
+              read.
+            </p>
+            <ul class="list-reset">
+              {#each urls as url, i (i)}
+                <li class="mono">{url}</li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="caption">None.</p>
+          {/if}
+        </div>
+        <Disclosure summary="HTML source">
+          <div class="draft-body draft-source mono">{body}</div>
+        </Disclosure>
       {/if}
 
       {#if actions.length > 0}
@@ -308,14 +362,18 @@
       <div class="draft-actions">
         <Button
           variant="primary"
-          size="sm"
+          size={buttonSize}
           disabled={busy}
           onclick={() => run(() => onApprove(draft.id))}>Send</Button
         >
-        <Button variant="secondary" size="sm" disabled={busy} onclick={startEdit}>Edit</Button>
+        {#if onEdit}
+          <Button variant="secondary" size={buttonSize} disabled={busy} onclick={startEdit}
+            >Edit</Button
+          >
+        {/if}
         <Button
           variant="secondary"
-          size="sm"
+          size={buttonSize}
           disabled={busy}
           onclick={() => run(() => onDiscard(draft.id))}>Discard</Button
         >
@@ -420,6 +478,19 @@
     background: var(--surface-raised);
     border-radius: var(--radius-sm);
     padding: var(--space-2);
+  }
+  .draft-source {
+    font-size: var(--text-xs);
+  }
+  .draft-urls {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .draft-urls li {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
   }
   .draft-edit {
     width: 100%;

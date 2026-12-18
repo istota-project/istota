@@ -95,20 +95,22 @@ def expiry(stored: str) -> datetime:
     return datetime.strptime(stored, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=timezone.utc)
 
 
-def local_clock(config, user_id: str, when: datetime) -> str:
+def local_clock(config, user_id: str, when: datetime, *, with_date: bool = False) -> str:
     """``when`` as the user's wall-clock time, or UTC said as such when they chose no zone.
 
     The delivered message and the form both say the expiry this way, so the
-    two never disagree.
+    two never disagree. ``with_date`` adds the day, for a link that outlives
+    the day it was sent ("Sat 19 Dec, 10:59").
     """
     from zoneinfo import ZoneInfo
 
     from istota.lib.timezones import is_valid_timezone
 
     name = config.resolve_user_timezone(user_id, default="")
-    if not name or not is_valid_timezone(name):
-        return when.strftime("%H:%M UTC")
-    return when.astimezone(ZoneInfo(name)).strftime("%H:%M")
+    zoned = name and is_valid_timezone(name)
+    local = when.astimezone(ZoneInfo(name)) if zoned else when
+    text = f"{local:%a} {local.day} {local:%b}, {local:%H:%M}" if with_date else f"{local:%H:%M}"
+    return text if zoned else f"{text} UTC"
 
 
 def _digest(token: str) -> str:

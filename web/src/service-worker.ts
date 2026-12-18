@@ -39,6 +39,7 @@
  * collide when they meet. What is declared below is only what this file uses.
  */
 import { base, build, files, prerendered, version } from '$service-worker';
+import { isPublicPage } from '$lib/publicPages';
 
 interface ExtendableEventLike {
   waitUntil(promise: Promise<unknown>): void;
@@ -105,7 +106,16 @@ const ESSENTIAL_URLS: string[] = [
  * without them the bundle is cached and unreachable, because the request that
  * fails is the one for the page.
  */
-export const PRECACHE_URLS: string[] = [...new Set([...ESSENTIAL_URLS, ...prerendered])];
+export const PRECACHE_URLS: string[] = [...new Set([...ESSENTIAL_URLS, ...cachedDocuments()])];
+
+/**
+ * The prerendered documents the worker keeps: all but the signed-out pages.
+ * Their address carries a one-use token and the server answers it `no-store`
+ * (`webui/public_api.py`), so no copy of one belongs in a cache.
+ */
+function cachedDocuments(): string[] {
+  return prerendered.filter((url) => !isPublicPage(url.replace(/\.html$/, ''), base));
+}
 
 const PRECACHED = new Set(PRECACHE_URLS);
 
@@ -140,6 +150,11 @@ export function routeFor(request: RoutableRequest, origin: string): Strategy {
 
   if (request.headers.get('accept')?.includes('text/event-stream')) return 'passthrough';
   if (url.pathname.startsWith(`${base}/api/`)) return 'passthrough';
+  // A signed-out page and its JSON calls carry a one-use token and are
+  // answered `no-store`; the worker neither caches nor answers either.
+  if (isPublicPage(url.pathname, base) || url.pathname.startsWith(`${base}/public/`)) {
+    return 'passthrough';
+  }
 
   // Content-hashed, so a cache hit is by construction the right bytes.
   if (url.pathname.startsWith(`${base}/_app/immutable/`)) return 'cache-first';
@@ -302,7 +317,7 @@ sw.addEventListener('install', (event) => {
       // of them, one per route, and a deployment that answers one of them
       // differently — a redirect rule, a route added since the last deploy —
       // must cost that route's offline boot rather than the feature.
-      await Promise.allSettled(prerendered.map((url) => cache.add(url)));
+      await Promise.allSettled(cachedDocuments().map((url) => cache.add(url)));
     })(),
   );
 });
