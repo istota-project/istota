@@ -231,6 +231,114 @@ class TestTheGateFailsClosed:
         assert smtp == []
 
 
+THREAD = "rm_thread_one"
+SECOND_STRANGER = "another@example.invalid"
+
+
+def _grant(config, address=STRANGER, *, days_ago=0, thread=THREAD):
+    from datetime import datetime, timedelta, timezone
+
+    from istota.mail import thread_grants
+
+    with db.get_db(config.db_path) as conn:
+        thread_grants.grant(
+            conn, user_id=USER, thread_key=thread, address=address,
+            source="draft_release", task_id=None,
+            now=datetime.now(timezone.utc) - timedelta(days=days_ago),
+        )
+
+
+def _grant_row(config, address=STRANGER, *, thread=THREAD):
+    with db.get_db(config.db_path) as conn:
+        return conn.execute(
+            "SELECT granted_at, last_used_at FROM email_thread_grants "
+            "WHERE user_id = ? AND thread_key = ? AND address = ?",
+            (USER, thread, address),
+        ).fetchone()
+
+
+class TestThreadGrants:
+    """`deliver` reads grants through `thread_key` and touches them after a send."""
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        db.init_db(tmp_path / "test.db")
+        return _config(tmp_path, floor="outside_threads")
+
+    def test_a_live_grant_on_the_thread_sends_and_is_touched(self, config, smtp):
+        _grant(config, days_ago=3)
+        result = _deliver(config, STRANGER, thread_key=THREAD)
+        assert isinstance(result, Sent)
+        assert [to for _, to in smtp] == [[STRANGER]]
+        row = _grant_row(config)
+        assert row["last_used_at"] is not None
+        assert row["last_used_at"] > row["granted_at"]
+
+    def test_without_the_thread_the_grant_does_not_clear(self, config, smtp):
+        _grant(config)
+        result = _deliver(config, STRANGER)
+        assert isinstance(result, Held)
+        assert result.reason == HOLD_UNTRUSTED
+        assert smtp == []
+        assert _grant_row(config)["last_used_at"] is None
+
+    def test_a_hold_names_only_the_ungranted_recipient(self, config, smtp):
+        _grant(config)
+        mail = OutboundMail(to=(STRANGER,), cc=(SECOND_STRANGER, TRUSTED), body="x")
+        result = _deliver(config, mail=mail, thread_key=THREAD)
+        assert isinstance(result, Held)
+        assert result.held_recipients == (SECOND_STRANGER,)
+        assert smtp == []
+        assert _grant_row(config)["last_used_at"] is None
+
+    def test_a_lapsed_grant_holds_and_is_not_touched(self, config, smtp):
+        _grant(config, days_ago=31)
+        result = _deliver(config, STRANGER, thread_key=THREAD)
+        assert isinstance(result, Held)
+        assert _grant_row(config)["last_used_at"] is None
+
+    def test_an_approved_send_on_the_thread_touches_every_recipient(self, config, smtp):
+        _grant(config, days_ago=3)
+        _grant(config, SECOND_STRANGER, days_ago=3)
+        mail = OutboundMail(to=(STRANGER,), bcc=(SECOND_STRANGER,), body="x")
+        assert isinstance(_deliver(config, mail=mail, origin="approved", thread_key=THREAD), Sent)
+        assert _grant_row(config)["last_used_at"] is not None
+        assert _grant_row(config, SECOND_STRANGER)["last_used_at"] is not None
+
+    def test_a_send_with_no_thread_touches_nothing(self, config, smtp):
+        _grant(config, days_ago=3)
+        assert isinstance(_deliver(config, STRANGER, origin="approved"), Sent)
+        assert _grant_row(config)["last_used_at"] is None
+
+    def test_a_failed_touch_is_logged_and_the_send_stands(self, config, smtp, monkeypatch, caplog):
+        _grant(config)
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr("istota.mail.thread_grants.touch", broken)
+        with caplog.at_level(logging.WARNING, logger="istota.mail.send"):
+            result = _deliver(config, STRANGER, thread_key=THREAD)
+        assert isinstance(result, Sent)
+        assert len(smtp) == 1
+        assert "could not refresh" in caplog.text
+        assert STRANGER not in caplog.text
+
+    def test_a_grant_read_that_fails_refuses(self, config, smtp):
+        with db.get_db(config.db_path) as conn:
+            conn.execute("DROP TABLE email_thread_grants")
+        result = _deliver(config, STRANGER, thread_key=THREAD)
+        assert isinstance(result, Refused)
+        assert result.reason == "gate_unavailable"
+        assert smtp == []
+
+    def test_untrusted_ignores_the_grant(self, tmp_path, smtp):
+        db.init_db(tmp_path / "test.db")
+        config = _config(tmp_path, floor="untrusted")
+        _grant(config)
+        assert isinstance(_deliver(config, STRANGER, thread_key=THREAD), Held)
+
+
 class TestHeldAttachments:
     """The root is the one `drafts.release` confines to, read from config.
 

@@ -236,7 +236,12 @@ def deliver(
     ``on_hold="refuse"`` answers a hold with ``Refused("held")`` and writes
     nothing. ``conn`` is used for the gate and the draft when given (and
     committed after a hold); otherwise one is opened, and only when the policy
-    is not ``off``. ``thread_key`` is accepted and not read yet.
+    is not ``off``.
+
+    ``thread_key`` names the thread the mail is sent on (a thread room's
+    token), or None. Under ``outside_threads`` the gate clears a recipient
+    holding a live grant on it, and after a send every recipient's live grant
+    there is refreshed, on a connection of its own (:func:`_touch_grants`).
 
     A backend's exception propagates unchanged.
     """
@@ -254,7 +259,7 @@ def deliver(
         stopped = _gate(
             config, user_id=user_id, sender=sender, mail=mail, limited=limited,
             task_id=task_id, room_token=room_token, origin_target=origin_target,
-            on_hold=on_hold, conn=conn,
+            thread_key=thread_key, on_hold=on_hold, conn=conn,
         )
         if stopped is not None:
             return stopped
@@ -264,7 +269,33 @@ def deliver(
             "mail.send system caller=%s recipients=%d", system_caller, count,
         )
 
-    return backend(config, sender, mail)
+    sent = backend(config, sender, mail)
+    if thread_key:
+        _touch_grants(config, user_id=user_id, thread_key=thread_key, mail=mail)
+    return sent
+
+
+def _touch_grants(config: "Config", *, user_id: str, thread_key: str, mail: OutboundMail) -> None:
+    """Refresh the live grants of everyone the mail went to on ``thread_key``.
+
+    The mail has gone, so nothing here may raise. A missed refresh shortens a
+    grant, which fails toward a hold. Its own connection, after the gate's
+    (or the caller's) has done its work, so the write is one short transaction.
+    """
+    from istota import db
+    from istota.mail import thread_grants
+
+    addresses = [addr for _, addr in getaddresses([*mail.to, *mail.cc, *mail.bcc])]
+    try:
+        with db.get_db(config.db_path) as conn:
+            thread_grants.touch(
+                conn, config, user_id=user_id, thread_key=thread_key, addresses=addresses,
+            )
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning(
+            "mail.send: sent for user %s, but could not refresh the thread's "
+            "grants (%s)", user_id, type(e).__name__,
+        )
 
 
 def _gate(
@@ -277,6 +308,7 @@ def _gate(
     task_id: int | None,
     room_token: str | None,
     origin_target: str | None,
+    thread_key: str | None,
     on_hold: str,
     conn: "sqlite3.Connection | None",
 ) -> Held | Refused | None:
@@ -311,7 +343,7 @@ def _gate(
     kwargs = dict(
         user_id=user_id, sender=sender, mail=mail, entries=entries,
         limited=limited, task_id=task_id, room_token=room_token,
-        origin_target=origin_target, on_hold=on_hold,
+        origin_target=origin_target, thread_key=thread_key, on_hold=on_hold,
     )
     try:
         if conn is not None:
@@ -350,13 +382,16 @@ def _check_and_hold(
     task_id: int | None,
     room_token: str | None,
     origin_target: str | None,
+    thread_key: str | None,
     on_hold: str,
 ) -> Held | Refused | None:
     from istota.mail import drafts
     from istota.mail.outbound_policy import recipients_require_hold
     from istota.notifications.resolvers import outbound_draft as draft_source
 
-    reason = recipients_require_hold(config, conn, user_id, entries, limited=limited)
+    reason = recipients_require_hold(
+        config, conn, user_id, entries, limited=limited, thread_key=thread_key,
+    )
     if reason is None:
         return None
     if on_hold == "refuse":
@@ -367,7 +402,9 @@ def _check_and_hold(
     held = tuple(
         e for e in entries
         if isinstance(e, str)
-        and recipients_require_hold(config, conn, user_id, [e], limited=limited)
+        and recipients_require_hold(
+            config, conn, user_id, [e], limited=limited, thread_key=thread_key,
+        )
     )
 
     # A draft is released after this task is over, when its temp directory is

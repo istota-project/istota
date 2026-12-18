@@ -35,6 +35,17 @@ and in ``docs/features/email.md`` — rather than by carrying two lists that wou
 drift. This is the difference from the Layer A inversion above: here a human
 deliberately authorized the address, just by answering a differently-worded
 question. There, nobody authorized anything at all.
+
+**Thread grants under ``outside_threads`` are not Layer A either.** That level
+also clears a recipient holding a live grant on the thread the mail is sent on
+(:mod:`istota.mail.thread_grants`), and the one address the user named in the
+turn that asked for a fresh send. A grant is written only by a human act on
+that thread: the user dictating the mail (``own_send``), approving a held
+draft to it (``draft_release``), or answering yes to admit a newcomer
+(``inbound_admit``). Nothing writes one from observed mail, room membership or
+``sent_emails``, it covers one thread rather than every mail to the address,
+and it lapses when Istota has not mailed the address on that thread for
+``[email] thread_grant_idle_days``.
 """
 
 from __future__ import annotations
@@ -262,10 +273,18 @@ def recipients_require_hold(
     recipients: list[str],
     *,
     limited: bool | None = None,
+    thread_key: str | None = None,
+    own_send_address: str | None = None,
 ) -> str | None:
     """``None`` to send. Otherwise the ``hold_reason`` string.
 
     ``limited`` is :func:`effective_policy`'s.
+
+    Under ``outside_threads`` a recipient clears when it is trusted, when it
+    holds a live grant on ``thread_key``, or when it is ``own_send_address``
+    (the one address the user named for a fresh send). Every other level
+    ignores both. A hold there keeps the ``untrusted_recipient`` reason: the
+    recipient was not authorized, which is what that reason says.
 
     The single decision point — the skill and the tests both call this, and
     nothing reimplements the predicate.
@@ -329,6 +348,41 @@ def recipients_require_hold(
 
     # policy is "untrusted" or "outside_threads"
     for addr in addrs:
-        if not config.is_trusted_email_sender(user_id, addr, conn):
-            return HOLD_UNTRUSTED
+        if config.is_trusted_email_sender(user_id, addr, conn):
+            continue
+        if policy == "outside_threads" and _cleared_outside_trust(
+            config, conn, user_id, addr,
+            thread_key=thread_key, own_send_address=own_send_address,
+        ):
+            continue
+        return HOLD_UNTRUSTED
     return None
+
+
+def _cleared_outside_trust(
+    config: "Config",
+    conn: sqlite3.Connection,
+    user_id: str,
+    addr: str,
+    *,
+    thread_key: str | None,
+    own_send_address: str | None,
+) -> bool:
+    """Whether ``outside_threads`` clears an untrusted ``addr`` (lowercased).
+
+    ASCII only: ``_expand`` lowercases with ``str.lower`` and grants are keyed
+    on the thread room's ASCII-only fold, so for a non-ASCII address the two
+    disagree, and an address only trust can clear is the closed side. Raises
+    what the grant read raises, as the trusted-sender lookup does.
+    """
+    from istota.mail import thread_grants
+
+    if not addr.isascii():
+        return False
+    if own_send_address and thread_grants.address_key(own_send_address) == addr:
+        return True
+    if not thread_key:
+        return False
+    return thread_grants.is_live(
+        conn, config, user_id=user_id, thread_key=thread_key, address=addr,
+    )

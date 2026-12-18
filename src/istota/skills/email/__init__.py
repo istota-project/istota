@@ -3653,11 +3653,14 @@ def _outbound_gate(result) -> dict:
     return _gate_error(result.message)
 
 
-def _deliver_user_mail(sender, mail: OutboundMail):
+def _deliver_user_mail(sender, mail: OutboundMail, *, replying_to: "Email | None" = None):
     """Send ``mail`` through the seam as the user's own; ``Sent`` or an envelope.
 
     The envelope is a hold or a refusal, from :func:`_outbound_gate`. A
     backend's exception propagates, for `_exception_envelope` to classify.
+
+    ``replying_to`` is the mail a bot-box reply answers, whose thread is the
+    seam's ``thread_key`` (:func:`_thread_key`).
 
     The policy is read here once before the seam reads it again, so that `off`
     opens no database: the task context is looked up only when a hold could
@@ -3681,10 +3684,12 @@ def _deliver_user_mail(sender, mail: OutboundMail):
         return _gate_error(f"the configuration could not be loaded ({e})")
 
     limited = egress_limited()
-    task_id = room_token = origin_target = None
+    task_id = room_token = origin_target = thread_key = None
     try:
         if effective_policy(app_config, user_id, limited=limited) != "off":
             task_id, room_token, origin_target = _task_context(app_config, user_id)
+            if replying_to is not None:
+                thread_key = _thread_key(app_config, user_id, replying_to)
     except Exception as e:  # noqa: BLE001 — a gate that fails open is not a gate
         logger.warning("outbound gate: refusing to send: %s", e)
         return _gate_error(f"the approval check could not run ({e})")
@@ -3699,10 +3704,30 @@ def _deliver_user_mail(sender, mail: OutboundMail):
         task_id=task_id,
         room_token=room_token,
         origin_target=origin_target,
+        thread_key=thread_key,
     )
     if isinstance(result, mail_send.Sent):
         return result
     return _outbound_gate(result)
+
+
+def _thread_key(app_config, user_id: str, replying_to: "Email") -> str | None:
+    """The token of ``user_id``'s thread room a reply to ``replying_to`` is
+    sent on, or None.
+
+    Through the room binding alone (`threads._bound_room`): the stored-mail
+    lookup would also match mail the room merely recorded. A room another
+    user hosts is no thread of this user's. Read only when the policy can
+    hold, so under `off` a reply touches no grant: that fails toward a hold.
+    """
+    from ... import db
+    from ...transport.email import threads
+
+    with db.get_db(app_config.db_path) as conn:
+        room = threads._bound_room(conn, threads.thread_message_ids(replying_to))
+    if room is None or room.host != user_id:
+        return None
+    return room.token
 
 
 def _sender_for(account: Account):
@@ -3898,7 +3923,11 @@ def cmd_reply(args):
         references=references or None,
         gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
     )
-    result = _deliver_user_mail(_sender_for(account), mail)
+    # Thread grants are bot-box thread rooms'. A connected account's reply has
+    # no thread key, so only trust clears it under `outside_threads`.
+    result = _deliver_user_mail(
+        _sender_for(account), mail, replying_to=orig if account.is_bot else None,
+    )
     if isinstance(result, dict):
         return result
     message_id = result.message_id

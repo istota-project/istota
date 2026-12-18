@@ -327,6 +327,61 @@ class TestTheReplyIsAReplyAll:
         assert drafts[0]["room_token"] == _room_token(config)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("granted", "sends"), [((ALICE, BOB), True), ((ALICE,), False)],
+    )
+    async def test_under_outside_threads_the_thread_grants_decide(
+        self, config, db_path, granted, sends,
+    ):
+        """Hand-written grants on the thread room clear the reply-all; one
+        recipient without a grant holds the whole of it."""
+        from istota.mail import thread_grants
+
+        config.users[HOST].trusted_email_senders = []
+        config.email.outbound_approval_floor = "outside_threads"
+        task_ids = _start_thread(config)
+        token = _room_token(config)
+        with db.get_db(db_path) as conn:
+            task = db.get_task(conn, task_ids[0])
+            for address in granted:
+                thread_grants.grant(conn, user_id=HOST, thread_key=token, address=address,
+                                    source="draft_release", task_id=None)
+
+        with capture_sends(message_id="<out@test.com>") as sent:
+            ok = await deliver_email_result(config, task, _structured())
+
+        assert ok is True
+        grants = _rows(db_path, "SELECT address, last_used_at FROM email_thread_grants "
+                                "ORDER BY address")
+        drafts = _rows(db_path, "SELECT cc_addrs FROM outbound_drafts")
+        if sends:
+            assert sent.mail.cc == (ALICE, BOB)
+            assert drafts == []
+            assert all(g["last_used_at"] is not None for g in grants)
+        else:
+            assert len(sent) == 0
+            assert [json.loads(d["cc_addrs"]) for d in drafts] == [[ALICE, BOB]]
+            assert all(g["last_used_at"] is None for g in grants)
+
+    @pytest.mark.asyncio
+    async def test_a_grant_on_another_thread_does_not_clear(self, config, db_path):
+        from istota.mail import thread_grants
+
+        config.users[HOST].trusted_email_senders = []
+        config.email.outbound_approval_floor = "outside_threads"
+        task_ids = _start_thread(config)
+        with db.get_db(db_path) as conn:
+            task = db.get_task(conn, task_ids[0])
+            for address in (ALICE, BOB):
+                thread_grants.grant(conn, user_id=HOST, thread_key="rm_elsewhere",
+                                    address=address, source="draft_release", task_id=None)
+
+        with capture_sends() as sent:
+            assert await deliver_email_result(config, task, _structured()) is True
+        assert len(sent) == 0
+        assert len(_rows(db_path, "SELECT id FROM outbound_drafts")) == 1
+
+    @pytest.mark.asyncio
     async def test_a_single_correspondent_reply_is_unchanged(self, config, db_path):
         task_ids = _poll(config, sender=HOST_ADDR, to=(BOT,), message_id=ROOT)
         with db.get_db(db_path) as conn:
