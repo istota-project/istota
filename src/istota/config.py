@@ -571,7 +571,7 @@ class DevboxConfig:
 class ConversationConfig:
     enabled: bool = True
     lookback_count: int = 25
-    selection_model: str = "fast"  # role alias — resolves to HAIKU by default; operator-overridable
+    selection_model: str = "classifier"  # role alias: `fast` unless `[models.aliases] classifier` binds it
     selection_timeout: float = 30.0
     skip_selection_threshold: int = 3  # Include all messages if history ≤ this
     use_selection: bool = True  # If False, include all messages without LLM selection
@@ -620,7 +620,7 @@ class SpeechGateConfig:
     ack_reactions: dict[str, list[str]] = field(
         default_factory=lambda: {k: list(v) for k, v in DEFAULT_ACK_REACTIONS.items()}
     )
-    model: str = "fast"  # role alias, resolved per brain namespace; not a pin
+    model: str = "classifier"  # role alias, resolved per brain namespace; not a pin
     window_messages: int = 8  # transcript turns the classifier sees
     max_message_chars: int = 400  # per-turn cap inside the window
     # Covers a `claude` CLI cold start on a busy host: 4.4 to 7.6 s measured,
@@ -2578,7 +2578,7 @@ class MoneyModuleConfig:
     """
     autoclass_lookup: bool = True
     classifier: bool = True
-    classifier_model: str = "fast"
+    classifier_model: str = "classifier"
     classifier_timeout_seconds: float = 60.0
     classifier_max_rows: int = 400
     statement_conversion: bool = True

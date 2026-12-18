@@ -105,7 +105,7 @@ class TestTheClassifierThroughTheIngestPath:
 
         assert task_id is not None
         assert row == {"spoke": 1, "rung": "classifier",
-                       "reason": "answers the offer", "model": "fast"}
+                       "reason": "answers the offer", "model": "classifier"}
         assert scripted.lock_free == [True]
         prompt = scripted.prompts[0]
         # The stored turns, the bot's question flagged, and the turn being

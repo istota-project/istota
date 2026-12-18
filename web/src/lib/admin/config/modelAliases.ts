@@ -22,7 +22,7 @@ export const NAMESPACE_LABELS: Record<AliasNamespace, string> = {
 };
 
 /** The tiers every deployment has, shown even when the file overrides none. */
-export const TIERS = ['fast', 'general', 'smart'] as const;
+export const TIERS = ['fast', 'general', 'smart', 'classifier'] as const;
 
 export interface AliasTarget {
   /** A selection: a ref, a family shortcut or another alias; '' for none. */

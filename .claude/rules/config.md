@@ -234,7 +234,7 @@ A bare `[sleep_cycle]` header keeps `enabled = True` (the old loader made it fal
 
 `[money] autoclass_lookup` (true): gates `portfolio_autoclass`'s third-party ticker lookup. Symbols are private and the call runs unsandboxed outside the CONNECT allowlist. Off reports `lookups_available: false`. Threaded via `money.cli.UserContext.autoclass_lookup`.
 
-`[money] classifier` (true), `classifier_model` (`fast`), `classifier_timeout_seconds` (60), `classifier_max_rows` (400): the model pass over imported transactions no user rule classified, run by the daemon's `money-classify-request` gate (`money/classify_requests.py`). The dataclass docstring says what is sent to the provider. Off, a commit queues nothing and leftover requests are answered without a call.
+`[money] classifier` (true), `classifier_model` (`classifier`), `classifier_timeout_seconds` (60), `classifier_max_rows` (400): the model pass over imported transactions no user rule classified, run by the daemon's `money-classify-request` gate (`money/classify_requests.py`). The dataclass docstring says what is sent to the provider. Off, a commit queues nothing and leftover requests are answered without a call.
 
 `[money] statement_conversion` (true), `statement_model` (`general`), `statement_timeout_seconds` (120), `statement_max_pages` (30): the model converting an uploaded statement no parser or saved layout reads, run by the daemon's `money-convert-request` gate (`money/convert_requests.py`). The dataclass docstring says what is sent. Off, a run fails each waiting conversion with a message saying so. `classifier_model` and `statement_model` are model-picker fields (`config_editor/schema.MODEL_FIELDS`), with no `:effort`, as the speech gate's.
 

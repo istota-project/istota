@@ -200,7 +200,7 @@ The three credentials never enter task environments, prompts, logs or the admin 
 | `enabled` | `true` | Enable conversation context |
 | `lookback_count` | `25` | Messages to consider |
 | `skip_selection_threshold` | `3` | Include all if history <= this |
-| `selection_model` | `"fast"` | Role alias for relevance matching (resolves to Haiku by default) |
+| `selection_model` | `"classifier"` | Role alias or model for relevance matching (the `classifier` role, which is `fast` unless bound) |
 | `selection_timeout` | `30.0` | Timeout for selection |
 | `use_selection` | `true` | Use LLM selection |
 | `always_include_recent` | `5` | Always include this many recent |
@@ -220,7 +220,7 @@ Whether the bot replies to a turn nobody addressed to it, in a room more than on
 | `disposition` | `"friendly"` | With the classifier: `"reserved"` answers a turn addressed to the bot, asking it for something or answering its question; `"friendly"` also answers thanks and other reactions to its last answer, in one short line, and treats the classifier as a lenient filter: a turn it lets through may be declined by the bot, which then posts nothing. An unknown value is `"reserved"`. A room's host can override it for one room with `!room disposition` |
 | `ack_reaction` | `"👍"` | Under `"friendly"`, the reaction a turn that only acknowledges the bot (thanks, agreement, a joke, good news) gets on Talk and in WhatsApp groups instead of a reply, when `ack_reactions` has no list for its kind. One emoji; anything that is not one emoji is ignored with a warning. Empty turns reactions off everywhere, `ack_reactions` included, and every acknowledgement gets one short line. A reaction that cannot be sent falls back to the short line, and web chat, SMS and email always get the line |
 | `ack_reactions` | `thanks = ["👍", "🐙"]`, `agreement = ["👌"]`, `funny = ["😄", "🐙"]`, `celebration = ["🎉"]` | A sub-table, `[speech_gate.ack_reactions]`: a list of emoji for each kind of ack the classifier names (`thanks`, `agreement`, `funny`, `celebration`) plus `default`. One is picked per message by its id, so a message always gets the same one. A kind that is missing, empty or holds no valid emoji uses `default`; with no `default`, `ack_reaction` is used, which is why the shipped table has none. The table wins over `ack_reaction`. A table in the config file replaces the shipped lists whole; an empty one leaves only `ack_reaction`. |
-| `model` | `"fast"` | Role alias for the classifier, resolved per brain namespace |
+| `model` | `"classifier"` | Role alias or model for the classifier, resolved per brain namespace |
 | `window_messages` | `8` | Transcript turns the classifier sees |
 | `max_message_chars` | `400` | Per-turn character cap inside the window |
 | `timeout_seconds` | `20.0` | Classifier call timeout. A timeout means no reply. On the `claude_code` brain each call starts the CLI from scratch, which takes 4 to 8 seconds |
@@ -455,7 +455,7 @@ The path of the file holding the key used only to list Anthropic's models (`GET 
 
 ## `[models.aliases]`
 
-The operator-visible model alias registry — one table holding **both** the portable tiers and the provider shortcuts, overlaying the shipped defaults, which name families rather than model ids. Used by `!model <name> <prompt>` in Talk/web and by internal subsystems (`fast` for triage/classification, `general` for sleep cycle, `smart` is user-facing only).
+The operator-visible model alias registry — one table holding **both** the portable tiers and the provider shortcuts, overlaying the shipped defaults, which name families rather than model ids. Used by `!model <name> <prompt>` in Talk/web and by internal subsystems (`classifier` for the cheap classifier calls, `general` for sleep cycle, `smart` is user-facing only).
 
 Shipped defaults (base names, no baked effort):
 
@@ -464,10 +464,19 @@ Shipped defaults (base names, no baked effort):
 | `fast` | `haiku` |
 | `general` | `sonnet` |
 | `smart` | `opus` |
+| `classifier` | whatever `fast` resolves to |
 | `opus` / `sonnet` / `haiku` | the newest current model of that family in the catalogue |
 | `default` | no override (brain/config default) |
 
 A family follows the catalogue (see [Models and providers](models.md)), so a new Anthropic model reaches the tiers when the catalogue lists it, and `!models` shows what each resolves to today. On the native brain an unremapped tier means the room's provider's default model (`[brain.native] model` on native's default provider, `[providers.<id>] default_model` on another). Each alias may also take an effort-only table (`[models.aliases.general] anthropic = { effort = "medium" }`) that keeps the target and changes the effort.
+
+`classifier` is the default of every cheap classifier call: the speech gate (`[speech_gate] model`), conversation triage (`[conversation] selection_model`) and the money transaction classifier (`[money] classifier_model`). With no target of its own on a provider it follows `fast` there, including an operator's rebinding of `fast`, so an install that never sets it sees no change. Binding it moves all of those callers and nothing else; each caller's own setting still overrides it. It resolves inside the provider the call already uses, like every other alias:
+
+```toml
+[models.aliases.classifier]
+anthropic = "haiku"
+local     = "some-classifier-model"
+```
 
 Effort is an orthogonal **`:effort` modifier** appended to any reference (`opus:high`, `smart:low`, `opus:xhigh`) — never baked into a name. An alias override is **per provider** so one definition covers every room: `anthropic` = the `claude_code` brain and a native room on `anthropic`, any other provider id = a native room on that provider. The old `openai_compat` key is read, for one release, as native's default provider, ahead of that provider's own key. An alias with no target for a room's provider cannot be picked there and never resolves into another provider. Two forms, both accepted:
 
@@ -504,7 +513,7 @@ Selects which model-invocation backend the executor uses. See [architecture/brai
 | `source_type_overrides` | `{}` | Per-`source_type` brain override (e.g. route `scheduled` to `native` while interactive tasks stay on `claude_code`). |
 | `room_selectable` | `[]` | Brain kinds a chat room may pin for itself, with `!brain` or the web room settings, **and** kinds a scheduled job may pin with `brain` in CRON.md. The name is narrower than the setting: one list bounds every pin written outside your own config, and both are admin-only on top of it. CRON.md is writable by the model through the `schedules` skill, so a non-admin's `brain` is dropped at sync with a warning and the job runs the configured brain. It is a gate rather than a preference: brain kind decides which process holds the agent loop, which tools it registers and which sandbox profile is built. Empty means none may, so the feature is inert until you name kinds. A name here that is not a brain kind is warned about at load and offered to nobody. Listing a kind also widens the `doctor` checks for it — `claude` on PATH, a native API key — whether or not anything has selected it. Neither a pinned room nor a pinned job fails over: it runs the brain it names or fails saying why. |
 | `custom_system_prompt` | `false` | Add `config/system-prompt.md` to every brain's system prompt: the `claude_code` brain uses it in place of Claude Code's default, the native brain appends it to its own. No sandbox binds the file: the native brain reads it in the daemon, and the `claude` CLI that opens it runs outside the sandbox. Formerly a top-level key, which still loads with a warning |
-| `fallback` | `""` | Brain to rerun a request on when the primary is unavailable (a subscription usage limit, a missing binary), with that brain's own settings. A portable role tier (`fast`/`general`/`smart`) carries across the provider boundary; a provider-specific model pin drops to the fallback brain's own default, logged and noted in the reply. Single level only. `""` means no fallback for every brain kind. A value equal to the kind a task runs on is no fallback for that task, so naming `claude_code` here with a `source_type_overrides` entry routing to `native` gives the routed tasks failover and leaves the rest alone. After a persistent unavailability, later tasks skip the primary for `fallback_cooldown_seconds`; a successful primary probe ends that early |
+| `fallback` | `""` | Brain to rerun a request on when the primary is unavailable (a subscription usage limit, a missing binary), with that brain's own settings. A portable role tier (`fast`/`general`/`smart`/`classifier`) carries across the provider boundary; a provider-specific model pin drops to the fallback brain's own default, logged and noted in the reply. Single level only. `""` means no fallback for every brain kind. A value equal to the kind a task runs on is no fallback for that task, so naming `claude_code` here with a `source_type_overrides` entry routing to `native` gives the routed tasks failover and leaves the rest alone. After a persistent unavailability, later tasks skip the primary for `fallback_cooldown_seconds`; a successful primary probe ends that early |
 | `fallback_on_transient` | `true` | Also reroute a persistent `transient_api_error` |
 | `fallback_cooldown_seconds` | `900` | Skip an unavailable primary at most this long before retrying it; a usage limit against a Claude subscription instead ends at the quota's own reset (floor 60s). 0 disables |
 
@@ -714,7 +723,7 @@ Money is a **module** (on by default; opt out per user via `disabled_modules = [
 |---|---|---|
 | `autoclass_lookup` | `true` | Let the portfolio module look up ticker metadata from a third-party quote API when classifying a newly imported symbol. The request carries the symbol, which is private financial data, and runs in the unsandboxed web or daemon process, outside the CONNECT allowlist. Off falls back to offline description heuristics, which need no network |
 | `classifier` | `true` | Run a model pass over imported transactions no rule of the user's classified, refining the category, tags and payee. It sends each such transaction's description, amount, date, source category and import-account label, with the user's category and tag names and up to 30 earlier classified descriptions as examples, to the provider chat already uses; no account numbers or ledger account names. Off, imports book from rules alone and nothing is sent |
-| `classifier_model` | `"fast"` | Role alias or model id for that pass |
+| `classifier_model` | `"classifier"` | Role alias or model id for that pass |
 | `classifier_timeout_seconds` | `60.0` | Seconds one classifier call may take |
 | `classifier_max_rows` | `400` | Rows one run sends; the rest wait for the next run |
 | `statement_conversion` | `true` | Let the model convert an uploaded statement that no parser or saved layout reads. For a CSV or TSV it sends the first 20 lines and up to 30 sampled rows, each cell cut to 80 characters, to the provider chat already uses; the model answers with a description of the columns and code reads every row with it. For a PDF statement it sends the text of every page (every description, amount, balance and printed account number) and keeps only the rows whose amounts are printed on the page they came from. Off, only standard CSV, OFX and files with a saved layout convert, and nothing is sent |

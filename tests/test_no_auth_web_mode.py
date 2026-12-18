@@ -580,7 +580,7 @@ class TestAdminModelsSection:
         assert out["default_model"] == "CLI default"
         assert out["default_effort"] is None
         roles = {r["role"]: r["resolved"] for r in out["roles"]}
-        assert set(roles) == {"fast", "general", "smart"}
+        assert set(roles) == {"fast", "general", "smart", "classifier"}
         # Every role resolves to a canonical claude-* id, none left as an alias.
         assert all(v.startswith("claude-") for v in roles.values())
         # Endpoint/provider are native-only.

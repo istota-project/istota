@@ -69,7 +69,7 @@ Before providers, native's endpoint and key lived in `[brain.native]` (`base_url
 ### Model id format
 
 - `[brain.native] model` is an id the provider lists, sent as written. `!models all <provider>` (admins) lists them, and [Models and providers](models.md) explains where the lists come from.
-- The tiers (`fast`, `general`, `smart`) mean the provider's default model on native (`[brain.native] model` on native's default provider) unless `[models.aliases]` remaps them under that provider's id. The family shortcuts (`opus`, `sonnet`, `haiku`) name Anthropic models, which native runs only through an `anthropic` provider with a key.
+- The tiers (`fast`, `general`, `smart`, `classifier`) mean the provider's default model on native (`[brain.native] model` on native's default provider) unless `[models.aliases]` remaps them under that provider's id. The family shortcuts (`opus`, `sonnet`, `haiku`) name Anthropic models, which native runs only through an `anthropic` provider with a key.
 - A room or job runs on one provider, stored beside its model: native's default unless an admin moves it to another provider `[brain.native] providers` lists (`!room provider`, the room settings, `provider` in CRON.md). Native sends that room's requests to that provider with that provider's key. An admin's `provider/id` pick moves the room to that provider too.
 
 ### OpenRouter

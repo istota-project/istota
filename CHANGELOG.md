@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Turn a category change into a rule from the classify dialog.** **Save and make a rule…** saves the change and opens the rule editor drafted from the transaction, on Review and in the Transactions list. The draft matches on the merchant the source gave rather than a card statement, and is placed ahead of any rule that set the old category so it is not overruled; see docs/features/money.md.
 - **The assistant can map a new Monarch account.** When a Monarch account shows up in Review with nothing mapped, the assistant can now set the ledger account it books against, its start and end dates and the tags its transactions get, or turn it off, with `istota-skill money import-accounts list|add|update`. Saving books the transactions that were waiting on it and says how many, and which were left out by the dates.
 - **Money's Transactions list shows each entry's tags.** A tagged entry carries its tags as small badges after its description, in the colours set in Settings → Tags, as Review now shows them too, so you can see which entries are `#business` without opening them. Filtering by `#tag` works as before.
+- **A `classifier` model role for the cheap classifier calls.** The speech gate, conversation triage and the money classifier now default to `classifier`, which follows `fast` until you bind it in `[models.aliases]`, so one setting moves all of them and nothing else. Nothing changes until you set it; see docs/configuration/reference.md.
 
 ### Changed
 

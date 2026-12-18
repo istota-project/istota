@@ -1457,13 +1457,13 @@ class ClaudeCodeBrain:
     def list_aliases(self) -> list[tuple[str, str | None, str | None]]:
         """Merged alias table for display — base names + resolved default effort.
 
-        Tiers sorted first, then the shipped shortcuts in declaration order, then
+        Tiers first, in role order, then the shipped shortcuts in declaration order, then
         any custom operator aliases (sorted). Every name resolves through
         ``resolve_alias``, so operator overrides and the live catalogue are
         reflected. Used by ``!models`` and the composer autocomplete.
         """
         table = current_alias_table()
-        tiers = sorted(n for n in DEFAULT_ALIASES if n in CANONICAL_ROLES)
+        tiers = [n for n in CANONICAL_ROLES if n in DEFAULT_ALIASES]
         shortcuts = [n for n in DEFAULT_ALIASES if n not in CANONICAL_ROLES]
         extras = sorted(
             n for n in table.names()
