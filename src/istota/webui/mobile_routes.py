@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from istota.webui.origin import external_origin
-from istota.webui.request_guards import BodyError, origin_key, read_bounded_body
+from istota.webui.request_guards import BodyError, origin_key, read_bounded_body, unique_fields
 
 
 router = APIRouter()
@@ -70,15 +70,6 @@ async def mobile_config(request: Request) -> JSONResponse:
     }, headers={"Cache-Control": "no-store"})
 
 
-def _unique_fields(pairs):
-    fields = {}
-    for name, value in pairs:
-        if name in fields:
-            raise ValueError("duplicate field")
-        fields[name] = value
-    return fields
-
-
 async def read_handoff_fields(request: Request, config, *, json_body: bool, names: set[str]) -> dict:
     """Admit headers before reading a bounded, strictly decoded native proof."""
     expected = "application/json" if json_body else "application/x-www-form-urlencoded"
@@ -101,11 +92,11 @@ async def read_handoff_fields(request: Request, config, *, json_body: bool, name
     try:
         text = raw.decode("utf-8", errors="strict")
         if json_body:
-            fields = json.loads(text, object_pairs_hook=_unique_fields)
+            fields = json.loads(text, object_pairs_hook=unique_fields)
         else:
             if re.search(r"%(?![0-9a-fA-F]{2})", text):
                 raise ValueError("invalid escape")
-            fields = _unique_fields(parse_qsl(text, keep_blank_values=True, strict_parsing=True,
+            fields = unique_fields(parse_qsl(text, keep_blank_values=True, strict_parsing=True,
                                              encoding="utf-8", errors="strict", max_num_fields=len(names)))
         if not isinstance(fields, dict) or set(fields) != names:
             raise ValueError("invalid fields")
