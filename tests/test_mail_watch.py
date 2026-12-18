@@ -220,6 +220,9 @@ def gmail(store, channel, monkeypatch):
                 return httpx.Response(state["history_status"], json={})
             index = int(request.url.params.get("pageToken") or 0)
             page = dict(state["pages"][index])
+            # As Gmail answers: only the records after startHistoryId.
+            start = int(request.url.params["startHistoryId"])
+            page["history"] = [r for r in page.get("history", []) if int(r["id"]) > start]
             page.setdefault("historyId", state["now"])
             if index + 1 < len(state["pages"]):
                 page["nextPageToken"] = str(index + 1)
@@ -413,6 +416,74 @@ class TestGmailOneTrigger:
         gmail["add"](_gmail_message("18a1"), _gmail_message("18a2"))
         code, out = _gmail_watch(capsys)
         assert out["cursor"] == "101" and out["more"] is True
+
+
+class TestGmailOneRecordManyMessages:
+    """A history record can add several messages. The cursor resumes inside
+    it, so each matching one triggers once, in order, and none is lost."""
+
+    def _drain(self, store, capsys, *argv, limit=5):
+        """Run the precheck as the scheduler would, writing each next cursor."""
+        triggers = []
+        for _ in range(limit):
+            code, out = _gmail_watch(capsys, *argv)
+            if code == 1:
+                return triggers, out
+            assert code == 0, out
+            triggers.append(out["trigger"]["message_id"])
+            _set_cursor(store, "gmail", out["cursor"])
+        raise AssertionError(f"still reporting after {limit} runs: {triggers}")
+
+    def test_two_matches_in_one_record_trigger_in_order_then_nothing(
+        self, store, gmail, capsys,
+    ):
+        _set_cursor(store, "gmail", "100")
+        gmail["state"]["pages"] = [{"history": [_record("101", "18a1", "18a2")]}]
+        gmail["add"](_gmail_message("18a1"), _gmail_message("18a2"))
+        code, out = _gmail_watch(capsys)
+        assert code == 0 and out["trigger"]["message_id"] == "18a1"
+        assert out["more"] is True
+        _set_cursor(store, "gmail", out["cursor"])
+        triggers, last = self._drain(store, capsys)
+        assert triggers == ["18a2"]
+        assert last["status"] == "none" and last["cursor"] == "500"
+
+    def test_a_skipped_message_between_two_matches_in_a_record(self, store, gmail, capsys):
+        _set_cursor(store, "gmail", "100")
+        gmail["state"]["pages"] = [{"history": [
+            _record("101", "18a0"), _record("102", "18a1", "18a2", "18a3"), _record("103", "18a4"),
+        ]}]
+        gmail["add"](
+            _gmail_message("18a0", subject="Newsletter"), _gmail_message("18a1"),
+            _gmail_message("18a2", subject="Newsletter"), _gmail_message("18a3"),
+            _gmail_message("18a4"),
+        )
+        triggers, last = self._drain(store, capsys, "--subject", "flat")
+        assert triggers == ["18a1", "18a3", "18a4"]
+        assert last["cursor"] == "500"
+
+    def test_the_last_message_of_a_record_leaves_a_plain_history_id(
+        self, store, gmail, capsys,
+    ):
+        _set_cursor(store, "gmail", "100")
+        gmail["state"]["pages"] = [{"history": [_record("101", "18a1", "18a2")]}]
+        gmail["add"](_gmail_message("18a1", subject="Newsletter"), _gmail_message("18a2"))
+        code, out = _gmail_watch(capsys, "--subject", "flat")
+        assert out["trigger"]["message_id"] == "18a2"
+        assert out["cursor"] == "101" and out["more"] is False
+
+    def test_a_plain_history_id_cursor_still_reads(self, store, gmail, capsys):
+        _set_cursor(store, "gmail", "101")
+        gmail["state"]["pages"] = [{"history": [_record("102", "18a2")]}]
+        gmail["add"](_gmail_message("18a2"))
+        code, out = _gmail_watch(capsys)
+        assert code == 0 and out["trigger"]["message_id"] == "18a2"
+
+    @pytest.mark.parametrize("cursor", ["100+", "100+18a1,", "100+18a/1", "x+18a1"])
+    def test_a_malformed_resume_cursor_resets(self, store, gmail, capsys, cursor):
+        _set_cursor(store, "gmail", cursor)
+        code, out = _gmail_watch(capsys)
+        assert code == 1 and out["reset"] == "unreadable_cursor"
 
 
 class TestGmailExpiredHistory:

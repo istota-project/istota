@@ -22,9 +22,11 @@ the next tick. `more` is only ever set beside a match.
 and move the cursor to now: a job does not answer the backlog it was pointed
 at, and mail in a gap it cannot read is not guessed at.
 
-A Gmail cursor is a history id; a history record is consumed whole, so a
-second match in the same record as the first is passed over. Gmail writes one
-added message per record in practice. An IMAP cursor is
+A Gmail cursor is a history id, or ``<history id>+<id>,<id>...`` when a run
+stopped inside a record that adds more messages after the match: the history
+id is the position before that record, and the ids are the messages in it
+already reported, which the next run skips. A record can add several
+messages, and moving past it whole would lose the rest. An IMAP cursor is
 ``<UIDVALIDITY>:<next UID>``.
 """
 
@@ -49,6 +51,8 @@ MAX_GMAIL_PAGES = 10
 MAX_CHECKED = 200
 
 _IMAP_CURSOR = re.compile(r"([0-9]{1,10}):([0-9]{1,10})")
+# A plain history id, or one resuming inside a record (`gmail_next`).
+_GMAIL_CURSOR = re.compile(r"([0-9]{1,20})(?:\+([A-Za-z0-9]{1,64}(?:,[A-Za-z0-9]{1,64})*))?")
 _GMAIL_METADATA_HEADERS = ("From", "To", "Cc", "Subject", "Date")
 
 
@@ -188,6 +192,18 @@ def _gmail_seen(token: str, message_id: str, client) -> tuple[Seen, str, list] |
     return seen, thread_id if isinstance(thread_id, str) else "", labels
 
 
+def _added_message_ids(record: dict) -> list[str]:
+    """The Gmail-shaped ids of the messages ``record`` adds, in its order."""
+    from .gmail_api import GMAIL_ID
+    found = []
+    for added in record.get("messagesAdded") or []:
+        message = added.get("message") if isinstance(added, dict) else None
+        message_id = message.get("id") if isinstance(message, dict) else None
+        if isinstance(message_id, str) and GMAIL_ID.fullmatch(message_id) and message_id not in found:
+            found.append(message_id)
+    return found
+
+
 def gmail_next(
     token: str,
     cursor: str | None,
@@ -208,17 +224,22 @@ def gmail_next(
 
     if cursor is None:
         return Outcome("none", _gmail_now(token, client), reset="first_run")
-    if not gmail_api.HISTORY_ID.fullmatch(cursor):
-        logger.warning("email watch: %s cursor is not a history id; starting from now", account)
+    parsed = _GMAIL_CURSOR.fullmatch(cursor)
+    if parsed is None:
+        logger.warning("email watch: %s cursor is unreadable; starting from now", account)
         return Outcome("none", _gmail_now(token, client), reset="unreadable_cursor")
+    start = parsed.group(1)
+    # Messages of the record the cursor resumes inside that a run already
+    # decided. A message is added once, so the set needs no record of its own.
+    decided = set(parsed.group(2).split(",")) if parsed.group(2) else set()
 
-    position = cursor
+    position = start
     page_token = None
     checked = 0
     for _ in range(MAX_GMAIL_PAGES):
         try:
             answer = gmail_api.history_list(
-                token, cursor, label_id=label_id, page_token=page_token, client=client,
+                token, start, label_id=label_id, page_token=page_token, client=client,
             )
         except gmail_api.GmailError as e:
             if e.status != 404:
@@ -231,10 +252,9 @@ def gmail_next(
             record_id = str(record.get("id") or "")
             if not gmail_api.HISTORY_ID.fullmatch(record_id):
                 continue
-            for added in record.get("messagesAdded") or []:
-                message = added.get("message") if isinstance(added, dict) else None
-                message_id = message.get("id") if isinstance(message, dict) else None
-                if not isinstance(message_id, str) or not gmail_api.GMAIL_ID.fullmatch(message_id):
+            added_ids = _added_message_ids(record)
+            for offset, message_id in enumerate(added_ids):
+                if message_id in decided:
                     continue
                 checked += 1
                 found = _gmail_seen(token, message_id, client)
@@ -248,9 +268,16 @@ def gmail_next(
                 email = read_full(message_id)
                 if email is None:
                     continue
-                more = index + 1 < len(records) or bool(next_page)
+                if offset + 1 < len(added_ids):
+                    # The record adds more after the match: resume before the
+                    # record and skip its messages up to and including this one.
+                    next_cursor = f"{position}+" + ",".join(added_ids[:offset + 1])
+                    more = True
+                else:
+                    next_cursor = record_id
+                    more = index + 1 < len(records) or bool(next_page)
                 return Outcome(
-                    "new", record_id, more=more, email=email,
+                    "new", next_cursor, more=more, email=email,
                     trigger={"kind": "gmail", "account": account,
                              "thread_id": thread_id, "message_id": message_id},
                 )
