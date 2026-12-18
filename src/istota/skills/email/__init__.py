@@ -7,10 +7,12 @@ Also provides a CLI for sending email directly from Claude Code:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import mimetypes
 import os
 import re
+import sys
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -416,6 +418,28 @@ def _folder_uidvalidity(mailbox, folder: str) -> int:
         return 0
 
 
+def _folder_uidnext(mailbox, folder: str) -> int:
+    """UIDNEXT of the just-selected folder, or 0 if unreportable.
+
+    Read as `_folder_uidvalidity` reads UIDVALIDITY: from the `SELECT`'s
+    untagged response first, `STATUS` as the fallback.
+    """
+    try:
+        raw = mailbox.client.untagged_responses.get("UIDNEXT")
+        if raw:
+            value = raw[0]
+            if isinstance(value, bytes):
+                value = value.decode("ascii", "ignore")
+            return int(str(value).strip())
+    except Exception as e:
+        logger.debug("UIDNEXT absent from SELECT for %s: %s", folder, e)
+    try:
+        return int(mailbox.folder.status(folder, ["UIDNEXT"])["UIDNEXT"])
+    except Exception as e:
+        logger.warning("Could not read UIDNEXT for folder %s: %s", folder, e)
+        return 0
+
+
 def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
     """Map an imap-tools message to an enriched EmailEnvelope."""
     return EmailEnvelope(
@@ -471,7 +495,9 @@ def _tolerant_message(fetch_item):
         return _UnparsedMessage(fetch_item, e)
 
 
-def _fetch_each(mailbox, criteria, *, limit, reverse: bool, build, unparsed) -> list:
+def _fetch_each(
+    mailbox, criteria, *, limit, reverse: bool, build, unparsed, headers_only: bool = False,
+) -> list:
     """``build(msg)`` for each message matching ``criteria``; one that fails costs only itself.
 
     imap-tools parses each message inside its fetch generator, so a message
@@ -486,7 +512,9 @@ def _fetch_each(mailbox, criteria, *, limit, reverse: bool, build, unparsed) -> 
     previous = mailbox.email_message_class
     mailbox.email_message_class = _tolerant_message
     try:
-        for msg in mailbox.fetch(criteria, limit=limit, reverse=reverse, mark_seen=False):
+        options = {"headers_only": True} if headers_only else {}
+        fetched = mailbox.fetch(criteria, limit=limit, reverse=reverse, mark_seen=False, **options)
+        for msg in fetched:
             if isinstance(msg, _UnparsedMessage):
                 failure = msg.error
             else:
@@ -1845,6 +1873,9 @@ ACCOUNT_REASONS = (
     # A Gmail call that failed (`mail.gmail_api.GmailError`, its `reconnect`
     # read as `reconnect_needed`).
     "gmail_refused", "not_found", "message_too_large", "gmail_unavailable",
+    # `watch`: run outside a job's precheck, pointed at the bot box, or on a
+    # folder whose server would not say where its mail ends.
+    "watch_needs_job", "watch_not_for_bot", "watch_position_unknown",
 )
 
 # The channel's refusals that are the channel's own business rather than the
@@ -4111,6 +4142,215 @@ def _gmail_trash(args):
     return {"status": "ok", "id": args.id, "trashed": True, "account": account.slug}
 
 
+# --- watch: a scheduled job's precheck --------------------------------------
+#
+# The walk and the cursor rules are `istota.mail.watch`'s; this is the verb:
+# who may run it, which account it opens, and the envelope. Its exit code is
+# what the scheduler reads, so it has three values rather than the facade's two.
+
+WATCH_EXIT_NEW = 0
+WATCH_EXIT_NONE = 1
+WATCH_EXIT_ERROR = 2
+
+_WATCH_TEXT_MAX = 320
+
+
+def _watch_text(value: str, shown: str) -> str:
+    from ...mail.accounts import has_control
+    if not value or len(value) > _WATCH_TEXT_MAX or has_control(value):
+        raise ArgumentError(f"invalid {shown}: give it on one line")
+    return value
+
+
+def _watch_filters(args):
+    from ...mail import watch
+    return watch.Filters(
+        from_patterns=tuple(_watch_text(v, "--from") for v in args.from_patterns or ()),
+        to_patterns=tuple(_watch_text(v, "--to") for v in args.to_patterns or ()),
+        subject=_watch_text(args.subject, "--subject") if args.subject is not None else "",
+    )
+
+
+def _watch_job(app_config, user_id: str, shown: str) -> int:
+    """The job this run is the precheck of, or `AccountError` `watch_needs_job`.
+
+    Read from the task row `ISTOTA_TASK_ID` names, never from an argument, so
+    the cursor read is always the running job's own.
+    """
+    from ... import db
+    from ...mail import watch
+    raw = os.environ.get("ISTOTA_TASK_ID", "").strip()
+    job_id = None
+    if raw.isdecimal():
+        with db.get_db(app_config.db_path) as conn:
+            job_id = watch.precheck_job_id(conn, int(raw), user_id)
+    if job_id is None:
+        raise AccountError(
+            "watch_needs_job",
+            "`email watch` runs only as a scheduled job's precheck. To read new "
+            "mail now, use `email list`.", shown,
+        )
+    return job_id
+
+
+def _watch_is_own(app_config, user_id: str, account: Account):
+    """Whether an address is the user's own, the account's own or the bot's."""
+    from ...mail.ownership import is_bot_address
+    from ...mail.support import own_addresses
+    own = own_addresses(app_config, user_id)
+    if account.from_address:
+        own.add(account.from_address.strip().lower())
+
+    def is_own(address: str) -> bool:
+        folded = (address or "").strip().lower()
+        return folded in own or is_bot_address(app_config, folded)
+
+    return is_own
+
+
+def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
+    from ...mail import gmail_api, watch
+    with gmail_api.new_client() as client:
+        label_id = _gmail_label_id(account, folder, client)
+
+        def read_full(message_id: str):
+            try:
+                message = gmail_api.get_message(
+                    account.gmail_token, message_id, format="full", client=client,
+                )
+            except gmail_api.GmailError as e:
+                if e.status == 404:
+                    return None
+                raise
+            return _gmail_email(message)
+
+        return watch.gmail_next(
+            account.gmail_token, cursor, client=client, label_id=label_id,
+            account=account.slug, filters=filters, is_own=is_own, read_full=read_full,
+        )
+
+
+def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
+    from imap_tools import U
+
+    from ...mail import watch
+    config = account.config
+    with imap_session(config) as mailbox:
+        _select(mailbox, folder, config)
+        uidvalidity = _folder_uidvalidity(mailbox, folder)
+        uidnext = _folder_uidnext(mailbox, folder)
+        if uidvalidity <= 0 or uidnext <= 0:
+            raise AccountError(
+                "watch_position_unknown",
+                f"The {account.slug} account's server did not say where the mail in "
+                f"{folder!r} ends, so it cannot be watched.", account.slug,
+            )
+
+        def list_uids(start: int) -> list[int]:
+            found = mailbox.uids(AND(uid=U(str(start), "*")))
+            return [int(uid) for uid in found if str(uid).isdecimal()]
+
+        def fetch_seen(uids: list[int]):
+            return _fetch_each(
+                mailbox, AND(uid=",".join(str(uid) for uid in uids)), limit=None,
+                reverse=False, headers_only=True, unparsed=lambda uid: None,
+                build=lambda msg: watch.Seen(
+                    ref=str(msg.uid), sender=msg.from_ or "", to=tuple(msg.to or ()),
+                    cc=tuple(msg.cc or ()), subject=msg.subject or "",
+                ),
+            )
+
+        def read_full(uid: int):
+            found = _fetch_each(
+                mailbox, AND(uid=str(uid)), limit=None, reverse=False,
+                build=_msg_to_email, unparsed=lambda uid: None,
+            )
+            return found[0] if found else None
+
+        return watch.imap_next(
+            cursor, uidvalidity=uidvalidity, uidnext=uidnext, account=account.slug,
+            folder=folder, filters=filters, is_own=is_own, list_uids=list_uids,
+            fetch_seen=fetch_seen, read_full=read_full,
+        )
+
+
+def _watch_message(email: Email, max_body_chars: int) -> dict:
+    """The trigger message: its plain text, capped as the bot box caps a body, and fenced."""
+    from ...mail.support import truncate_body
+    body = email.body_text
+    if not body and email.body_html:
+        body = plain_part(email.body_html, content_type="html")
+    return {
+        "id": str(email.id),
+        "from": email.sender,
+        "to": list(email.to),
+        "cc": list(email.cc),
+        "subject": email.subject,
+        "date": email.date,
+        "body": _frame_untrusted(truncate_body(body or "", max_body_chars)),
+        "attachments": email.attachment_manifest[:_ATTACHMENT_NAMES_LISTED],
+    }
+
+
+def cmd_watch(args) -> tuple[dict, int]:
+    """The next new message since the job's cursor: ``(envelope, exit code)``.
+
+    Reads the cursor and prints the next one; the scheduler writes it.
+    """
+    from ... import db
+    from ...mail import watch
+    filters = _watch_filters(args)
+    slug = args.account
+    if slug == BOT_SLUG:
+        raise AccountError(
+            "watch_not_for_bot",
+            "`email watch` reads a mailbox you connected. The bot mailbox has its "
+            "own poller.", BOT_SLUG,
+        )
+    _check_imap_text(args)
+    app_config, user_id = _account_settings(), _user_id()
+    job_id = _watch_job(app_config, user_id, _shown_slug(slug))
+    account = resolve_account(slug, purpose="read")
+    args.resolved_account = account
+    folder = _folder_arg(args, account)
+    with db.get_db(app_config.db_path) as conn:
+        stored = db.kv_get(conn, user_id, watch.NAMESPACE, watch.cursor_key(job_id, account.slug))
+    cursor = stored["value"] if stored else None
+    is_own = _watch_is_own(app_config, user_id, account)
+    if _is_gmail_account(account):
+        outcome = _watch_gmail(account, folder, cursor, filters, is_own)
+    else:
+        outcome = _watch_imap(account, folder, cursor, filters, is_own)
+
+    if outcome.status != "new":
+        envelope = {"status": "none", "account": account.slug,
+                    "cursor": outcome.cursor, "more": False}
+        if outcome.reset:
+            envelope["reset"] = outcome.reset
+        return envelope, WATCH_EXIT_NONE
+    return {
+        "status": "new",
+        "account": account.slug,
+        "trigger": outcome.trigger,
+        "untrusted": True,
+        "notice": _UNTRUSTED_NOTICE,
+        "message": _watch_message(outcome.email, app_config.scheduler.email_max_body_chars),
+        "cursor": outcome.cursor,
+        "more": outcome.more,
+    }, WATCH_EXIT_NEW
+
+
+def _run_watch(args) -> None:
+    """`watch` outside `run_skill_cli`, whose exit codes are 0 and 1: here 1
+    means nothing new and every failure is 2."""
+    try:
+        envelope, code = cmd_watch(args)
+    except Exception as exc:  # noqa: BLE001 — every failure is an envelope and exit 2
+        envelope, code = _exception_envelope(exc, args), WATCH_EXIT_ERROR
+    print(json.dumps(envelope, indent=2, ensure_ascii=False))
+    sys.exit(code)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="python -m istota.skills.email",
@@ -4263,6 +4503,18 @@ def build_parser():
     p_del.add_argument("--confirmed", action="store_true", help="Confirm this destructive action")
     _add_account(p_del)
 
+    # watch — a scheduled job's precheck only
+    p_watch = sub.add_parser(
+        "watch", help="A job's precheck: the next new message in a connected account",
+    )
+    p_watch.add_argument("--account", required=True, help="A mail account you connected, or gmail")
+    _add_folder(p_watch)
+    p_watch.add_argument("--from", dest="from_patterns", action="append", default=[],
+                         help="Sender pattern, fnmatch over the address (repeatable; any of)")
+    p_watch.add_argument("--to", dest="to_patterns", action="append", default=[],
+                         help="To or Cc pattern, fnmatch over the address (repeatable; any of)")
+    p_watch.add_argument("--subject", default=None, help="Subject contains this, any case")
+
     # output — write email response for scheduler delivery (replaces inline JSON)
     p_output = sub.add_parser("output", help="Write email response for scheduler delivery")
     p_output.add_argument("--subject", help="Email subject (optional for replies)")
@@ -4298,6 +4550,8 @@ def main(argv=None):
     parser = build_parser()
     args = parse_and_resolve(parser, argv)
     _refuse_on_a_correspondents_turn(args.command)
+    if args.command == "watch":
+        _run_watch(args)
 
     commands = {
         "list": cmd_list,

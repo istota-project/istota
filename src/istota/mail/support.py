@@ -202,6 +202,25 @@ def sender_claims_to_be_user(
     return sender.lower() in own
 
 
+def truncate_body(body: str, max_chars: int) -> str:
+    """Bound a received body before it is interpolated into a prompt.
+
+    The prompt is what gets paid for, and the body goes into it whole, so a
+    single large message is its own amplification — no flood required. The
+    marker matters as much as the cut: the model must not answer a truncated
+    mail as though it had the whole thing, and the user has to be able to tell
+    that there is more in the mailbox. The bot mailbox's poll and `email watch`
+    cut with this, at `[scheduler] email_max_body_chars`.
+    """
+    if max_chars <= 0 or len(body) <= max_chars:
+        return body
+    return (
+        body[:max_chars]
+        + f"\n\n[… truncated at {max_chars} characters. The full message is in "
+        "the mailbox; read it with the email skill if the rest matters.]"
+    )
+
+
 def own_addresses(config: Config, user_id: str) -> set[str]:
     """``user_id``'s own addresses, stripped and lowercased. The one set the
     outbound gate and the thread room's intake both compare against."""

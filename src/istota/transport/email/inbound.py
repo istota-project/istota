@@ -35,6 +35,7 @@ from istota.mail.support import (
     get_email_config,
     flatten_prompt_header,
     sender_claims_to_be_user,
+    truncate_body,
 )
 from istota.mail import correspondence, sender_flags
 from istota.notifications.resolvers import confirmation as confirmation_source
@@ -1492,24 +1493,6 @@ def _budget_exceeded(
     return None
 
 
-def _truncate_body(body: str, max_chars: int) -> str:
-    """Bound the body before it is interpolated into the prompt.
-
-    The prompt is what gets paid for, and the body goes into it whole, so a
-    single large message is its own amplification — no flood required. The
-    marker matters as much as the cut: the model must not answer a truncated
-    mail as though it had the whole thing, and the user has to be able to tell
-    that there is more in the mailbox.
-    """
-    if max_chars <= 0 or len(body) <= max_chars:
-        return body
-    return (
-        body[:max_chars]
-        + f"\n\n[… truncated at {max_chars} characters. The full message is in "
-        "the mailbox; read it with the email skill if the rest matters.]"
-    )
-
-
 def _deliver_throttle_notices(
     config: Config, notices: "dict[str, _ThrottleNotice]", window_seconds: int,
 ) -> None:
@@ -2550,7 +2533,7 @@ def poll_emails(config: Config) -> list[int]:
                     # Bound the body before it is interpolated into either
                     # prompt template below. Both paths need the same cut, so
                     # it happens once, here.
-                    email_body = _truncate_body(
+                    email_body = truncate_body(
                         email.body or "", sched.email_max_body_chars,
                     )
 
