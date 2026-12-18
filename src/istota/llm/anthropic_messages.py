@@ -594,7 +594,8 @@ class AnthropicMessagesProvider:
                     slots[index] = {"type": "redacted_thinking", "data": block.get("data", "")}
 
             elif kind == "content_block_delta":
-                slot = slots.get(data.get("index"))
+                index = data.get("index")
+                slot = slots.get(index) if isinstance(index, int) else None
                 delta = data.get("delta")
                 if slot is None or not isinstance(delta, dict):
                     continue

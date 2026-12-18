@@ -1002,8 +1002,15 @@ class _RetryingProvider:
             ):
                 continue
 
-            cls = classify_error(pending_error.message.error_message or "")
-            if not cls.retryable or attempt >= _API_RETRY_MAX_ATTEMPTS:
+            # A usage limit is a 429 too, but waiting will not lift it: hand it
+            # back at once so the brain can reroute to the fallback.
+            error_text = pending_error.message.error_message or ""
+            cls = classify_error(error_text)
+            if (
+                not cls.retryable
+                or attempt >= _API_RETRY_MAX_ATTEMPTS
+                or is_usage_limit_error(error_text)
+            ):
                 yield pending_error
                 return
 

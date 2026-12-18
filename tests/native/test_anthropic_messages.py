@@ -834,6 +834,12 @@ class TestTextStream:
         lines += _message(*_text_block(0, "ok"))
         assert (await _parse(lines))[-1].message.text == "ok"
 
+    async def test_a_delta_with_an_unhashable_index_is_skipped(self):
+        frames = _text_block(0, "ok") + [
+            {"type": "content_block_delta", "index": [0], "delta": {"type": "text_delta", "text": "x"}},
+        ]
+        assert (await _parse(_message(*frames)))[-1].message.text == "ok"
+
     async def test_an_empty_text_block_is_dropped(self):
         frames = _text_block(0, "") + _tool_block(1, "toolu_1", "Read", "{}")
         message = (await _parse(_message(*frames, stop_reason="tool_use")))[-1].message
@@ -1218,6 +1224,22 @@ class TestHttpErrors:
         text = await self._error_message(429, body)
         assert is_usage_limit_error(text)
         assert _classify_native_error(text) == "usage_limit"
+
+    async def test_a_spend_cap_429_is_not_retried(self, monkeypatch):
+        from istota.brain import native
+
+        monkeypatch.setattr(native, "_API_RETRY_BASE_DELAY", 0)
+        body = _error_body(
+            "rate_limit_error",
+            "This request was rejected.",
+            details={"error_code": "enforced_spend_limit_reached"},
+        )
+        inner = _provider()
+        inner._client = FakeClient(responses=[FakeStreamResponse(429, body=body)] * 4)
+        provider = native._RetryingProvider(inner, abort=None)
+        events = [e async for e in provider.stream("sys", [_user("hi")], [], model="claude-x")]
+        assert isinstance(events[-1], StreamError)
+        assert len(inner._client.bodies) == 1
 
     async def test_a_billing_402_is_a_usage_limit(self):
         text = await self._error_message(402, _error_body("billing_error", "Your credit balance is too low."))
