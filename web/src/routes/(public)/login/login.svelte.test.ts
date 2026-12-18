@@ -115,6 +115,14 @@ describe('the sign-in page', () => {
     expect(screen.getByRole('link', { name: 'Istota' })).toBeTruthy();
   });
 
+  it('names the software in its footer and no version (ISSUE-569)', async () => {
+    serve(context());
+    render(Page);
+    const link = await screen.findByRole('link', { name: 'Istota' });
+    expect(link.closest('footer')?.textContent?.trim()).toBe('Running Istota');
+    expect(document.body.textContent).not.toMatch(/\bv?\d+\.\d+\.\d+/);
+  });
+
   it('offers only Nextcloud when email sign-in is off', async () => {
     serve(context({ methods: ['nextcloud'] }));
     render(Page);

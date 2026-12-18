@@ -55,8 +55,8 @@ from fastapi import (
     WebSocket,
 )
 from fastapi.responses import (
-    HTMLResponse,
     JSONResponse,
+    PlainTextResponse,
     RedirectResponse,
     Response,
     StreamingResponse,
@@ -662,7 +662,8 @@ async def _handle_login_redirect(request: Request, exc: _LoginRedirectException)
 
 
 # ============================================================================
-# Auth routes (server-rendered, not SvelteKit)
+# Auth routes: sessions, OAuth hops and callbacks, and the addresses of the
+# signed-out pages, whose documents are the web app's
 # ============================================================================
 
 auth_router = APIRouter(prefix="/istota")
@@ -725,369 +726,16 @@ async def _nc_oauth2_userinfo(token: dict) -> dict:
     return inner
 
 
-# Project homepage, linked from the login footer. Names the software, not the
-# deployment — a rebranded `bot_name` still runs Istota.
-ISTOTA_SITE_URL = "https://istota.cynium.com"
-
-# Tokens mirror web/src/app.css. Dark is the default (as in the app); an explicit
-# `data-theme="light"` from the stored preference flips it, so a user who picked
-# light in the app doesn't get flashed a dark login page.
-_LOGIN_PAGE_CSS = """
-:root {
-  color-scheme: dark;
-  --surface-base: #111;
-  --surface-card: #1a1a1a;
-  --surface-raised: #222;
-  --text-primary: #e0e0e0;
-  --text-muted: #888;
-  --text-dim: #666;
-  --border-default: #333;
-  --border-subtle: #222;
-  --accent-amber: #f5a623;
-  --accent-blue: #7aa3d8;
-  --glow: rgba(245, 166, 35, 0.09);
-}
-:root[data-theme='light'] {
-  color-scheme: light;
-  --surface-base: #ffffff;
-  --surface-card: #f4f4f5;
-  --surface-raised: #e8e8ea;
-  --text-primary: #1a1a1a;
-  --text-muted: #6b6b70;
-  --text-dim: #8a8a90;
-  --border-default: #d4d4d8;
-  --border-subtle: #e4e4e7;
-  --accent-amber: #b9740a;
-  --accent-blue: #2563b0;
-  --glow: rgba(185, 116, 10, 0.07);
-}
-* { box-sizing: border-box; touch-action: manipulation; }
-body {
-  margin: 0;
-  min-height: 100vh;
-  padding: max(2rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right))
-    max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1.5rem;
-  background: var(--surface-base);
-  background-image: radial-gradient(60rem 32rem at 50% -8rem, var(--glow), transparent 70%);
-  color: var(--text-primary);
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
-.card {
-  width: 100%;
-  max-width: 22rem;
-  padding: 1.75rem 1.5rem 1.5rem;
-  background: var(--surface-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: 1rem;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 12px 32px rgba(0, 0, 0, 0.25);
-  text-align: center;
-}
-/* The sigil is a flat near-white silhouette on transparency, so it needs no
-   badge chrome — and light theme inverts it to near-black rather than shipping
-   a second asset. Mirrors .app-nav .app-name .sigil in app.css. */
-.mark {
-  height: 3.25rem;
-  width: auto;
-  margin: 0 auto 1rem;
-  display: block;
-}
-:root[data-theme='light'] .mark { filter: invert(1); }
-/* The bot icon is a photograph rather than a silhouette, so it opts out of the
-   inversion above — running one through that filter produces a negative. Same
-   reason `Avatar.svelte` never applies `--sigil-filter`. */
-.mark.icon { border-radius: 1rem; }
-:root[data-theme='light'] .mark.icon { filter: none; }
-h1 {
-  margin: 0;
-  font-size: 1.35rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-.tagline {
-  margin: 0.4rem 0 1.25rem;
-  font-size: 0.85rem;
-  color: var(--text-muted);
-}
-.btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.6rem;
-  width: 100%;
-  padding: 0.7rem 1rem;
-  border-radius: 0.6rem;
-  border: 1px solid var(--border-default);
-  font-family: inherit;
-  font-size: 0.9rem;
-  line-height: 1.4;
-  font-weight: 500;
-  text-decoration: none;
-  color: var(--text-primary);
-  background: var(--surface-raised);
-  transition: border-color 0.15s, background 0.15s, transform 0.15s;
-}
-.btn:hover {
-  border-color: var(--accent-amber);
-  transform: translateY(-1px);
-}
-.btn:focus-visible, input:focus-visible, .recovery:focus-visible {
-  outline: 2px solid var(--accent-amber);
-  outline-offset: 2px;
-}
-.btn svg { flex: none; }
-.lucide-cloud { color: var(--accent-blue); }
-.btn-disabled {
-  margin-top: 0.75rem;
-  color: var(--text-dim);
-  background: transparent;
-  border-style: dashed;
-  cursor: not-allowed;
-}
-.soon {
-  padding: 0.1rem 0.45rem;
-  border-radius: 999px;
-  background: var(--surface-raised);
-  border: 1px solid var(--border-subtle);
-  font-size: 0.65rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-.divider {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin: 1.25rem 0;
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-dim);
-}
-.divider::before, .divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--border-subtle);
-}
-form { display: grid; gap: 0.75rem; width: 100%; text-align: left; }
-label { font-size: 0.85rem; color: var(--text-muted); }
-input { box-sizing: border-box; width: 100%; padding: 0.7rem; font: inherit;
-  font-size: 16px; color: var(--text-primary); background: var(--surface-base);
-  border: 1px solid var(--border-default); border-radius: 0.4rem; }
-button.btn { cursor: pointer; }
-.btn-primary { background: var(--text-primary); color: var(--surface-base); }
-.email-login {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.email-choice {
-  padding: 0.65rem 0.5rem;
-  border-bottom: 2px solid var(--border-default);
-  cursor: pointer;
-}
-.email-login > input:checked + label {
-  color: var(--text-primary);
-  border-color: var(--accent-blue);
-}
-.email-login > input:focus-visible + label {
-  outline: 2px solid var(--accent-blue);
-  outline-offset: 2px;
-}
-.email-panel { display: none; grid-column: 1 / -1; padding-top: 1.25rem; }
-#email-password:checked ~ .password-panel,
-#email-code:checked ~ .code-panel { display: block; }
-.code-input { font-size: 1.4rem; letter-spacing: 0.3em; text-align: center; font-variant-numeric: tabular-nums; }
-.form-field { display: grid; gap: 0.4rem; }
-.password-label { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
-.recovery { color: var(--text-muted); font-size: 0.75rem; text-decoration: none; }
-.recovery:hover { color: var(--text-primary); text-decoration: underline; }
-.form-help { margin: 0; color: var(--text-muted); font-size: 0.8rem; line-height: 1.5; }
-.form-error { color: var(--text-primary); }
-/* The secret link form: what is being stored, then the fields. */
-.link-summary {
-  margin: 0 0 1.25rem;
-  padding: 0 0.9rem;
-  text-align: left;
-  font-size: 0.85rem;
-  background: var(--surface-base);
-  border: 1px solid var(--border-subtle);
-  border-radius: 0.6rem;
-}
-.link-summary > div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.55rem 0;
-}
-.link-summary > div + div { border-top: 1px solid var(--border-subtle); }
-.link-summary dt { flex: none; color: var(--text-muted); }
-.link-summary dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; }
-.link-summary code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
-.form-alert, .field-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-  margin: 0;
-  text-align: left;
-  line-height: 1.45;
-  color: var(--text-primary);
-}
-.form-alert {
-  margin: 0 0 1rem;
-  padding: 0.6rem 0.75rem;
-  font-size: 0.85rem;
-  background: var(--surface-base);
-  border: 1px solid var(--border-default);
-  border-left: 3px solid var(--accent-amber);
-  border-radius: 0.5rem;
-}
-.field-error { font-size: 0.8rem; }
-.form-alert svg, .field-error svg { flex: none; width: 1rem; height: 1rem; margin-top: 0.1rem; color: var(--accent-amber); }
-input[aria-invalid='true'] { border-color: var(--accent-amber); }
-.reveal { padding: 0; font: inherit; font-size: 0.75rem; background: none; border: 0; cursor: pointer; }
-.btn-text {
-  width: 100%;
-  padding: 0.6rem;
-  font: inherit;
-  font-size: 0.8rem;
-  color: var(--text-muted);
-  background: none;
-  border: 0;
-  border-radius: 0.4rem;
-  cursor: pointer;
-}
-.btn-text:hover { color: var(--text-primary); text-decoration: underline; }
-.btn-text:focus-visible { outline: 2px solid var(--accent-amber); outline-offset: 2px; }
-.result-icon { display: flex; justify-content: center; margin: 0 0 0.75rem; color: var(--accent-amber); }
-.result-icon svg { width: 2rem; height: 2rem; }
-footer {
-  font-size: 0.72rem;
-  color: var(--text-dim);
-}
-footer a {
-  color: var(--text-muted);
-  text-decoration: none;
-  border-bottom: 1px solid var(--border-default);
-}
-footer a:hover { color: var(--accent-amber); border-bottom-color: var(--accent-amber); }
-/* Inside the iOS app's sign-in sheet, which brings its own header and host
-   line: the form starts at the top with no card around it, so it reads as part
-   of the sheet rather than a web page floating in it. */
-body.in-app-sheet {
-  min-height: 0;
-  justify-content: flex-start;
-  padding: 1.5rem max(1.25rem, env(safe-area-inset-right))
-    max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
-  background-image: none;
-}
-.in-app-sheet .card {
-  max-width: 24rem;
-  padding: 0;
-  background: none;
-  border: 0;
-  box-shadow: none;
-}
-.in-app-sheet .mark { height: 2.75rem; margin-bottom: 0.75rem; }
-@media (prefers-reduced-motion: reduce) {
-  .btn { transition: none; }
-  .btn:hover { transform: none; }
-}
-"""
-
-# Reads the same localStorage key the SvelteKit theme store writes (a JSON
-# string), so the login page matches the app the user is about to enter. Runs
-# before first paint — keep it in <head>.
-# No stored choice follows the OS, as the web UI's pre-paint script does.
-# In the iOS app's WebView it also locks the viewport, as app.html does
-# (ISSUE-821); the sign-in sheet's UA cannot say, so `_render_form_page` locks
-# that one server-side. nginx's starting page carries a copy of this script.
-_VIEWPORT_LOCKED = (
-    "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
-)
-_LOGIN_PAGE_THEME_SCRIPT = (
-    "try{var t=JSON.parse(localStorage.getItem('theme'));"
-    "if(t==='light'||(t!=='dark'&&window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches))"
-    "document.documentElement.setAttribute('data-theme','light')}catch(e){}"
-    r"if(/(?:^|\s)IstotaApp\//.test(navigator.userAgent)){"
-    "var v=document.querySelector('meta[name=\"viewport\"]');"
-    f"if(v)v.setAttribute('content','{_VIEWPORT_LOCKED}')}}"
-)
-
-# A cut-down `installKeyboardDismiss()` (web/src/lib/platform/input.ts), which
-# these pages can't import. Links and buttons are exempt: a blur before their
-# click arrives can make the first tap miss (ISSUE-204).
-_LOGIN_PAGE_KEYBOARD_SCRIPT = (
-    "(function(){"
-    "function entry(el){return !!el&&((el.tagName==='INPUT'&&!/^(radio|checkbox)$/.test(el.type))"
-    "||el.tagName==='TEXTAREA'||el.isContentEditable===true)}"
-    "var opts={capture:true,passive:true},start=null;"
-    "window.addEventListener('pointerdown',function(e){start={x:e.clientX,y:e.clientY}},opts);"
-    "window.addEventListener('pointercancel',function(){start=null},opts);"
-    "window.addEventListener('pointerup',function(e){"
-    "var s=start;start=null;"
-    "if(!s||Math.abs(e.clientX-s.x)>10||Math.abs(e.clientY-s.y)>10)return;"
-    "if(!window.matchMedia||!window.matchMedia('(pointer: coarse)').matches)return;"
-    "var field=document.activeElement,t=e.target;"
-    "if(!entry(field)||!t||typeof t.closest!=='function')return;"
-    "if(t===field||entry(t)||t.closest('a[href],button,select,summary'))return;"
-    "var label=t.closest('label');if(label&&entry(label.control))return;"
-    "field.blur()},opts)})();"
-)
-
-# Lucide icons, inlined. This page is server-rendered FastAPI HTML, so it can't
-# import `@lucide/svelte` the way the SvelteKit app does — the path data and the
-# default attributes are copied verbatim from the package so the two surfaces
-# draw the same glyphs.
-def _lucide(name: str, body: str) -> str:
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" '
-        f'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-        f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
-        f'class="lucide lucide-{name}">{body}</svg>'
-    )
-
-
-_CLOUD_ICON = _lucide("cloud", '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>')
-
-_MAIL_ICON = _lucide(
-    "mail",
-    '<path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/>'
-    '<rect x="2" y="4" width="20" height="16" rx="2"/>',
-)
-
-
-# The mark at the top of both server-rendered cards: the deployment's bot icon
-# when an admin has set one, and the octopus sigil otherwise.
+# The mark every signed-out page heads with (`_public_mark`, in the context and
+# view answers): the deployment's bot icon when an admin has set one, and null
+# for the octopus sigil, which the page draws itself.
 #
 # The icon is inlined as a `data:` URI rather than reached through a second
-# route. That is **not** a privacy measure and should not be read as one — this
-# same page already serves the favicon and the sigil to an unauthenticated
-# browser off the static mount, and the inlined icon is public by the same
-# token. It is one fewer route for one image on one page, and the icon is
-# deployment branding rather than anything confidential.
+# route. That is **not** a privacy measure and should not be read as one — the
+# same pages already load the favicon and the sigil unauthenticated off the
+# static mount, and the inlined icon is public by the same token. It is one
+# fewer route for one image, and the icon is deployment branding rather than
+# anything confidential.
 #
 # Memoized on the content hash, so a page load costs one connection and a
 # `SELECT content_hash`, never a BLOB. The connection is not saved by the memo
@@ -1095,9 +743,9 @@ _MAIL_ICON = _lucide(
 # and the two branches that depend on it are one line apart. A *replaced* icon
 # misses because the key is the hash. A *cleared* one takes the early return
 # above the memo read, which is the only thing standing between a warm memo and
-# an icon served on the login page after an admin deleted it — so the hash must
+# an icon served on the sign-in page after an admin deleted it — so the hash must
 # be queried before the memo is consulted, and
-# `test_clearing_the_icon_reverts_the_login_page_while_the_memo_is_warm` is what
+# `test_clearing_the_icon_reverts_the_mark_while_the_memo_is_warm` is what
 # holds that ordering against the obvious "check the memo first" optimization.
 #
 # One tuple replaced whole: two threads racing here encode the same bytes from
@@ -1108,15 +756,11 @@ _MAIL_ICON = _lucide(
 # reason the doctor deep check and the avatar decode each have one: this is the
 # app's only *unauthenticated* route that touches SQLite, and the default pool
 # is shared with every other `to_thread` caller in a single-process uvicorn — so
-# an anonymous flood against the login page would otherwise contend with the
-# authenticated app for the same bounded threads. Serializing costs nothing
+# an anonymous flood against the signed-out pages would otherwise contend with
+# the authenticated app for the same bounded threads. Serializing costs nothing
 # worth measuring: a memo hit is one indexed row.
 _login_mark_executor = ThreadPoolExecutor(
     max_workers=1, thread_name_prefix="login-mark",
-)
-_LOGIN_SIGIL_MARK = (
-    '<img class="mark sigil" src="/istota/octopus-sigil.webp" alt="" '
-    'width="68" height="72">'
 )
 _login_icon_memo: tuple[str, str] | None = None
 
@@ -1124,9 +768,9 @@ _login_icon_memo: tuple[str, str] | None = None
 def _login_icon_src() -> str | None:
     """The bot icon as a ``data:`` URI, or None for the sigil.
 
-    Never raises. This runs on the unauthenticated login path, the sign-in
-    failure path and the signed-out pages' views, and a decoration that could
-    take any of those down would be a worse bug than a missing picture.
+    Never raises. This runs on every signed-out page's context or view, the
+    sign-in failure page's included, and a decoration that could take any of
+    those down would be a worse bug than a missing picture.
     """
     global _login_icon_memo
 
@@ -1151,24 +795,16 @@ def _login_icon_src() -> str | None:
         # as though that column were untrusted (it tolerates a NULL). Only
         # `put_bot_avatar` writes it and it binds the literal `NORMALIZED_MIME`,
         # so nothing shipped can put a quote in there — but this lands in an
-        # `src="…"` attribute on the one page an anonymous browser sees, and the
-        # app has no CSP behind it. Escaped so the guarantee is this line's
+        # image's `src` on the pages an anonymous browser sees, and the app has
+        # no CSP behind it. Escaped so the guarantee is this line's
         # rather than a different function's. The base64 needs none: it is
         # `[A-Za-z0-9+/=]` by construction.
         src = f"data:{escape(icon.mime, quote=True)};base64,{encoded}"
         _login_icon_memo = (icon.content_hash, src)
         return src
     except Exception:
-        logger.debug("bot icon unavailable for the login page", exc_info=True)
+        logger.debug("bot icon unavailable for the signed-out pages", exc_info=True)
         return None
-
-
-def _login_page_mark() -> str:
-    """The card's `<img>`: the bot icon inlined, or the sigil. Never raises."""
-    src = _login_icon_src()
-    if src is None:
-        return _LOGIN_SIGIL_MARK
-    return f'<img class="mark icon" src="{src}" alt="" width="72" height="72">'
 
 
 _AUTH_PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -1240,103 +876,6 @@ def _release_password_request(email: str, ip: str | None, admitted_at: float) ->
         times = _login_ingress.get((str(_config.db_path), kind, value)) if value is not None else None
         if times is not None and admitted_at in times:
             times.remove(admitted_at)
-
-
-def _render_form_page(
-    bot_name: str, headline: str, body: str, mark: str, head: str = "", *, sheet: bool = False,
-) -> str:
-    """Shared auth card. Body is rendered HTML; scalar callers escape fields.
-
-    Unauthenticated, so it names no version: an exact version tells a visitor
-    which advisories apply (ISSUE-569). `/admin` carries it instead.
-
-    `sheet` is the iOS app's sign-in sheet (see `_in_app_sheet`): the sheet has
-    its own chrome showing the host, so the page drops its card, glow and footer,
-    and locks the viewport (ISSUE-821). The sheet runs Safari's engine, which
-    may ignore the lock; `touch-action` still stops double-tap zoom there.
-    """
-    name = escape(bot_name)
-    body_class = ' class="in-app-sheet"' if sheet else ""
-    viewport = _VIEWPORT_LOCKED if sheet else "width=device-width, initial-scale=1"
-    footer = "" if sheet else (
-        f'<footer>Running <a href="{ISTOTA_SITE_URL}" target="_blank" '
-        'rel="noopener">Istota</a></footer>'
-    )
-    return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        f'<meta name="viewport" content="{viewport}">'
-        f'<title>{escape(headline)} &middot; {name}</title>'
-        '<link rel="icon" href="/istota/favicon.png">'
-        f'<script>{_LOGIN_PAGE_THEME_SCRIPT}</script>'
-        f'<style>{_LOGIN_PAGE_CSS}</style>{head}</head>'
-        f'<body{body_class}>'
-        f'<main class="card">{mark}<h1>{name}</h1>'
-        f'<p class="tagline">{escape(headline)}</p>{body}</main>{footer}'
-        f'<script>{_LOGIN_PAGE_KEYBOARD_SCRIPT}</script></body></html>'
-    )
-
-
-def _render_login_page(
-    bot_name: str, mark: str, *, methods: list[str],
-    login_csrf: str = "", code_csrf: str = "", error: str | None = None,
-    email_prefill: str = "", sheet: bool = False, next_key: str | None = None,
-) -> str:
-    body = f'<p class="form-error">{escape(error)}</p>' if error else ""
-    if "nextcloud" in methods:
-        # The provider hop is a second GET /login, which starts the marker over,
-        # so the key has to ride on the link as well as in the session.
-        go = "/istota/login?go=1" + (f"&next={next_key}" if next_key else "")
-        body += (f'<a class="btn" href="{escape(go)}">{_CLOUD_ICON}'
-                 'Log in with Nextcloud</a>')
-    if "email" in methods:
-        if "nextcloud" in methods:
-            body += '<div class="divider">or</div>'
-        body += (
-            '<fieldset class="email-login"><legend class="visually-hidden">Sign in with email</legend>'
-            '<input class="visually-hidden" type="radio" name="email-method" id="email-password" checked>'
-            '<label class="email-choice" for="email-password">Password</label>'
-            '<input class="visually-hidden" type="radio" name="email-method" id="email-code">'
-            '<label class="email-choice" for="email-code">Email code</label>'
-            '<div class="email-panel password-panel">'
-            '<form method="post" action="/istota/login/email">'
-            f'<input type="hidden" name="csrf_token" value="{escape(login_csrf)}">'
-            '<div class="form-field"><label for="login-email">Email</label>'
-            f'<input id="login-email" type="email" name="email" value="{escape(email_prefill)}" '
-            'autocomplete="username" required></div>'
-            '<div class="form-field"><div class="password-label"><label for="login-password">Password</label>'
-            '<a class="recovery" href="/istota/auth/reset">Forgot password?</a></div>'
-            '<input id="login-password" type="password" name="password" '
-            'autocomplete="current-password" required></div>'
-            '<button class="btn btn-primary" type="submit">Log in</button></form></div>'
-            '<div class="email-panel code-panel">'
-            '<form method="post" action="/istota/auth/sign-in-code/request">'
-            f'<input type="hidden" name="csrf_token" value="{escape(code_csrf)}">'
-            '<div class="form-field"><label for="code-email">Email</label>'
-            f'<input id="code-email" type="email" name="email" value="{escape(email_prefill)}" '
-            'autocomplete="email" aria-describedby="code-help" required></div>'
-            '<p class="form-help" id="code-help">We’ll email you a 6-digit sign-in code. No password needed.</p>'
-            f'<button class="btn btn-primary" type="submit">{_MAIL_ICON}Email me a code</button>'
-            '</form></div></fieldset>'
-            '<script>'
-            'const passwordEmail = document.getElementById("login-email");'
-            'const codeEmail = document.getElementById("code-email");'
-            'document.getElementById("email-code").addEventListener("change", () => {'
-            'codeEmail.value = passwordEmail.value;});'
-            'document.getElementById("email-password").addEventListener("change", () => {'
-            'passwordEmail.value = codeEmail.value;});'
-            '</script>'
-        )
-    if "local_code" in methods and not {"nextcloud", "email"} & set(methods):
-        body += '<p class="tagline">Open Istota from the app on this Mac to sign in.</p>'
-    return _render_form_page(bot_name, "Sign in to continue", body, mark, sheet=sheet)
-
-
-def _render_login_error_page(
-    bot_name: str, headline: str, detail: str, mark: str, *, sheet: bool = False,
-) -> str:
-    body = (f'<p class="tagline">{escape(detail)}</p>'
-            '<a class="btn" href="/istota/login">Try signing in again</a>')
-    return _render_form_page(bot_name, headline, body, mark, sheet=sheet)
 
 
 @auth_router.get("/login")
@@ -1426,17 +965,6 @@ async def _run_password_work(function, *args, **kwargs):
 
     work.add_done_callback(finished)
     return await asyncio.shield(work)
-
-
-async def _auth_form(
-    request: Request, headline: str, body: str, status_code: int = 200, head: str = "",
-    headers: dict | None = None,
-) -> HTMLResponse:
-    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_page_mark)
-    return HTMLResponse(
-        _render_form_page(_config.bot_name, headline, body, mark, head, sheet=_in_app_sheet(request)),
-        status_code=status_code, headers=headers or _AUTH_PAGE_HEADERS,
-    )
 
 
 async def _peek_auth_link(token: object):
@@ -1753,11 +1281,6 @@ async def set_password_submit(request: Request):
 # GET writes nothing, since link previews fetch it. Every link's address is the
 # signed-out page (`_public_shell`), whose JSON calls are on `public_router`
 # below.
-_SECRET_LINK_HEADERS = {
-    **_AUTH_PAGE_HEADERS,
-    "Content-Security-Policy": "frame-ancestors 'none'",
-    "X-Robots-Tag": "noindex",
-}
 # A value and a username at the store's 8 KiB cap, each escaped to twice that
 # in JSON (six for a control character), plus the token. nginx caps the
 # credential link's location at twice this.
@@ -2030,11 +1553,6 @@ def _secret_link_notice(link, kind: str) -> None:
             hand_to_daemon(conn, [raised])
     except Exception as exc:
         logger.warning("secret_link id=%s: notice could not be sent: %s", link.id, type(exc).__name__)
-
-
-async def _secret_link_page(request: Request, headline: str, detail: str, status_code: int) -> HTMLResponse:
-    return await _auth_form(request, headline, f"<p>{escape(detail)}</p>", status_code,
-                            headers=_SECRET_LINK_HEADERS)
 
 
 async def _secret_link_signed_in_as(request: Request) -> str | None:
@@ -2373,14 +1891,15 @@ _GOOGLE_LINK_FIELDS = frozenset({"token", "action"})
 async def _public_shell(request: Request, page: str) -> Response:
     """A signed-out route's document, with `public_api.HEADERS`.
 
-    A checkout with no web build has none, and gets a plain page saying so.
+    A checkout with no web build has none, and gets a fixed line of plain text
+    saying so: an operator's problem, and no page is built here to say it.
     """
     response = public_api.shell_response(_STATIC_DIR, page)
     if response is None:
         logger.warning("public page %s: the web build has no document for it", page)
-        return await _secret_link_page(
-            request, "This page isn’t available here",
-            f"Ask whoever runs {_config.bot_name} to build the web app.", 503)
+        return PlainTextResponse(
+            f"This page isn't available here. Ask whoever runs {_config.bot_name} to build the web app.",
+            status_code=503, headers=public_api.HEADERS)
     return response
 
 

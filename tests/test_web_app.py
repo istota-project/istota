@@ -120,30 +120,23 @@ class TestLoginRoute:
         assert resp.status_code == 200
         assert resp.json()["methods"] == ["nextcloud"]
 
-    def test_every_auth_card_renderer_omits_the_version(self):
-        """The login, login-error and form pages share one card (ISSUE-569)."""
-        import re
-
-        from istota.webui import app as web_app
-
-        pages = [
-            web_app._render_form_page("Bot", "Headline", "<p>body</p>", ""),
-            web_app._render_login_error_page("Bot", "Headline", "detail", ""),
-            web_app._render_login_page("Bot", "", methods=["nextcloud", "email"]),
-        ]
-        for html in pages:
-            assert "Running" in html
-            assert not re.search(r"\bv?\d+\.\d+\.\d+", html)
-
-    async def test_the_sign_in_context_names_no_version(self, client, app):
+    @pytest.mark.parametrize("page", [
+        "", "login", "sign-in-code", "reset", "set-password", "local",
+        "mobile-approve", "mobile-complete", "error",
+    ])
+    async def test_the_public_shell_is_handed_no_version(self, client, app, page):
+        """ISSUE-569: a signed-out page names no version or commit, since an
+        exact version tells a visitor which advisories apply. The shell
+        (`PublicPage.svelte`) shows only what the context hands it; its
+        footer's wording is the sign-in page's vitest."""
         from istota import __version__
         from istota.build_info import RUNNING_VERSION
 
-        resp = await client.get("/istota/public/api/context", params={"page": "login"})
-        # ISSUE-569: an unauthenticated page names no version or commit, since
-        # an exact version tells a visitor which advisories apply.
+        resp = await client.get("/istota/public/api/context", params={"page": page})
+        assert resp.status_code == 200
         assert __version__ not in resp.text
         assert RUNNING_VERSION not in resp.text
+        assert not re.search(r"\bv?\d+\.\d+\.\d+", resp.text)
         assert resp.json()["mark"] is None
 
     async def test_login_with_go_redirects_to_oidc(self, client, app):
@@ -158,118 +151,45 @@ class TestLoginRoute:
         mod._oauth.nextcloud.authorize_redirect.assert_called_once()
 
 
-# Runs the auth card's inline script under node against a stub DOM, one tap per
-# case, and reports whether the focused field was blurred or the tap cancelled.
-_KEYBOARD_DISMISS_HARNESS = r'''
-const source = process.argv[1];
-const cases = JSON.parse(process.argv[2]);
-const results = {};
-for (const c of cases) {
-  const handlers = {};
-  let blurred = false;
-  function el(tag, ancestors = [], control = null, type = 'text') {
-    return {
-      tagName: tag, type, isContentEditable: false,
-      blur() { if (document.activeElement === this) { blurred = true; document.activeElement = body; } },
-      closest(sel) {
-        const tags = sel.split(',').map(s => s.trim().replace(/\[.*\]$/, '').toUpperCase());
-        for (const t of [tag, ...ancestors]) if (tags.includes(t)) return {tagName: t, control};
-        return null;
-      },
-    };
-  }
-  const body = el('BODY');
-  const field = el('INPUT');
-  const targets = {
-    blank: el('DIV', ['MAIN']), card: el('P', ['MAIN']), other_field: el('INPUT'),
-    label: el('LABEL', [], el('INPUT')), tab_label: el('LABEL', [], el('INPUT', [], null, 'radio')),
-    link: el('A', ['P']), button_icon: el('SVG', ['BUTTON', 'FORM']), button: el('BUTTON', ['FORM']),
-  };
-  const window = {
-    matchMedia: q => ({matches: q === '(pointer: coarse)' && c.coarse}),
-    addEventListener: (type, fn) => { (handlers[type] ||= []).push(fn); },
-  };
-  const document = {activeElement: c.focused ? field : body};
-  new Function('window', 'document', source)(window, document);
-  let cancelled = false;
-  const fire = (type, x, y) => (handlers[type] || []).forEach(fn => fn({
-    type, target: targets[c.target], clientX: x, clientY: y,
-    preventDefault() { cancelled = true; },
-  }));
-  fire('pointerdown', 100, 100);
-  fire('pointerup', 100, 100 + (c.moved || 0));
-  results[c.name] = {blurred, cancelled};
-}
-console.log(JSON.stringify(results));
-'''
-
-
 @_needs_web_deps
-class TestAuthCardKeyboardDismiss:
-    """ISSUE-582: a tap off a field on an auth page puts the iOS keyboard away."""
+class TestNoServerRenderedPage:
+    """Every page is the web app's (the signed-out pages spec, stage 8). The one
+    `HTMLResponse` left is `public_api.shell_response`, which serves a route's
+    prerendered document; `webui/app.py` builds no HTML page of its own."""
 
-    def _run(self, cases):
-        import shutil
-        import subprocess
-
+    def test_the_app_module_builds_no_html_page(self):
         from istota.webui import app as web_app
+        from tests.support.drift import source_of
 
-        node = shutil.which("node")
-        if not node:
-            pytest.skip("node is needed to execute the auth card's inline script")
-        result = subprocess.run(
-            [node, "-e", _KEYBOARD_DISMISS_HARNESS,
-             web_app._LOGIN_PAGE_KEYBOARD_SCRIPT, json.dumps(cases)],
-            capture_output=True, text=True, check=True,
-        )
-        return json.loads(result.stdout)
+        source = source_of(web_app)
+        assert "<!doctype" not in source.lower()
+        assert "<html" not in source.lower()
+        assert "HTMLResponse" not in source
 
-    def test_every_auth_card_carries_the_dismiss_script(self):
-        from istota.webui import app as web_app
+    def test_the_shell_helper_is_the_one_html_response(self):
+        from istota.webui import public_api
+        from tests.support.drift import source_of
 
-        pages = [
-            web_app._render_form_page("Bot", "Check your email", "<p>body</p>", ""),
-            web_app._render_login_error_page("Bot", "Headline", "detail", ""),
-            web_app._render_login_page("Bot", "", methods=["email"]),
-        ]
-        for html in pages:
-            assert web_app._LOGIN_PAGE_KEYBOARD_SCRIPT in html
+        source = source_of(public_api)
+        assert source.count("HTMLResponse(") == 1
+        assert "HTMLResponse(" in source_of(public_api.shell_response)
+        assert "<!doctype" not in source.lower()
 
-    def test_a_tap_on_blank_space_blurs_the_focused_field(self):
-        results = self._run([
-            {"name": "blank", "target": "blank", "focused": True, "coarse": True},
-            {"name": "card", "target": "card", "focused": True, "coarse": True},
-        ])
-        assert results["blank"]["blurred"] is True
-        assert results["card"]["blurred"] is True
+    async def test_no_build_is_plain_text_with_the_signed_out_headers(
+            self, client, app, tmp_path, monkeypatch):
+        from istota import __version__
+        from istota.build_info import RUNNING_VERSION
+        import istota.webui.app as mod
+        from istota.webui import public_api
 
-    def test_a_tab_label_is_not_a_field_and_still_blurs(self):
-        # The Password / Email code tabs label radios, so they move no text focus.
-        results = self._run([
-            {"name": "tab", "target": "tab_label", "focused": True, "coarse": True},
-        ])
-        assert results["tab"]["blurred"] is True
-
-    def test_the_first_tap_on_submit_is_left_to_submit(self):
-        # ISSUE-204: a focus change before the click arrives can make it miss.
-        results = self._run([
-            {"name": "button", "target": "button", "focused": True, "coarse": True},
-            {"name": "icon", "target": "button_icon", "focused": True, "coarse": True},
-            {"name": "link", "target": "link", "focused": True, "coarse": True},
-        ])
-        for name in ("button", "icon", "link"):
-            assert results[name] == {"blurred": False, "cancelled": False}
-
-    def test_fields_labels_and_drags_keep_the_keyboard(self):
-        results = self._run([
-            {"name": "other_field", "target": "other_field", "focused": True, "coarse": True},
-            {"name": "label", "target": "label", "focused": True, "coarse": True},
-            {"name": "drag", "target": "blank", "focused": True, "coarse": True, "moved": 40},
-            {"name": "fine_pointer", "target": "blank", "focused": True, "coarse": False},
-            {"name": "nothing_focused", "target": "blank", "focused": False, "coarse": True},
-        ])
-        for name, outcome in results.items():
-            assert outcome["blurred"] is False, name
+        monkeypatch.setattr(mod, "_STATIC_DIR", tmp_path / "missing")
+        resp = await client.get("/istota/login")
+        assert resp.status_code == 503
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert "build the web app" in resp.text
+        assert __version__ not in resp.text and RUNNING_VERSION not in resp.text
+        for name, value in public_api.HEADERS.items():
+            assert resp.headers[name] == value
 
 
 ERROR_PAGE = "/istota/auth/error?reason="
@@ -408,15 +328,11 @@ class TestCallbackRoute:
         assert "alert(1)" not in resp.headers["location"]
         assert "alert(1)" not in resp.text
 
-    async def test_the_old_card_renderer_has_no_route_left(self):
-        """`_render_login_error_page` stays only for the version walk, which Stage 8 replaces."""
+    async def test_the_old_card_renderer_is_gone(self):
         from istota.webui import app as web_app
-        from tests.support.drift import source_of
 
-        source = source_of(web_app.callback)
-        assert "_render_login_error_page" not in source
-        assert "_login_error" not in source
-        assert "HTMLResponse" not in source
+        assert not hasattr(web_app, "_render_login_error_page")
+        assert not hasattr(web_app, "_render_form_page")
 
 
 @_needs_web_deps
