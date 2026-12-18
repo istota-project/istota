@@ -300,6 +300,8 @@ def archive_memory(conn: sqlite3.Connection, archive: Archive, user_id: str) -> 
 PERSONAL_TABLES = (
     "trusted_email_senders",
     "email_sender_flags",
+    "email_thread_grants",
+    "email_own_sends",
     "workspace_pins",
     "group_briefing_preferences",
     "group_briefing_group_preferences",

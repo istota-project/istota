@@ -1232,7 +1232,7 @@ class TestSenderMatchConfirmationGate:
         """`yes trust` grants more than the question appears to ask about.
 
         One list, two meanings since the outbound approval gate shipped: under
-        the `untrusted` policy the answer also stops holding mail *to* this
+        a policy that reads the trust list the answer also stops holding mail *to* this
         address for approval. A user who does not want the outbound half has to
         know to answer plain `yes`, so the prompt has to say so — one of the
         three disclosures `outbound_policy`'s module docstring commits to, and
@@ -1240,17 +1240,32 @@ class TestSenderMatchConfirmationGate:
         """
         config = mail_config(_users("alice"), outbound_approval_floor="untrusted")
 
-        prompt = self._gate_prompt(config)
+        prompt = self._gate_prompt(config, uid="ob-trust-untrusted")
         assert "without waiting for your approval" in prompt
         # Specifically the *outbound* direction. A sentence about processing
         # incoming mail would pass a looser assertion while saying nothing new.
         assert "mail to this address" in prompt
 
+    def test_under_outside_threads_a_first_contact_says_what_yes_and_trust_grant(
+        self, mail_config,
+    ):
+        """A plain yes there mints a thread and grants the sender on it
+        (`inbound_admit`), and `yes trust` still reaches every outbound mail
+        to them, so both are said."""
+        config = mail_config(_users("alice"), outbound_approval_floor="outside_threads")
+
+        prompt = self._gate_prompt(config, uid="ob-trust-outside_threads")
+        assert "answering yes starts a thread with them" in prompt
+        assert "can reply on it without asking you" in prompt
+        assert "'yes trust' lets it write to them anywhere" in prompt
+        assert "without waiting for your approval" not in prompt
+
     @pytest.mark.parametrize("policy", ["off", "all"])
     def test_no_outbound_promise_under_a_policy_that_ignores_the_trust_list(
         self, mail_config, policy,
     ):
-        """`untrusted` is the only policy that consults the trust list.
+        """`untrusted` and `outside_threads` are the policies that consult the
+        trust list.
 
         `off` holds nothing to begin with, and `all` clears only the user's own
         addresses — so under either, trusting a correspondent buys no outbound

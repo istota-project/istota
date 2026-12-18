@@ -80,6 +80,13 @@ class TestEffectivePolicy:
             ("untrusted", "", "untrusted"),
             ("all", "", "all"),
             ("off", "", "off"),
+            # outside_threads sits between off and untrusted.
+            ("outside_threads", "off", "outside_threads"),
+            ("outside_threads", "", "outside_threads"),
+            ("outside_threads", "untrusted", "untrusted"),
+            ("off", "outside_threads", "outside_threads"),
+            ("untrusted", "outside_threads", "untrusted"),
+            ("all", "outside_threads", "all"),
         ],
     )
     def test_ordering(self, tmp_path, floor, user_setting, expected):
@@ -122,6 +129,11 @@ class TestInstallDefault:
             ("untrusted", "all", "off", "untrusted"),
             # Tightening past the default still works.
             ("off", "untrusted", "all", "all"),
+            # outside_threads as a default and as a floor.
+            ("off", "outside_threads", "", "outside_threads"),
+            ("outside_threads", "untrusted", "", "untrusted"),
+            ("outside_threads", "untrusted", "outside_threads", "outside_threads"),
+            ("outside_threads", "all", "off", "outside_threads"),
         ],
     )
     def test_resolution(self, tmp_path, floor, default, user_setting, expected):
@@ -179,6 +191,12 @@ class TestRecipientTruthTable:
             ("untrusted", CONFIG_PATTERN_MATCH, None),
             ("untrusted", DB_TRUSTED, None),
             ("untrusted", UNKNOWN, HOLD_UNTRUSTED),
+            # outside_threads — with no thread or grant, exactly untrusted,
+            # and a hold keeps the untrusted reason.
+            ("outside_threads", OWN, None),
+            ("outside_threads", CONFIG_PATTERN_MATCH, None),
+            ("outside_threads", DB_TRUSTED, None),
+            ("outside_threads", UNKNOWN, HOLD_UNTRUSTED),
             # all — only the user's own addresses clear.
             ("all", OWN, None),
             ("all", CONFIG_PATTERN_MATCH, HOLD_ALL_MODE),
@@ -352,6 +370,131 @@ class TestRecipientExpansion:
         from istota.mail.outbound_policy import matches_every_address
 
         assert matches_every_address(pattern) is catch_all
+
+
+# ---------------------------------------------------------------------------
+# 2c. outside_threads — a live grant on the thread, or the one dictated address
+# ---------------------------------------------------------------------------
+
+THREAD = "rm_thread_one"
+OTHER_THREAD = "rm_thread_two"
+SECOND_UNKNOWN = "another@example.invalid"
+
+
+def _grant(conn, address=UNKNOWN, *, thread=THREAD, user="alice", days_ago=0):
+    from datetime import datetime, timedelta, timezone
+
+    from istota.mail import thread_grants
+
+    thread_grants.grant(
+        conn, user_id=user, thread_key=thread, address=address,
+        source="draft_release", task_id=None,
+        now=datetime.now(timezone.utc) - timedelta(days=days_ago),
+    )
+
+
+class TestOutsideThreads:
+    def _hold(self, tmp_path, conn, recipients, *, policy="outside_threads", **kwargs):
+        config = _config(tmp_path, floor=policy)
+        return recipients_require_hold(config, conn, "alice", recipients, **kwargs)
+
+    def test_a_live_grant_on_the_thread_clears(self, tmp_path, conn):
+        _grant(conn)
+        assert self._hold(tmp_path, conn, [UNKNOWN], thread_key=THREAD) is None
+
+    def test_the_grant_matches_whatever_case_the_mail_uses(self, tmp_path, conn):
+        _grant(conn)
+        assert self._hold(
+            tmp_path, conn, [f"Stranger <{UNKNOWN.upper()}>"], thread_key=THREAD,
+        ) is None
+
+    def test_without_a_thread_the_grant_does_nothing(self, tmp_path, conn):
+        _grant(conn)
+        assert self._hold(tmp_path, conn, [UNKNOWN]) == HOLD_UNTRUSTED
+
+    def test_a_grant_on_another_thread_does_nothing(self, tmp_path, conn):
+        _grant(conn, thread=OTHER_THREAD)
+        assert self._hold(tmp_path, conn, [UNKNOWN], thread_key=THREAD) == HOLD_UNTRUSTED
+
+    def test_another_users_grant_does_nothing(self, tmp_path, conn):
+        _grant(conn, user="bob")
+        assert self._hold(tmp_path, conn, [UNKNOWN], thread_key=THREAD) == HOLD_UNTRUSTED
+
+    def test_a_lapsed_grant_holds(self, tmp_path, conn):
+        # The default idle period is 30 days.
+        _grant(conn, days_ago=31)
+        assert self._hold(tmp_path, conn, [UNKNOWN], thread_key=THREAD) == HOLD_UNTRUSTED
+
+    def test_a_revoked_grant_holds(self, tmp_path, conn):
+        from istota.mail import thread_grants
+
+        _grant(conn)
+        thread_grants.revoke(conn, user_id="alice", thread_key=THREAD, address=UNKNOWN)
+        assert self._hold(tmp_path, conn, [UNKNOWN], thread_key=THREAD) == HOLD_UNTRUSTED
+
+    def test_one_ungranted_recipient_holds_the_whole_message(self, tmp_path, conn):
+        _grant(conn)
+        assert self._hold(
+            tmp_path, conn, [UNKNOWN, OWN, DB_TRUSTED, SECOND_UNKNOWN], thread_key=THREAD,
+        ) == HOLD_UNTRUSTED
+
+    def test_trusted_and_granted_recipients_together_send(self, tmp_path, conn):
+        _grant(conn)
+        assert self._hold(
+            tmp_path, conn, [UNKNOWN, OWN, DB_TRUSTED, CONFIG_PATTERN_MATCH],
+            thread_key=THREAD,
+        ) is None
+
+    def test_the_own_send_address_clears_that_address(self, tmp_path, conn):
+        assert self._hold(
+            tmp_path, conn, [UNKNOWN], own_send_address=UNKNOWN.upper(),
+        ) is None
+
+    def test_the_own_send_address_clears_only_that_address(self, tmp_path, conn):
+        assert self._hold(
+            tmp_path, conn, [UNKNOWN, SECOND_UNKNOWN], own_send_address=UNKNOWN,
+        ) == HOLD_UNTRUSTED
+        assert self._hold(
+            tmp_path, conn, [SECOND_UNKNOWN], own_send_address=UNKNOWN,
+        ) == HOLD_UNTRUSTED
+
+    def test_a_non_ascii_address_clears_only_on_trust(self, tmp_path, conn):
+        """The gate lowercases with `str.lower` and grants are keyed on an
+        ASCII-only fold, so the two disagree on a non-ASCII address. Such an
+        address is left to trust, the closed side."""
+        address = "äte@example.invalid"
+        _grant(conn, address)
+        assert self._hold(tmp_path, conn, [address], thread_key=THREAD) == HOLD_UNTRUSTED
+        assert self._hold(
+            tmp_path, conn, [address], own_send_address=address,
+        ) == HOLD_UNTRUSTED
+
+    @pytest.mark.parametrize(
+        ("policy", "expected"),
+        [("off", None), ("untrusted", HOLD_UNTRUSTED), ("all", HOLD_ALL_MODE)],
+    )
+    def test_the_other_levels_ignore_both_arguments(self, tmp_path, conn, policy, expected):
+        _grant(conn)
+        assert self._hold(
+            tmp_path, conn, [UNKNOWN], policy=policy,
+            thread_key=THREAD, own_send_address=UNKNOWN,
+        ) == expected
+
+    def test_a_limited_task_ignores_both_arguments(self, tmp_path, conn):
+        _grant(conn)
+        assert self._hold(
+            tmp_path, conn, [UNKNOWN], limited=True,
+            thread_key=THREAD, own_send_address=UNKNOWN,
+        ) == HOLD_ALL_MODE
+
+    def test_a_grant_read_that_fails_raises(self, tmp_path, conn):
+        """The trusted-sender lookup raises on a database error, and the grant
+        read does too: the seam turns either into a refusal."""
+        import sqlite3
+
+        conn.execute("DROP TABLE email_thread_grants")
+        with pytest.raises(sqlite3.OperationalError):
+            self._hold(tmp_path, conn, [UNKNOWN], thread_key=THREAD)
 
 
 # ---------------------------------------------------------------------------

@@ -1151,7 +1151,7 @@ class TestChatConfig:
         assert body["outbound_approval"] == "off"
         assert body["outbound_approval_effective"] == "untrusted"
 
-    @pytest.mark.parametrize("stored", ["", "off", "untrusted", "all"])
+    @pytest.mark.parametrize("stored", ["", "off", "outside_threads", "untrusted", "all"])
     async def test_a_recognized_setting_is_flagged_valid(
         self, tmp_path, client, app, db_path, stored,
     ):

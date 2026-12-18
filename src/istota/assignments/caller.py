@@ -82,11 +82,27 @@ def classify(conn: sqlite3.Connection, *, task_id: object, user_id: str) -> Call
         wake = store.get_wake_by_task(conn, tid)
         return Wake(task_id=tid, assignment_id=task.assignment_id, wake_id=wake.id if wake else None)
 
-    if _is_user_turn(conn, task):
-        from istota.rooms.surfaces import assurance_for_source_type
-
-        return UserTurn(tid, assurance=assurance_for_source_type(task.source_type))
+    assurance = turn_assurance(conn, task)
+    if assurance is not None:
+        return UserTurn(tid, assurance=assurance)
     return Other(tid, "not_a_user_turn")
+
+
+def turn_assurance(conn: sqlite3.Connection, task: db.Task) -> str | None:
+    """The surface's assurance when ``task`` is a user turn, else None.
+
+    `classify`'s user-turn test without its running check, for a caller that
+    reads a finished task's row: the sent-mail replay re-checks the turn that
+    dictated a fresh send (`mail.thread_grants.own_send_address`). A wake is
+    never a user turn.
+    """
+    if task.source_type == "assignment" or task.assignment_id is not None:
+        return None
+    if not _is_user_turn(conn, task):
+        return None
+    from istota.rooms.surfaces import assurance_for_source_type
+
+    return assurance_for_source_type(task.source_type)
 
 
 def _is_user_turn(conn: sqlite3.Connection, task: db.Task) -> bool:

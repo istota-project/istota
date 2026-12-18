@@ -268,6 +268,120 @@ class TestReplyGate:
         assert _pending(skill_env)[0].cc_addrs == [OTHER_STRANGER]
 
 
+ROOT_ID = "<root@example.invalid>"
+
+
+def _bound_thread(config, *, user="alice", grants=(STRANGER,)):
+    """A thread the bot started for ``user``, bound to a room, with grants on it."""
+    from istota.mail import thread_grants
+    from istota.transport.email import threads
+
+    with db.get_db(config.db_path) as conn:
+        room = threads.register_sent_thread(
+            conn, config, user_id=user, message_id=ROOT_ID,
+            to=[STRANGER], subject="Invite",
+        )
+        assert room is not None
+        for address in grants:
+            thread_grants.grant(conn, user_id=user, thread_key=room.token,
+                                address=address, source="draft_release", task_id=None)
+    return room.token
+
+
+def _last_used(config, token, address=STRANGER):
+    with db.get_db(config.db_path) as conn:
+        return conn.execute(
+            "SELECT last_used_at FROM email_thread_grants "
+            "WHERE thread_key = ? AND address = ?", (token, address),
+        ).fetchone()["last_used_at"]
+
+
+class TestReplyOnAGrantedThread:
+    """`reply` / `reply-all` on the bot box read the grants of the thread room
+    the original is bound to (`threads._bound_room`)."""
+
+    @pytest.fixture
+    def outside(self, skill_env):
+        skill_env.email.outbound_approval_floor = "outside_threads"
+        return skill_env
+
+    def test_a_reply_to_a_granted_correspondent_sends(self, outside):
+        token = _bound_thread(outside)
+        with patch("istota.skills.email._read_scoped",
+                   return_value=(_fetched(), None)), \
+             patch("istota.skills.email._send_smtp") as smtp:
+            result = cmd_reply(_Args(command="reply", body="Yes, Tuesday."))
+
+        smtp.assert_called_once()
+        assert result["status"] == "ok"
+        assert _pending(outside) == []
+        assert _last_used(outside, token) is not None
+
+    def test_reply_all_with_an_ungranted_cc_is_held_whole(self, outside):
+        token = _bound_thread(outside)
+        mail = _fetched()
+        mail.cc = (OTHER_STRANGER,)
+        with patch("istota.skills.email._read_scoped", return_value=(mail, None)), \
+             patch("istota.skills.email._send_smtp") as smtp:
+            result = cmd_reply(_Args(command="reply-all", body="Yes."))
+
+        smtp.assert_not_called()
+        assert result["status"] == "held"
+        assert result["held_recipients"] == [OTHER_STRANGER]
+        assert _last_used(outside, token) is None
+
+    def test_reply_all_with_every_recipient_granted_sends(self, outside):
+        _bound_thread(outside, grants=(STRANGER, OTHER_STRANGER))
+        mail = _fetched()
+        mail.cc = (OTHER_STRANGER,)
+        with patch("istota.skills.email._read_scoped", return_value=(mail, None)), \
+             patch("istota.skills.email._send_smtp") as smtp:
+            result = cmd_reply(_Args(command="reply-all", body="Yes."))
+
+        smtp.assert_called_once()
+        assert result["status"] == "ok"
+
+    def test_a_reply_off_any_bound_thread_is_held(self, outside):
+        _bound_thread(outside)
+        mail = _fetched()
+        mail.references = "<elsewhere@example.invalid>"
+        mail.message_id = "<parent-elsewhere@example.invalid>"
+        with patch("istota.skills.email._read_scoped", return_value=(mail, None)), \
+             patch("istota.skills.email._send_smtp") as smtp:
+            result = cmd_reply(_Args(command="reply", body="Yes."))
+
+        smtp.assert_not_called()
+        assert result["status"] == "held"
+
+    def test_another_hosts_thread_does_not_clear(self, outside):
+        """The grant store is keyed on the user, and the thread is looked up
+        for this user's own rooms only."""
+        _bound_thread(outside, user="bob")
+        with db.get_db(outside.db_path) as conn:
+            from istota.mail import thread_grants
+            from istota.transport.email import threads
+            room = threads._bound_room(conn, [ROOT_ID])
+            thread_grants.grant(conn, user_id="alice", thread_key=room.token,
+                                address=STRANGER, source="draft_release", task_id=None)
+        with patch("istota.skills.email._read_scoped",
+                   return_value=(_fetched(), None)), \
+             patch("istota.skills.email._send_smtp") as smtp:
+            result = cmd_reply(_Args(command="reply", body="Yes."))
+
+        smtp.assert_not_called()
+        assert result["status"] == "held"
+
+    def test_untrusted_ignores_the_grant(self, skill_env):
+        _bound_thread(skill_env)
+        with patch("istota.skills.email._read_scoped",
+                   return_value=(_fetched(), None)), \
+             patch("istota.skills.email._send_smtp") as smtp:
+            result = cmd_reply(_Args(command="reply", body="Yes."))
+
+        smtp.assert_not_called()
+        assert result["status"] == "held"
+
+
 # ---------------------------------------------------------------------------
 # 3. The gate must not be reachable around, and must never fail open
 # ---------------------------------------------------------------------------

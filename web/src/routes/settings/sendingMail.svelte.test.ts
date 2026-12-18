@@ -35,10 +35,11 @@ function profile(overrides: Partial<UserProfile> = {}): UserProfile {
     weak_turn_scopes: [],
     sms_number_bound: false,
     outbound_approval: '',
-    outbound_approval_options: ['', 'off', 'untrusted', 'all'],
+    outbound_approval_options: ['', 'off', 'outside_threads', 'untrusted', 'all'],
     outbound_approval_floor: 'off',
     outbound_approval_default: 'untrusted',
     outbound_approval_effective: 'untrusted',
+    thread_grant_idle_days: 30,
     ...overrides,
   };
 }
@@ -85,6 +86,7 @@ const person: User = {
 };
 
 const DEFAULT_LABEL = 'Use the default for this server (Approve mail to untrusted recipients)';
+const THREADS_LABEL = "Approve mail to untrusted recipients, except on threads I'm part of";
 
 async function mount() {
   render(Harness, { component: PreferencesPage, layout: SettingsLayout, user: person });
@@ -130,12 +132,34 @@ describe('the Sending mail card', () => {
     for (const name of [
       DEFAULT_LABEL,
       "Don't approve outgoing mail",
+      THREADS_LABEL,
       'Approve mail to untrusted recipients',
       'Approve all outgoing mail',
     ]) {
       expect(await screen.findByRole('option', { name })).toBeTruthy();
     }
-    expect(screen.getByText(/without asking you first/)).toBeInTheDocument();
+    expect(screen.getByText(/sends mail to anyone without asking you first/)).toBeInTheDocument();
+  });
+
+  it("describes the thread level with the server's lapse in days", async () => {
+    current.profile = profile({ thread_grant_idle_days: 14 });
+    await mount();
+    await open();
+    expect(await screen.findByRole('option', { name: THREADS_LABEL })).toBeTruthy();
+    expect(
+      screen.getByText(/goes back to approval after 14 days with no mail from Istota/),
+    ).toBeInTheDocument();
+  });
+
+  it('saves the thread level', async () => {
+    await mount();
+    await pick(THREADS_LABEL);
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(api.updateProfile).toHaveBeenCalledExactlyOnceWith({
+        outbound_approval: 'outside_threads',
+      }),
+    );
   });
 
   it('offers nothing below the floor, and names the floor', async () => {

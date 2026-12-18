@@ -52,7 +52,9 @@ trusted_email_senders = ["*@company.com", "boss@other.com"]
 # Mail from these senders is filed silently, with no task. fnmatch patterns.
 quiet_email_senders = ["newsletter@example.com"]
 
-# This user's outbound email approval policy: off | untrusted | all.
+# This user's outbound email approval policy: off | outside_threads | untrusted | all.
+# outside_threads is untrusted plus mail on a thread the user is part of; see
+# docs/features/email.md, "Threads you are part of".
 # Omit (or "") to follow [email] outbound_approval_default, which is the floor
 # when unset. [email] outbound_approval_floor is a minimum: a value weaker than
 # it has no effect. Seed-only: read when the user has no profile row yet. For

@@ -35,6 +35,17 @@ and in ``docs/features/email.md`` — rather than by carrying two lists that wou
 drift. This is the difference from the Layer A inversion above: here a human
 deliberately authorized the address, just by answering a differently-worded
 question. There, nobody authorized anything at all.
+
+**Thread grants under ``outside_threads`` are not Layer A either.** That level
+also clears a recipient holding a live grant on the thread the mail is sent on
+(:mod:`istota.mail.thread_grants`), and the one address the user named in the
+turn that asked for a fresh send. A grant is written only by a human act on
+that thread: the user dictating the mail (``own_send``), approving a held
+draft to it (``draft_release``), or answering yes to admit a newcomer
+(``inbound_admit``). Nothing writes one from observed mail, room membership or
+``sent_emails``, it covers one thread rather than every mail to the address,
+and it lapses when Istota has not mailed the address on that thread for
+``[email] thread_grant_idle_days``.
 """
 
 from __future__ import annotations
@@ -53,7 +64,9 @@ logger = logging.getLogger(__name__)
 
 # Ordered weakest → strongest. The operator sets a floor and the user may
 # tighten but not loosen, so both halves of `effective_policy` compare on this.
-_ORDER = {"off": 0, "untrusted": 1, "all": 2}
+# `outside_threads` clears what `untrusted` clears, plus a recipient with a live
+# grant on the thread the mail is sent on (`istota.mail.thread_grants`).
+_ORDER = {"off": 0, "outside_threads": 1, "untrusted": 2, "all": 3}
 
 VALID_POLICIES = tuple(_ORDER)
 
@@ -78,7 +91,7 @@ def effective_policy(
     config: "Config", user_id: str, *, limited: bool | None = None,
 ) -> str:
     """The user's setting, else the install default, raised to the operator
-    floor on the ``off < untrusted < all`` ordering.
+    floor on the ``off < outside_threads < untrusted < all`` ordering.
 
     Same shape as the Google scope ceiling (:mod:`istota.credentials.google_scopes`), in the
     other direction: there the operator caps what a user may grant, here the
@@ -87,7 +100,7 @@ def effective_policy(
     is the floor when unset, never below the floor. That is what makes raising
     the floor or the default reach every user who never touched the setting.
 
-    A user value that is not one of the three is treated as unset — a
+    A user value that is not a known level is treated as unset — a
     hand-edited DB row should resolve to the default rather than silently
     disable a gate the operator asked for.
 
@@ -176,7 +189,7 @@ def matches_every_address(pattern: str) -> bool:
 
 
 # Warn once per (user, pattern) rather than once per send: this runs on every
-# outbound message under the `untrusted` policy.
+# outbound message under a policy that consults the trust list.
 _warned_catch_all: set[tuple[str, str]] = set()
 
 
@@ -206,8 +219,8 @@ def _warn_catch_all_patterns(config: "Config", user_id: str) -> None:
         _warned_catch_all.add(key)
         logger.warning(
             "trusted_email_senders pattern %r for user %s matches every "
-            "address, so the 'untrusted' outbound approval policy holds "
-            "nothing. That list now authorizes outbound mail as well as "
+            "address, so the outbound approval policy holds nothing. That "
+            "list now authorizes outbound mail as well as "
             "inbound; narrow the pattern to restore the gate.",
             pattern, user_id,
         )
@@ -260,10 +273,18 @@ def recipients_require_hold(
     recipients: list[str],
     *,
     limited: bool | None = None,
+    thread_key: str | None = None,
+    own_send_address: str | None = None,
 ) -> str | None:
     """``None`` to send. Otherwise the ``hold_reason`` string.
 
     ``limited`` is :func:`effective_policy`'s.
+
+    Under ``outside_threads`` a recipient clears when it is trusted, when it
+    holds a live grant on ``thread_key``, or when it is ``own_send_address``
+    (the one address the user named for a fresh send). Every other level
+    ignores both. A hold there keeps the ``untrusted_recipient`` reason: the
+    recipient was not authorized, which is what that reason says.
 
     The single decision point — the skill and the tests both call this, and
     nothing reimplements the predicate.
@@ -309,7 +330,7 @@ def recipients_require_hold(
     if not addrs:
         return HOLD_ALL_MODE if policy == "all" else HOLD_UNTRUSTED
 
-    if policy == "untrusted":
+    if policy in ("untrusted", "outside_threads"):
         _warn_catch_all_patterns(config, user_id)
 
     if policy == "all":
@@ -325,8 +346,43 @@ def recipients_require_hold(
             return None
         return HOLD_ALL_MODE
 
-    # policy == "untrusted"
+    # policy is "untrusted" or "outside_threads"
     for addr in addrs:
-        if not config.is_trusted_email_sender(user_id, addr, conn):
-            return HOLD_UNTRUSTED
+        if config.is_trusted_email_sender(user_id, addr, conn):
+            continue
+        if policy == "outside_threads" and _cleared_outside_trust(
+            config, conn, user_id, addr,
+            thread_key=thread_key, own_send_address=own_send_address,
+        ):
+            continue
+        return HOLD_UNTRUSTED
     return None
+
+
+def _cleared_outside_trust(
+    config: "Config",
+    conn: sqlite3.Connection,
+    user_id: str,
+    addr: str,
+    *,
+    thread_key: str | None,
+    own_send_address: str | None,
+) -> bool:
+    """Whether ``outside_threads`` clears an untrusted ``addr`` (lowercased).
+
+    ASCII only: ``_expand`` lowercases with ``str.lower`` and grants are keyed
+    on the thread room's ASCII-only fold, so for a non-ASCII address the two
+    disagree, and an address only trust can clear is the closed side. Raises
+    what the grant read raises, as the trusted-sender lookup does.
+    """
+    from istota.mail import thread_grants
+
+    if not addr.isascii():
+        return False
+    if own_send_address and thread_grants.address_key(own_send_address) == addr:
+        return True
+    if not thread_key:
+        return False
+    return thread_grants.is_live(
+        conn, config, user_id=user_id, thread_key=thread_key, address=addr,
+    )

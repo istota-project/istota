@@ -28,7 +28,7 @@
   import {
     belowFloor,
     isOutboundPolicy,
-    OUTBOUND_POLICY_TEXT,
+    policyDescription,
     policyLabel,
   } from '$lib/mail/outboundPolicy';
   import {
@@ -79,9 +79,9 @@
         ? policyLabel(value)
         : `Use the default for this server (${policyLabel(mailDefault)})`,
       description: isOutboundPolicy(value)
-        ? OUTBOUND_POLICY_TEXT[value].description
+        ? policyDescription(value, profile?.thread_grant_idle_days)
         : isOutboundPolicy(mailDefault) && !value
-          ? OUTBOUND_POLICY_TEXT[mailDefault].description
+          ? policyDescription(mailDefault, profile?.thread_grant_idle_days)
           : 'Not a level this server knows, so the default applies.',
       disabled: !offered.includes(value),
     }));

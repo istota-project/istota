@@ -15,7 +15,7 @@ import pytest
 from istota import db, user_profiles
 from istota.config import UserConfig
 from istota.health import db as health_db
-from istota.mail import drafts
+from istota.mail import drafts, thread_grants
 from istota.maintenance import removal_archive
 from istota.transport.ingest import record_phone_turn
 from istota.transport.sms import sms_conversation_token
@@ -106,16 +106,24 @@ def test_the_small_per_user_tables_go_into_the_archive(config):
         conn.execute("INSERT INTO heartbeat_state (user_id, check_name) VALUES ('alice', 'disk')")
         conn.execute("INSERT INTO reminder_state (user_id, queue, content_hash) VALUES ('alice', '[]', 'h')")
         conn.execute("INSERT INTO heartbeat_state (user_id, check_name) VALUES ('bob', 'disk')")
+        for user in ("alice", "bob"):
+            thread_grants.grant(conn, user_id=user, thread_key="rm_thread", task_id=None,
+                                address="vendor@example.com", source="draft_release")
+        thread_grants.record_own_send(conn, user_id="alice", task_id=9,
+                                      message_id="<m@example.com>", address="vendor@example.com")
 
     report = removal_archive.remove_user(config, "alice")
 
     with db.get_db(config.db_path) as conn:
         for table in ("trusted_email_senders", "email_sender_flags", "workspace_pins",
-                      "heartbeat_state", "reminder_state"):
+                      "heartbeat_state", "reminder_state", "email_thread_grants",
+                      "email_own_sends"):
             left = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = 'alice'").fetchone()[0]
             assert left == 0, table
             assert len(_archived(report.archive, table)) == 1, table
         assert conn.execute("SELECT COUNT(*) FROM heartbeat_state WHERE user_id = 'bob'").fetchone()[0] == 1
+        assert thread_grants.is_live(conn, config, user_id="bob", thread_key="rm_thread",
+                                     address="vendor@example.com")
 
 
 def test_a_recreated_accounts_first_text_finds_no_old_room(config):

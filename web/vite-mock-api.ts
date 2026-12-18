@@ -854,6 +854,25 @@ const MOCK_MAIL_ROOM: MockChatRoom = {
 };
 mockChatRooms.push(MOCK_MAIL_ROOM);
 
+// Who Istota may mail on the mail room's thread without asking: one live
+// grant and one lapsed, so both rows of the room settings section show.
+const mockMailRoomGrants = [
+  {
+    address: 'alice@ext.example',
+    source: 'own_send',
+    granted_at: new Date(Date.now() - 3 * 86400_000).toISOString().slice(0, 19) + 'Z',
+    last_used_at: new Date(Date.now() - 60 * 60 * 1000).toISOString().slice(0, 19) + 'Z',
+    live: true,
+  },
+  {
+    address: 'bob@ext.example',
+    source: 'inbound_admit',
+    granted_at: new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 19) + 'Z',
+    last_used_at: null,
+    live: false,
+  },
+];
+
 function mockMailRoomHistory() {
   const sentAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   const labels = { 'carol@example.com': 'you', 'istota@bot.example.com': 'Istota' };
@@ -2228,9 +2247,29 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       };
   }
   {
-    const m = path.match(/^\/istota\/api\/chat\/rooms\/(\d+)\/(members|host|group)(?:\/([^/]+))?$/);
+    const m = path.match(
+      /^\/istota\/api\/chat\/rooms\/(\d+)\/(members|host|group|email-grants)(?:\/([^/]+))?$/,
+    );
     const room = m ? mockChatRooms.find((r) => r.id === Number(m[1])) : undefined;
     if (m && !room) return { __status: 404, error: 'room not found' };
+    if (m && room && m[2] === 'email-grants') {
+      // Only the mail room is a thread carol hosts; every other room is a 404.
+      if (room.id !== MOCK_MAIL_ROOM.id) return { __status: 404, error: 'room not found' };
+      if (method === 'GET' && !m[3]) {
+        return {
+          grants: mockMailRoomGrants,
+          idle_days: 30,
+          policy: mockProfileRow.outbound_approval_effective ?? 'outside_threads',
+        };
+      }
+      if (method === 'DELETE' && m[3]) {
+        const address = decodeURIComponent(m[3]);
+        const at = mockMailRoomGrants.findIndex((g) => g.address === address);
+        if (at < 0) return { __status: 404, error: 'no grant for that address' };
+        mockMailRoomGrants.splice(at, 1);
+        return { __status: 204 };
+      }
+    }
     if (m && room) {
       const id = room.id;
       const members = mockRoomMembersOf(id);
@@ -6803,7 +6842,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
         defaults: ['calendar', 'markets', 'skills', 'transcribe', 'webui', 'whisper'],
         choices: ['bookmarks', 'browse', 'contacts', 'relay'],
       },
-      outbound_approval: ['', 'off', 'untrusted', 'all'],
+      outbound_approval: ['', 'off', 'outside_threads', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
       outbound_approval_default: 'untrusted',
       answer_unknown_senders: ['', 'on', 'off'],
@@ -10810,10 +10849,11 @@ const handlers: MockHandler[] = [
       // A floor of `off` with a default of `untrusted`: the install the
       // Sending mail card exists for, so every level is on offer.
       outbound_approval: '',
-      outbound_approval_options: ['', 'off', 'untrusted', 'all'],
+      outbound_approval_options: ['', 'off', 'outside_threads', 'untrusted', 'all'],
       outbound_approval_floor: 'off',
       outbound_approval_default: 'untrusted',
       outbound_approval_effective: 'untrusted',
+      thread_grant_idle_days: 30,
       // Nothing chosen on an install that asks by default: strangers are
       // asked about, and correspondents' turns load the profile.
       answer_unknown_senders: '',

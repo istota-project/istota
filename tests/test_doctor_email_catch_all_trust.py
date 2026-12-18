@@ -51,7 +51,7 @@ def test_with_the_floor_off_the_remedy_points_at_settings():
     assert "unknown senders answered" in remedy
 
 
-@pytest.mark.parametrize("floor", ["untrusted", "all"])
+@pytest.mark.parametrize("floor", ["outside_threads", "untrusted", "all"])
 def test_with_a_floor_above_off_the_remedy_says_to_lower_it(floor):
     config = _config({"front": _trusting("*")})
     config.email.outbound_approval_floor = floor

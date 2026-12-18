@@ -791,6 +791,39 @@ CREATE TABLE IF NOT EXISTS email_sender_flags (
 CREATE INDEX IF NOT EXISTS idx_email_sender_flags_lookup
     ON email_sender_flags(user_id, sender, flagged_at);
 
+-- Who Istota may mail on one thread without asking (mail/thread_grants.py).
+-- Written only by a human act on that thread, never by observing mail. Spec 5
+-- of #1325 widens the source CHECK when it adds a job source.
+CREATE TABLE IF NOT EXISTS email_thread_grants (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    thread_key TEXT NOT NULL,       -- a thread room token; 'gmail:<account>:<threadId>' from spec 5
+    address TEXT NOT NULL,          -- folded addr-spec
+    source TEXT NOT NULL CHECK (source IN ('own_send', 'draft_release', 'inbound_admit')),
+    task_id INTEGER,                -- the task whose human act wrote it, NULL when none
+    granted_at TEXT NOT NULL,       -- ISO-Z
+    last_used_at TEXT,              -- ISO-Z, the bot's last send to this address on this thread
+    revoked_at TEXT,
+    UNIQUE (user_id, thread_key, address)
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_thread_grants_thread
+    ON email_thread_grants (user_id, thread_key);
+
+-- A fresh send that cleared the one address the user named (`own_send`),
+-- written host-side by the send seam once the mail has gone. The sent-mail
+-- replay grants `own_send` only on what a row here names, since the deferred
+-- file it reads is the task's own (mail/thread_grants.py).
+CREATE TABLE IF NOT EXISTS email_own_sends (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    task_id INTEGER NOT NULL,
+    message_id TEXT NOT NULL,
+    address TEXT NOT NULL,          -- folded addr-spec
+    sent_at TEXT NOT NULL,          -- ISO-Z
+    UNIQUE (task_id, message_id)
+);
+
 -- Sent emails (outbound email tracking for emissary thread matching)
 CREATE TABLE IF NOT EXISTS sent_emails (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1065,7 +1098,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     routing TEXT NOT NULL DEFAULT '{}',                  -- JSON object: purpose -> output_target descriptor
     default_destination TEXT NOT NULL DEFAULT 'talk',    -- fallback delivery descriptor
     default_room TEXT NOT NULL DEFAULT '',               -- canonical room token a destination naming no room lands in ('' = the heuristic answers); one token for both surfaces
-    outbound_approval TEXT NOT NULL DEFAULT '',          -- outbound email approval: '' = unset (follow [email] outbound_approval_floor) | off | untrusted | all
+    outbound_approval TEXT NOT NULL DEFAULT '',          -- outbound email approval: '' = unset (follow [email] outbound_approval_default, never below the floor) | off | outside_threads | untrusted | all
     answer_unknown_senders TEXT NOT NULL DEFAULT '',     -- a stranger's first mail to the plus address runs without asking: '' = unset (follow [email] answer_unknown_senders_default) | on | off
     correspondent_user_md TEXT NOT NULL DEFAULT '',      -- USER.md and skill overlays on correspondent turns: '' = unset (on unless answer_unknown_senders resolves on) | on | off
     external_turn_display TEXT NOT NULL DEFAULT 'collapsed', -- external-origin turn body in web chat: full | collapsed | hidden (the turn itself always renders)

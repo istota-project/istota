@@ -111,7 +111,7 @@ class UserProfile:
     # `db.configured_delivery_room`; see ISSUE-477.
     default_room: str = ""
     # Outbound email approval: '' (unset — follow the install default, never
-    # below the floor) | off | untrusted | all. Unset is a real value here, not
+    # below the floor) | off | outside_threads | untrusted | all. Unset is a real value here, not
     # a missing one.
     outbound_approval: str = ""
     # Inbound mail, '' (unset) | on | off, resolved by `mail.correspondence`:

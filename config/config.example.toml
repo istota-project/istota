@@ -516,6 +516,7 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # authserv_id = "mx.example.com"
 #
 # The weakest outbound approval policy any user may run: "off" (never hold),
+# "outside_threads" (as "untrusted", except on a thread the user is part of),
 # "untrusted" (hold mail unless every recipient is trusted) or "all" (hold
 # unless every recipient is the user's own). An invalid value fails the load.
 # outbound_approval_floor = "untrusted"
@@ -546,6 +547,12 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # draft_reply_model = "classifier"  # role alias, resolved per brain
 # draft_reply_timeout_seconds = 8.0  # at least 1
 # draft_reply_decision_retention_days = 30  # 0 keeps them forever
+#
+# A thread's permission to mail someone without approval lapses after this
+# many days with no mail from the bot to them on that thread. 0: never; a
+# negative value fails the load. Raising it brings older grants back unless
+# they were revoked.
+# thread_grant_idle_days = 30
 
 # SMS uses one active provider. A complete inactive provider block remains
 # available for signed delivery callbacks after a provider switch.

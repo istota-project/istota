@@ -19,6 +19,11 @@ await fillApiDouble(api, {
     refusal: null,
     choices: [],
   })),
+  getEmailThreadGrants: vi.fn(async () => ({
+    grants: [],
+    idle_days: 30,
+    policy: 'outside_threads',
+  })),
 });
 
 // The component asks the autocomplete providers for the model and brain
@@ -1037,6 +1042,17 @@ describe('RoomSettings — show in room list', () => {
     expect(save.disabled).toBe(false);
     await fireEvent.click(save);
     expect(onSave).toHaveBeenCalledWith({ listed: true } satisfies RoomPatch);
+  });
+
+  it('shows the thread’s grants beside it, and no grants section elsewhere', async () => {
+    mount(thread());
+    expect(await screen.findByText('Mail without approval')).toBeTruthy();
+    expect(api.getEmailThreadGrants).toHaveBeenCalledWith(1);
+    cleanup();
+    api.getEmailThreadGrants.mockClear();
+    mount(room());
+    expect(screen.queryByText('Mail without approval')).toBeNull();
+    expect(api.getEmailThreadGrants).not.toHaveBeenCalled();
   });
 
   it('unlists a listed thread', async () => {

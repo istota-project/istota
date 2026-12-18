@@ -5397,8 +5397,10 @@ def add_user_ensure_arguments(user_ensure_parser):
         metavar="POLICY",
         help=(
             "Outbound email approval policy for this user: 'off' (send "
-            "everything), 'untrusted' (hold unless every recipient is trusted), "
-            "or 'all' (hold unless every recipient is one of their own "
+            "everything), 'outside_threads' (as 'untrusted', except on a "
+            "thread they are part of), 'untrusted' (hold unless every "
+            "recipient is trusted), or 'all' (hold unless every recipient is "
+            "one of their own "
             "addresses). Pass '' to follow the install default, "
             "[email] outbound_approval_default (the floor when that is unset). "
             "[email] outbound_approval_floor is a minimum: a value weaker than "

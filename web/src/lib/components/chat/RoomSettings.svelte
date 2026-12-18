@@ -26,6 +26,7 @@
   } from '@minot/ui';
   import RoomMembers, { type AddRequest } from './RoomMembers.svelte';
   import RoomGroupLink from './RoomGroupLink.svelte';
+  import RoomEmailGrants from './RoomEmailGrants.svelte';
   import { ROOM_COLORS, ROOM_COLOR_LABELS, roomColorVar } from '$lib/roomColors';
   import {
     getBrainNamespaces,
@@ -608,6 +609,7 @@
         description="Email threads sit in the collapsed Email threads group, and their unread messages are not counted. Only you see this."
         bind:checked={listedValue}
       />
+      <RoomEmailGrants roomId={room.id} />
     {/if}
 
     <Field
