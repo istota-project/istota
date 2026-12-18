@@ -54,8 +54,9 @@ def test_the_page_loads_nothing_from_elsewhere():
     assert "<link" not in page
 
 
-# The sign-in pages carved out of /istota/ for their body cap (ISSUE-777) are
-# still web UI pages, and the Mac app opens /istota/auth/local before `web` is up.
+# The pages under /istota/auth/, carved out of /istota/ for their body cap
+# (ISSUE-777), are still web UI pages, and the Mac app opens /istota/auth/local
+# before `web` is up.
 WEB_UI_LOCATIONS = {"/istota/", "/istota/auth/"}
 # Under /istota/ but not pages: the chat stream and the browser console's
 # websocket are APIs, and set-password's, a secret link's, the signed-out
@@ -90,6 +91,22 @@ def test_every_web_ui_location_keeps_the_page_and_relative_redirects():
     for name in WEB_UI_LOCATIONS:
         assert "error_page 502 =503 /_istota_starting;" in locations[name], name
         assert "absolute_redirect off;" in locations[name], name
+
+
+def test_the_mac_apps_address_keeps_its_code_through_the_starting_page():
+    """The Mac app opens /istota/auth/local#<code> while `web` may still be
+    starting. nginx answers that address with this page, which reloads the
+    same address once the app is up, so the fragment the code is in survives
+    to the signed-out page that reads it."""
+    from tests.test_web_auth_deployment import nginx_location_for
+
+    block = nginx_location_for(TEMPLATE.read_text(), "/istota/auth/local")
+    assert "error_page 502 =503 /_istota_starting;" in block
+    page = PAGE.read_text()
+    assert "location.reload()" in page
+    assert "fetch(location.href" in page
+    # Navigating anywhere by URL would drop the fragment.
+    assert not re.search(r"location\.(?:href\s*=[^=]|assign\(|replace\()", page)
 
 
 def test_the_page_location_is_internal_and_marks_its_answer():

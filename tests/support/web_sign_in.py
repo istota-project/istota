@@ -1,8 +1,8 @@
 """Signing in through the sign-in pages' JSON calls, as the pages do.
 
 The pages are SvelteKit routes (`web/src/routes/(public)/login`, `auth/sign-in-code`,
-`auth/reset`, `auth/set-password`); each reads its CSRF token from the signed-out context call and
-posts JSON with it and the page's own origin. The plain functions take an async
+`auth/reset`, `auth/set-password`, `auth/local`); each reads its CSRF token from
+the signed-out context call and posts JSON with it and the page's own origin. The plain functions take an async
 httpx client on the ASGI app, whose base URL is the site's origin; the `*_sync`
 ones take the deployment tiers' sync clients, which reach nginx at a published
 port and so are handed the site's origin by the caller.
@@ -16,6 +16,7 @@ CODE_REQUEST = "/istota/public/api/sign-in-code/request"
 CODE = "/istota/public/api/sign-in-code"
 RESET = "/istota/public/api/reset"
 SET_PASSWORD = "/istota/public/api/set-password"
+LOCAL_SIGN_IN = "/istota/public/api/local-sign-in"
 
 
 def origin(client) -> dict[str, str]:
@@ -65,6 +66,17 @@ async def set_password(client, token: str, password: str, confirm: str | None = 
     body = {"token": token, "password": password,
             "confirm_password": password if confirm is None else confirm}
     return await post(client, SET_PASSWORD, body, await csrf(client, "set-password"))
+
+
+async def local_sign_in(client, code: str, *, page_origin: str | None = None):
+    """The Mac app's page: its token from the context, then the fragment's code.
+
+    The app opens ``http://localhost:<port>``, so a client whose base URL says
+    https passes that page's own origin as ``page_origin``.
+    """
+    token = await csrf(client, "local")
+    headers = {"Origin": page_origin} if page_origin else origin(client)
+    return await client.post(LOCAL_SIGN_IN, json={"code": code}, headers={**headers, "X-CSRF-Token": token})
 
 
 def post_sync(client, path: str, body: dict, token: str, origin: str):

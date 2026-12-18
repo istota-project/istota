@@ -66,17 +66,10 @@ def built(configured, tmp_path, monkeypatch):
     """A web build holding the sign-in pages' prerendered documents."""
     static = tmp_path / "build"
     (static / "auth").mkdir(parents=True)
-    for name in ("login", "auth/reset", "auth/sign-in-code", "auth/set-password"):
+    for name in ("login", "auth/reset", "auth/sign-in-code", "auth/set-password", "auth/local"):
         (static / f"{name}.html").write_text(SHELL)
     monkeypatch.setattr(configured, "_STATIC_DIR", static)
     return static
-
-
-def csrf(form_page, action):
-    """The CSRF token of a server-rendered form (the Mac app's, which `test_local_login` reads, until it moves)."""
-    form = re.search(r'<form[^>]*action="' + re.escape(action) + r'"[^>]*>(.*?)</form>', form_page.text, re.S)
-    assert form, form_page.text
-    return re.search(r'name="csrf_token" value="([^"]+)"', form[1])[1]
 
 
 def auth_rows(path):
@@ -171,7 +164,7 @@ async def test_a_context_for_no_sign_in_page_hands_out_no_token(client, params):
 
 
 @pytest.mark.parametrize("which,purpose", [("sign-in-code", "sign-in-code"), ("reset", "reset"),
-                                           ("set-password", "set-password")])
+                                           ("set-password", "set-password"), ("local", "local-login")])
 async def test_each_sign_in_page_gets_its_own_purpose(client, which, purpose):
     answer = (await page.context(client, which)).json()
     assert session_value(client)[f"csrf.{purpose}"] == answer["csrf"]
@@ -1027,20 +1020,18 @@ async def test_recovery_codes_need_step_up_on_an_email_session(client, configure
     assert response.json() == {"codes": ["fixture-rc-1111-aaaa"], "spent": [], "format": "block"}
 
 
-# ISSUE-777: the unauthenticated auth forms read a bounded body. The form was
+# ISSUE-777: the unauthenticated sign-in posts read a bounded body. The form was
 # parsed before the CSRF check and the throttle, and the proxy's general limit
 # is 512 MiB, so a cookie-less client could make the app take in megabytes.
-AUTH_FORM_ROUTES = (
-    "/istota/auth/local",
-)
-# Sign-in, the email code, the reset request and set-password post JSON, read
-# through `public_api.read_json` at its 16 KiB limit once the CSRF token checks.
+# Every sign-in posts JSON now, read through `public_api.read_json` at its
+# 16 KiB limit once the CSRF token checks.
 SIGN_IN_JSON_ROUTES = (
     "/istota/public/api/sign-in",
     "/istota/public/api/sign-in-code/request",
     "/istota/public/api/sign-in-code",
     "/istota/public/api/reset",
     "/istota/public/api/set-password",
+    "/istota/public/api/local-sign-in",
 )
 SIGN_IN_JSON_PURPOSES = {
     "/istota/public/api/sign-in": ("login", "csrf"),
@@ -1048,6 +1039,7 @@ SIGN_IN_JSON_PURPOSES = {
     "/istota/public/api/sign-in-code": ("sign-in-code", "csrf"),
     "/istota/public/api/reset": ("reset", "csrf"),
     "/istota/public/api/set-password": ("set-password", "csrf"),
+    "/istota/public/api/local-sign-in": ("local", "csrf"),
 }
 LOCAL_HOST = "localhost:8123"
 OVERSIZED = 2 * 1024 * 1024
@@ -1094,42 +1086,6 @@ async def post_counted(app, path, body, *, content_length, method="POST",
     await app(scope, receive, send)
     start = next(m for m in sent if m["type"] == "http.response.start")
     return start["status"], taken
-
-
-def oversized_form():
-    return b"csrf_token=x&email=" + b"a" * OVERSIZED
-
-
-@pytest.mark.parametrize("path", AUTH_FORM_ROUTES)
-async def test_an_oversized_auth_form_is_refused_by_its_declared_length(configured, path):
-    every_auth_method(configured)
-    body = oversized_form()
-    status, taken = await post_counted(configured.app, path, body, content_length=len(body))
-    assert status == 413
-    assert taken == 0
-
-
-@pytest.mark.parametrize("path", AUTH_FORM_ROUTES)
-async def test_an_auth_form_longer_than_it_declared_is_not_read_to_the_end(configured, path):
-    every_auth_method(configured)
-    status, taken = await post_counted(configured.app, path, oversized_form(), content_length=100)
-    assert status == 413
-    assert taken <= READ_CEILING
-
-
-@pytest.mark.parametrize("path", AUTH_FORM_ROUTES)
-async def test_an_auth_form_without_a_declared_length_is_refused(configured, path):
-    every_auth_method(configured)
-    status, taken = await post_counted(configured.app, path, oversized_form(), content_length=None)
-    assert status == 413
-    assert taken <= READ_CEILING
-
-
-async def test_a_small_cookieless_auth_form_still_meets_the_csrf_check(configured):
-    every_auth_method(configured)
-    body = b"csrf_token=x&code=x"
-    status, _ = await post_counted(configured.app, "/istota/auth/local", body, content_length=len(body))
-    assert status == 403
 
 
 JSON_ORIGIN = (("origin", f"http://{LOCAL_HOST}"),)

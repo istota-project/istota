@@ -1339,47 +1339,11 @@ def _render_login_error_page(
     return _render_form_page(bot_name, headline, body, mark, sheet=sheet)
 
 
-async def _auth_error(request: Request, headline: str, detail: str, status_code: int) -> HTMLResponse:
-    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_page_mark)
-    return HTMLResponse(
-        _render_login_error_page(_config.bot_name, headline, detail, mark, sheet=_in_app_sheet(request)),
-        status_code=status_code, headers=_AUTH_PAGE_HEADERS,
-    )
-
-
-# The form still posted under /istota/auth/ is the Mac app's login code. It is
-# read with no session (ISSUE-777), and nginx caps the location at twice this.
-# Set-password's JSON, the largest sign-in body (two passwords at `web_auth`'s
-# 1024-byte cap, escaped to at most 6 KiB each), fits `public_api.BODY_LIMIT`,
-# the same 16 KiB.
+# What nginx's /istota/auth/ location is held to (ISSUE-777): every sign-in
+# posts JSON under /istota/public/api/ now, at `public_api.BODY_LIMIT`, the same
+# 16 KiB, and what still posts under /istota/auth/ is the iOS app's handoff,
+# which `read_handoff_fields` reads at 4 KiB.
 _AUTH_FORM_BODY_LIMIT = 16 * 1024
-
-
-async def _read_auth_form(request: Request, limit: int = _AUTH_FORM_BODY_LIMIT, refuse=None):
-    """The posted sign-in form, or the page refusing it, as ``(form, refusal)``.
-
-    The body is read through `read_bounded_body` before anything parses it,
-    and Starlette's parser is then handed only those bytes. ``refuse`` builds
-    the refusal page for a form that is not a sign-in, from ``(headline,
-    detail, status)``.
-    """
-    refuse = refuse or (lambda headline, detail, status: _auth_error(request, headline, detail, status))
-    try:
-        raw = await read_bounded_body(request, limit)
-    except BodyError as exc:
-        if exc.status == 413:
-            return None, await refuse("This form is too large", "Reload and try again.", 413)
-        return None, await refuse("This form was interrupted", "Reload and try again.", 400)
-    replayed = False
-
-    async def receive():
-        nonlocal replayed
-        if replayed:
-            return {"type": "http.disconnect"}
-        replayed = True
-        return {"type": "http.request", "body": raw, "more_body": False}
-
-    return await Request(request.scope, receive).form(), None
 
 
 @auth_router.get("/login")
@@ -1491,14 +1455,6 @@ async def _peek_auth_link(token: object):
         logger.warning("Auth link lookup failed")
         return None
     return record if record and record.purpose in {"enrol", "reset"} else None
-
-
-async def _start_email_session(request: Request, result, method: str = "email") -> Response | None:
-    """`_email_session_landing` as the Mac app's form answers it: a redirect there, or ``None``."""
-    landing = await _email_session_landing(request, result, method)
-    if landing is None:
-        return None
-    return RedirectResponse(landing, status_code=302, headers=_AUTH_PAGE_HEADERS)
 
 
 async def _email_session_landing(request: Request, result, method: str = "email") -> str | None:
@@ -2335,6 +2291,7 @@ _SIGN_IN_SHELL = "login"
 _SIGN_IN_CODE_SHELL = "auth/sign-in-code"
 _RESET_SHELL = "auth/reset"
 _SET_PASSWORD_SHELL = "auth/set-password"
+_LOCAL_SIGN_IN_SHELL = "auth/local"
 # Which CSRF tokens the context hands each sign-in page: ``csrf`` for its form,
 # and on the sign-in page ``code_csrf`` for the email-code request beside it.
 _SIGN_IN_PAGE_PURPOSES = {
@@ -2342,6 +2299,7 @@ _SIGN_IN_PAGE_PURPOSES = {
     "sign-in-code": ("sign-in-code", None),
     "reset": ("reset", None),
     "set-password": ("set-password", None),
+    "local": ("local-login", None),
 }
 _SIGN_IN_FIELDS = frozenset({"email", "password"})
 _EMAIL_FIELDS = frozenset({"email"})
@@ -2779,59 +2737,39 @@ async def sign_in_code_submit(request: Request):
 # Local login codes (the Mac app). `istota web login-code` mints one inside the
 # VM and the app opens /istota/auth/local#<code>: the fragment never reaches a
 # server log, and the page drops it from history before posting it here.
-_LOCAL_LOGIN_SCRIPT = (
-    'const form = document.getElementById("local-login");'
-    'const code = decodeURIComponent(location.hash.slice(1));'
-    'history.replaceState(null, "", location.pathname);'
-    'if (code) { form.elements.code.value = code; form.submit(); }'
-)
-
-
-# The page stays on screen through the POST, the redirect and the web UI's first
-# paint, so with a code to post it never draws the card: the Mac app's window
-# goes from its own "Signing in…" to this one to the web UI.
-_LOCAL_LOGIN_HANDOFF = (
-    '<style>html.handoff main,html.handoff footer{display:none}'
-    'html.handoff body{display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}'
-    'html.handoff body::before{content:"Signing in\\2026";color:var(--text-muted)}</style>'
-    '<script>if(location.hash.length>1)document.documentElement.classList.add("handoff")</script>'
-)
-
-
 @auth_router.get("/auth/local")
 async def local_login_page(request: Request):
+    """The Mac app's sign-in address: the signed-out page, which reads the code from the fragment."""
     if not _config.web.has_method("local_code"):
         raise HTTPException(status_code=404)
-    body = (
-        '<form method="post" action="/istota/auth/local" id="local-login">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "local-login"))}">'
-        '<div class="form-field"><label for="local-code">Login code</label>'
-        '<input id="local-code" type="text" name="code" autocomplete="off" spellcheck="false" required></div>'
-        '<button class="btn btn-primary" type="submit">Sign in</button></form>'
-        f'<script>{_LOCAL_LOGIN_SCRIPT}</script>'
-    )
-    return await _auth_form(request, "Signing in on this Mac", body, head=_LOCAL_LOGIN_HANDOFF)
+    return await _public_shell(request, _LOCAL_SIGN_IN_SHELL)
 
 
-@auth_router.post("/auth/local")
+@public_router.post("/local-sign-in")
 async def local_login_submit(request: Request):
+    """Spend a local login code: ``{code}``, CSRF purpose ``local-login``.
+
+    ``redirect`` with the server's landing, else ``dead`` (400) for a code that
+    is unknown, used, expired or retired by a newer one, or whose account
+    changed since; ``unavailable`` (503) when the lookup fails; ``method_off``
+    (404) without `local_code`. The host guard has already answered any other
+    name with 403.
+    """
     if not _config.web.has_method("local_code"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "local-login", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Open Istota from the app again.", 403)
+        return _public_answer("method_off", 404)
     try:
-        result = await asyncio.to_thread(web_auth.consume_local_login, _config.db_path, form.get("code"))
+        body = await _read_public_json(request, _CODE_FIELDS, purpose="local-login")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    try:
+        result = await asyncio.to_thread(web_auth.consume_local_login, _config.db_path, body["code"])
     except Exception:
         logger.warning("Local login code redemption failed")
-        return await _auth_error(request, "Sign-in is unavailable", "Try again in a moment.", 503)
-    response = await _start_email_session(request, result, "local_code") if result is not None else None
-    return response or await _auth_error(request, 
-        "This login code has expired",
-        "A login code works once, for a minute. Open Istota from the app again.", 400,
-    )
+        return _public_answer("unavailable", 503)
+    landing = await _email_session_landing(request, result, "local_code") if result is not None else None
+    if landing is None:
+        return _public_answer("dead", 400)
+    return _public_answer("redirect", redirect=landing)
 
 
 _mail_link_pending: set[tuple[str, str]] = set()

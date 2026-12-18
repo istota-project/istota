@@ -465,10 +465,11 @@ async def test_local_code_continuation_keeps_host_guard(client, configured):
     client.base_url = "https://localhost:8766"
     attempt, _, _ = await create(client)
     await client.get(attempt["authorize_path"])
-    page = await client.get("/istota/auth/local")
+    assert (await web_sign_in.context(client, "local")).json()["sheet"] is True
     code = auth.issue_token(configured._config.db_path, "alice", "local_login", 60)
-    response = await client.post("/istota/auth/local", data={"code": code, "csrf_token": csrf(page)})
-    assert response.status_code == 302 and response.headers["location"] == attempt["authorize_path"]
+    response = await web_sign_in.local_sign_in(client, code, page_origin="http://localhost:8766")
+    assert response.status_code == 200, response.text
+    assert response.json()["redirect"] == attempt["authorize_path"]
     assert session(client)["auth"]["method"] == "local_code"
     assert (await client.get(attempt["authorize_path"])).status_code == 200
     response = await client.get(attempt["authorize_path"], headers={"Host": "other.example.com"})
