@@ -1033,11 +1033,17 @@ async def _mobile_login_target(request: Request) -> str | None:
     return f"{_MOBILE_ROOT}/authorize/{attempt.request_id}"
 
 
+# A handoff refusal's reason → the approve page's state and the status both answers carry.
+_HANDOFF_REFUSALS = {"replay": ("used", 409), "expired": ("lapsed", 410),
+                     "throttled": ("throttled", 429)}
+_HANDOFF_REFUSAL_DEFAULT = ("dead", 400)
+
+
 def _mobile_error(exc) -> JSONResponse:
     if isinstance(exc, BodyError):
         status = exc.status
     elif isinstance(exc, mobile_auth.HandoffError):
-        status = {"replay": 409, "expired": 410, "throttled": 429}.get(str(exc), 400)
+        status = _HANDOFF_REFUSALS.get(str(exc), _HANDOFF_REFUSAL_DEFAULT)[1]
     else:
         status = 503
     return JSONResponse({"error": "mobile_handoff_failed"}, status_code=status, headers=_AUTH_PAGE_HEADERS)
@@ -1118,8 +1124,7 @@ def _mobile_installation() -> str:
 def _handoff_answer(exc: Exception) -> JSONResponse:
     """A handoff refusal as the approve page words it, at `_mobile_error`'s status."""
     if isinstance(exc, mobile_auth.HandoffError):
-        state, status = {"replay": ("used", 409), "expired": ("lapsed", 410),
-                         "throttled": ("throttled", 429)}.get(str(exc), ("dead", 400))
+        state, status = _HANDOFF_REFUSALS.get(str(exc), _HANDOFF_REFUSAL_DEFAULT)
     else:
         state, status = "unavailable", 503
     return _public_answer(state, status)
