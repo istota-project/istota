@@ -21,7 +21,7 @@ from istota.mail import drafts
 from istota.transport.talk.inbound import _process_poll_results
 
 from .support.rooms import plain_talk_room
-from .test_draft_answers import _held, _notice
+from .test_draft_answers import NOTICE_TALK_ID, _held, _notice
 from .test_draft_notices import _talk_config
 
 SENT_ID = "<sent@test.invalid>"
@@ -155,6 +155,12 @@ def _park(config, room):
     return task_id
 
 
+def offer_notice(config):
+    (row,) = _rows(config, "SELECT id FROM messages WHERE delivery_reference LIKE "
+                           "'private-draft_review:%'")
+    return row["id"]
+
+
 def _task_status(config, task_id):
     return _rows(config, "SELECT status FROM tasks WHERE id = ?", (task_id,))[0]["status"]
 
@@ -277,6 +283,34 @@ class TestAReplyThatIsATask:
         stub = classifier()
         await _poll(config, room, "!help")
         assert stub.prompts == [] and _status(config, offer) == drafts.STATUS_PENDING
+
+    async def test_a_command_after_the_notice_closes_the_offer(
+        self, config, room, offer, classifier, smtp, fake_talk,
+    ):
+        # `!drafts` lists every held mail; "send 40" after it answers that
+        # listing, not the notice, though the command left no room row.
+        stub = classifier('{"answer": "approve"}')
+        await _poll(config, room, "!drafts")
+
+        assert _rows(config, "SELECT 1 FROM messages WHERE room_token = ? AND id > ?",
+                     (room.canonical, offer_notice(config))) == [], \
+            "the command wrote no room row; only the Talk cache saw it"
+
+        created = await _poll(config, room, f"send {offer}", first_id=950)
+
+        assert len(created) == 1 and stub.prompts == []
+        assert smtp == [] and _status(config, offer) == drafts.STATUS_PENDING
+
+    async def test_a_reply_older_than_the_notice_answers_nothing(
+        self, config, room, offer, classifier, smtp,
+    ):
+        # Typed before the notice was posted, polled after it was recorded.
+        stub = classifier('{"answer": "approve"}')
+
+        created = await _poll(config, room, "sure", first_id=NOTICE_TALK_ID - 50)
+
+        assert len(created) == 1 and stub.prompts == []
+        assert smtp == [] and _status(config, offer) == drafts.STATUS_PENDING
 
 
 class TestACollisionWithAParkedQuestion:

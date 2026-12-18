@@ -882,7 +882,7 @@ async def _post_talk(config, delivery: PrivateDelivery, text: str) -> bool:
     return True
 
 
-def _ledger_key(delivery: PrivateDelivery) -> str:
+def ledger_key(message_id: int, delivery_reference: str) -> str:
     """The phone ledgers' key for a note, ``private-reply:<row id>:<reference>``.
 
     The reference as well as the rowid: `messages.id` has no AUTOINCREMENT,
@@ -891,7 +891,11 @@ def _ledger_key(delivery: PrivateDelivery) -> str:
     found the old send settled and was reported delivered unsent (ISSUE-1091).
     The reference index is global, so the pair is one row's.
     """
-    return f"{WHATSAPP_KEY_PREFIX}{delivery.message_id}:{delivery.delivery_reference}"
+    return f"{WHATSAPP_KEY_PREFIX}{message_id}:{delivery_reference}"
+
+
+def _ledger_key(delivery: PrivateDelivery) -> str:
+    return ledger_key(delivery.message_id, delivery.delivery_reference)
 
 
 async def _send_whatsapp(config, delivery: PrivateDelivery, text: str) -> bool:

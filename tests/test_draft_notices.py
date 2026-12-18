@@ -105,6 +105,11 @@ def _links(config):
     return _rows(config, "SELECT * FROM secret_links WHERE intent = 'draft_review' ORDER BY id")
 
 
+def _offer(config, room):
+    with db.get_db(config.db_path) as conn:
+        return draft_answers.open_offer(conn, user_id="alice", room_token=room)
+
+
 def _notify(config, task_id):
     with patch("istota.scheduler.run_coro", side_effect=asyncio.run):
         _write_draft_notices(config, _get_task(config, task_id))
@@ -148,6 +153,9 @@ class TestAfterTheAnswer:
         (link,) = _links(config)
         assert link["room_token"] == shape.canonical and link["task_id"] == task_id
         assert _get_task(config, task_id).status == "completed"
+        offer = _offer(config, shape.canonical)
+        assert offer is not None and offer.draft_id == held[0], \
+            "the notice's own post leaves its offer open"
 
     def test_the_private_whatsapp_chat_gets_the_notice_after_the_answer(self, wa_config, sent):
         with db.get_db(wa_config.db_path) as conn:
@@ -170,6 +178,43 @@ class TestAfterTheAnswer:
         (row,) = _notices(wa_config)
         assert row["delivery_reference"] == f"private-draft_review:{task_id}:{held[0]}"
         assert row["origin_surface"] == "whatsapp" and row["body"] == texts[-1]
+        offer = _offer(wa_config, room)
+        assert offer is not None and offer.draft_id == held[0], \
+            "the notice's own send leaves its offer open"
+
+    def test_a_notice_that_reached_nobody_opens_no_offer_and_its_link_dies(
+            self, wa_config, sent):
+        with db.get_db(wa_config.db_path) as conn:
+            room = _phone_room(conn)
+            db.set_whatsapp_opt_out(conn, "alice", True)
+        task_id = _task(wa_config, room)
+        with db.get_db(wa_config.db_path) as conn:
+            _hold(conn, task_id, room)
+
+        _notify(wa_config, task_id)
+
+        assert sent == [], "the opt-out refused the send"
+        (row,) = _notices(wa_config)
+        assert _offer(wa_config, room) is None
+        (link,) = _links(wa_config)
+        assert link["used_at"] is not None and link["outcome"] == "failed"
+
+    def test_a_talk_notice_that_was_not_posted_opens_no_offer(
+            self, db_path, tmp_path, fake_talk, talk_participants):
+        config = _talk_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            shape = plain_talk_room(conn, "alice")
+        task_id = _task(config, shape.canonical, source_type="talk")
+        with db.get_db(db_path) as conn:
+            _hold(conn, task_id, shape.canonical)
+
+        with patch("istota.transport.talk.TalkTransport.deliver", AsyncMock(return_value=None)):
+            _notify(config, task_id)
+
+        assert len(_notices(config)) == 1
+        assert _offer(config, shape.canonical) is None
+        (link,) = _links(config)
+        assert link["outcome"] == "failed"
 
     def test_a_failed_step_leaves_the_task_completed(
             self, db_path, tmp_path, fake_talk, talk_participants, caplog):

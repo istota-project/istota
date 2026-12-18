@@ -1805,7 +1805,8 @@ async def _classify_draft_replies_ahead(
     first reply after the notice. That message is submitted only when an
     istota user wrote it, it has text, it is no ``!command`` and carries no
     file (an approval would drop the file). `draft_answers.classify_ahead`
-    decides the rest: the setting, a private Talk room, an open offer.
+    decides the rest: the setting, a private Talk room, an open offer that
+    this message's Talk id comes after.
     ``handle_draft_reply`` re-checks the offer in the transaction.
     """
     from istota.mail import draft_answers
@@ -1834,6 +1835,7 @@ async def _classify_draft_replies_ahead(
                     and not content.startswith("!") and not extract_attachments(msg)):
                 jobs.append(((conversation_token, message_id), dict(
                     user_id=author.user_id, room_ref=conversation_token, text=content,
+                    reply_ref=message_id,
                 )))
             break
     try:
@@ -2428,6 +2430,7 @@ async def handle_draft_reply(
     offer, verdict = ahead
     current = draft_answers.offer_for_reply(
         conn, user_id=actor_id, room_ref=conversation_token, surface="talk",
+        reply_ref=message_id,
     )
     live = current is not None and current.draft_id == offer.draft_id
 

@@ -21,6 +21,7 @@ from istota import db
 from istota.config import load_config
 from istota.mail import draft_answers, drafts
 from istota.mail.draft_answers import Offer, ReplyVerdict
+from istota.rooms import private_replies
 from istota.webui import secret_links
 
 from .support.rooms import plain_talk_room
@@ -30,15 +31,35 @@ from .test_private_replies import _phone_room
 
 wa_config = _wa_config_fixture
 BASE = "https://istota.example.test"
+#: The Talk id a delivered notice is stamped with; replies in the Talk tests come after it.
+NOTICE_TALK_ID = 900
 
 
-def _notice(config, task_id):
-    """The task's hold notice, written as `scheduler._write_draft_notices` writes it."""
+def _delivered(config, delivery, *, talk_id=NOTICE_TALK_ID, status="sent"):
+    """Record a note's push as `send_private` records one that reached the member:
+    the Talk id stamped on the row, or the WhatsApp ledger row under its key."""
+    with db.get_db(config.db_path) as conn:
+        if delivery.dest.talk_ref:
+            db.set_message_external_id(conn, delivery.message_id, "talk", str(talk_id))
+            return
+        conn.execute(
+            "INSERT INTO sent_whatsapp (logical_key, user_id, send_kind, status, body_chars, "
+            "body_sha256, created_at, updated_at) VALUES (?, ?, 'service', ?, 1, 'h', "
+            "datetime('now'), datetime('now'))",
+            (private_replies.ledger_key(delivery.message_id, delivery.delivery_reference),
+             delivery.user_id, status),
+        )
+
+
+def _notice(config, task_id, *, deliver=True):
+    """The task's hold notice, written and pushed as `scheduler._write_draft_notices` does."""
     with db.get_db(config.db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         task = db.get_task(conn, task_id)
         written = draft_answers.record_notice(conn, config, task, base_url=BASE)
     assert written is not None
+    if deliver:
+        _delivered(config, written[0])
     return written[0].message_id
 
 
@@ -48,6 +69,7 @@ def _nag_note(config, draft_id):
         note = draft_answers.record_link_note(
             conn, config, drafts.get(conn, draft_id), origin="nag", base_url=BASE)
     assert note is not None and note.delivery is not None
+    _delivered(config, note.delivery)
     return note.delivery
 
 
@@ -107,12 +129,98 @@ class TestOpenOffer:
     def test_a_user_row_after_the_notice_closes_it(self, wa_config, wa_room):
         task_id, _ = _held(wa_config, wa_room)
         _notice(wa_config, task_id)
-        _say(wa_config, wa_room, role="assistant", body="anything else?")
-        assert _offer(wa_config, wa_room) is not None, "only a user row closes the offer"
+        assert _offer(wa_config, wa_room) is not None
 
         _say(wa_config, wa_room, body="can you change the subject first?")
 
         assert _offer(wa_config, wa_room) is None
+
+    @pytest.mark.parametrize("role, body", [
+        ("assistant", "Here is your weather for today."),
+        ("system", "Heads up: the backup finished."),
+    ])
+    def test_any_row_after_the_notice_closes_it(self, wa_config, wa_room, role, body):
+        # A later answer, cron result, mirrored notification or command reply
+        # is the newest thing the bot said, so a "yes" answers it, not the mail.
+        task_id, _ = _held(wa_config, wa_room)
+        _notice(wa_config, task_id)
+
+        _say(wa_config, wa_room, role=role, body=body)
+
+        assert _offer(wa_config, wa_room) is None
+
+    def test_a_notice_whose_push_failed_is_no_offer(self, wa_config, wa_room):
+        task_id, _ = _held(wa_config, wa_room)
+        _notice(wa_config, task_id, deliver=False)
+
+        assert _offer(wa_config, wa_room) is None
+
+    @pytest.mark.parametrize("status", ["failed", "unknown", "opted_out"])
+    def test_a_whatsapp_send_the_provider_did_not_take_is_no_offer(
+            self, wa_config, wa_room, status):
+        task_id, _ = _held(wa_config, wa_room)
+        with db.get_db(wa_config.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            delivery, _body, *_rest = draft_answers.record_notice(
+                conn, wa_config, db.get_task(conn, task_id), base_url=BASE)
+        _delivered(wa_config, delivery, status=status)
+
+        assert _offer(wa_config, wa_room) is None
+
+    def test_an_unposted_talk_notice_is_no_offer(self, db_path, tmp_path):
+        config = _talk_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            shape = plain_talk_room(conn, "alice")
+        task_id, _ = _held(config, shape.canonical, source_type="talk")
+        _notice(config, task_id, deliver=False)
+
+        assert _offer(config, shape.canonical) is None
+
+    def test_a_talk_reply_older_than_the_notices_post_answers_nothing(self, db_path, tmp_path):
+        config = _talk_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            shape = plain_talk_room(conn, "alice")
+        task_id, draft_id = _held(config, shape.canonical, source_type="talk")
+        _notice(config, task_id)
+
+        with db.get_db(db_path) as conn:
+            typed_before = draft_answers.open_offer(
+                conn, user_id="alice", room_token=shape.canonical,
+                reply_talk_id=NOTICE_TALK_ID - 1)
+            typed_after = draft_answers.open_offer(
+                conn, user_id="alice", room_token=shape.canonical,
+                reply_talk_id=NOTICE_TALK_ID + 1)
+
+        assert typed_before is None
+        assert typed_after is not None and typed_after.draft_id == draft_id
+
+    def test_a_talk_post_after_the_notice_closes_it(self, db_path, tmp_path):
+        # A `!command` is consumed before `record_inbound` and never becomes a
+        # room row; the poll's Talk cache is what saw it.
+        config = _talk_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            shape = plain_talk_room(conn, "alice")
+        task_id, _ = _held(config, shape.canonical, source_type="talk")
+        _notice(config, task_id)
+        with db.get_db(db_path) as conn:
+            db.upsert_talk_messages(conn, shape.talk_ref, [
+                {"id": NOTICE_TALK_ID, "actorId": "istota", "actorType": "users",
+                 "message": "Held for your approval", "messageType": "comment"},
+                {"id": NOTICE_TALK_ID + 3, "actorId": "alice", "actorType": "users",
+                 "message": "reacted", "messageType": "system"},
+            ])
+        assert _offer(config, shape.canonical) is not None, "the notice's echo and a system event"
+
+        with db.get_db(db_path) as conn:
+            db.upsert_talk_messages(conn, shape.talk_ref, [
+                {"id": NOTICE_TALK_ID + 5, "actorId": "alice", "actorType": "users",
+                 "message": "!drafts", "messageType": "comment"},
+            ])
+            closed = draft_answers.open_offer(
+                conn, user_id="alice", room_token=shape.canonical,
+                reply_talk_id=NOTICE_TALK_ID + 9)
+
+        assert closed is None
 
     def test_a_spent_link_closes_it(self, wa_config, wa_room):
         task_id, _ = _held(wa_config, wa_room)
@@ -213,14 +321,21 @@ class TestOpenOffer:
             assert draft_answers.open_offer(conn, user_id="alice", room_token=wa_room) is None
         assert "Held mail offer lookup failed (ProgrammingError)" in caplog.text
 
+    def test_an_unreadable_draft_is_no_offer(self, wa_config, wa_room, caplog):
+        task_id, draft_id = _held(wa_config, wa_room)
+        _notice(wa_config, task_id)
+        with db.get_db(wa_config.db_path) as conn:
+            conn.execute("UPDATE outbound_drafts SET to_addrs = 'not json' WHERE id = ?",
+                         (draft_id,))
+
+        with caplog.at_level(logging.WARNING, logger="istota.mail.draft_answers"):
+            assert _offer(wa_config, wa_room) is None
+        assert "Held mail offer lookup failed (DraftCorrupt)" in caplog.text
+
     def test_the_notice_lookup_reads_the_room_index(self, wa_config, wa_room):
-        low, high = draft_answers._prefix_bounds("private-draft_review:")
         with db.get_db(wa_config.db_path) as conn:
             plan = " ".join(r["detail"] for r in conn.execute(
-                "EXPLAIN QUERY PLAN SELECT id, delivery_reference FROM messages "
-                "WHERE room_token = ? AND role = 'system' AND delivery_reference >= ? "
-                "AND delivery_reference < ? ORDER BY id DESC LIMIT 1",
-                (wa_room, low, high)))
+                "EXPLAIN QUERY PLAN " + draft_answers._NEWEST_ROW_SQL, (wa_room,)))
         assert "idx_messages_room" in plan and "SCAN messages" not in plan
 
     @pytest.mark.parametrize("reference, expected", [

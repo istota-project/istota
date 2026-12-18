@@ -26,10 +26,12 @@ the draft id in the first field keep the key unique, since a reference names
 one row across the whole table. The last field says what kind of note it is:
 a draft id, ``multi`` or ``link``.
 
-Answering by reply: the newest notice in a private room is an open offer
-(`open_offer`) while it names one draft that is still pending, its link is
-live, and nobody has written in the room since. The user's first message after
-it is read by `classify_reply`, which sees that message and a fixed question
+Answering by reply: a notice is an open offer (`open_offer`) while it is the
+room's newest row, it reached the member (a stamped Talk post, or a WhatsApp
+send the provider took), it names one draft that is still pending, and its
+link is live; on Talk nothing but a system event may follow it in the
+conversation either. The user's first message after it is read by
+`classify_reply`, which sees that message and a fixed question
 and nothing of the draft, so nothing a draft or a stranger's mail says can
 approve it. Each classified message is one `draft_answer_decisions` row
 (`record_decision`). A surface classifies before its write transaction
@@ -48,7 +50,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from istota import db
-from istota.relay.requests import text_hash
+from istota.mail.drafts import review_digest  # noqa: F401 - re-exported; the page imports it here
 
 logger = logging.getLogger(__name__)
 
@@ -60,25 +62,6 @@ MULTI_REFERENCE = "multi"
 LINK_REFERENCE = "link"
 #: Who queued a link note: the stale-draft nag or the email task's hold alert.
 LINK_ORIGINS = ("nag", "alert")
-
-
-def review_digest(draft) -> str:
-    """The digest of what the review page shows for ``draft``, and what release sends.
-
-    Every field that decides the mail is in it, Bcc and the account included,
-    so the page's GET and its POST compare the same thing.
-    """
-    shown = {
-        "to": list(draft.to_addrs),
-        "cc": list(draft.cc_addrs),
-        "bcc": list(draft.bcc_addrs),
-        "subject": draft.subject,
-        "body": draft.body,
-        "html": bool(draft.html),
-        "attachments": list(draft.attachments),
-        "account_id": draft.account_id,
-    }
-    return text_hash(json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":")))
 
 
 def _recipients(draft) -> str:
@@ -154,8 +137,8 @@ def review_base_url(config) -> str | None:
 
 def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url: str):
     """Issue one `draft_review` link for ``draft`` under a savepoint, and
-    return ``(url, expires)``, or None with a WARNING when it cannot be issued.
-    The token is in the URL alone and goes into no log line."""
+    return ``(url, expires, link id)``, or None with a WARNING when it cannot
+    be issued. The token is in the URL alone and goes into no log line."""
     from istota.webui import secret_links
 
     conn.execute("SAVEPOINT draft_review_link")
@@ -172,13 +155,15 @@ def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url:
                        task_id, draft.id, type(exc).__name__)
         return None
     conn.execute("RELEASE draft_review_link")
-    return f"{base_url}/istota/secret?token={token}", secret_links.expiry(link.expires_at)
+    return (f"{base_url}/istota/secret?token={token}", secret_links.expiry(link.expires_at),
+            link.id)
 
 
 def record_notice(conn, config, task, *, base_url: str):
     """Write the hold notice for ``task``'s pending drafts, inside the caller's
-    write transaction, and return ``(delivery, body)`` for `send_private`, or
-    None when no notice is due.
+    write transaction, and return ``(delivery, body, link ids)`` for
+    `send_private`, or None when no notice is due. A push that reaches nobody
+    hands the link ids to `revoke_links`.
 
     None when the task held nothing in its room, the room is not a private
     Talk room or the user's WhatsApp chat, the notice was already written (a
@@ -206,14 +191,16 @@ def record_notice(conn, config, task, *, base_url: str):
                     (delivery_reference,)).fetchone():
         return None
     linked: list[tuple[object, str]] = []
+    link_ids: list[int] = []
     earliest = None
     for draft in held:
         issued = _issue_link(conn, config, draft, task_id=task.id,
                              room_token=dest.room_token, base_url=base_url)
         if issued is None:
             continue
-        url, expires = issued
+        url, expires, link_id = issued
         linked.append((draft, url))
+        link_ids.append(link_id)
         earliest = expires if earliest is None or expires < earliest else earliest
     if not linked:
         return None
@@ -230,7 +217,7 @@ def record_notice(conn, config, task, *, base_url: str):
         # The room stopped qualifying between the check and the write; the
         # links issued above die unused with the transaction's rollback.
         raise LookupError("the room no longer takes a held mail notice")
-    return delivery, body
+    return delivery, body, tuple(link_ids)
 
 
 def link_only_body(draft, link: str, until: str) -> str:
@@ -293,6 +280,8 @@ class LinkNote:
     #: None when the note was already written by an earlier run.
     delivery: object = None
     body: str | None = None
+    #: The link issued for this note, revoked when its push reaches nobody.
+    link_ids: tuple = ()
 
 
 def record_link_note(conn, config, draft, *, origin: str, base_url: str) -> LinkNote | None:
@@ -333,7 +322,7 @@ def record_link_note(conn, config, draft, *, origin: str, base_url: str) -> Link
                          room_token=dest.room_token, base_url=base_url)
     if issued is None:
         return None
-    url, expires = issued
+    url, expires, link_id = issued
     until = secret_links.local_clock(config, draft.user_id, expires)
     if answerable:
         body = single_notice_body(draft, url, until)
@@ -345,7 +334,7 @@ def record_link_note(conn, config, draft, *, origin: str, base_url: str) -> Link
     )
     if delivery.message_id is None:
         raise LookupError("the room no longer takes a review link")
-    return LinkNote(dest.surface, delivery, body)
+    return LinkNote(dest.surface, delivery, body, (link_id,))
 
 
 def post_link_note(config, draft_id: int, *, origin: str) -> str | None:
@@ -385,8 +374,27 @@ def post_link_note(config, draft_id: int, *, origin: str) -> str | None:
     except Exception as exc:
         logger.warning("Draft %d: could not send the review link note (%s)",
                        draft_id, type(exc).__name__)
+        pushed = False
+    if not pushed:
+        revoke_links(config, note.link_ids)
         return None
-    return note.surface if pushed else None
+    return note.surface
+
+
+def revoke_links(config, link_ids) -> None:
+    """Spend ``link_ids`` ``failed``: the note carrying them reached nobody, so
+    no live link is left behind a notice nobody saw. Never raises; a failure
+    is a WARNING with its type, and the link expires on its own."""
+    from istota.webui import secret_links
+
+    if not link_ids:
+        return
+    try:
+        with db.get_db(config.db_path) as conn:
+            for link_id in link_ids:
+                secret_links.spend(conn, link_id, "failed")
+    except Exception as exc:
+        logger.warning("Could not revoke an undelivered review link (%s)", type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +438,7 @@ class Offer:
     """A single-draft notice a reply may still answer."""
 
     draft_id: int
-    #: The notice's `messages.id`; the reply must be the first user row after it.
+    #: The notice's `messages.id`; it must still be the room's newest row.
     notice_message_id: int
     #: When the notice's link, and so the offer, expires (aware, UTC).
     expires_at: datetime
@@ -456,24 +464,74 @@ def offer_draft_id(delivery_reference: object) -> int | None:
     return draft_id if draft_id > 0 else None
 
 
-def _prefix_bounds(prefix: str) -> tuple[str, str]:
-    """``[low, high)`` holding every string that starts with ``prefix``."""
-    return prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)
+#: The room's newest row, whatever its role: the offer is open only while that
+#: row is the notice. One read down idx_messages_room.
+_NEWEST_ROW_SQL = (
+    "SELECT id, role, delivery_reference FROM messages WHERE room_token = ? "
+    "ORDER BY id DESC LIMIT 1"
+)
 
 
-def open_offer(conn, *, user_id: str, room_token: str) -> Offer | None:
+def _notice_talk_id(conn, notice_id: int) -> int | None:
+    """The Talk id `send_private` stamped on a notice it posted, or None."""
+    raw = db.get_message_external_id(conn, notice_id, "talk")
+    return int(raw) if raw is not None and raw.isascii() and raw.isdigit() else None
+
+
+def _whatsapp_reached(conn, notice_id: int, reference: str) -> bool:
+    """Whether the notice's WhatsApp send is in the ledger as one the provider took."""
+    from istota.rooms import private_replies
+    from istota.transport.whatsapp._types import REACHED_META
+
+    row = conn.execute(
+        "SELECT status FROM sent_whatsapp WHERE logical_key = ?",
+        (private_replies.ledger_key(notice_id, reference),),
+    ).fetchone()
+    return row is not None and row["status"] in REACHED_META
+
+
+def _talk_moved_on(conn, room: str, notice_talk_id: int, reply_talk_id: int | None) -> bool:
+    """Whether anything but a system event was posted in the room's Talk
+    conversation after the notice, other than the reply being decided.
+
+    The poll caches every Talk message it reads (`db.upsert_talk_messages`),
+    a ``!command`` and every bot post included, though neither becomes a
+    `messages` row.
+    """
+    refs = [row["surface_ref"] for row in conn.execute(
+        "SELECT surface_ref FROM room_bindings WHERE room_token = ? AND surface = 'talk'",
+        (room,),
+    )]
+    for ref in refs:
+        if conn.execute(
+            "SELECT 1 FROM talk_messages WHERE conversation_token = ? AND message_id > ? "
+            "AND message_id != ? AND message_type != 'system' LIMIT 1",
+            (ref, notice_talk_id, reply_talk_id if reply_talk_id is not None else -1),
+        ).fetchone() is not None:
+            return True
+    return False
+
+
+def open_offer(conn, *, user_id: str, room_token: str,
+               reply_talk_id: int | None = None) -> Offer | None:
     """The single, open offer in ``room_token`` for ``user_id``, or None.
 
-    Only the room's newest notice counts, whatever its kind, since an older
-    one is no longer the last thing the bot said. It is open while its draft
-    is ``user_id``'s and still pending, its link into this room is live, and
-    no user row follows it. The reply being decided is not stored yet, so it
-    does not close the offer it answers. Any user row counts, not only
-    ``user_id``'s: the room is private, and a row nobody can attribute closes
-    the offer rather than leaving a second message answerable.
+    Open only while the room's newest row is a single-draft notice, so any
+    later row closes it whatever its role: an answer, a cron result, a
+    mirrored notification, a command reply, a newer notice of any kind. The
+    reply being decided is not stored yet, so it does not close the offer it
+    answers. The notice's own push writes no second row: Talk stamps the
+    notice's own row, WhatsApp writes its ledger.
 
-    A database error is a WARNING with its type and no offer, so a draft
-    answer is never the reason a message is lost.
+    The notice must have reached the member: a Talk post `send_private`
+    stamped, or a WhatsApp send the ledger records as taken by the provider. A
+    Talk notice is closed too by any non-system post in the conversation after
+    it (`_talk_moved_on`), and a Talk reply whose own id ``reply_talk_id`` is
+    not above the notice's was typed before the notice was posted.
+
+    Its draft must be ``user_id``'s and still pending, and its link into this
+    room live. A database error or an unreadable draft is a WARNING with its
+    type and no offer, so a draft answer is never the reason a message is lost.
     """
     from istota.mail import drafts
     from istota.rooms import private_replies
@@ -483,19 +541,20 @@ def open_offer(conn, *, user_id: str, room_token: str) -> Offer | None:
         room = private_replies.canonical_token(conn, room_token)
         if room is None:
             return None
-        # A range rather than LIKE, whose `_` is a wildcard; the read walks
-        # idx_messages_room backwards from the room's newest row.
-        low, high = _prefix_bounds(private_replies.DRAFT_REVIEW_REFERENCE_PREFIX)
-        notice = conn.execute(
-            "SELECT id, delivery_reference FROM messages WHERE room_token = ? "
-            "AND role = 'system' AND delivery_reference >= ? AND delivery_reference < ? "
-            "ORDER BY id DESC LIMIT 1",
-            (room, low, high),
-        ).fetchone()
-        if notice is None:
+        notice = conn.execute(_NEWEST_ROW_SQL, (room,)).fetchone()
+        if notice is None or notice["role"] != "system":
             return None
-        draft_id = offer_draft_id(notice["delivery_reference"])
+        reference = notice["delivery_reference"]
+        draft_id = offer_draft_id(reference)
         if draft_id is None:
+            return None
+        talk_id = _notice_talk_id(conn, notice["id"])
+        if talk_id is not None:
+            if reply_talk_id is not None and reply_talk_id <= talk_id:
+                return None
+            if _talk_moved_on(conn, room, talk_id, reply_talk_id):
+                return None
+        elif not _whatsapp_reached(conn, notice["id"], reference):
             return None
         draft = drafts.get(conn, draft_id)
         if draft is None or draft.user_id != user_id or draft.status != drafts.STATUS_PENDING:
@@ -504,24 +563,21 @@ def open_offer(conn, *, user_id: str, room_token: str) -> Offer | None:
             conn, user_id=user_id, draft_id=draft_id, room_token=room)
         if link is None:
             return None
-        if conn.execute(
-            "SELECT 1 FROM messages WHERE room_token = ? AND role = 'user' AND id > ? LIMIT 1",
-            (room, notice["id"]),
-        ).fetchone() is not None:
-            return None
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, drafts.DraftError) as exc:
         logger.warning("Held mail offer lookup failed (%s); no offer", type(exc).__name__)
         return None
     return Offer(draft_id, notice["id"], secret_links.expiry(link.expires_at))
 
 
-def offer_for_reply(conn, *, user_id: str, room_ref: str, surface: str) -> Offer | None:
+def offer_for_reply(conn, *, user_id: str, room_ref: str, surface: str,
+                    reply_ref: int | None = None) -> Offer | None:
     """The open offer a reply from ``user_id`` in ``room_ref`` may answer, or None.
 
     `open_offer`, in a room that still takes a notice on ``surface``: a
     private Talk room for ``talk``, the user's own chat for ``whatsapp``. A
-    room shared since the notice answers nothing. Read only; both a surface's
-    pre-pass and its re-check in the transaction ask this.
+    room shared since the notice answers nothing. ``reply_ref`` is the reply's
+    Talk message id. Read only; both a surface's pre-pass and its re-check in
+    the transaction ask this.
     """
     from istota.rooms import private_replies
 
@@ -532,7 +588,10 @@ def offer_for_reply(conn, *, user_id: str, room_ref: str, surface: str) -> Offer
         return None
     if dest is None or dest.surface != surface:
         return None
-    return open_offer(conn, user_id=user_id, room_token=dest.room_token)
+    if surface == "talk" and reply_ref is None:
+        return None
+    return open_offer(conn, user_id=user_id, room_token=dest.room_token,
+                      reply_talk_id=reply_ref if surface == "talk" else None)
 
 
 @dataclass(frozen=True)
@@ -608,6 +667,7 @@ def classify_reply(config, *, user_id: str, surface: str, text: object) -> Reply
 
 
 def classify_ahead(config, *, user_id: str, surface: str, room_ref: str, text: object,
+                   reply_ref: int | None = None,
                    busy_timeout_ms: int | None = None) -> tuple[Offer, ReplyVerdict] | None:
     """A surface's pre-pass for one message: the offer it may answer and the
     classifier's verdict, or None when nothing is asked.
@@ -615,8 +675,8 @@ def classify_ahead(config, *, user_id: str, surface: str, room_ref: str, text: o
     Runs before the surface opens its write transaction, on a read connection
     of its own that is closed before the model is called. None when
     `[email] draft_reply_answers` is off, the text is empty or a ``!command``,
-    or the room holds no open offer for ``user_id`` (`offer_for_reply`). The
-    verdict is a proposal: the transaction asks `offer_for_reply` again and
+    or the room holds no open offer for ``user_id`` (`offer_for_reply`, with
+    the Talk message id as ``reply_ref`` on Talk). The verdict is a proposal: the transaction asks `offer_for_reply` again and
     applies it only to the same draft. Never raises.
     """
     if not config.email.draft_reply_answers:
@@ -625,7 +685,8 @@ def classify_ahead(config, *, user_id: str, surface: str, room_ref: str, text: o
         return None
     try:
         with db.get_db(config.db_path, busy_timeout_ms=busy_timeout_ms) as conn:
-            offer = offer_for_reply(conn, user_id=user_id, room_ref=room_ref, surface=surface)
+            offer = offer_for_reply(conn, user_id=user_id, room_ref=room_ref, surface=surface,
+                                    reply_ref=reply_ref)
     except Exception as exc:  # noqa: BLE001 - no offer makes a normal task
         logger.warning("Held mail offer lookup failed (%s); no offer", type(exc).__name__)
         return None

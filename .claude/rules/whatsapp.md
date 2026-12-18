@@ -237,6 +237,7 @@ Both update paths diff `docker/whatsapp-baileys/` and run `npm ci` (unit stopped
 - `istota_update_only` plus `istota_web_only` skips the `/usr/bin/node` guard (ISSUE-494).
 - A hand-written unit moving the session dir without `ISTOTA_BAILEYS_MEDIA_DIR` stages where the daemon never reads.
 - A LID contact with no usable `senderPn` cannot use the surface (`@lid` refused).
+- A draft approved by reply commits with the batch, and the send runs after it in `deliver_event_responses`. If the process stops between the two, the redelivered frame is a `duplicate`, so the draft stays pending and no ack is sent; the bell, `!drafts` and the review link still answer it.
 - A frame applied in the stopping process whose post-commit replies (`deliver_event_responses`, a `!command` answer in a direct chat) did not go out is replayed as a `duplicate`, so those replies are not sent. A task it created still runs.
 - Retries after a sidecar restart cannot be served: `getMessage` uses the last 256 bodies, in memory only.
 - An answer to a message older than the last 256 inbound, or sent after a sidecar restart, goes out unquoted.

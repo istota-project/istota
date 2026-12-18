@@ -1071,7 +1071,9 @@ def _write_draft_notices(config, task) -> None:
     Talk room or the user's WhatsApp chat, `[email] draft_links` on) and
     writes it with its review links; this is its own transaction, then the
     push. A failure is a warning and never changes the task's outcome: the
-    hold and its bell row stand. Nothing here logs a link.
+    hold and its bell row stand. A push that reached nobody spends the
+    notice's links ``failed`` (`draft_answers.revoke_links`), and the notice,
+    with no proof of delivery, opens no offer. Nothing here logs a link.
     """
     from istota.mail import draft_answers
     from istota.rooms import private_replies
@@ -1093,8 +1095,11 @@ def _write_draft_notices(config, task) -> None:
         return
     if written is None:
         return
-    delivery, body = written
-    run_coro(private_replies.send_private(config, delivery, body=body))
+    delivery, body, link_ids = written
+    if not run_coro(private_replies.send_private(config, delivery, body=body)):
+        logger.warning("Task %d: the held mail notice reached nobody; its links are revoked",
+                       task.id)
+        draft_answers.revoke_links(config, link_ids)
 
 
 def _record_email_note_step(config, task, decision: str) -> None:

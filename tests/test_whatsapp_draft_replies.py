@@ -175,7 +175,8 @@ class TestAnApprove:
         assert _status(config, offer) == drafts.STATUS_SENT
         ack = f"Sent #{offer} to stranger@example.invalid (+1 bcc) (`{SENT_ID}`)."
         assert [request.text for request in sent] == [ack.replace("`", "")]
-        (ledger,) = _rows(config, "SELECT logical_key FROM sent_whatsapp")
+        (ledger,) = _rows(config, "SELECT logical_key FROM sent_whatsapp "
+                                  "WHERE logical_key NOT LIKE 'private-reply:%'")
         assert ledger["logical_key"] == "draft-answer:M1"
         assert _room_rows(config, room)[-2:] == [
             {"role": "user", "body": "tak, wyślij", "delivery_reference": None},
