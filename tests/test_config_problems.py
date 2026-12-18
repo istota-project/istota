@@ -112,6 +112,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "email.draft_link_ttl_seconds": 5,
     "email.draft_reply_timeout_seconds": 0.2,
     "email.draft_reply_decision_retention_days": -1,
+    "email.thread_grant_idle_days": -1,
     "brain.claude_code.advisor_model": 5,
     "health.max_document_bytes": -1,
     "security.vault_fetch_limit_per_task": -1,

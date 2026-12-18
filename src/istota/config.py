@@ -308,6 +308,10 @@ class EmailConfig:
     draft_reply_timeout_seconds: float = 8.0
     # draft_answer_decisions rows; 0 keeps them forever.
     draft_reply_decision_retention_days: int = 30
+    # A per-thread outbound grant lapses after this many days with no mail
+    # from Istota to that address on that thread; 0 never lapses.
+    # See istota.mail.thread_grants.
+    thread_grant_idle_days: int = 30
 
     @property
     def effective_smtp_user(self) -> str:
@@ -6119,6 +6123,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
+    "email.thread_grant_idle_days": _non_negative_int,
     "brain.claude_code.advisor_model": _advisor_model,
     # 0 means unlimited here, so a negative value cannot be clamped to 0 -- that
     # reads as the opposite of what someone typing one meant.

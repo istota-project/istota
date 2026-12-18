@@ -546,6 +546,10 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # draft_reply_model = "classifier"  # role alias, resolved per brain
 # draft_reply_timeout_seconds = 8.0  # at least 1
 # draft_reply_decision_retention_days = 30  # 0 keeps them forever
+#
+# A thread's permission to mail someone without approval lapses after this
+# many days with no mail from the bot to them on that thread. 0: never.
+# thread_grant_idle_days = 30
 
 # SMS uses one active provider. A complete inactive provider block remains
 # available for signed delivery callbacks after a provider switch.
