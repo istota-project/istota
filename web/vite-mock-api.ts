@@ -7702,7 +7702,10 @@ const MOCK_DRAFT_REVIEWS: Record<string, Record<string, unknown>> = {
       '<p>Read the <a href="https://example.org/terms">updated terms</a>.</p>\n' +
       '<img src="https://track.example.net/open.gif?id=8c1f&amp;u=alex" width="1" height="1" alt="">',
     text: 'Thanks for writing. Your account is **active**.\n\nRead the [updated terms](https://example.org/terms).',
-    urls: ['https://example.org/terms', 'https://track.example.net/open.gif?id=8c1f&u=alex'],
+    urls: [
+      { url: 'https://example.org/terms', kind: 'link' },
+      { url: 'https://track.example.net/open.gif?id=8c1f&u=alex', kind: 'loaded' },
+    ],
     attachments: [],
     digest: 'mock-digest-html',
   },

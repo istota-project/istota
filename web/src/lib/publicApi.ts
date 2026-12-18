@@ -11,7 +11,7 @@
  * with status 0; an answer that is not the shape is `error`.
  */
 import { base } from '$app/paths';
-import type { OutboundDraft } from '$lib/api';
+import type { DraftUrl, OutboundDraft } from '$lib/api';
 
 /** What every signed-out answer carries beside its own fields. */
 export interface PublicAnswer {
@@ -90,7 +90,7 @@ export interface DraftReview {
   /** An HTML draft's readable text; null for plain text. */
   text: string | null;
   /** Every address an HTML draft loads or links to. */
-  urls: string[];
+  urls: DraftUrl[];
   attachments: string[];
   digest: string;
 }

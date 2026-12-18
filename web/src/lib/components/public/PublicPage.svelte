@@ -7,6 +7,9 @@
    *
    * `mark` is the bot icon as the server sent it (a `data:` URI) or null for
    * the octopus sigil, which the theme inverts; a photograph is never inverted.
+   * `title` is the heading and, with the bot's name, the tab's title, so a
+   * page that changes state changes both. `lead` is a line of body text under
+   * the heading, for what the reader needs before the content.
    */
   import type { Snippet } from 'svelte';
   import { base } from '$app/paths';
@@ -19,12 +22,17 @@
     mark?: string | null;
     title: string;
     description?: string;
+    lead?: string;
     children: Snippet;
     footer?: Snippet;
   }
 
-  let { botName, mark = null, title, description, children, footer }: Props = $props();
+  let { botName, mark = null, title, description, lead, children, footer }: Props = $props();
 </script>
+
+<svelte:head>
+  <title>{title} · {botName}</title>
+</svelte:head>
 
 <div class="public-page">
   <header class="public-head">
@@ -52,6 +60,10 @@
 
   <PageHeader {title} {description} />
 
+  {#if lead}
+    <p class="public-lead">{lead}</p>
+  {/if}
+
   <div class="public-body">
     {@render children()}
   </div>
@@ -62,11 +74,17 @@
 </div>
 
 <style>
+  /* One width whatever the content: a short result and a long draft sit in
+     the same column, the full width below `--public-max`. */
   .public-page {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
+    box-sizing: border-box;
+    width: 100%;
     max-width: var(--public-max);
+    /* The column's gap spaces the header, as the settings frame's does. */
+    --page-header-gap: 0;
     margin-inline: auto;
     padding: var(--space-6) var(--space-4) max(var(--space-8), var(--safe-bottom));
   }
@@ -99,6 +117,11 @@
     font-size: var(--text-lg);
     font-weight: var(--weight-semibold);
     color: var(--text-primary);
+  }
+
+  .public-lead {
+    margin: 0;
+    color: var(--text-secondary);
   }
 
   .public-body {

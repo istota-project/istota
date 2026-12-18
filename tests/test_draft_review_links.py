@@ -193,7 +193,8 @@ class TestTheView:
         assert draft["html"] is True and draft["body"] == source
         assert "Tuesday" in draft["text"] and "works" in draft["text"] and "<p>" not in draft["text"]
         assert beacon not in draft["text"]
-        assert draft["urls"] == [beacon, "https://example.org/agenda"]
+        assert draft["urls"] == [{"url": beacon, "kind": "loaded"},
+                                 {"url": "https://example.org/agenda", "kind": "link"}]
 
     async def test_a_resolved_draft_says_so(self, client, configured):
         token, link, draft_id = _held_link(configured)
@@ -482,6 +483,10 @@ class TestTheSignedOutCall:
 
 
 class TestLinkedUrls:
+    @staticmethod
+    def _urls(html, **kwargs):
+        return [entry["url"] for entry in linked_urls(html, **kwargs)]
+
     def test_every_kind_of_address_in_order(self):
         html = (
             '<html><head><link rel="stylesheet" href="https://cdn.example/s.css">'
@@ -495,36 +500,49 @@ class TestLinkedUrls:
             '<a href="https://example.org/agenda">agenda</a>'
             '<form action="https://forms.example/post"></form></body></html>'
         )
+        loaded = "loaded"
         assert linked_urls(html) == [
-            "https://cdn.example/s.css", "https://img.example/bg.png", "https://cdn.example/more.css",
-            "https://img.example/body.png", "https://t.example/p.gif?u=1",
-            "https://img.example/a.png", "https://img.example/b.png", "https://img.example/div.png",
-            "https://img.example/poster.jpg", "https://example.org/agenda",
-            "https://forms.example/post",
+            {"url": "https://cdn.example/s.css", "kind": loaded},
+            {"url": "https://img.example/bg.png", "kind": loaded},
+            {"url": "https://cdn.example/more.css", "kind": loaded},
+            {"url": "https://img.example/body.png", "kind": loaded},
+            {"url": "https://t.example/p.gif?u=1", "kind": loaded},
+            {"url": "https://img.example/a.png", "kind": loaded},
+            {"url": "https://img.example/b.png", "kind": loaded},
+            {"url": "https://img.example/div.png", "kind": loaded},
+            {"url": "https://img.example/poster.jpg", "kind": loaded},
+            {"url": "https://example.org/agenda", "kind": "link"},
+            {"url": "https://forms.example/post", "kind": "form"},
         ]
+
+    def test_an_address_both_linked_and_loaded_is_listed_once_as_loaded(self):
+        # The link names it first, but the load is what reports the opening.
+        html = '<a href="https://a.example/x">a</a><img src="https://a.example/x">'
+        assert linked_urls(html) == [{"url": "https://a.example/x", "kind": "loaded"}]
 
     def test_a_fragment_and_inline_content_are_left_out(self):
         html = ('<a href="#top">top</a><a href="#">x</a><img src="data:image/png;base64,AAAA">'
                 '<img src="cid:logo@x"><a href="mailto:a@example.org">mail</a>')
-        assert linked_urls(html) == ["mailto:a@example.org"]
+        assert linked_urls(html) == [{"url": "mailto:a@example.org", "kind": "link"}]
 
     def test_a_repeat_is_listed_once(self):
-        html = '<a href="https://a.example/">a</a><img src="https://a.example/"><a href="https://a.example/">b</a>'
-        assert linked_urls(html) == ["https://a.example/"]
+        html = '<a href="https://a.example/">a</a><a href="https://a.example/">b</a>'
+        assert linked_urls(html) == [{"url": "https://a.example/", "kind": "link"}]
 
-    def test_entities_are_decoded_and_a_meta_refresh_counts(self):
+    def test_entities_are_decoded_and_a_meta_refresh_is_a_load(self):
         html = ('<meta http-equiv="Refresh" content="0; url=https://r.example/go">'
                 '<a href="https://a.example/?x=1&amp;y=2">a</a>')
-        assert linked_urls(html) == ["https://r.example/go", "https://a.example/?x=1&y=2"]
+        assert linked_urls(html) == [{"url": "https://r.example/go", "kind": "loaded"},
+                                     {"url": "https://a.example/?x=1&y=2", "kind": "link"}]
 
     def test_the_list_is_capped(self):
         html = "".join(f'<a href="https://a.example/{n}">{n}</a>' for n in range(LINKED_URLS_MAX + 5))
-        urls = linked_urls(html)
+        urls = self._urls(html)
         assert len(urls) == LINKED_URLS_MAX and urls[0] == "https://a.example/0"
 
     def test_a_long_address_is_cut(self):
         url = "https://a.example/" + "x" * 5000
-        assert linked_urls(f'<img src="{url}">') == [url[:LINKED_URL_CHARS]]
+        assert self._urls(f'<img src="{url}">') == [url[:LINKED_URL_CHARS]]
 
 
 class TestIssue:

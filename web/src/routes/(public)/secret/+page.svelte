@@ -8,15 +8,19 @@
    * The token comes from the address. The view (`getDraftReview`) brings the
    * draft, the bot's name and mark, and the CSRF token Send and Discard post
    * back with the digest of what was shown, so an edit in between refuses
-   * rather than sending text nobody read. Every outcome is a fixed sentence
-   * keyed on the server's state; nothing the server says is shown as text,
-   * and the draft itself is text nodes only (`DraftCard`).
+   * rather than sending text nobody read. Every outcome is a fixed heading and
+   * sentence keyed on the server's state; nothing the server says is shown as
+   * text, and the draft is `DraftCard`'s to render.
+   *
+   * A dead link says nothing about the draft behind it: an unknown token, a
+   * used one and an expired one get the same words, so a guess learns nothing.
    */
   import { onMount } from 'svelte';
   import { page } from '$app/state';
   import { Alert, Button, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
   import DraftCard from '$lib/components/chat/DraftCard.svelte';
+  import { holdReasonLabel } from '$lib/components/chat/holdReason';
   import {
     answerDraftReview,
     draftCardShape,
@@ -26,13 +30,17 @@
 
   type Variant = 'info' | 'warn' | 'danger' | 'success';
   interface Notice {
+    /** The page's heading, and with the bot's name its tab title. */
+    heading: string;
     variant: Variant;
-    title: string;
     body: string;
+    /** A second, quieter line. */
+    after?: string;
     /** The label of a button that reads the draft again, when one helps. */
     reload?: string;
   }
 
+  const PENDING_HEADING = 'An email waiting for your approval';
   const token = page.url.searchParams.get('token') ?? '';
 
   let loading = $state(true);
@@ -43,82 +51,97 @@
   let mark = $state<string | null>(null);
   let csrf = $state('');
   let draft = $state<DraftReview | null>(null);
+  /** The draft an answer was about, kept for the result's words. */
+  let answeredDraft = $state<DraftReview | null>(null);
   let expires = $state('');
 
   const held = 'It is still waiting for your approval in !drafts and the notification bell.';
+
+  /** "to: subject", as the card names them: To and Cc, never Bcc. */
+  function what(d: DraftReview | null): string {
+    if (!d) return 'the email';
+    const to = [...d.to, ...d.cc].join(', ') || '(no recipients)';
+    return `${to}: ${d.subject || '(no subject)'}`;
+  }
 
   function notice(state: string): Notice {
     switch (state) {
       case 'resolved':
         return {
+          heading: 'This email isn’t waiting any more',
           variant: 'info',
-          title: 'This email isn’t waiting any more',
           body: answered
             ? 'It is being sent, or was answered somewhere else. Nothing more was done here.'
             : 'It was already sent or discarded. There is nothing more to do here.',
         };
       case 'dead':
         return {
+          heading: 'This link can’t be used',
           variant: 'warn',
-          title: 'This link has expired or was already used',
-          body: `Ask ${botName} for a new one.`,
+          body: 'It was already used, or it has expired.',
+          after:
+            'If the email is still waiting, answer it from the notification bell, its card in web chat, or with !drafts.',
         };
       case 'other_account':
         return {
+          heading: 'This link belongs to another account',
           variant: 'warn',
-          title: 'This link belongs to another account',
           body: 'Sign out first, or open the link where you are not signed in.',
         };
       case 'changed':
         return {
+          heading: 'This email changed',
           variant: 'warn',
-          title: 'This email changed',
           body: 'It was edited after this page loaded, so nothing was sent or discarded.',
           reload: 'Read it again',
         };
       case 'changed_while_sending':
         return {
+          heading: 'This email changed',
           variant: 'warn',
-          title: 'This email changed',
-          body: `It was edited while it was being sent, so nothing was sent. This link is used up. ${held}`,
+          body: 'It was edited while it was being sent, so nothing was sent. This link is used up.',
+          after: held,
         };
       case 'sent':
         return {
+          heading: 'Email sent',
           variant: 'success',
-          title: 'Sent',
-          body: 'The email is on its way. You can close this page.',
+          body: `Sent to ${what(answeredDraft)}`,
+          after: 'You can close this page.',
         };
       case 'discarded':
         return {
+          heading: 'Email discarded',
           variant: 'success',
-          title: 'Discarded',
-          body: 'Nothing was sent. You can close this page.',
+          body: `Discarded. Nothing was sent to ${what(answeredDraft)}`,
+          after: 'You can close this page.',
         };
       case 'send_failed':
         return {
+          heading: 'This email couldn’t be sent',
           variant: 'danger',
-          title: 'This email couldn’t be sent',
-          body: `${held} This link is used up.`,
+          body: 'Nothing was sent, and this link is used up.',
+          after: held,
         };
       case 'sent_unrecorded':
         return {
+          heading: 'Sent, but not recorded',
           variant: 'danger',
-          title: 'Sent, but not recorded',
           body: 'The email went out, but recording it failed. Do not send it again.',
         };
       case 'expired':
       case 'forbidden':
       case 'invalid_request':
         return {
+          heading: 'This page was interrupted',
           variant: 'warn',
-          title: 'This page was interrupted',
           body: 'Nothing was sent or discarded. Read the email again and answer from there.',
           reload: 'Read it again',
         };
       case 'unreachable':
         return {
+          heading: `Couldn’t reach ${botName}`,
           variant: 'danger',
-          title: `Couldn’t reach ${botName}`,
           body: answered
             ? 'The answer may not have arrived. Read the email again to see whether it is still waiting.'
             : 'Check the connection and try again.',
@@ -126,8 +149,8 @@
         };
       default:
         return {
+          heading: 'Something went wrong',
           variant: 'danger',
-          title: 'Something went wrong',
           body: answered
             ? 'Read the email again to see whether it is still waiting.'
             : 'Try again in a moment.',
@@ -157,6 +180,7 @@
   async function answer(action: 'send' | 'discard'): Promise<boolean> {
     if (!draft) return false;
     const result = await answerDraftReview(token, action, draft.digest, csrf);
+    answeredDraft = draft;
     answered = true;
     outcome = result.state;
     return result.state === 'sent' || result.state === 'discarded';
@@ -167,22 +191,22 @@
   });
 
   const shown = $derived(outcome && outcome !== 'pending' ? notice(outcome) : null);
+  const heading = $derived(shown ? shown.heading : PENDING_HEADING);
+  const lead = $derived(
+    !shown && draft ? `Held because ${holdReasonLabel(draft.hold_reason)}.` : undefined,
+  );
 </script>
 
 {#if loading}
   <PageLoading />
 {:else}
-  <PublicPage
-    {botName}
-    {mark}
-    title="An email waiting for your approval"
-    description={draft && outcome === 'pending'
-      ? `${botName} is holding this email until you send it or discard it.`
-      : undefined}
-  >
+  <PublicPage {botName} {mark} title={heading} {lead}>
     {#if shown}
-      <Alert variant={shown.variant} title={shown.title} role={answered ? 'status' : 'note'}>
-        {#snippet children()}<p>{shown.body}</p>{/snippet}
+      <Alert variant={shown.variant} role={answered ? 'status' : 'note'}>
+        {#snippet children()}
+          <p class="notice-body">{shown.body}</p>
+          {#if shown.after}<p class="notice-after">{shown.after}</p>{/if}
+        {/snippet}
         {#snippet actions()}
           {#if shown.reload}
             <Button variant="secondary" size="sm" onclick={load}>{shown.reload}</Button>
@@ -202,3 +226,14 @@
     {/if}
   </PublicPage>
 {/if}
+
+<style>
+  .notice-body {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .notice-after {
+    margin: var(--space-2) 0 0;
+    color: var(--text-secondary);
+  }
+</style>

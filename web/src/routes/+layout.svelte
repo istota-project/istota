@@ -25,7 +25,7 @@
   import { syncDeviceActions } from '$lib/stores/deviceActions';
   import { syncEnrollment } from '$lib/platform/pushEnrollment';
   import { shellRunsServiceWorker } from '$lib/platform/native';
-  import { rendersBare } from '$lib/publicPages';
+  import { isPublicPage, rendersBare } from '$lib/publicPages';
   import {
     canReadCachedUser,
     forgetLastUserId,
@@ -44,6 +44,7 @@
   // asks either anything, the way `+error.svelte` sits outside the shell.
   // Decided once, at load: neither navigates into the app client-side.
   const bareRoute = rendersBare(page.url.pathname, base);
+  const publicPage = isPublicPage(page.url.pathname, base);
 
   let user: User | null = $state(null);
   let searchOpen = $state(false);
@@ -500,7 +501,8 @@
 </script>
 
 <svelte:head>
-  <title>{pageTitle}</title>
+  <!-- A signed-out page titles its own tab, by its state (`PublicPage`). -->
+  {#if !publicPage}<title>{pageTitle}</title>{/if}
 </svelte:head>
 
 <!-- The overflow menu keeps the numeric pill; the inline links show a mark. -->

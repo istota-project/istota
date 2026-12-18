@@ -5188,6 +5188,16 @@ export function getTaskEvents(taskId: number, sinceSeq = 0): Promise<{ events: T
  * Every text field is model-composed or comes off a stranger's mail. Render it,
  * never inject it as markup.
  */
+/**
+ * One address an HTML draft reaches (`mail.draft_answers.linked_urls`):
+ * `loaded` is fetched by the mail client when the mail is opened, `link` only
+ * when clicked, `form` is where a form in the mail is sent.
+ */
+export interface DraftUrl {
+  url: string;
+  kind: 'loaded' | 'link' | 'form';
+}
+
 export interface OutboundDraft {
   id: number;
   /** Absent on an unreadable row, which is the only field it does carry. */
@@ -5200,7 +5210,7 @@ export interface OutboundDraft {
   /** An HTML draft's readable text: the review page's view carries it, chat's does not. */
   text?: string | null;
   /** Every address an HTML draft loads or links to, beside `text`. */
-  urls?: string[];
+  urls?: DraftUrl[];
   to?: string[];
   cc?: string[];
   bcc?: string[];

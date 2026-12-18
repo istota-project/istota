@@ -488,6 +488,26 @@ describe('the recipients', () => {
 });
 
 describe('the page placement (the signed-out review link)', () => {
+  it('drops the head row the page heading already says, and keeps it in chat', () => {
+    const onPage = mount(draft(), { placement: 'page' });
+    expect(onPage.container.querySelector('.draft-head')).toBeNull();
+    expect(onPage.container.textContent).not.toMatch(/held for approval/i);
+    cleanup();
+    const inChat = mount(draft());
+    expect(inChat.container.querySelector('.draft-head')?.textContent).toMatch(
+      /held for approval/i,
+    );
+  });
+
+  it('marks the page card for its own surfaces, and not the chat card', () => {
+    // The page puts the card on --surface-card and the mail on --surface-base.
+    expect(
+      mount(draft(), { placement: 'page' }).container.querySelector('.page-card'),
+    ).not.toBeNull();
+    cleanup();
+    expect(mount(draft()).container.querySelector('.page-card')).toBeNull();
+  });
+
   it('offers no Edit without an edit handler', () => {
     const { container } = render(DraftCard, {
       draft: draft(),
@@ -511,15 +531,48 @@ describe('the page placement (the signed-out review link)', () => {
 describe('an HTML draft with its readable text', () => {
   const html = '<p>Hi</p><img src="https://t.example/o.gif">';
 
-  it('shows the text, the addresses as text and the source behind a disclosure', () => {
+  it('shows the text rendered, the addresses as text and the source behind a disclosure', () => {
     const { container } = mount(
-      draft({ html: true, body: html, text: 'Hi', urls: ['https://t.example/o.gif'] }),
+      draft({
+        html: true,
+        body: html,
+        text: 'Hi **there**',
+        urls: [{ url: 'https://t.example/o.gif', kind: 'loaded' }],
+      }),
     );
-    expect(container.querySelector('.draft-body')?.textContent).toBe('Hi');
-    expect(container.querySelector('.draft-urls li')?.textContent).toBe('https://t.example/o.gif');
+    const text = container.querySelector('.draft-text')!;
+    expect(text.querySelector('strong')?.textContent).toBe('there');
+    expect(text.textContent).not.toContain('**');
+    expect(container.querySelector('.draft-urls li')?.textContent).toContain(
+      'https://t.example/o.gif',
+    );
+    expect(container.querySelector('.draft-urls li')?.textContent).toContain('Loaded when opened');
     expect(container.querySelector('.draft-urls a')).toBeNull();
     expect(container.querySelector('details .draft-source')?.textContent).toBe(html);
     expect(container.querySelector('img[src="https://t.example/o.gif"]')).toBeNull();
+  });
+
+  it('lists what loads on opening first, each address labelled by its kind', () => {
+    const { container } = mount(
+      draft({
+        html: true,
+        body: html,
+        text: 'Hi',
+        urls: [
+          { url: 'https://a.example/link', kind: 'link' },
+          { url: 'https://f.example/post', kind: 'form' },
+          { url: 'https://t.example/o.gif', kind: 'loaded' },
+        ],
+      }),
+    );
+    const rows = [...container.querySelectorAll('.draft-urls li')].map((li) =>
+      li.textContent?.replace(/\s+/g, ' ').trim(),
+    );
+    expect(rows).toEqual([
+      'Loaded when opened https://t.example/o.gif',
+      'Form sends to https://f.example/post',
+      'Link https://a.example/link',
+    ]);
   });
 
   it('says so when the HTML reaches nothing', () => {

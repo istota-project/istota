@@ -63,16 +63,21 @@ logger = logging.getLogger(__name__)
 #: How many addresses `linked_urls` returns, and how much of each it keeps.
 LINKED_URLS_MAX = 100
 LINKED_URL_CHARS = 2048
-# Attributes whose value is one address a mail client may fetch or open.
-_URL_ATTRIBUTES = frozenset({"href", "src", "poster", "background", "action", "formaction",
-                             "data", "cite", "longdesc", "lowsrc", "dynsrc"})
+#: What an address is to the reader: fetched by the mail client when the mail
+#: is opened, opened only when clicked, or where a form in the mail is sent.
+URL_LOADED, URL_LINK, URL_FORM = "loaded", "link", "form"
+# Attributes whose value is one address, by what a mail client does with it.
+# `href` is a click everywhere but on `<link>`, which is fetched.
+_LOADED_ATTRIBUTES = frozenset({"src", "poster", "background", "data", "lowsrc", "dynsrc"})
+_LINK_ATTRIBUTES = frozenset({"href", "cite", "longdesc"})
+_FORM_ATTRIBUTES = frozenset({"action", "formaction"})
 _CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)""", re.I)
 _CSS_IMPORT = re.compile(r"""@import\s+(?:"([^"]*)"|'([^']*)')""", re.I)
 _REFRESH_URL = re.compile(r"url\s*=\s*['\"]?([^'\"\s;]+)", re.I)
 
 
 class _UrlCollector(HTMLParser):
-    """Every address in an HTML document, in order, as written.
+    """Every address in an HTML document, in order, as written, with its kind.
 
     Not `briefings/sources/_html.html_to_markdown`'s link pass, which drops a
     link with no text, a non-http address and anything that looks like an
@@ -81,7 +86,7 @@ class _UrlCollector(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.found: list[str] = []
+        self.found: list[tuple[str, str]] = []
         self._in_style = False
 
     def handle_starttag(self, tag, attrs):
@@ -90,15 +95,22 @@ class _UrlCollector(HTMLParser):
         for name, value in attrs:
             if value is None:
                 continue
-            if name in _URL_ATTRIBUTES:
-                self.found.append(value)
+            if name == "href" and tag == "link":
+                self.found.append((value, URL_LOADED))
+            elif name in _LOADED_ATTRIBUTES:
+                self.found.append((value, URL_LOADED))
+            elif name in _LINK_ATTRIBUTES:
+                self.found.append((value, URL_LINK))
+            elif name in _FORM_ATTRIBUTES:
+                self.found.append((value, URL_FORM))
             elif name in ("srcset", "imagesrcset"):
                 for candidate in value.split(","):
-                    self.found.extend(candidate.split()[:1])
+                    self.found.extend((url, URL_LOADED) for url in candidate.split()[:1])
             elif name == "style":
                 self._css(value)
             elif name == "content" and refresh:
-                self.found.extend(_REFRESH_URL.findall(value))
+                # The client goes there by itself on opening the mail.
+                self.found.extend((url, URL_LOADED) for url in _REFRESH_URL.findall(value))
         if tag == "style":
             self._in_style = True
 
@@ -118,18 +130,22 @@ class _UrlCollector(HTMLParser):
     def _css(self, text: str) -> None:
         for pattern in (_CSS_URL, _CSS_IMPORT):
             for groups in pattern.findall(text):
-                self.found.append(next((g for g in groups if g), ""))
+                self.found.append((next((g for g in groups if g), ""), URL_LOADED))
 
 
-def linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> list[str]:
-    """Every address an HTML mail loads or links to, de-duplicated, in order.
+def linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> list[dict[str, str]]:
+    """Every address an HTML mail loads or links to, as ``{"url", "kind"}``, in order.
 
-    Attributes (``href``, ``src``, ``srcset``, ``poster``, ``background``,
-    ``action`` and the rest of `_URL_ATTRIBUTES`), a meta refresh, and ``url()``
-    and ``@import`` in a ``style`` attribute or a ``<style>`` block. A value
-    that is only a ``#fragment`` is left out, and so are ``data:`` and ``cid:``,
-    which are inside the mail rather than somewhere it reaches. Each address is
-    kept as written, cut at `LINKED_URL_CHARS`; at most ``limit`` are returned.
+    Attributes (``src``, ``srcset``, ``poster``, ``background`` and the rest
+    of `_LOADED_ATTRIBUTES`, ``href`` with ``<link>``'s fetched, a form's
+    ``action``), a meta refresh, and ``url()`` and ``@import`` in a ``style``
+    attribute or a ``<style>`` block. ``kind`` is `URL_LOADED`, `URL_LINK` or
+    `URL_FORM`; an address found as several kinds is listed once, where it was
+    first found, as loaded if it is ever loaded, since a load is what can tell
+    the sender the mail was opened. A value that is only a ``#fragment`` is
+    left out, and so are ``data:`` and ``cid:``, which are inside the mail
+    rather than somewhere it reaches. Each address is kept as written, cut at
+    `LINKED_URL_CHARS`; at most ``limit`` are returned.
     """
     collector = _UrlCollector()
     try:
@@ -138,21 +154,21 @@ def linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> list[str]:
     except Exception:
         # What was read before the failure is still listed.
         logger.warning("linked_urls: the HTML could not be read to the end")
-    seen: set[str] = set()
-    urls: list[str] = []
-    for raw in collector.found:
+    found: dict[str, str] = {}
+    for raw, kind in collector.found:
         url = raw.strip()
         lowered = url.lower()
         if not url or url.startswith("#") or lowered.startswith(("data:", "cid:")):
             continue
         url = url[:LINKED_URL_CHARS]
-        if url in seen:
+        if url in found:
+            if kind == URL_LOADED:
+                found[url] = URL_LOADED
             continue
-        seen.add(url)
-        urls.append(url)
-        if len(urls) >= limit:
-            break
-    return urls
+        if len(found) >= limit:
+            continue
+        found[url] = kind
+    return [{"url": url, "kind": kind} for url, kind in found.items()]
 
 
 #: How much of a subject a notice line shows.

@@ -31,9 +31,12 @@ const PLAIN = {
 const HTML = {
   ...PLAIN,
   html: true,
-  body: '<p>Thanks</p><img src="https://t.example/open.gif" width="1">',
-  text: 'Thanks',
-  urls: ['https://t.example/open.gif', 'https://example.org/terms'],
+  body: '<p>Thanks, your account is <b>active</b>.</p><img src="https://t.example/open.gif" width="1">',
+  text: 'Thanks, your account is **active**.\n\nRead the [terms](https://example.org/terms).',
+  urls: [
+    { url: 'https://example.org/terms', kind: 'link' },
+    { url: 'https://t.example/open.gif', kind: 'loaded' },
+  ],
   digest: 'digest-html',
 };
 
@@ -80,8 +83,13 @@ function button(name: string) {
   return screen.getByRole('button', { name });
 }
 
+function heading() {
+  return screen.getByRole('heading', { level: 1 }).textContent?.trim();
+}
+
 beforeEach(() => {
   page.url = new URL(`http://localhost/secret?token=${TOKEN}`);
+  document.title = '';
 });
 
 afterEach(() => {
@@ -117,13 +125,38 @@ describe('a pending draft', () => {
     expect(text).toContain('This link works once, until Sat 19 Dec, 10:59.');
   });
 
-  it('offers Send and Discard, and no Edit', async () => {
+  it('heads the page once, says why the email is held, and titles the tab', async () => {
     serve(pending(PLAIN));
+    const { container } = render(Page);
+    await screen.findByText('Re: Thursday');
+    expect(heading()).toBe('An email waiting for your approval');
+    expect(screen.getByText('Held because a recipient is not on your trusted list.')).toBeVisible();
+    // The card's own "Held for approval" head row is the chat's, not the page's.
+    expect(container.textContent).not.toMatch(/held for approval/i);
+    expect(document.title).toBe('An email waiting for your approval · Ada');
+  });
+
+  it('says so when every outbound email is held', async () => {
+    serve(pending({ ...PLAIN, hold_reason: 'all_mode' }));
     render(Page);
+    await screen.findByText('Held because every outbound message needs approval.');
+  });
+
+  it('offers full-size Send and Discard side by side at one weight, and no Edit', async () => {
+    serve(pending(PLAIN));
+    const { container } = render(Page);
     await screen.findByText('Re: Thursday');
     expect(button('Send')).toBeInTheDocument();
     expect(button('Discard')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    // The page's row is the field tier, and neither button is the chat's small one.
+    const row = container.querySelector('.draft-actions')!;
+    expect(row.classList.contains('page-actions')).toBe(true);
+    expect(row.classList.contains('control-row')).toBe(true);
+    for (const name of ['Send', 'Discard']) {
+      expect(button(name).className).not.toMatch(/\bsm\b|size-sm|btn-sm/);
+      expect(button(name).classList.contains('draft-action')).toBe(true);
+    }
   });
 
   it('renders what the server sent as text, never as markup', async () => {
@@ -137,13 +170,32 @@ describe('a pending draft', () => {
 });
 
 describe('an HTML draft', () => {
-  it('shows its text, then the addresses it reaches as text, then the source behind a disclosure', async () => {
+  it('renders its text as the mail card does, not as raw markdown', async () => {
     serve(pending(HTML));
     const { container } = render(Page);
     await screen.findByText('Addresses this email loads or links to');
-    expect(container.querySelector('.draft-body')?.textContent).toBe('Thanks');
-    const listed = [...container.querySelectorAll('.draft-urls li')].map((li) => li.textContent);
-    expect(listed).toEqual(HTML.urls);
+    const text = container.querySelector('.draft-text')!;
+    expect(text.querySelector('strong')?.textContent).toBe('active');
+    expect(text.textContent).not.toContain('**');
+    expect(text.textContent).not.toContain('](');
+    // A labelled link names where it goes.
+    expect(text.textContent).toContain('example.org');
+  });
+
+  it('labels each address with what it is, loads first, as text', async () => {
+    serve(pending(HTML));
+    const { container } = render(Page);
+    await screen.findByText('Addresses this email loads or links to');
+    const rows = [...container.querySelectorAll('.draft-urls li')].map((li) =>
+      li.textContent?.replace(/\s+/g, ' ').trim(),
+    );
+    expect(rows).toEqual([
+      'Loaded when opened https://t.example/open.gif',
+      'Link https://example.org/terms',
+    ]);
+    expect(container.textContent?.replace(/\s+/g, ' ')).toContain(
+      'can tell its sender it was read',
+    );
     // Never a link: opening one is what a tracking address waits for.
     expect(container.querySelector('.draft-urls a')).toBeNull();
     const source = container.querySelector('details .draft-source');
@@ -154,16 +206,32 @@ describe('an HTML draft', () => {
 
 describe('answering', () => {
   it.each([
-    ['Send', 'send', 'sent', 'The email is on its way.'],
-    ['Discard', 'discard', 'discarded', 'Nothing was sent.'],
+    [
+      'Send',
+      'send',
+      'sent',
+      'Email sent',
+      'Sent to dana@example.org, sam@example.org: Re: Thursday',
+    ],
+    [
+      'Discard',
+      'discard',
+      'discarded',
+      'Email discarded',
+      'Discarded. Nothing was sent to dana@example.org, sam@example.org: Re: Thursday',
+    ],
   ])(
-    '%s posts the token, the action, the digest and the CSRF token',
-    async (label, action, state, words) => {
+    '%s posts the token, the action, the digest and the CSRF token, then says what was answered',
+    async (label, action, state, title, words) => {
       serve(pending(PLAIN), [200, { state, bot_name: 'Ada' }]);
       render(Page);
       await screen.findByText('Re: Thursday');
       await fireEvent.click(button(label));
-      await screen.findByText(new RegExp(words));
+      await screen.findByText(words);
+      expect(heading()).toBe(title);
+      expect(document.title).toBe(`${title} · Ada`);
+      // Bcc is never named in the result, as the card's To line never was.
+      expect(screen.getByText(words).textContent).not.toContain('records@example.net');
       const post = calls.find((c) => c.init.method === 'POST')!;
       expect(post.url).toBe('/public/api/draft-review');
       expect(JSON.parse(post.init.body as string)).toEqual({
@@ -183,21 +251,18 @@ describe('answering', () => {
     render(Page);
     await screen.findByText('Re: Thursday');
     await fireEvent.click(button('Send'));
-    await screen.findByText('This email changed');
+    await waitFor(() => expect(heading()).toBe('This email changed'));
     const before = calls.length;
     await fireEvent.click(button('Read it again'));
     await waitFor(() => expect(calls.length).toBe(before + 1));
     await screen.findByText('Re: Thursday');
+    expect(heading()).toBe('An email waiting for your approval');
   });
 });
 
-describe('every state has its own words', () => {
+describe('every state has its own heading and words', () => {
   it.each([
-    [
-      [404, { state: 'dead', bot_name: 'Ada' }],
-      'This link has expired or was already used',
-      'Ask Ada for a new one.',
-    ],
+    [[404, { state: 'dead', bot_name: 'Ada' }], 'This link can’t be used', 'already used'],
     [
       [200, { state: 'resolved', bot_name: 'Ada' }],
       'This email isn’t waiting any more',
@@ -212,25 +277,37 @@ describe('every state has its own words', () => {
   ] as [[number, unknown], string, string][])('the view: %#', async (view, title, words) => {
     serve(view);
     render(Page);
-    await screen.findByText(title);
+    await waitFor(() => expect(heading()).toBe(title));
     expect(screen.getByText(new RegExp(words))).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
   });
 
+  it('words a dead link without asking for a new one or saying what became of the email', async () => {
+    serve([404, { state: 'dead', bot_name: 'Ada' }]);
+    const { container } = render(Page);
+    await waitFor(() => expect(heading()).toBe('This link can’t be used'));
+    const text = container.textContent ?? '';
+    expect(text).toContain('It was already used, or it has expired.');
+    expect(text).toContain('notification bell');
+    expect(text).toContain('!drafts');
+    expect(text).not.toMatch(/new one|was sent|was discarded/i);
+  });
+
   it.each([
     ['changed_while_sending', 'This email changed', 'nothing was sent. This link is used up'],
-    ['send_failed', 'This email couldn’t be sent', 'still waiting for your approval'],
+    ['send_failed', 'This email couldn’t be sent', 'this link is used up'],
     ['sent_unrecorded', 'Sent, but not recorded', 'Do not send it again.'],
     ['resolved', 'This email isn’t waiting any more', 'answered somewhere else'],
     ['expired', 'This page was interrupted', 'Nothing was sent or discarded'],
-    ['dead', 'This link has expired or was already used', 'Ask Ada for a new one.'],
+    ['dead', 'This link can’t be used', 'already used'],
   ])('the answer: %s', async (state, title, words) => {
     serve(pending(PLAIN), [409, { state, bot_name: 'Ada' }]);
     render(Page);
     await screen.findByText('Re: Thursday');
     await fireEvent.click(button('Send'));
-    await screen.findByText(title);
+    await waitFor(() => expect(heading()).toBe(title));
     expect(screen.getByText(new RegExp(words))).toBeInTheDocument();
+    expect(document.title).toBe(`${title} · Ada`);
   });
 
   it('says the server could not be reached, and tries again', async () => {
@@ -239,7 +316,7 @@ describe('every state has its own words', () => {
       vi.fn(async () => Promise.reject(new TypeError('offline'))),
     );
     render(Page);
-    await screen.findByText('Couldn’t reach Istota');
+    await waitFor(() => expect(heading()).toBe('Couldn’t reach Istota'));
     serve(pending(PLAIN));
     await fireEvent.click(button('Try again'));
     await screen.findByText('Re: Thursday');
@@ -249,7 +326,7 @@ describe('every state has its own words', () => {
     page.url = new URL('http://localhost/secret');
     serve(pending(PLAIN));
     render(Page);
-    await screen.findByText('This link has expired or was already used');
+    await waitFor(() => expect(heading()).toBe('This link can’t be used'));
     expect(calls).toEqual([]);
   });
 });
