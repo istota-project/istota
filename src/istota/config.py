@@ -46,7 +46,10 @@ from istota.llm.types import (
     STRICT_TOOL_SCHEMA_MODES,
 )
 from istota.lib.timezones import is_valid_timezone
-from istota.mail.outbound_policy import VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES
+from istota.mail.outbound_policy import (
+    VALID_POLICIES as OUTBOUND_APPROVAL_POLICIES,
+    below_floor as below_outbound_floor,
+)
 from istota.sandbox.user_scope import paths_overlap, scoped_user_dir
 from istota.webui.map_basemap import provider_names as map_provider_names
 
@@ -279,6 +282,10 @@ class EmailConfig:
     # the principal's behalf lose to context pressure, and an install that ships
     # with it off has no gate at all. See istota.mail.outbound_policy.
     outbound_approval_floor: str = "untrusted"
+    # What a user who never chose a policy runs: one of the floor's values, at
+    # or above it. Empty means the floor, so an install that never sets this
+    # behaves as before. A user may still pick anything at or above the floor.
+    outbound_approval_default: str = ""
     # How long a held draft's one-use review link stays usable, clamped to
     # `DRAFT_LINK_TTL_RANGE`. Its own key: `[secret_links] ttl_seconds` caps
     # at an hour, and a held mail is often answered the next day.
@@ -1097,9 +1104,10 @@ class UserConfig:
     correspondent_scopes: list[str] = field(default_factory=list)  # what a correspondent's turn keeps beyond the default
     routing: dict[str, str] = field(default_factory=dict)  # purpose -> output_target descriptor
     default_destination: str = "talk"  # fallback delivery descriptor
-    # Outbound approval policy: "" (unset — follow the operator floor) | off |
-    # untrusted | all. Unset rather than a concrete default so that raising
-    # [email] outbound_approval_floor reaches every user who never touched it.
+    # Outbound approval policy: "" (unset — follow [email]
+    # outbound_approval_default, never below the floor) | off | untrusted | all.
+    # Unset rather than a concrete value so that raising the default or the
+    # floor reaches every user who never touched it.
     outbound_approval: str = ""
     # How an external-origin turn renders in web chat: full | collapsed | hidden.
     # Body only — the turn itself is always in the transcript, because a bot
@@ -4400,6 +4408,32 @@ def _validate_outbound_approval_floor(raw: object) -> str:
     return value
 
 
+def _validate_outbound_approval_default(raw: object, floor: str) -> str:
+    """Validate ``[email] outbound_approval_default`` against the settled floor.
+
+    Raises like the floor does, for the same reason. A default below the floor
+    is refused rather than clamped: the two keys disagree, and the operator
+    should hear it at once rather than find users on a policy neither key says.
+    """
+    value = raw if isinstance(raw, str) else ""
+    value = value.strip()
+    if not value:
+        return ""
+    if value not in OUTBOUND_APPROVAL_POLICIES:
+        raise ValueError(
+            f"[email] outbound_approval_default={raw!r} is not valid. "
+            f"Use one of: {', '.join(OUTBOUND_APPROVAL_POLICIES)}, "
+            "or leave it empty to follow the floor."
+        )
+    if below_outbound_floor(value, floor):
+        raise ValueError(
+            f"[email] outbound_approval_default={value!r} is below "
+            f"[email] outbound_approval_floor={floor!r}. Raise the default "
+            "to the floor or above, or lower the floor."
+        )
+    return value
+
+
 def _valid_task_queue(raw: object) -> str:
     """Validate ``[scheduler] email_task_queue``, warning and defaulting on junk.
 
@@ -4451,6 +4485,7 @@ _PARSED_BY_HAND = frozenset({
     "email.confirm_sender_match",
     "email.authserv_id",
     "email.outbound_approval_floor",
+    "email.outbound_approval_default",
 
     # Sections whose sub-structure is not a plain field tree: `[models.aliases]`
     # values are kept verbatim in either of two shapes for the namespace-aware
@@ -6109,6 +6144,8 @@ FIELD_CHOICES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("nextcloud", "sharing", "calendars"): _CONFIG_HOOKS["nextcloud.sharing.calendars"].choices,
     ("nextcloud", "sharing", "contacts"): _CONFIG_HOOKS["nextcloud.sharing.contacts"].choices,
     ("email", "outbound_approval_floor"): OUTBOUND_APPROVAL_POLICIES,
+    # Empty is a value here: follow the floor.
+    ("email", "outbound_approval_default"): ("",) + OUTBOUND_APPROVAL_POLICIES,
     ("email", "confirm_sender_match"): CONFIRM_SENDER_MATCH_POLICIES,
     ("email", "imap_security"): MAIL_SECURITY_MODES,
     ("email", "smtp_security"): MAIL_SECURITY_MODES,
@@ -6477,6 +6514,10 @@ def load_config(
         )
         config.email.outbound_approval_floor = _validate_outbound_approval_floor(
             email.get("outbound_approval_floor", config.email.outbound_approval_floor)
+        )
+        config.email.outbound_approval_default = _validate_outbound_approval_default(
+            email.get("outbound_approval_default", config.email.outbound_approval_default),
+            config.email.outbound_approval_floor,
         )
 
     if "ntfy" in data:

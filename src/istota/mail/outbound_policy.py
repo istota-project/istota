@@ -75,17 +75,18 @@ def below_floor(value: str, floor: str) -> bool:
 
 
 def effective_policy(config: "Config", user_id: str) -> str:
-    """``max(operator floor, user setting)`` on the ``off < untrusted < all``
-    ordering.
+    """The user's setting, else the install default, raised to the operator
+    floor on the ``off < untrusted < all`` ordering.
 
     Same shape as the Google scope ceiling (:mod:`istota.credentials.google_scopes`), in the
     other direction: there the operator caps what a user may grant, here the
     operator sets a minimum a user may only raise. An unset user value (``""``,
-    the column default) resolves to the floor, which is what makes raising the
-    floor actually reach every user who never touched the setting.
+    the column default) resolves to ``[email] outbound_approval_default``, which
+    is the floor when unset, never below the floor. That is what makes raising
+    the floor or the default reach every user who never touched the setting.
 
     A user value that is not one of the three is treated as unset — a
-    hand-edited DB row should tighten toward the floor rather than silently
+    hand-edited DB row should resolve to the default rather than silently
     disable a gate the operator asked for.
 
     A skill CLI of a task limited to approved hosts answers ``all`` whatever
@@ -102,22 +103,29 @@ def effective_policy(config: "Config", user_id: str) -> str:
             "Invalid outbound_approval_floor %r; treating as 'untrusted'", floor,
         )
         floor = "untrusted"
+    default = getattr(config.email, "outbound_approval_default", "") or floor
+    if default not in _ORDER:
+        # Rejected at load too; a hand-built Config falls to the floor.
+        logger.warning(
+            "Invalid outbound_approval_default %r; using the floor %r",
+            default, floor,
+        )
+        default = floor
 
     user = config.users.get(user_id)
     chosen = (getattr(user, "outbound_approval", "") or "").strip() if user else ""
     if chosen and chosen not in _ORDER:
         logger.warning(
             "Unknown outbound_approval %r for user %s; treating as unset "
-            "(resolving to the operator floor %r)",
-            chosen, user_id, floor,
+            "(resolving to the install default %r)",
+            chosen, user_id, default,
         )
         chosen = ""
-    if not chosen:
-        return floor
-    return chosen if _ORDER[chosen] > _ORDER[floor] else floor
+    value = chosen or default
+    return value if _ORDER[value] > _ORDER[floor] else floor
 
 
-def _pattern_matches_everything(pattern: str) -> bool:
+def matches_every_address(pattern: str) -> bool:
     """Whether an fnmatch trust pattern clears any address at all.
 
     ``*`` and ``*@*`` do. So does anything whose domain part is a bare wildcard.
@@ -158,7 +166,7 @@ def _warn_catch_all_patterns(config: "Config", user_id: str) -> None:
     if not user:
         return
     for pattern in (user.trusted_email_senders or []):
-        if not _pattern_matches_everything(pattern):
+        if not matches_every_address(pattern):
             continue
         key = (user_id, pattern)
         if key in _warned_catch_all:

@@ -294,6 +294,7 @@ class TestVocabularies:
                 == FIELD_CHOICES[("nextcloud", "sharing", kind)]
             )
         assert FIELD_CHOICES[("email", "outbound_approval_floor")] == VALID_POLICIES
+        assert FIELD_CHOICES[("email", "outbound_approval_default")] == ("",) + VALID_POLICIES
         assert FIELD_CHOICES[("email", "confirm_sender_match")] == config_module.CONFIRM_SENDER_MATCH_POLICIES
         assert set(FIELD_CHOICES[("brain", "kind")]) == KNOWN_BRAIN_KINDS
         assert set(FIELD_CHOICES[("brain", "fallback")]) == KNOWN_BRAIN_KINDS | {""}
