@@ -4784,6 +4784,35 @@ export async function removeRoomMember(id: number, userId: string): Promise<void
   }
 }
 
+/** A person Istota may mail on an email thread without asking (a grant).
+ * `live` is false once it has lapsed after `idle_days` with no mail to them. */
+export interface EmailThreadGrant {
+  address: string;
+  source: 'own_send' | 'draft_release' | 'inbound_admit';
+  granted_at: string;
+  last_used_at: string | null;
+  live: boolean;
+}
+
+export interface EmailThreadGrants {
+  grants: EmailThreadGrant[];
+  /** `[email] thread_grant_idle_days`; 0 never lapses. */
+  idle_days: number;
+  /** The viewer's effective sending setting: grants apply under `outside_threads` only. */
+  policy: OutboundPolicy;
+}
+
+/** The thread's grants. 404 unless the room is an email thread the viewer hosts. */
+export function getEmailThreadGrants(roomId: number): Promise<EmailThreadGrants> {
+  return apiFetch<EmailThreadGrants>(`/chat/rooms/${roomId}/email-grants`);
+}
+
+export function revokeEmailThreadGrant(roomId: number, address: string): Promise<void> {
+  return apiFetch<void>(`/chat/rooms/${roomId}/email-grants/${encodeURIComponent(address)}`, {
+    method: 'DELETE',
+  });
+}
+
 export interface DirectoryUser {
   user_id: string;
   display_name: string;
