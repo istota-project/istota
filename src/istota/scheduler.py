@@ -1063,6 +1063,45 @@ def _write_email_note(config, task, *, thread_token: str, result: str,
     return f"note written ({outcome})"
 
 
+def _write_draft_notices(config, task) -> None:
+    """Post the hold notice for the mail ``task`` held, after its answer was
+    delivered, so the notice is the last thing the bot said in the room.
+
+    `mail.draft_answers.record_notice` decides whether one is due (a private
+    Talk room or the user's WhatsApp chat, `[email] draft_links` on) and
+    writes it with its review links; this is its own transaction, then the
+    push. A failure is a warning and never changes the task's outcome: the
+    hold and its bell row stand. A push that reached nobody spends the
+    notice's links ``failed`` (`draft_answers.revoke_links`), and the notice,
+    with no proof of delivery, opens no offer. Nothing here logs a link.
+    """
+    from istota.mail import draft_answers
+    from istota.rooms import private_replies
+
+    base_url = draft_answers.review_base_url(config)
+    if base_url is None:
+        return
+    try:
+        with db.get_db(config.db_path) as conn:
+            if not draft_answers.has_pending_for_task(conn, task.user_id, task.id):
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            written = draft_answers.record_notice(conn, config, task, base_url=base_url)
+            if written is not None:
+                db.log_task(conn, task.id, "info", "Held mail notice written")
+    except Exception as exc:
+        logger.warning("Task %d: could not write the held mail notice (%s)",
+                       task.id, type(exc).__name__)
+        return
+    if written is None:
+        return
+    delivery, body, link_ids = written
+    if not run_coro(private_replies.send_private(config, delivery, body=body)):
+        logger.warning("Task %d: the held mail notice reached nobody; its links are revoked",
+                       task.id)
+        draft_answers.revoke_links(config, link_ids)
+
+
 def _record_email_note_step(config, task, decision: str) -> None:
     """Record, as the email task's last `task_logs` line, that its note step
     ran and what it decided (#651). Never fails the task."""
@@ -4171,6 +4210,9 @@ def _process_one_task(
 
     # Track what to post after DB transaction closes
     post_talk_message = None
+    # A retry or a requeue: this attempt is not the task's last, so its held
+    # mail notice waits for the attempt that is.
+    will_run_again = False
     # The delivered body, mirrored into the Talk room's web transcript when that
     # room is not the one the canonical row went to. See `_talk_result_mirror_body`.
     post_talk_mirror_body = None
@@ -5167,6 +5209,7 @@ def _process_one_task(
                 # Not a task failure — the daemon is going away and took the
                 # subprocess with it. Requeue without charging an attempt or
                 # setting a backoff; the next daemon claims it immediately.
+                will_run_again = True
                 db.release_task_for_restart(conn, task_id, result)
                 db.log_task(
                     conn, task_id, "warn",
@@ -5182,6 +5225,7 @@ def _process_one_task(
                 from .executor import task_deferred_dir
                 _purge_deferred_files_for_retry(task, task_deferred_dir(config, task))
             elif decision.will_retry:
+                will_run_again = True
                 delay = decision.delay_minutes
                 db.set_task_pending_retry(conn, task_id, result, delay)
                 # ISSUE-074: clear any deferred-op files this attempt accumulated
@@ -5856,6 +5900,11 @@ def _process_one_task(
                 web_result = result
             for dest in web_foreign_dests:
                 run_coro(web_transport.deliver(dest.channel, web_result, task=task))
+
+    # After every leg above, so the notice follows the answer in the room. A
+    # task that runs again, or waits on a question, posts it when it finishes.
+    if not dry_run and not will_run_again and not is_confirmation_request:
+        _write_draft_notices(config, task)
 
     # A confirmation prompt whose Talk push failed already has the right notice
     # written, so this is the deferred half of a decision made above rather than
@@ -9472,6 +9521,12 @@ def run_cleanup_checks(config: Config) -> None:
         )
         if gate_rows > 0:
             logger.info(f"Pruned {gate_rows} speech-gate decision row(s)")
+        from istota.mail import draft_answers
+        answer_rows = draft_answers.prune_decisions(
+            conn, config.email.draft_reply_decision_retention_days,
+        )
+        if answer_rows > 0:
+            logger.info(f"Pruned {answer_rows} held mail reply decision row(s)")
 
     # 4c. Prune token/cost rows, in a transaction of its own. The block above is
     # one long write transaction and this retention window is 180 days against
@@ -9713,6 +9768,8 @@ def run_cleanup_checks(config: Config) -> None:
 # same-day answer is never nagged" and "soon enough that a reply the user
 # believes went out is not discovered days later".
 STALE_DRAFT_HOURS = 24
+#: How the stale-draft nag names the chat its review link went to.
+_LINK_SURFACE_NAMES = {"talk": "Talk", "whatsapp": "WhatsApp"}
 
 
 def nag_stale_outbound_drafts(config: Config) -> int:
@@ -9735,8 +9792,12 @@ def nag_stale_outbound_drafts(config: Config) -> int:
     rather than the delivery would let one silent failure swallow the reminder
     permanently. A failed send leaves `nagged_at` NULL and the next sweep
     retries.
+
+    A fresh review link goes beside it as a note of its own
+    (`draft_answers.post_link_note`), never in this body, and the body then
+    says which chat it is in.
     """
-    from istota.mail import drafts
+    from istota.mail import draft_answers, drafts
     from istota.transport.email.answers import drafts_answer_places
 
     # Read and deliver in separate transactions, and deliver outside both: an
@@ -9763,6 +9824,11 @@ def nag_stale_outbound_drafts(config: Config) -> int:
             f"{drafts_answer_places(config)}: `!drafts` lists it, `!drafts send {draft.id}` "
             f"releases it, `!drafts discard {draft.id}` bins it."
         )
+        # The link goes as its own note and never in this body, which is
+        # copied into the bell, its mirrors and ntfy.
+        link_surface = draft_answers.post_link_note(config, draft.id, origin="nag")
+        if link_surface is not None:
+            message += f"\n\nA review link was sent to your {_LINK_SURFACE_NAMES[link_surface]} chat."
         try:
             sent = send_notification(
                 config, draft.user_id, message, purpose="alert",

@@ -170,6 +170,7 @@ MODEL_FIELDS: dict[tuple[str, ...], ModelField] = {
     # Triage and the speech gate strip `:effort` (`claude_code.cli_model_name`).
     ("conversation", "selection_model"): ModelField("any", effort=False),
     ("speech_gate", "model"): ModelField("any", effort=False),
+    ("email", "draft_reply_model"): ModelField("any", effort=False),
     ("sleep_cycle", "extraction_model"): ModelField("any", effort=True),
     ("sleep_cycle", "curation_model"): ModelField("any", effort=True),
     ("channel_sleep_cycle", "extraction_model"): ModelField("any", effort=True),

@@ -347,6 +347,11 @@ def _hold_if_unapproved(
         config, task, to_addr=to_addr, subject=subject, draft_id=draft_id,
         notification=held_notification,
     )
+    # After the alert, as its own note: the alert's body is copied into the
+    # bell, its mirrors and ntfy, so it never carries the link.
+    from istota.mail import draft_answers
+
+    draft_answers.post_link_note(config, draft_id, origin="alert")
     return False, draft_id
 
 

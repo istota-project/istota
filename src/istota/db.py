@@ -1472,7 +1472,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _rebuild_skill_request_kinds(conn, "location_share")
     _rebuild_skill_request_kinds(conn, "assignment_activation")
     _rebuild_skill_request_kinds(conn, "secret_link")
-    _migrate_secret_links_consent_started(conn)
+    _migrate_secret_links_checks(conn)
     # Reads the `scheduled_jobs` columns added above. Its own transaction.
     _migrate_egress_seed_open(conn)
     _migrate_egress_retire_subjects(conn)
@@ -8942,20 +8942,24 @@ _SECRET_LINKS_DDL = """CREATE TABLE secret_links_rebuild (
     id INTEGER PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     user_id TEXT NOT NULL,
-    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect')),
+    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review')),
     params TEXT NOT NULL DEFAULT '{}',
     task_id INTEGER NOT NULL,
     room_token TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     used_at TEXT,
-    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected')),
+    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded')),
     failures INTEGER NOT NULL DEFAULT 0
 )"""
 
 
-def _migrate_secret_links_consent_started(conn: sqlite3.Connection) -> None:
-    """Admit the `consent_started` outcome a Google link is spent with (#1000).
+def _migrate_secret_links_checks(conn: sqlite3.Connection) -> None:
+    """Bring the `secret_links` CHECKs up to schema.sql's.
+
+    Admits the `consent_started` outcome a Google link is spent with (#1000),
+    and the `draft_review` intent with its `sent` and `discarded` outcomes
+    (#1316). A table from before either is rebuilt once, to both.
 
     A CHECK cannot be altered, so the table is rebuilt: create, copy, drop,
     rename, indexes back, in one transaction. Nothing references the table
@@ -8968,7 +8972,7 @@ def _migrate_secret_links_consent_started(conn: sqlite3.Connection) -> None:
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='secret_links'"
         ).fetchone()
-        if row is None or "consent_started" in (row[0] or ""):
+        if row is None or "'draft_review'" in (row[0] or ""):
             return
         cols = ",".join(r[1] for r in conn.execute("PRAGMA table_info(secret_links)"))
         indexes = [r[0] for r in conn.execute(

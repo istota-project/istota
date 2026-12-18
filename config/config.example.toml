@@ -519,6 +519,22 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # "untrusted" (hold mail unless every recipient is trusted) or "all" (hold
 # unless every recipient is the user's own). An invalid value fails the load.
 # outbound_approval_floor = "untrusted"
+#
+# How long the one-use link to review a held email, and send or discard it,
+# stays usable, in seconds. Clamped to 300..172800.
+# draft_link_ttl_seconds = 86400
+#
+# After a task holds mail in a private Talk room or the user's WhatsApp chat,
+# post a notice there with a one-use review link for each held email.
+# draft_links = true
+#
+# Read the user's first reply after a notice for one held email ("send it",
+# "no, don't") with a small model that sees only that reply, and send or
+# discard the email. Off: the notice and its link stay, replies become tasks.
+# draft_reply_answers = true
+# draft_reply_model = "classifier"  # role alias, resolved per brain
+# draft_reply_timeout_seconds = 8.0  # at least 1
+# draft_reply_decision_retention_days = 30  # 0 keeps them forever
 
 # SMS uses one active provider. A complete inactive provider block remains
 # available for signed delivery callbacks after a provider switch.
@@ -1113,8 +1129,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #   smart      → opus     (exists for `!model smart` from Talk + any code
 #                          path that wants "the best model")
 #   classifier → fast     (used by: the speech gate, context triage, the
-#                          money classifier, the confirmation detector;
-#                          bind it to move all of them)
+#                          money classifier, the confirmation detector,
+#                          the held mail reply classifier; bind it to
+#                          move all of them)
 #   opus / sonnet / haiku   (shortcuts → the newest current model of each)
 # docs/configuration/reference.md describes both forms below in full.
 

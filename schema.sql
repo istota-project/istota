@@ -1971,6 +1971,28 @@ CREATE INDEX IF NOT EXISTS idx_speech_gate_created ON speech_gate_decisions (cre
 -- The room card's reply-kind lookup goes from a task's message to its decision.
 CREATE INDEX IF NOT EXISTS idx_speech_gate_message ON speech_gate_decisions (message_id);
 
+-- One row per reply the held mail classifier read (`mail.draft_answers`): the
+-- user's first message after a single-draft notice on Talk or WhatsApp.
+-- `message_ref` is the Talk message id or the WhatsApp message fingerprint,
+-- never text. Pruned by age on the scheduler's cleanup tick
+-- (`[email] draft_reply_decision_retention_days`).
+CREATE TABLE IF NOT EXISTS draft_answer_decisions (
+    id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    user_id TEXT NOT NULL,
+    room_token TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    message_ref TEXT,
+    -- 'classifier'|'failed'|'collision'|'stale'
+    rung TEXT NOT NULL,
+    -- 'approve'|'discard'|'other'
+    answer TEXT NOT NULL,
+    draft_id INTEGER,
+    model TEXT,
+    latency_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_draft_answer_decisions_created ON draft_answer_decisions(created_at);
+
 -- One-time data-migration ledger (markered, so heavy backfills run once).
 CREATE TABLE IF NOT EXISTS _migration_state (
     name        TEXT PRIMARY KEY,
@@ -3026,22 +3048,22 @@ CREATE TABLE IF NOT EXISTS web_mobile_pairings (
 CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_user ON web_mobile_pairings(user_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_expiry ON web_mobile_pairings(expires_at);
 
--- One-purpose links that let a user enter a secret without a web session
--- (istota.webui.secret_links). Only token digests are stored, and params
--- never holds a secret. Not joined to web_auth_identities, so a user with no
+-- One-purpose links that let a user enter a secret, or answer one held
+-- outbound draft, without a web session (istota.webui.secret_links). Only
+-- token digests are stored, and params never holds a secret. Not joined to web_auth_identities, so a user with no
 -- native web login can still be sent one.
 CREATE TABLE IF NOT EXISTS secret_links (
     id INTEGER PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     user_id TEXT NOT NULL,
-    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect')),
+    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review')),
     params TEXT NOT NULL DEFAULT '{}',
     task_id INTEGER NOT NULL,
     room_token TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     used_at TEXT,
-    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected')),
+    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded')),
     failures INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_secret_links_user ON secret_links(user_id, used_at, expires_at);

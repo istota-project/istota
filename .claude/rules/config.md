@@ -84,6 +84,8 @@ One top-level table keyed by host, each value naming the consumers (`PRIVATE_HOS
 
 `outbound_approval_floor` (`untrusted`; `off`|`untrusted`|`all`): the weakest per-user policy allowed. `untrusted` holds unless every To/Cc/Bcc is trusted; `all` unless every recipient is the user's own; one bad recipient holds the message. Invalid raises (`_validate_outbound_approval_floor`): no safe fallback exists. In a plan, quote it: unquoted YAML `off` is the boolean `false`.
 
+`draft_links` (true), `draft_link_ttl_seconds` (86400, clamped to `DRAFT_LINK_TTL_RANGE` 300..172800 by `_between`), `draft_reply_answers` (true), `draft_reply_model` (`classifier`), `draft_reply_timeout_seconds` (8.0, floored at `DRAFT_REPLY_TIMEOUT_MIN` by `_float_at_least`), `draft_reply_decision_retention_days` (30, `_non_negative_int`, 0 keeps rows): the held mail notice, its review links and the reply classifier (#1316, `mail/draft_answers.py`; transport.md, "Held mail answered by reply"). `draft_links` also needs `web.enabled` and `site.hostname` (`draft_answers.review_base_url`), so with either missing no notice or link is issued and nothing is classified. The link TTL is its own key because `[secret_links] ttl_seconds` caps at an hour. `draft_reply_model` is a model-picker field (`config_editor/schema.MODEL_FIELDS`, no `:effort`) and follows the `classifier` role.
+
 The trusted allowlist is explicit only, never derived from correspondence (`sent_emails.to_addr`, `processed_emails.sender_email`): that once let one stranger's mail authorize mailing them for good. Guard: `tests/test_outbound_gate.py::TestLayerARegressionGuard`.
 
 ## SMS and WhatsApp

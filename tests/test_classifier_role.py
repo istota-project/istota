@@ -1,7 +1,8 @@
 """The `classifier` role (#1318).
 
 A fourth canonical role for the cheap classifier calls (the speech gate, the
-money transaction classifier, conversation triage, the confirmation detector).
+money transaction classifier, conversation triage, the confirmation detector,
+the held mail reply classifier).
 With no target of its own it resolves as `fast` does, on every brain and
 whatever `fast` is bound to, so an install that never sets it sees no change.
 """
@@ -22,6 +23,7 @@ from istota.executor import (
     build_narrow_completer,
     build_speech_gate_completer,
 )
+from istota.mail.draft_answers import classify_reply
 
 
 @pytest.fixture(autouse=True)
@@ -106,6 +108,7 @@ class TestTheCallerDefaults:
         assert cfg.speech_gate.model == "classifier"
         assert cfg.money.classifier_model == "classifier"
         assert cfg.conversation.selection_model == "classifier"
+        assert cfg.email.draft_reply_model == "classifier"
 
 
 def _cli_model(build):
@@ -145,27 +148,35 @@ class TestTheCallers:
             timeout=5, origin="money_classify", label="Money classifier",
         )
 
+    def _draft_reply(self, cfg):
+        # Through classify_reply itself, which builds and calls its completer
+        # in one go; the returned no-op is what the helpers call afterwards.
+        def build():
+            classify_reply(cfg, user_id="alice", surface="whatsapp", text="send it")
+            return lambda _p: None
+        return build
+
     def _triage(self, cfg):
         task = SimpleNamespace(source_type="talk", user_id="alice", brain=None)
         return lambda: _build_triage_completer(task, cfg)
 
-    @pytest.mark.parametrize("caller", ["_gate", "_money"])
+    @pytest.mark.parametrize("caller", ["_gate", "_money", "_draft_reply"])
     def test_cli_default_is_fasts_model(self, tmp_path, caller):
         cfg = _cfg(tmp_path)
         assert _cli_model(getattr(self, caller)(cfg)) == cli_model_name("fast")
 
-    @pytest.mark.parametrize("caller", ["_gate", "_money", "_triage"])
+    @pytest.mark.parametrize("caller", ["_gate", "_money", "_draft_reply", "_triage"])
     def test_native_default_is_fasts_model(self, tmp_path, caller):
         cfg = _cfg(tmp_path, "native")
         assert _native_model(getattr(self, caller)(cfg)) == "native-floor"
 
-    @pytest.mark.parametrize("caller", ["_gate", "_money"])
+    @pytest.mark.parametrize("caller", ["_gate", "_money", "_draft_reply"])
     def test_cli_moves_with_the_role(self, tmp_path, caller):
         set_alias_overrides({"classifier": {"anthropic": "sonnet"}})
         cfg = _cfg(tmp_path)
         assert _cli_model(getattr(self, caller)(cfg)) == cli_model_name("sonnet")
 
-    @pytest.mark.parametrize("caller", ["_gate", "_money", "_triage"])
+    @pytest.mark.parametrize("caller", ["_gate", "_money", "_draft_reply", "_triage"])
     def test_native_moves_with_the_role(self, tmp_path, caller):
         set_alias_overrides({"classifier": {"openai_compat": "some-classifier"}})
         cfg = _cfg(tmp_path, "native")

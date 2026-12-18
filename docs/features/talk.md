@@ -38,6 +38,7 @@ Per-user verbose logging of every tool action, with a `[task_id #channel]` prefi
 - File attachments are read from the bot's Nextcloud `Talk/` folder. When the workspace is the Nextcloud mount the file is used where it is. On a local workspace it is fetched over WebDAV into the room's folder, `Channels/<token>/media/<message id>/`; files over `[talk] attachment_max_mb` (50) are skipped, and a message's folder is removed `[talk] attachment_retention_days` (30, `0` keeps them) after its newest file arrived
 - Audio attachments pre-transcribed before skill selection (so the transcript is available to selection and the model)
 - Confirmation flow: a confirmation request in the answer's final paragraph, or ending the paragraph above a draft or list it introduces, prompts the user for a yes/no reply
+- Held mail: in a private room, a task that held an email is followed by a notice with a one-use review link, and the first reply to a notice for one draft can send or discard it in plain words (see [answering a held draft](email.md#answering-a-held-draft))
 - Alerts channel (`alerts_channel` per-user config): dedicated Talk room for confirmations, email gate prompts, and security alerts. A Talk route set for the `alert` purpose comes first; without `alerts_channel` the bot uses the Talk room of your configured default room, then a briefing's Talk room, then the auto-detected 1:1 DM with the bot
 - `!trust`/`!untrust` commands for runtime management of trusted email senders
 - Multi-line tool output is collapsed to the first line in progress updates

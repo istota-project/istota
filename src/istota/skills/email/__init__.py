@@ -3212,9 +3212,10 @@ def _unparseable(entry: object) -> bool:
 def _held_message(reason: str, held: list[str]) -> str:
     """What the model is told, and therefore roughly what the user hears.
 
-    Names only surfaces that exist. Stage 4 has no room card and no web drafts
-    list — those are later stages — so pointing at either would have the model
-    confidently tell the user to look somewhere with nothing in it.
+    Names the places the user answers from without promising one: the notice
+    after the answer is posted only in a private Talk room or the WhatsApp chat
+    with `[email] draft_links` on, and the model cannot tell which applies. It
+    must not tell the user `!drafts` is the only way (#1316).
 
     Ends by telling it not to retry: a held send is a finished verb, and a model
     that reads the envelope as a transient failure will reach for a different
@@ -3248,10 +3249,12 @@ def _held_message(reason: str, held: list[str]) -> str:
             f"({', '.join(held)})"
         )
     return (
-        f"Held for approval — {what}. Nothing was sent. The user can review it "
-        "with `!drafts`, and answer with `!drafts send <id>` or "
-        "`!drafts discard <id>`. Tell them the message is drafted and waiting; "
-        "do not retry the send with different arguments."
+        f"Held for approval — {what}. Nothing was sent. The email is waiting for "
+        "the user's approval. They can approve or discard it from the notice "
+        "that follows your answer in a Talk or WhatsApp chat, the card beside "
+        "your answer in web chat, the notification bell, or `!drafts`. Tell "
+        "them the message is drafted and waiting, without saying `!drafts` is "
+        "the only way; do not retry the send with different arguments."
     )
 
 

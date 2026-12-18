@@ -15,6 +15,11 @@ Issuing from a task (``turn_refusal``, ``origin_refusal``, ``issue_and_queue``)
 is shared by the skill proxy's ``vault_link_request`` and the host-side
 ``google_workspace connect-link`` verb, so both links pass the same gates and
 reach the user by the same private-room delivery.
+
+A ``draft_review`` link is the daemon's own: it shows one held outbound draft
+and sends or discards it once. It is issued with ``issue`` directly, never
+through ``issue_and_queue``, carries no caution, and is outside the live cap,
+since a user can hold more drafts than the cap and no task asked for it.
 """
 
 from __future__ import annotations
@@ -30,10 +35,14 @@ from pathlib import Path
 from istota.db import get_db
 from istota.webui.auth import _timestamp
 
-INTENTS = ("credential", "google_connect")
+INTENTS = ("credential", "google_connect", "draft_review")
 # A Google link is spent `consent_started` when the browser leaves for Google,
-# and becomes `connected` only once the callback has stored the token.
-OUTCOMES = ("stored", "cancelled", "failed", "superseded", "consent_started", "connected")
+# and becomes `connected` only once the callback has stored the token. A
+# `draft_review` link is spent `sent` or `discarded`.
+OUTCOMES = ("stored", "cancelled", "failed", "superseded", "consent_started", "connected",
+            "sent", "discarded")
+# Intents counted toward, and limited by, `MAX_LIVE_PER_USER`.
+_CAPPED_INTENTS = ("credential", "google_connect")
 MAX_LIVE_PER_USER = 5
 MAX_FAILURES = 5
 PRUNE_AFTER_DAYS = 7
@@ -140,6 +149,10 @@ def _check_request(user_id, intent, params, task_id, room_token, ttl_seconds) ->
         name = params.get("name")
         if not isinstance(name, str) or not name:
             raise SecretLinkError("invalid")
+    if intent == "draft_review":
+        draft_id = params.get("draft_id")
+        if type(draft_id) is not int or draft_id <= 0:
+            raise SecretLinkError("invalid")
     if type(task_id) is not int or not isinstance(room_token, str):
         raise SecretLinkError("invalid")
     if type(ttl_seconds) is not int or ttl_seconds <= 0:
@@ -159,9 +172,11 @@ def issue(
     """Store a new link and return its raw token, which is never stored.
 
     A ``credential`` link supersedes the user's live link for the same name,
-    and a ``google_connect`` link the user's live ``google_connect`` link.
+    a ``google_connect`` link the user's live ``google_connect`` link, and a
+    ``draft_review`` link the user's live link for the same draft.
     The cap of ``MAX_LIVE_PER_USER`` is counted without the link being
-    superseded, and checked before anything is written.
+    superseded, and checked before anything is written. It neither counts nor
+    limits ``draft_review`` links.
     """
     _check_request(user_id, intent, params, task_id, room_token, ttl_seconds)
     try:
@@ -182,12 +197,21 @@ def issue(
             "AND used_at IS NULL AND expires_at > ?",
             (user_id, now),
         )]
-    live = conn.execute(
-        "SELECT count(*) FROM secret_links WHERE user_id = ? AND used_at IS NULL AND expires_at > ?",
-        (user_id, now),
-    ).fetchone()[0]
-    if live - len(superseded) >= MAX_LIVE_PER_USER:
-        raise SecretLinkError("too_many_links")
+    elif intent == "draft_review":
+        superseded = [r[0] for r in conn.execute(
+            "SELECT id FROM secret_links WHERE user_id = ? AND intent = 'draft_review' "
+            "AND json_extract(params, '$.draft_id') = ? AND used_at IS NULL AND expires_at > ?",
+            (user_id, params["draft_id"], now),
+        )]
+    if intent in _CAPPED_INTENTS:
+        placeholders = ", ".join("?" for _ in _CAPPED_INTENTS)
+        live = conn.execute(
+            "SELECT count(*) FROM secret_links WHERE user_id = ? AND used_at IS NULL AND expires_at > ? "
+            f"AND intent IN ({placeholders})",
+            (user_id, now, *_CAPPED_INTENTS),
+        ).fetchone()[0]
+        if live - len(superseded) >= MAX_LIVE_PER_USER:
+            raise SecretLinkError("too_many_links")
     for link_id in superseded:
         spend(conn, link_id, "superseded")
     token = secrets.token_urlsafe(32)
@@ -229,6 +253,19 @@ def is_live(conn: sqlite3.Connection, link_id: object, user_id: str) -> bool:
         "SELECT 1 FROM secret_links WHERE id = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?",
         (link_id, user_id, _timestamp()),
     ).fetchone() is not None
+
+
+def live_draft_review(conn: sqlite3.Connection, *, user_id: str, draft_id: int,
+                      room_token: str) -> SecretLink | None:
+    """``user_id``'s live ``draft_review`` link for ``draft_id``, issued into
+    ``room_token``, or None. One live link per draft, so this is the newest."""
+    row = conn.execute(
+        "SELECT * FROM secret_links WHERE user_id = ? AND intent = 'draft_review' "
+        "AND json_extract(params, '$.draft_id') = ? AND room_token = ? "
+        "AND used_at IS NULL AND expires_at > ? ORDER BY id DESC LIMIT 1",
+        (user_id, draft_id, room_token, _timestamp()),
+    ).fetchone()
+    return _link(row) if row is not None else None
 
 
 def spent_link(conn: sqlite3.Connection, link_id: object) -> tuple[SecretLink | None, str | None]:
@@ -412,7 +449,8 @@ def asked_cleanly(conn: sqlite3.Connection, task) -> bool:
 
     if task is None or task.confirmed_at or (task.confirmation_prompt or "").strip():
         return False
-    if conn.execute("SELECT 1 FROM secret_links WHERE task_id = ? LIMIT 1", (task.id,)).fetchone():
+    if conn.execute("SELECT 1 FROM secret_links WHERE task_id = ? AND intent != 'draft_review' LIMIT 1",
+                    (task.id,)).fetchone():
         return False
     calls, first_is_link = db.get_attempt_first_tool_link(conn, task.id)
     return calls == 1 and first_is_link
@@ -421,9 +459,10 @@ def asked_cleanly(conn: sqlite3.Connection, task) -> bool:
 def caution(link: SecretLink) -> str | None:
     """The line a link not asked for cleanly carries in its message and on its page.
 
-    A link with no record says it too, since nothing vouches for it.
+    A link with no record says it too, since nothing vouches for it. A
+    ``draft_review`` link has none: no task asked for it.
     """
-    if link.params.get("clean") is True:
+    if link.intent not in _CAUTION_ASK or link.params.get("clean") is True:
         return None
     return f"{CAUTION_LEAD} {_CAUTION_ASK[link.intent]}"
 
