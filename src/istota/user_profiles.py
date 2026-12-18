@@ -114,6 +114,11 @@ class UserProfile:
     # below the floor) | off | untrusted | all. Unset is a real value here, not
     # a missing one.
     outbound_approval: str = ""
+    # Inbound mail, '' (unset) | on | off, resolved by `mail.correspondence`:
+    # whether a stranger's first mail runs without asking, and whether a
+    # correspondent's turn loads USER.md and per-skill overlays.
+    answer_unknown_senders: str = ""
+    correspondent_user_md: str = ""
     # External-origin turn body in web chat: full | collapsed | hidden.
     external_turn_display: str = "collapsed"
     # Relay questions from other users: '' | room | whatsapp | sms. Read by
@@ -161,7 +166,8 @@ _PROFILE_COLUMNS = (
     "disabled_skills", "trusted_email_senders", "quiet_email_senders",
     "disabled_modules",
     "routing", "default_destination", "default_room",
-    "outbound_approval", "external_turn_display", "relay_delivery",
+    "outbound_approval", "answer_unknown_senders", "correspondent_user_md",
+    "external_turn_display", "relay_delivery",
     "calendar_delivery", "default_briefings", "briefing_email_html",
     "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "push_chat_alerts", "push_preview", "push_inbox_categories",
@@ -203,10 +209,13 @@ _E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
 # self PUT is a web session, a strong surface. `outbound_approval` is in both:
 # whether the user's own mail waits for them is their choice, and the operator
 # floor still binds every writer through `coerce_profile_field`.
+# `answer_unknown_senders` and `correspondent_user_md` are in both: who may reach
+# the user's own turns without asking, and what those turns carry of the user,
+# are the user's to decide; the sender checks still apply either way.
 SELF_EDITABLE_FIELDS = (
     "display_name", "timezone", "log_channel", "alerts_channel",
     "email_addresses", "trusted_email_senders", "quiet_email_senders",
-    "outbound_approval",
+    "outbound_approval", "answer_unknown_senders", "correspondent_user_md",
     "disabled_skills", "disabled_modules",
     "default_destination", "default_room", "routing",
     "briefing_email_html", "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
@@ -216,6 +225,7 @@ SELF_EDITABLE_FIELDS = (
 ADMIN_EDITABLE_FIELDS = (
     "display_name", "timezone", "email_addresses",
     "trusted_email_senders", "quiet_email_senders", "outbound_approval",
+    "answer_unknown_senders", "correspondent_user_md",
     "disabled_skills", "disabled_modules",
     "max_foreground_workers", "max_background_workers", "sms_phone_number",
     "correspondent_scopes", "weak_turn_scopes",
@@ -582,6 +592,8 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
         default_room=str(_row_get(row, "default_room") or ""),
         # No `or` default: '' is the unset value the floor resolution reads.
         outbound_approval=str(_row_get(row, "outbound_approval") or ""),
+        answer_unknown_senders=str(_row_get(row, "answer_unknown_senders") or ""),
+        correspondent_user_md=str(_row_get(row, "correspondent_user_md") or ""),
         external_turn_display=(
             _row_get(row, "external_turn_display") or "collapsed"
         ),
@@ -799,6 +811,8 @@ def _seeded_profile(
         routing=dict(_attr(seed_from, "routing") or {}),
         default_destination=_attr(seed_from, "default_destination") or "talk",
         outbound_approval=str(_attr(seed_from, "outbound_approval") or ""),
+        answer_unknown_senders=str(_attr(seed_from, "answer_unknown_senders") or ""),
+        correspondent_user_md=str(_attr(seed_from, "correspondent_user_md") or ""),
         push_chat_alerts=str(_attr(seed_from, "push_chat_alerts") or "alerts"),
         push_preview=_coerce_bool(_attr(seed_from, "push_preview"), True),
         push_inbox_categories=dict(_attr(seed_from, "push_inbox_categories") or {}),
@@ -1294,6 +1308,8 @@ def insert_profile(conn: sqlite3.Connection, profile: UserProfile, *, replace: b
         profile.default_destination or "talk",
         profile.default_room or "",
         profile.outbound_approval or "",
+        profile.answer_unknown_senders or "",
+        profile.correspondent_user_md or "",
         profile.external_turn_display or "collapsed",
         profile.relay_delivery or "",
         profile.calendar_delivery or "invite",
@@ -1378,6 +1394,8 @@ def import_from_user_configs(
             routing=dict(getattr(user_config, "routing", {}) or {}),
             default_destination=getattr(user_config, "default_destination", "") or "talk",
             outbound_approval=str(getattr(user_config, "outbound_approval", "") or ""),
+            answer_unknown_senders=str(getattr(user_config, "answer_unknown_senders", "") or ""),
+            correspondent_user_md=str(getattr(user_config, "correspondent_user_md", "") or ""),
             push_chat_alerts=getattr(user_config, "push_chat_alerts", "alerts"),
             push_preview=_coerce_bool(getattr(user_config, "push_preview", True), True),
             push_inbox_categories=dict(getattr(user_config, "push_inbox_categories", {})),
@@ -1431,6 +1449,8 @@ def merge_into_user_config(profile: UserProfile, user_config: "object") -> "obje
     setattr(user_config, "sms_phone_number", profile.sms_phone_number or "")
     setattr(user_config, "default_destination", profile.default_destination or "talk")
     setattr(user_config, "outbound_approval", profile.outbound_approval or "")
+    setattr(user_config, "answer_unknown_senders", profile.answer_unknown_senders or "")
+    setattr(user_config, "correspondent_user_md", profile.correspondent_user_md or "")
     setattr(
         user_config, "external_turn_display",
         profile.external_turn_display or "collapsed",
@@ -1602,6 +1622,7 @@ def validate_provisioning_fields(
     settings-plan adapters can impose their stricter schema and reach rules.
     """
     from . import db
+    from .mail.correspondence import SETTING_VALUES
     from .mail.outbound_policy import VALID_POLICIES
     from .modules import MODULE_NAMES
     from .transport import parse_output_target
@@ -1641,6 +1662,12 @@ def validate_provisioning_fields(
             f"--outbound-approval must be one of {', '.join(VALID_POLICIES)}, "
             f"or '' to follow the install default; got {fields['outbound_approval']!r}"
         )
+    for name in ("answer_unknown_senders", "correspondent_user_md"):
+        if name in fields and fields[name] not in SETTING_VALUES:
+            raise ValueError(
+                f"{name} must be on or off, or '' to follow the default; "
+                f"got {fields[name]!r}"
+            )
     if "calendar_delivery" in updates and updates["calendar_delivery"] not in CALENDAR_DELIVERY_VALUES:
         raise ValueError("calendar_delivery must be invite or feed")
     if "push_chat_alerts" in updates and updates["push_chat_alerts"] not in PUSH_CHAT_ALERTS_VALUES:

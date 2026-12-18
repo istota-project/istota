@@ -810,6 +810,11 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # who never touched the setting follows the operator when the operator
         # raises the floor, which is what a floor is for.
         "outbound_approval": "TEXT NOT NULL DEFAULT ''",
+        # Inbound mail settings, '' (unset) | on | off, resolved by
+        # `mail.correspondence`. '' for existing rows, so nothing changes for a
+        # user until they or the install default choose.
+        "answer_unknown_senders": "TEXT NOT NULL DEFAULT ''",
+        "correspondent_user_md": "TEXT NOT NULL DEFAULT ''",
         # How an external-origin turn renders in web chat. full | collapsed |
         # hidden — body only. 'collapsed' for existing rows because the
         # alternative is a stranger's full mail body rendered as an ordinary
