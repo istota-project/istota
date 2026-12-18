@@ -308,7 +308,7 @@ A held draft from the Gmail account says it will go out from "your Gmail account
 
 The check is in the send function every outgoing mail passes through, so there is one decision and nothing to keep in step. The `send`, `reply`, `reply-all` and `forward` verbs reach it during the turn, so a hold reaches the model in-turn, worded so it can tell you the message is waiting instead of retrying with different arguments. A reply the task defers through `email output`, a hand-written deferred file and a scheduled job's mail reach it in the delivery leg, after the task. It holds for every mailbox: the bot's, a connected account and Gmail.
 
-A scheduled job whose network access is limited runs under `all`, whatever your own policy says, so its mail to anyone but you is held. That covers a reply it defers with `email output` as well as `email send`. Mail from such a job that names the bot's own address is refused rather than held.
+A scheduled job whose network access is limited runs under `all`, whatever your own policy says, so its mail to anyone but you is held. That covers a reply it defers with `email output` as well as `email send`. A job can ask to follow your policy instead with `send_mail = "policy"`, which takes effect once you approve the job's text (see [mail a limited job sends](scheduling.md#mail-a-limited-job-sends)). Mail from such a job that names the bot's own address is refused rather than held, approved or not.
 
 The delivery leg is what an earlier version of this gate was missing. It covered the two verbs and not `email output`, which is the one the model actually reaches for when replying to the message that created the task — so the first adversarial exchange after the gate shipped held nothing, and two messages reached an address that had been explicitly declined.
 
@@ -332,7 +332,9 @@ The thread room's settings list its grants under **Mail without approval**: each
 
 A mail held under `outside_threads` gives the same reason as under `untrusted`: a recipient was not authorized.
 
-Known limits. Grants exist only on the bot's own mailbox, where a thread has a room. On a connected IMAP account or the Gmail account, a new mail to the one address you named goes out and nothing is granted, and a reply, reply-all or forward clears only trusted recipients, as under `untrusted`. The bot does not look up a name in your contacts ("mail Ana"): write the address. A scheduled job whose network access is limited runs under `all`, so grants do not apply to it.
+**On the Gmail account** a thread is the one Gmail groups, named by Gmail's own thread id, which never appears in a mail's headers. The same three acts grant there: a new mail to the one address you named grants it on the thread Gmail starts, once the task finishes and Istota's own record of the send matches; releasing a held Gmail draft grants its To and Cc on its thread; and a reply, reply-all or forward on the Gmail account clears a recipient who holds a live grant on the original's thread. Someone who knows one of a thread's Message-IDs and its subject can get their mail filed into it by Gmail, but a grant is per address, so a reply to them is still held.
+
+Known limits. Grants exist on the bot's own mailbox, where a thread has a room, and on the Gmail account. On a connected IMAP account a new mail to the one address you named goes out and nothing is granted, and a reply, reply-all or forward clears only trusted recipients, as under `untrusted`: IMAP has no thread id the server assigns, and a Message-ID chain is not a secret. The bot does not look up a name in your contacts ("mail Ana"): write the address. A scheduled job never writes a grant, not even for a thread it started: under `outside_threads` a job's first reply on each thread is held once, and releasing it grants the people on it. A job whose network access is limited runs under `all` unless you approved its mail, so grants do not apply to it until then.
 
 One thing worth knowing about what an inbound approval means. Answering `yes` to an inbound confirmation prompt approves *reading* that message and admits its sender to that one thread, so their later mail on it passes the inbound gate. It writes no trust row. Under `untrusted` and `all` the reply to them is therefore held separately; under `outside_threads` the yes also grants them on that thread, as above. Answering `yes trust` authorizes both everywhere, because it adds the address to your trusted list.
 
@@ -415,7 +417,7 @@ The bot reaches an account with the email skill's `--account <slug>` (`email acc
 
 What stays the same and what does not:
 
-- **Nothing polls an account.** Mail arriving there does not start a task, and a reply to something the bot sent from your account lands in your mailbox, not in a [thread room](#email-thread-rooms). Sends from an account create no thread room.
+- **Nothing polls an account.** Mail arriving there does not start a task by itself, and a reply to something the bot sent from your account lands in your mailbox, not in a [thread room](#email-thread-rooms). Sends from an account create no thread room. The one way mail there leads to a turn is a scheduled job you wrote that [watches the account](#watching-a-connected-account).
 - **Your accounts are yours.** No setting lets another user's task read them, and they are not offered when a correspondent's mail runs on an email thread: the bot can read your accounts only on a turn you wrote. In a room other people can read, the bot asks before quoting mail from your account there.
 - **No delete.** The bot cannot delete mail in a connected IMAP account. On [Gmail](#gmail) it can move a message to Trash, after you confirm.
 - **Passwords.** They are stored encrypted with the other secrets, and given to the email skill for one call at a time. They never appear in the model's environment, in logs or in an error message.
@@ -450,10 +452,49 @@ A user who [connected Google](google-workspace.md) with Gmail has a Gmail accoun
 - **Sending.** Send, reply, reply-all and forward go out from the user's Gmail address through the Gmail API, through the same [outbound approval gate](#the-outbound-approval-gate). Gmail keeps the sent copy itself. A reply-all leaves out the Gmail address and the bot's own addresses, as it does from any connected account. A held draft is an ordinary draft, approved from `!drafts`, a reply to its notice, the review link, the bell or web chat, and sent through Gmail when approved. Under the `off` policy Gmail sends go out unheld, as other mail does.
 - **Changes.** With read and write, the bot can mark messages and move one to Trash, after you confirm. It cannot delete permanently.
 - **Not available.** Sender digests (`from-senders`, `newsletters`) do not work on Gmail; the bot uses a Gmail search instead.
-- **Scheduled jobs.** A job whose network access is limited needs the `skill:google_workspace` approval on its Network access card before it can reach Gmail this way too, since that is the approval the same mailbox needs through Google Workspace.
+- **Scheduled jobs.** A job whose network access is limited needs the `skill:google_workspace` approval on its Network access card before it can reach Gmail this way too, `email watch` included, since that is the approval the same mailbox needs through Google Workspace.
 - **Operator settings.** `[mail_accounts]` does not apply to Gmail. Google's scope ceiling does: sending needs `gmail.modify` in `[google_workspace] scopes`, and the default holds `gmail.readonly` only.
 
 Sending Gmail through the Google Workspace skill is refused; it used to bypass the approval gate. An existing connected account a user had named `gmail` was renamed to `gmail-imap` on upgrade, keeping its passwords and drafts.
+
+### Watching a connected account
+
+Mail in an account you connected is addressed to you, not to Istota, so it never starts a turn by itself. A scheduled job you write can answer it: its [precheck](scheduling.md#prechecks) runs `email watch` on the account, and the prompt runs only when there is new mail.
+
+```toml
+[[jobs]]
+name = "flat-enquiries"
+cron = "*/5 * * * *"
+precheck = "istota-skill email watch --account gmail --to 'enquiries+*@example.com'"
+send_mail = "policy"
+prompt = "Answer enquiries about the flat: price, viewing times, availability. Don't agree to anything else."
+```
+
+`email watch --account <slug>` takes `--folder` (a label on Gmail, `INBOX` by default), `--from` and `--to` (address patterns such as `*@example.com`; repeat a flag for any of several, and `--to` also matches Cc) and `--subject` (text the subject contains, any case). With no filter, any new message counts. Each run reports the next new message that matches, with its plain-text body cut at `email_max_body_chars` and marked as untrusted, and the job's prompt gets that as its input. Mail you sent (Gmail's `SENT` label), mail from your own addresses or the account's, and mail from Istota's address are never reported.
+
+- **Where it starts.** The first run reports nothing and marks the mailbox's current end, so a job does not answer the backlog it was pointed at. A job you switch back on, or one that was suspended after repeated failures and comes back on, starts from now the same way, and a deleted job's place is forgotten.
+- **One message per run.** When more is waiting, the job comes due again at once and drains the rest one per tick.
+- **Nothing is skipped.** The job's place moves past a message only when the prompt that answered it succeeds. A prompt that fails sees the same message on the next run.
+- **Mail that cannot be read.** On an IMAP account, a message the mail library cannot parse is still reported, whatever the filters say, with whatever headers could be read and the body `[This message could not be read]`. The job learns it arrived and its place moves past it as for any message, rather than skipping it or stopping there.
+- **Resets.** When Gmail no longer has the history the job's place points into, or an IMAP folder's UIDVALIDITY changes, the place is set to now and that run reports nothing. Mail that arrived in between is not answered, and the daemon log says the place was reset.
+- **Only as a precheck.** Run any other way, `email watch` is refused (`watch_needs_job`), so a chat turn cannot move a job's place. It refuses the bot mailbox (`watch_not_for_bot`), which has its own poller, and an IMAP server that will not say where a folder's mail ends (`watch_position_unknown`).
+- **Permission.** Read is enough. On Gmail, a job whose network access is limited needs its `skill:google_workspace` approval to watch, as it does to read.
+
+#### What a job answering the mail can reach
+
+By default such a job runs as a correspondent: it is your own job, but it reaches what [someone else's mail](#what-someone-elses-mail-can-reach) reaches in the bot mailbox, and less. `mail_posture` in CRON.md decides, and [scheduling](scheduling.md#answering-mail-in-a-connected-account) says when the default applies.
+
+- **What loads.** Your `USER.md` and overlays follow [your profile on correspondents' turns](#your-profile-on-correspondents-turns). No memory, no files, no notes in the job's room, no recall and no group notebooks. The skills are the ones someone else's mail gets, plus whatever an admin added for you, and never Google Workspace; web search and fetch only if an admin allowed `web`. The job's own network limit applies on top.
+- **The email skill reaches one message.** `read` and `attachments` on the message the precheck found, `thread` on it when it is Gmail, and `reply` and `reply-all` to it. `accounts` lists. Everything else is refused before anything is fetched (`posture_refused`): another message, another account or folder, `list`, `search`, `send`, `forward`, `mark`, `delete`, `folders`, `from-senders`, `newsletters`, `watch`, and `thread` on an IMAP account, whose threads follow headers the sender wrote. `--account` defaults to the message's own. The skill proxy holds the same account binding if the skill is bypassed.
+- **What `thread` shows.** The message being answered, the messages this job sent on the thread, and the sender's messages that Gmail received after the job's first reply there, never ones you sent. Before the job has replied, it shows only the message being answered. Gmail files a stranger's mail into an existing thread when it names one of the thread's Message-IDs, so the whole thread could put your earlier mail on it, to anyone, in front of a turn answering the stranger. A sender's `From` address is theirs to write, so a message under someone else's address cannot show that person's earlier mail on the thread either: nothing from before the job's first reply is shown, and the times are Gmail's own, not the `Date` the sender wrote.
+- **The Gmail token.** The job's Gmail token is asked of Google for Gmail alone, never Drive or the rest of your connection, and is not stored. If Google will not issue it, the job cannot reach Gmail (`gmail_narrowing_refused`); reconnecting Google is the fix.
+- **Writes it queues** for after the task are dropped, except alerts to you and, when `calendar` is allowed, Istota calendar events.
+- **Nothing it writes becomes memory.** Its answer is not indexed for recall, and neither the nightly memory pass nor the room's reads it, so a stranger's mail cannot steer what Istota remembers about you.
+- **No message, no run.** A job meant to answer as a correspondent whose task does not carry the message its precheck found fails before the model starts (`posture_without_trigger`) instead of running with your full context.
+
+The reply goes through the [outbound approval gate](#the-outbound-approval-gate). A limited job's mail is held until you approve `send_mail = "policy"` for its text. After that, under "Approve mail to untrusted recipients" a reply to an enquirer waits for you; under "Don't approve outgoing mail" it goes out; under `outside_threads` the first reply on each thread waits, and approving it grants the enquirer on that Gmail thread, so their follow-ups are answered without asking.
+
+One gap is known. After the job has replied on a thread, a message there under the same `From` address as the one being answered is shown, and that address is the sender's to write. Someone who knows a thread's Message-ID and the address of whoever the job is talking to there can put a message in front of the job's next turn as that person, though they see nothing that was on the thread before the job's first reply.
 
 ## Configuration
 

@@ -1067,6 +1067,9 @@ class TestColumnOwnership:
             publish_shared_kv_trusted=True,
             reach="public",
             egress=("news.example.com",),
+            send_mail="policy",
+            precheck="istota-skill email watch --account work",
+            mail_posture="owner",
         )
         expected = {
             "cron_expression": "5 4 * * *",
@@ -1090,6 +1093,9 @@ class TestColumnOwnership:
             "publish_shared_kv_trusted": 1,
             "reach": "public",
             "egress_request": '["news.example.com"]',
+            "send_mail": "policy",
+            "precheck": "istota-skill email watch --account work",
+            "mail_posture": "owner",
             **expected_dispatch,
         }
         assert set(expected) == FILE_OWNED_COLUMNS, "expect a value for every file-owned column"
@@ -4916,3 +4922,315 @@ class TestJobTimezoneColumn:
 
         cron_path = mount_path / get_user_cron_path("alice", "istota").lstrip("/")
         assert "timezone" not in cron_path.read_text()
+
+
+# ---------------------------------------------------------------------------
+# `send_mail`: whether a limited job's mail may follow the owner's setting
+# ---------------------------------------------------------------------------
+
+
+class TestSendMail:
+    def _doc(self, body: str):
+        from istota.cron_loader import parse_cron_document
+
+        content = (
+            '```toml\n[[jobs]]\nname = "enquiries"\ncron = "*/5 * * * *"\n'
+            f'prompt = "answer them"\n{body}\n```\n'
+        )
+        return parse_cron_document(content, Config(), "alice")
+
+    def test_a_job_holds_its_mail_unless_it_says_otherwise(self):
+        doc = self._doc("")
+        assert doc.jobs[0].send_mail == "held"
+        assert doc.errors == ()
+
+    @pytest.mark.parametrize("value", ["held", "policy"])
+    def test_both_values_parse(self, value):
+        doc = self._doc(f'send_mail = "{value}"')
+        assert doc.jobs[0].send_mail == value
+        assert doc.errors == ()
+
+    @pytest.mark.parametrize("value", ['"always"', '"Policy"', "true", "1"])
+    def test_anything_else_holds_and_is_reported(self, value):
+        doc = self._doc(f"send_mail = {value}")
+        assert doc.jobs[0].send_mail == "held"
+        assert len(doc.errors) == 1 and "send_mail" in doc.errors[0]
+
+    def test_only_the_non_default_is_written(self):
+        held = render_jobs_block([CronJob(name="j", cron="0 9 * * *", prompt="p")])
+        policy = render_jobs_block([
+            CronJob(name="j", cron="0 9 * * *", prompt="p", send_mail="policy"),
+        ])
+        assert "send_mail" not in held
+        assert 'send_mail = "policy"' in policy
+
+    def test_the_sync_stores_it(self, db_path):
+        with db.get_db(db_path) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", send_mail="policy"),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").send_mail == "policy"
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p"),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").send_mail == "held"
+
+    def test_a_restore_from_the_table_keeps_it(self, db_path, make_config_with_mount):
+        config = make_config_with_mount(db_path=db_path)
+        with db.get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, send_mail) "
+                "VALUES ('alice', 'enquiries', '0 9 * * *', 'p', 'policy')",
+            )
+            assert migrate_db_jobs_to_file(conn, config, "alice")
+        assert load_cron_jobs(config, "alice")[0].send_mail == "policy"
+
+    def test_the_page_sets_it_and_refuses_anything_else(self):
+        from istota.cron_loader import JobFieldError, validate_job_input
+
+        config = Config(users={"alice": UserConfig()})
+        body = {"name": "j", "cron": "0 9 * * *", "kind": "prompt", "prompt": "p"}
+        assert validate_job_input(config, "alice", body, None).send_mail == "held"
+        chosen = validate_job_input(config, "alice", {**body, "send_mail": "policy"}, None)
+        assert chosen.send_mail == "policy"
+        stored = CronJob(name="j", cron="0 9 * * *", prompt="p", send_mail="policy")
+        assert validate_job_input(config, "alice", {"prompt": "q"}, stored).send_mail == "policy"
+        with pytest.raises(JobFieldError) as exc:
+            validate_job_input(config, "alice", {**body, "send_mail": "always"}, None)
+        assert exc.value.field == "send_mail" and "always" not in str(exc.value)
+
+
+class TestMailPosture:
+    WATCH = "istota-skill email watch --account gmail"
+
+    def _doc(self, body: str, *, precheck: str | None = WATCH):
+        from istota.cron_loader import parse_cron_document
+
+        line = f'precheck = "{precheck}"\n' if precheck else ""
+        content = (
+            '```toml\n[[jobs]]\nname = "enquiries"\ncron = "*/5 * * * *"\n'
+            f'prompt = "answer them"\n{line}{body}\n```\n'
+        )
+        return parse_cron_document(content, Config(), "alice")
+
+    def test_unset_unless_it_says_otherwise(self):
+        doc = self._doc("")
+        assert doc.jobs[0].mail_posture == ""
+        assert doc.errors == ()
+
+    @pytest.mark.parametrize("value", ["correspondent", "owner"])
+    def test_both_values_parse(self, value):
+        doc = self._doc(f'mail_posture = "{value}"')
+        assert doc.jobs[0].mail_posture == value
+        assert doc.errors == ()
+
+    @pytest.mark.parametrize("value", ['"Owner"', '"none"', "true", "1"])
+    def test_anything_else_is_unset_and_reported(self, value):
+        doc = self._doc(f"mail_posture = {value}")
+        assert doc.jobs[0].mail_posture == ""
+        assert len(doc.errors) == 1 and "mail_posture" in doc.errors[0]
+
+    def test_correspondent_without_a_precheck_is_an_error_and_unset(self):
+        doc = self._doc('mail_posture = "correspondent"', precheck=None)
+        assert doc.jobs[0].mail_posture == ""
+        assert len(doc.errors) == 1 and "precheck" in doc.errors[0]
+
+    def test_only_a_chosen_posture_is_written(self):
+        plain = render_jobs_block([CronJob(name="j", cron="0 9 * * *", prompt="p")])
+        chosen = render_jobs_block([
+            CronJob(name="j", cron="0 9 * * *", prompt="p", precheck=self.WATCH,
+                    mail_posture="owner"),
+        ])
+        assert "mail_posture" not in plain
+        assert 'mail_posture = "owner"' in chosen
+
+    def test_the_sync_stores_it(self, db_path):
+        with db.get_db(db_path) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", precheck=self.WATCH,
+                        mail_posture="owner"),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").mail_posture == "owner"
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", precheck=self.WATCH),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").mail_posture == ""
+
+    def test_turning_it_off_drops_an_approval_of_the_old_text(self, db_path):
+        subject = egress.cron_subject("enquiries")
+        with db.get_db(db_path) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", precheck=self.WATCH,
+                        send_mail="policy"),
+            ])
+            row = egress.job_row_by_subject(conn, "alice", subject)
+            egress.approve_job(conn, "alice", subject, "mail", egress.job_digest(row),
+                               decided_via="cli")
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", precheck=self.WATCH,
+                        send_mail="policy", mail_posture="owner"),
+            ])
+            assert not any(e.startswith("mail:") for e in egress.grants_for(conn, "alice", subject))
+
+    def test_a_restore_from_the_table_keeps_it(self, db_path, make_config_with_mount):
+        config = make_config_with_mount(db_path=db_path)
+        with db.get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, precheck, "
+                "mail_posture) VALUES ('alice', 'enquiries', '0 9 * * *', 'p', ?, 'owner')",
+                (self.WATCH,),
+            )
+            assert migrate_db_jobs_to_file(conn, config, "alice")
+        assert load_cron_jobs(config, "alice")[0].mail_posture == "owner"
+
+    def test_the_page_sets_it_and_refuses_anything_else(self):
+        from istota.cron_loader import JobFieldError, validate_job_input
+
+        config = Config(users={"alice": UserConfig()})
+        stored = CronJob(name="j", cron="0 9 * * *", prompt="p", precheck=self.WATCH)
+        assert validate_job_input(config, "alice", {"prompt": "q"}, stored).mail_posture == ""
+        chosen = validate_job_input(config, "alice", {"mail_posture": "owner"}, stored)
+        assert chosen.mail_posture == "owner"
+        with pytest.raises(JobFieldError) as exc:
+            validate_job_input(config, "alice", {"mail_posture": "nobody"}, stored)
+        assert exc.value.field == "mail_posture" and "nobody" not in str(exc.value)
+        bare = CronJob(name="j", cron="0 9 * * *", prompt="p")
+        with pytest.raises(JobFieldError) as exc:
+            validate_job_input(config, "alice", {"mail_posture": "correspondent"}, bare)
+        assert exc.value.field == "mail_posture"
+
+
+class TestPrecheck:
+    WATCH = "istota-skill email watch --account work --to 'enquiries+*@example.com'"
+
+    def _doc(self, body: str, *, config=None, dispatch='prompt = "answer them"'):
+        from istota.cron_loader import parse_cron_document
+
+        content = (
+            '```toml\n[[jobs]]\nname = "enquiries"\ncron = "*/5 * * * *"\n'
+            f'{dispatch}\n{body}\n```\n'
+        )
+        return parse_cron_document(content, config or Config(), "alice")
+
+    def test_a_prompt_job_takes_one(self):
+        # A TOML literal string, since the command holds quotes.
+        doc = self._doc(f"precheck = '''{self.WATCH}'''")
+        assert doc.errors == ()
+        assert doc.jobs[0].precheck == self.WATCH
+
+    def test_a_job_has_none_unless_it_says_so(self):
+        assert self._doc("").jobs[0].precheck == ""
+
+    def test_a_command_job_cannot_have_one(self):
+        doc = self._doc('precheck = "test -s x"', dispatch='command = "echo hi"')
+        assert doc.jobs == []
+        assert len(doc.errors) == 1 and "precheck" in doc.errors[0]
+
+    def test_a_non_string_is_reported_and_ignored(self):
+        doc = self._doc("precheck = 5")
+        assert doc.jobs[0].precheck == ""
+        assert any("precheck" in e for e in doc.errors)
+
+    def test_only_a_set_precheck_is_written(self):
+        plain = render_jobs_block([CronJob(name="j", cron="0 9 * * *", prompt="p")])
+        checked = render_jobs_block([
+            CronJob(name="j", cron="0 9 * * *", prompt="p", precheck=self.WATCH),
+        ])
+        assert "precheck" not in plain
+        from istota.cron_loader import parse_cron_document
+        reparsed = parse_cron_document(f"```toml\n{checked}```\n", Config(), "alice")
+        assert reparsed.jobs[0].precheck == self.WATCH
+
+    def test_the_sync_stores_it(self, db_path):
+        with db.get_db(db_path) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", precheck=self.WATCH),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").precheck == self.WATCH
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p"),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").precheck == ""
+
+    def test_editing_it_lifts_a_suspension(self, db_path):
+        with db.get_db(db_path) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", precheck=self.WATCH),
+            ])
+            job = db.get_scheduled_job_by_name(conn, "alice", "enquiries")
+            db.suspend_scheduled_job(conn, job.id)
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p",
+                        precheck=self.WATCH + " --subject flat"),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").auto_disabled_at is None
+
+    def test_editing_it_drops_an_approval_of_the_old_text(self, db_path):
+        subject = egress.cron_subject("enquiries")
+        with db.get_db(db_path) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", precheck=self.WATCH),
+            ])
+            row = egress.job_row_by_subject(conn, "alice", subject)
+            egress.approve_job(conn, "alice", subject, "open", egress.job_digest(row),
+                               decided_via="cli")
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", precheck="cat x"),
+            ])
+            assert not any(e.startswith("open:") for e in egress.grants_for(conn, "alice", subject))
+
+    @pytest.mark.parametrize("precheck,disallowed", [
+        (WATCH, False),
+        ("istota-skill email watch --account work", False),
+        ("test -s /tmp/x", True),
+        ("istota-skill email watch --account work | cat", True),
+        ("istota-skill email watch --account $ACCOUNT", True),
+    ])
+    def test_the_admin_rule_is_command_s(self, precheck, disallowed):
+        from istota.cron_loader import fj_is_disallowed_command
+
+        job = CronJob(name="j", cron="0 9 * * *", prompt="p", precheck=precheck)
+        assert fj_is_disallowed_command(job, is_admin=False) is disallowed
+        assert fj_is_disallowed_command(job, is_admin=True) is False
+
+    def test_a_non_admin_shell_precheck_is_reported_and_dropped_at_sync(self, db_path):
+        config = Config(users={"alice": UserConfig(), "bob": UserConfig()}, admin_users={"bob"})
+        doc = self._doc('precheck = "test -s /tmp/x"', config=config)
+        assert any("precheck" in e for e in doc.errors)
+        with db.get_db(db_path) as conn:
+            sync_cron_jobs_to_db(conn, "alice", doc.jobs, is_admin=False)
+            assert db.get_user_scheduled_jobs(conn, "alice") == []
+
+    def test_the_skill_form_is_an_argv(self):
+        from istota.cron_loader import precheck_skill_argv
+
+        assert precheck_skill_argv(self.WATCH) == [
+            "istota-skill", "email", "watch", "--account", "work",
+            "--to", "enquiries+*@example.com",
+        ]
+        assert precheck_skill_argv("istota-skill email watch | cat") is None
+        assert precheck_skill_argv("test -s x") is None
+        assert precheck_skill_argv("") is None
+
+    def test_a_command_job_s_rule_is_unchanged(self):
+        """The glob characters a precheck's filter needs stay shell for `command`."""
+        from istota.cron_loader import _parse_skill_command
+
+        assert _parse_skill_command("istota-skill files list '*.md'") is None
+
+    def test_a_restore_from_the_table_keeps_it(self, db_path, make_config_with_mount):
+        config = make_config_with_mount(db_path=db_path)
+        with db.get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, precheck) "
+                "VALUES ('alice', 'enquiries', '0 9 * * *', 'p', ?)", (self.WATCH,),
+            )
+            assert migrate_db_jobs_to_file(conn, config, "alice")
+        assert load_cron_jobs(config, "alice")[0].precheck == self.WATCH
+
+    def test_a_page_edit_keeps_it(self):
+        from istota.cron_loader import validate_job_input
+
+        config = Config(users={"alice": UserConfig()})
+        stored = CronJob(name="j", cron="0 9 * * *", prompt="p", precheck=self.WATCH)
+        assert validate_job_input(config, "alice", {"prompt": "q"}, stored).precheck == self.WATCH

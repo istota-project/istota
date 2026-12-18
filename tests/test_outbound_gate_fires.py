@@ -1170,6 +1170,26 @@ class TestALimitedTask:
         assert result.exit_code == 1
         assert result.envelope["reason"] == "egress_limited"
 
+    def test_a_job_approved_to_send_follows_the_users_setting(self, limited, monkeypatch):
+        """`ISTOTA_SEND_MAIL_POLICY` beside the flag: the user's `untrusted` applies."""
+        from istota.mail.send import Sent
+
+        monkeypatch.setenv("ISTOTA_SEND_MAIL_POLICY", "1")
+        with patch("istota.skills.email._send_smtp") as smtp:
+            held = cmd_send(_Args(to=STRANGER))
+        smtp.assert_not_called()
+        assert held["status"] == "held"
+        assert _pending(limited)[0].hold_reason == "untrusted_recipient"
+        result, smtp = self._gate(to=[TRUSTED])
+        assert isinstance(result, Sent)
+        smtp.assert_called_once()
+
+    def test_a_job_approved_to_send_still_never_mails_the_bot(self, limited, monkeypatch):
+        monkeypatch.setenv("ISTOTA_SEND_MAIL_POLICY", "1")
+        refused, smtp = self._gate(to=[BOT], account_id=7)
+        assert refused["reason"] == "egress_limited"
+        smtp.assert_not_called()
+
     def test_an_open_task_is_held_as_before(self, skill_env, monkeypatch):
         monkeypatch.delenv("ISTOTA_EGRESS_LIMITED", raising=False)
         held, smtp = self._gate(to=[BOT], account_id=7)
@@ -1183,7 +1203,7 @@ class TestALimitedTaskOnTheDeliveryLeg:
 
     `ISTOTA_EGRESS_LIMITED` is set only in a skill CLI's environment, so before
     the delivery leg went through the seam a limited job's `email output` was
-    gated on the user's policy alone. `mail.send.task_is_limited` answers for
+    gated on the user's policy alone. `mail.send.task_mail_limits` answers for
     the task instead.
     """
 
@@ -1268,6 +1288,30 @@ class TestALimitedTaskOnTheDeliveryLeg:
             assert isinstance(result, Sent)
             smtp.assert_called_once()
             assert _pending(config) == []
+
+    def test_a_job_approved_to_send_mails_under_the_users_setting(self, config, tmp_path):
+        """The daemon's half of the marker: the same approval read off the task."""
+        from istota.mail.send import OutboundMail, Refused, Sent
+        from istota.rooms import egress
+        from istota.transport.email import outbound
+
+        config.temp_dir = tmp_path / "tmp"
+        config.email.outbound_approval_floor = "off"
+        config.users["alice"].outbound_approval = "off"
+        task = self._job(config)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE scheduled_jobs SET send_mail = 'policy'")
+            row = egress.job_row_by_subject(conn, "alice", "cron:digest")
+            egress.approve_job(
+                conn, "alice", "cron:digest", "mail", egress.job_digest(row), decided_via="cli",
+            )
+            conn.commit()
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp:
+            sent = outbound._send_task_mail(config, task, OutboundMail(to=(STRANGER,), body="b"))
+            refused = outbound._send_task_mail(config, task, OutboundMail(to=(BOT,), body="b"))
+        assert isinstance(sent, Sent)
+        smtp.assert_called_once()
+        assert isinstance(refused, Refused) and refused.reason == "egress_limited"
 
     @staticmethod
     def _reach_read_fails(monkeypatch):

@@ -7036,7 +7036,7 @@ const mockWallet = {
   ],
 };
 let nextWalletCard = 2;
-function mockJobText(digest: string, prompt: string) {
+function mockJobText(digest: string, prompt: string, sendMail: 'held' | 'policy' = 'held') {
   return {
     run_state: 'running',
     digest: digest.repeat(64),
@@ -7051,6 +7051,12 @@ function mockJobText(digest: string, prompt: string) {
     skill_args: '',
     publish_shared_kv: '',
     publish_shared_kv_trusted: false,
+    send_mail: sendMail,
+    mail_approved: false,
+    precheck: '',
+    mail_posture: '' as '' | 'correspondent' | 'owner',
+    mail_posture_effective: 'owner' as 'correspondent' | 'owner',
+    mail_posture_default: 'owner' as 'correspondent' | 'owner',
   };
 }
 const mockNetwork = {
@@ -7098,6 +7104,28 @@ const mockNetwork = {
       waiting_on: [] as string[],
       refused: [{ entry: 'quotes.example.net', hits: 2, last_seen: '2026-10-30 07:00:00' }],
     },
+    {
+      subject: 'cron:flat-enquiries',
+      kind: 'cron',
+      label: 'Scheduled job: flat-enquiries',
+      state: 'limited',
+      by_default: null,
+      hosts: [] as string[],
+      skills: [] as string[],
+      approvals: [] as string[],
+      job: {
+        ...mockJobText(
+          'c',
+          "Answer enquiries about the flat: price, viewing times, availability. Don't agree to anything else.",
+          'policy',
+        ),
+        precheck: "istota-skill email watch --account gmail --to 'enquiries+*@example.com'",
+        mail_posture_effective: 'correspondent' as const,
+        mail_posture_default: 'correspondent' as const,
+      },
+      waiting_on: [] as string[],
+      refused: [{ entry: 'mail', hits: 1, last_seen: '2026-10-30 07:00:00' }],
+    },
   ],
 };
 function mockNetworkRoutes(url: string, method: string, body: any): unknown | undefined {
@@ -7117,7 +7145,16 @@ function mockNetworkRoutes(url: string, method: string, body: any): unknown | un
     drop();
     return { ok: true };
   }
+  if (url === root + '/mail') {
+    if (!item.job || item.job.send_mail !== 'policy')
+      return { __status: 400, field: 'entry', detail: 'This job does not ask to send mail.' };
+    item.approvals = [...item.approvals, `mail:${body.digest}`];
+    item.job.mail_approved = true;
+    item.refused = item.refused.filter((row) => row.entry !== 'mail');
+    return { ok: true };
+  }
   if (url === root + '/grants/remove') {
+    if (entry.startsWith('mail:') && item.job) item.job.mail_approved = false;
     item.hosts = item.hosts.filter((value) => value !== entry);
     item.skills = item.skills.filter((value) => `skill:${value}` !== entry);
     item.approvals = item.approvals.filter((value) => value !== entry);
@@ -7177,6 +7214,9 @@ function mockJobDefinition(fields: Record<string, unknown>) {
     egress: [] as string[],
     egress_kept: [] as string[],
     timezone: '',
+    send_mail: 'held',
+    precheck: '',
+    mail_posture: '',
     ...fields,
   };
 }
@@ -7227,6 +7267,30 @@ const mockJobs: MockJob[] = [
     revision: 'rev-2',
     editable: true,
     network: mockNetwork.subjects[0],
+  },
+  {
+    id: 33,
+    pending: false,
+    name: 'flat-enquiries',
+    cron: '*/5 * * * *',
+    enabled: true,
+    once: false,
+    state: 'running',
+    last_run_at: '2026-10-31T08:05:00Z',
+    last_success_at: '2026-10-31T08:05:00Z',
+    consecutive_failures: 0,
+    last_error: null,
+    definition: mockJobDefinition({
+      prompt:
+        "Answer enquiries about the flat: price, viewing times, availability. Don't agree to anything else.",
+      target: 'web:web-carol-general',
+      room: 'web-carol-general',
+      send_mail: 'policy',
+      precheck: "istota-skill email watch --account gmail --to 'enquiries+*@example.com'",
+    }),
+    revision: 'rev-3',
+    editable: true,
+    network: mockNetwork.subjects[3],
   },
   {
     id: null,
@@ -7350,6 +7414,7 @@ function mockJobRoutes(url: string, method: string, body: any): unknown | undefi
       },
       external_skills: mockNetwork.external_skills,
       timezone: MOCK_USER_TIMEZONE,
+      sending_mail: 'untrusted',
     };
   }
   if (url === root && method === 'POST') {

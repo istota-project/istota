@@ -33,6 +33,9 @@ GMAIL_ID = re.compile(r"[A-Za-z0-9]{1,64}")
 # Attachment ids are long and URL-safe base64; label ids carry `_` (`Label_12`).
 ATTACHMENT_ID = re.compile(r"[A-Za-z0-9_-]{1,2048}")
 LABEL_ID = re.compile(r"[A-Za-z0-9_]{1,128}")
+# A mailbox history id is an unsigned 64-bit number, sent as a decimal string.
+HISTORY_ID = re.compile(r"[0-9]{1,20}")
+HISTORY_TYPES = frozenset({"messageAdded", "messageDeleted", "labelAdded", "labelRemoved"})
 
 REASONS = frozenset({
     "reconnect", "gmail_refused", "not_found", "message_too_large", "gmail_unavailable",
@@ -132,6 +135,33 @@ def list_messages(
     if page_token:
         params.append(("pageToken", page_token))
     return _request(token, "GET", API_BASE + "messages", params=params, client=client)
+
+
+def history_list(
+    token: str,
+    start_history_id: str,
+    *,
+    history_types: tuple[str, ...] = ("messageAdded",),
+    label_id: str | None = None,
+    page_token: str | None = None,
+    client: httpx.Client | None = None,
+) -> dict:
+    """One page of the mailbox's history after ``start_history_id``.
+
+    A 404 is Gmail saying that history id is too old to read from; the
+    `GmailError` carries status 404 so a caller can tell it from an id this
+    module refused, which has no status.
+    """
+    params: list[tuple[str, str]] = [("startHistoryId", _checked(start_history_id, HISTORY_ID))]
+    for kind in history_types:
+        if kind not in HISTORY_TYPES:
+            raise GmailError(None, "not_found")
+        params.append(("historyTypes", kind))
+    if label_id is not None:
+        params.append(("labelId", _checked(label_id, LABEL_ID)))
+    if page_token:
+        params.append(("pageToken", page_token))
+    return _request(token, "GET", API_BASE + "history", params=params, client=client)
 
 
 def get_message(

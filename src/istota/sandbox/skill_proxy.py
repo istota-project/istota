@@ -1155,6 +1155,20 @@ class SkillProxy:
         # Commit before sending: a disconnected reader still spends this fill.
         self._send_response(conn, {"fields": grant.fields, "bound_hosts": grant.bound_hosts})
 
+    def _mail_posture(self) -> tuple[bool, dict | None]:
+        """Whether this task answers mail as its job's correspondent, and the trigger.
+
+        Read from this proxy's own snapshot of `job_posture.TRIGGER_VAR`, which the
+        daemon set from the task's reach; nothing a skill CLI sends decides it. A
+        value that does not parse is still the posture, bound to nothing.
+        """
+        from istota.mail import job_posture
+
+        raw = self.base_env.get(job_posture.TRIGGER_VAR)
+        if raw is None:
+            return False, None
+        return True, job_posture.parse_trigger(raw)
+
     def _serve_mail_account(self, conn: socket.socket, request: dict, skill: str | None) -> None:
         """One connected mail account's sign-in, for one purpose, to ``email``.
 
@@ -1187,6 +1201,10 @@ class SkillProxy:
         if self.config is None or not self.user_id or self.task_id is None:
             refuse("account_channel_unavailable")
             return
+        posture, trigger = self._mail_posture()
+        if posture and (trigger is None or trigger.get("kind") != "imap"):
+            refuse("posture_refused")
+            return
         settings = self.config.mail_accounts
         if not settings.enabled:
             refuse("mail_accounts_disabled")
@@ -1203,8 +1221,16 @@ class SkillProxy:
                     database, self.task_id, self.user_id,
                     own_addresses=own_addresses(self.config, self.user_id),
                 )
+                # A job's correspondent posture reaches the trigger's account alone.
+                other_account = False
+                if posture:
+                    row = accounts.get_account_by_id(database, self.user_id, account_id)
+                    other_account = row is None or row.slug != trigger["account"]
             if someone_else:
                 refuse("not_owner_turn")
+                return
+            if other_account:
+                refuse("posture_refused")
                 return
             resolved = accounts.resolve_for_daemon(
                 self.config.db_path, self.user_id, account_id,
@@ -1235,6 +1261,13 @@ class SkillProxy:
         ``google_workspace`` (a limited job with no ``skill:google_workspace``
         grant) is refused, since gws needs that approval for the same mailbox.
         Not charged against the vault fetch budget.
+
+        A job answering mail as a correspondent (the proxy's snapshot holds a
+        trigger) withholds ``google_workspace`` always, so for it the job's own
+        grant is `job_posture.GMAIL_GRANTED_VAR`, a Gmail trigger is required,
+        and the token is minted with the Gmail scopes alone and never stored
+        (`google_tokens.narrowed_token_for`): the user's token also reaches Drive
+        and the rest. A narrowing Google refuses is refused, never widened.
         """
         purpose = request.get("purpose")
         logged_purpose = purpose if purpose in ("read", "send") else None
@@ -1257,15 +1290,23 @@ class SkillProxy:
             return
         from istota import db
         from istota.credentials import google_tokens
-        from istota.mail import gmail_api
+        from istota.mail import gmail_api, job_posture
         from istota.mail.support import own_addresses
         from istota.sandbox.host_paths import WITHHELD_SCOPES_VAR
 
-        withheld = {
-            name.strip()
-            for name in (self.base_env.get(WITHHELD_SCOPES_VAR) or "").split(",")
-            if name.strip()
-        }
+        posture, trigger = self._mail_posture()
+        if posture and (trigger is None or trigger.get("kind") != "gmail"):
+            refuse("posture_refused")
+            return
+        if posture:
+            granted = self.base_env.get(job_posture.GMAIL_GRANTED_VAR) == "1"
+        else:
+            withheld = {
+                name.strip()
+                for name in (self.base_env.get(WITHHELD_SCOPES_VAR) or "").split(",")
+                if name.strip()
+            }
+            granted = "google_workspace" not in withheld
         reason = None
         token = None
         try:
@@ -1278,10 +1319,25 @@ class SkillProxy:
                     own_addresses=own_addresses(self.config, self.user_id),
                 ):
                     reason = "not_owner_turn"
-                elif "google_workspace" in withheld:
+                elif not granted:
                     reason = "gmail_not_granted_to_task"
                 elif purpose == "send" and access.level != "full":
                     reason = "gmail_read_only"
+                elif posture:
+                    scopes = job_posture.gmail_token_scopes(
+                        google_tokens.usable_scopes(database, self.config, self.user_id) or [],
+                        purpose,
+                    )
+                    try:
+                        if scopes:
+                            token = google_tokens.narrowed_token_for(
+                                database, self.config, self.user_id, scopes,
+                            )
+                    except google_tokens.NarrowingRefused:
+                        reason = "gmail_narrowing_refused"
+                    else:
+                        if not token:
+                            reason = "reconnect_needed"
                 else:
                     token = google_tokens.access_token_for(database, self.config, self.user_id)
                     if not token:

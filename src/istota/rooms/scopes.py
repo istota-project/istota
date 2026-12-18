@@ -46,6 +46,13 @@ temp dir, no vault and the isolated browser profile. `USER.md` and overlays
 load, as on a correspondent's turn, and the rest of the memory does not, since
 the text is the query and the reply goes to whoever holds the number. The
 native web tools stay.
+
+A scheduled job answering a connected account's mail as a correspondent
+(`job_mail_posture`, `mail.job_posture`) is a fifth. It is the user's own
+job, so its author stays ``own``, and it reaches what a correspondent's turn
+reaches, never `google_workspace` or the room's notes, under the job's own
+egress limit. It is bound to the message its precheck found
+(`Reach.mail_trigger`); without that it does not run.
 """
 
 from __future__ import annotations
@@ -53,7 +60,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Callable, Collection, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from istota import db
@@ -137,6 +144,20 @@ class Reach:
     #: A weak-surface turn (`is_weak_turn`): author ``own``, everything withheld
     #: but `allowance.scopes`, and `USER.md` and overlays still loaded.
     weak: bool = False
+    #: A limited job whose owner approved its exact text to send mail under their
+    #: Sending mail setting (`egress.mail_policy_approved`). Without it a limited
+    #: task's mail is all held. Meaningless while `egress_hosts` is None.
+    send_mail_policy: bool = False
+    #: The message a job answering a connected account's mail is bound to, from its
+    #: occurrence's stored trigger (`job_mail_posture`): the correspondent posture.
+    #: Its author stays ``own``; what it may reach is `allowance` alone.
+    mail_trigger: Mapping[str, object] | None = field(default=None, hash=False)
+    #: On that posture, whether the job may read its Gmail account through the email
+    #: skill: open egress, or a `skill:google_workspace` grant. `google_workspace`
+    #: itself stays withheld, so this is the only place that grant shows.
+    posture_gmail: bool = False
+    #: Why this task may not run at all, or None. Set with every scope withheld.
+    refusal: str | None = None
 
     @property
     def restricted(self) -> bool:
@@ -150,7 +171,7 @@ class Reach:
         """Whether `USER.md` and per-skill overlays may reach this task."""
         if self.weak:
             return True
-        if self.author == "correspondent":
+        if self.author == "correspondent" or self.mail_trigger is not None:
             return self.allowance.user_md
         return "memory" not in self.withheld
 
@@ -159,7 +180,7 @@ class Reach:
         """Whether the native web tools reach this task. A query or a URL is an
         outbound action, which a guest's turn never takes and a correspondent's
         takes only where the user allowed `web`."""
-        if self.author == "correspondent":
+        if self.author == "correspondent" or self.mail_trigger is not None:
             return self.allowance.web
         return self.author != "guest"
 
@@ -415,7 +436,7 @@ def reach_for_task(
     room withholds every scope, and an unreadable author loads no standing
     memory. ``strict`` raises those errors instead, for a caller whose closed
     side is not a guest's reach: that carries no ``egress_hosts``, so it reads
-    as unlimited to the mail decision (`mail.send.task_is_limited`).
+    as unlimited to the mail decision (`mail.send.task_mail_limits`).
     """
     if is_briefing_research(task):
         return Reach(_public_withheld(skill_index), "own")
@@ -454,6 +475,18 @@ def reach_for_task(
             all_scopes(skill_index) - kept, "own",
             CorrespondentAllowance(scopes=kept), weak=True,
         )
+    try:
+        mail_posture, trigger = job_mail_posture(conn, task)
+    except Exception as exc:
+        if strict:
+            raise
+        logger.warning(
+            "room_scopes: could not read whether task %s answers mail as a "
+            "correspondent, withholding every scope: %s", task.id, exc,
+        )
+        return Reach(all_scopes(skill_index), "guest")
+    if mail_posture:
+        return _mail_posture_reach(conn, task, trigger, skill_index=skill_index, config=config)
     posture = _job_posture_narrowing(conn, task)
     if posture == "public":
         return Reach(
@@ -469,6 +502,102 @@ def reach_for_task(
     return Reach(
         withheld | egress_withheld, "own", isolated_browser=True,
         egress_hosts=egress_hosts, egress_withheld=egress_withheld, egress_subject=subject,
+        send_mail_policy=_send_mail_policy(conn, task),
+    )
+
+
+#: Never reached by a job's correspondent posture, whatever the allowance says: the
+#: Gmail scope of the user's Google token also reaches Drive and the rest, so Gmail
+#: goes through the email skill's own channel alone.
+_MAIL_POSTURE_WITHHELD = frozenset({"google_workspace", ROOM_NOTES_WITHHELD})
+
+
+def job_mail_posture(
+    conn: sqlite3.Connection | None, task: "db.Task",
+) -> tuple[bool, dict | None]:
+    """Whether this task answers mail as its job's correspondent, and the trigger
+    it is bound to (None where the occurrence carries none that parses).
+
+    Read from the decision root, so a subtask or `!retry` copy answers with its
+    occurrence, and only for a prompt occurrence: the precheck task reads the
+    account as the job's own limited task. The job's row decides
+    (`mail.job_posture.effective`). A row that went while the occurrence was queued
+    leaves the trigger to say a stranger's mail is in it. Raises what the reads
+    raise.
+    """
+    from istota.mail import job_posture
+
+    if conn is None:
+        return False, None
+    root = _decision_root(conn, task)
+    if not is_occurrence(root) or root.job_phase == db.JOB_PHASE_PRECHECK:
+        return False, None
+    row = egress.job_row(conn, root)
+    if row is None:
+        if root.trigger_key is None:
+            return False, None
+    elif job_posture.effective(
+        precheck=row["precheck"] or "", send_mail=row["send_mail"] or "",
+        mail_posture=row["mail_posture"] or "",
+    ) != job_posture.CORRESPONDENT:
+        return False, None
+    return True, job_posture.parse_trigger(root.trigger_key)
+
+
+def in_job_mail_posture(conn: sqlite3.Connection | None, task: "db.Task") -> bool:
+    """Whether ``task`` answers mail as its job's correspondent, True when that
+    cannot be read.
+
+    For the readers that admit a task into the user's memory by
+    ``turn_author == "own"``: the posture keeps that author, and its answer was
+    steered by a stranger's mail, so each of them asks this as well and fails
+    closed.
+    """
+    try:
+        return job_mail_posture(conn, task)[0]
+    except Exception as exc:
+        logger.warning(
+            "room_scopes: could not read whether task %s answers mail as a "
+            "correspondent, keeping it out of memory: %s", task.id, type(exc).__name__,
+        )
+        return True
+
+
+def _mail_posture_reach(
+    conn: sqlite3.Connection | None,
+    task: "db.Task",
+    trigger: dict | None,
+    *,
+    skill_index: Mapping[str, object],
+    config: "Config | None",
+) -> Reach:
+    """A job's correspondent posture: the user's own turn, reaching what a
+    correspondent's turn on the bot mailbox reaches and not `google_workspace` or
+    the room's notes, under the job's egress limit. Without a trigger it does not
+    run."""
+    from istota.mail import job_posture
+
+    every = all_scopes(skill_index)
+    if trigger is None:
+        return Reach(
+            every | {ROOM_NOTES_WITHHELD}, "own", egress_hosts=frozenset(),
+            refusal=job_posture.POSTURE_WITHOUT_TRIGGER,
+        )
+    allowance = correspondent_scopes(
+        conn, task.user_id, skill_index=skill_index, config=config, task=task,
+    )
+    withheld = (every - allowance.scopes) | _MAIL_POSTURE_WITHHELD
+    egress_hosts, granted_skills, subject = _egress_for(conn, task)
+    egress_withheld = frozenset()
+    send_mail_policy = False
+    if egress_hosts is not None:
+        egress_withheld = _external_skills(skill_index) - granted_skills - withheld
+        send_mail_policy = _send_mail_policy(conn, task)
+    return Reach(
+        withheld | egress_withheld, "own", allowance, isolated_browser=True,
+        egress_hosts=egress_hosts, egress_withheld=egress_withheld, egress_subject=subject,
+        send_mail_policy=send_mail_policy, mail_trigger=trigger,
+        posture_gmail=egress_hosts is None or "google_workspace" in granted_skills,
     )
 
 
@@ -572,6 +701,20 @@ def _egress_for(
     except Exception as exc:  # noqa: BLE001 — a read failure narrows
         logger.warning("egress_decide_failed task=%s: %s", task.id, type(exc).__name__)
         return frozenset(), frozenset(), None
+
+
+def _send_mail_policy(conn: sqlite3.Connection | None, task: "db.Task") -> bool:
+    """Whether a limited task's mail follows its owner's setting, from the root as
+    `_egress_for` reads it. The occurrence must be running the approved text, so an
+    edit made while it was queued does not carry the approval. A read failure holds
+    the mail."""
+    if conn is None:
+        return False
+    try:
+        return egress.mail_policy_approved(conn, _decision_root(conn, task))
+    except Exception as exc:  # noqa: BLE001 — a read failure holds the mail
+        logger.warning("send_mail_decide_failed task=%s: %s", task.id, type(exc).__name__)
+        return False
 
 
 def egress_subject(conn: sqlite3.Connection, task: "db.Task") -> str | None:
@@ -1079,6 +1222,16 @@ def task_group_ids(
         )
         return []
     if weak:
+        return []
+    try:
+        mail_posture, _trigger = job_mail_posture(conn, task)
+    except Exception as exc:
+        logger.warning(
+            "room_scopes: could not read whether task %s answers mail as a "
+            "correspondent, loading no group: %s", task.id, exc,
+        )
+        return []
+    if mail_posture:
         return []
     if job_posture(conn, task) != "private":
         return []

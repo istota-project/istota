@@ -6649,6 +6649,18 @@ export interface NetworkJob {
   skill_args: string;
   publish_shared_kv: string;
   publish_shared_kv_trusted: boolean;
+  /** CRON.md's `send_mail`, part of the approved text. Absent from an older backend. */
+  send_mail?: 'held' | 'policy';
+  /** Its owner approved this exact text to send mail under their Sending mail setting. */
+  mail_approved?: boolean;
+  /** CRON.md's `precheck`, run before the prompt and part of the approved text. */
+  precheck?: string;
+  /** CRON.md's `mail_posture` as written: '' derives it. Part of the approved text. */
+  mail_posture?: '' | 'correspondent' | 'owner';
+  /** How the job answers mail as its text reads now. */
+  mail_posture_effective?: 'correspondent' | 'owner';
+  /** How it would with `mail_posture` unset. */
+  mail_posture_default?: 'correspondent' | 'owner';
   /** The text fields above hold characters a browser draws as nothing, spelled out as `\u{…}`. */
   hidden_characters: boolean;
 }
@@ -6684,6 +6696,12 @@ export interface ScheduledJobDefinition {
   egress_kept: string[];
   /** As CRON.md has it: '' or 'user' for your own clock, else a zone name. */
   timezone?: string;
+  /** `policy` asks that a limited job's mail follow your Sending mail setting. */
+  send_mail?: 'held' | 'policy';
+  /** CRON.md's `precheck`. The page shows it and does not edit it. */
+  precheck?: string;
+  /** '' derives it from the job; only meaningful beside a precheck. */
+  mail_posture?: '' | 'correspondent' | 'owner';
 }
 export interface ScheduledJob {
   /** Null while the job is in CRON.md and not yet in the table. */
@@ -6723,6 +6741,8 @@ export interface ScheduledJobs {
   };
   external_skills: string[];
   timezone: string;
+  /** Your Sending mail setting as it resolves now; null where it could not be read. */
+  sending_mail?: string | null;
 }
 export function getScheduledJobs(): Promise<ScheduledJobs> {
   return apiFetch('/settings/jobs');
@@ -6765,6 +6785,8 @@ export interface ScheduledJobFields {
   publish_shared_kv?: string;
   publish_shared_kv_trusted?: boolean;
   egress?: string[];
+  send_mail?: 'held' | 'policy';
+  mail_posture?: '' | 'correspondent' | 'owner';
 }
 /** A refused save. `field` names the field it belongs beside, `errors` are the parser's sentences. */
 export class JobSaveError extends Error {
@@ -6838,6 +6860,10 @@ export function setNetworkJobAccess(
   digest: string,
 ): Promise<{ ok: boolean }> {
   return postNetwork('/access', { subject, access, digest });
+}
+/** Let a limited job's mail follow your Sending mail setting, for the text the page showed. */
+export function approveNetworkJobMail(subject: string, digest: string): Promise<{ ok: boolean }> {
+  return postNetwork('/mail', { subject, digest });
 }
 export function removeNetworkGrant(subject: string, entry: string): Promise<{ ok: boolean }> {
   return postNetwork('/grants/remove', { subject, entry });

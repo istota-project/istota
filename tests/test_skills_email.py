@@ -895,6 +895,7 @@ class TestACorrespondentsTurn:
         ["forward", "1", "--to", "a@example.com"],
         ["mark", "1", "read", "--confirmed"],
         ["delete", "1", "--confirmed"],
+        ["watch", "--account", "gmail"],
     ]
 
     @pytest.fixture

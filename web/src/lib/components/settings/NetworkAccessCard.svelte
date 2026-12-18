@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     addNetworkGrant,
+    approveNetworkJobMail,
     AuthError,
     dismissNetworkRefusal,
     removeNetworkGrant,
@@ -8,6 +9,7 @@
     type NetworkSubject,
   } from '$lib/api';
   import DiffBlock from '$lib/admin/config/DiffBlock.svelte';
+  import { policyLabel } from '$lib/mail/outboundPolicy';
   import { accessBadge } from '$lib/settings/jobState';
   import { getCurrentUser } from '$lib/userContext';
   import {
@@ -31,6 +33,7 @@
     showJobText = true,
     nextRunAt = null,
     externalSkills,
+    sendingMail = null,
     onChanged,
   }: {
     title: string;
@@ -40,6 +43,8 @@
     /** Null for anything the scheduler is not firing. */
     nextRunAt?: string | null;
     externalSkills: string[];
+    /** The owner's Sending mail setting as it resolves, which an approved job follows. */
+    sendingMail?: string | null;
     onChanged: () => void | Promise<void>;
   } = $props();
 
@@ -48,7 +53,8 @@
   // Each of these reaches past anything a host list bounds: the browser and the
   // devbox send wherever a page or a command says.
   const UNBOUNDED_SKILLS = new Set(['browse', 'devbox']);
-  const JOB_REQUESTS = new Set(['open', 'public']);
+  const ACCESS_REQUESTS = new Set(['open', 'public']);
+  const JOB_REQUESTS = new Set([...ACCESS_REQUESTS, 'mail']);
   type Access = 'limited' | 'public' | 'open';
   const ACCESS_OPTIONS = [
     { value: 'limited', label: 'Limited' },
@@ -56,7 +62,11 @@
     { value: 'open', label: 'Full access' },
   ];
   const ACCESS_RANK: Record<string, number> = { limited: 0, public: 1, open: 2 };
-  const ACCESS_NAME: Record<string, string> = { public: 'Public access', open: 'Full access' };
+  const ACCESS_NAME: Record<string, string> = {
+    public: 'Public access',
+    open: 'Full access',
+    mail: 'Sending mail under your setting',
+  };
   const FIELD_LABEL: Record<string, string> = {
     prompt: 'Prompt',
     command: 'Command',
@@ -64,6 +74,9 @@
     skill_args: 'Skill arguments',
     publish_shared_kv: 'Publish target',
     publish_shared_kv_trusted: 'Publish marked trusted (1 means yes)',
+    send_mail: 'Mail it sends',
+    precheck: 'Precheck',
+    mail_posture: 'How it answers mail',
   };
 
   const job = $derived(subject.job);
@@ -75,12 +88,20 @@
   const explains = (entry: string) => reasked.some((row) => row.entry === entry);
   const offeredSkills = $derived(externalSkills.filter((name) => !subject.skills.includes(name)));
   const access = $derived<Access>(subject.by_default ?? subject.state);
+  // A job with open egress already follows the setting, so only a limited one asks.
+  const asksToSend = $derived(job?.send_mail === 'policy');
+  const mailApplies = $derived(asksToSend && access === 'limited');
+  const mailRequest = $derived(subject.refused.find((row) => row.entry === 'mail') ?? null);
+  const settingName = $derived(
+    sendingMail ? policyLabel(sendingMail) : 'your Sending mail setting',
+  );
 
   let host = $state('');
   let hostError = $state('');
   let busy = $state(false);
 
   const grantSkill = createConfirm<string>();
+  const approveMail = createConfirm<true>();
   const approve = createConfirm<Exclude<Access, 'limited'>>();
   const needsApproval = $derived(
     Boolean(approve.target && job && job.needs_approval[approve.target]),
@@ -164,8 +185,28 @@
     });
   }
 
+  function approveRequest(entry: string, digest: string) {
+    if (entry === 'mail') {
+      void run(() => approveNetworkJobMail(subject.subject, digest));
+      return;
+    }
+    setAccess(entry as Access, digest);
+  }
+
+  async function confirmMail() {
+    if (!job) return;
+    try {
+      await approveNetworkJobMail(subject.subject, job.digest);
+    } catch (e) {
+      await onChanged();
+      throw e;
+    }
+    await onChanged();
+  }
+
   /** The next run falls short of what this request's approval gave it. */
   function runsBelow(entry: string): boolean {
+    if (entry === 'mail') return false;
     return Boolean(nextRunAt) && !job?.waiting && ACCESS_RANK[access] < ACCESS_RANK[entry];
   }
 
@@ -197,6 +238,10 @@
 {#snippet jobText()}
   {#if job}
     {@render hiddenCharacters(false)}
+    {#if job.precheck}
+      <p>Runs this first, and runs the prompt only when it finds something:</p>
+      <pre class="job-text">{job.precheck}</pre>
+    {/if}
     {#if job.prompt}<pre class="job-text">{job.prompt}</pre>{/if}
     {#if job.command}<pre class="job-text">{job.command}</pre>{/if}
     {#if job.skill}<pre class="job-text">{job.skill} {job.skill_args}</pre>{/if}
@@ -206,6 +251,17 @@
           >{job.publish_shared_kv}</code
         >{job.publish_shared_kv_trusted ? ', marked trusted' : ''}.
       </p>
+    {/if}
+    {#if job.send_mail === 'policy'}
+      <p>Asks that its mail follow your Sending mail setting while it runs limited.</p>
+    {/if}
+    {#if job.mail_posture_effective === 'correspondent'}
+      <p>
+        Answers mail as a correspondent: no memory, files or notes; only the message that triggered
+        it.
+      </p>
+    {:else if job.mail_posture === 'owner' && job.mail_posture_default === 'correspondent'}
+      <p>Answers mail with your full context loaded, including your memory and files.</p>
     {/if}
   {/if}
 {/snippet}
@@ -289,10 +345,7 @@
           <!-- The diff shows changed lines only, and this approves the whole text. -->
           {@render hiddenCharacters(true)}
           <div>
-            <Button
-              size="sm"
-              disabled={busy}
-              onclick={() => setAccess(row.entry as Access, job.digest)}
+            <Button size="sm" disabled={busy} onclick={() => approveRequest(row.entry, job.digest)}
               >Approve this text for {ACCESS_NAME[row.entry].toLowerCase()}</Button
             >
           </div>
@@ -318,9 +371,57 @@
     </Field>
   {/if}
 
+  {#if job && mailApplies}
+    <div class="vstack mail">
+      <h3>Mail</h3>
+      {#if job.mail_approved}
+        <p>
+          This job sends mail under your Sending mail setting ({settingName}). Editing its text asks
+          again.
+        </p>
+        <div>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onclick={() => run(() => removeNetworkGrant(subject.subject, `mail:${job.digest}`))}
+            >Hold its mail again</Button
+          >
+        </div>
+      {:else}
+        <p>
+          This job may send mail under your Sending mail setting ({settingName}). Without this,
+          every mail it writes waits for you.
+        </p>
+        {#if !explains('mail')}
+          <div class="hstack wrap">
+            <Button size="sm" disabled={busy} onclick={() => approveMail.ask(true)}
+              >Let it send mail</Button
+            >
+            {#if mailRequest}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                ariaLabel="Dismiss mail"
+                onclick={() => run(() => dismissNetworkRefusal(subject.subject, 'mail'))}
+                >Dismiss request</Button
+              >
+            {/if}
+          </div>
+        {/if}
+      {/if}
+    </div>
+  {:else if asksToSend && access !== 'limited'}
+    <p class="caption">
+      This job asks to send mail under your Sending mail setting, which it already does with
+      {access === 'public' ? 'public' : 'full'} access.
+    </p>
+  {/if}
+
   {#if asksOpen || asksPublic}
     <div class="hstack wrap">
-      {#each subject.refused.filter((row) => JOB_REQUESTS.has(row.entry)) as row (row.entry)}
+      {#each subject.refused.filter((row) => ACCESS_REQUESTS.has(row.entry)) as row (row.entry)}
         <Button
           variant="secondary"
           size="sm"
@@ -440,6 +541,26 @@
 />
 
 <ConfirmDialog
+  bind:open={approveMail.open}
+  title="Let this job send mail"
+  confirmLabel="Approve"
+  busyLabel="Saving…"
+  confirmVariant="danger"
+  onConfirm={confirmMail}
+>
+  {#snippet body()}
+    <div class="vstack">
+      <p>
+        Its mail follows your Sending mail setting ({settingName}) instead of all waiting for you.
+        Mail it writes to anyone the setting does not hold goes out without asking.
+      </p>
+      <p>You are approving this exact text. Editing it drops the approval.</p>
+      {@render jobText()}
+    </div>
+  {/snippet}
+</ConfirmDialog>
+
+<ConfirmDialog
   bind:open={approve.open}
   title={approve.target === 'public' ? 'Give this job public access' : 'Give this job full access'}
   confirmLabel={needsApproval ? 'Approve' : 'Change access'}
@@ -480,6 +601,10 @@
 
   .change {
     --vstack-gap: var(--space-1);
+  }
+
+  .mail {
+    --vstack-gap: var(--space-2);
   }
 
   .entry-name {

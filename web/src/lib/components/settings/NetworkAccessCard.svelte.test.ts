@@ -54,6 +54,7 @@ beforeEach(() => {
   api.setNetworkJobAccess.mockResolvedValue({ ok: true });
   api.removeNetworkGrant.mockResolvedValue({ ok: true });
   api.dismissNetworkRefusal.mockResolvedValue({ ok: true });
+  api.approveNetworkJobMail.mockResolvedValue({ ok: true });
 });
 
 afterEach(() => {
@@ -69,6 +70,88 @@ async function card(name = 'Scheduled job: digest') {
 function show(...subjects: object[]) {
   render(Harness, { props: { subjects: subjects as never, expireSession, onChanged } });
 }
+
+function showSending(sendingMail: string | null, ...subjects: object[]) {
+  render(Harness, {
+    props: { subjects: subjects as never, expireSession, onChanged, sendingMail },
+  });
+}
+
+const mailJob = { ...job, send_mail: 'policy', mail_approved: false };
+
+it('asks to let a limited job send mail under the setting, and approves its text', async () => {
+  showSending('untrusted', subject({ job: mailJob, refused: [{ entry: 'mail', hits: 1 }] }));
+  const view = await card();
+  expect(
+    view.getByText(/may send mail under your Sending mail setting \(Approve mail to untrusted/),
+  ).toBeTruthy();
+  expect(view.getByText(/every mail it writes waits for you/)).toBeTruthy();
+  await fireEvent.click(view.getByRole('button', { name: 'Let it send mail' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText(/approving this exact text/)).toBeTruthy();
+  expect(within(dialog).getByText('Read the news and summarise it.')).toBeTruthy();
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
+  await waitFor(() =>
+    expect(api.approveNetworkJobMail).toHaveBeenCalledWith('cron:digest', 'a'.repeat(64)),
+  );
+  expect(onChanged).toHaveBeenCalled();
+});
+
+it('takes an approval back by removing its grant', async () => {
+  showSending('off', subject({ job: { ...mailJob, mail_approved: true } }));
+  const view = await card();
+  expect(view.getByText(/sends mail under your Sending mail setting \(Don't approve/)).toBeTruthy();
+  await fireEvent.click(view.getByRole('button', { name: 'Hold its mail again' }));
+  await waitFor(() =>
+    expect(api.removeNetworkGrant).toHaveBeenCalledWith('cron:digest', `mail:${'a'.repeat(64)}`),
+  );
+});
+
+it('says nothing to approve where the job is not limited', async () => {
+  showSending('untrusted', subject({ state: 'open', job: mailJob }));
+  const view = await card();
+  expect(view.queryByRole('button', { name: 'Let it send mail' })).toBeNull();
+  expect(view.getByText(/which it already does with\s+full access/)).toBeTruthy();
+});
+
+it('asks nothing of a job that holds its mail', async () => {
+  showSending('untrusted', subject());
+  const view = await card();
+  expect(view.queryByText(/Sending mail setting/)).toBeNull();
+});
+
+it('re-asks after an edit with the diff and approves the new text for mail', async () => {
+  showSending(
+    'untrusted',
+    subject({
+      job: mailJob,
+      refused: [
+        {
+          entry: 'mail',
+          hits: 1,
+          dropped_approval: {
+            approved_at: '2026-10-01T09:00:00Z',
+            carried_over: false,
+            text_changed_at: '2026-10-02T09:00:00Z',
+            changes: [{ field: 'send_mail', lines: ['-', '+policy'] }],
+          },
+        },
+      ],
+    }),
+  );
+  const view = await card();
+  expect(view.getByText('Mail it sends')).toBeTruthy();
+  expect(view.queryByRole('button', { name: 'Let it send mail' })).toBeNull();
+  await fireEvent.click(
+    view.getByRole('button', {
+      name: 'Approve this text for sending mail under your setting',
+    }),
+  );
+  await waitFor(() =>
+    expect(api.approveNetworkJobMail).toHaveBeenCalledWith('cron:digest', 'a'.repeat(64)),
+  );
+  expect(api.setNetworkJobAccess).not.toHaveBeenCalled();
+});
 
 it('shows each state in words', async () => {
   show(
@@ -203,6 +286,42 @@ function accessOption(view: ReturnType<typeof within>, name: string) {
 function checked(view: ReturnType<typeof within>, name: string) {
   return accessOption(view, name).getAttribute('aria-checked') === 'true';
 }
+
+it('the text an approval covers says how the job answers mail', async () => {
+  const precheck = 'istota-skill email watch --account gmail';
+  show(subject({ job: { ...job, precheck, mail_posture_effective: 'correspondent' } }));
+  const view = await card();
+  await fireEvent.click(accessOption(view, 'Full access'));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(/Answers mail as a correspondent: no memory/)).toBeInTheDocument();
+});
+
+it('an explicit owner on a job that would answer as a correspondent says so', async () => {
+  const precheck = 'istota-skill email watch --account gmail';
+  const owner = {
+    ...job,
+    precheck,
+    mail_posture: 'owner',
+    mail_posture_effective: 'owner',
+    mail_posture_default: 'correspondent',
+  };
+  show(subject({ job: owner }));
+  const view = await card();
+  await fireEvent.click(accessOption(view, 'Full access'));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(/full context loaded, including your memory/)).toBeInTheDocument();
+  expect(dialog.queryByText(/as a correspondent/)).toBeNull();
+});
+
+it('the text an approval covers includes the precheck', async () => {
+  const precheck = "istota-skill email watch --account gmail --to 'flat+*@example.com'";
+  show(subject({ job: { ...job, precheck } }));
+  const view = await card();
+  await fireEvent.click(accessOption(view, 'Full access'));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(precheck)).toBeInTheDocument();
+  expect(dialog.getByText(job.prompt)).toBeInTheDocument();
+});
 
 it('full access shows the whole text and sends the digest the page rendered', async () => {
   show(subject());

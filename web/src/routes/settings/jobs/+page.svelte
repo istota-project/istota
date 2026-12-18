@@ -387,6 +387,7 @@
         showJobText={false}
         nextRunAt={job.next_run_at}
         externalSkills={data.external_skills}
+        sendingMail={data.sending_mail ?? null}
         onChanged={refresh}
       />
     {/if}

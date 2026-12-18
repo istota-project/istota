@@ -29,6 +29,9 @@ to send, and
 `_credential_backup`, the recipient and backup status (a task that could write
 its recipient could redirect backups to a key it holds), and
 `_credential_migration`, the one-time retirement marker and retry clock, and
+`_email_watch`, each scheduled job's position in a connected mail account
+(`mail/watch.py`), written only by the scheduler once the job's work is done,
+so a task that could write it could skip or replay mail, and
 `_operator_persona`, the operator persona sync's state (`prompts/persona.py`):
 the shipped digest it last saw and the last good copy of `{root}/PERSONA.md`,
 which every task's prompt falls back to while the mount is unreadable, so a

@@ -9,6 +9,7 @@ import logging
 import os
 import random
 import re
+import shlex
 import signal
 import socket
 import sqlite3
@@ -104,7 +105,7 @@ def _warn_once(key: str, message: str) -> None:
     logger.warning("%s", message)
 
 from istota import confirmations, db
-from istota.mail import sender_flags, thread_grants
+from istota.mail import job_posture, sender_flags, thread_grants
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
 from .brain import (
@@ -217,6 +218,7 @@ from .scheduler_deferred import (  # noqa: F401  -- re-exported for back-compat
     _process_deferred_istota_events,
     _process_deferred_kg_ops,
     _process_deferred_kv_ops,
+    _process_deferred_mail_grants,
     _process_deferred_sent_emails,
     _process_deferred_subtasks,
     _process_deferred_sender_flags,
@@ -2916,6 +2918,27 @@ def _run_garmin_track_import_inprocess(
     return True, json.dumps({"status": "ok", **result.to_dict()})
 
 
+@dataclass(frozen=True)
+class SkillRun:
+    """What a skill or command task's run did, with its exit code where a process ran.
+
+    Unpacks as ``(ok, output)``, the pair every caller took before the exit code
+    was needed. Only a precheck reads the code: exit 1 there is "nothing new",
+    where for any other task it is a failure like any non-zero exit. ``stdout`` is
+    the process's own, unstripped, which a failed run's ``output`` does not carry;
+    ``stderr`` likewise.
+    """
+
+    ok: bool
+    output: str
+    returncode: int | None = None
+    stdout: str = ""
+    stderr: str = ""
+
+    def __iter__(self):
+        return iter((self.ok, self.output))
+
+
 def _skill_error_envelope(stdout: str | None) -> str | None:
     """The error a skill CLI reported in its stdout envelope, or None.
 
@@ -2938,7 +2961,7 @@ def _skill_error_envelope(stdout: str | None) -> str | None:
 
 def _execute_skill_task(
     task: db.Task, config: Config,
-) -> tuple[bool, str]:
+) -> SkillRun:
     """Execute an auto-seeded skill-task in a single subprocess.
 
     Phase 1.3 of the unified credential resolution refactor: cron-driven
@@ -2973,17 +2996,17 @@ def _execute_skill_task(
     try:
         skill_args = json.loads(task.skill_args or "[]")
     except (json.JSONDecodeError, ValueError):
-        return False, f"invalid skill_args JSON: {task.skill_args!r}"
+        return SkillRun(False, f"invalid skill_args JSON: {task.skill_args!r}")
     if not isinstance(skill_args, list) or not all(
         isinstance(a, str) for a in skill_args
     ):
-        return False, "skill_args must be a JSON list of strings"
+        return SkillRun(False, "skill_args must be a JSON list of strings")
 
     skill_index = load_skill_index(
         config.skills_dir, config.bundled_skills_dir,
     )
     if skill_name not in skill_index:
-        return False, f"unknown skill: {skill_name}"
+        return SkillRun(False, f"unknown skill: {skill_name}")
 
     # This path has no proxy, so the proxy's gate on a limited job's `external`
     # skills does not reach it, and CRON.md is model-writable.
@@ -2993,24 +3016,24 @@ def _execute_skill_task(
         reach = reach_for_task(conn, task, skill_index=skill_index)
     if reach.public:
         if skill_name in reach.withheld:
-            return False, (
+            return SkillRun(False, (
                 f"public_job_skill_withheld: the {skill_name} skill is not available "
                 "to a public job, which holds no private data."
-            )
+            ))
         refusal = public_posture_refusal(config)
         if refusal is not None:
-            return False, refusal
+            return SkillRun(False, refusal)
     refusal = record_egress_posture(config, None, task, reach)
     if refusal is not None:
-        return False, refusal
+        return SkillRun(False, refusal)
     if skill_name in reach.egress_withheld:
         from .executor import file_egress_refusals
 
         file_egress_refusals(config, task, [("skill", f"skill:{skill_name}")])
-        return False, (
+        return SkillRun(False, (
             f"egress_not_approved: the {skill_name} skill is not approved for this "
             f"job; {refusal_advice(reach.egress_subject)}"
-        )
+        ))
 
     # In-process dispatch for skill-tasks that need read/write access to
     # the encrypted secrets store. The subprocess path strips
@@ -3020,9 +3043,9 @@ def _execute_skill_task(
     # rotated tokens, error flag, last_sync) — cannot run there. Mirrors
     # the in-process call the web ``/garmin/sync`` endpoint already makes.
     if skill_name == "health" and skill_args[:1] == ["garmin-sync"]:
-        return _run_garmin_sync_inprocess(task, config, skill_args)
+        return SkillRun(*_run_garmin_sync_inprocess(task, config, skill_args))
     if skill_name == "location" and skill_args[:1] == ["import-garmin-tracks"]:
-        return _run_garmin_track_import_inprocess(task, config, skill_args)
+        return SkillRun(*_run_garmin_track_import_inprocess(task, config, skill_args))
 
     timeout = config.scheduler.task_timeout_minutes * 60
     user_temp_dir = get_user_temp_dir(config, task.user_id)
@@ -3112,12 +3135,16 @@ def _execute_skill_task(
     env.update(servarr_daemon_keyed_env(os.environ))
 
     # No proxy here to set it, and CRON.md can name any verb of a `local` skill.
-    from .lib.egress_log import EGRESS_LIMITED_VAR
+    from .lib.egress_log import EGRESS_LIMITED_VAR, SEND_MAIL_POLICY_VAR
 
     if reach.egress_hosts is not None:
         env[EGRESS_LIMITED_VAR] = "1"
     else:
         env.pop(EGRESS_LIMITED_VAR, None)
+    if reach.egress_hosts is not None and reach.send_mail_policy:
+        env[SEND_MAIL_POLICY_VAR] = "1"
+    else:
+        env.pop(SEND_MAIL_POLICY_VAR, None)
     # The rest of what the proxy would have set. Without the profile a CLI falls
     # back to its user's signed-in browser.
     from .browser.owner import BROWSER_PROFILE_VAR, ISOLATED_PROFILE
@@ -3142,13 +3169,14 @@ def _execute_skill_task(
                 max_output_bytes=config.security.skill_proxy_max_output_mb * 1024 * 1024,
             )
     except subprocess.TimeoutExpired:
-        return (
+        return SkillRun(
             False,
             f"Skill timed out after {config.scheduler.task_timeout_minutes} minutes",
         )
     except Exception as e:
-        return False, f"Skill execution error: {e}"
+        return SkillRun(False, f"Skill execution error: {e}")
 
+    stdout = proc.stdout or ""
     err_msg = _skill_error_envelope(proc.stdout)
     if proc.returncode == 0:
         # Module-skill subprocesses (feeds, money) catch their own errors
@@ -3156,8 +3184,8 @@ def _execute_skill_task(
         # treat that envelope as failure (defense in depth — the facades
         # also call sys.exit(1) on the error envelope).
         if err_msg:
-            return False, err_msg
-        return True, proc.stdout.strip() if proc.stdout else "(no output)"
+            return SkillRun(False, err_msg, 0, stdout)
+        return SkillRun(True, stdout.strip() or "(no output)", 0, stdout)
 
     # A non-zero exit is the *normal* way that same envelope arrives, and the
     # envelope is on stdout. Reading stderr alone recorded "Exit code 1" and
@@ -3165,25 +3193,36 @@ def _execute_skill_task(
     # human reads back out of `scheduled_jobs.last_error` via `!cron` and the
     # admin Cron pane.
     if err_msg:
-        return False, err_msg
+        return SkillRun(False, err_msg, proc.returncode, stdout)
     error = proc.stderr.strip() if proc.stderr else f"Exit code {proc.returncode}"
-    return False, error
+    return SkillRun(False, error, proc.returncode, stdout)
 
 
 def _execute_command_task(
     task: db.Task, config: Config,
-) -> tuple[bool, str]:
+) -> SkillRun:
     """Execute a shell command task in the task sandbox.
 
-    Returns (success, result) — same interface as execute_task().
+    A job's precheck runs here too, in both its forms, so `email watch` reaches a
+    connected account over the skill proxy as any task in the job's sandbox does.
+    Its skill form is run as the quoted argv `precheck_skill_argv` parsed, so the
+    shell expands nothing in it and a non-admin may run it.
     """
     # Defense in depth — cron_loader rejects command-type CRON.md entries
     # from non-admins at sync time, but a stale row could have been inserted
     # by an earlier admin or a direct DB write. Auto-seeded module skill
     # tasks (feeds, money) now go through ``_execute_skill_task``; only
     # operator-defined CRON.md ``command:`` rows remain on this path.
-    if not config.is_admin(task.user_id):
-        return False, "command-type tasks are admin-only"
+    command = task.command or ""
+    skill_argv = None
+    if task.job_phase == db.JOB_PHASE_PRECHECK:
+        from .cron_loader import precheck_skill_argv
+
+        skill_argv = precheck_skill_argv(command)
+    if skill_argv is not None:
+        command = shlex.join(skill_argv)
+    elif not config.is_admin(task.user_id):
+        return SkillRun(False, "command-type tasks are admin-only")
 
     timeout = config.scheduler.task_timeout_minutes * 60
 
@@ -3194,18 +3233,19 @@ def _execute_command_task(
         # Bash call would (ISSUE-886). A failure to build that is a failed run,
         # never a run outside it.
         proc = run_confined_command(
-            config, task, task.command,
+            config, task, command,
             timeout=timeout,
             control_dir=ensure_task_control_dir(config, task.user_id, task.id),
             discovered_calendars=discover_calendars_for_task(task, config),
         )
     except subprocess.TimeoutExpired:
-        return False, f"Command timed out after {config.scheduler.task_timeout_minutes} minutes"
+        return SkillRun(False, f"Command timed out after {config.scheduler.task_timeout_minutes} minutes")
     except Exception as e:
-        return False, f"Command execution error: {e}"
+        return SkillRun(False, f"Command execution error: {e}")
 
+    stdout = proc.stdout or ""
     if proc.returncode == 0:
-        result = proc.stdout.strip() if proc.stdout else "(no output)"
+        result = stdout.strip() or "(no output)"
         # Module-skill subprocesses (feeds, money, …) catch their own errors
         # and print `{"status":"error","error":"…"}` to stdout while exiting 0,
         # which would otherwise look like a successful run. Treat that envelope
@@ -3217,8 +3257,8 @@ def _execute_command_task(
                 parsed = None
             if isinstance(parsed, dict) and parsed.get("status") == "error":
                 err_msg = parsed.get("error") or "command reported status=error"
-                return False, str(err_msg)
-        return True, result
+                return SkillRun(False, str(err_msg), 0, stdout)
+        return SkillRun(True, result, 0, stdout)
     else:
         error = proc.stderr.strip() if proc.stderr else f"Exit code {proc.returncode}"
         if proc.returncode == SIGPIPE_EXIT:
@@ -3229,7 +3269,233 @@ def _execute_command_task(
             # It is also what `is_sigpipe_failure` keys on to keep this off the
             # retry ladder — see the failure branch in `process_one_task`.
             error = f"{error}. {SIGPIPE_NOTE}"
-        return False, error
+        # A failed skill CLI says why in its stdout envelope, as `_execute_skill_task`
+        # reads it; a precheck's `email watch` error is one.
+        if not proc.stderr:
+            error = _skill_error_envelope(stdout) or error
+        return SkillRun(False, error, proc.returncode, stdout, proc.stderr or "")
+
+
+#: What a precheck hands its prompt task, at most (`tasks.precheck_output`).
+PRECHECK_OUTPUT_MAX_BYTES = 64 * 1024
+_WATCH_ARGV = ["istota-skill", "email", "watch"]
+_WATCH_ACCOUNT_MAX = 64
+_WATCH_CURSOR_MAX = 4096
+
+
+@dataclass(frozen=True)
+class PrecheckOutcome:
+    """A precheck that ran to an answer: exit 0 (``run_prompt``) or exit 1.
+
+    For `email watch`, ``account`` and ``cursor`` are its envelope's, and on exit 0
+    ``trigger_key`` is its `trigger` object, verbatim, as JSON.
+    """
+
+    run_prompt: bool
+    output: str = ""
+    trigger_key: str | None = None
+    account: str | None = None
+    cursor: str | None = None
+    more: bool = False
+    reset: str | None = None
+
+
+def _cap_precheck_output(text: str) -> str:
+    data = text.encode("utf-8", "surrogatepass")
+    if len(data) <= PRECHECK_OUTPUT_MAX_BYTES:
+        return text
+    return data[:PRECHECK_OUTPUT_MAX_BYTES].decode("utf-8", "ignore")
+
+
+def _is_email_watch(command: str | None) -> bool:
+    from .cron_loader import precheck_skill_argv
+
+    argv = precheck_skill_argv(command or "")
+    return argv is not None and argv[:3] == _WATCH_ARGV
+
+
+def _watch_envelope(stdout: str) -> dict | None:
+    try:
+        envelope = json.loads(stdout)
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return None
+    return envelope if isinstance(envelope, dict) else None
+
+
+def _watch_position(envelope: dict) -> tuple[str, str] | None:
+    """``(account, cursor)`` from an `email watch` envelope, or None. The cursor is
+    stored as it is and never parsed here: its shape is `email watch`'s."""
+    account = envelope.get("account")
+    cursor = envelope.get("cursor")
+    if not isinstance(account, str) or not 0 < len(account) <= _WATCH_ACCOUNT_MAX:
+        return None
+    if not isinstance(cursor, str) or not 0 < len(cursor) <= _WATCH_CURSOR_MAX:
+        return None
+    return account, cursor
+
+
+def _precheck_outcome(task: db.Task, run) -> "PrecheckOutcome | str":
+    """What a precheck's run decides, or the failure to record for it.
+
+    Exit 0 runs the prompt and exit 1 skips it. Every skill CLI exits 1 on an
+    error too, and so does `istota-skill` when the proxy refuses it or cannot be
+    reached, and reading that as "nothing new" would hide a broken job for ever. So
+    a skill-form exit 1 skips only with no error envelope on stdout and nothing on
+    stderr, and `email watch` needs its own `none` envelope.
+    """
+    from .cron_loader import precheck_skill_argv
+
+    ok, output = run
+    code = getattr(run, "returncode", None)
+    stdout = getattr(run, "stdout", "") or ""
+    stderr = getattr(run, "stderr", "") or ""
+    watch = _is_email_watch(task.command)
+    if code == 0 and ok:
+        if not watch:
+            return PrecheckOutcome(True, output=_cap_precheck_output(stdout))
+        envelope = _watch_envelope(stdout)
+        position = _watch_position(envelope) if envelope is not None else None
+        trigger = envelope.get("trigger") if envelope is not None else None
+        if (
+            envelope is None or envelope.get("status") != "new" or position is None
+            or not isinstance(trigger, dict) or trigger.get("account") != position[0]
+        ):
+            return "precheck_output_unreadable: email watch exited 0 without a new message"
+        return PrecheckOutcome(
+            True, output=_cap_precheck_output(stdout),
+            trigger_key=json.dumps(trigger), account=position[0], cursor=position[1],
+            more=envelope.get("more") is True,
+        )
+    if code == 1:
+        if not watch:
+            if precheck_skill_argv(task.command or "") is not None and (
+                _skill_error_envelope(stdout) is not None or stderr.strip()
+            ):
+                return output
+            return PrecheckOutcome(False)
+        envelope = _watch_envelope(stdout)
+        if envelope is None or envelope.get("status") != "none":
+            return output
+        position = _watch_position(envelope)
+        reset = envelope.get("reset")
+        return PrecheckOutcome(
+            False,
+            account=position[0] if position else None,
+            cursor=position[1] if position else None,
+            reset=reset if isinstance(reset, str) and len(reset) <= 64 else None,
+        )
+    return output
+
+
+def _write_watch_cursor(conn, user_id: str, job_id: int, account: str, cursor: str) -> None:
+    """The next position of a job's `email watch`, under its own key. A write that
+    fails costs at worst one message reported twice, never one skipped."""
+    from .mail import watch
+
+    try:
+        db.kv_set(conn, user_id, watch.NAMESPACE, watch.cursor_key(job_id, account), cursor)
+    except sqlite3.Error as exc:
+        logger.warning(
+            "Scheduled job %d: the email watch cursor was not written: %s",
+            job_id, type(exc).__name__,
+        )
+
+
+def _commit_trigger_cursor(conn, task: db.Task) -> None:
+    """On a prompt task's success, the cursor its precheck found, under the account
+    its trigger names. Both were stored by the scheduler, never by the task."""
+    try:
+        trigger = json.loads(task.trigger_key or "")
+    except (json.JSONDecodeError, ValueError):
+        trigger = None
+    account = trigger.get("account") if isinstance(trigger, dict) else None
+    if not isinstance(account, str) or not account or task.scheduled_job_id is None:
+        logger.warning("Task %d: no trigger account, so its cursor was not committed", task.id)
+        return
+    _write_watch_cursor(conn, task.user_id, task.scheduled_job_id, account, task.trigger_cursor)
+
+
+def _finish_precheck(config: Config, task: db.Task, outcome: PrecheckOutcome) -> None:
+    """Complete a precheck that answered, and queue its prompt in the same
+    transaction when it found something.
+
+    Exit 0 does not reset the job's failure count, since the occurrence is not done
+    until its prompt task is: a prompt that keeps failing on the same message is
+    found again by every precheck, and must still reach the suspension threshold.
+    Exit 1 is a whole occurrence that worked, so it does.
+    """
+    from .executor import task_deferred_dir
+
+    with db.get_db(config.db_path) as conn:
+        job = (
+            db.get_scheduled_job(conn, task.scheduled_job_id)
+            if task.scheduled_job_id is not None else None
+        )
+        if outcome.run_prompt:
+            result = _queue_prompt_after_precheck(conn, config, task, job, outcome)
+        else:
+            result = "nothing new"
+            if job is not None:
+                if outcome.cursor is not None and outcome.account is not None:
+                    _write_watch_cursor(conn, job.user_id, job.id, outcome.account, outcome.cursor)
+                    if outcome.reset:
+                        logger.info(
+                            "Scheduled job %d: email watch on %s reset its cursor (%s); "
+                            "mail before now is not answered",
+                            job.id, outcome.account, outcome.reset,
+                        )
+                db.reset_scheduled_job_failures(conn, job.id)
+                cron_job_source.resolve_for_job(conn, job.user_id, job.id, by="system")
+        db.update_task_status(conn, task.id, "completed", result=result)
+        db.log_task(conn, task.id, "info", f"Precheck: {result}")
+    # A precheck answers on stdout; anything it deferred is not replayed.
+    _purge_deferred_files_for_retry(task, task_deferred_dir(config, task))
+
+
+def _queue_prompt_after_precheck(
+    conn, config: Config, task: db.Task, job: "db.ScheduledJob | None", outcome: PrecheckOutcome,
+) -> str:
+    if job is None or not job.enabled or job.auto_disabled_at is not None:
+        return "found work, but the job is gone or switched off; nothing queued"
+    try:
+        prompt_id = _create_scheduled_job_task(
+            conn, config, job, parent_task_id=task.parent_task_id,
+            precheck_output=outcome.output, trigger_key=outcome.trigger_key,
+            trigger_cursor=outcome.cursor,
+        )
+    except ValueError as exc:
+        logger.warning(
+            "Scheduled job '%s' (user: %s): precheck found work, prompt not queued: %s",
+            job.name, job.user_id, exc,
+        )
+        return f"found work; the prompt could not be queued: {exc}"
+    if outcome.more:
+        _leave_job_due(conn, config, job)
+    logger.info(
+        "Scheduled job '%s' (user: %s): precheck task %d queued task %d",
+        job.name, job.user_id, task.id, prompt_id,
+    )
+    return f"found work; queued task #{prompt_id}"
+
+
+def _leave_job_due(conn, config: Config, job: "db.ScheduledJob") -> None:
+    """Make the slot this precheck ran in come due again, so the next tick drains
+    the next message once the in-flight guard lets it."""
+    from .cron_loader import job_timezone_name, last_fire_at_or_before
+
+    zone = _load_zone(
+        job_timezone_name(job.timezone, config.resolve_user_timezone(job.user_id, conn=conn)),
+    ) or ZoneInfo("UTC")
+    now_utc = _now(ZoneInfo("UTC"))
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=ZoneInfo("UTC"))
+    try:
+        slot = last_fire_at_or_before(job.cron_expression, now_utc, zone)
+    except Exception as exc:  # noqa: BLE001 - the next slot drains it instead
+        logger.warning("Scheduled job %d: cannot find its slot to drain more: %s", job.id, exc)
+        return
+    if slot is not None:
+        db.rewind_scheduled_job_last_run(conn, job.id, slot)
 
 
 def _record_deferred_handler_failure(
@@ -3304,6 +3570,15 @@ CORRESPONDENT_KEPT_SUFFIXES = _kept_suffix_map(
 #: same list.
 WEAK_TURN_KEPT_SUFFIXES = _kept_suffix_map("user_alerts", "subtasks", "istota_events")
 
+#: What the drain leaves of a job answering a connected account's mail as a
+#: correspondent (`rooms.scopes.job_mail_posture`). A correspondent's list less the
+#: bot mailbox's `email output`: a connected account replies through the seam. Its
+#: `mail_grants` file is replayed and grants nothing, since a job's own send names
+#: no address (`thread_grants.own_send_address`); kept so the handler decides.
+JOB_POSTURE_KEPT_SUFFIXES = _kept_suffix_map(
+    "user_alerts", "sender_flags", "istota_events", "mail_grants",
+)
+
 
 #: A public job's model is reading strangers' pages, with its own deferred directory
 #: to write in. It may spawn a subtask, which is public too (`Reach.public`), and
@@ -3340,7 +3615,8 @@ def _narrowed_turn_kept_suffixes(config: Config, task: db.Task) -> frozenset[str
 
     Their deferred directory is model-writable, so the skill-side refusals do
     not bind it. A correspondent's turn keeps `CORRESPONDENT_KEPT_SUFFIXES`,
-    a weak-surface turn `WEAK_TURN_KEPT_SUFFIXES`, each under its own allowance.
+    a weak-surface turn `WEAK_TURN_KEPT_SUFFIXES`, a job's correspondent posture
+    `JOB_POSTURE_KEPT_SUFFIXES`, each under its own allowance.
     A turn that cannot be read, or whose weakness cannot be read, is treated as
     a correspondent's with nothing widened: its writes are dropped, and the
     reply stays, since it still has the outbound gate to pass. A chain with a
@@ -3359,14 +3635,23 @@ def _narrowed_turn_kept_suffixes(config: Config, task: db.Task) -> frozenset[str
             )
             if author == "guest":
                 return frozenset()
-            if author == "own" and not scopes.is_weak_turn(conn, task):
+            weak = author == "own" and scopes.is_weak_turn(conn, task)
+            mail_posture = (
+                author == "own" and not weak and scopes.job_mail_posture(conn, task)[0]
+            )
+            if author == "own" and not weak and not mail_posture:
                 return None
             skill_index = load_skill_index(
                 config.skills_dir, bundled_dir=config.bundled_skills_dir,
             )
-            if author == "own":
+            if weak:
                 table = WEAK_TURN_KEPT_SUFFIXES
                 allowed = scopes.weak_turn_scopes(conn, task.user_id, skill_index=skill_index)
+            elif mail_posture:
+                table = JOB_POSTURE_KEPT_SUFFIXES
+                allowed = scopes.correspondent_scopes(
+                    conn, task.user_id, skill_index=skill_index,
+                ).scopes
             else:
                 allowed = scopes.correspondent_scopes(
                     conn, task.user_id, skill_index=skill_index,
@@ -3445,6 +3730,7 @@ def _drain_deferred_ops(config: Config, task: db.Task, result: str) -> None:
         ("retired_files", _process_retired_deferred_files),
         ("subtasks", _process_deferred_subtasks),
         ("sent_emails", _process_deferred_sent_emails),
+        ("mail_grants", _process_deferred_mail_grants),
         ("kv_ops", _process_deferred_kv_ops),
         ("kg_ops", _process_deferred_kg_ops),
         ("health_ops", _process_deferred_health_ops),
@@ -3968,12 +4254,15 @@ def _process_one_task(
         held_failure = None
         if not task.skill and not task.command:
             task, held_failure = _fetch_held_mail_attachments(config, task, dry_run=dry_run)
+        run: SkillRun | tuple[bool, str] | None = None
         if task.skill:
-            success, result = _execute_skill_task(task, config)
+            run = _execute_skill_task(task, config)
+            success, result = run
             actions_taken = None
             execution_trace = None
         elif task.command:
-            success, result = _execute_command_task(task, config)
+            run = _execute_command_task(task, config)
+            success, result = run
             actions_taken = None
             execution_trace = None
         elif held_failure is not None:
@@ -4114,6 +4403,14 @@ def _process_one_task(
                 _current.attempt_count if _current else "deleted",
             )
             return (task_id, False)
+        # A precheck's own result posts nowhere: exit 0 queues the prompt and 1
+        # skips it, both here. Anything else takes the failure path below.
+        if task.job_phase == db.JOB_PHASE_PRECHECK and not _refused and run is not None:
+            outcome = _precheck_outcome(task, run)
+            if isinstance(outcome, PrecheckOutcome):
+                _finish_precheck(config, task, outcome)
+                return (task_id, True)
+            success, result = False, outcome
 
     # Resolve the delivery plan: the single source of truth for where this
     # task's result goes. Replaces the hardcoded output_target fan-out — the
@@ -4909,7 +5206,7 @@ def _process_one_task(
                     try:
                         from .mail.support import own_addresses
                         from .memory.sleep_cycle import speaker_labels
-                        from .rooms.scopes import turn_author
+                        from .rooms.scopes import in_job_mail_posture, turn_author
                         # An indexed chunk is recalled back into a later prompt,
                         # so it must not label an external contact's mail as the
                         # user's own words (ISSUE-226).
@@ -4927,11 +5224,14 @@ def _process_one_task(
                             own_addresses=own_addresses(config, task.user_id),
                         )
                         _indexed_body = normalized["body"] if briefing_document else result
-                        if _author == "own":
+                        # A job answering a stranger's mail keeps the user's own
+                        # turn, and its answer is recalled nowhere.
+                        _posture = in_job_mail_posture(conn, task)
+                        if _author == "own" and not _posture:
                             conversations_to_index.append(
                                 (task.user_id, _indexed_body, _speaker))
                         # Also index under channel namespace if in a channel.
-                        if task.conversation_token and _author != "guest":
+                        if task.conversation_token and _author != "guest" and not _posture:
                             channel_uid = f"channel:{task.conversation_token}"
                             conversations_to_index.append(
                                 (channel_uid, _indexed_body, _speaker))
@@ -5084,6 +5384,10 @@ def _process_one_task(
                 # Track scheduled job success
                 if task.scheduled_job_id:
                     job = db.get_scheduled_job(conn, task.scheduled_job_id)
+                    # The message this task answered is done, so its precheck
+                    # moves past it. A failed task leaves it to be reported again.
+                    if task.trigger_cursor is not None:
+                        _commit_trigger_cursor(conn, task)
                     # Publish the result into shared_kv when the job opts in
                     # (admin-shared-briefing-blocks). Gated + fail-loud inside;
                     # a failed/unauthorized publish records a job failure that the
@@ -9539,8 +9843,12 @@ def run_cleanup_checks(config: Config) -> None:
     try:
         with db.get_db(config.db_path) as conn:
             usage_rows = db.prune_old_usage(conn, sched.usage_retention_days)
+            # A job's Gmail sends, kept as long as the spend of the runs that made them.
+            job_send_rows = job_posture.prune_job_sends(conn, sched.usage_retention_days)
         if usage_rows > 0:
             logger.info(f"Pruned {usage_rows} usage row(s)")
+        if job_send_rows > 0:
+            logger.info(f"Pruned {job_send_rows} job mail send record(s)")
     except Exception as e:
         # Swallowed — telemetry retention is never worth failing a cleanup pass
         # over. But logged at warning, not debug: this is the only thing bounding
@@ -10680,6 +10988,10 @@ def resolve_pinned_model_effort(
 def _create_scheduled_job_task(
     conn, app_config: Config, job: "db.ScheduledJob", *,
     parent_task_id: int | None = None,
+    phase: str = "",
+    precheck_output: str | None = None,
+    trigger_key: str | None = None,
+    trigger_cursor: str | None = None,
 ) -> int:
     """Queue one occurrence of ``job``: the cron tick's path, and run-now's.
 
@@ -10688,6 +11000,10 @@ def _create_scheduled_job_task(
     occurrence it replaces. Raises ``ValueError`` from ``db.create_task`` for a
     ``user_id`` that cannot name a directory, and `RouteRefused` (a
     ``ValueError``) for a room the job's owner is not in.
+
+    ``phase`` `db.JOB_PHASE_PRECHECK` queues the job's precheck instead of its
+    prompt: the precheck as the command, no prompt and no output target, silent.
+    The three after it are what a finished precheck hands the prompt task.
     """
     from istota.briefings.group_migrate import publisher_retired
     if publisher_retired(conn, job.user_id, job.name):
@@ -10748,20 +11064,21 @@ def _create_scheduled_job_task(
         if pinned_brain in room_selectable_kinds(app_config.brain)
         else ""
     )
+    precheck = phase == db.JOB_PHASE_PRECHECK
     task_id = db.create_task(
             conn,
-            prompt=job.prompt,
+            prompt="" if precheck else job.prompt,
             user_id=job.user_id,
             source_type="scheduled",
             conversation_token=job.conversation_token,
-            output_target=job.output_target,
+            output_target=None if precheck else job.output_target,
             priority=5,
-            heartbeat_silent=job.silent_unless_action,
-            skip_log_channel=job.skip_log_channel,
+            heartbeat_silent=True if precheck else job.silent_unless_action,
+            skip_log_channel=True if precheck else job.skip_log_channel,
             scheduled_job_id=job.id,
-            command=job.command,
-            skill=job.skill,
-            skill_args=job.skill_args,
+            command=job.precheck if precheck else job.command,
+            skill=None if precheck else job.skill,
+            skill_args=None if precheck else job.skill_args,
             queue="background",
             model=job_model or None,
             effort=job_effort or None,
@@ -10770,6 +11087,10 @@ def _create_scheduled_job_task(
             # dispatch, so a provider the operator dropped falls back there.
             provider=job.provider or None,
             parent_task_id=parent_task_id,
+            job_phase=phase,
+            precheck_output=precheck_output,
+            trigger_key=trigger_key,
+            trigger_cursor=trigger_cursor,
         )
     from .rooms import egress as rooms_egress
 
@@ -10780,6 +11101,12 @@ def _create_scheduled_job_task(
     if unapproved != rooms_egress.REACH_LIMITED:
         rooms_egress.record_unapproved(conn, task_id, unapproved)
     return task_id
+
+
+def _first_phase(job: "db.ScheduledJob") -> str:
+    """What an occurrence of ``job`` starts with: its precheck where it has one,
+    which then decides whether the prompt runs."""
+    return db.JOB_PHASE_PRECHECK if job.precheck else ""
 
 
 # A manual run of the same job inside this window is refused, so a double click
@@ -10851,6 +11178,7 @@ def run_scheduled_job_now(
     try:
         task_id = _create_scheduled_job_task(
             conn, app_config, job, parent_task_id=parent_task_id,
+            phase=_first_phase(job),
         )
     except ValueError as e:
         return None, f"{label} can't be queued: {e}"
@@ -11129,7 +11457,9 @@ def check_scheduled_jobs(conn, app_config: Config) -> list[int]:
                 # table rather than from `config.users`, so a legacy row can
                 # carry one this guard refuses.
                 try:
-                    task_id = _create_scheduled_job_task(conn, app_config, job)
+                    task_id = _create_scheduled_job_task(
+                        conn, app_config, job, phase=_first_phase(job),
+                    )
                 except RouteRefused as e:
                     # Spent like a slot with nothing to do, so a job whose
                     # owner left its room logs once per slot, not every tick.

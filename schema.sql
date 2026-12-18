@@ -190,6 +190,15 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- 1 for a task in an incognito room (ISSUE-892), frozen at creation by
     -- db.create_task from the room or the parent task.
     incognito INTEGER NOT NULL DEFAULT 0,
+    -- A scheduled job's phase: '' for its prompt, 'precheck' for the run of its
+    -- CRON.md `precheck` that decides whether the prompt runs.
+    job_phase TEXT NOT NULL DEFAULT '',
+    -- On a prompt task a precheck queued: the precheck's stdout, capped; the
+    -- `trigger` object `email watch` printed, verbatim; and the cursor to commit
+    -- once this task succeeds. Written by the scheduler, never by a task.
+    precheck_output TEXT,
+    trigger_key TEXT,
+    trigger_cursor TEXT,
 
     FOREIGN KEY (parent_task_id) REFERENCES tasks(id)
 );
@@ -452,6 +461,15 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     -- CRON.md's `egress`, a JSON list of hosts and `skill:` entries, NULL when none.
     -- A request, never a grant (`cron_loader._sync_job_approvals`).
     egress_request TEXT,
+    -- CRON.md's `send_mail`: 'held' or 'policy'. 'policy' asks for `mail:<digest>`,
+    -- which lets a limited job's mail follow the owner's Sending mail setting.
+    send_mail TEXT NOT NULL DEFAULT 'held',
+    -- CRON.md's `precheck`: a command run as its own task before the prompt; exit
+    -- 0 runs the prompt, exit 1 skips it. '' for none.
+    precheck TEXT NOT NULL DEFAULT '',
+    -- CRON.md's `mail_posture`: '' derives it, 'correspondent' or 'owner' chooses
+    -- whether a job answering a connected account's mail runs restricted.
+    mail_posture TEXT NOT NULL DEFAULT '',
     UNIQUE(user_id, name)
 );
 
@@ -792,12 +810,12 @@ CREATE INDEX IF NOT EXISTS idx_email_sender_flags_lookup
     ON email_sender_flags(user_id, sender, flagged_at);
 
 -- Who Istota may mail on one thread without asking (mail/thread_grants.py).
--- Written only by a human act on that thread, never by observing mail. Spec 5
--- of #1325 widens the source CHECK when it adds a job source.
+-- Written only by a human act on that thread, never by observing mail; a job's
+-- own sends and its trigger mail grant nothing.
 CREATE TABLE IF NOT EXISTS email_thread_grants (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL,
-    thread_key TEXT NOT NULL,       -- a thread room token; 'gmail:<account>:<threadId>' from spec 5
+    thread_key TEXT NOT NULL,       -- a thread room token, or 'gmail:gmail:<threadId>'
     address TEXT NOT NULL,          -- folded addr-spec
     source TEXT NOT NULL CHECK (source IN ('own_send', 'draft_release', 'inbound_admit')),
     task_id INTEGER,                -- the task whose human act wrote it, NULL when none
@@ -820,9 +838,28 @@ CREATE TABLE IF NOT EXISTS email_own_sends (
     task_id INTEGER NOT NULL,
     message_id TEXT NOT NULL,
     address TEXT NOT NULL,          -- folded addr-spec
+    thread_key TEXT,                -- 'gmail:gmail:<threadId>' Gmail started; NULL on the bot box
     sent_at TEXT NOT NULL,          -- ISO-Z
     UNIQUE (task_id, message_id)
 );
+
+-- What a scheduled job sent from the Gmail account, written by the send seam.
+-- Read only by the correspondent posture's `email thread` filter, which shows a
+-- job its own replies on the trigger's thread and none of the user's other mail
+-- there (mail/job_posture.py). Holds no authorization; pruned with task_usage.
+CREATE TABLE IF NOT EXISTS mail_job_sends (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    scheduled_job_id INTEGER NOT NULL,
+    account TEXT NOT NULL,          -- the account slug: 'gmail'
+    gmail_thread_id TEXT NOT NULL,
+    gmail_message_id TEXT NOT NULL,
+    sent_at TEXT NOT NULL,          -- ISO-Z
+    UNIQUE (scheduled_job_id, account, gmail_message_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mail_job_sends_thread
+    ON mail_job_sends (user_id, scheduled_job_id, account, gmail_thread_id);
 
 -- Sent emails (outbound email tracking for emissary thread matching)
 CREATE TABLE IF NOT EXISTS sent_emails (

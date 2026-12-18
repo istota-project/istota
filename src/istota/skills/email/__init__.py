@@ -7,13 +7,15 @@ Also provides a CLI for sending email directly from Claude Code:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import mimetypes
 import os
 import re
+import sys
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date as _date
 from datetime import datetime, timedelta
 from email.header import decode_header, make_header
@@ -22,9 +24,11 @@ from email.utils import formataddr, formatdate, getaddresses, parsedate_to_datet
 from html import unescape as _html_unescape
 from itertools import zip_longest
 from pathlib import Path
+from typing import NoReturn
 
 from istota.sandbox import deferred
 from istota.mail import connect as mail_connect
+from istota.mail import job_posture
 from istota.lib.filenames import (
     filename_parts, numbered_name, safe_filename,
 )
@@ -41,7 +45,7 @@ from istota.mail.send import OutboundMail
 from istota.skills._cli import error_envelope, fail, parse_and_resolve, run_skill_cli
 from istota.skills._credref import SecretValue
 from istota.skills._hostpath import EGRESS, WRITE, host_path
-from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited
+from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, mail_forced_all
 from istota.lib.untrusted import frame_untrusted
 from istota.lib.duration_parse import DurationTooLong, parse_duration
 
@@ -216,6 +220,10 @@ class EmailConfig:
     private_hosts: tuple[str, ...] = ()
     # Select folders with EXAMINE, so the server refuses any change.
     readonly: bool = False
+    # A job's correspondent posture: the UIDVALIDITY its trigger was read under.
+    # A folder reporting anything else (0 included) is refused, since the
+    # trigger's UID may name another message there now.
+    expected_uidvalidity: int = 0
 
     @property
     def effective_smtp_user(self) -> str:
@@ -265,11 +273,23 @@ def imap_session(config: EmailConfig):
 
 
 def _select(mailbox, folder: str, config: EmailConfig) -> None:
-    """Open ``folder`` for reading: EXAMINE for a read-only account, else SELECT."""
+    """Open ``folder`` for reading: EXAMINE for a read-only account, else SELECT.
+
+    Refuses `AccountError` ``posture_refused`` when the folder's UIDVALIDITY is
+    not ``config.expected_uidvalidity``, before anything is fetched.
+    """
     if config.readonly:
         mailbox.folder.set(folder, readonly=True)
     else:
         mailbox.folder.set(folder)
+    if config.expected_uidvalidity and (
+        _folder_uidvalidity(mailbox, folder) != config.expected_uidvalidity
+    ):
+        raise AccountError(
+            job_posture.POSTURE_REFUSED,
+            "The folder this job's message was found in has been renumbered since, "
+            "so the message cannot be read safely.",
+        )
 
 
 def _generate_message_id(domain: str) -> str:
@@ -416,6 +436,28 @@ def _folder_uidvalidity(mailbox, folder: str) -> int:
         return 0
 
 
+def _folder_uidnext(mailbox, folder: str) -> int:
+    """UIDNEXT of the just-selected folder, or 0 if unreportable.
+
+    Read as `_folder_uidvalidity` reads UIDVALIDITY: from the `SELECT`'s
+    untagged response first, `STATUS` as the fallback.
+    """
+    try:
+        raw = mailbox.client.untagged_responses.get("UIDNEXT")
+        if raw:
+            value = raw[0]
+            if isinstance(value, bytes):
+                value = value.decode("ascii", "ignore")
+            return int(str(value).strip())
+    except Exception as e:
+        logger.debug("UIDNEXT absent from SELECT for %s: %s", folder, e)
+    try:
+        return int(mailbox.folder.status(folder, ["UIDNEXT"])["UIDNEXT"])
+    except Exception as e:
+        logger.warning("Could not read UIDNEXT for folder %s: %s", folder, e)
+        return 0
+
+
 def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
     """Map an imap-tools message to an enriched EmailEnvelope."""
     return EmailEnvelope(
@@ -471,7 +513,9 @@ def _tolerant_message(fetch_item):
         return _UnparsedMessage(fetch_item, e)
 
 
-def _fetch_each(mailbox, criteria, *, limit, reverse: bool, build, unparsed) -> list:
+def _fetch_each(
+    mailbox, criteria, *, limit, reverse: bool, build, unparsed, headers_only: bool = False,
+) -> list:
     """``build(msg)`` for each message matching ``criteria``; one that fails costs only itself.
 
     imap-tools parses each message inside its fetch generator, so a message
@@ -486,7 +530,9 @@ def _fetch_each(mailbox, criteria, *, limit, reverse: bool, build, unparsed) -> 
     previous = mailbox.email_message_class
     mailbox.email_message_class = _tolerant_message
     try:
-        for msg in mailbox.fetch(criteria, limit=limit, reverse=reverse, mark_seen=False):
+        options = {"headers_only": True} if headers_only else {}
+        fetched = mailbox.fetch(criteria, limit=limit, reverse=reverse, mark_seen=False, **options)
+        for msg in fetched:
             if isinstance(msg, _UnparsedMessage):
                 failure = msg.error
             else:
@@ -1845,6 +1891,12 @@ ACCOUNT_REASONS = (
     # A Gmail call that failed (`mail.gmail_api.GmailError`, its `reconnect`
     # read as `reconnect_needed`).
     "gmail_refused", "not_found", "message_too_large", "gmail_unavailable",
+    # `watch`: run outside a job's precheck, pointed at the bot box, or on a
+    # folder whose server would not say where its mail ends.
+    "watch_needs_job", "watch_not_for_bot", "watch_position_unknown",
+    # A job answering mail as a correspondent asked for something other than its
+    # trigger, or Google would not mint its Gmail-only token.
+    "posture_refused", "gmail_narrowing_refused",
 )
 
 # The channel's refusals that are the channel's own business rather than the
@@ -2069,6 +2121,15 @@ _GMAIL_MESSAGES = {
         "Google refused the stored connection. The user can reconnect Google "
         "under Settings > Connections."
     ),
+    "posture_refused": (
+        "Gmail is not the account this job's message arrived in, so it cannot be "
+        "reached from this job."
+    ),
+    "gmail_narrowing_refused": (
+        "Google would not issue a token limited to Gmail for this job, so Gmail "
+        "cannot be reached from it. The user can reconnect Google under "
+        "Settings > Connections."
+    ),
     "gmail_refused": (
         "Gmail refused the request. The user's Google connection may not allow "
         "it; they can check it under Settings > Connections."
@@ -2161,6 +2222,10 @@ _CHANNEL_MESSAGES = {
     "mail_accounts_disabled": "Connected mail accounts are turned off on this instance.",
     "permission_denied": "The {slug} account is read-only.",
     "password_missing": "The {slug} account has no password set.",
+    "posture_refused": (
+        "The {slug} account is not the one this job's message arrived in, so it "
+        "cannot be read from this job."
+    ),
 }
 
 
@@ -2266,6 +2331,9 @@ def _reading(args, *, purpose: str = "read", changes: bool = False) -> tuple[Acc
             "connected account is yours. Drop --scope.", _shown_slug(slug),
         )
     account = resolve_account(slug, purpose=purpose, changes=changes)
+    posture, trigger = _posture_trigger()
+    if posture and trigger is not None and trigger["kind"] == "imap" and account.config:
+        account.config = replace(account.config, expected_uidvalidity=trigger["uidvalidity"])
     args.resolved_account = account
     return account, getattr(args, "scope", None) or "all", _folder_arg(args, account)
 
@@ -3093,6 +3161,9 @@ def cmd_thread(args):
     """Return a message's reply chain in order, scoped."""
     account, scope, folder = _reading(args)
     if _is_gmail_account(account):
+        posture, trigger = _posture_trigger()
+        if posture:
+            return _thread_envelope(account, folder, _posture_thread(account, trigger))
         members, err = _gmail_thread(account, args.id)
         if err is not None:
             return err
@@ -3119,6 +3190,87 @@ def cmd_thread(args):
             ]
 
     return _thread_envelope(account, folder, members)
+
+
+def _posture_thread(account: Account, trigger: dict) -> list[Email]:
+    """The trigger's Gmail thread as a job answering it may see (#1325 decision 7).
+
+    Gmail threads a stranger's mail into an existing thread when it carries one of
+    its Message-IDs, so the whole thread could put the user's earlier mail there,
+    to anyone, in front of a turn answering the stranger. Kept: the trigger, the
+    messages this job sent there (`mail_job_sends`), and messages from the
+    trigger's sender that the user did not send and that Gmail received after the
+    job's first send on the thread. ``From`` is the sender's to write, so keying on
+    it alone showed a spoofed participant's earlier mail; before the job has
+    replied the turn sees only the trigger. Gmail's ``internalDate`` is its own
+    receive time, where the ``Date`` header is the sender's.
+    """
+    from ...mail import gmail_api
+
+    message_id, thread_id = trigger["message_id"], trigger["thread_id"]
+    found = gmail_api.get_message(account.gmail_token, message_id, format="minimal")
+    if found.get("threadId") != thread_id:
+        raise AccountError(
+            job_posture.POSTURE_REFUSED,
+            "This job's message is no longer in the thread it arrived in.", GMAIL_SLUG,
+        )
+    thread = gmail_api.get_thread(account.gmail_token, thread_id, format="full")
+    messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
+    sender = None
+    for message in messages:
+        if message.get("id") == message_id:
+            sender = _gmail_email(message).sender.lower()
+    if sender is None or sender == "unknown":
+        sender = None
+    job_sends = _posture_job_sends(thread_id)
+    send_times = [
+        _gmail_received_at(m) for m in messages if m.get("id") in job_sends
+    ]
+    known_send_times = [t for t in send_times if t is not None]
+    first_send = min(known_send_times) if known_send_times else None
+    kept = []
+    for message in messages:
+        email = _gmail_email(message)
+        labels = set(message.get("labelIds") or [])
+        received = _gmail_received_at(message)
+        later_from_the_sender = (
+            sender is not None and first_send is not None
+            and email.sender.lower() == sender
+            and not labels & {"SENT", "DRAFT"}
+            and received is not None and received > first_send
+        )
+        if email.id == message_id or email.id in job_sends or later_from_the_sender:
+            kept.append(email)
+    return kept
+
+
+def _gmail_received_at(message: dict) -> int | None:
+    """When Gmail received ``message``, in milliseconds, or None unread."""
+    raw = message.get("internalDate")
+    if not isinstance(raw, str) or not raw.isdecimal():
+        return None
+    return int(raw)
+
+
+def _posture_job_sends(thread_id: str) -> set[str]:
+    """The Gmail ids this task's job sent on ``thread_id``; none when unknown."""
+    raw = os.environ.get("ISTOTA_TASK_ID", "").strip()
+    if not raw.isdecimal():
+        return set()
+    try:
+        from ... import db
+        user_id = _user_id()
+        with db.get_db(_account_settings().db_path) as conn:
+            task = db.get_task(conn, int(raw))
+            if task is None or task.user_id != user_id or task.scheduled_job_id is None:
+                return set()
+            return job_posture.job_sent_message_ids(
+                conn, user_id=user_id, scheduled_job_id=task.scheduled_job_id,
+                account=GMAIL_SLUG, gmail_thread_id=thread_id,
+            )
+    except Exception as e:  # noqa: BLE001 — fewer messages, never more
+        logger.warning("email thread: could not read the job's own sends: %s", type(e).__name__)
+        return set()
 
 
 def _thread_envelope(account: Account, folder: str, members: list[Email]) -> dict:
@@ -3507,6 +3659,33 @@ def _write_deferred_sent_email(
     deferred.append_json(path, [entry])
 
 
+def _write_deferred_mail_grant(sent) -> None:
+    """Ask the scheduler to grant a Gmail fresh send's named recipient on the
+    thread Gmail started for it.
+
+    A claim, like the sent-mail file's ``own_send_address``: the replay
+    (`scheduler_deferred._process_deferred_mail_grants`) grants it only on the
+    send seam's own record of this send, and after working the address out
+    again from the task row. With no task or no deferred directory nothing is
+    written, and a reply on the thread is held.
+    """
+    from ...mail import thread_grants
+
+    task_id = os.environ.get("ISTOTA_TASK_ID", "")
+    deferred_dir = os.environ.get("ISTOTA_DEFERRED_DIR", "")
+    thread_key = thread_grants.gmail_thread_key(sent.gmail_thread_id)
+    if not task_id or not deferred_dir or thread_key is None:
+        return
+    entry = {
+        "thread_key": thread_key,
+        "address": sent.own_send_address,
+        "source": "own_send",
+        "message_id": sent.message_id,
+    }
+    path = Path(deferred_dir) / f"task_{task_id}_mail_grants.json"
+    deferred.append_json(path, [entry])
+
+
 def _read_body(args) -> str:
     """Resolve an email body from --body / --body-file, raising if neither set.
 
@@ -3690,8 +3869,10 @@ def _deliver_user_mail(
     backend's exception propagates, for `_exception_envelope` to classify.
 
     ``replying_to`` is the mail a bot-box reply answers, whose thread is the
-    seam's ``thread_key`` (:func:`_thread_key`). ``fresh_send`` is the seam's,
-    and only `cmd_send` sets it.
+    seam's ``thread_key`` (:func:`_thread_key`). On the Gmail account the
+    thread is the one ``mail`` is filed in (`gmail_thread_id`, set by a reply
+    or a forward to the original's), keyed `thread_grants.gmail_thread_key`.
+    ``fresh_send`` is the seam's, and only `cmd_send` sets it.
 
     The policy is read here once before the seam reads it again, so that `off`
     opens no database: the task context is looked up only when a hold could
@@ -3715,16 +3896,25 @@ def _deliver_user_mail(
         return _gate_error(f"the configuration could not be loaded ({e})")
 
     limited = egress_limited()
+    forced_all = mail_forced_all()
     task_id = room_token = origin_target = thread_key = None
     try:
-        if effective_policy(app_config, user_id, limited=limited) != "off":
+        if effective_policy(app_config, user_id, limited=forced_all) != "off":
             task_id, room_token, origin_target = _task_context(app_config, user_id)
             if replying_to is not None:
                 thread_key = _thread_key(app_config, user_id, replying_to)
+            elif sender.backend == "gmail_api" and mail.gmail_thread_id:
+                from ...mail import thread_grants
+
+                thread_key = thread_grants.gmail_thread_key(mail.gmail_thread_id)
     except Exception as e:  # noqa: BLE001 — a gate that fails open is not a gate
         logger.warning("outbound gate: refusing to send: %s", e)
         return _gate_error(f"the approval check could not run ({e})")
 
+    # A job's Gmail sends are recorded whatever the policy (`mail_job_sends`), and
+    # under `off` the context above is not looked up; the seam checks the row.
+    raw_task = os.environ.get("ISTOTA_TASK_ID", "").strip()
+    job_task_id = int(raw_task) if sender.backend == "gmail_api" and raw_task.isdecimal() else None
     result = mail_send.deliver(
         app_config,
         user_id=user_id,
@@ -3732,11 +3922,13 @@ def _deliver_user_mail(
         mail=mail,
         origin="user",
         limited=limited,
+        forced_all=forced_all,
         task_id=task_id,
         room_token=room_token,
         origin_target=origin_target,
         thread_key=thread_key,
         fresh_send=fresh_send,
+        job_task_id=job_task_id,
     )
     if isinstance(result, mail_send.Sent):
         return result
@@ -3856,6 +4048,8 @@ def cmd_send(args):
         markdown=text_part_is_markdown(body, content_type=content_type),
         own_send_address=result.own_send_address,
     )
+    if _is_gmail_account(account) and result.own_send_address:
+        _write_deferred_mail_grant(result)
 
     return {
         "status": "ok",
@@ -3956,8 +4150,8 @@ def cmd_reply(args):
         references=references or None,
         gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
     )
-    # Thread grants are bot-box thread rooms'. A connected account's reply has
-    # no thread key, so only trust clears it under `outside_threads`.
+    # An IMAP account's reply has no thread key (no server-assigned thread),
+    # so only trust clears it under `outside_threads`; Gmail's is its thread.
     result = _deliver_user_mail(
         _sender_for(account), mail, replying_to=orig if account.is_bot else None,
     )
@@ -4171,6 +4365,264 @@ def _gmail_trash(args):
     return {"status": "ok", "id": args.id, "trashed": True, "account": account.slug}
 
 
+# --- watch: a scheduled job's precheck --------------------------------------
+#
+# The walk and the cursor rules are `istota.mail.watch`'s; this is the verb:
+# who may run it, which account it opens, and the envelope. Its exit code is
+# what the scheduler reads, so it has three values rather than the facade's two.
+
+WATCH_EXIT_NEW = 0
+WATCH_EXIT_NONE = 1
+WATCH_EXIT_ERROR = 2
+
+_WATCH_TEXT_MAX = 320
+
+
+def _watch_text(value: str, shown: str) -> str:
+    from ...mail.accounts import has_control
+    if not value or len(value) > _WATCH_TEXT_MAX or has_control(value):
+        raise ArgumentError(f"invalid {shown}: give it on one line")
+    return value
+
+
+def _watch_filters(args):
+    from ...mail import watch
+    return watch.Filters(
+        from_patterns=tuple(_watch_text(v, "--from") for v in args.from_patterns or ()),
+        to_patterns=tuple(_watch_text(v, "--to") for v in args.to_patterns or ()),
+        subject=_watch_text(args.subject, "--subject") if args.subject is not None else "",
+    )
+
+
+def _watch_job(app_config, user_id: str, shown: str) -> int:
+    """The job this run is the precheck of, or `AccountError` `watch_needs_job`.
+
+    Read from the task row `ISTOTA_TASK_ID` names, never from an argument, so
+    the cursor read is always the running job's own.
+    """
+    from ... import db
+    from ...mail import watch
+    raw = os.environ.get("ISTOTA_TASK_ID", "").strip()
+    job_id = None
+    if raw.isdecimal():
+        with db.get_db(app_config.db_path) as conn:
+            job_id = watch.precheck_job_id(conn, int(raw), user_id)
+    if job_id is None:
+        raise AccountError(
+            "watch_needs_job",
+            "`email watch` runs only as a scheduled job's precheck. To read new "
+            "mail now, use `email list`.", shown,
+        )
+    return job_id
+
+
+def _watch_is_own(app_config, user_id: str, account: Account):
+    """Whether an address is the user's own, the account's own or the bot's."""
+    from ...mail.ownership import is_bot_address
+    from ...mail.support import own_addresses
+    own = own_addresses(app_config, user_id)
+    if account.from_address:
+        own.add(account.from_address.strip().lower())
+
+    def is_own(address: str) -> bool:
+        folded = (address or "").strip().lower()
+        return folded in own or is_bot_address(app_config, folded)
+
+    return is_own
+
+
+def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
+    from ...mail import gmail_api, watch
+    with gmail_api.new_client() as client:
+        label_id = _gmail_label_id(account, folder, client)
+
+        def read_full(message_id: str):
+            try:
+                message = gmail_api.get_message(
+                    account.gmail_token, message_id, format="full", client=client,
+                )
+            except gmail_api.GmailError as e:
+                if e.status == 404:
+                    return None
+                raise
+            return _gmail_email(message)
+
+        return watch.gmail_next(
+            account.gmail_token, cursor, client=client, label_id=label_id,
+            account=account.slug, filters=filters, is_own=is_own, read_full=read_full,
+        )
+
+
+def _watch_imap(account: Account, folder: str, cursor, filters, is_own):
+    from imap_tools import U
+
+    from ...mail import watch
+    config = account.config
+    with imap_session(config) as mailbox:
+        _select(mailbox, folder, config)
+        uidvalidity = _folder_uidvalidity(mailbox, folder)
+        uidnext = _folder_uidnext(mailbox, folder)
+        if uidvalidity <= 0 or uidnext <= 0:
+            raise AccountError(
+                "watch_position_unknown",
+                f"The {account.slug} account's server did not say where the mail in "
+                f"{folder!r} ends, so it cannot be watched.", account.slug,
+            )
+
+        def list_uids(start: int) -> list[int]:
+            found = mailbox.uids(AND(uid=U(str(start), "*")))
+            return [int(uid) for uid in found if str(uid).isdecimal()]
+
+        # The headers each UID showed, for the stand-in when its body will not parse.
+        seen_by_uid: dict[str, watch.Seen] = {}
+
+        def fetch_seen(uids: list[int]):
+            seen = _fetch_each(
+                mailbox, AND(uid=",".join(str(uid) for uid in uids)), limit=None,
+                reverse=False, headers_only=True, build=_watch_seen,
+                unparsed=lambda uid: (
+                    watch.Seen(ref=str(uid), sender="", unreadable=True)
+                    if str(uid).isdecimal() else None
+                ),
+            )
+            seen_by_uid.update((s.ref, s) for s in seen)
+            return seen
+
+        def read_full(uid: int):
+            found = _fetch_each(
+                mailbox, AND(uid=str(uid)), limit=None, reverse=False,
+                build=_msg_to_email,
+                unparsed=lambda _uid: _unreadable_email(uid, seen_by_uid.get(str(uid))),
+            )
+            return found[0] if found else None
+
+        return watch.imap_next(
+            cursor, uidvalidity=uidvalidity, uidnext=uidnext, account=account.slug,
+            folder=folder, filters=filters, is_own=is_own, list_uids=list_uids,
+            fetch_seen=fetch_seen, read_full=read_full,
+        )
+
+
+#: The body `email watch` reports for a message imap-tools could not parse.
+UNREADABLE_BODY = "[This message could not be read]"
+
+
+def _watch_seen(msg):
+    """A message's headers for `email watch`, each read on its own, so one that
+    raises costs only itself and marks the message unreadable."""
+    from ...mail import watch
+    unreadable = False
+
+    def field(read, default):
+        nonlocal unreadable
+        try:
+            return read()
+        except Exception:  # noqa: BLE001 — a value for every field, as `_bare_envelope`
+            unreadable = True
+            return default
+
+    sender = field(lambda: msg.from_ or "", "")
+    to = field(lambda: tuple(msg.to or ()), ())
+    cc = field(lambda: tuple(msg.cc or ()), ())
+    subject = field(lambda: msg.subject or "", "")
+    return watch.Seen(
+        ref=str(msg.uid), sender=sender, to=to, cc=cc, subject=subject, unreadable=unreadable,
+    )
+
+
+def _unreadable_email(uid: int, seen) -> Email:
+    """The stand-in for a message whose body could not be parsed: the headers
+    the walk read, if any, and a fixed body."""
+    return Email(
+        id=str(uid),
+        subject=seen.subject if seen else "",
+        sender=seen.sender if seen else "",
+        date="",
+        body=UNREADABLE_BODY,
+        attachments=[],
+        to=seen.to if seen else (),
+        cc=seen.cc if seen else (),
+        body_text=UNREADABLE_BODY,
+    )
+
+
+def _watch_message(email: Email, max_body_chars: int) -> dict:
+    """The trigger message: its plain text, capped as the bot box caps a body, and fenced."""
+    from ...mail.support import truncate_body
+    body = email.body_text
+    if not body and email.body_html:
+        body = plain_part(email.body_html, content_type="html")
+    return {
+        "id": str(email.id),
+        "from": email.sender,
+        "to": list(email.to),
+        "cc": list(email.cc),
+        "subject": email.subject,
+        "date": email.date,
+        "body": _frame_untrusted(truncate_body(body or "", max_body_chars)),
+        "attachments": email.attachment_manifest[:_ATTACHMENT_NAMES_LISTED],
+    }
+
+
+def cmd_watch(args) -> tuple[dict, int]:
+    """The next new message since the job's cursor: ``(envelope, exit code)``.
+
+    Reads the cursor and prints the next one; the scheduler writes it.
+    """
+    from ... import db
+    from ...mail import watch
+    filters = _watch_filters(args)
+    slug = args.account
+    if slug == BOT_SLUG:
+        raise AccountError(
+            "watch_not_for_bot",
+            "`email watch` reads a mailbox you connected. The bot mailbox has its "
+            "own poller.", BOT_SLUG,
+        )
+    _check_imap_text(args)
+    app_config, user_id = _account_settings(), _user_id()
+    job_id = _watch_job(app_config, user_id, _shown_slug(slug))
+    account = resolve_account(slug, purpose="read")
+    args.resolved_account = account
+    folder = _folder_arg(args, account)
+    with db.get_db(app_config.db_path) as conn:
+        stored = db.kv_get(conn, user_id, watch.NAMESPACE, watch.cursor_key(job_id, account.slug))
+    cursor = stored["value"] if stored else None
+    is_own = _watch_is_own(app_config, user_id, account)
+    if _is_gmail_account(account):
+        outcome = _watch_gmail(account, folder, cursor, filters, is_own)
+    else:
+        outcome = _watch_imap(account, folder, cursor, filters, is_own)
+
+    if outcome.status != "new":
+        envelope = {"status": "none", "account": account.slug,
+                    "cursor": outcome.cursor, "more": False}
+        if outcome.reset:
+            envelope["reset"] = outcome.reset
+        return envelope, WATCH_EXIT_NONE
+    return {
+        "status": "new",
+        "account": account.slug,
+        "trigger": outcome.trigger,
+        "untrusted": True,
+        "notice": _UNTRUSTED_NOTICE,
+        "message": _watch_message(outcome.email, app_config.scheduler.email_max_body_chars),
+        "cursor": outcome.cursor,
+        "more": outcome.more,
+    }, WATCH_EXIT_NEW
+
+
+def _run_watch(args) -> None:
+    """`watch` outside `run_skill_cli`, whose exit codes are 0 and 1: here 1
+    means nothing new and every failure is 2."""
+    try:
+        envelope, code = cmd_watch(args)
+    except Exception as exc:  # noqa: BLE001 — every failure is an envelope and exit 2
+        envelope, code = _exception_envelope(exc, args), WATCH_EXIT_ERROR
+    print(json.dumps(envelope, indent=2, ensure_ascii=False))
+    sys.exit(code)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="python -m istota.skills.email",
@@ -4323,6 +4775,18 @@ def build_parser():
     p_del.add_argument("--confirmed", action="store_true", help="Confirm this destructive action")
     _add_account(p_del)
 
+    # watch — a scheduled job's precheck only
+    p_watch = sub.add_parser(
+        "watch", help="A job's precheck: the next new message in a connected account",
+    )
+    p_watch.add_argument("--account", required=True, help="A mail account you connected, or gmail")
+    _add_folder(p_watch)
+    p_watch.add_argument("--from", dest="from_patterns", action="append", default=[],
+                         help="Sender pattern, fnmatch over the address (repeatable; any of)")
+    p_watch.add_argument("--to", dest="to_patterns", action="append", default=[],
+                         help="To or Cc pattern, fnmatch over the address (repeatable; any of)")
+    p_watch.add_argument("--subject", default=None, help="Subject contains this, any case")
+
     # output — write email response for scheduler delivery (replaces inline JSON)
     p_output = sub.add_parser("output", help="Write email response for scheduler delivery")
     p_output.add_argument("--subject", help="Email subject (optional for replies)")
@@ -4354,10 +4818,78 @@ def _refuse_on_a_correspondents_turn(command: str) -> None:
     )
 
 
+#: What a job answering mail as a correspondent may do with its trigger.
+_POSTURE_VERBS = frozenset({"read", "attachments", "thread", "reply", "reply-all"})
+
+
+def _posture_trigger() -> tuple[bool, dict | None]:
+    """Whether this is a job's correspondent posture, and the trigger it is bound to.
+
+    `job_posture.TRIGGER_VAR` is in the proxy's snapshot only, which is this
+    process's environment; the model's own environment never carries it. Set
+    but unreadable is the posture bound to nothing.
+    """
+    raw = os.environ.get(job_posture.TRIGGER_VAR)
+    if raw is None:
+        return False, None
+    return True, job_posture.parse_trigger(raw)
+
+
+def _bind_to_the_trigger(args) -> None:
+    """On a job's correspondent posture, only the trigger message can be reached.
+
+    `read`, `attachments` and `reply` / `reply-all` take the trigger's id on the
+    trigger's account (and its folder, on IMAP); `thread` the same on Gmail, whose
+    result `_posture_thread` filters; `accounts` lists. Everything else is refused
+    before any account is resolved, so nothing is fetched. ``--account`` and an IMAP
+    ``--folder`` default to the trigger's. The proxy's channels hold the same
+    binding if this is bypassed.
+    """
+    posture, trigger = _posture_trigger()
+    if not posture:
+        return
+
+    def refuse(message: str) -> NoReturn:
+        fail(message, reason=job_posture.POSTURE_REFUSED)
+
+    if trigger is None:
+        refuse("This job's message could not be read back, so no mail can be reached from it.")
+    if args.command == "accounts":
+        return
+    if args.command not in _POSTURE_VERBS:
+        refuse(
+            "This job answers one message: only read, attachments, thread (Gmail), "
+            "reply and reply-all on that message are available."
+        )
+    if getattr(args, "scope", None) is not None:
+        refuse("--scope applies to the bot mailbox, which this job does not read.")
+    if args.account is None:
+        args.account = trigger["account"]
+    elif args.account != trigger["account"]:
+        refuse("This job can reach only the account its message arrived in.")
+    if trigger["kind"] == "gmail":
+        if args.folder is not None:
+            refuse("This job reads its Gmail message by id; drop --folder.")
+        if str(args.id) != trigger["message_id"]:
+            refuse("This job can reach only the message it was started for.")
+        return
+    if args.command == "thread":
+        refuse("thread is not available for this job's account.")
+    if args.folder is None:
+        args.folder = trigger["folder"]
+    elif args.folder != trigger["folder"]:
+        refuse("This job can reach only the folder its message arrived in.")
+    if str(args.id) != str(trigger["uid"]):
+        refuse("This job can reach only the message it was started for.")
+
+
 def main(argv=None):
     parser = build_parser()
     args = parse_and_resolve(parser, argv)
     _refuse_on_a_correspondents_turn(args.command)
+    _bind_to_the_trigger(args)
+    if args.command == "watch":
+        _run_watch(args)
 
     commands = {
         "list": cmd_list,

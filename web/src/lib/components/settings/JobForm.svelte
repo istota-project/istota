@@ -60,6 +60,8 @@
 
   type Reach = 'limited' | 'public' | 'full';
   type Kept = 'open' | 'public';
+  type SendMail = 'held' | 'policy';
+  type MailPosture = '' | 'correspondent' | 'owner';
 
   let {
     job,
@@ -88,6 +90,24 @@
     { value: 'full', label: 'Full access' },
   ];
   const ACCESS_LABEL: Record<Kept, string> = { open: 'Full access', public: 'Public' };
+  const SEND_MAIL_OPTIONS = [
+    { value: 'held', label: 'Held for my approval' },
+    { value: 'policy', label: 'Follows my Sending mail setting' },
+  ];
+  // '' in the file derives the posture; the select needs a value of its own for it.
+  const MAIL_POSTURE_DERIVED = 'derived';
+  const MAIL_POSTURE_OPTIONS = [
+    { value: MAIL_POSTURE_DERIVED, label: 'Decided by the job' },
+    { value: 'correspondent', label: 'As a correspondent' },
+    { value: 'owner', label: 'With my full context' },
+  ];
+  const MAIL_POSTURE_TEXT: Record<string, string> = {
+    [MAIL_POSTURE_DERIVED]:
+      'As a correspondent when it watches a mail account you connected and its mail follows your Sending mail setting; otherwise with your full context.',
+    correspondent:
+      'Answers mail as a correspondent: no memory, files or notes; only the message that triggered it.',
+    owner: 'Answers mail with your full context loaded, including your memory and files.',
+  };
   const CONFIG_EDITOR_HREF = `${base}/files?view=config`;
   // Where a refusal's `field` is drawn. Anything else has no place in this form.
   const RUN_FIELDS = new Set(['model', 'effort', 'brain', 'provider']);
@@ -104,6 +124,8 @@
     'publish_shared_kv',
     'publish_shared_kv_trusted',
     'egress',
+    'send_mail',
+    'mail_posture',
     ...RUN_FIELDS,
   ]);
   const NO_CHOICES: ModelChoices = {
@@ -149,6 +171,11 @@
       publish_shared_kv: definition?.publish_shared_kv ?? '',
       publish_shared_kv_trusted: definition?.publish_shared_kv_trusted ?? false,
       egress: definition?.egress ?? [],
+      send_mail: (definition?.send_mail === 'policy' ? 'policy' : 'held') as SendMail,
+      mail_posture: (definition?.mail_posture === 'correspondent' ||
+      definition?.mail_posture === 'owner'
+        ? definition.mail_posture
+        : '') as MailPosture,
     };
   }
 
@@ -344,6 +371,8 @@
     const saved = draft.saved;
     if (publishTarget !== saved.publish_shared_kv.trim()) return true;
     if (publishTrusted !== saved.publish_shared_kv_trusted) return true;
+    if (form.send_mail !== saved.send_mail) return true;
+    if (form.mail_posture !== saved.mail_posture) return true;
     if (form.kind !== saved.kind) return true;
     return form.kind === 'prompt'
       ? form.prompt.trim() !== saved.prompt.trim()
@@ -394,6 +423,7 @@
       ...(publishTarget ? { publish_shared_kv: publishTarget } : {}),
       ...(publishTrusted ? { publish_shared_kv_trusted: true } : {}),
       ...(form.egress.length > 0 ? { egress: form.egress } : {}),
+      ...(form.send_mail === 'policy' ? { send_mail: 'policy' as const } : {}),
     };
   }
 
@@ -422,6 +452,8 @@
     if (publishTrusted !== saved.publish_shared_kv_trusted)
       fields.publish_shared_kv_trusted = publishTrusted;
     if ('egress' in changed) fields.egress = form.egress;
+    if ('send_mail' in changed) fields.send_mail = form.send_mail;
+    if ('mail_posture' in changed) fields.mail_posture = form.mail_posture;
     return fields;
   }
 
@@ -598,6 +630,39 @@
         error={fieldErrors.reach}
       >
         <ToggleGroup bind:value={form.reach} options={REACH_OPTIONS} size="md" label="Access" />
+      </Field>
+    {/if}
+
+    <Field
+      label="Mail this job sends"
+      description={form.send_mail === 'policy'
+        ? 'While the job runs limited this asks for your approval of its text, and until you give it every mail still waits for you. Editing the job asks again.'
+        : 'Every mail it writes waits for you to approve it, unless it has full access.'}
+      error={fieldErrors.send_mail}
+    >
+      <Select
+        value={form.send_mail}
+        options={SEND_MAIL_OPTIONS}
+        onValueChange={(value) => (form.send_mail = value as SendMail)}
+        ariaLabel="Mail this job sends"
+        fullWidth
+      />
+    </Field>
+
+    {#if job?.definition?.precheck}
+      <Field
+        label="How it answers mail"
+        description={MAIL_POSTURE_TEXT[form.mail_posture || MAIL_POSTURE_DERIVED]}
+        error={fieldErrors.mail_posture}
+      >
+        <Select
+          value={form.mail_posture || MAIL_POSTURE_DERIVED}
+          options={MAIL_POSTURE_OPTIONS}
+          onValueChange={(value) =>
+            (form.mail_posture = (value === MAIL_POSTURE_DERIVED ? '' : value) as MailPosture)}
+          ariaLabel="How it answers mail"
+          fullWidth
+        />
       </Field>
     {/if}
 

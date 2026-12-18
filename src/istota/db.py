@@ -89,6 +89,9 @@ WHATSAPP_PAIRING_WINDOW_STATES = frozenset({
 #: deadline to that window's own.
 WHATSAPP_PAIRING_WINDOW_SECONDS = 300.0
 
+#: `tasks.job_phase` of a scheduled job's precheck run.
+JOB_PHASE_PRECHECK = "precheck"
+
 
 @dataclass
 class Task:
@@ -190,6 +193,12 @@ class Task:
     # command paths.
     skill: str | None = None
     skill_args: str | None = None
+    #: A scheduled job's phase: '' for its prompt, `JOB_PHASE_PRECHECK` for the run
+    #: of its precheck. The three below are set on a prompt task a precheck queued.
+    job_phase: str = ""
+    precheck_output: str | None = None
+    trigger_key: str | None = None
+    trigger_cursor: str | None = None
     # What the model had written when a run was cancelled or timed out
     # (ISSUE-372). Set post-run by the executor, read by the scheduler in the
     # same process, and never loaded from a row — it is a hand-off between two
@@ -335,6 +344,13 @@ class ScheduledJob:
     reach: str = "private"
     #: CRON.md's `egress`, a JSON list; what the job asks its owner for.
     egress_request: str | None = None
+    #: CRON.md's `send_mail`: 'held', or 'policy' to ask that a limited job's mail
+    #: follow the owner's setting (`rooms.egress`, the `mail` approval).
+    send_mail: str = "held"
+    #: CRON.md's `precheck`: run as its own task before the prompt, '' for none.
+    precheck: str = ""
+    #: CRON.md's `mail_posture`: '', 'correspondent' or 'owner' (`mail.job_posture`).
+    mail_posture: str = ""
     #: The zone ``cron_expression`` is read in; None follows the owner's live
     #: timezone (``cron_loader.job_timezone_name``).
     timezone: str | None = None
@@ -578,12 +594,22 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # `rooms.egress.record_unapproved`. No backfill: an older occurrence was
         # created needing approval.
         "egress_unapproved": "TEXT",
+        # A job's precheck phase and what it hands its prompt task. No backfill:
+        # no task before this column was either.
+        "job_phase": "TEXT NOT NULL DEFAULT ''",
+        "precheck_output": "TEXT",
+        "trigger_key": "TEXT",
+        "trigger_cursor": "TEXT",
     })
     # The same for a wake's spend, so the ledger outlives the task row.
     _add_columns(conn, "task_usage", {"assignment_id": "INTEGER"})
     # Backfilled once by `_migrate_assignment_home_room`, after the request
     # table's rebuilds.
     _add_columns(conn, "assignments", {"home_room": "TEXT"})
+
+    # The Gmail thread a fresh Gmail send started; NULL, on every older row,
+    # is a bot-box send.
+    _add_columns(conn, "email_own_sends", {"thread_key": "TEXT"})
 
     # Sent emails: carry the originating task's resolved Talk room so
     # thread-match follow-ups can deliver to the right channel without re-resolving.
@@ -633,6 +659,12 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         "reach": "TEXT NOT NULL DEFAULT 'private'",
         # CRON.md's `egress`: what a job asks its owner for. A request, never a grant.
         "egress_request": "TEXT",
+        # CRON.md's `send_mail`. 'held' is what every existing job already does.
+        "send_mail": "TEXT NOT NULL DEFAULT 'held'",
+        # CRON.md's `precheck`. '' is what every existing job already does.
+        "precheck": "TEXT NOT NULL DEFAULT ''",
+        # CRON.md's `mail_posture`. '' derives it, as every existing job would.
+        "mail_posture": "TEXT NOT NULL DEFAULT ''",
         # CRON.md's `timezone` (#976). No backfill: NULL follows the owner's
         # live timezone, which is what every existing row already means.
         "timezone": "TEXT",
@@ -1839,6 +1871,12 @@ def create_task(
     skill: str | None = None,
     skill_args: str | None = None,
     assignment_id: int | None = None,
+    # A scheduled job's precheck phase, and what a precheck hands its prompt task.
+    # Written only by `scheduler._create_scheduled_job_task`.
+    job_phase: str = "",
+    precheck_output: str | None = None,
+    trigger_key: str | None = None,
+    trigger_cursor: str | None = None,
     # None leaves the column's own default (3). An assignment wake passes 1:
     # the assignment's next wake is its retry.
     max_attempts: int | None = None,
@@ -1902,8 +1940,9 @@ def create_task(
             about_room_token, host_absent, declinable,
             heartbeat_silent, skip_log_channel, scheduled_job_id, briefing_name,
             queue, model, effort, brain, model_namespace, provider,
-            talk_delivery_token, skill, skill_args, assignment_id, incognito{extra_columns}
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{", ?" * len(extra_values)})
+            talk_delivery_token, skill, skill_args, assignment_id, incognito,
+            job_phase, precheck_output, trigger_key, trigger_cursor{extra_columns}
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{", ?" * len(extra_values)})
         RETURNING id
         """,
         (
@@ -1942,6 +1981,10 @@ def create_task(
             skill_args,
             assignment_id,
             1 if incognito else 0,
+            job_phase,
+            precheck_output,
+            trigger_key,
+            trigger_cursor,
             *extra_values,
         ),
     )
@@ -1966,7 +2009,7 @@ _TASK_COLUMNS = (
     "guest_participant_id, audience, about_room_token, host_absent, declinable, heartbeat_silent, skip_log_channel, scheduled_job_id, "
     "briefing_name, queue, confirmed_at, confirmed_claims, selected_skills, model, effort, model_used, "
     "brain, provider, model_namespace, talk_delivery_token, skill, skill_args, whatsapp_confirmation_request_id, "
-    "assignment_id, incognito"
+    "assignment_id, incognito, job_phase, precheck_output, trigger_key, trigger_cursor"
 )
 
 
@@ -2031,6 +2074,10 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         skill_args=row["skill_args"],
         assignment_id=row["assignment_id"],
         incognito=bool(row["incognito"]),
+        job_phase=row["job_phase"] or "",
+        precheck_output=row["precheck_output"],
+        trigger_key=row["trigger_key"],
+        trigger_cursor=row["trigger_cursor"],
     )
 
 
@@ -13704,7 +13751,7 @@ def get_enabled_scheduled_jobs(conn: sqlite3.Connection) -> list[ScheduledJob]:
                auto_disabled_at, disabled_at,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
-               timezone
+               send_mail, precheck, mail_posture, timezone
         FROM scheduled_jobs
         WHERE enabled = 1 AND auto_disabled_at IS NULL
         """
@@ -13723,7 +13770,7 @@ def get_user_scheduled_jobs(conn: sqlite3.Connection, user_id: str) -> list[Sche
                auto_disabled_at, disabled_at,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
-               timezone
+               send_mail, precheck, mail_posture, timezone
         FROM scheduled_jobs
         WHERE user_id = ?
         ORDER BY name
@@ -13771,6 +13818,9 @@ def _row_to_scheduled_job(row: sqlite3.Row) -> ScheduledJob:
         ),
         reach=row["reach"] if "reach" in row.keys() else "private",
         egress_request=row["egress_request"] if "egress_request" in row.keys() else None,
+        send_mail=row["send_mail"] if "send_mail" in row.keys() else "held",
+        precheck=(row["precheck"] or "") if "precheck" in row.keys() else "",
+        mail_posture=(row["mail_posture"] or "") if "mail_posture" in row.keys() else "",
         timezone=row["timezone"] if "timezone" in row.keys() else None,
     )
 
@@ -13784,6 +13834,16 @@ def set_scheduled_job_last_run(conn: sqlite3.Connection, job_id: int) -> None:
     conn.execute(
         "UPDATE scheduled_jobs SET last_run_at = strftime('%Y-%m-%d %H:%M:00', 'now') WHERE id = ?",
         (job_id,),
+    )
+
+
+def rewind_scheduled_job_last_run(conn: sqlite3.Connection, job_id: int, before: datetime) -> None:
+    """Set last_run_at to the minute before ``before`` (an aware instant), so the
+    slot at ``before`` comes due again: a precheck that left mail behind."""
+    stamp = (before - timedelta(minutes=1)).astimezone(timezone.utc)
+    conn.execute(
+        "UPDATE scheduled_jobs SET last_run_at = ? WHERE id = ?",
+        (stamp.strftime("%Y-%m-%d %H:%M:00"), job_id),
     )
 
 
@@ -13879,7 +13939,7 @@ def get_scheduled_job(conn: sqlite3.Connection, job_id: int) -> ScheduledJob | N
                auto_disabled_at, disabled_at,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
-               timezone
+               send_mail, precheck, mail_posture, timezone
         FROM scheduled_jobs
         WHERE id = ?
         """,
@@ -13892,7 +13952,9 @@ def get_scheduled_job(conn: sqlite3.Connection, job_id: int) -> ScheduledJob | N
 
 
 def delete_scheduled_job(conn: sqlite3.Connection, job_id: int) -> None:
-    """Delete a scheduled job from the database, with what its owner approved for it."""
+    """Delete a scheduled job from the database, with what its owner approved for it
+    and its `email watch` cursors."""
+    from istota.mail import watch
     from istota.rooms import egress
 
     row = conn.execute(
@@ -13901,6 +13963,7 @@ def delete_scheduled_job(conn: sqlite3.Connection, job_id: int) -> None:
     conn.execute("DELETE FROM scheduled_jobs WHERE id = ?", (job_id,))
     if row is not None:
         egress.forget_subject(conn, row[0], egress.cron_subject(row[1]))
+        watch.forget_job_cursors(conn, row[0], job_id)
 
 
 def enable_scheduled_job(conn: sqlite3.Connection, job_id: int) -> None:
@@ -13917,11 +13980,17 @@ def enable_scheduled_job(conn: sqlite3.Connection, job_id: int) -> None:
     `disabled_at` goes with them: it records that the user's disable verb was
     used, and a running job carrying that stamp would be a lie to whoever reads
     the column next.
+
+    A job that was off or suspended also loses its `email watch` cursors, so it
+    starts from now rather than answering what arrived while it was stopped.
     """
     from istota.briefings.group_migrate import publisher_retired
+    from istota.mail import watch
     job = get_scheduled_job(conn, job_id)
     if job and publisher_retired(conn, job.user_id, job.name):
         raise ValueError("publisher_retired")
+    if job and (not job.enabled or job.auto_disabled_at is not None):
+        watch.forget_job_cursors(conn, job.user_id, job.id)
     conn.execute(
         """
         UPDATE scheduled_jobs
@@ -13947,7 +14016,7 @@ def get_scheduled_job_by_name(
                auto_disabled_at, disabled_at,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
-               timezone
+               send_mail, precheck, mail_posture, timezone
         FROM scheduled_jobs
         WHERE user_id = ? AND name = ?
         """,

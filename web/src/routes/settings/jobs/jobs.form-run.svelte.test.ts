@@ -671,3 +671,75 @@ describe('timezone', () => {
     expect(api.createScheduledJob.mock.calls[0][0].timezone).toBe('America/New_York');
   });
 });
+
+describe('mail this job sends', () => {
+  it('holds by default and sends only a change', async () => {
+    open(FORM, [job()]);
+    expect(await select('Mail this job sends')).toHaveTextContent('Held for my approval');
+    expect(screen.getByText(/waits for you to approve it/)).toBeInTheDocument();
+    await pick('Mail this job sends', 'Follows my Sending mail setting');
+    expect(screen.getByText(/asks for your approval of its text/)).toBeInTheDocument();
+    await save();
+    expect(await sent()).toEqual({ send_mail: 'policy', revision: 'r1' });
+  });
+
+  it('a job that already follows the setting can go back to holding', async () => {
+    open(FORM, [job({ send_mail: 'policy' })]);
+    await pick('Mail this job sends', 'Held for my approval');
+    await save();
+    expect(await sent()).toEqual({ send_mail: 'held', revision: 'r1' });
+  });
+
+  it('a change asks whether to keep an approval, since the digest covers it', async () => {
+    open(FORM, [job({}, { network: network('open') })]);
+    await pick('Mail this job sends', 'Follows my Sending mail setting');
+    await save();
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(api.updateScheduledJob).not.toHaveBeenCalled();
+  });
+
+  it('a new job sends it only when it is not the default', async () => {
+    open(`${LIST}?job=new`, []);
+    await edit('Name', 'enquiries');
+    await edit('Schedule', '*/5 * * * *');
+    await edit('Prompt', 'Answer them.');
+    await pick('Mail this job sends', 'Follows my Sending mail setting');
+    await save();
+    await waitFor(() => expect(api.createScheduledJob).toHaveBeenCalled());
+    expect(api.createScheduledJob.mock.calls[0][0].send_mail).toBe('policy');
+  });
+});
+
+describe('how it answers mail', () => {
+  const WATCH = "istota-skill email watch --account gmail --to 'flat+*@example.com'";
+
+  it('is offered only beside a precheck', async () => {
+    open(FORM, [job()]);
+    await select('Mail this job sends');
+    expect(screen.queryByRole('button', { name: selectName('How it answers mail') })).toBeNull();
+  });
+
+  it('derives by default, says what each choice means and sends only a change', async () => {
+    open(FORM, [job({ precheck: WATCH, send_mail: 'policy' })]);
+    expect(await select('How it answers mail')).toHaveTextContent('Decided by the job');
+    await pick('How it answers mail', 'With my full context');
+    expect(screen.getByText(/full context loaded, including your memory/)).toBeInTheDocument();
+    await save();
+    expect(await sent()).toEqual({ mail_posture: 'owner', revision: 'r1' });
+  });
+
+  it('going back to the derived posture sends the empty value', async () => {
+    open(FORM, [job({ precheck: WATCH, mail_posture: 'owner' })]);
+    await pick('How it answers mail', 'Decided by the job');
+    await save();
+    expect(await sent()).toEqual({ mail_posture: '', revision: 'r1' });
+  });
+
+  it('a change asks whether to keep an approval, since the digest covers it', async () => {
+    open(FORM, [job({ precheck: WATCH }, { network: network('open') })]);
+    await pick('How it answers mail', 'As a correspondent');
+    await save();
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(api.updateScheduledJob).not.toHaveBeenCalled();
+  });
+});

@@ -302,6 +302,7 @@ PERSONAL_TABLES = (
     "email_sender_flags",
     "email_thread_grants",
     "email_own_sends",
+    "mail_job_sends",
     "workspace_pins",
     "group_briefing_preferences",
     "group_briefing_group_preferences",

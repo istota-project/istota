@@ -95,6 +95,8 @@ def run_confined_command(
         config.skills_dir, bundled_dir=config.bundled_skills_dir,
     )
     reach = _task_reach(config, None, task, skill_index)
+    if reach.refusal is not None:
+        raise RuntimeError(reach.refusal)
     withheld = reach.withheld
     if reach.public:
         refusal = public_posture_refusal(config)
@@ -139,6 +141,9 @@ def run_confined_command(
         egress_withheld=reach.egress_withheld,
         egress_subject=reach.egress_subject,
         egress_log=egress_log,
+        send_mail_policy=reach.send_mail_policy,
+        mail_trigger=reach.mail_trigger,
+        posture_gmail=reach.posture_gmail,
     )
 
     # An unattended shell, so a `git commit` from it refuses when a scan cannot run.

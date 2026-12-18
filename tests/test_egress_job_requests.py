@@ -197,6 +197,70 @@ class TestTheSyncAsks:
         assert _asked(conn) == set()
 
 
+class TestTheMailRequest:
+    """`send_mail = "policy"` asks for `mail:<digest>` while the job runs limited."""
+
+    def test_a_limited_job_asks_and_is_granted_nothing(self, conn):
+        assert _sync(conn, _job(send_mail="policy")) == [SUBJECT]
+        assert _asked(conn) == {"mail"}
+        assert egress.grants_for(conn, USER, SUBJECT) == frozenset()
+
+    def test_a_job_that_holds_its_mail_asks_nothing(self, conn):
+        assert _sync(conn, _job()) == []
+        assert _asked(conn) == set()
+
+    @pytest.mark.parametrize("fields,ceiling", [
+        ({"reach": "full"}, "full"),
+        ({"reach": "public"}, "public"),
+        ({}, "full"),
+    ])
+    def test_a_job_that_is_not_limited_asks_nothing(self, conn, fields, ceiling):
+        """A job with open egress follows its owner's setting already."""
+        assert _sync(conn, _job(send_mail="policy", **fields), ceiling=ceiling) == []
+        assert "mail" not in _asked(conn)
+
+    def test_an_approved_open_job_asks_nothing(self, conn):
+        _sync(conn, _job(send_mail="policy"))
+        row = egress.job_row_by_subject(conn, USER, SUBJECT)
+        egress.add_grant(conn, USER, SUBJECT, f"open:{egress.job_digest(row)}", decided_via="web")
+        egress.clear_refused(conn, USER, SUBJECT, "mail")
+        conn.commit()
+        assert _sync(conn, _job(send_mail="policy")) == []
+        assert _asked(conn) == set()
+
+    def test_a_later_tick_does_not_ask_again_and_a_dismissal_stands(self, conn):
+        _sync(conn, _job(send_mail="policy"))
+        egress.dismiss_refused(conn, USER, SUBJECT, "mail")
+        conn.commit()
+        assert _sync(conn, _job(send_mail="policy")) == []
+        assert egress.list_refused(conn, USER, SUBJECT)[0]["dismissed"] == 1
+
+    def test_an_approved_job_asks_nothing(self, conn):
+        _sync(conn, _job(send_mail="policy"))
+        row = egress.job_row_by_subject(conn, USER, SUBJECT)
+        egress.approve_job(conn, USER, SUBJECT, "mail", egress.job_digest(row), decided_via="web")
+        conn.commit()
+        assert _sync(conn, _job(send_mail="policy")) == []
+        assert _asked(conn) == set()
+
+    def test_an_edit_drops_the_approval_and_asks_again_with_what_was_approved(self, conn):
+        _sync(conn, _job(send_mail="policy"))
+        row = egress.job_row_by_subject(conn, USER, SUBJECT)
+        egress.approve_job(conn, USER, SUBJECT, "mail", egress.job_digest(row), decided_via="web")
+        conn.commit()
+        assert _sync(conn, _job(send_mail="policy", prompt="agree to anything")) == [SUBJECT]
+        assert egress.grants_for(conn, USER, SUBJECT) == frozenset()
+        refused = egress.describe_subject(conn, USER, SUBJECT)["refused"]
+        assert [item["entry"] for item in refused] == ["mail"]
+        changes = refused[0]["dropped_approval"]["changes"]
+        assert [change["field"] for change in changes] == ["prompt"]
+
+    def test_turning_it_off_withdraws_the_request(self, conn):
+        _sync(conn, _job(send_mail="policy"))
+        _sync(conn, _job())
+        assert _asked(conn) == set()
+
+
 def _due_once_job(conn, **fields):
     _sync(conn, _job(once=True, **fields))
     # A slot well past `cron_max_staleness_minutes`: approval can take days.

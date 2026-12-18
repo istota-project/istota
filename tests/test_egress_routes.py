@@ -753,6 +753,27 @@ class TestTheOperatorCli:
         assert "--digest" in capsys.readouterr().err
         assert _grants(config) == frozenset()
 
+    def test_mail_approves_the_digest_it_names_and_lists_it(self, config, capsys):  # noqa: F811
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, send_mail) "
+                "VALUES ('alice', 'digest', '0 9 * * *', 'answer them', 'policy')",
+            )
+            digest = egress.job_digest(egress.job_row_by_subject(conn, "alice", SUBJECT))
+            conn.commit()
+        cmd_egress(self._args(config, "grant", entry="mail", digest=digest))
+        assert _grants(config) == {f"mail:{digest}"}
+        capsys.readouterr()
+        cmd_egress(self._args(config, "list"))
+        out = capsys.readouterr().out
+        assert "send_mail:\n    policy" in out
+        assert "mail approved" in out
+
+    def test_a_job_that_holds_its_mail_lists_no_send_mail_line(self, config, capsys):  # noqa: F811
+        _job(config)
+        cmd_egress(self._args(config, "list"))
+        assert "send_mail" not in capsys.readouterr().out
+
     def test_a_stated_digest_must_match(self, config, capsys):  # noqa: F811
         _job(config)
         with pytest.raises(SystemExit):
@@ -864,3 +885,87 @@ class TestThePublishTargetIsShown:
             job = egress.describe_subject(conn, "alice", "cron:digest")["job"]
         assert job["publish_shared_kv"] == "ns/key"
         assert job["publish_shared_kv_trusted"] is True
+
+
+class TestLettingAJobSendMail:
+    """`POST /settings/network/mail`: the approval CRON.md's `send_mail = "policy"` asks for."""
+
+    def _mail_job(self, config):  # noqa: F811
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, send_mail) "
+                "VALUES ('alice', 'digest', '0 9 * * *', 'answer the enquiries', 'policy')",
+            )
+            egress.note_refused(conn, "alice", SUBJECT, "mail")
+            row = egress.job_row_by_subject(conn, "alice", SUBJECT)
+            conn.commit()
+            return egress.job_digest(row)
+
+    async def test_the_listing_shows_what_it_asks_and_the_users_setting(self, signed_client, config):  # noqa: F811
+        self._mail_job(config)
+        data = (await signed_client.get(JOBS)).json()
+        job = next(item for item in data["jobs"] if item["name"] == "digest")
+        assert job["definition"]["send_mail"] == "policy"
+        assert job["network"]["job"]["send_mail"] == "policy"
+        assert job["network"]["job"]["mail_approved"] is False
+        assert [row["entry"] for row in job["network"]["refused"]] == ["mail"]
+        assert data["sending_mail"] in ("off", "untrusted", "all")
+
+    async def test_approving_names_the_text_shown_and_settles_the_request(self, signed_client, config):  # noqa: F811
+        digest = self._mail_job(config)
+        response = await signed_client.post(
+            BASE + "/mail", json={"subject": SUBJECT, "digest": digest}, headers=ORIGIN,
+        )
+        assert response.status_code == 200, response.text
+        assert _grants(config) == {f"mail:{digest}"}
+        item = _subject(await _listing(signed_client))
+        assert item["job"]["mail_approved"] is True
+        assert item["refused"] == []
+        assert item["state"] == "limited"
+
+    async def test_a_moved_text_is_refused(self, signed_client, config):  # noqa: F811
+        self._mail_job(config)
+        response = await signed_client.post(
+            BASE + "/mail", json={"subject": SUBJECT, "digest": "0" * 64}, headers=ORIGIN,
+        )
+        assert response.status_code == 409
+        assert response.json()["error"] == "stale_job"
+        assert _grants(config) == frozenset()
+
+    async def test_a_job_that_holds_its_mail_is_refused(self, signed_client, config):  # noqa: F811
+        digest = _job(config)
+        response = await signed_client.post(
+            BASE + "/mail", json={"subject": SUBJECT, "digest": digest}, headers=ORIGIN,
+        )
+        assert response.status_code == 400
+        assert _grants(config) == frozenset()
+
+    async def test_it_cannot_come_in_as_an_entry(self, signed_client, config):  # noqa: F811
+        digest = self._mail_job(config)
+        response = await signed_client.post(
+            BASE + "/grants", json={"subject": SUBJECT, "entry": f"mail:{digest}"}, headers=ORIGIN,
+        )
+        assert response.status_code == 400
+        assert _grants(config) == frozenset()
+
+    async def test_removing_it_leaves_the_request_dismissed(self, signed_client, config):  # noqa: F811
+        digest = self._mail_job(config)
+        await signed_client.post(BASE + "/mail", json={"subject": SUBJECT, "digest": digest}, headers=ORIGIN)
+        response = await signed_client.post(
+            BASE + "/grants/remove", json={"subject": SUBJECT, "entry": f"mail:{digest}"},
+            headers=ORIGIN,
+        )
+        assert response.status_code == 200, response.text
+        assert _grants(config) == frozenset()
+        assert _subject(await _listing(signed_client))["refused"] == []
+
+    async def test_it_needs_an_origin_and_reaches_only_the_callers_job(self, signed_client, config):  # noqa: F811
+        digest = self._mail_job(config)
+        assert (await signed_client.post(
+            BASE + "/mail", json={"subject": SUBJECT, "digest": digest},
+        )).status_code == 403
+        response = await signed_client.post(
+            BASE + "/mail", json={"subject": "cron:someone-else", "digest": digest}, headers=ORIGIN,
+        )
+        assert response.status_code == 404
+        assert _grants(config) == frozenset()

@@ -162,6 +162,44 @@ class TestLimited:
         config = _config(tmp_path, floor="off")
         assert isinstance(_deliver(config, BOT), Sent)
 
+    def test_an_approved_job_follows_the_users_setting(self, tmp_path, smtp):
+        """`forced_all` is apart from `limited`: the policy follows the user's own."""
+        db.init_db(tmp_path / "test.db")
+        config = _config(tmp_path, floor="off")
+        assert isinstance(_deliver(config, TRUSTED, limited=True, forced_all=False), Sent)
+        config = _config(tmp_path, floor="untrusted")
+        held = _deliver(config, STRANGER, limited=True, forced_all=False)
+        assert isinstance(held, Held) and held.reason == HOLD_UNTRUSTED
+
+    @pytest.mark.parametrize("bot", [BOT, "bot+alice@example.com"])
+    def test_an_approved_job_may_still_never_mail_the_bot(self, tmp_path, smtp, bot):
+        db.init_db(tmp_path / "test.db")
+        config = _config(tmp_path, floor="off")
+        result = _deliver(config, bot, limited=True, forced_all=False)
+        assert isinstance(result, Refused) and result.reason == EGRESS_LIMITED_REASON
+        assert smtp == []
+
+    def test_forced_all_follows_limited_when_not_given(self, tmp_path, smtp):
+        db.init_db(tmp_path / "test.db")
+        config = _config(tmp_path, floor="off")
+        held = _deliver(config, TRUSTED, limited=True)
+        assert isinstance(held, Held) and held.reason == HOLD_ALL_MODE
+
+    def test_the_marker_lifts_the_forced_policy_only_beside_the_flag(self, config, monkeypatch):
+        from istota.lib.egress_log import SEND_MAIL_POLICY_VAR, mail_forced_all
+
+        monkeypatch.setenv(SEND_MAIL_POLICY_VAR, "1")
+        assert mail_forced_all() is False
+        assert effective_policy(config, USER) == "untrusted"
+        monkeypatch.setenv(EGRESS_LIMITED_VAR, "1")
+        assert mail_forced_all() is False
+        assert effective_policy(config, USER) == "untrusted"
+        monkeypatch.setenv(SEND_MAIL_POLICY_VAR, "yes")
+        assert mail_forced_all() is True
+        assert effective_policy(config, USER) == "all"
+        monkeypatch.delenv(SEND_MAIL_POLICY_VAR)
+        assert mail_forced_all() is True
+
     def test_the_argument_outranks_the_environment(self, config, monkeypatch):
         monkeypatch.setenv(EGRESS_LIMITED_VAR, "1")
         assert effective_policy(config, USER) == "all"
@@ -556,7 +594,7 @@ class TestTheGmailBackend:
         mail = OutboundMail(to=(STRANGER,), bcc=(TRUSTED,), subject="Lunch", body="Tuesday.",
                             gmail_thread_id="18c0beef01")
         result = self._deliver(config, mail)
-        assert result == Sent(GMAIL_STORED_ID, "18c0beef01", "saved")
+        assert result == Sent(GMAIL_STORED_ID, "18c0beef01", "saved", gmail_message_id="18c0sent01")
         upload, read_back = gmail["calls"]
         assert upload.headers["authorization"] == f"Bearer {GMAIL_TOKEN}"
         meta, message = _uploaded(upload)
@@ -626,6 +664,49 @@ class TestTheGmailBackend:
         assert gmail["calls"] == []
 
 
+def _own_send_rows(config):
+    with db.get_db(config.db_path) as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT task_id, message_id, address, thread_key FROM email_own_sends").fetchall()]
+
+
+class TestTheOwnSendRecord:
+    """What `deliver` records of a fresh send, which is all the replay believes:
+    on Gmail, the thread Gmail started for it."""
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        db.init_db(tmp_path / "test.db")
+        return _config(tmp_path, floor="outside_threads")
+
+    def test_a_fresh_gmail_send_records_the_thread_gmail_started(self, config, gmail):
+        task_id = _turn(config, f"Email {STRANGER} about Thursday")
+        result = deliver(config, user_id=USER, sender=_gmail_sender(),
+                         mail=OutboundMail(to=(STRANGER,), body="x"), origin="user",
+                         limited=False, task_id=task_id, fresh_send=True)
+        assert isinstance(result, Sent)
+        assert result.own_send_address == STRANGER
+        assert _own_send_rows(config) == [{
+            "task_id": task_id, "message_id": GMAIL_STORED_ID, "address": STRANGER,
+            "thread_key": "gmail:gmail:18c0beef01",
+        }]
+
+    def test_a_gmail_send_filed_in_an_existing_thread_records_nothing(self, config, gmail):
+        task_id = _turn(config, f"Email {STRANGER} about Thursday")
+        result = deliver(config, user_id=USER, sender=_gmail_sender(),
+                         mail=OutboundMail(to=(STRANGER,), body="x", gmail_thread_id="18c0beef01"),
+                         origin="user", limited=False, task_id=task_id, fresh_send=True)
+        assert result.own_send_address is None
+        assert _own_send_rows(config) == []
+
+    def test_a_bot_box_send_records_no_thread(self, config, smtp):
+        task_id = _turn(config, f"Email {STRANGER} about Thursday")
+        result = _deliver(config, STRANGER, task_id=task_id, fresh_send=True)
+        assert result.own_send_address == STRANGER
+        [row] = _own_send_rows(config)
+        assert row["thread_key"] is None
+
+
 class TestBuildMessage:
     def test_headers_body_and_recipients(self):
         mail = OutboundMail(
@@ -670,7 +751,7 @@ class TestReplySubject:
         assert reply_subject(subject) == expected
 
 
-class TestTaskIsLimited:
+class TestTaskMailLimits:
     """Read off the task's real reach, as the daemon's gate will."""
 
     @pytest.fixture
@@ -703,13 +784,32 @@ class TestTaskIsLimited:
             )
             conn.commit()
             task = db.get_task(conn, task_id)
-            assert send.task_is_limited(conn, loaded, task) is True
+            assert send.task_mail_limits(conn, loaded, task) == send.MailLimits(True, True)
+
+    def test_a_job_approved_to_send_mail_is_limited_and_not_forced(self, loaded):
+        with db.get_db(loaded.db_path) as conn:
+            job_id = conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, send_mail) "
+                "VALUES (?, 'enquiries', '0 9 * * *', 'Answer them.', 'policy')", (USER,),
+            ).lastrowid
+            row = egress.job_row_by_subject(conn, USER, "cron:enquiries")
+            egress.approve_job(
+                conn, USER, "cron:enquiries", "mail", egress.job_digest(row), decided_via="cli",
+            )
+            task_id = db.create_task(
+                conn, prompt="Answer them.", user_id=USER, source_type="scheduled",
+                scheduled_job_id=job_id,
+            )
+            conn.commit()
+            task = db.get_task(conn, task_id)
+            assert send.task_mail_limits(conn, loaded, task) == send.MailLimits(True, False)
 
     def test_control_an_attended_turn_is_not(self, loaded):
         with db.get_db(loaded.db_path) as conn:
             task_id = db.create_task(conn, prompt="Hi", user_id=USER, source_type="web")
             conn.commit()
-            assert send.task_is_limited(conn, loaded, db.get_task(conn, task_id)) is False
+            limits = send.task_mail_limits(conn, loaded, db.get_task(conn, task_id))
+            assert limits == send.MailLimits(False, False)
 
     @pytest.mark.parametrize("read", ["turn_author", "is_weak_turn", "_egress_for"])
     def test_a_read_that_fails_answers_limited(self, loaded, monkeypatch, read):
@@ -725,7 +825,8 @@ class TestTaskIsLimited:
         with db.get_db(loaded.db_path) as conn:
             task_id = db.create_task(conn, prompt="Hi", user_id=USER, source_type="web")
             conn.commit()
-            assert send.task_is_limited(conn, loaded, db.get_task(conn, task_id)) is True
+            limits = send.task_mail_limits(conn, loaded, db.get_task(conn, task_id))
+            assert limits == send.MailLimits(True, True)
 
     def test_a_database_that_will_not_open_answers_limited(self, loaded, monkeypatch):
         import sqlite3
@@ -735,7 +836,7 @@ class TestTaskIsLimited:
 
         task = db.Task(id=1, prompt="Hi", user_id=USER, source_type="web", status="running")
         monkeypatch.setattr(db, "get_db", fails)
-        assert send.task_is_limited(None, loaded, task) is True
+        assert send.task_mail_limits(None, loaded, task) == send.MailLimits(True, True)
 
 
 

@@ -23,6 +23,7 @@ from .workspace import text_files
 from .workspace.text_files import MemoryMdLocked
 from .workspace.writes import open_or_create_dirs as _open_or_create_dirs
 from istota.sandbox.host_paths import owner_path_parts
+from istota.mail.job_posture import CORRESPONDENT, MAIL_POSTURE_VALUES
 from .storage import (
     OWNER_FILE_MAX_BYTES,
     USER_CONFIG_READ_CAP_BYTES,
@@ -67,20 +68,18 @@ _KNOWN_EFFORT_VALUES = {"low", "medium", "high", "xhigh", "max"}
 # command-task and keeps the admin gate.
 _SKILL_CLI_NAME = "istota-skill"
 _SHELL_METACHARS = frozenset("|&;<>(){}*?$`\\\n")
+# A precheck's skill form is run as a quoted argv, never through the shell's
+# expansion, so the glob characters an `email watch` filter needs are literal there.
+_PRECHECK_GLOB_CHARS = frozenset("*?")
 
 
-def _parse_skill_command(command: str) -> tuple[str, str] | None:
-    """If ``command`` is a pure ``istota-skill <skill> [args...]`` invocation,
-    return ``(skill_name, skill_args_json)``. Otherwise ``None``.
-
-    "Pure" means: no shell metacharacters, ``istota-skill`` is the head
-    token (no env-var prefix like ``MONEY_USER=foo istota-skill ...``),
-    and the skill name is a plain identifier.
-    """
+def _skill_invocation(command: str, *, metachars: frozenset[str]) -> list[str] | None:
+    """``[skill_name, *args]`` for a pure ``istota-skill <skill> [args...]``
+    invocation, else ``None``."""
     command = command.strip()
     if not command:
         return None
-    if any(ch in command for ch in _SHELL_METACHARS):
+    if any(ch in command for ch in metachars):
         return None
     try:
         tokens = shlex.split(command)
@@ -91,8 +90,45 @@ def _parse_skill_command(command: str) -> tuple[str, str] | None:
     skill_name = tokens[1]
     if not skill_name or not all(c.isalnum() or c == "_" for c in skill_name):
         return None
-    args = tokens[2:]
-    return skill_name, json.dumps(args)
+    return tokens[1:]
+
+
+def _parse_skill_command(command: str) -> tuple[str, str] | None:
+    """If ``command`` is a pure ``istota-skill <skill> [args...]`` invocation,
+    return ``(skill_name, skill_args_json)``. Otherwise ``None``.
+
+    "Pure" means: no shell metacharacters, ``istota-skill`` is the head
+    token (no env-var prefix like ``MONEY_USER=foo istota-skill ...``),
+    and the skill name is a plain identifier.
+    """
+    tokens = _skill_invocation(command, metachars=_SHELL_METACHARS)
+    if tokens is None:
+        return None
+    return tokens[0], json.dumps(tokens[1:])
+
+
+def precheck_skill_argv(precheck: str) -> list[str] | None:
+    """The argv a precheck's skill form runs, ``["istota-skill", skill, *args]``,
+    or ``None`` for a shell precheck.
+
+    The `command:` rule with ``*`` and ``?`` allowed, because the scheduler runs
+    this argv quoted (`shlex.join`) and the shell never globs it. Anything else
+    the shell would read is still a shell precheck, which is an admin's.
+    """
+    tokens = _skill_invocation(precheck, metachars=_SHELL_METACHARS - _PRECHECK_GLOB_CHARS)
+    if tokens is None:
+        return None
+    return [_SKILL_CLI_NAME, *tokens]
+
+
+def _needs_admin(command: str, *, precheck: bool = False) -> bool:
+    """Whether running ``command`` as written needs an admin: anything but a pure
+    ``istota-skill`` invocation is arbitrary shell."""
+    if not command:
+        return False
+    if precheck:
+        return precheck_skill_argv(command) is None
+    return _parse_skill_command(command) is None
 
 
 def _resolve_job_dispatch(fj: "CronJob") -> tuple[str | None, str | None, str | None]:
@@ -113,18 +149,16 @@ def _resolve_job_dispatch(fj: "CronJob") -> tuple[str | None, str | None, str | 
 
 
 def fj_is_disallowed_command(job: "CronJob", is_admin: bool) -> bool:
-    """True if a CRON.md job is a non-admin command-type job.
+    """True if a CRON.md job runs shell its non-admin author may not run.
 
     Pure ``istota-skill <name> [args...]`` invocations are NOT
     command-type — they auto-promote to skill-tasks at sync time, which
     aren't admin-gated. Anything else with ``command:`` set requires
-    admin.
+    admin, and so does a ``precheck`` that is not that form.
     """
-    if not job.command:
+    if is_admin:
         return False
-    if _parse_skill_command(job.command) is not None:
-        return False
-    return not is_admin
+    return _needs_admin(job.command) or _needs_admin(job.precheck, precheck=True)
 
 
 def fj_brain_or_none(job: "CronJob", is_admin: bool) -> str | None:
@@ -494,6 +528,19 @@ class CronJob:
     # Hosts and `skill:` entries this job asks its owner for, in normal form. A
     # request and never a grant, like `reach`: it runs with what it has been given.
     egress: tuple[str, ...] = ()
+    # "held" or "policy". A request and never a grant: "policy" asks the owner to
+    # let this job's mail follow their Sending mail setting while it runs limited,
+    # and until they approve its exact text (`mail:<digest>`) every mail is held.
+    # `egress.SEND_MAIL_HELD`; the field above shadows the module name here.
+    send_mail: str = "held"
+    # A command run as its own task before the prompt: exit 0 runs the prompt with
+    # its output, exit 1 skips the run. Only beside `prompt`/`prompt_file`; anything
+    # but a pure `istota-skill` invocation is an admin's, like `command`.
+    precheck: str = ""
+    # How a job answering a connected account's mail runs: '' derives it,
+    # "correspondent" runs it restricted, "owner" as an ordinary job
+    # (`mail.job_posture`). Means nothing without a precheck.
+    mail_posture: str = ""
     # `skill:` entries the owner cannot approve today. Asks for nothing, and the file
     # keeps them, as it keeps a refused `model`.
     egress_kept: tuple[str, ...] = field(default=(), compare=False)
@@ -662,6 +709,48 @@ def _validate_reach(name: str, user_id: str, value, errors: list[str] | None = N
     if errors is not None:
         errors.append(f"Job '{name}': reach must be \"limited\", \"public\" or \"full\", got {shown}")
     return "limited"
+
+
+def _validate_send_mail(name: str, user_id: str, value, errors: list[str] | None = None) -> str:
+    """What a job's `send_mail` says. Anything but the two values holds, with an
+    error: a typo must not read as a request to send."""
+    if value is None:
+        return egress.SEND_MAIL_HELD
+    if isinstance(value, str) and value in egress.SEND_MAIL_VALUES:
+        return value
+    shown = repr(value[:80]) if isinstance(value, str) else type(value).__name__
+    logger.warning("Job '%s' (user %s): send_mail %s is not held or policy; holding its mail",
+                   name, user_id, shown)
+    if errors is not None:
+        errors.append(f"Job '{name}': send_mail must be \"held\" or \"policy\", got {shown}")
+    return egress.SEND_MAIL_HELD
+
+
+def _validate_mail_posture(
+    name: str, user_id: str, value, precheck: str, errors: list[str] | None = None,
+) -> str:
+    """What a job's `mail_posture` says. Anything else is unset, with an error,
+    which derives the posture rather than turning it off. `correspondent` without a
+    precheck has no trigger to bind to, so it is unset too."""
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str) or value not in MAIL_POSTURE_VALUES:
+        shown = repr(value[:80]) if isinstance(value, str) else type(value).__name__
+        logger.warning("Job '%s' (user %s): mail_posture %s is not correspondent or owner",
+                       name, user_id, shown)
+        if errors is not None:
+            errors.append(
+                f"Job '{name}': mail_posture must be \"correspondent\" or \"owner\", got {shown}"
+            )
+        return ""
+    if value == CORRESPONDENT and not precheck:
+        if errors is not None:
+            errors.append(
+                f"Job '{name}': mail_posture \"correspondent\" needs a precheck, "
+                "which is what binds it to one message"
+            )
+        return ""
+    return value
 
 
 def _validate_egress(
@@ -963,6 +1052,7 @@ def _parse_jobs(
         command = _str_field(name, user_id, "command", j.get("command", ""), errors)
         prompt_file = _str_field(
             name, user_id, "prompt_file", j.get("prompt_file", ""), errors)
+        precheck = _str_field(name, user_id, "precheck", j.get("precheck", ""), errors)
         if not name or not cron:
             logger.warning(
                 "Skipping incomplete job in CRON.md for %s: name=%r cron=%r",
@@ -1036,6 +1126,13 @@ def _parse_jobs(
                 name, user_id,
             )
             errors.append(f"Job '{name}': needs a prompt, a prompt_file or a command")
+            continue
+        if precheck and command:
+            logger.warning(
+                "Skipping job '%s' in CRON.md for %s: a precheck goes with a prompt, not a command",
+                name, user_id,
+            )
+            errors.append(f"Job '{name}': precheck goes with a prompt or prompt_file, not a command")
             continue
         model = _str_field(name, user_id, "model", j.get("model", ""), errors)
         effort = _str_field(name, user_id, "effort", j.get("effort", ""), errors)
@@ -1124,15 +1221,25 @@ def _parse_jobs(
                 j.get("publish_shared_kv_trusted", False), False, errors),
             reach=_validate_reach(name, user_id, j.get("reach"), errors),
             egress=declared,
+            send_mail=_validate_send_mail(name, user_id, j.get("send_mail"), errors),
+            precheck=precheck,
+            mail_posture=_validate_mail_posture(
+                name, user_id, j.get("mail_posture"), precheck, errors),
             egress_kept=egress_kept,
             model_refused=model_refused,
             model_split=model_split,
         )
         if config is not None and fj_is_disallowed_command(job, config.is_admin(user_id)):
-            errors.append(
-                f"Job '{name}': command jobs are admin-only; use a prompt, or "
-                "a plain `istota-skill <skill> ...` command"
-            )
+            if _needs_admin(command):
+                errors.append(
+                    f"Job '{name}': command jobs are admin-only; use a prompt, or "
+                    "a plain `istota-skill <skill> ...` command"
+                )
+            else:
+                errors.append(
+                    f"Job '{name}': a shell precheck is admin-only; use a plain "
+                    "`istota-skill <skill> ...` precheck"
+                )
         # A row is keyed on its name, so a second accepted entry would fail
         # the sync or overwrite the first (#1019). Checked here, at acceptance,
         # so a broken first copy does not take a fixed second copy with it.
@@ -1293,6 +1400,12 @@ def render_jobs_block(jobs: list[CronJob]) -> str:
             # `parse_entry`'s normal form holds nothing a basic string has to escape.
             quoted = ", ".join(f'"{entry}"' for entry in (*job.egress, *job.egress_kept))
             lines.append(f"egress = [{quoted}]")
+        if job.send_mail != egress.SEND_MAIL_HELD:
+            lines.append(_toml_string("send_mail", job.send_mail))
+        if job.precheck:
+            lines.append(_toml_string("precheck", job.precheck))
+        if job.mail_posture:
+            lines.append(_toml_string("mail_posture", job.mail_posture))
 
     if not lines:
         return ""
@@ -1541,6 +1654,9 @@ FILE_OWNED_COLUMNS = frozenset({
     "publish_shared_kv_trusted",
     "reach",
     "egress_request",
+    "send_mail",
+    "precheck",
+    "mail_posture",
 })
 
 #: Columns the daemon authors. The sync never writes one *from the file*, and
@@ -1597,6 +1713,7 @@ _SUSPENSION_CLEARING_COLUMNS = (
     "command",
     "skill",
     "skill_args",
+    "precheck",
 )
 
 
@@ -1650,6 +1767,9 @@ def _file_owned_values(
         "publish_shared_kv_trusted": 1 if fj.publish_shared_kv_trusted else 0,
         "reach": fj.reach or egress.REACH_UNSTATED,
         "egress_request": json.dumps(list(fj.egress)) if fj.egress else None,
+        "send_mail": fj.send_mail,
+        "precheck": fj.precheck,
+        "mail_posture": fj.mail_posture,
     }
 
 
@@ -1743,7 +1863,7 @@ def sync_cron_jobs_to_db(
             continue
         if fj_is_disallowed_command(fj, is_admin):
             logger.warning(
-                "Skipping CRON.md job '%s' for %s: command-type jobs are admin-only",
+                "Skipping CRON.md job '%s' for %s: a shell command or precheck is admin-only",
                 fj.name, user_id,
             )
             continue
@@ -1881,6 +2001,12 @@ def sync_cron_jobs_to_db(
                 set_parts.append("auto_disabled_at = NULL")
                 set_parts.append("consecutive_failures = 0")
                 set_parts.append("last_error = NULL")
+            if (file_values["enabled"] and not existing.enabled) or (
+                changed_dispatch and existing.auto_disabled_at
+            ):
+                # Back on after a stop: from now, not from the backlog.
+                from istota.mail import watch
+                watch.forget_job_cursors(conn, user_id, existing.id)
             set_clause = ", ".join(set_parts)
             values.append(existing.id)
             conn.execute(
@@ -2079,6 +2205,23 @@ def _sync_job_approvals(
             and (text_changed or request not in rows)
         ):
             ask.append(request)
+    # The mail request, apart from access: asked only while the job runs limited, where
+    # its mail would otherwise all be held. A job with open egress already follows the
+    # owner's setting, so there the request is moot and its row goes.
+    mail = egress.MAIL_REQUEST
+    asks_mail = (
+        fj.send_mail == egress.SEND_MAIL_POLICY
+        and runs_as == egress.REACH_LIMITED
+        and egress.job_state(grants, file_values) == egress.REACH_LIMITED
+    )
+    if not asks_mail:
+        if mail in ask:
+            ask.remove(mail)
+        egress.clear_refused(conn, user_id, subject, mail)
+    elif mail not in ask and f"{mail}:{digest}" not in grants:
+        rows = {row["entry"] for row in egress.list_refused(conn, user_id, subject)}
+        if text_changed or mail not in rows:
+            ask.append(mail)
     for entry in ask:
         egress.note_refused(conn, user_id, subject, entry, reopen=True)
         if entry in approved_old_text:
@@ -2186,6 +2329,9 @@ def _migrate_db_jobs_locked(conn, config, user_id: str, config_dir, overwrite: b
             publish_shared_kv_trusted=bool(j.publish_shared_kv_trusted),
             reach="" if j.reach == egress.REACH_UNSTATED else j.reach,
             egress=egress.declared_entries(j.egress_request),
+            send_mail=j.send_mail if j.send_mail in egress.SEND_MAIL_VALUES else egress.SEND_MAIL_HELD,
+            precheck=j.precheck or "",
+            mail_posture=j.mail_posture if j.mail_posture in MAIL_POSTURE_VALUES else "",
         ))
 
     if not _write_cron_md(config, user_id, file_jobs):
@@ -2873,6 +3019,18 @@ def validate_job_input(config, user_id: str, payload, stored: CronJob | None) ->
     _apply_model_and_effort(config, user_id, payload, job, stored)
     _apply_publish(config, user_id, payload, job, stored)
     _apply_egress(config, user_id, payload, job, stored)
+
+    job.send_mail = _form_text(payload, "send_mail", job.send_mail) or egress.SEND_MAIL_HELD
+    if job.send_mail not in egress.SEND_MAIL_VALUES:
+        raise JobFieldError("send_mail", "Mail a job sends is held, or follows your setting.")
+
+    job.mail_posture = _form_text(payload, "mail_posture", job.mail_posture)
+    if job.mail_posture not in MAIL_POSTURE_VALUES:
+        raise JobFieldError(
+            "mail_posture", "How a job answers mail is as a correspondent, or with your context.",
+        )
+    if job.mail_posture == CORRESPONDENT and not job.precheck:
+        raise JobFieldError("mail_posture", "Only a job with a precheck answers mail as a correspondent.")
     return job
 
 

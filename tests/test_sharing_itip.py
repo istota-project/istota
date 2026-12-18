@@ -373,7 +373,7 @@ class TestTheSendOnApply:
     def test_a_failed_reach_read_refuses_an_invitation_to_the_bots_address(
         self, config, monkeypatch, read_fails,
     ):
-        """`task_is_limited` answers limited when the grant read raises.
+        """`task_mail_limits` answers limited when the grant read raises.
 
         The apply's own calendar check is held open, so the failure reaches only
         the mail decision; the control sends the same invitation.

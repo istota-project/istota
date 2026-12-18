@@ -1737,17 +1737,21 @@ def cmd_egress(args):
                 if job and job["waiting"]:
                     print(f"  waiting {' '.join(item['waiting_on']) or job['reach']}")
                 if job:
-                    # What `grant ... open|public --digest` approves, spelled out (#985).
+                    # What `grant ... open|public|mail --digest` approves, spelled out (#985).
                     print(f"  digest {job['digest']}")
                     if job["hidden_characters"]:
                         print("  hidden characters, spelled out as \\u{...}")
                     for column in egress.SHOWN_COLUMNS:
-                        if job[column]:
+                        if job[column] and not (
+                            column == "send_mail" and job[column] == egress.SEND_MAIL_HELD
+                        ):
                             print(f"  {column}:")
                             for line in job[column].split("\n"):
                                 print(f"    {line}")
                     if job["publish_shared_kv_trusted"]:
                         print("  publish_shared_kv_trusted: true")
+                    if job["mail_approved"]:
+                        print("  mail approved")
                 for refused in item["refused"]:
                     print(f"  refused {refused['entry']} hits={refused['hits']}")
                     if refused["dropped_approval"]:
@@ -1775,7 +1779,7 @@ def cmd_egress(args):
                 print(json.dumps(egress.describe_subject(conn, args.user, args.subject)["job"], indent=2))
             else:
                 if args.digest:
-                    raise egress.EntryRefused("--digest pins only an open or public approval.")
+                    raise egress.EntryRefused("--digest pins only an open, public or mail approval.")
                 skills = None
                 if args.entry.startswith("skill:"):
                     from .skills._loader import load_skill_index
@@ -1786,7 +1790,8 @@ def cmd_egress(args):
                 parsed = egress.parse_entry(args.entry)
                 if parsed.kind in egress.JOB_REQUESTS:
                     raise egress.EntryRefused(
-                        "Name the kind alone, `open` or `public`, and pass --digest to pin the text.",
+                        "Name the kind alone, `open`, `public` or `mail`, and pass --digest "
+                        "to pin the text.",
                     )
                 egress.add_grant(
                     conn, args.user, args.subject, parsed.text, decided_via="cli", skill_index=skills,
@@ -6100,14 +6105,14 @@ def main():
     egress_list.add_argument("user")
     egress_list.add_argument("--json", action="store_true")
     egress_grant = egress_subparsers.add_parser(
-        "grant", help="Approve a host, skill:<name>, open or public", allow_abbrev=False,
+        "grant", help="Approve a host, skill:<name>, open, public or mail", allow_abbrev=False,
     )
     egress_grant.add_argument("user")
     egress_grant.add_argument("subject", help="cron:<job> or assignment:<id>")
     egress_grant.add_argument("entry")
     egress_grant.add_argument(
         "--digest",
-        help="Required for open or public: the digest `egress list` prints with the job's text",
+        help="Required for open, public or mail: the digest `egress list` prints with the job's text",
     )
     egress_revoke = egress_subparsers.add_parser("revoke", help="Remove an entry", allow_abbrev=False)
     egress_revoke.add_argument("user")

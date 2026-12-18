@@ -9,6 +9,9 @@ derive a grant from them: that would be the "Layer A" mistake
 ``outbound_policy`` warns about, where one stranger's mail authorized mailing
 them for good.
 
+A thread is a bot-box thread room's token, or on the Gmail account
+``gmail:gmail:<threadId>`` (:func:`gmail_thread_key`), Gmail's own thread id.
+
 A grant lapses after ``[email] thread_grant_idle_days`` with no mail from
 Istota to that address on that thread (0 never lapses). Only the bot's sends
 move the clock (``touch``), and a touch never revives a lapsed or revoked
@@ -44,6 +47,28 @@ class GrantView:
     last_used_at: str | None
     revoked_at: str | None
     live: bool
+
+
+#: The Gmail account's slug, the one connected account with server-assigned
+#: thread ids (`mail.accounts.RESERVED_SLUGS`).
+_GMAIL_ACCOUNT = "gmail"
+_GMAIL_KEY_PREFIX = f"gmail:{_GMAIL_ACCOUNT}:"
+
+
+def gmail_thread_key(thread_id: object) -> str | None:
+    """The grant key of a Gmail thread, or None when ``thread_id`` is not one."""
+    from istota.mail.gmail_api import GMAIL_ID
+
+    if not isinstance(thread_id, str) or not GMAIL_ID.fullmatch(thread_id):
+        return None
+    return _GMAIL_KEY_PREFIX + thread_id
+
+
+def is_gmail_thread_key(key: object) -> bool:
+    return (
+        isinstance(key, str) and key.startswith(_GMAIL_KEY_PREFIX)
+        and gmail_thread_key(key[len(_GMAIL_KEY_PREFIX):]) == key
+    )
 
 
 def address_key(address: str | None) -> str | None:
@@ -177,38 +202,84 @@ def verified_own_send(
     return expected
 
 
+def verified_gmail_own_send(
+    conn: sqlite3.Connection, config: Config, task, *, claimed: object,
+    thread_key: object, message_id: object,
+) -> str | None:
+    """The address a Gmail ``mail_grants`` entry may be granted, or None.
+
+    The Gmail counterpart of :func:`verified_own_send`, with the same
+    distrust of every argument but ``task``. The send seam must have recorded
+    this task's send of ``message_id`` with ``address`` and the Gmail thread
+    Gmail started for it, which it does only for a fresh send with no
+    threading headers and no thread of its own; worked out again from the
+    task row, the address must still be the claim; and the user must still
+    have Gmail connected. A disagreement is a WARNING naming the task.
+    """
+    from istota.mail.gmail_api import gmail_access
+
+    claimed_key = address_key(claimed) if isinstance(claimed, str) else None
+    recorded = _recorded_own_send_row(
+        conn, user_id=task.user_id, task_id=task.id, message_id=message_id,
+    )
+    if (
+        claimed_key is None or not is_gmail_thread_key(thread_key) or recorded is None
+        or recorded["address"] != claimed_key or recorded["thread_key"] != thread_key
+        or own_send_address(conn, config, task) != claimed_key
+        or gmail_access(conn, config, task.user_id) is None
+    ):
+        logger.warning(
+            "Task %s: the Gmail own_send entry is not one this task's send "
+            "recorded on a thread of its own; no grant written", task.id,
+        )
+        return None
+    return claimed_key
+
+
 def record_own_send(
     conn: sqlite3.Connection, *, user_id: str, task_id: int, message_id: str,
-    address: str, now: datetime | None = None,
+    address: str, thread_key: str | None = None, now: datetime | None = None,
 ) -> None:
     """Record that a fresh send for ``task_id`` went out as ``message_id`` and
     cleared ``address`` as the one the user named.
 
     Written by the send seam, host-side, once the mail has gone: the proof
-    :func:`verified_own_send` asks for, since the sent-mail file the replay
-    reads is the task's own.
+    :func:`verified_own_send` and :func:`verified_gmail_own_send` ask for,
+    since the files the replay reads are the task's own. ``thread_key`` is the
+    Gmail thread Gmail started for the send, None on the bot box.
     """
     key = address_key(address)
     if key is None or not message_id:
         raise ValueError("an own_send record needs an address and a Message-ID")
+    if thread_key is not None and not is_gmail_thread_key(thread_key):
+        raise ValueError("an own_send record's thread is a Gmail thread key")
     conn.execute(
         "INSERT OR IGNORE INTO email_own_sends "
-        "(user_id, task_id, message_id, address, sent_at) VALUES (?, ?, ?, ?, ?)",
-        (user_id, task_id, message_id, key, _stamp(now)),
+        "(user_id, task_id, message_id, address, thread_key, sent_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (user_id, task_id, message_id, key, thread_key, _stamp(now)),
     )
 
 
 def _recorded_own_send(
     conn: sqlite3.Connection, *, user_id: str, task_id: int, message_id: object,
 ) -> str | None:
+    row = _recorded_own_send_row(conn, user_id=user_id, task_id=task_id, message_id=message_id)
+    if row is None or row["thread_key"] is not None:
+        return None
+    return row["address"]
+
+
+def _recorded_own_send_row(
+    conn: sqlite3.Connection, *, user_id: str, task_id: int, message_id: object,
+):
     if not isinstance(message_id, str) or not message_id:
         return None
-    row = conn.execute(
-        "SELECT address FROM email_own_sends "
+    return conn.execute(
+        "SELECT address, thread_key FROM email_own_sends "
         "WHERE user_id = ? AND task_id = ? AND message_id = ?",
         (user_id, task_id, message_id),
     ).fetchone()
-    return row["address"] if row is not None else None
 
 
 #: A record is read by the replay minutes after the send, a confirmed re-run

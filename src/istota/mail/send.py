@@ -5,7 +5,9 @@ policy applies, and then holds the mail as an ``outbound_drafts`` row or hands
 it to a backend. Three origins:
 
 - ``user``: mail a task or a person composed. The bot-address refusal (on a
-  task limited to approved hosts) and ``recipients_require_hold`` run first.
+  task limited to approved hosts) and ``recipients_require_hold`` run first;
+  a limited task's policy is ``all`` unless its job is approved to send under
+  the user's setting (``forced_all``).
 - ``approved``: mail a human approved as it stands (a released draft). No gate.
 - ``system``: mail the system sends on its own account (sign-in links, group
   briefings, notifications). No gate, and one INFO line naming the caller, so
@@ -96,6 +98,8 @@ class Sent:
     #: The recipient the gate cleared as the one address the user named for
     #: this fresh send (`fresh_send`), folded; None otherwise.
     own_send_address: str | None = None
+    #: Gmail's id for the sent message; None off the gmail_api backend.
+    gmail_message_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -182,7 +186,11 @@ def _gmail_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent
         )
         message_id = _stored_message_id(token, answer.get("id"), ours, client)
     thread_id = answer.get("threadId")
-    return Sent(message_id, thread_id if isinstance(thread_id, str) else None, "saved")
+    gmail_id = answer.get("id")
+    return Sent(
+        message_id, thread_id if isinstance(thread_id, str) else None, "saved",
+        gmail_message_id=gmail_id if isinstance(gmail_id, str) else None,
+    )
 
 
 def _stored_message_id(token: str, gmail_id: object, ours: str, client) -> str:
@@ -224,6 +232,7 @@ def deliver(
     mail: OutboundMail,
     origin: Origin,
     limited: bool,
+    forced_all: bool | None = None,
     task_id: int | None = None,
     room_token: str | None = None,
     origin_target: str | None = None,
@@ -232,18 +241,22 @@ def deliver(
     on_hold: Literal["draft", "refuse"] = "draft",
     conn: "sqlite3.Connection | None" = None,
     system_caller: str | None = None,
+    job_task_id: int | None = None,
 ) -> Sent | Held | Refused:
     """Send ``mail``, hold it as a draft, or refuse it.
 
-    ``limited`` is whether the asking task may reach approved hosts only: the
-    policy is then ``all``, and mail to the bot's own address is refused.
+    ``limited`` is whether the asking task may reach approved hosts only: mail
+    to the bot's own address is then refused. ``forced_all`` is whether its
+    policy is ``all`` whatever the user chose: a limited task whose job is not
+    approved to send under the user's setting. None follows ``limited``, the
+    closed side, so a caller that does not say holds the mail.
     ``on_hold="refuse"`` answers a hold with ``Refused("held")`` and writes
     nothing. ``conn`` is used for the gate and the draft when given (and
     committed after a hold); otherwise one is opened, and only when the policy
     is not ``off``.
 
     ``thread_key`` names the thread the mail is sent on (a thread room's
-    token), or None. Under ``outside_threads`` the gate clears a recipient
+    token, or a Gmail thread's `thread_grants.gmail_thread_key`), or None. Under ``outside_threads`` the gate clears a recipient
     holding a live grant on it, and after a send every recipient's live grant
     there is refreshed, on a connection of its own (:func:`_touch_grants`).
 
@@ -252,8 +265,14 @@ def deliver(
     also clears the one untrusted address the user named in their own words
     (`thread_grants.own_send_address`). When it was a recipient of a mail with
     no threading headers, the send is recorded against the task and the
-    Message-ID (:func:`_record_own_send`) and ``Sent.own_send_address`` names
-    it, for the caller's record of the send.
+    Message-ID, and on Gmail the thread it started (:func:`_record_own_send`),
+    and ``Sent.own_send_address`` names it, for the caller's record of the send.
+
+    A Gmail send for a task of a scheduled job is recorded in ``mail_job_sends``
+    (:func:`_record_job_send`), which the correspondent posture's ``thread`` reads.
+    The task is ``job_task_id`` when given, else ``task_id``: the email CLI looks
+    the task context up only when the policy can hold, so it names the task
+    separately for this record.
 
     A backend's exception propagates unchanged.
     """
@@ -267,12 +286,15 @@ def deliver(
     if origin == "system" and not system_caller:
         raise ValueError("system mail must name its system_caller")
 
+    if forced_all is None:
+        forced_all = limited
     own_send = None
     if origin == "user":
         stopped, own_send = _gate(
             config, user_id=user_id, sender=sender, mail=mail, limited=limited,
-            task_id=task_id, room_token=room_token, origin_target=origin_target,
-            thread_key=thread_key, fresh_send=fresh_send, on_hold=on_hold, conn=conn,
+            forced_all=forced_all, task_id=task_id, room_token=room_token,
+            origin_target=origin_target, thread_key=thread_key, fresh_send=fresh_send,
+            on_hold=on_hold, conn=conn,
         )
         if stopped is not None:
             return stopped
@@ -283,37 +305,51 @@ def deliver(
         )
 
     sent = backend(config, sender, mail)
+    if sender.backend == "gmail_api":
+        _record_job_send(
+            config, user_id=user_id, sent=sent,
+            task_id=job_task_id if job_task_id is not None else task_id,
+        )
     if thread_key:
         _touch_grants(config, user_id=user_id, thread_key=thread_key, mail=mail)
     if (
         own_send is not None and own_send in _recipient_keys(mail)
         and not mail.in_reply_to and not mail.references
-        and _record_own_send(config, user_id=user_id, task_id=task_id,
-                             message_id=sent.message_id, address=own_send)
+        and _record_own_send(config, user_id=user_id, task_id=task_id, sender=sender,
+                             mail=mail, sent=sent, address=own_send)
     ):
         sent = replace(sent, own_send_address=own_send)
     return sent
 
 
 def _record_own_send(
-    config: "Config", *, user_id: str, task_id: int, message_id: str, address: str,
+    config: "Config", *, user_id: str, task_id: int, sender: Sender,
+    mail: OutboundMail, sent: Sent, address: str,
 ) -> bool:
     """Record that this fresh send cleared ``address`` as the one the user named.
 
     The sent-mail replay grants `own_send` only on this record
-    (`thread_grants.verified_own_send`), never on the task's own file. The
-    mail has gone, so nothing here may raise: a record that could not be
+    (`thread_grants.verified_own_send`), never on the task's own file. On
+    Gmail the record names the thread Gmail started for the send, which is
+    where the `mail_grants` replay grants it; a Gmail send filed in a thread
+    of its own choosing, or one Gmail named no thread for, is not recorded.
+    The mail has gone, so nothing here may raise: a record that could not be
     written is False, and the send then claims no address, which fails toward
     a hold on the reply.
     """
     from istota import db
     from istota.mail import thread_grants
 
+    thread_key = None
+    if sender.backend == "gmail_api":
+        thread_key = thread_grants.gmail_thread_key(sent.gmail_thread_id)
+        if mail.gmail_thread_id or thread_key is None:
+            return False
     try:
         with db.get_db(config.db_path) as conn:
             thread_grants.record_own_send(
-                conn, user_id=user_id, task_id=task_id, message_id=message_id,
-                address=address,
+                conn, user_id=user_id, task_id=task_id, message_id=sent.message_id,
+                address=address, thread_key=thread_key,
             )
         return True
     except Exception as e:  # noqa: BLE001 — see the docstring
@@ -322,6 +358,35 @@ def _record_own_send(
             "recipient (%s); no thread grant will follow", user_id, type(e).__name__,
         )
         return False
+
+
+def _record_job_send(config: "Config", *, user_id: str, task_id: int | None, sent: Sent) -> None:
+    """Record a Gmail send made for a task of ``user_id``'s scheduled job.
+
+    The task row decides: one of another user, or with no job, records nothing.
+    The mail has gone, so nothing here may raise; a missed record hides the
+    job's own reply from its next `thread`, which shows less, never more.
+    """
+    if task_id is None or not sent.gmail_thread_id or not sent.gmail_message_id:
+        return
+    from istota import db
+    from istota.mail import job_posture
+
+    try:
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, task_id)
+            if task is None or task.user_id != user_id or task.scheduled_job_id is None:
+                return
+            job_posture.record_job_send(
+                conn, user_id=user_id, scheduled_job_id=task.scheduled_job_id,
+                account="gmail", gmail_thread_id=sent.gmail_thread_id,
+                gmail_message_id=sent.gmail_message_id,
+            )
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning(
+            "mail.send: sent for user %s, but could not record the job's send (%s)",
+            user_id, type(e).__name__,
+        )
 
 
 def _recipient_keys(mail: OutboundMail) -> set[str]:
@@ -365,6 +430,7 @@ def _gate(
     sender: Sender,
     mail: OutboundMail,
     limited: bool,
+    forced_all: bool,
     task_id: int | None,
     room_token: str | None,
     origin_target: str | None,
@@ -393,7 +459,7 @@ def _gate(
 
     # Resolved before any connection is opened, so `off` costs no database.
     try:
-        policy = effective_policy(config, user_id, limited=limited)
+        policy = effective_policy(config, user_id, limited=forced_all)
     except Exception as e:  # noqa: BLE001 — a policy we can't resolve is not "off"
         logger.warning(
             "mail.send: refusing for user %s backend=%s: the policy could not "
@@ -406,7 +472,7 @@ def _gate(
     wants_own_send = fresh_send and task_id is not None and policy == "outside_threads"
     kwargs = dict(
         user_id=user_id, sender=sender, mail=mail, entries=entries,
-        limited=limited, task_id=task_id, room_token=room_token,
+        forced_all=forced_all, task_id=task_id, room_token=room_token,
         origin_target=origin_target, thread_key=thread_key, on_hold=on_hold,
     )
 
@@ -471,7 +537,7 @@ def _check_and_hold(
     sender: Sender,
     mail: OutboundMail,
     entries: list[str],
-    limited: bool,
+    forced_all: bool,
     task_id: int | None,
     room_token: str | None,
     origin_target: str | None,
@@ -484,7 +550,7 @@ def _check_and_hold(
     from istota.notifications.resolvers import outbound_draft as draft_source
 
     reason = recipients_require_hold(
-        config, conn, user_id, entries, limited=limited, thread_key=thread_key,
+        config, conn, user_id, entries, limited=forced_all, thread_key=thread_key,
         own_send_address=own_send_address,
     )
     if reason is None:
@@ -498,7 +564,7 @@ def _check_and_hold(
         e for e in entries
         if isinstance(e, str)
         and recipients_require_hold(
-            config, conn, user_id, [e], limited=limited, thread_key=thread_key,
+            config, conn, user_id, [e], limited=forced_all, thread_key=thread_key,
             own_send_address=own_send_address,
         )
     )
@@ -588,17 +654,29 @@ def _unholdable_attachments(config: "Config", user_id: str, paths: list[str]) ->
     return [p for p in paths if not path_under_roots(Path(p).resolve(), roots)]
 
 
-def task_is_limited(conn: "sqlite3.Connection | None", config: "Config", task: "Task") -> bool:
-    """Whether ``task``'s reach is limited to approved hosts.
+@dataclass(frozen=True)
+class MailLimits:
+    """``deliver``'s two inputs from a task's reach: ``limited`` for the
+    bot-address refusal, ``forced_all`` for the policy."""
 
-    The daemon's answer to what ``ISTOTA_EGRESS_LIMITED`` tells a skill CLI:
-    the same reach (`rooms.scopes.reach_for_task`), read for the task at hand.
+    limited: bool
+    forced_all: bool
 
-    Any failure answers True, since limited is this decision's closed side.
-    `executor._task_reach` and the strict-less `reach_for_task` narrow a failed
-    read to a guest's reach, which carries no ``egress_hosts`` and so would
-    read as unlimited here: a limited job's mail would follow the user's
-    policy and the bot address would not be refused.
+
+def task_mail_limits(
+    conn: "sqlite3.Connection | None", config: "Config", task: "Task",
+) -> MailLimits:
+    """What ``ISTOTA_EGRESS_LIMITED`` and ``ISTOTA_SEND_MAIL_POLICY`` tell a
+    skill CLI, answered by the daemon from the same reach
+    (`rooms.scopes.reach_for_task`) for the task at hand: limited to approved
+    hosts, and whether its job's owner approved its text to send under their
+    setting (`Reach.send_mail_policy`).
+
+    Any failure answers both True, the closed side. `executor._task_reach` and
+    the strict-less `reach_for_task` narrow a failed read to a guest's reach,
+    which carries no ``egress_hosts`` and so would read as unlimited here: a
+    limited job's mail would follow the user's policy and the bot address would
+    not be refused.
     """
     from istota import db
     from istota.mail.support import own_addresses
@@ -618,5 +696,6 @@ def task_is_limited(conn: "sqlite3.Connection | None", config: "Config", task: "
             "Could not read task %s's reach, treating its mail as limited: %s",
             task.id, type(exc).__name__,
         )
-        return True
-    return reach.egress_hosts is not None
+        return MailLimits(limited=True, forced_all=True)
+    limited = reach.egress_hosts is not None
+    return MailLimits(limited=limited, forced_all=limited and not reach.send_mail_policy)
