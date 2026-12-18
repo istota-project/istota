@@ -38,6 +38,7 @@ from istota.sandbox.host_paths import (
     write_resolved,
 )
 from istota.sandbox import credential_shim
+from istota.mail.send import OutboundMail
 from istota.skills._cli import error_envelope, fail, parse_and_resolve, run_skill_cli
 from istota.skills._credref import SecretValue
 from istota.skills._hostpath import EGRESS, WRITE, host_path
@@ -1187,34 +1188,84 @@ def send_email(
         raise ValueError("config is required")
 
     from_address = from_addr or config.bot_email
-    domain = from_address.split("@")[-1] if "@" in from_address else "localhost"
-
-    message_id = message_id or _generate_message_id(domain)
-    msg = EmailMessage()
-    msg["To"] = to
-    if cc:
-        msg["Cc"] = ", ".join(cc) if isinstance(cc, (list, tuple)) else cc
-    msg["Subject"] = _sanitize_header(subject)
-    msg["From"] = _from_header(from_address, from_name)
-    msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = message_id
-    if reply_to:
-        msg["Reply-To"] = _sanitize_header(reply_to)
-    if in_reply_to:
-        msg["In-Reply-To"] = _sanitize_header(in_reply_to)
-    if references:
-        msg["References"] = _sanitize_header(references)
-    elif in_reply_to:
-        msg["References"] = _sanitize_header(in_reply_to)
-    _set_body(msg, body, content_type=content_type, html_body=html_body, calendar=calendar)
-    if attachments:
-        _attach_files(msg, attachments)
-
-    recipients = _recipients(to, cc, bcc)
+    mail = OutboundMail(
+        to=(to,),
+        cc=_as_tuple(cc),
+        bcc=_as_tuple(bcc),
+        subject=subject,
+        body=body,
+        html=content_type == "html",
+        html_body=html_body,
+        attachments=tuple(Path(a) for a in attachments or ()),
+        reply_to=reply_to,
+        in_reply_to=in_reply_to,
+        references=references,
+        message_id=message_id,
+        calendar=calendar,
+    )
+    msg, recipients = build_message(
+        mail, from_addr=from_address, from_name=from_name,
+        domain=_address_domain(from_address),
+    )
     sent_copy = _send_smtp(msg, config, recipients=recipients, sent_folder=sent_folder)
     if outcome is not None:
         outcome["sent_copy"] = sent_copy
-    return message_id
+    return str(msg["Message-ID"])
+
+
+def _as_tuple(value) -> tuple[str, ...]:
+    """A string or a list of addresses as a tuple; nothing as ``()``."""
+    if not value:
+        return ()
+    if isinstance(value, (list, tuple)):
+        return tuple(value)
+    return (value,)
+
+
+def _address_domain(address: str) -> str:
+    """The domain a Message-ID is minted under."""
+    return address.split("@")[-1] if "@" in address else "localhost"
+
+
+def build_message(
+    mail: OutboundMail,
+    *,
+    from_addr: str,
+    from_name: str = "",
+    domain: str,
+    keep_bcc: bool = False,
+) -> tuple[EmailMessage, list[str]]:
+    """The RFC 822 message for ``mail`` and its envelope recipients.
+
+    A fresh Message-ID under ``domain`` unless ``mail.message_id`` fixes one.
+    The Bcc header is set only with ``keep_bcc``, for a backend that removes it
+    itself; the SMTP backend never transmits it and carries Bcc in the envelope.
+    """
+    msg = EmailMessage()
+    msg["To"] = ", ".join(mail.to)
+    if mail.cc:
+        msg["Cc"] = ", ".join(mail.cc)
+    if keep_bcc and mail.bcc:
+        msg["Bcc"] = ", ".join(mail.bcc)
+    msg["Subject"] = _sanitize_header(mail.subject)
+    msg["From"] = _from_header(from_addr, from_name)
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = mail.message_id or _generate_message_id(domain)
+    if mail.reply_to:
+        msg["Reply-To"] = _sanitize_header(mail.reply_to)
+    if mail.in_reply_to:
+        msg["In-Reply-To"] = _sanitize_header(mail.in_reply_to)
+    if mail.references:
+        msg["References"] = _sanitize_header(mail.references)
+    elif mail.in_reply_to:
+        msg["References"] = _sanitize_header(mail.in_reply_to)
+    _set_body(
+        msg, mail.body, content_type="html" if mail.html else "plain",
+        html_body=mail.html_body, calendar=mail.calendar,
+    )
+    if mail.attachments:
+        _attach_files(msg, [str(a) for a in mail.attachments])
+    return msg, _recipients(list(mail.to), list(mail.cc), list(mail.bcc))
 
 
 def _from_header(address: str, name: str = "") -> str:
@@ -1276,38 +1327,23 @@ def reply_to_email(
     if config is None:
         raise ValueError("config is required")
 
-    # Build reply subject
-    reply_subject = subject
-    if not reply_subject.lower().startswith("re:"):
-        reply_subject = f"Re: {reply_subject}"
-    reply_subject = _sanitize_header(reply_subject)
-
     from_address = from_addr or config.bot_email
-    domain = from_address.split("@")[-1] if "@" in from_address else "localhost"
-
-    message_id = _generate_message_id(domain)
-    msg = EmailMessage()
-    msg["To"] = to_addr
-    if cc:
-        msg["Cc"] = ", ".join(cc)
-    msg["Subject"] = reply_subject
-    msg["From"] = _from_header(from_address, from_name)
-    msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = message_id
-
-    # Threading headers (sanitize to strip folded newlines from original email)
-    if in_reply_to:
-        msg["In-Reply-To"] = _sanitize_header(in_reply_to)
-    if references:
-        msg["References"] = _sanitize_header(references)
-    elif in_reply_to:
-        # If no references but we have in_reply_to, use that as references
-        msg["References"] = _sanitize_header(in_reply_to)
-
-    _set_body(msg, body, content_type=content_type, html_body=html_body)
-
-    _send_smtp(msg, config, sent_folder=sent_folder)
-    return message_id
+    mail = OutboundMail(
+        to=(to_addr,),
+        cc=tuple(cc or ()),
+        subject=reply_subject(subject),
+        body=body,
+        html=content_type == "html",
+        html_body=html_body,
+        in_reply_to=in_reply_to,
+        references=references,
+    )
+    msg, recipients = build_message(
+        mail, from_addr=from_address, from_name=from_name,
+        domain=_address_domain(from_address),
+    )
+    _send_smtp(msg, config, recipients=recipients, sent_folder=sent_folder)
+    return str(msg["Message-ID"])
 
 
 # Socket timeout for SMTP. Without one the constructors inherit the global
@@ -3124,11 +3160,12 @@ def _read_body(args) -> str:
     return body
 
 
-def _reply_subject(subject: str) -> str:
-    reply_subject = subject or ""
-    if not reply_subject.lower().startswith("re:"):
-        reply_subject = f"Re: {reply_subject}"
-    return _sanitize_header(reply_subject)
+def reply_subject(subject: str) -> str:
+    """The subject of a reply: ``Re:`` added once, never twice."""
+    subject = subject or ""
+    if not subject.lower().startswith("re:"):
+        subject = f"Re: {subject}"
+    return _sanitize_header(subject)
 
 
 # --- Outbound approval gate -----------------------------------------------
@@ -3608,7 +3645,7 @@ def cmd_reply(args):
             exclude.add(bare)
             cc.append(addr)
 
-    subject = _reply_subject(orig.subject)
+    subject = reply_subject(orig.subject)
     references = orig.references or ""
     if orig.message_id:
         references = (references + " " + orig.message_id).strip()
