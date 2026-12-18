@@ -272,8 +272,23 @@ class TestAuthCardKeyboardDismiss:
             assert outcome["blurred"] is False, name
 
 
+ERROR_PAGE = "/istota/auth/error?reason="
+
+
+async def _refused_to(client, resp, reason):
+    """A callback failure: a 302 to the signed-out error page with ``reason``, and no session."""
+    assert resp.status_code == 302
+    assert resp.headers["location"] == ERROR_PAGE + reason
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert (await client.get("/istota/api/me")).status_code == 401
+
+
 @_needs_web_deps
 class TestCallbackRoute:
+    """Every failure ends on the signed-out error page (`routes/(public)/auth/error`)
+    with a fixed code, so a monitor sees 302 then 200 where it saw 400, 403 or 502."""
+
     async def test_callback_valid_user_sets_session(self, client, app):
         import istota.webui.app as mod
 
@@ -285,8 +300,9 @@ class TestCallbackRoute:
         assert resp.status_code == 302
         assert resp.headers["location"] == "/istota/"
         assert any("istota_session" in c for c in resp.headers.get_list("set-cookie"))
+        assert (await client.get("/istota/api/me")).status_code == 200
 
-    async def test_callback_unknown_user_returns_403(self, client, app):
+    async def test_callback_unknown_user_is_sent_to_the_error_page(self, client, app):
         import istota.webui.app as mod
 
         mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={
@@ -294,7 +310,8 @@ class TestCallbackRoute:
         })
 
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 403
+        await _refused_to(client, resp, "user_not_configured")
+        assert "unknown_person" not in resp.headers["location"]
 
     async def test_callback_falls_back_to_ocs_userinfo(self, client, app, monkeypatch):
         """When NC's OAuth2 token response omits ``user_id`` (older NC or
@@ -310,9 +327,25 @@ class TestCallbackRoute:
 
         resp = await client.get("/istota/callback", follow_redirects=False)
         assert resp.status_code == 302
+        assert resp.headers["location"] == "/istota/"
         mod._nc_oauth2_userinfo.assert_called_once()
 
-    async def test_callback_state_mismatch_returns_400_not_500(self, client, app):
+    async def test_callback_userinfo_failure_is_sent_to_the_error_page(
+        self, client, app, monkeypatch, caplog,
+    ):
+        """The plain-text "identity verification failed" (502) became a code."""
+        import istota.webui.app as mod
+
+        mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"access_token": "abc"})
+        monkeypatch.setattr(mod, "_nc_oauth2_userinfo", AsyncMock(
+            side_effect=RuntimeError("upstream said <script>x</script>")))
+
+        with caplog.at_level("WARNING", logger="istota.webui.app"):
+            resp = await client.get("/istota/callback", follow_redirects=False)
+        await _refused_to(client, resp, "identity_unverified")
+        assert "OAuth2 userinfo fetch failed" in caplog.text
+
+    async def test_callback_state_mismatch_is_sent_to_the_error_page(self, client, app, caplog):
         """A failed state check is a recoverable client-side condition, not a
         server fault.
 
@@ -321,7 +354,7 @@ class TestCallbackRoute:
         bookmarked or re-submitted callback URL, or an embedded WebView handing
         the authorize hop to the system browser (a separate cookie jar). Left
         unhandled it surfaces as a bare 500 with a traceback, which says
-        nothing about how to recover.
+        nothing about how to recover; the error page offers a sign-in again.
         """
         import istota.webui.app as mod
         from authlib.integrations.base_client.errors import MismatchingStateError
@@ -330,12 +363,12 @@ class TestCallbackRoute:
             side_effect=MismatchingStateError()
         )
 
-        resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 400
-        # The user must be told how to get out of it.
-        assert "/istota/login" in resp.text
+        with caplog.at_level("WARNING", logger="istota.webui.app"):
+            resp = await client.get("/istota/callback", follow_redirects=False)
+        await _refused_to(client, resp, "sign_in_expired")
+        assert "OAuth2 callback state mismatch" in caplog.text
 
-    async def test_callback_provider_error_returns_400(self, client, app):
+    async def test_callback_provider_error_is_sent_to_the_error_page(self, client, app):
         """The provider declining (e.g. the user cancels consent) comes back as
         an OAuthError too, and is equally not a server fault."""
         import istota.webui.app as mod
@@ -346,12 +379,11 @@ class TestCallbackRoute:
         )
 
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 400
+        await _refused_to(client, resp, "sign_in_declined")
 
-    async def test_callback_token_exchange_failure_returns_502(self, client, app):
-        """A token-endpoint failure is an upstream problem, so it must stay
-        distinguishable from the 400s above rather than collapsing into one
-        generic error — 502 matches what the userinfo fallback already returns."""
+    async def test_callback_token_exchange_failure_is_sent_to_the_error_page(self, client, app):
+        """A token-endpoint failure is an upstream problem, so it keeps a code of
+        its own rather than collapsing into the declined one."""
         import istota.webui.app as mod
 
         mod._oauth.nextcloud.authorize_access_token = AsyncMock(
@@ -359,11 +391,11 @@ class TestCallbackRoute:
         )
 
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 502
+        await _refused_to(client, resp, "sign_in_unavailable")
 
     async def test_callback_failure_does_not_leak_exception_text(self, client, app):
-        """Whatever the provider put in the error, it is attacker-influenceable
-        and reflected into a browser response, so it must not be echoed."""
+        """Whatever the provider put in the error, it is attacker-influenceable,
+        so neither the address nor the body carries it."""
         import istota.webui.app as mod
         from authlib.integrations.base_client.errors import OAuthError
 
@@ -372,10 +404,19 @@ class TestCallbackRoute:
         )
 
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 400
-        # Not `"<script>" not in ...`: the page carries its own inline theme
-        # script, so only the payload itself is evidence of reflection.
+        await _refused_to(client, resp, "sign_in_declined")
+        assert "alert(1)" not in resp.headers["location"]
         assert "alert(1)" not in resp.text
+
+    async def test_the_old_card_renderer_has_no_route_left(self):
+        """`_render_login_error_page` stays only for the version walk, which Stage 8 replaces."""
+        from istota.webui import app as web_app
+        from tests.support.drift import source_of
+
+        source = source_of(web_app.callback)
+        assert "_render_login_error_page" not in source
+        assert "_login_error" not in source
+        assert "HTMLResponse" not in source
 
 
 @_needs_web_deps

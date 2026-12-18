@@ -1007,12 +1007,16 @@ class TestTheLoginPageMark:
             conn.execute("DROP TABLE bot_avatar")
         assert await _mark(client) is None
 
-    async def test_the_error_card_carries_the_same_mark(self, client, db_path):
+    async def test_the_error_page_carries_the_same_mark(self, client, db_path):
+        # A failed callback lands on the signed-out error page, whose context
+        # call (no page name) hands out the same mark as the sign-in page's.
         import istota.webui.app as mod
         image, _ = _seed_bot_icon(db_path)
         mod._oauth.nextcloud.authorize_access_token = AsyncMock(
             side_effect=RuntimeError("boom"),
         )
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code >= 400
-        assert base64.b64encode(image).decode("ascii") in resp.text
+        assert resp.headers["location"] == "/istota/auth/error?reason=sign_in_unavailable"
+        context = await client.get(CONTEXT)
+        assert base64.b64encode(image).decode("ascii") in context.json()["mark"]
+        assert context.json()["mark"] == await _mark(client)

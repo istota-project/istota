@@ -2072,7 +2072,9 @@ def _google_oauth_ready() -> bool:
 
 
 def _public_error_redirect(reason: str) -> RedirectResponse:
-    return RedirectResponse(url=f"{_PUBLIC_ERROR_PATH}?reason={reason}", status_code=302)
+    """A callback failure sent to the error page as a fixed code, never the provider's text."""
+    return RedirectResponse(url=f"{_PUBLIC_ERROR_PATH}?reason={reason}", status_code=302,
+                            headers=_AUTH_PAGE_HEADERS)
 
 
 def _spend_google_link(token: object, outcome: str):
@@ -2957,26 +2959,12 @@ async def reconnect(request: Request):
 
 @auth_router.get("/callback")
 async def callback(request: Request):
+    """Nextcloud's OAuth return. A refused sign-in ends on the signed-out error
+    page with a fixed ``reason`` (`_public_error_redirect`), which the page words."""
     if not _config.web.has_method("nextcloud"):
         raise HTTPException(status_code=404)
     if _oauth is None or not hasattr(_oauth, "nextcloud"):
         return Response("Auth not configured", status_code=500)
-
-    _bot_name = _config.bot_name if _config else "Istota"
-
-    async def _login_error(status: int, headline: str, detail: str) -> HTMLResponse:
-        # `async` so the mark's one indexed read stays off the event loop, the
-        # same way the login page resolves it. The card is the login card, so
-        # the two must not diverge on what they render at the top.
-        mark = await asyncio.get_running_loop().run_in_executor(
-            _login_mark_executor, _login_page_mark,
-        )
-        return HTMLResponse(
-            _render_login_error_page(
-                _bot_name, headline, detail, mark, sheet=_in_app_sheet(request),
-            ),
-            status_code=status, headers=_AUTH_PAGE_HEADERS,
-        )
 
     # A failure here is not a server fault and must not surface as a bare 500.
     # The common causes are all recoverable by starting again: the session
@@ -2991,29 +2979,16 @@ async def callback(request: Request):
             "OAuth2 callback state mismatch — session cookie missing or stale "
             "(client=%s)", request.client.host if request.client else "?",
         )
-        return await _login_error(
-            400,
-            "Sign-in could not be completed",
-            "This sign-in link has expired, or your browser did not send the "
-            "cookie that started it. Please sign in again.",
-        )
+        return _public_error_redirect("sign_in_expired")
     except OAuthError as e:
         # The provider declined — a cancelled consent, a revoked client.
         logger.warning("OAuth2 callback rejected by provider: %s", e)
-        return await _login_error(
-            400,
-            "Sign-in was declined",
-            "The identity provider did not authorise this sign-in.",
-        )
+        return _public_error_redirect("sign_in_declined")
     except Exception:
         # Token-endpoint unreachable or misbehaving. Distinct from the above:
         # retrying may work, but nothing the user did caused it.
         logger.exception("OAuth2 token exchange failed")
-        return await _login_error(
-            502,
-            "Sign-in is temporarily unavailable",
-            "Could not reach the identity provider. Please try again shortly.",
-        )
+        return _public_error_redirect("sign_in_unavailable")
 
     # NC's built-in OAuth2 returns the resource owner's username inline in
     # the token response (`user_id`), so we don't need a second HTTP round-trip.
@@ -3027,7 +3002,7 @@ async def callback(request: Request):
             data = await _nc_oauth2_userinfo(token)
         except Exception as e:
             logger.warning("OAuth2 userinfo fetch failed: %s", e)
-            return Response("identity verification failed", status_code=502)
+            return _public_error_redirect("identity_unverified")
         username = data.get("id") or data.get("user_id") or ""
         display_name = data.get("displayname") or data.get("display-name") or ""
     if not display_name:
@@ -3039,7 +3014,7 @@ async def callback(request: Request):
         await asyncio.to_thread(refresh_user_profiles_if_changed, _config)
         username = _config.resolve_user_id(username) or username
     if not username or (_config and _config.users and username not in _config.users):
-        return Response("Access denied: user not configured", status_code=403)
+        return _public_error_redirect("user_not_configured")
 
     try:
         identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, username)
@@ -3048,9 +3023,9 @@ async def callback(request: Request):
         )
     except Exception:
         logger.warning("OAuth session credential lookup failed", exc_info=True)
-        return await _login_error(403, "Sign-in failed", "Sign-in could not be completed.")
+        return _public_error_redirect("sign_in_failed")
     if identity and identity.disabled:
-        return await _login_error(403, "Sign-in failed", "Sign-in could not be completed.")
+        return _public_error_redirect("sign_in_failed")
 
     # Phase 6: auto-seed the user_profiles row on first login.
     # Idempotent — existing rows are not overwritten on subsequent logins.
@@ -3079,7 +3054,7 @@ async def callback(request: Request):
                 _up.update_profile(_config.db_path, username, display_name=display_name)
         except ValueError:
             logger.warning("user_profile auto-seed refused user=%s", username)
-            return await _login_error(403, "Sign-in failed", "Sign-in could not be completed.")
+            return _public_error_redirect("sign_in_failed")
         except Exception as e:  # noqa: BLE001
             logger.warning("user_profile auto-seed failed user=%s: %s", username, e)
 

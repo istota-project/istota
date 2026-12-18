@@ -21,6 +21,8 @@ from istota.config import Config, SiteConfig, UserConfig, WebConfig
 from tests.support import web_sign_in as page
 
 PASSWORD = "a long example passphrase"
+# Where the Nextcloud callback sends a refused sign-in (`_public_error_redirect`).
+ERROR_PAGE = "/istota/auth/error?reason="
 SHELL = '<!doctype html><html><head><script src="./_app/start.js"></script></head></html>'
 
 
@@ -84,9 +86,9 @@ async def sign_in(client, email="alice@example.com", password=PASSWORD):
 
 
 def signed_in(response) -> bool:
-    """A password sign-in's JSON redirect, or the Nextcloud callback's 302."""
+    """A password sign-in's JSON redirect, or the Nextcloud callback's 302 anywhere but the error page."""
     if response.status_code == 302:
-        return True
+        return not response.headers["location"].startswith(ERROR_PAGE)
     return response.status_code == 200 and response.json().get("state") == "redirect"
 
 
@@ -306,7 +308,9 @@ async def test_legacy_cookie_rule(client, configured, attached, enabled):
 async def test_nextcloud_disabled_and_reconnect_revoked(client, configured):
     assert (await client.get("/istota/callback")).status_code == 302
     web_auth.set_disabled(configured._config.db_path, "alice", True)
-    assert (await client.get("/istota/callback")).status_code == 403
+    refused = await client.get("/istota/callback")
+    assert refused.status_code == 302
+    assert refused.headers["location"] == ERROR_PAGE + "sign_in_failed"
     response = await client.get("/istota/reconnect")
     assert response.status_code in (302, 401)
     if response.status_code == 302:
@@ -505,7 +509,8 @@ async def test_callback_database_failure_does_not_mint_session(client, configure
         raise sqlite3.OperationalError("unavailable")
     monkeypatch.setattr(web_auth, "get_identity", unavailable)
     response = await client.get("/istota/callback")
-    assert response.status_code == 403
+    assert response.status_code == 302
+    assert response.headers["location"] == ERROR_PAGE + "sign_in_failed"
     assert (await client.get("/istota/api/me")).status_code == 401
 
 

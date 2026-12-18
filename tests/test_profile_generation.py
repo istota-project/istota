@@ -429,7 +429,8 @@ class TestTheCallers:
         transport = ASGITransport(app=web_app.app)
         async with AsyncClient(transport=transport, base_url="https://example.com") as c:
             resp = await c.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code != 403, resp.text
+        # A refusal is a 302 too now, to the signed-out error page.
+        assert resp.headers["location"] == "/istota/", resp.headers.get("location")
         assert "dave" in cfg.users
 
     def test_the_sms_webhook_routes_a_number_saved_since_load(

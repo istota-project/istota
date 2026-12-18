@@ -528,7 +528,10 @@ async def test_nextcloud_oauth_state_and_identity_without_email(client, configur
     assert provider_state != state
     assert any(name.startswith("_state_nextcloud_") for name in session(client))
     wrong = await client.get("/istota/callback", params={"code": "example-code", "state": state})
-    assert wrong.status_code == 400 and not requests
+    assert wrong.status_code == 302 and not requests
+    assert wrong.headers["location"] == "/istota/auth/error?reason=sign_in_expired"
+    # The error page is still in the app's sheet: the attempt stays parked.
+    assert (await client.get("/istota/public/api/context")).json()["sheet"] is True
     response = await client.get("/istota/callback", params={"code": "example-code", "state": provider_state})
     assert response.status_code == 302
     assert response.headers["location"] == attempt["authorize_path"]
