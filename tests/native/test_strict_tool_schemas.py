@@ -212,11 +212,16 @@ class TestToolWire:
         from istota.brain import native_provider_spec
         from istota.config import BrainConfig
 
+        from istota.llm.types import TextContent, UserMessage
+
         config = NativeBrainConfig(provider="anthropic", api_key="k")
         provider = make_provider(native_provider_spec(BrainConfig(native=config)))
         assert provider.strict_tool_schemas == "auto"
-        body = provider._build_chat_completion_request("sys", [], _tools(), config.model, 100)
-        assert "strict" not in body["tools"][0]["function"]
+        # The anthropic kind speaks the Messages API, whose tools are top-level.
+        hi = [UserMessage(content=[TextContent(text="hi")])]
+        body = provider._build_request("sys", hi, _tools(), config.model, 100)
+        assert "strict" not in body["tools"][0]
+        assert "input_schema" in body["tools"][0]
 
     def test_an_unhandled_tool_goes_non_strict_and_the_others_stay_strict(self):
         odd = ToolSchema(

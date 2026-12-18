@@ -874,14 +874,20 @@ class TestReasoningReplayWire:
         assert replays_reasoning(msgs, "on") is True
         assert replays_reasoning(msgs, "off") is False
 
-    def test_the_default_endpoint_body_is_byte_identical_to_before(self):
-        """The body api.anthropic.com was sent before reasoning replay existed.
+    def test_the_anthropic_compat_endpoint_body_is_byte_identical_to_before(self):
+        """The body api.anthropic.com's compat endpoint was sent before
+        reasoning replay existed.
 
-        The golden was written by the pre-stage-4 request builder. That
-        endpoint streams `reasoning_content` and no `reasoning_details`, so
-        under the default `auto` nothing about its wire may change.
+        The golden was written by the pre-stage-4 request builder, when the
+        `anthropic` kind still reached that endpoint with caching on. The kind
+        now speaks the Messages API; an `openai_compat` provider with caching
+        on is how an operator reaches the endpoint, and it streams
+        `reasoning_content` and no `reasoning_details`, so under the default
+        `auto` nothing about its wire may change.
         """
-        provider = make_provider(_spec("anthropic", "https://api.anthropic.com"))
+        provider = make_provider(
+            _spec("openai_compat", "https://api.anthropic.com/v1", prompt_caching=True)
+        )
         assert provider.reasoning_replay == "auto"
         messages = [
             UserMessage(content=[TextContent(text="Fix the failing test.")]),
