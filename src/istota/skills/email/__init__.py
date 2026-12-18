@@ -4126,27 +4126,27 @@ def build_parser():
 
     # read
     p_read = sub.add_parser("read", help="Read one email (headers, plain+html, attachments)")
-    p_read.add_argument("id", help="Email UID")
+    p_read.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
     _add_reading(p_read)
 
     p_signup = sub.add_parser("signup-inbox", help="Read filed signup mail for your own credential")
     p_signup.add_argument("--slug", required=True)
 
     # search
-    p_search = sub.add_parser("search", help="Raw IMAP SEARCH (scoped)")
-    p_search.add_argument("query", help="Raw IMAP SEARCH criteria string")
+    p_search = sub.add_parser("search", help="Raw IMAP SEARCH, or a Gmail query on --account gmail (scoped)")
+    p_search.add_argument("query", help="Raw IMAP SEARCH criteria string, or Gmail query syntax on --account gmail")
     p_search.add_argument("--limit", type=int, default=20, help="Max envelopes to return")
     _add_reading(p_search)
 
     # thread
     p_thread = sub.add_parser("thread", help="A message's reply chain, in order (scoped)")
-    p_thread.add_argument("id", help="Email UID of any message in the thread")
+    p_thread.add_argument("id", help="Email UID of any message in the thread (a Gmail message id on --account gmail)")
     p_thread.add_argument("--window", type=int, default=200, help="How many recent messages to scan")
     _add_reading(p_thread)
 
     # attachments
     p_att = sub.add_parser("attachments", help="Download an email's attachments (scoped)")
-    p_att.add_argument("id", help="Email UID")
+    p_att.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
     # `WRITE`: what lands here stays in the task's own working context — the
     # user reads it back and `/chat/files` serves it — so this is the task's
     # roots less the read-only ones, not the narrower `EGRESS` pair.
@@ -4192,7 +4192,7 @@ def build_parser():
     # reply / reply-all
     for verb in ("reply", "reply-all"):
         p_reply = sub.add_parser(verb, help=f"{verb.capitalize()} to a fetched message (threaded)")
-        p_reply.add_argument("id", help="Email UID to reply to")
+        p_reply.add_argument("id", help="Email UID to reply to (a Gmail message id on --account gmail)")
         p_reply.add_argument("--body", help="Reply body text")
         host_path(
             p_reply, "--body-file", mode=EGRESS,
@@ -4226,15 +4226,15 @@ def build_parser():
 
     # mark (gated)
     p_mark = sub.add_parser("mark", help="Flag an email read/unread/flagged (requires --confirmed)")
-    p_mark.add_argument("id", help="Email UID")
+    p_mark.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
     p_mark.add_argument("action", choices=["read", "unread", "flagged"])
     p_mark.add_argument("--confirmed", action="store_true", help="Confirm this destructive action")
     _add_account(p_mark)
     _add_folder(p_mark)
 
     # delete (gated)
-    p_del = sub.add_parser("delete", help="Delete an email (requires --confirmed)")
-    p_del.add_argument("id", help="Email UID")
+    p_del = sub.add_parser("delete", help="Delete an email; on --account gmail, move it to Trash (requires --confirmed)")
+    p_del.add_argument("id", help="Email UID (a Gmail message id on --account gmail)")
     p_del.add_argument("--confirmed", action="store_true", help="Confirm this destructive action")
     _add_account(p_del)
 
