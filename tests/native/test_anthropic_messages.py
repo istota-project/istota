@@ -1381,7 +1381,9 @@ def _bulky_thinking_turn() -> list[str]:
         *_text_block(1, "z" * 20_000),
         *_tool_block(2, "toolu_1", "Write", '{"file_path": "out.txt", "content": "hi"}'),
         stop_reason="tool_use",
-        usage={"input_tokens": 5000, "output_tokens": 10},
+        # Output-side, so it trips the threshold without reading as a prefix
+        # no cut can free (ISSUE-1321).
+        usage={"input_tokens": 20, "output_tokens": 10_000},
     )
 
 
@@ -1410,7 +1412,7 @@ class TestThinkingAcrossACompaction:
         ])
         brain = NativeBrain(
             NativeBrainConfig(
-                model="claude-x", context_window=100, compaction_keep_recent_tokens=3000
+                model="claude-x", context_window=12_000, compaction_keep_recent_tokens=3000
             ),
             provider=inner,
         )

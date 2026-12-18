@@ -94,9 +94,15 @@ from istota.session.compaction import (
     derive_reserve_tokens,
     estimate_context_tokens,
     find_cut_point,
+    fit_cut_point,
+    fit_keep_recent_tokens,
+    fixed_prefix_ceiling,
+    measure_fixed_prefix,
+    measure_token_density,
     plan_image_pin,
     should_compact,
     strip_reasoning,
+    summary_allowance_tokens,
 )
 from istota.session.loop_detection import _result_text, detect_repeated_tool_calls
 from istota.session.messages import CompactionSummaryMessage
@@ -2027,7 +2033,134 @@ class NativeBrain:
         # `failures` counts failed proactive summaries this attempt; at
         # `_MAX_PROACTIVE_COMPACTION_FAILURES` the proactive path stops trying
         # and the overflow path is the only compaction left.
-        compaction_state = {"summary": None, "details": None, "failures": 0}
+        # `prefix` is the system prompt and tool schemas, measured once from the
+        # first reported turn; `unfit` is set when a cut cannot land below the
+        # threshold even with an empty tail, which also stops the proactive path
+        # (ISSUE-1321).
+        compaction_state = {
+            "summary": None, "details": None, "failures": 0,
+            "prefix": None, "unfit": False,
+        }
+
+        def _proactive_on() -> bool:
+            return (
+                compaction_state["failures"] < _MAX_PROACTIVE_COMPACTION_FAILURES
+                and not compaction_state["unfit"]
+            )
+
+        def _measure_prefix(
+            context: AgentContext, messages: list, window: int, reserve: int
+        ) -> int:
+            """The fixed prefix, measured at the first boundary that can.
+
+            Only before the first cut: after one, the messages ahead of the
+            first reported turn are no longer the ones it was sent.
+            """
+            if compaction_state["prefix"] is None and stats["compactions"] == 0:
+                measured = measure_fixed_prefix(
+                    messages,
+                    ceiling=fixed_prefix_ceiling(context.system_prompt, context.tools),
+                )
+                if measured is not None:
+                    compaction_state["prefix"] = measured
+                    if measured >= window - reserve:
+                        message = (
+                            f"the system prompt and tools take about {measured} "
+                            f"tokens of a {window}-token window, past the "
+                            f"compaction threshold of {window - reserve}; "
+                            "compaction cannot make room"
+                        )
+                        logger.warning("native compaction: %s", message)
+                        log.error_event("prefix_over_window", message)
+            return compaction_state["prefix"] or 0
+
+        def _fitted_keep_recent(
+            messages: list, window: int, reserve: int, prefix: int
+        ) -> tuple[int, int, float]:
+            """``(keep_recent, summary_tokens, density)`` for a cut here.
+
+            ``keep_recent`` 0 means no tail fits, and turns the proactive path
+            off for the attempt, logged once.
+            """
+            keep_recent = self._config.compaction_keep_recent_tokens or derive_keep_recent_tokens(
+                max(1, window - prefix)
+            )
+            summary_tokens = summary_allowance_tokens(compaction_state["summary"], window)
+            density = measure_token_density(messages, prefix)
+            fitted = fit_keep_recent_tokens(
+                threshold=window - reserve,
+                prefix=prefix,
+                summary_tokens=summary_tokens,
+                keep_recent_tokens=keep_recent,
+                density=density,
+            )
+            if fitted == 0 and not compaction_state["unfit"]:
+                compaction_state["unfit"] = True
+                message = (
+                    f"proactive compaction off for this attempt: the fixed prefix "
+                    f"(~{prefix} tokens) and a summary (~{summary_tokens}) leave no "
+                    f"room below the {window - reserve}-token threshold"
+                )
+                logger.warning("native compaction: %s", message)
+                log.error_event("compaction_unfit", message)
+            return fitted, summary_tokens, density
+
+        def _fitted_cut(
+            messages: list,
+            keep_recent: int,
+            threshold: int,
+            prefix: int,
+            summary_tokens: int,
+            density: float,
+        ) -> int:
+            """The proactive cut, or 0 when no cut lands below ``threshold``.
+
+            An image pin goes in beside the summary, so its room is held too.
+            """
+            cut = find_cut_point(messages, keep_recent_tokens=keep_recent)
+            pin = plan_image_pin(messages[:cut], keep_recent)[0] if cut > 0 else None
+            fitted = fit_cut_point(
+                messages,
+                cut,
+                threshold=threshold,
+                prefix=prefix,
+                summary_tokens=summary_tokens,
+                density=density,
+                pin=pin,
+            )
+            if cut > 0 and fitted == 0:
+                # The newest message is always kept, so a cut can land over
+                # the threshold whatever the budget; that summary buys nothing.
+                logger.info(
+                    "native compaction skipped: no cut lands below the "
+                    "%d-token threshold",
+                    threshold,
+                )
+            return fitted
+
+        def _recovery_keep_recent(transcript: list, window: int) -> int:
+            """The overflow cut's tail: fitted like a proactive one, never 0.
+
+            Recovery has to cut whatever fits, so an unfit budget keeps the
+            least the cut allows rather than skipping.
+            """
+            reserve = self._config.compaction_reserve_tokens or derive_reserve_tokens(window)
+            prefix = _measure_prefix(context, transcript, window, reserve)
+            if compaction_state["prefix"] is None:
+                return self._config.compaction_keep_recent_tokens or derive_keep_recent_tokens(
+                    window
+                )
+            keep_recent = self._config.compaction_keep_recent_tokens or derive_keep_recent_tokens(
+                max(1, window - prefix)
+            )
+            fitted = fit_keep_recent_tokens(
+                threshold=window - reserve,
+                prefix=prefix,
+                summary_tokens=summary_allowance_tokens(compaction_state["summary"], window),
+                keep_recent_tokens=keep_recent,
+                density=measure_token_density(transcript, prefix),
+            )
+            return max(1, fitted)
         # Anthropic's signed thinking is bound to the prefix it was produced
         # under, so a block kept across a cut is refused with a 400. Every site
         # that places a summary passes its kept tail through this.
@@ -2044,8 +2177,8 @@ class NativeBrain:
             "task": None, "cut": 0, "prefix": None, "pin": None, "tokens_before": 0,
         }
 
-        def _start_background(ctx, tokens, keep_recent, window) -> None:
-            cut = find_cut_point(ctx.messages, keep_recent_tokens=keep_recent)
+        def _start_background(ctx, tokens, keep_recent, window, fit) -> None:
+            cut = _fitted_cut(ctx.messages, keep_recent, *fit)
             if cut <= 0:
                 return
             prefix = list(ctx.messages[:cut])
@@ -2254,15 +2387,21 @@ class NativeBrain:
             info = self._model_info(model)
             window = self._config.context_window or info.context_window
             reserve = self._config.compaction_reserve_tokens or derive_reserve_tokens(window)
-            keep_recent = (
-                self._config.compaction_keep_recent_tokens or derive_keep_recent_tokens(window)
-            )
+            prefix = _measure_prefix(ctx, ctx.messages, window, reserve)
             tokens, _ = estimate_context_tokens(ctx.messages)
             compacted: list | None = None
-            blocking = (
-                compaction_state["failures"] < _MAX_PROACTIVE_COMPACTION_FAILURES
-                and should_compact(tokens, window, reserve_tokens=reserve)
+            blocking = _proactive_on() and should_compact(
+                tokens, window, reserve_tokens=reserve
             )
+            keep_recent, summary_tokens, density = 0, 0, 1.0
+            if blocking:
+                keep_recent, summary_tokens, density = _fitted_keep_recent(
+                    ctx.messages, window, reserve, prefix
+                )
+                if keep_recent == 0:
+                    blocking = False
+                    # One already running was fitted to a smaller tail.
+                    await _discard_background()
             pending_bg = background["task"]
             if pending_bg is not None and (blocking or pending_bg.done()):
                 if not pending_bg.done():
@@ -2277,12 +2416,11 @@ class NativeBrain:
                     )
                 if pending_bg.done():
                     compacted = _take_background(ctx)
-            if (
-                compacted is None
-                and blocking
-                and compaction_state["failures"] < _MAX_PROACTIVE_COMPACTION_FAILURES
-            ):
-                cut = find_cut_point(ctx.messages, keep_recent_tokens=keep_recent)
+            # A background summary taken above can be the failure that turns
+            # the proactive path off.
+            if compacted is None and blocking and _proactive_on():
+                cut = _fitted_cut(ctx.messages, keep_recent, window - reserve,
+                                  prefix, summary_tokens, density)
                 if cut > 0:
                     to_compact = ctx.messages[:cut]
                     remaining = _kept_tail(ctx.messages[cut:])
@@ -2360,14 +2498,21 @@ class NativeBrain:
                 and not blocking
                 and background_on
                 and background["task"] is None
-                and compaction_state["failures"] < _MAX_PROACTIVE_COMPACTION_FAILURES
+                and _proactive_on()
             ):
                 background_tokens = (
                     self._config.compaction_background_tokens
                     or derive_background_tokens(window)
                 )
                 if tokens > window - reserve - background_tokens:
-                    _start_background(ctx, tokens, keep_recent, window)
+                    keep_recent, summary_tokens, density = _fitted_keep_recent(
+                        ctx.messages, window, reserve, prefix
+                    )
+                    if keep_recent > 0:
+                        _start_background(
+                            ctx, tokens, keep_recent, window,
+                            (window - reserve, prefix, summary_tokens, density),
+                        )
 
             # Combine: a nudge injects into whichever message list is current
             # (compacted, or the unchanged context) as a trailing environment
@@ -2627,10 +2772,7 @@ class NativeBrain:
                     provider,
                     model,
                     self._convert_to_llm,
-                    keep_recent_tokens=(
-                        self._config.compaction_keep_recent_tokens
-                        or derive_keep_recent_tokens(_rec_window)
-                    ),
+                    keep_recent_tokens=_recovery_keep_recent(transcript, _rec_window),
                     max_input_chars=_compaction_input_chars(_rec_window),
                 )
                 _count_summary_usage(outcome.usage)
