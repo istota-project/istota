@@ -254,6 +254,8 @@ src/istota/
 │   ├── markdown_headings.py # Headings in somebody else's text pushed below the section it sits under: skill overlays, the assignment charter → leaf-modules.md
 │   ├── text_match.py     # Literal query terms, FTS/LIKE matching and plain snippets → search.md
 │   ├── date_parse.py     # Loose date parsing for text a model or a person typed, validated → leaf-modules.md
+│   ├── addresses.py      # The email addresses a person wrote in free text: one bounded pattern, ASCII only → leaf-modules.md
+│   ├── attachment_names.py  # A task's prompt with its attachments' file names cut out: relay's clean turn and the `own_send` address → leaf-modules.md
 │   ├── duration_parse.py # `30m` / `6h` / `2d` as a timedelta, units chosen by the caller, digits bounded: tasks, location, email, assignments → leaf-modules.md
 │   ├── timezones.py      # Whether a name is a zone this server loads, never raising: config, the setup wizard, a CRON.md job's `timezone` → leaf-modules.md
 │   ├── filenames.py      # The one rule for turning a name somebody else chose into a filename → leaf-modules.md

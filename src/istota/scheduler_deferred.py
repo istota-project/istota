@@ -660,8 +660,15 @@ def _process_deferred_sent_emails(
     writes a deferred file with message metadata. The scheduler processes it
     here to record outbound emails for emissary thread matching.
 
+    An entry naming an ``own_send_address`` (the one address the user named
+    for a fresh send) grants it on the thread room the send landed in, after
+    `thread_grants.verified_own_send` has worked it out again from the task
+    row: the file is the task's, so its claim is never the authority. A grant
+    that fails is logged and costs nothing else.
+
     Returns count of sent emails recorded.
     """
+    from .mail import thread_grants
     from .transport import routing
     from .transport.email import threads as email_threads
 
@@ -705,10 +712,11 @@ def _process_deferred_sent_emails(
                     origin_target=routing.origin_descriptor(task, conn),
                 )
                 count += 1
-                email_threads.register_sent_thread(
+                cc = _str_list(entry.get("cc"))
+                room = email_threads.register_sent_thread(
                     conn, config, user_id=task.user_id, message_id=message_id,
                     in_reply_to=in_reply_to, references=references,
-                    to=to, cc=_str_list(entry.get("cc")),
+                    to=to, cc=cc,
                     subject=_str_or_none(entry.get("subject")),
                     body=_str_or_none(entry.get("body")), task_id=task.id,
                     markdown=entry.get("markdown") is True,
@@ -716,6 +724,24 @@ def _process_deferred_sent_emails(
             except Exception as e:
                 logger.warning(
                     "Failed to record sent email for task %d: %s", task.id, e,
+                )
+                continue
+            claimed = entry.get("own_send_address")
+            if room is None or claimed is None:
+                continue
+            try:
+                address = thread_grants.verified_own_send(
+                    conn, config, task, claimed=claimed, recipients=[*to, *cc],
+                )
+                if address is not None:
+                    thread_grants.grant(
+                        conn, user_id=task.user_id, thread_key=room.token,
+                        address=address, source="own_send", task_id=task.id,
+                    )
+            except Exception as e:
+                logger.warning(
+                    "Task %d: could not write the own_send grant (%s)",
+                    task.id, type(e).__name__,
                 )
 
     if count:

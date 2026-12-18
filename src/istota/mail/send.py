@@ -22,7 +22,7 @@ the skill only when it sends.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from email.utils import getaddresses
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Literal
@@ -93,6 +93,9 @@ class Sent:
     message_id: str
     gmail_thread_id: str | None
     sent_copy: str                      # "saved", "failed" or "none"
+    #: The recipient the gate cleared as the one address the user named for
+    #: this fresh send (`fresh_send`), folded; None otherwise.
+    own_send_address: str | None = None
 
 
 @dataclass(frozen=True)
@@ -225,6 +228,7 @@ def deliver(
     room_token: str | None = None,
     origin_target: str | None = None,
     thread_key: str | None = None,
+    fresh_send: bool = False,
     on_hold: Literal["draft", "refuse"] = "draft",
     conn: "sqlite3.Connection | None" = None,
     system_caller: str | None = None,
@@ -243,6 +247,12 @@ def deliver(
     holding a live grant on it, and after a send every recipient's live grant
     there is refreshed, on a connection of its own (:func:`_touch_grants`).
 
+    ``fresh_send`` is set by the email skill's ``send`` verb alone. Under
+    ``outside_threads``, for a ``user`` mail with a ``task_id``, the gate then
+    also clears the one untrusted address the user named in their own words
+    (`thread_grants.own_send_address`), and ``Sent.own_send_address`` names it
+    when it was a recipient, for the caller's record of the send.
+
     A backend's exception propagates unchanged.
     """
     if origin not in _ORIGINS:
@@ -255,11 +265,12 @@ def deliver(
     if origin == "system" and not system_caller:
         raise ValueError("system mail must name its system_caller")
 
+    own_send = None
     if origin == "user":
-        stopped = _gate(
+        stopped, own_send = _gate(
             config, user_id=user_id, sender=sender, mail=mail, limited=limited,
             task_id=task_id, room_token=room_token, origin_target=origin_target,
-            thread_key=thread_key, on_hold=on_hold, conn=conn,
+            thread_key=thread_key, fresh_send=fresh_send, on_hold=on_hold, conn=conn,
         )
         if stopped is not None:
             return stopped
@@ -272,7 +283,20 @@ def deliver(
     sent = backend(config, sender, mail)
     if thread_key:
         _touch_grants(config, user_id=user_id, thread_key=thread_key, mail=mail)
+    if own_send is not None and own_send in _recipient_keys(mail):
+        sent = replace(sent, own_send_address=own_send)
     return sent
+
+
+def _recipient_keys(mail: OutboundMail) -> set[str]:
+    from istota.mail import thread_grants
+
+    keys = set()
+    for _, addr in getaddresses([*mail.to, *mail.cc, *mail.bcc]):
+        key = thread_grants.address_key(addr)
+        if key is not None:
+            keys.add(key)
+    return keys
 
 
 def _touch_grants(config: "Config", *, user_id: str, thread_key: str, mail: OutboundMail) -> None:
@@ -309,10 +333,12 @@ def _gate(
     room_token: str | None,
     origin_target: str | None,
     thread_key: str | None,
+    fresh_send: bool,
     on_hold: str,
     conn: "sqlite3.Connection | None",
-) -> Held | Refused | None:
-    """``None`` to send; otherwise what ``deliver`` returns instead."""
+) -> tuple[Held | Refused | None, str | None]:
+    """What ``deliver`` returns instead of sending, or ``None`` to send; and
+    the address the user named for a fresh send, when one was read."""
     from istota.mail.outbound_policy import effective_policy
 
     entries = [*mail.to, *mail.cc, *mail.bcc]
@@ -327,43 +353,74 @@ def _gate(
             return Refused(
                 EGRESS_LIMITED_REASON,
                 limited_refusal("Mail to this assistant's own address"),
-            )
+            ), None
 
     # Resolved before any connection is opened, so `off` costs no database.
     try:
-        if effective_policy(config, user_id, limited=limited) == "off":
-            return None
+        policy = effective_policy(config, user_id, limited=limited)
     except Exception as e:  # noqa: BLE001 — a policy we can't resolve is not "off"
         logger.warning(
             "mail.send: refusing for user %s backend=%s: the policy could not "
             "be resolved (%s)", user_id, sender.backend, type(e).__name__,
         )
-        return Refused(GATE_UNAVAILABLE, f"the approval policy could not be resolved ({e})")
+        return Refused(GATE_UNAVAILABLE, f"the approval policy could not be resolved ({e})"), None
+    if policy == "off":
+        return None, None
 
+    wants_own_send = fresh_send and task_id is not None and policy == "outside_threads"
     kwargs = dict(
         user_id=user_id, sender=sender, mail=mail, entries=entries,
         limited=limited, task_id=task_id, room_token=room_token,
         origin_target=origin_target, thread_key=thread_key, on_hold=on_hold,
     )
+
+    def check(c: "sqlite3.Connection") -> tuple[Held | Refused | None, str | None]:
+        own_send = _own_send_address(config, c, user_id, task_id) if wants_own_send else None
+        return _check_and_hold(config, c, own_send_address=own_send, **kwargs), own_send
+
     try:
         if conn is not None:
-            return _check_and_hold(config, conn, **kwargs)
+            return check(conn)
         from istota import db
 
         with db.get_db(config.db_path) as own:
-            return _check_and_hold(config, own, **kwargs)
+            return check(own)
     except _DraftNotStored as e:
         logger.warning(
             "mail.send: refusing for user %s backend=%s: the draft could not be "
             "stored (%s)", user_id, sender.backend, type(e.__cause__).__name__,
         )
-        return Refused(GATE_UNAVAILABLE, f"the draft could not be stored ({e.__cause__})")
+        return Refused(GATE_UNAVAILABLE, f"the draft could not be stored ({e.__cause__})"), None
     except Exception as e:  # noqa: BLE001 — a gate that fails open is not a gate
         logger.warning(
             "mail.send: refusing for user %s backend=%s: the approval check could "
             "not run (%s)", user_id, sender.backend, type(e).__name__,
         )
-        return Refused(GATE_UNAVAILABLE, f"the approval check could not run ({e})")
+        return Refused(GATE_UNAVAILABLE, f"the approval check could not run ({e})"), None
+
+
+def _own_send_address(
+    config: "Config", conn: "sqlite3.Connection", user_id: str, task_id: int,
+) -> str | None:
+    """The address ``user_id`` named in task ``task_id``'s own words, or None.
+
+    A task of another user names nobody. A read that fails names nobody too,
+    so the send follows trust and grants alone: that fails toward a hold.
+    """
+    from istota import db
+    from istota.mail import thread_grants
+
+    try:
+        task = db.get_task(conn, task_id)
+        if task is None or task.user_id != user_id:
+            return None
+        return thread_grants.own_send_address(conn, config, task)
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning(
+            "mail.send: could not read whether task %s named its recipient (%s); "
+            "the send follows trust and grants only", task_id, type(e).__name__,
+        )
+        return None
 
 
 class _DraftNotStored(Exception):
@@ -383,6 +440,7 @@ def _check_and_hold(
     room_token: str | None,
     origin_target: str | None,
     thread_key: str | None,
+    own_send_address: str | None,
     on_hold: str,
 ) -> Held | Refused | None:
     from istota.mail import drafts
@@ -391,6 +449,7 @@ def _check_and_hold(
 
     reason = recipients_require_hold(
         config, conn, user_id, entries, limited=limited, thread_key=thread_key,
+        own_send_address=own_send_address,
     )
     if reason is None:
         return None
@@ -404,6 +463,7 @@ def _check_and_hold(
         if isinstance(e, str)
         and recipients_require_hold(
             config, conn, user_id, [e], limited=limited, thread_key=thread_key,
+            own_send_address=own_send_address,
         )
     )
 

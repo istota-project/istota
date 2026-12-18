@@ -20,7 +20,7 @@ A core package, `src/istota/assignments/`, not a module in `MODULE_NAMES`: wakes
 | `charter.py` | Validating charter fields (`CharterError(code, message)`), the slug, `render`, `charter_digest`, the assignment directory with its seed `SCRATCHPAD.md`, and the `CHARTER.md` writer. |
 | `validators.py` | The validator menu (`file_parses`, `csv_columns`, literal `contains`), `parse_spec`, and `run_item`, which never raises. |
 | `lifecycle.py` | The one writer of `assignments.state`: one function per transition, each inside `relay.requests.write_transaction` with the source state re-read and checked (`TransitionError(code, message, state)`), each appending an `assignment_events` row. Also the user's other writes: `edit_charter`, notes, item confirmation, hand-off reports, `topup`, `close`. |
-| `caller.py` | `classify(conn, task_id=, user_id=)`: `UserTurn`, `Wake(assignment_id, wake_id)` or `Other`, from the task row. |
+| `caller.py` | `classify(conn, task_id=, user_id=)`: `UserTurn`, `Wake(assignment_id, wake_id)` or `Other`, from the task row. `turn_assurance(conn, task)` is its user-turn test without the running check, for the sent-mail replay's `own_send` re-check (`mail.thread_grants`). |
 | `budget.py` | The ledger (`totals`), `remaining`, `is_spent`, `topped_up` and the `max_active_per_user` count. |
 | `wakes.py` | `dispatch_due` (the `assignments` gate's body and the one creator of wakes), `start_wake` (pickup), `reap_orphans`, and `finish_wake`. |
 | `scratchpad.py` | Reading and repairing `SCRATCHPAD.md` by descriptor, the snapshots, diffs, `begin` (outside-change detection, repair, the `before` snapshot) and `end` (repair, the `after` snapshot). |

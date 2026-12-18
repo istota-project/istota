@@ -339,6 +339,84 @@ class TestThreadGrants:
         assert isinstance(_deliver(config, STRANGER, thread_key=THREAD), Held)
 
 
+def _turn(config, prompt, *, user=USER, source_type="web", private=True) -> int:
+    """A running task; in the user's own private web room unless told otherwise."""
+    with db.get_db(config.db_path) as conn:
+        room = db.register_room(conn, None, user, origin="web").token
+        if not private:
+            db.add_room_member(conn, room, "dave")
+        task_id = db.create_task(
+            conn, prompt=prompt, user_id=user, source_type=source_type,
+            conversation_token=room if source_type == "web" else None,
+        )
+        conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+        return task_id
+
+
+class TestFreshSend:
+    """`fresh_send` clears the one address the user named, on the user's own turn only."""
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        db.init_db(tmp_path / "test.db")
+        return _config(tmp_path, floor="outside_threads")
+
+    def test_a_strong_user_turn_naming_the_recipient_sends(self, config, smtp):
+        task_id = _turn(config, f"Email {STRANGER} about Thursday")
+        result = _deliver(config, STRANGER, task_id=task_id, fresh_send=True)
+        assert isinstance(result, Sent)
+        assert result.own_send_address == STRANGER
+        assert [to for _, to in smtp] == [[STRANGER]]
+
+    def test_without_fresh_send_it_holds(self, config, smtp):
+        task_id = _turn(config, f"Email {STRANGER} about Thursday")
+        result = _deliver(config, STRANGER, task_id=task_id)
+        assert isinstance(result, Held)
+        assert smtp == []
+
+    @pytest.mark.parametrize("make", [
+        lambda c: _turn(c, f"Email {STRANGER}", source_type="scheduled"),
+        lambda c: _turn(c, f"Email {STRANGER}", private=False),
+        lambda c: _turn(c, f"Email {STRANGER}", user="bob"),
+        lambda c: None,
+    ], ids=["scheduled", "shared_room", "another_users_task", "no_task"])
+    def test_any_other_task_holds(self, config, smtp, make):
+        result = _deliver(config, STRANGER, task_id=make(config), fresh_send=True)
+        assert isinstance(result, Held)
+        assert smtp == []
+
+    def test_a_trusted_recipient_beside_the_named_one_is_not_reported(self, config, smtp):
+        task_id = _turn(config, f"Email {TRUSTED}")
+        result = _deliver(config, TRUSTED, task_id=task_id, fresh_send=True)
+        assert isinstance(result, Sent)
+        assert result.own_send_address is None
+
+    def test_untrusted_ignores_it(self, tmp_path, smtp):
+        db.init_db(tmp_path / "test.db")
+        config = _config(tmp_path, floor="untrusted")
+        task_id = _turn(config, f"Email {STRANGER}")
+        assert isinstance(_deliver(config, STRANGER, task_id=task_id, fresh_send=True), Held)
+
+    def test_off_reports_nothing(self, tmp_path, smtp):
+        config = _config(tmp_path, floor="off")
+        result = _deliver(config, STRANGER, task_id=1, fresh_send=True)
+        assert isinstance(result, Sent)
+        assert result.own_send_address is None
+
+    def test_a_turn_that_cannot_be_read_holds(self, config, smtp, monkeypatch, caplog):
+        task_id = _turn(config, f"Email {STRANGER}")
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr("istota.mail.thread_grants.own_send_address", broken)
+        with caplog.at_level(logging.WARNING, logger="istota.mail.send"):
+            result = _deliver(config, STRANGER, task_id=task_id, fresh_send=True)
+        assert isinstance(result, Held)
+        assert "named its recipient" in caplog.text
+        assert STRANGER not in caplog.text
+
+
 class TestHeldAttachments:
     """The root is the one `drafts.release` confines to, read from config.
 
@@ -852,3 +930,41 @@ class TestTheGuards:
             "deliver(config, origin='user')\n"
         )
         assert [c for _, c in system_callers_in(source)] == ["auth_mail", None, None]
+
+    def test_only_the_send_verb_asks_for_a_fresh_send(self):
+        """`forward` and `reply` never clear on the address the user named."""
+        found = set()
+        for rel, source in _sources():
+            for function, value in fresh_send_arguments(source):
+                found.add((rel, function, value))
+        assert found == {
+            ("mail/send.py", "deliver", "fresh_send"),
+            ("skills/email/__init__.py", "cmd_send", "True"),
+            ("skills/email/__init__.py", "_deliver_user_mail", "fresh_send"),
+        }
+
+    def test_the_fresh_send_walker_sees_a_call(self):
+        source = (
+            "def cmd_forward(args):\n"
+            "    _deliver_user_mail(sender, mail, fresh_send=True)\n"
+            "deliver(config, fresh_send=flag)\n"
+        )
+        assert fresh_send_arguments(source) == [("cmd_forward", "True"), (None, "flag")]
+
+
+def fresh_send_arguments(source: str) -> list[tuple[str | None, str]]:
+    """Each ``fresh_send=`` keyword passed in ``source``: its enclosing function and value."""
+    found: list[tuple[str | None, str]] = []
+
+    def visit(node: ast.AST, function: str | None) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.Call):
+            for keyword in node.keywords:
+                if keyword.arg == "fresh_send":
+                    found.append((function, ast.unparse(keyword.value)))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(ast.parse(source), None)
+    return found

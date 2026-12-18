@@ -3352,6 +3352,7 @@ def _record_sent_email_direct(
     to: list[str] | None = None, cc: list[str] | None = None,
     in_reply_to: str | None = None, references: str | None = None,
     body: str | None = None, markdown: bool = False,
+    own_send_address: str | None = None,
 ) -> None:
     """Record the sent email straight into the framework DB.
 
@@ -3366,6 +3367,10 @@ def _record_sent_email_direct(
     deferred replay follows. No task row means no attribution, so nothing is
     written. Best-effort: the mail is already gone by the time this runs, so a
     DB problem must not turn a delivered send into a failed task.
+
+    ``own_send_address`` grants as the deferred replay does
+    (`scheduler_deferred._process_deferred_sent_emails`), re-checked from the
+    task row (`thread_grants.verified_own_send`).
     """
     db_path = os.environ.get("ISTOTA_DB_PATH", "")
     # An absent file is a misconfigured path, not an empty DB — connecting
@@ -3417,12 +3422,25 @@ def _record_sent_email_direct(
             except Exception as e:  # noqa: BLE001 — the row above is kept
                 logger.warning("sent-email tracking: no config for the thread room: %s", e)
                 return
-            threads.register_sent_thread(
+            sent_to = to if to is not None else [to_addr]
+            room = threads.register_sent_thread(
                 conn, app_config, user_id=task.user_id, message_id=message_id,
                 in_reply_to=in_reply_to, references=references,
-                to=to if to is not None else [to_addr], cc=cc or [],
+                to=sent_to, cc=cc or [],
                 subject=subject, body=body, task_id=task.id, markdown=markdown,
             )
+            if room is not None and own_send_address is not None:
+                from ...mail import thread_grants
+
+                address = thread_grants.verified_own_send(
+                    conn, app_config, task, claimed=own_send_address,
+                    recipients=[*sent_to, *(cc or [])],
+                )
+                if address is not None:
+                    thread_grants.grant(
+                        conn, user_id=task.user_id, thread_key=room.token,
+                        address=address, source="own_send", task_id=task.id,
+                    )
     except Exception as e:  # noqa: BLE001 — the send already happened
         logger.warning("sent-email tracking: direct write failed: %s", e)
 
@@ -3431,6 +3449,7 @@ def _write_deferred_sent_email(
     message_id: str, to_addr: str, subject: str, *,
     cc: list[str] | None = None, in_reply_to: str | None = None,
     references: str | None = None, body: str | None = None, markdown: bool = False,
+    own_send_address: str | None = None,
 ) -> None:
     """Record a sent email so a reply can be threaded back to its task, and
     the mail lands in its thread's room.
@@ -3438,6 +3457,10 @@ def _write_deferred_sent_email(
     ``to_addr`` is the To address; the stored ``to_addr`` joins it with ``cc``,
     the form a thread reply records and `ownership.thread_reply_from_correspondent`
     parses. Bcc is never passed and never recorded.
+
+    ``own_send_address`` is the recipient the gate cleared as the one address
+    the user named (`mail.send.Sent`). It is a claim: the replay grants it on
+    the thread only after working it out again from the task row.
 
     Prefers the deferred file (the only route out of the sandbox, where the
     framework DB is read-only) and falls back to a direct DB write when no
@@ -3453,7 +3476,7 @@ def _write_deferred_sent_email(
         _record_sent_email_direct(
             task_id, message_id, recipients, subject, to=[to_addr], cc=cc,
             in_reply_to=in_reply_to, references=references, body=body,
-            markdown=markdown,
+            markdown=markdown, own_send_address=own_send_address,
         )
         return
 
@@ -3474,6 +3497,8 @@ def _write_deferred_sent_email(
     }
     if markdown:
         entry["markdown"] = True
+    if own_send_address:
+        entry["own_send_address"] = own_send_address
 
     path = Path(deferred_dir) / f"task_{task_id}_sent_emails.json"
     deferred.append_json(path, [entry])
@@ -3653,14 +3678,17 @@ def _outbound_gate(result) -> dict:
     return _gate_error(result.message)
 
 
-def _deliver_user_mail(sender, mail: OutboundMail, *, replying_to: "Email | None" = None):
+def _deliver_user_mail(
+    sender, mail: OutboundMail, *, replying_to: "Email | None" = None, fresh_send: bool = False,
+):
     """Send ``mail`` through the seam as the user's own; ``Sent`` or an envelope.
 
     The envelope is a hold or a refusal, from :func:`_outbound_gate`. A
     backend's exception propagates, for `_exception_envelope` to classify.
 
     ``replying_to`` is the mail a bot-box reply answers, whose thread is the
-    seam's ``thread_key`` (:func:`_thread_key`).
+    seam's ``thread_key`` (:func:`_thread_key`). ``fresh_send`` is the seam's,
+    and only `cmd_send` sets it.
 
     The policy is read here once before the seam reads it again, so that `off`
     opens no database: the task context is looked up only when a hold could
@@ -3705,6 +3733,7 @@ def _deliver_user_mail(sender, mail: OutboundMail, *, replying_to: "Email | None
         room_token=room_token,
         origin_target=origin_target,
         thread_key=thread_key,
+        fresh_send=fresh_send,
     )
     if isinstance(result, mail_send.Sent):
         return result
@@ -3813,7 +3842,7 @@ def cmd_send(args):
         attachments=tuple(Path(a) for a in attachments),
         reply_to=getattr(args, "reply_to", None),
     )
-    result = _deliver_user_mail(_sender_for(account), mail)
+    result = _deliver_user_mail(_sender_for(account), mail, fresh_send=True)
     if isinstance(result, dict):
         return result
     message_id = result.message_id
@@ -3822,6 +3851,7 @@ def cmd_send(args):
         account, message_id, args.to, args.subject, cc=cc,
         body=plain_part(body, content_type=content_type),
         markdown=text_part_is_markdown(body, content_type=content_type),
+        own_send_address=result.own_send_address,
     )
 
     return {

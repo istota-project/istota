@@ -2,11 +2,14 @@
 
 A grant says Istota may mail one address on one thread without asking. These
 tests hold the store's own rules: the upsert that renews a revoked grant, the
-lapse clock, the touch that never revives, and the thread listing.
+lapse clock, the touch that never revives, the thread listing, and the guard
+that only the three human acts call `grant`.
 """
 
+import ast
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -231,3 +234,89 @@ class TestTheConfigKey:
         assert days == 30
         assert [(p["kind"], p["path"]) for p in problems] == [
             ("discarded", ("email", "thread_grant_idle_days"))]
+
+
+# The guard below reads `src/istota` off disk, so testmon never selects it
+# (AGENTS.md, "Still uncovered"). Name this file in any run that writes a grant.
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "istota"
+
+#: The three human acts that grant, by module and enclosing function. `own_send`
+#: has two: the deferred replay and the direct write when there is no deferred
+#: directory. A new writer is a deliberate edit here and in the spec.
+GRANT_WRITERS = {
+    ("mail/drafts.py", "_record_provenance"),
+    ("transport/email/threads.py", "_admit_approved_mail"),
+    ("scheduler_deferred.py", "_process_deferred_sent_emails"),
+    ("skills/email/__init__.py", "_record_sent_email_direct"),
+}
+
+
+def grant_calls(source: str) -> list[tuple[int, str | None]]:
+    """Each call to `thread_grants.grant`, or import of it, with its enclosing function.
+
+    `thread_grants.grant(...)` by attribute, and `grant(...)` under whatever
+    name a `from ...thread_grants import grant` bound it to. The import itself
+    is reported too, so an alias cannot hide the call.
+    """
+    tree = ast.parse(source)
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("thread_grants"):
+            for alias in node.names:
+                if alias.name == "grant":
+                    names.add(alias.asname or alias.name)
+    found: list[tuple[int, str | None]] = []
+
+    def visit(node: ast.AST, function: str | None) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.Call):
+            func = node.func
+            if (isinstance(func, ast.Attribute) and func.attr == "grant"
+                    and isinstance(func.value, ast.Name) and func.value.id == "thread_grants"):
+                found.append((node.lineno, function))
+            elif isinstance(func, ast.Name) and func.id in names:
+                found.append((node.lineno, function))
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").endswith("thread_grants"):
+            if any(alias.name == "grant" for alias in node.names):
+                found.append((node.lineno, function))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, None)
+    return found
+
+
+class TestTheWriters:
+    def test_only_the_three_writers_grant(self):
+        offences, seen = [], set()
+        for path in sorted(SRC.rglob("*.py")):
+            rel = path.relative_to(SRC).as_posix()
+            if rel == "mail/thread_grants.py":
+                continue
+            for line, function in grant_calls(path.read_text(encoding="utf-8")):
+                if (rel, function) in GRANT_WRITERS:
+                    seen.add((rel, function))
+                else:
+                    offences.append(f"{rel}:{line} in {function}")
+        assert offences == [], (
+            "a grant is written only by a human act on the thread (own_send, "
+            "draft_release, inbound_admit):\n" + "\n".join(offences)
+        )
+        # Each listed writer still writes, so the list cannot go stale.
+        assert seen == GRANT_WRITERS
+
+    def test_the_walker_sees_each_spelling(self):
+        """The control: a walker that finds nothing would pass the guard above."""
+        source = (
+            "from istota.mail import thread_grants\n"
+            "from istota.mail.thread_grants import grant as g\n"
+            "def mirror(conn):\n"
+            "    thread_grants.grant(conn)\n"
+            "    g(conn)\n"
+            "def other(conn):\n"
+            "    broker.grant(conn)\n"
+            "    thread_grants.grantable(conn)\n"
+        )
+        assert grant_calls(source) == [(2, None), (4, "mirror"), (5, "mirror")]

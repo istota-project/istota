@@ -19,12 +19,15 @@ Timestamps are second-precision ISO with a ``Z`` suffix, the
 ``lib.timestamps.iso_now_seconds`` format, so they compare as text.
 """
 
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 
 from istota.config import Config
+
+logger = logging.getLogger(__name__)
 
 SOURCES = ("own_send", "draft_release", "inbound_admit")
 
@@ -74,6 +77,100 @@ def grantable(config: Config, user_id: str, addresses) -> list[str]:
             continue
         keys.append(key)
     return keys
+
+
+def own_send_address(conn: sqlite3.Connection, config: Config, task) -> str | None:
+    """The one untrusted address the user named for a fresh send, or None.
+
+    Read from the user's own words in ``task`` and nothing else: the prompt of
+    their own strong, attended, private turn (`assignments.caller`), or the
+    body of their own mail in their private email room. Attachment names are
+    cut first. Of the addresses found, the user's own and the trusted ones are
+    dropped; exactly one left is the answer, and none or several is None, so
+    a pasted mail or a list of people is held (#1325 decision 2).
+
+    The send seam asks it while the task runs, and the sent-mail replay asks
+    it again from the finished row before it grants. Raises what the reads
+    raise.
+    """
+    from istota.lib.addresses import addresses_in_text
+    from istota.mail.support import own_addresses
+
+    text = _users_own_text(conn, config, task)
+    if not text:
+        return None
+    own = own_addresses(config, task.user_id)
+    named: list[str] = []
+    for found in addresses_in_text(text):
+        key = address_key(found)
+        if key is None or key in named or key in own:
+            continue
+        if config.is_trusted_email_sender(task.user_id, key, conn):
+            continue
+        named.append(key)
+    return named[0] if len(named) == 1 else None
+
+
+def verified_own_send(
+    conn: sqlite3.Connection, config: Config, task, *, claimed: object, recipients,
+) -> str | None:
+    """The address a sent-mail record's ``own_send_address`` may be granted, or None.
+
+    ``claimed`` and ``recipients`` come off a file the task wrote, so neither
+    is believed: the address is worked out again from the task row and must
+    equal the claim and be among the mail's recipients. A disagreement is a
+    WARNING naming the task, never the addresses.
+    """
+    claimed_key = address_key(claimed) if isinstance(claimed, str) else None
+    expected = own_send_address(conn, config, task)
+    sent_to = {address_key(r) for r in recipients if isinstance(r, str)}
+    if claimed_key is None or expected != claimed_key or expected not in sent_to:
+        logger.warning(
+            "Task %s: the sent mail's own_send address does not match the task's "
+            "own words; no grant written", task.id,
+        )
+        return None
+    return expected
+
+
+def _users_own_text(conn: sqlite3.Connection, config: Config, task) -> str | None:
+    """What the user typed for ``task``, attachment names cut, or None."""
+    from istota.assignments.caller import turn_assurance
+    from istota.lib.attachment_names import cut_attachment_names
+
+    if task.source_type == "email":
+        text = _private_email_turn_text(conn, config, task)
+    elif turn_assurance(conn, task) == "strong":
+        text = task.prompt
+    else:
+        return None
+    if text is None:
+        return None
+    return cut_attachment_names(text, task.attachments)
+
+
+def _private_email_turn_text(conn: sqlite3.Connection, config: Config, task) -> str | None:
+    """The body of the user's own mail in their private email room, or None.
+
+    A correspondent's mail is not the user's text, which is why the user-turn
+    predicate refuses email; the private email room holds only the user's own
+    mail, which the inbound self-claim check admitted or held.
+    """
+    from istota import db
+    from istota.mail.support import own_addresses, parse_email_prompt
+    from istota.rooms.scopes import turn_author
+    from istota.transport.email.threads import private_room_for_task
+
+    token = private_room_for_task(conn, task)
+    if token is None:
+        return None
+    room = db.get_room(conn, token)
+    if room is None or room.user_id != task.user_id:
+        return None
+    if turn_author(conn, task, own_addresses=own_addresses(config, task.user_id)) != "own":
+        return None
+    parsed = parse_email_prompt(task.prompt or "")
+    return parsed[1] if parsed is not None else None
 
 
 def _stamp(now: datetime | None) -> str:
