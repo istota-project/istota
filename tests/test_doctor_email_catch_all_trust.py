@@ -48,6 +48,7 @@ def test_with_the_floor_off_the_remedy_points_at_settings():
 
     assert "Sending mail" in remedy
     assert "outbound_approval_floor" not in remedy
+    assert "unknown senders answered" in remedy
 
 
 @pytest.mark.parametrize("floor", ["untrusted", "all"])
@@ -60,6 +61,7 @@ def test_with_a_floor_above_off_the_remedy_says_to_lower_it(floor):
     assert f"floor is `{floor}`" in remedy
     assert 'outbound_approval_floor = "off"' in remedy
     assert "outbound_approval_default" in remedy
+    assert "unknown senders answered" in remedy
 
 
 @pytest.mark.parametrize("entry", ["*@partner.example", "partner@corp.example"])
