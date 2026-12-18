@@ -110,6 +110,33 @@ describe('the iOS app’s approve page', () => {
     await waitFor(() => expect(heading()).toBe('Return to the Istota app'));
   });
 
+  it('asks for the view only once the context has answered', async () => {
+    // Each answer re-sends the whole session cookie, so a view answering after
+    // the context would drop the token the context minted.
+    let answerContext: (r: Response) => void = () => {};
+    calls = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init: RequestInit = {}) => {
+        calls.push({ url, init });
+        if (url.startsWith('/public/api/context')) {
+          return new Promise<Response>((resolve) => (answerContext = resolve));
+        }
+        return Promise.resolve(json(...pending()));
+      }),
+    );
+    render(MobileApprove, { navigate: vi.fn() });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls.map((c) => c.url)).toEqual(['/public/api/context?page=mobile-approve']);
+    answerContext(json(...context()));
+    await screen.findByRole('button', { name: 'Connect app' });
+    expect(calls.map((c) => c.url)).toEqual([
+      '/public/api/context?page=mobile-approve',
+      `/public/api/mobile-approve?request=${REQUEST}`,
+    ]);
+  });
+
   it('renders the account name as text', async () => {
     const hostile = '<img src=x onerror="bad()">';
     serve(pending(hostile));

@@ -147,10 +147,10 @@
 
   onMount(() => {
     void (async () => {
-      const [context, view] = await Promise.all([
-        getPublicContext('mobile-approve'),
-        getMobileApproval(request),
-      ]);
+      // One after the other: each answer re-sends the whole session cookie, so a
+      // view answering last would drop the token the context just minted.
+      const context = await getPublicContext('mobile-approve');
+      const view = await getMobileApproval(request);
       botName = context.bot_name ?? view.bot_name ?? botName;
       mark = context.mark ?? null;
       sheet = context.sheet === true;

@@ -112,10 +112,10 @@
       loading = false;
       return;
     }
-    const [context, link] = await Promise.all([
-      getPublicContext('set-password'),
-      getSetPasswordLink(token),
-    ]);
+    // One after the other: each answer re-sends the whole session cookie, so a
+    // link view answering last would drop the token the context just minted.
+    const context = await getPublicContext('set-password');
+    const link = await getSetPasswordLink(token);
     botName = context.bot_name ?? link.bot_name ?? botName;
     mark = context.mark ?? null;
     sheet = context.sheet === true;
