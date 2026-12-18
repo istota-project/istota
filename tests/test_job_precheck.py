@@ -394,6 +394,35 @@ class TestTheCursorCommit:
         assert _job_row(config, job_id).consecutive_failures == 1
 
 
+class TestTheAnswerIsNotIndexed:
+    """A job answering a stranger's mail in the correspondent posture keeps the
+    user's own turn, so the auto-index after its success must ask about the
+    posture itself, for the user's namespace and the room's."""
+
+    def _indexed(self, config, **job_columns):
+        from istota.config import MemorySearchConfig
+
+        config.memory_search = MemorySearchConfig(enabled=True, auto_index_conversations=True)
+        job_id = _job(config)
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "UPDATE scheduled_jobs SET send_mail = 'policy', mail_posture = ? WHERE id = ?",
+                (job_columns.get("mail_posture", ""), job_id),
+            )
+        _tick(config)
+        _run(config, code=0, stdout=json.dumps(_new()))
+        with patch("istota.memory.search.index_conversation") as index:
+            _run_prompt(config)
+        assert _tasks(config, job_id)[1].status == "completed"
+        return [call.args[1] for call in index.call_args_list]
+
+    def test_a_posture_answer_is_indexed_nowhere(self, config):
+        assert self._indexed(config) == []
+
+    def test_control_an_owner_jobs_answer_is_indexed(self, config):
+        assert USER in self._indexed(config, mail_posture="owner")
+
+
 class TestWhatRuns:
     def test_the_skill_form_runs_as_a_quoted_argv_in_the_task_sandbox(self, config):
         _job(config)

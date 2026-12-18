@@ -114,7 +114,7 @@ def cmd_index_conversation(args) -> dict:
     """Index a specific conversation by task ID."""
     from istota.db import answered_by_model, get_task
     from istota.memory.search import index_conversation
-    from istota.rooms.scopes import turn_author
+    from istota.rooms.scopes import in_job_mail_posture, turn_author
 
     conn = _get_conn()
     user_id = _get_user_id()
@@ -146,7 +146,8 @@ def cmd_index_conversation(args) -> dict:
 
     # With no config the address fallback can only misread own mail as someone
     # else's, which refuses.
-    if turn_author(conn, get_task(conn, args.task_id), own_addresses=None) != "own":
+    task = get_task(conn, args.task_id)
+    if turn_author(conn, task, own_addresses=None) != "own" or in_job_mail_posture(conn, task):
         conn.close()
         return {
             "status": "error",

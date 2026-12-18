@@ -1130,7 +1130,7 @@ def reindex_all(
 
     from .. import db
     from ..mail.support import own_addresses
-    from ..rooms.scopes import turn_author
+    from ..rooms.scopes import in_job_mail_posture, turn_author
 
     stats = {"conversations": 0, "memory_files": 0, "chunks": 0}
 
@@ -1153,6 +1153,8 @@ def reindex_all(
         if prompt or result:
             task = db.get_task(conn, task_id)
             if task is None or turn_author(conn, task, own_addresses=addresses) != "own":
+                continue
+            if in_job_mail_posture(conn, task):
                 continue
             n = index_conversation(conn, user_id, task_id, prompt or "", result or "")
             if n > 0:

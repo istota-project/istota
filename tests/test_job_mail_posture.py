@@ -353,6 +353,92 @@ class TestTheOtherSeams:
         assert job_posture.TRIGGER_VAR not in unbound.env
 
 
+class TestNothingReachesTheUsersMemory:
+    """A posture task's author stays `own`, so every writer that admits a task by
+    `turn_author == "own"` would learn from an answer a stranger's mail steered.
+    Each asks `scopes.in_job_mail_posture` too; an owner job is the control."""
+
+    POSTURE_ANSWER = "posture answer about the flat"
+    OWNER_ANSWER = "owner answer about the flat"
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        cfg = Config(
+            db_path=tmp_path / "app.db", temp_dir=tmp_path / "temp",
+            workspace_path=None, users={USER: UserConfig(timezone="UTC")},
+        )
+        db.init_db(cfg.db_path)
+        return cfg
+
+    def _pair(self, conn):
+        posture = _occurrence(conn, _job(conn))
+        owner = _occurrence(conn, _job(conn, name="b", mail_posture="owner"))
+        db.update_task_status(conn, posture.id, "completed", result=self.POSTURE_ANSWER)
+        db.update_task_status(conn, owner.id, "completed", result=self.OWNER_ANSWER)
+        conn.commit()
+        return db.get_task(conn, posture.id), db.get_task(conn, owner.id)
+
+    def test_the_predicate(self, conn, monkeypatch):
+        posture, owner = self._pair(conn)
+        chat = db.get_task(conn, db.create_task(conn, prompt="p", user_id=USER, source_type="talk"))
+        assert room_scopes.in_job_mail_posture(conn, posture) is True
+        assert room_scopes.in_job_mail_posture(conn, owner) is False
+        assert room_scopes.in_job_mail_posture(conn, chat) is False
+
+        def fails(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(room_scopes, "job_mail_posture", fails)
+        assert room_scopes.in_job_mail_posture(conn, chat) is True
+
+    def test_the_nightly_extraction_leaves_it_out(self, config):
+        from istota.memory.sleep_cycle import format_day_data
+
+        with db.get_db(config.db_path) as c:
+            tasks = list(self._pair(c))
+            data = format_day_data(config, c, USER, tasks)
+        assert self.OWNER_ANSWER in data
+        assert self.POSTURE_ANSWER not in data
+
+    def test_the_rooms_extraction_leaves_it_out(self, config):
+        from istota.memory.sleep_cycle import format_channel_data
+
+        with db.get_db(config.db_path) as c:
+            tasks = list(self._pair(c))
+            data = format_channel_data(config, c, tasks)
+        assert self.OWNER_ANSWER in data
+        assert self.POSTURE_ANSWER not in data
+
+    def test_a_reindex_leaves_it_out(self, config):
+        from unittest.mock import patch
+
+        from istota.memory.search import reindex_all
+
+        with db.get_db(config.db_path) as c:
+            self._pair(c)
+            with patch("istota.memory.search.ensure_vec_table", return_value=False):
+                reindex_all(c, config, USER, lookback_days=1)
+            blob = "\n".join(r[0] for r in c.execute("SELECT content FROM memory_chunks"))
+        assert self.OWNER_ANSWER in blob
+        assert self.POSTURE_ANSWER not in blob
+
+    def test_the_index_verb_refuses_it(self, config, monkeypatch):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from istota.skills.memory_search import cmd_index_conversation
+
+        with db.get_db(config.db_path) as c:
+            posture, owner = self._pair(c)
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(config.db_path))
+        monkeypatch.setenv("ISTOTA_USER_ID", USER)
+        with patch("istota.memory.search.ensure_vec_table", return_value=False):
+            refused = cmd_index_conversation(SimpleNamespace(task_id=posture.id))
+            indexed = cmd_index_conversation(SimpleNamespace(task_id=owner.id))
+        assert refused["reason"] == "not_owner_turn"
+        assert indexed["status"] == "ok" and indexed["chunks_inserted"] > 0
+
+
 class TestTheDeferredDrain:
     """The posture's model-writable directory keeps what a correspondent's turn
     keeps, less the bot mailbox's `email output` reply."""

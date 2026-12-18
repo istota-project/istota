@@ -5206,7 +5206,7 @@ def _process_one_task(
                     try:
                         from .mail.support import own_addresses
                         from .memory.sleep_cycle import speaker_labels
-                        from .rooms.scopes import turn_author
+                        from .rooms.scopes import in_job_mail_posture, turn_author
                         # An indexed chunk is recalled back into a later prompt,
                         # so it must not label an external contact's mail as the
                         # user's own words (ISSUE-226).
@@ -5224,11 +5224,14 @@ def _process_one_task(
                             own_addresses=own_addresses(config, task.user_id),
                         )
                         _indexed_body = normalized["body"] if briefing_document else result
-                        if _author == "own":
+                        # A job answering a stranger's mail keeps the user's own
+                        # turn, and its answer is recalled nowhere.
+                        _posture = in_job_mail_posture(conn, task)
+                        if _author == "own" and not _posture:
                             conversations_to_index.append(
                                 (task.user_id, _indexed_body, _speaker))
                         # Also index under channel namespace if in a channel.
-                        if task.conversation_token and _author != "guest":
+                        if task.conversation_token and _author != "guest" and not _posture:
                             channel_uid = f"channel:{task.conversation_token}"
                             conversations_to_index.append(
                                 (channel_uid, _indexed_body, _speaker))

@@ -544,6 +544,25 @@ def job_mail_posture(
     return True, job_posture.parse_trigger(root.trigger_key)
 
 
+def in_job_mail_posture(conn: sqlite3.Connection | None, task: "db.Task") -> bool:
+    """Whether ``task`` answers mail as its job's correspondent, True when that
+    cannot be read.
+
+    For the readers that admit a task into the user's memory by
+    ``turn_author == "own"``: the posture keeps that author, and its answer was
+    steered by a stranger's mail, so each of them asks this as well and fails
+    closed.
+    """
+    try:
+        return job_mail_posture(conn, task)[0]
+    except Exception as exc:
+        logger.warning(
+            "room_scopes: could not read whether task %s answers mail as a "
+            "correspondent, keeping it out of memory: %s", task.id, type(exc).__name__,
+        )
+        return True
+
+
 def _mail_posture_reach(
     conn: sqlite3.Connection | None,
     task: "db.Task",

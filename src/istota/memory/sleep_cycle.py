@@ -17,7 +17,7 @@ from ..brain import BrainRequest, make_brain
 from ..brain import primary_brain_unavailable, report_brain_result
 from ..config import Config
 from ..mail.support import own_addresses
-from ..rooms.scopes import turn_author
+from ..rooms.scopes import in_job_mail_posture, turn_author
 from istota.usage.telemetry import SYSTEM_USER_ID
 from ..storage import (
     _get_mount_path,
@@ -695,6 +695,8 @@ def format_day_data(
     # Roomless mail somebody else wrote is theirs too, not the user's to learn from.
     addresses = own_addresses(config, user_id)
     tasks = [t for t in tasks if turn_author(conn, t, own_addresses=addresses) == "own"]
+    # A job answering a stranger's mail keeps the user's own turn; its answer is not theirs.
+    tasks = [t for t in tasks if not in_job_mail_posture(conn, t)]
 
     if not tasks:
         return ""
@@ -2773,8 +2775,11 @@ def format_channel_data(
     """
     Format a room's tasks for memory extraction.
 
-    Like format_day_data, with the user_id of each task named.
+    Like format_day_data, with the user_id of each task named. A job answering a
+    stranger's mail is left out: the room's notes are withheld from that task, so
+    what it wrote does not become them.
     """
+    tasks = [t for t in tasks if not in_job_mail_posture(conn, t)]
     if not tasks:
         return ""
 
