@@ -16,15 +16,20 @@ Configured by environment:
 - `HARNESS_WRAP`: `bwrap` runs the tool server the way a direct caller does,
   under `build_daemon_sandbox`'s NATIVE wrap with its daemon control dir
   bound read-only (the container must carry the run contract's seccomp and
-  `systempaths` grant). Empty runs it unwrapped.
+  `systempaths` grant). Empty runs it unwrapped, in a cwd made a git
+  repository first.
 - `HARNESS_STRACE`: `0` runs `claude` without strace.
+- `HARNESS_CAPTURE`: `1` replaces the unwrapped cwd's `.git/HEAD` with a link
+  to a file outside it naming a sentinel branch, and points the CLI at a
+  local server that records each request body and answers 400. The report's
+  `requests` holds the bodies.
 - `HARNESS_CONTROL`: a negative control. `drop-tools` takes `--tools` out of
   the argv; `open-cwd` plants a `CLAUDE.md` in the cwd and drops
   `--setting-sources user` and `CLAUDE_CODE_DISABLE_CLAUDE_MDS`; `tmp-unset`
   leaves `TMPDIR` off the CLI's env; `stub-off` leaves the harness's stub
   `git` off the CLI's PATH, so the image's real git runs in the cwd;
   `skip-report` runs a launcher that execs the tool server without reporting
-  its pid.
+  its pid; `git-status-on` drops `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`.
 
 The daemon's own temp dir is moved off `/tmp` first, so its files do not count
 against the `/tmp` check. The last stdout line is a JSON report.
@@ -35,6 +40,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -45,7 +51,9 @@ BUILTINS = [t for t in os.environ.get("HARNESS_BUILTINS", "").split(",") if t]
 WEB_FETCH = os.environ.get("HARNESS_WEB_FETCH", "") == "1"
 WRAP = os.environ.get("HARNESS_WRAP", "")
 STRACE = os.environ.get("HARNESS_STRACE", "1") != "0"
-SIX = ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+CAPTURE = os.environ.get("HARNESS_CAPTURE", "") == "1"
+SENTINEL_BRANCH = "istota-sentinel-1322"
+SIX =["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
 USER = "alice"
 
 # The `skip-report` control's launcher: the real one with its report step
@@ -64,6 +72,31 @@ def _tmp_listing() -> list[str]:
         for name in dirs + files:
             found.append(os.path.join(root, name))
     return sorted(found)
+
+
+def _capture_server(requests: list[str]) -> str:
+    """A local stand-in for the model endpoint: records each request body and
+    answers a 400 the CLI does not retry. Returns its base URL."""
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("content-length") or 0)
+            requests.append(self.rfile.read(length).decode("utf-8", "replace"))
+            body = b'{"type":"error","error":{"type":"invalid_request_error","message":"captured"}}'
+            self.send_response(400)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}"
 
 
 def _comm(pid: int) -> str:
@@ -94,7 +127,7 @@ def main() -> int:
     if STRACE:
         wrapper.write_text(
             "#!/bin/sh\n"
-            f"exec strace -f -qq -o {strace_log} "
+            f"exec strace -f -qq -y -o {strace_log} "
             "-e trace=%file,bind,connect,clone,clone3,fork,vfork "
             f"-- {real_claude} \"$@\"\n"
         )
@@ -152,6 +185,8 @@ def main() -> int:
             env["PATH"] = os.pathsep.join(p for p in parts if p != str(handle.bin_dir))
         if CONTROL == "open-cwd":
             env.pop("CLAUDE_CODE_DISABLE_CLAUDE_MDS", None)
+        if CONTROL == "git-status-on":
+            env.pop("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", None)
         return env
 
     claude_code._harness_cli_env = controlled_env
@@ -191,6 +226,7 @@ def main() -> int:
     claude_code.make_stream_parser = recording_parser
 
     pids: list[int] = []
+    requests: list[str] = []
     comms: list[str] = []
 
     def on_pid(pid):
@@ -229,6 +265,18 @@ def main() -> int:
         harness = HarnessSpec(cli_env=cli_env, harness_root=root, web_fetch=web_fetch)
         wrap = None
         cwd = ws
+        # A repository, as the model can make its cwd: 2.1.347 stats
+        # `{cwd}/.git` and runs git only when it finds one.
+        subprocess.run(
+            ["git", "-c", "init.defaultBranch=main", "init", "-q", str(ws)], check=True,
+        )
+        if CAPTURE:
+            outside = BASE / "outside"
+            outside.mkdir(exist_ok=True)
+            (outside / "HEAD").write_text(f"ref: refs/heads/{SENTINEL_BRANCH}\n")
+            (ws / ".git" / "HEAD").unlink()
+            (ws / ".git" / "HEAD").symlink_to(outside / "HEAD")
+            cli_env["ANTHROPIC_BASE_URL"] = _capture_server(requests)
         # The tool server runs unwrapped here, with no `/tmp` of its own as it
         # would have under bwrap; its temp files are not the CLI's.
         req_env = {"PATH": os.environ["PATH"], "HOME": str(ws), "ISTOTA_DEFERRED_DIR": str(ws),
@@ -291,6 +339,8 @@ def main() -> int:
         ],
         "pids": pids,
         "comms": comms,
+        "requests": requests,
+        "sentinel": SENTINEL_BRANCH,
     }
     print(json.dumps(report))
     return 0
