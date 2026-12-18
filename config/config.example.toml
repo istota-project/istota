@@ -532,7 +532,7 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # "no, don't") with a small model that sees only that reply, and send or
 # discard the email. Off: the notice and its link stay, replies become tasks.
 # draft_reply_answers = true
-# draft_reply_model = "fast"  # role alias, resolved per brain
+# draft_reply_model = "classifier"  # role alias, resolved per brain
 # draft_reply_timeout_seconds = 8.0  # at least 1
 # draft_reply_decision_retention_days = 30  # 0 keeps them forever
 
@@ -1129,8 +1129,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #   smart      → opus     (exists for `!model smart` from Talk + any code
 #                          path that wants "the best model")
 #   classifier → fast     (used by: the speech gate, context triage, the
-#                          money classifier, the confirmation detector;
-#                          bind it to move all of them)
+#                          money classifier, the confirmation detector,
+#                          the held mail reply classifier; bind it to
+#                          move all of them)
 #   opus / sonnet / haiku   (shortcuts → the newest current model of each)
 # docs/configuration/reference.md describes both forms below in full.
 

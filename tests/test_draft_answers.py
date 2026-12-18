@@ -292,9 +292,9 @@ class TestClassifyReply:
         verdict = _classify(wa_config)
 
         assert verdict.answer == answer and verdict.rung == "classifier"
-        assert verdict.model == "fast" and verdict.latency_ms is not None
+        assert verdict.model == "classifier" and verdict.latency_ms is not None
         (call,) = stub.calls
-        assert call == {"user_id": "alice", "source_type": "whatsapp", "model": "fast",
+        assert call == {"user_id": "alice", "source_type": "whatsapp", "model": "classifier",
                         "timeout": 8.0, "origin": "draft_reply",
                         "label": "Draft reply classifier"}
 
@@ -324,7 +324,7 @@ class TestClassifyReply:
 
     def test_empty_text_asks_nothing(self, wa_config, builder):
         stub = builder()
-        assert _classify(wa_config, text="   ") == ReplyVerdict("other", "failed", model="fast")
+        assert _classify(wa_config, text="   ") == ReplyVerdict("other", "failed", model="classifier")
         assert stub.calls == []
 
     def test_the_configured_model_and_timeout_are_used(self, wa_config, builder):
@@ -474,7 +474,7 @@ class TestConfig:
         email = Config().email
         assert (email.draft_reply_answers, email.draft_reply_model,
                 email.draft_reply_timeout_seconds,
-                email.draft_reply_decision_retention_days) == (True, "fast", 8.0, 30)
+                email.draft_reply_decision_retention_days) == (True, "classifier", 8.0, 30)
 
     def test_the_keys_load_and_the_timeout_is_floored(self, tmp_path):
         path = tmp_path / "config.toml"

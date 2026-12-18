@@ -291,7 +291,7 @@ class EmailConfig:
     # notices and links stay, and no reply is classified.
     draft_reply_answers: bool = True
     # A role alias resolved per brain namespace, like `[speech_gate] model`.
-    draft_reply_model: str = "fast"
+    draft_reply_model: str = "classifier"
     # A hang bound on the classifier call, floored at 1 second.
     draft_reply_timeout_seconds: float = 8.0
     # draft_answer_decisions rows; 0 keeps them forever.
