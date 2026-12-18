@@ -7855,6 +7855,7 @@ const MOCK_SIGN_IN_PAGES: Record<string, Record<string, unknown>> = {
   'sign-in-code': { csrf: 'mock-csrf' },
   reset: { csrf: 'mock-csrf' },
   'set-password': { csrf: 'mock-csrf' },
+  local: { csrf: 'mock-csrf' },
 };
 
 const publicContextHandler: MockHandler = ({ url, method }) => {
@@ -7875,7 +7876,8 @@ const publicContextHandler: MockHandler = ({ url, method }) => {
 // password `wrong` is refused, the address `throttled@example.com` is
 // throttled and `nobody` is no address; the code `000000` is wrong and
 // `111111` dead. Anything else signs in, landing on the dashboard. The
-// Nextcloud button's `/istota/login?go=1` is the real server's alone.
+// Mac app's page (`/istota/auth/local#<code>`) is refused the code `used`.
+// The Nextcloud button's `/istota/login?go=1` is the real server's alone.
 const signInHandler: MockHandler = ({ url, method, body }) => {
   if (method !== 'POST') return undefined;
   const common = { bot_name: 'Istota' };
@@ -7898,6 +7900,10 @@ const signInHandler: MockHandler = ({ url, method, body }) => {
     return { state: 'redirect', ...common, redirect: '/istota/' };
   }
   if (url === '/istota/public/api/reset') return { state: 'sent', ...common };
+  if (url === '/istota/public/api/local-sign-in') {
+    if (fields.code === 'used') return { __status: 400, state: 'dead', ...common };
+    return { state: 'redirect', ...common, redirect: '/istota/' };
+  }
   return undefined;
 };
 

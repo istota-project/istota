@@ -110,7 +110,7 @@ export interface PublicContext {
 }
 
 /** The pages whose context hands out CSRF tokens. */
-export type SignInPage = 'login' | 'sign-in-code' | 'reset' | 'set-password';
+export type SignInPage = 'login' | 'sign-in-code' | 'reset' | 'set-password' | 'local';
 
 /** What a page heads with: `ok` with the bot's name and mark, and the context above. */
 export function getPublicContext(signInPage?: SignInPage): Promise<PublicAnswer & PublicContext> {
@@ -146,6 +146,18 @@ export function requestSignInCode(email: string, csrf: string): Promise<PublicAn
 
 export function enterSignInCode(code: string, csrf: string): Promise<PublicAnswer & SignInResult> {
   return publicPost<SignInResult>('/sign-in-code', { code }, csrf);
+}
+
+/**
+ * The Mac app's one-use login code, from its page's fragment: `redirect`, or
+ * `dead` for every code that cannot sign in, `unavailable`, `method_off` and
+ * the convention's own states.
+ */
+export function signInWithLocalCode(
+  code: string,
+  csrf: string,
+): Promise<PublicAnswer & SignInResult> {
+  return publicPost<SignInResult>('/local-sign-in', { code }, csrf);
 }
 
 /** Always `sent` for a form that reached the server: nothing says whether the address exists. */
