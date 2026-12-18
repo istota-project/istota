@@ -75,8 +75,8 @@
 # witness against two broken migrations, one that converts linked rooms and
 # one whose column differs from schema.sql's. The ninth runs the CLI harness's
 # `system/init` witnesses with `--tools` dropped from the argv, and with a
-# launcher that skips its pid report, the stub `git` off PATH and `TMPDIR`
-# unset. The tenth runs
+# launcher that skips its pid report, the stub `git` off PATH, `TMPDIR`
+# unset, and the CLI's git status left on. The tenth runs
 # the smoke tier's CLI credential witness with the probe run in the CLI's own
 # process, where the credential is, as a CLI whose own Bash were left on would.
 # The eleventh runs the browser image's console socket witness against an image
@@ -500,6 +500,9 @@ cli_harness_half() {
     # No TMPDIR on the CLI's env: its per-uid directories land in /tmp.
     cli_harness_control tmp-unset /tmp/claude- \
         TestWhatTheUnwrappedCliTouches::test_nothing_appears_under_tmp
+    # Git status left on: the branch a planted .git/HEAD names reaches the request.
+    cli_harness_control git-status-on "requests carry the planted branch" \
+        TestWhatTheUnwrappedCliTouches::test_what_it_reads_under_git_never_reaches_the_request
 }
 
 # --------------------------------------------------------------------------
