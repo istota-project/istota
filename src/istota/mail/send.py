@@ -5,7 +5,9 @@ policy applies, and then holds the mail as an ``outbound_drafts`` row or hands
 it to a backend. Three origins:
 
 - ``user``: mail a task or a person composed. The bot-address refusal (on a
-  task limited to approved hosts) and ``recipients_require_hold`` run first.
+  task limited to approved hosts) and ``recipients_require_hold`` run first;
+  a limited task's policy is ``all`` unless its job is approved to send under
+  the user's setting (``forced_all``).
 - ``approved``: mail a human approved as it stands (a released draft). No gate.
 - ``system``: mail the system sends on its own account (sign-in links, group
   briefings, notifications). No gate, and one INFO line naming the caller, so
@@ -221,6 +223,7 @@ def deliver(
     mail: OutboundMail,
     origin: Origin,
     limited: bool,
+    forced_all: bool | None = None,
     task_id: int | None = None,
     room_token: str | None = None,
     origin_target: str | None = None,
@@ -231,8 +234,11 @@ def deliver(
 ) -> Sent | Held | Refused:
     """Send ``mail``, hold it as a draft, or refuse it.
 
-    ``limited`` is whether the asking task may reach approved hosts only: the
-    policy is then ``all``, and mail to the bot's own address is refused.
+    ``limited`` is whether the asking task may reach approved hosts only: mail
+    to the bot's own address is then refused. ``forced_all`` is whether its
+    policy is ``all`` whatever the user chose: a limited task whose job is not
+    approved to send under the user's setting. None follows ``limited``, the
+    closed side, so a caller that does not say holds the mail.
     ``on_hold="refuse"`` answers a hold with ``Refused("held")`` and writes
     nothing. ``conn`` is used for the gate and the draft when given (and
     committed after a hold); otherwise one is opened, and only when the policy
@@ -250,10 +256,12 @@ def deliver(
     if origin == "system" and not system_caller:
         raise ValueError("system mail must name its system_caller")
 
+    if forced_all is None:
+        forced_all = limited
     if origin == "user":
         stopped = _gate(
             config, user_id=user_id, sender=sender, mail=mail, limited=limited,
-            task_id=task_id, room_token=room_token, origin_target=origin_target,
+            forced_all=forced_all, task_id=task_id, room_token=room_token, origin_target=origin_target,
             on_hold=on_hold, conn=conn,
         )
         if stopped is not None:
@@ -274,6 +282,7 @@ def _gate(
     sender: Sender,
     mail: OutboundMail,
     limited: bool,
+    forced_all: bool,
     task_id: int | None,
     room_token: str | None,
     origin_target: str | None,
@@ -299,7 +308,7 @@ def _gate(
 
     # Resolved before any connection is opened, so `off` costs no database.
     try:
-        if effective_policy(config, user_id, limited=limited) == "off":
+        if effective_policy(config, user_id, limited=forced_all) == "off":
             return None
     except Exception as e:  # noqa: BLE001 — a policy we can't resolve is not "off"
         logger.warning(
@@ -310,7 +319,7 @@ def _gate(
 
     kwargs = dict(
         user_id=user_id, sender=sender, mail=mail, entries=entries,
-        limited=limited, task_id=task_id, room_token=room_token,
+        forced_all=forced_all, task_id=task_id, room_token=room_token,
         origin_target=origin_target, on_hold=on_hold,
     )
     try:
@@ -346,7 +355,7 @@ def _check_and_hold(
     sender: Sender,
     mail: OutboundMail,
     entries: list[str],
-    limited: bool,
+    forced_all: bool,
     task_id: int | None,
     room_token: str | None,
     origin_target: str | None,
@@ -356,7 +365,7 @@ def _check_and_hold(
     from istota.mail.outbound_policy import recipients_require_hold
     from istota.notifications.resolvers import outbound_draft as draft_source
 
-    reason = recipients_require_hold(config, conn, user_id, entries, limited=limited)
+    reason = recipients_require_hold(config, conn, user_id, entries, limited=forced_all)
     if reason is None:
         return None
     if on_hold == "refuse":
@@ -367,7 +376,7 @@ def _check_and_hold(
     held = tuple(
         e for e in entries
         if isinstance(e, str)
-        and recipients_require_hold(config, conn, user_id, [e], limited=limited)
+        and recipients_require_hold(config, conn, user_id, [e], limited=forced_all)
     )
 
     # A draft is released after this task is over, when its temp directory is
@@ -455,17 +464,29 @@ def _unholdable_attachments(config: "Config", user_id: str, paths: list[str]) ->
     return [p for p in paths if not path_under_roots(Path(p).resolve(), roots)]
 
 
-def task_is_limited(conn: "sqlite3.Connection | None", config: "Config", task: "Task") -> bool:
-    """Whether ``task``'s reach is limited to approved hosts.
+@dataclass(frozen=True)
+class MailLimits:
+    """``deliver``'s two inputs from a task's reach: ``limited`` for the
+    bot-address refusal, ``forced_all`` for the policy."""
 
-    The daemon's answer to what ``ISTOTA_EGRESS_LIMITED`` tells a skill CLI:
-    the same reach (`rooms.scopes.reach_for_task`), read for the task at hand.
+    limited: bool
+    forced_all: bool
 
-    Any failure answers True, since limited is this decision's closed side.
-    `executor._task_reach` and the strict-less `reach_for_task` narrow a failed
-    read to a guest's reach, which carries no ``egress_hosts`` and so would
-    read as unlimited here: a limited job's mail would follow the user's
-    policy and the bot address would not be refused.
+
+def task_mail_limits(
+    conn: "sqlite3.Connection | None", config: "Config", task: "Task",
+) -> MailLimits:
+    """What ``ISTOTA_EGRESS_LIMITED`` and ``ISTOTA_SEND_MAIL_POLICY`` tell a
+    skill CLI, answered by the daemon from the same reach
+    (`rooms.scopes.reach_for_task`) for the task at hand: limited to approved
+    hosts, and whether its job's owner approved its text to send under their
+    setting (`Reach.send_mail_policy`).
+
+    Any failure answers both True, the closed side. `executor._task_reach` and
+    the strict-less `reach_for_task` narrow a failed read to a guest's reach,
+    which carries no ``egress_hosts`` and so would read as unlimited here: a
+    limited job's mail would follow the user's policy and the bot address would
+    not be refused.
     """
     from istota import db
     from istota.mail.support import own_addresses
@@ -485,5 +506,6 @@ def task_is_limited(conn: "sqlite3.Connection | None", config: "Config", task: "
             "Could not read task %s's reach, treating its mail as limited: %s",
             task.id, type(exc).__name__,
         )
-        return True
-    return reach.egress_hosts is not None
+        return MailLimits(limited=True, forced_all=True)
+    limited = reach.egress_hosts is not None
+    return MailLimits(limited=limited, forced_all=limited and not reach.send_mail_policy)

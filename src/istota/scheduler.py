@@ -3112,12 +3112,16 @@ def _execute_skill_task(
     env.update(servarr_daemon_keyed_env(os.environ))
 
     # No proxy here to set it, and CRON.md can name any verb of a `local` skill.
-    from .lib.egress_log import EGRESS_LIMITED_VAR
+    from .lib.egress_log import EGRESS_LIMITED_VAR, SEND_MAIL_POLICY_VAR
 
     if reach.egress_hosts is not None:
         env[EGRESS_LIMITED_VAR] = "1"
     else:
         env.pop(EGRESS_LIMITED_VAR, None)
+    if reach.egress_hosts is not None and reach.send_mail_policy:
+        env[SEND_MAIL_POLICY_VAR] = "1"
+    else:
+        env.pop(SEND_MAIL_POLICY_VAR, None)
     # The rest of what the proxy would have set. Without the profile a CLI falls
     # back to its user's signed-in browser.
     from .browser.owner import BROWSER_PROFILE_VAR, ISOLATED_PROFILE

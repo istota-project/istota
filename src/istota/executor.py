@@ -10172,6 +10172,7 @@ def execute_task(
             egress_withheld=_reach.egress_withheld,
             egress_subject=_reach.egress_subject,
             egress_log=_egress_log,
+            send_mail_policy=_reach.send_mail_policy,
         )
         env = _runtime.env
         _proxy_ctx = _runtime.proxy_ctx

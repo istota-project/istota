@@ -452,6 +452,9 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     -- CRON.md's `egress`, a JSON list of hosts and `skill:` entries, NULL when none.
     -- A request, never a grant (`cron_loader._sync_job_approvals`).
     egress_request TEXT,
+    -- CRON.md's `send_mail`: 'held' or 'policy'. 'policy' asks for `mail:<digest>`,
+    -- which lets a limited job's mail follow the owner's Sending mail setting.
+    send_mail TEXT NOT NULL DEFAULT 'held',
     UNIQUE(user_id, name)
 );
 

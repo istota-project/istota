@@ -44,7 +44,7 @@ import sqlite3
 from email.utils import getaddresses
 from typing import TYPE_CHECKING
 
-from istota.lib.egress_log import egress_limited
+from istota.lib.egress_log import mail_forced_all
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -92,13 +92,16 @@ def effective_policy(
     disable a gate the operator asked for.
 
     A skill CLI of a task limited to approved hosts answers ``all`` whatever
-    either setting says, so its mail to anyone but the user is held. Only the
-    daemon sets that variable, and only in a CLI's environment. ``limited``
-    states it instead: the daemon passes the task's own reach, which its
-    environment does not carry. ``None`` reads the environment.
+    either setting says, so its mail to anyone but the user is held, unless
+    ``ISTOTA_SEND_MAIL_POLICY`` sits beside the limit: the job's owner approved
+    its text to send under this setting (`lib.egress_log.mail_forced_all`). Only
+    the daemon sets either variable, and only in a CLI's environment.
+    ``limited`` states the answer instead, as the seam's ``forced_all``: the
+    daemon passes the task's own reach, which its environment does not carry.
+    ``None`` reads the environment.
     """
     if limited is None:
-        limited = egress_limited()
+        limited = mail_forced_all()
     if limited:
         return "all"
     user = config.users.get(user_id)

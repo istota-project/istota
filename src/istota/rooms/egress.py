@@ -50,8 +50,20 @@ _ASSIGNMENT_SOURCE_TYPE = "assignment"
 #: What a job occurrence copies from its row, and so what it can be compared on.
 TASK_TEXT_COLUMNS = ("prompt", "command", "skill", "skill_args")
 #: The publish target sends a job's answer into other users' briefings, so an
-#: approval covers it, and a limited task can write it into CRON.md.
-DIGEST_COLUMNS = (*TASK_TEXT_COLUMNS, "publish_shared_kv", "publish_shared_kv_trusted")
+#: approval covers it, and a limited task can write it into CRON.md. `send_mail` is
+#: what the `mail` approval is of, so a model's edit of it drops that approval.
+DIGEST_COLUMNS = (
+    *TASK_TEXT_COLUMNS, "publish_shared_kv", "publish_shared_kv_trusted", "send_mail",
+)
+#: CRON.md's `send_mail`: a job's mail is held for its owner, or, once its owner has
+#: approved `mail:<digest>`, follows their Sending mail setting while it runs limited.
+SEND_MAIL_HELD = "held"
+SEND_MAIL_POLICY = "policy"
+SEND_MAIL_VALUES = (SEND_MAIL_HELD, SEND_MAIL_POLICY)
+#: Digest columns added after approvals were granted on the digest. At its default
+#: such a column adds nothing, so a job that never set it keeps the digest its
+#: approvals name; otherwise it adds its name too, so two of them cannot trade text.
+_LATER_DIGEST_COLUMNS = frozenset({"send_mail"})
 _JOB_ROW_COLUMNS = (
     "name, reach, once, egress_request, enabled, auto_disabled_at, " + ", ".join(DIGEST_COLUMNS)
 )
@@ -69,8 +81,15 @@ REACH_REQUESTS = {POSTURE_PUBLIC: "public", REACH_FULL: "open"}
 #: What each of a job's states is written as in CRON.md.
 ACCESS_REACH = {REACH_LIMITED: REACH_LIMITED, POSTURE_PUBLIC: POSTURE_PUBLIC, "open": REACH_FULL}
 POSTURE_PRIVATE = "private"
-#: Refusal entries that ask for a decision about a job, rather than name a host.
-JOB_REQUESTS = ("open", "public")
+#: The job requests that choose its access. One answer per job: `set_job_access`.
+ACCESS_REQUESTS = ("open", "public")
+#: The request that its mail follow the owner's setting while it runs limited. Apart
+#: from access, which a choice of access leaves alone: a job with open egress already
+#: follows the setting, and one taken back to limited keeps what was approved.
+MAIL_REQUEST = "mail"
+#: Refusal entries that ask for a decision about a job's exact text, rather than name
+#: a host: every one is a `<kind>:<digest>` grant that an edit of the text drops.
+JOB_REQUESTS = (*ACCESS_REQUESTS, MAIL_REQUEST)
 #: The entry kinds that name where a task may connect.
 HOST_KINDS = ("host", "endpoint")
 #: `credential_bindings.source` values a person writes. A task's `new` is `generated`.
@@ -81,7 +100,7 @@ _HTTPS_PORT = 443
 _MAX_PORT = 65535
 MODULE_JOB_PREFIX = "_module."
 MAX_REFUSED_PER_SUBJECT = 20
-#: What a job's `egress` may list. Room is left for both job requests: at the table's
+#: What a job's `egress` may list. Room is left for every job request: at the table's
 #: cap, a declared row and a `public` row would evict each other on every sync.
 MAX_DECLARED = MAX_REFUSED_PER_SUBJECT - len(JOB_REQUESTS)
 #: `egress-refused.jsonl` channels whose entry is a name somebody else can choose.
@@ -98,7 +117,7 @@ _UNDRAWN_RANGES = (
     (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xE0100, 0xE01EF),
 )
 #: The text fields `describe_subject` shows, all digested, in the order `istota egress list` prints them.
-SHOWN_COLUMNS = ("prompt", "command", "skill", "skill_args", "publish_shared_kv")
+SHOWN_COLUMNS = ("prompt", "command", "skill", "skill_args", "publish_shared_kv", "send_mail")
 
 _LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _SKILL_RE = re.compile(r"[a-z0-9_-]{1,64}")
@@ -117,7 +136,7 @@ class StaleJob(EntryRefused):
 
 @dataclass(frozen=True)
 class Entry:
-    kind: str  # 'host' | 'endpoint' | 'skill' | 'public' | 'open'
+    kind: str  # 'host' | 'endpoint' | 'skill' | 'public' | 'open' | 'mail'
     value: str
 
     @property
@@ -233,16 +252,33 @@ def job_digest(row: "Mapping | sqlite3.Row") -> str:
 def _digest_over(row: "Mapping | sqlite3.Row", columns: tuple[str, ...]) -> str:
     digest = hashlib.sha256()
     for column in columns:
-        data = _column_text(column, row[column]).encode("utf-8", "surrogatepass")
+        data = _column_text(column, _column_value(row, column)).encode("utf-8", "surrogatepass")
+        if column in _LATER_DIGEST_COLUMNS:
+            if not data:
+                continue
+            digest.update(f"{column}=".encode())
         digest.update(f"{len(data)}:".encode())
         digest.update(data)
     return digest.hexdigest()
+
+
+def _column_value(row: "Mapping | sqlite3.Row", column: str) -> object:
+    """A later column may be missing from a mapping written before it, which reads
+    as its default."""
+    if column not in _LATER_DIGEST_COLUMNS:
+        return row[column]
+    try:
+        return row[column]
+    except (KeyError, IndexError):
+        return None
 
 
 def _column_text(column: str, value: object) -> str:
     if column == "publish_shared_kv_trusted":
         # A bool in the file, 0 or 1 in the row, and only its truth means anything.
         return "1" if value else ""
+    if column == "send_mail":
+        return "" if value in (None, "", SEND_MAIL_HELD) else str(value)
     return "" if value is None else str(value)
 
 
@@ -254,7 +290,11 @@ def job_text_changes(approved: Mapping, current: "Mapping | sqlite3.Row") -> lis
     newline, so text whose digest moved could read as no change at all.
     """
     pairs = [
-        (column, _column_text(column, approved.get(column)), _column_text(column, current[column]))
+        (
+            column,
+            _column_text(column, approved.get(column)),
+            _column_text(column, _column_value(current, column)),
+        )
         for column in DIGEST_COLUMNS
     ]
     if (
@@ -457,6 +497,16 @@ def job_approved(conn: sqlite3.Connection, root: "db.Task", kind: str) -> bool:
     `open:` or `public:` for that exact text, and the root is running that text. A
     digest that moved answers False, so a race with the sync cannot widen anything."""
     return _row_approved(conn, root, job_row(conn, root), kind)
+
+
+def mail_policy_approved(conn: sqlite3.Connection, root: "db.Task") -> bool:
+    """Whether this root's job sends mail under its owner's setting: its row asks for
+    it now and its exact text holds `mail:`. Setting the job back to `held` takes
+    effect without the owner removing the grant."""
+    row = job_row(conn, root)
+    if row is None or row["send_mail"] != SEND_MAIL_POLICY:
+        return False
+    return _row_approved(conn, root, row, MAIL_REQUEST)
 
 
 def public_job_approved(conn: sqlite3.Connection, root: "db.Task") -> bool:
@@ -688,7 +738,8 @@ def approve_job(
     *,
     decided_via: str,
 ) -> Entry:
-    """Approve a job's exact text for `open` or `public`, on the caller's transaction.
+    """Approve a job's exact text for `open`, `public` or `mail`, on the caller's
+    transaction.
 
     A writer, held to the same short list as `add_grant`. `digest` is the text the
     person was shown, on the page or by `istota egress list`, and a row that has moved
@@ -702,6 +753,8 @@ def approve_job(
     check_job_text(row, digest)
     if kind == "public" and row["reach"] != "public":
         raise EntryRefused('This job does not ask for public access: its reach is not "public".')
+    if kind == MAIL_REQUEST and row["send_mail"] != SEND_MAIL_POLICY:
+        raise EntryRefused('This job does not ask to send mail: its send_mail is not "policy".')
     parsed = add_grant(conn, user_id, subject, f"{kind}:{digest}", decided_via=decided_via)
     clear_refused(conn, user_id, subject, kind)
     return parsed
@@ -763,16 +816,17 @@ def set_job_access(
     """What a job's owner chose, on the caller's transaction: the approvals, and the
     row's `reach` where the caller has just written it to the file (`None` if not).
 
-    A writer, held to the same short list as `add_grant`. Any other approval goes, so
-    the job holds one answer. Limited reads no text, so a stale digest cannot stand in
-    the way of narrowing. A choice the ceiling covers needs no approval and stores none.
+    A writer, held to the same short list as `add_grant`. Any other access approval
+    goes, so the job holds one answer; a `mail:` approval stays. Limited reads no text,
+    so a stale digest cannot stand in the way of narrowing. A choice the ceiling covers
+    needs no approval and stores none.
     """
     row = job_row_by_subject(conn, user_id, subject)
     if row is None:
         raise EntryRefused("There is no such job.")
     if access != REACH_LIMITED:
         check_job_text(row, digest)
-    for kind in JOB_REQUESTS:
+    for kind in ACCESS_REQUESTS:
         if kind != access:
             for entry in grants_for(conn, user_id, subject):
                 if entry.startswith(f"{kind}:"):
@@ -811,8 +865,8 @@ def remove_grant(conn: sqlite3.Connection, user_id: str, subject: str, entry: st
 def drop_job_approvals(
     conn: sqlite3.Connection, user_id: str, subject: str, *, keep_digest: str,
 ) -> list[str]:
-    """Delete the `open:` and `public:` rows that do not name this digest, and
-    return which kinds went. Host and `skill:` entries stay, on purpose (#984):
+    """Delete the `open:`, `public:` and `mail:` rows that do not name this digest,
+    and return which kinds went. Host and `skill:` entries stay, on purpose (#984):
     see "Grants that survive an edit" in docs/architecture/egress.md."""
     dropped = []
     for kind in JOB_REQUESTS:
@@ -829,7 +883,7 @@ def drop_job_approvals(
 def approvals_of_text(
     conn: sqlite3.Connection, user_id: str, subject: str, digest: str,
 ) -> dict[str, sqlite3.Row]:
-    """When and how each `open:` and `public:` naming this digest was decided, by kind."""
+    """When and how each job request naming this digest was decided, by kind."""
     return {
         kind: row
         for kind in JOB_REQUESTS
@@ -932,7 +986,7 @@ def note_refused(
     conn.execute(
         "DELETE FROM egress_refused WHERE rowid IN ("
         "  SELECT rowid FROM egress_refused WHERE user_id = ? AND subject = ?"
-        "  ORDER BY entry IN ('open', 'public') DESC, last_seen DESC, rowid DESC"
+        "  ORDER BY entry IN ('open', 'public', 'mail') DESC, last_seen DESC, rowid DESC"
         "  LIMIT -1 OFFSET ?"
         ")",
         (user_id, subject, MAX_REFUSED_PER_SUBJECT),
@@ -1145,8 +1199,9 @@ def describe_subject(
             "settable": not row["name"].startswith(MODULE_JOB_PREFIX),
             "needs_approval": {
                 kind: unapproved_reach(ACCESS_REACH[kind], ceiling) != ACCESS_REACH[kind]
-                for kind in JOB_REQUESTS
+                for kind in ACCESS_REQUESTS
             },
+            "mail_approved": f"{MAIL_REQUEST}:{job_digest(row)}" in grants,
             **shown,
             "hidden_characters": any(shown[column] != (row[column] or "") for column in shown),
             "publish_shared_kv_trusted": bool(row["publish_shared_kv_trusted"]),

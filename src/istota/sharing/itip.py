@@ -443,13 +443,13 @@ def _message(config, event: events.IstotaEvent, method: str) -> tuple[str, str]:
 
 
 def send_invitation(config, conn: sqlite3.Connection, user_id: str,
-                    event: events.IstotaEvent, method: str, *, limited: bool) -> str:
+                    event: events.IstotaEvent, method: str, *, limits) -> str:
     """Mail one invitation to the user; the ``invite_status`` to record.
 
     ``conn`` is for the outbound policy's read, which needs the runtime trust
     table; the caller holds no write transaction on it, since this sends.
-    ``limited`` is whether the task that applied the event may reach approved
-    hosts only (`mail.send.task_is_limited`).
+    ``limits`` is the applying task's `mail.send.MailLimits`
+    (`mail.send.task_mail_limits`).
     """
     user = config.users.get(user_id)
     addresses = [a.strip() for a in (getattr(user, "email_addresses", None) or []) if a and a.strip()]
@@ -473,7 +473,8 @@ def send_invitation(config, conn: sqlite3.Connection, user_id: str,
         result = mail_send.deliver(
             config, user_id=user_id,
             sender=mail_send.bot_sender(get_email_config(config), from_name=config.bot_name or ""),
-            mail=mail, origin="user", limited=limited, on_hold="refuse", conn=conn,
+            mail=mail, origin="user", limited=limits.limited, forced_all=limits.forced_all,
+            on_hold="refuse", conn=conn,
         )
     except Exception as exc:  # noqa: BLE001 - recorded on the event; no retry
         logger.warning(
@@ -514,12 +515,12 @@ def _alert(conn, user_id: str, kind: str):
     )
 
 
-def deliver_invitations(config, user_id: str, uids: list[str], *, limited: bool) -> None:
+def deliver_invitations(config, user_id: str, uids: list[str], *, limits) -> None:
     """Send the invitations an apply left owed, after its transaction committed.
 
     One send per UID, with the event as it now stands: ``CANCEL`` when it is
     cancelled, else ``REQUEST``. Records ``invite_status`` and raises the
-    alerts. Never raises. ``limited`` is `send_invitation`'s.
+    alerts. Never raises. ``limits`` is `send_invitation`'s.
     """
     from istota import db
     from istota.notifications.store import deliver_pending
@@ -532,7 +533,7 @@ def deliver_invitations(config, user_id: str, uids: list[str], *, limited: bool)
                 if event is None:
                     continue
                 method = "CANCEL" if event.status == "cancelled" else "REQUEST"
-                status = send_invitation(config, conn, user_id, event, method, limited=limited)
+                status = send_invitation(config, conn, user_id, event, method, limits=limits)
             with db.get_db(config.db_path) as conn:
                 first_without_address = status == "no_address" and conn.execute(
                     "SELECT 1 FROM istota_events WHERE user_id = ? AND invite_status = 'no_address'",

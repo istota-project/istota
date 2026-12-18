@@ -201,8 +201,9 @@ def _send_task_mail(
 ) -> Sent | Held | Refused:
     """One task's mail from the bot box, through the send seam.
 
-    Origin ``user``, at the task's own reach (`mail.send.task_is_limited`), so
-    a limited job's mail follows ``all`` here as it does in the CLI. With
+    Origin ``user``, at the task's own reach (`mail.send.task_mail_limits`), so
+    a limited job's mail follows ``all`` here as it does in the CLI, unless its
+    job is approved to send under the user's setting. With
     ``approved`` (the host's own question on the thread, ISSUE-607) the mail
     goes out as ``approved`` and nothing gates it. ``room_token`` names the
     room a held draft shows in when it is not the task's own (an approved post
@@ -237,13 +238,13 @@ def _send_task_mail(
             origin="approved", limited=False, task_id=task.id,
         )
 
-    limited = False
+    limits = mail_send.MailLimits(limited=False, forced_all=False)
     origin = room = None
     try:
-        limited = mail_send.task_is_limited(None, config, task)
+        limits = mail_send.task_mail_limits(None, config, task)
         # The room and origin a draft is filed under are read only when the
         # policy can hold, so `off` reads nothing more.
-        if effective_policy(config, task.user_id, limited=limited) != "off":
+        if effective_policy(config, task.user_id, limited=limits.forced_all) != "off":
             if config.users.get(task.user_id) is None:
                 # Every authorization source hangs off the user's config, so
                 # an unhydrated user holds all their mail. Said here because
@@ -267,7 +268,8 @@ def _send_task_mail(
 
     result = mail_send.deliver(
         config, user_id=task.user_id, sender=sender, mail=mail, origin="user",
-        limited=limited, task_id=task.id, room_token=room, origin_target=origin,
+        limited=limits.limited, forced_all=limits.forced_all,
+        task_id=task.id, room_token=room, origin_target=origin,
     )
     if isinstance(result, Refused):
         # A draft that could not be stored is in here too: the composed body

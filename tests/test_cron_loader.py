@@ -1067,6 +1067,7 @@ class TestColumnOwnership:
             publish_shared_kv_trusted=True,
             reach="public",
             egress=("news.example.com",),
+            send_mail="policy",
         )
         expected = {
             "cron_expression": "5 4 * * *",
@@ -1090,6 +1091,7 @@ class TestColumnOwnership:
             "publish_shared_kv_trusted": 1,
             "reach": "public",
             "egress_request": '["news.example.com"]',
+            "send_mail": "policy",
             **expected_dispatch,
         }
         assert set(expected) == FILE_OWNED_COLUMNS, "expect a value for every file-owned column"
@@ -4916,3 +4918,79 @@ class TestJobTimezoneColumn:
 
         cron_path = mount_path / get_user_cron_path("alice", "istota").lstrip("/")
         assert "timezone" not in cron_path.read_text()
+
+
+# ---------------------------------------------------------------------------
+# `send_mail`: whether a limited job's mail may follow the owner's setting
+# ---------------------------------------------------------------------------
+
+
+class TestSendMail:
+    def _doc(self, body: str):
+        from istota.cron_loader import parse_cron_document
+
+        content = (
+            '```toml\n[[jobs]]\nname = "enquiries"\ncron = "*/5 * * * *"\n'
+            f'prompt = "answer them"\n{body}\n```\n'
+        )
+        return parse_cron_document(content, Config(), "alice")
+
+    def test_a_job_holds_its_mail_unless_it_says_otherwise(self):
+        doc = self._doc("")
+        assert doc.jobs[0].send_mail == "held"
+        assert doc.errors == ()
+
+    @pytest.mark.parametrize("value", ["held", "policy"])
+    def test_both_values_parse(self, value):
+        doc = self._doc(f'send_mail = "{value}"')
+        assert doc.jobs[0].send_mail == value
+        assert doc.errors == ()
+
+    @pytest.mark.parametrize("value", ['"always"', '"Policy"', "true", "1"])
+    def test_anything_else_holds_and_is_reported(self, value):
+        doc = self._doc(f"send_mail = {value}")
+        assert doc.jobs[0].send_mail == "held"
+        assert len(doc.errors) == 1 and "send_mail" in doc.errors[0]
+
+    def test_only_the_non_default_is_written(self):
+        held = render_jobs_block([CronJob(name="j", cron="0 9 * * *", prompt="p")])
+        policy = render_jobs_block([
+            CronJob(name="j", cron="0 9 * * *", prompt="p", send_mail="policy"),
+        ])
+        assert "send_mail" not in held
+        assert 'send_mail = "policy"' in policy
+
+    def test_the_sync_stores_it(self, db_path):
+        with db.get_db(db_path) as conn:
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p", send_mail="policy"),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").send_mail == "policy"
+            sync_cron_jobs_to_db(conn, "alice", [
+                CronJob(name="enquiries", cron="0 9 * * *", prompt="p"),
+            ])
+            assert db.get_scheduled_job_by_name(conn, "alice", "enquiries").send_mail == "held"
+
+    def test_a_restore_from_the_table_keeps_it(self, db_path, make_config_with_mount):
+        config = make_config_with_mount(db_path=db_path)
+        with db.get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, send_mail) "
+                "VALUES ('alice', 'enquiries', '0 9 * * *', 'p', 'policy')",
+            )
+            assert migrate_db_jobs_to_file(conn, config, "alice")
+        assert load_cron_jobs(config, "alice")[0].send_mail == "policy"
+
+    def test_the_page_sets_it_and_refuses_anything_else(self):
+        from istota.cron_loader import JobFieldError, validate_job_input
+
+        config = Config(users={"alice": UserConfig()})
+        body = {"name": "j", "cron": "0 9 * * *", "kind": "prompt", "prompt": "p"}
+        assert validate_job_input(config, "alice", body, None).send_mail == "held"
+        chosen = validate_job_input(config, "alice", {**body, "send_mail": "policy"}, None)
+        assert chosen.send_mail == "policy"
+        stored = CronJob(name="j", cron="0 9 * * *", prompt="p", send_mail="policy")
+        assert validate_job_input(config, "alice", {"prompt": "q"}, stored).send_mail == "policy"
+        with pytest.raises(JobFieldError) as exc:
+            validate_job_input(config, "alice", {**body, "send_mail": "always"}, None)
+        assert exc.value.field == "send_mail" and "always" not in str(exc.value)

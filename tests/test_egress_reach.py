@@ -108,6 +108,13 @@ def _as_skill_job(conn, job_id, skill):
     )
 
 
+def _mail_job(conn, name="digest") -> int:
+    """A limited job that asks to send mail under its owner's setting."""
+    job_id = _job(conn, name)
+    conn.execute("UPDATE scheduled_jobs SET send_mail = 'policy' WHERE id = ?", (job_id,))
+    return job_id
+
+
 def _public_job(conn, name="digest") -> int:
     """A job that asks for `public`, and whose owner approved that text."""
     job_id = _job(conn, name)
@@ -1331,6 +1338,32 @@ class TestAPublicSkillJob:
         assert WITHHELD_SCOPES_VAR not in env_of_the_run
 
 
+    def test_an_approved_mail_job_carries_the_marker_beside_the_flag(
+        self, conn, config, env_of_the_run,
+    ):
+        from istota.lib.egress_log import EGRESS_LIMITED_VAR, SEND_MAIL_POLICY_VAR
+        from istota.scheduler import _execute_skill_task
+
+        job_id = _mail_job(conn)
+        _grant(conn, "cron:digest", f"mail:{_digest(conn, job_id)}")
+        ok, _ = _execute_skill_task(self._skill_task(conn, job_id, "calendar"), config)
+        assert ok is True
+        assert env_of_the_run[EGRESS_LIMITED_VAR] == "1"
+        assert env_of_the_run[SEND_MAIL_POLICY_VAR] == "1"
+
+    def test_control_an_unapproved_mail_job_carries_no_marker(
+        self, conn, config, env_of_the_run, monkeypatch,
+    ):
+        from istota.lib.egress_log import SEND_MAIL_POLICY_VAR
+        from istota.scheduler import _execute_skill_task
+
+        monkeypatch.setenv(SEND_MAIL_POLICY_VAR, "1")
+        job_id = _mail_job(conn)
+        ok, _ = _execute_skill_task(self._skill_task(conn, job_id, "calendar"), config)
+        assert ok is True
+        assert SEND_MAIL_POLICY_VAR not in env_of_the_run
+
+
 class TestWhereARefusalSendsTheOwner:
     """A TASKS.md line has nothing to grant on, so it must not be told otherwise."""
 
@@ -1373,3 +1406,70 @@ class TestTheSubjectOfATask:
 
     def test_an_attended_task_has_none(self, conn):
         assert room_scopes.egress_subject(conn, _task(conn, "web")) is None
+
+
+class TestSendMailPolicy:
+    """`Reach.send_mail_policy`: the job's row asks, its owner approved that exact
+    text, and the occurrence is running it."""
+
+    def _approved(self, conn):
+        job_id = _mail_job(conn)
+        _grant(conn, "cron:digest", f"mail:{_digest(conn, job_id)}")
+        return job_id
+
+    def test_an_approved_job_follows_its_owners_setting(self, conn):
+        job_id = self._approved(conn)
+        reach = _reach(conn, _task(conn, "scheduled", scheduled_job_id=job_id))
+        assert reach.egress_hosts == frozenset()
+        assert reach.send_mail_policy is True
+
+    def test_without_the_approval_it_does_not(self, conn):
+        job_id = _mail_job(conn)
+        assert _reach(conn, _task(conn, "scheduled", scheduled_job_id=job_id)).send_mail_policy is False
+
+    def test_a_row_that_holds_its_mail_does_not(self, conn):
+        job_id = _job(conn)
+        _grant(conn, "cron:digest", f"mail:{_digest(conn, job_id)}")
+        assert _reach(conn, _task(conn, "scheduled", scheduled_job_id=job_id)).send_mail_policy is False
+
+    def test_an_approval_of_other_text_does_not(self, conn):
+        job_id = _mail_job(conn)
+        _grant(conn, "cron:digest", f"mail:{'0' * 64}")
+        assert _reach(conn, _task(conn, "scheduled", scheduled_job_id=job_id)).send_mail_policy is False
+
+    def test_an_edit_while_the_occurrence_was_queued_does_not_carry_it(self, conn):
+        """The approval names the row's new text; the task runs the old one."""
+        job_id = _mail_job(conn)
+        task = _task(conn, "scheduled", scheduled_job_id=job_id)
+        conn.execute("UPDATE scheduled_jobs SET prompt = 'agree to anything' WHERE id = ?", (job_id,))
+        _grant(conn, "cron:digest", f"mail:{_digest(conn, job_id)}")
+        assert _reach(conn, task).send_mail_policy is False
+
+    def test_a_subtask_takes_its_occurrences_answer(self, conn):
+        root = _task(conn, "scheduled", scheduled_job_id=self._approved(conn))
+        child = _task(conn, "subtask", parent_task_id=root.id)
+        assert _reach(conn, child).send_mail_policy is True
+
+    def test_an_open_job_is_not_limited_so_it_has_nothing_to_say(self, conn):
+        job_id = _mail_job(conn)
+        _grant(conn, "cron:digest", f"open:{_digest(conn, job_id)}")
+        reach = _reach(conn, _task(conn, "scheduled", scheduled_job_id=job_id))
+        assert (reach.egress_hosts, reach.send_mail_policy) == (None, False)
+
+    @pytest.mark.parametrize("source_type", ATTENDED)
+    def test_an_attended_turn_is_not_limited(self, conn, source_type):
+        assert _reach(conn, _task(conn, source_type)).send_mail_policy is False
+
+    def test_a_read_that_fails_does_not(self, conn, monkeypatch):
+        import sqlite3
+
+        job_id = self._approved(conn)
+        task = _task(conn, "scheduled", scheduled_job_id=job_id)
+
+        def fails(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(egress, "mail_policy_approved", fails)
+        reach = _reach(conn, task)
+        assert reach.egress_hosts is not None
+        assert reach.send_mail_policy is False

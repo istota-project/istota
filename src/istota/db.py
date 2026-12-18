@@ -335,6 +335,9 @@ class ScheduledJob:
     reach: str = "private"
     #: CRON.md's `egress`, a JSON list; what the job asks its owner for.
     egress_request: str | None = None
+    #: CRON.md's `send_mail`: 'held', or 'policy' to ask that a limited job's mail
+    #: follow the owner's setting (`rooms.egress`, the `mail` approval).
+    send_mail: str = "held"
     #: The zone ``cron_expression`` is read in; None follows the owner's live
     #: timezone (``cron_loader.job_timezone_name``).
     timezone: str | None = None
@@ -633,6 +636,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         "reach": "TEXT NOT NULL DEFAULT 'private'",
         # CRON.md's `egress`: what a job asks its owner for. A request, never a grant.
         "egress_request": "TEXT",
+        # CRON.md's `send_mail`. 'held' is what every existing job already does.
+        "send_mail": "TEXT NOT NULL DEFAULT 'held'",
         # CRON.md's `timezone` (#976). No backfill: NULL follows the owner's
         # live timezone, which is what every existing row already means.
         "timezone": "TEXT",
@@ -13704,7 +13709,7 @@ def get_enabled_scheduled_jobs(conn: sqlite3.Connection) -> list[ScheduledJob]:
                auto_disabled_at, disabled_at,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
-               timezone
+               send_mail, timezone
         FROM scheduled_jobs
         WHERE enabled = 1 AND auto_disabled_at IS NULL
         """
@@ -13723,7 +13728,7 @@ def get_user_scheduled_jobs(conn: sqlite3.Connection, user_id: str) -> list[Sche
                auto_disabled_at, disabled_at,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
-               timezone
+               send_mail, timezone
         FROM scheduled_jobs
         WHERE user_id = ?
         ORDER BY name
@@ -13771,6 +13776,7 @@ def _row_to_scheduled_job(row: sqlite3.Row) -> ScheduledJob:
         ),
         reach=row["reach"] if "reach" in row.keys() else "private",
         egress_request=row["egress_request"] if "egress_request" in row.keys() else None,
+        send_mail=row["send_mail"] if "send_mail" in row.keys() else "held",
         timezone=row["timezone"] if "timezone" in row.keys() else None,
     )
 
@@ -13879,7 +13885,7 @@ def get_scheduled_job(conn: sqlite3.Connection, job_id: int) -> ScheduledJob | N
                auto_disabled_at, disabled_at,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
-               timezone
+               send_mail, timezone
         FROM scheduled_jobs
         WHERE id = ?
         """,
@@ -13947,7 +13953,7 @@ def get_scheduled_job_by_name(
                auto_disabled_at, disabled_at,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
-               timezone
+               send_mail, timezone
         FROM scheduled_jobs
         WHERE user_id = ? AND name = ?
         """,

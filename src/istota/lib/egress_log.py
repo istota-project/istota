@@ -30,6 +30,9 @@ _MAX_ENTRY_CHARS = 253
 #: In a skill CLI's environment only, set by the daemon when `Reach.egress_hosts` is
 #: not None. Never the model's. With `skill_proxy_enabled = false` nothing sets it.
 EGRESS_LIMITED_VAR = "ISTOTA_EGRESS_LIMITED"
+#: Beside `EGRESS_LIMITED_VAR`, set where it is, from `Reach.send_mail_policy`: the
+#: job's owner approved its text to send mail under their setting. Never the model's.
+SEND_MAIL_POLICY_VAR = "ISTOTA_SEND_MAIL_POLICY"
 #: A verb rule's refusal. Unlike a refused host it logs no entry: the page cannot
 #: grant a verb.
 EGRESS_LIMITED_REASON = "egress_limited"
@@ -52,6 +55,13 @@ def refusal_advice(subject: str | None) -> str:
 
 def egress_limited() -> bool:
     return os.environ.get(EGRESS_LIMITED_VAR) == "1"
+
+
+def mail_forced_all() -> bool:
+    """Whether this process's mail is all held: a limited task whose owner has not
+    approved its job's text to send under their Sending mail setting. The marker means
+    nothing without the limit."""
+    return egress_limited() and os.environ.get(SEND_MAIL_POLICY_VAR) != "1"
 
 
 def limited_refusal(what: str) -> str:

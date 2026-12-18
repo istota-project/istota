@@ -41,7 +41,7 @@ from istota.mail.send import OutboundMail
 from istota.skills._cli import error_envelope, fail, parse_and_resolve, run_skill_cli
 from istota.skills._credref import SecretValue
 from istota.skills._hostpath import EGRESS, WRITE, host_path
-from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited
+from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, mail_forced_all
 from istota.lib.untrusted import frame_untrusted
 from istota.lib.duration_parse import DurationTooLong, parse_duration
 
@@ -3681,9 +3681,10 @@ def _deliver_user_mail(sender, mail: OutboundMail):
         return _gate_error(f"the configuration could not be loaded ({e})")
 
     limited = egress_limited()
+    forced_all = mail_forced_all()
     task_id = room_token = origin_target = None
     try:
-        if effective_policy(app_config, user_id, limited=limited) != "off":
+        if effective_policy(app_config, user_id, limited=forced_all) != "off":
             task_id, room_token, origin_target = _task_context(app_config, user_id)
     except Exception as e:  # noqa: BLE001 — a gate that fails open is not a gate
         logger.warning("outbound gate: refusing to send: %s", e)
@@ -3696,6 +3697,7 @@ def _deliver_user_mail(sender, mail: OutboundMail):
         mail=mail,
         origin="user",
         limited=limited,
+        forced_all=forced_all,
         task_id=task_id,
         room_token=room_token,
         origin_target=origin_target,

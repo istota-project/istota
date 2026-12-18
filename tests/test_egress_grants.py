@@ -48,6 +48,7 @@ class TestParseEntry:
         ("skill:google_workspace", "skill", "google_workspace"),
         (f"public:{DIGEST}", "public", DIGEST),
         (f"open:{DIGEST}", "open", DIGEST),
+        (f"mail:{DIGEST}", "mail", DIGEST),
     ])
     def test_accepts(self, text, kind, value):
         entry = egress.parse_entry(text)
@@ -87,8 +88,11 @@ class TestParseEntry:
         "open:abc",
         f"open:{'A' * 64}",
         f"public:{DIGEST}0",
+        "mail:",
+        "mail:abc",
         "open",
         "public",
+        "mail",
         "other:thing",
         None,
         5,
@@ -139,6 +143,30 @@ class TestJobDigest:
         as a text edit would drop every seeded approval on the first tick."""
         assert egress.job_digest({**self.BASE, "command": ""}) == egress.job_digest(self.BASE)
 
+    @pytest.mark.parametrize("value", [None, "", "held"])
+    def test_a_job_that_never_chose_how_it_sends_mail_digests_as_before(self, value):
+        """`send_mail` joined the digest after approvals were granted on it. A job at
+        the default must keep the digest those approvals name."""
+        import hashlib
+
+        before = hashlib.sha256()
+        for text in ("p", "", "", "", "", ""):
+            data = text.encode()
+            before.update(f"{len(data)}:".encode())
+            before.update(data)
+        assert egress.job_digest({**self.BASE, "send_mail": value}) == before.hexdigest()
+        assert egress.job_digest(self.BASE) == before.hexdigest()
+
+    def test_sending_mail_under_the_users_setting_is_a_change(self):
+        policy = {**self.BASE, "send_mail": "policy"}
+        assert egress.job_digest(policy) != egress.job_digest(self.BASE)
+
+    def test_send_mail_cannot_stand_in_for_text_at_the_end(self):
+        """Name-tagged, so a value cannot be confused with a field that was empty."""
+        policy = {**self.BASE, "send_mail": "policy"}
+        trusted = {**self.BASE, "publish_shared_kv_trusted": 1}
+        assert len({egress.job_digest(policy), egress.job_digest(trusted)}) == 2
+
     def test_reads_a_row_as_well_as_a_mapping(self, conn):
         conn.execute(
             "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt) "
@@ -180,7 +208,7 @@ class TestGrants:
 
     @pytest.mark.parametrize("subject", ["assignment:3"])
     def test_only_a_cron_job_carries_a_digest(self, conn, subject):
-        for kind in ("open", "public"):
+        for kind in ("open", "public", "mail"):
             with pytest.raises(egress.EntryRefused):
                 egress.add_grant(conn, USER, subject, f"{kind}:{DIGEST}", decided_via="web")
 
@@ -260,6 +288,13 @@ class TestRefusals:
         assert "open" in entries
         assert len(entries) == 20
 
+    def test_a_flood_of_hosts_does_not_evict_a_request_to_send_mail(self, conn):
+        egress.note_refused(conn, USER, "cron:j", "mail")
+        conn.execute("UPDATE egress_refused SET last_seen = datetime('now', '-9 days')")
+        for n in range(30):
+            egress.note_refused(conn, USER, "cron:j", f"h{n}.example")
+        assert "mail" in {r["entry"] for r in egress.list_refused(conn, USER, "cron:j")}
+
     def test_eviction_is_per_subject(self, conn):
         egress.note_refused(conn, USER, "cron:other", "kept.example")
         for n in range(25):
@@ -294,6 +329,69 @@ class TestRefusals:
         assert egress.approved_hosts(conn, USER, "cron:j") == frozenset()
         assert egress.list_refused(conn, USER, "cron:j") == []
         assert egress.approved_hosts(conn, "bob", "cron:j") == {"bob.example"}
+
+
+def _mail_job(conn, name="j", *, send_mail="policy", reach="private"):
+    conn.execute(
+        "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, send_mail, reach) "
+        "VALUES (?, ?, '0 9 * * *', 'answer the enquiries', ?, ?)",
+        (USER, name, send_mail, reach),
+    )
+    return egress.job_row_by_subject(conn, USER, f"cron:{name}")
+
+
+class TestTheMailApproval:
+    """`mail:<digest>`: a limited job's mail follows its owner's Sending mail setting."""
+
+    def test_approving_names_the_jobs_exact_text_and_settles_the_request(self, conn):
+        row = _mail_job(conn)
+        egress.note_refused(conn, USER, "cron:j", "mail")
+        egress.approve_job(conn, USER, "cron:j", "mail", egress.job_digest(row), decided_via="web")
+        assert egress.grants_for(conn, USER, "cron:j") == {f"mail:{egress.job_digest(row)}"}
+        assert egress.list_refused(conn, USER, "cron:j") == []
+
+    def test_a_job_that_holds_its_mail_has_nothing_to_approve(self, conn):
+        row = _mail_job(conn, send_mail="held")
+        with pytest.raises(egress.EntryRefused):
+            egress.approve_job(conn, USER, "cron:j", "mail", egress.job_digest(row), decided_via="web")
+        assert egress.grants_for(conn, USER, "cron:j") == frozenset()
+
+    def test_a_stale_text_is_refused(self, conn):
+        _mail_job(conn)
+        with pytest.raises(egress.StaleJob):
+            egress.approve_job(conn, USER, "cron:j", "mail", DIGEST, decided_via="web")
+
+    def test_an_edit_drops_it_with_the_access_approvals(self, conn):
+        row = _mail_job(conn)
+        egress.approve_job(conn, USER, "cron:j", "mail", egress.job_digest(row), decided_via="web")
+        assert egress.drop_job_approvals(conn, USER, "cron:j", keep_digest=DIGEST) == ["mail"]
+        assert egress.grants_for(conn, USER, "cron:j") == frozenset()
+
+    def test_choosing_an_access_leaves_it_alone(self, conn):
+        row = _mail_job(conn)
+        digest = egress.job_digest(row)
+        egress.approve_job(conn, USER, "cron:j", "mail", digest, decided_via="web")
+        egress.set_job_access(
+            conn, USER, "cron:j", "limited", digest,
+            reach=None, ceiling="limited", decided_via="web",
+        )
+        assert f"mail:{digest}" in egress.grants_for(conn, USER, "cron:j")
+
+    def test_the_page_sees_what_the_job_asks_and_holds(self, conn):
+        row = _mail_job(conn)
+        digest = egress.job_digest(row)
+        before = egress.describe_subject(conn, USER, "cron:j")["job"]
+        assert (before["send_mail"], before["mail_approved"]) == ("policy", False)
+        egress.approve_job(conn, USER, "cron:j", "mail", digest, decided_via="web")
+        view = egress.describe_subject(conn, USER, "cron:j")
+        assert view["job"]["mail_approved"] is True
+        assert view["approvals"] == [f"mail:{digest}"]
+        assert set(view["job"]["needs_approval"]) == {"open", "public"}
+
+    def test_the_access_state_is_not_moved_by_it(self, conn):
+        row = _mail_job(conn)
+        egress.approve_job(conn, USER, "cron:j", "mail", egress.job_digest(row), decided_via="web")
+        assert egress.describe_subject(conn, USER, "cron:j")["state"] == "limited"
 
 
 class TestSubjectRemoval:

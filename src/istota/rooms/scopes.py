@@ -137,6 +137,10 @@ class Reach:
     #: A weak-surface turn (`is_weak_turn`): author ``own``, everything withheld
     #: but `allowance.scopes`, and `USER.md` and overlays still loaded.
     weak: bool = False
+    #: A limited job whose owner approved its exact text to send mail under their
+    #: Sending mail setting (`egress.mail_policy_approved`). Without it a limited
+    #: task's mail is all held. Meaningless while `egress_hosts` is None.
+    send_mail_policy: bool = False
 
     @property
     def restricted(self) -> bool:
@@ -415,7 +419,7 @@ def reach_for_task(
     room withholds every scope, and an unreadable author loads no standing
     memory. ``strict`` raises those errors instead, for a caller whose closed
     side is not a guest's reach: that carries no ``egress_hosts``, so it reads
-    as unlimited to the mail decision (`mail.send.task_is_limited`).
+    as unlimited to the mail decision (`mail.send.task_mail_limits`).
     """
     if is_briefing_research(task):
         return Reach(_public_withheld(skill_index), "own")
@@ -469,6 +473,7 @@ def reach_for_task(
     return Reach(
         withheld | egress_withheld, "own", isolated_browser=True,
         egress_hosts=egress_hosts, egress_withheld=egress_withheld, egress_subject=subject,
+        send_mail_policy=_send_mail_policy(conn, task),
     )
 
 
@@ -572,6 +577,20 @@ def _egress_for(
     except Exception as exc:  # noqa: BLE001 — a read failure narrows
         logger.warning("egress_decide_failed task=%s: %s", task.id, type(exc).__name__)
         return frozenset(), frozenset(), None
+
+
+def _send_mail_policy(conn: sqlite3.Connection | None, task: "db.Task") -> bool:
+    """Whether a limited task's mail follows its owner's setting, from the root as
+    `_egress_for` reads it. The occurrence must be running the approved text, so an
+    edit made while it was queued does not carry the approval. A read failure holds
+    the mail."""
+    if conn is None:
+        return False
+    try:
+        return egress.mail_policy_approved(conn, _decision_root(conn, task))
+    except Exception as exc:  # noqa: BLE001 — a read failure holds the mail
+        logger.warning("send_mail_decide_failed task=%s: %s", task.id, type(exc).__name__)
+        return False
 
 
 def egress_subject(conn: sqlite3.Connection, task: "db.Task") -> str | None:

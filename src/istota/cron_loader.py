@@ -494,6 +494,11 @@ class CronJob:
     # Hosts and `skill:` entries this job asks its owner for, in normal form. A
     # request and never a grant, like `reach`: it runs with what it has been given.
     egress: tuple[str, ...] = ()
+    # "held" or "policy". A request and never a grant: "policy" asks the owner to
+    # let this job's mail follow their Sending mail setting while it runs limited,
+    # and until they approve its exact text (`mail:<digest>`) every mail is held.
+    # `egress.SEND_MAIL_HELD`; the field above shadows the module name here.
+    send_mail: str = "held"
     # `skill:` entries the owner cannot approve today. Asks for nothing, and the file
     # keeps them, as it keeps a refused `model`.
     egress_kept: tuple[str, ...] = field(default=(), compare=False)
@@ -662,6 +667,21 @@ def _validate_reach(name: str, user_id: str, value, errors: list[str] | None = N
     if errors is not None:
         errors.append(f"Job '{name}': reach must be \"limited\", \"public\" or \"full\", got {shown}")
     return "limited"
+
+
+def _validate_send_mail(name: str, user_id: str, value, errors: list[str] | None = None) -> str:
+    """What a job's `send_mail` says. Anything but the two values holds, with an
+    error: a typo must not read as a request to send."""
+    if value is None:
+        return egress.SEND_MAIL_HELD
+    if isinstance(value, str) and value in egress.SEND_MAIL_VALUES:
+        return value
+    shown = repr(value[:80]) if isinstance(value, str) else type(value).__name__
+    logger.warning("Job '%s' (user %s): send_mail %s is not held or policy; holding its mail",
+                   name, user_id, shown)
+    if errors is not None:
+        errors.append(f"Job '{name}': send_mail must be \"held\" or \"policy\", got {shown}")
+    return egress.SEND_MAIL_HELD
 
 
 def _validate_egress(
@@ -1124,6 +1144,7 @@ def _parse_jobs(
                 j.get("publish_shared_kv_trusted", False), False, errors),
             reach=_validate_reach(name, user_id, j.get("reach"), errors),
             egress=declared,
+            send_mail=_validate_send_mail(name, user_id, j.get("send_mail"), errors),
             egress_kept=egress_kept,
             model_refused=model_refused,
             model_split=model_split,
@@ -1293,6 +1314,8 @@ def render_jobs_block(jobs: list[CronJob]) -> str:
             # `parse_entry`'s normal form holds nothing a basic string has to escape.
             quoted = ", ".join(f'"{entry}"' for entry in (*job.egress, *job.egress_kept))
             lines.append(f"egress = [{quoted}]")
+        if job.send_mail != egress.SEND_MAIL_HELD:
+            lines.append(_toml_string("send_mail", job.send_mail))
 
     if not lines:
         return ""
@@ -1541,6 +1564,7 @@ FILE_OWNED_COLUMNS = frozenset({
     "publish_shared_kv_trusted",
     "reach",
     "egress_request",
+    "send_mail",
 })
 
 #: Columns the daemon authors. The sync never writes one *from the file*, and
@@ -1650,6 +1674,7 @@ def _file_owned_values(
         "publish_shared_kv_trusted": 1 if fj.publish_shared_kv_trusted else 0,
         "reach": fj.reach or egress.REACH_UNSTATED,
         "egress_request": json.dumps(list(fj.egress)) if fj.egress else None,
+        "send_mail": fj.send_mail,
     }
 
 
@@ -2079,6 +2104,23 @@ def _sync_job_approvals(
             and (text_changed or request not in rows)
         ):
             ask.append(request)
+    # The mail request, apart from access: asked only while the job runs limited, where
+    # its mail would otherwise all be held. A job with open egress already follows the
+    # owner's setting, so there the request is moot and its row goes.
+    mail = egress.MAIL_REQUEST
+    asks_mail = (
+        fj.send_mail == egress.SEND_MAIL_POLICY
+        and runs_as == egress.REACH_LIMITED
+        and egress.job_state(grants, file_values) == egress.REACH_LIMITED
+    )
+    if not asks_mail:
+        if mail in ask:
+            ask.remove(mail)
+        egress.clear_refused(conn, user_id, subject, mail)
+    elif mail not in ask and f"{mail}:{digest}" not in grants:
+        rows = {row["entry"] for row in egress.list_refused(conn, user_id, subject)}
+        if text_changed or mail not in rows:
+            ask.append(mail)
     for entry in ask:
         egress.note_refused(conn, user_id, subject, entry, reopen=True)
         if entry in approved_old_text:
@@ -2186,6 +2228,7 @@ def _migrate_db_jobs_locked(conn, config, user_id: str, config_dir, overwrite: b
             publish_shared_kv_trusted=bool(j.publish_shared_kv_trusted),
             reach="" if j.reach == egress.REACH_UNSTATED else j.reach,
             egress=egress.declared_entries(j.egress_request),
+            send_mail=j.send_mail if j.send_mail in egress.SEND_MAIL_VALUES else egress.SEND_MAIL_HELD,
         ))
 
     if not _write_cron_md(config, user_id, file_jobs):
@@ -2873,6 +2916,10 @@ def validate_job_input(config, user_id: str, payload, stored: CronJob | None) ->
     _apply_model_and_effort(config, user_id, payload, job, stored)
     _apply_publish(config, user_id, payload, job, stored)
     _apply_egress(config, user_id, payload, job, stored)
+
+    job.send_mail = _form_text(payload, "send_mail", job.send_mail) or egress.SEND_MAIL_HELD
+    if job.send_mail not in egress.SEND_MAIL_VALUES:
+        raise JobFieldError("send_mail", "Mail a job sends is held, or follows your setting.")
     return job
 
 
