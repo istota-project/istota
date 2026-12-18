@@ -157,6 +157,8 @@ A user who connected Gmail also has a Gmail account in the [email skill](email.m
 
 Sending from Gmail needs Gmail at read and write, which is `gmail.modify` in `scopes`. The default ceiling holds `gmail.readonly` only, so the operator has to add it, as before.
 
+A scheduled job can answer mail that arrives in Gmail: its precheck runs `email watch --account gmail` and its prompt runs only when there is something new (see [watching a connected account](email.md#watching-a-connected-account)). Such a job usually runs as a correspondent, without the Google Workspace skill, and its Gmail token is asked of Google for Gmail alone.
+
 ## Settings
 
 `[google_workspace]` in `config.toml` holds `enabled`, `client_id` and `scopes` (the ceiling each user's own selection is bounded by). The client secret is `ISTOTA_GOOGLE_WORKSPACE_CLIENT_SECRET`; on a server it is the secret file `istota_google_workspace_client_secret`.
@@ -171,6 +173,7 @@ Sending from Gmail needs Gmail at read and write, which is `gmail.modify` in `sc
 - Network isolation allowlists specific Google API hosts (googleapis.com subdomains) when the user's Google credentials are present (authorized via the credential set, decoupled from prompt-time skill selection)
 - Users can only access their own Google account data
 - The skill sends data to Google, so a scheduled job with limited network access needs a `skill:google_workspace` approval on its Network access card before it can use it (see [egress](../architecture/egress.md)). The same approval is needed before such a job can reach Gmail through the email skill
+- A job answering connected-account mail as a correspondent never loads this skill, and the Gmail token it gets is refreshed with the Gmail scope alone, so it cannot reach Drive or the rest of the connection, and is not stored, so the user's own token keeps its scopes. If Google will not narrow the token, the job is refused (`gmail_narrowing_refused`) rather than given the wider one
 - Disconnect removes all stored tokens immediately
 - The per-user scope selection is clamped to the instance ceiling server-side, at connect time — a client asking for more than the operator offers gets the operator's level, not its own
 - The scopes stored from a consent are clamped to the ceiling too, since the scope list travels through the browser on its way to Google; the access token from that consent is never handed out when it carries more, and the first use refreshes it down

@@ -86,6 +86,8 @@ All job types go through the same task queue with retry logic, `!stop` support, 
 | `reach` | no | `limited` (the default if left out), `public` or `full`. Says what the job runs as, and asks you for what your operator's setting does not cover. See "Network access" below |
 | `egress` | no | The hosts and skills the job needs, such as `["news.example.com", "skill:browse"]`. Asks you ahead of the first run and grants nothing. See "Network access" below |
 | `send_mail` | no | `"held"` (the default if left out) or `"policy"`. `"policy"` asks you to let a limited job's mail follow your Sending mail setting instead of all waiting for you. See "Mail a limited job sends" below |
+| `precheck` | no | A command run before a prompt job, deciding whether the prompt runs at all. Only beside `prompt` or `prompt_file`. A plain `istota-skill <skill> [args...]` call may be written by anyone; anything else is admin-only. See "Prechecks" below |
+| `mail_posture` | no | `"correspondent"` or `"owner"`, for a job whose precheck watches a mail account. Left out, the job decides. See "Answering mail in a connected account" below |
 | `publish_shared_kv` | no | On success, publish the result text to the shared KV store as `"<namespace>/<key>"` (a bare key means the `briefing_shared_blocks` namespace) |
 | `publish_shared_kv_trusted` | no | Mark the published value trusted, so consuming briefings splice it without the untrusted-content wrapper |
 
@@ -170,6 +172,49 @@ The sync answers who may write the field, not what they may write. `!cron` shows
 
 Consume the published value with a `shared_block` source on a briefing block. See [briefings](briefings.md#shared-curated-content).
 
+## Prechecks
+
+A prompt job that polls something every few minutes pays for a model run each time, whether anything changed or not. A `precheck` is a command the scheduler runs first, and its exit status decides whether the prompt runs:
+
+- **Exit 0**: the prompt runs, with what the precheck printed added after the request and marked as untrusted input. Up to 64 KiB of it is kept.
+- **Exit 1**: nothing new. No prompt runs, nothing is delivered, and the failure count resets as on any successful run.
+- **Anything else**: a failed run, retried and counted like any other. Five in a row suspend the job.
+
+```toml
+[[jobs]]
+name = "flat-enquiries"
+cron = "*/5 * * * *"
+precheck = "istota-skill email watch --account gmail --to 'enquiries+*@example.com'"
+send_mail = "policy"
+prompt = "Answer enquiries about the flat: price, viewing times, availability. Don't agree to anything else."
+```
+
+A precheck goes only with `prompt` or `prompt_file`. Beside `command` the job is refused. A plain `istota-skill <skill> [args...]` precheck may be written by anyone, and `*` and `?` in its arguments are passed on as written, since no shell reads them. Any other command is admin-only, and a non-admin's job with one is dropped at sync, as a non-admin `command` job is.
+
+The precheck runs as a task of its own, in the job's sandbox with the job's network access and approvals, the way a `command` job does. Its result is posted nowhere, and anything it leaves for after the task is discarded: its answer is what it prints. While the precheck or the prompt it started is running, the job does not fire again. The precheck is part of the job's approved text, so editing it drops an approval, and an edit to it also lifts a suspension.
+
+A precheck that exits 0 has not finished the run; the prompt it starts finishes it. So exit 0 does not reset the failure count, and a prompt that keeps failing on the same work still reaches the suspension threshold.
+
+Run now on a job with a precheck runs the precheck first, as a tick would. The page does not yet say when that found nothing; the precheck's task records `nothing new`.
+
+### Watching a mail account
+
+`istota-skill email watch --account <slug>` is the precheck for a job that answers mail in an account you connected (see [watching a connected account](email.md#watching-a-connected-account)). It reports one new message per run and exits 0, or exits 1 when nothing new has arrived. The scheduler keeps the job's place in the mailbox, not the job, and moves it past a message only when the prompt that answered it succeeds. A prompt that fails leaves the message to be reported again on the next run.
+
+When more mail is waiting than one run reports, the job comes due again straight away (its last run is set back to just before the current slot), so a backlog drains one message per tick, each after the one before has finished. A backlog that takes longer than `cron_max_staleness_minutes` to drain carries on at the next slot.
+
+## Answering mail in a connected account
+
+A job that answers mail strangers wrote should not read it with your memory and files loaded. `mail_posture` decides how such a job runs:
+
+- `"correspondent"`: the way Istota answers someone else's mail in its own mailbox. No memory, no files, no notes in the job's room, and no Google Workspace skill. Your `USER.md` follows [your profile on correspondents' turns](email.md#your-profile-on-correspondents-turns). The email skill reaches only the message the precheck found. See [watching a connected account](email.md#watching-a-connected-account).
+- `"owner"`: an ordinary job, with your full context.
+- Left out: correspondent when the precheck is `email watch` on an account other than the bot mailbox and `send_mail = "policy"`, owner otherwise.
+
+A job without a precheck always runs as owner, because the precheck is the only trusted source of the message the posture is bound to. `mail_posture = "correspondent"` without one is reported as an error and ignored.
+
+On the job's page, "How it answers mail" appears once the job has a precheck, with "Decided by the job", "As a correspondent" and "With my full context". The Network access card shows the choice beside the job's text, and says so when an explicit owner setting runs a job with your full context that would otherwise answer as a correspondent. `mail_posture` is part of the approved text: turning it off is the change that widens what a stranger's mail can reach, so changing it drops the approval. The precheck has no field on the page; write it in CRON.md.
+
 ## Network access
 
 A job runs with nobody watching, and a page it reads can tell it to send your data somewhere. So a new job can fetch only hosts you approved, plus services your operator configured. The same holds for an assignment wake. Each job's page under Settings, Scheduled jobs has a Network access card, and that is where you decide.
@@ -186,7 +231,7 @@ A job is in one of three states:
 
 The card has an Access control with these three states. It writes your choice to the job's `reach` in CRON.md, because the file is what the job is read from, and CRON.md is rewritten inside its TOML block when it does, so comments in the block go. Choosing Public or Full access shows you the job's text first. If the file cannot be written, or holds an entry that does not load, a wider choice changes nothing and you are told. Limited still takes any approval off, so a job cannot stay on Full access because of a bad file. A task can edit CRON.md too, so this page does not stop a later edit changing `reach`: what that edit can reach is still bound by the table below.
 
-Where they need approval, Public and Full access are approved against the exact text of the job, which the page shows you. Characters a browser draws as nothing, such as zero-width or Unicode tag characters, are spelled out there as `\u{…}` with a warning, because the job reads them. Saving an edit on the page can keep the approval only while the text under your edit is text you approved: if CRON.md changed since, the job runs limited and asks again, showing what changed. Editing `prompt`, a `prompt_file`, `command`, `skill`, `skill_args`, `publish_shared_kv`, `publish_shared_kv_trusted` or `send_mail` drops the approval, and the job runs limited until you approve the new text. The job's page says what was approved and when, shows what has changed since, names the next run if it would run with less, and has one button to approve the new text at the same level. Changing the schedule, model or delivery does not drop an approval. Host and skill entries stay through an edit.
+Where they need approval, Public and Full access are approved against the exact text of the job, which the page shows you. Characters a browser draws as nothing, such as zero-width or Unicode tag characters, are spelled out there as `\u{…}` with a warning, because the job reads them. Saving an edit on the page can keep the approval only while the text under your edit is text you approved: if CRON.md changed since, the job runs limited and asks again, showing what changed. Editing `prompt`, a `prompt_file`, `command`, `skill`, `skill_args`, `publish_shared_kv`, `publish_shared_kv_trusted`, `send_mail`, `precheck` or `mail_posture` drops the approval, and the job runs limited until you approve the new text. The job's page says what was approved and when, shows what has changed since, names the next run if it would run with less, and has one button to approve the new text at the same level. Changing the schedule, model or delivery does not drop an approval. Host and skill entries stay through an edit.
 
 A job can ask ahead of its first run. `egress = ["news.example.com", "skill:browse"]` lists what it needs, and the job's page and the bell show the request as soon as the job is written. Nothing is granted until you add it, and a recurring job runs with what it has until then. A `once` job with an unmet `egress`, or a `reach` your operator's setting does not cover, does not fire until you approve, however long that takes, because it would otherwise run limited and delete itself along with the request. Running it by hand is refused for the same reason. Dismissing a request does not release the job: add the entry or remove the job from CRON.md. A `once` job that asks for nothing still fires limited and is gone afterwards.
 
@@ -232,7 +277,7 @@ Three things lift a suspension:
 
 - a successful run;
 - `!cron enable <name>` in chat, which lifts the suspension, clears the failure count and writes `enabled = true` back into CRON.md;
-- an edit in CRON.md to what the job dispatches — `cron`, `prompt`, `command`, `skill` or `skill_args`. Fixing the thing that was failing is how most people will expect to restart a job, so it counts. Changing `target`, `room`, `model`, `effort`, `brain` or a flag does not.
+- an edit in CRON.md to what the job dispatches — `cron`, `prompt`, `command`, `skill`, `skill_args` or `precheck`. Fixing the thing that was failing is how most people will expect to restart a job, so it counts. Changing `target`, `room`, `model`, `effort`, `brain` or a flag does not.
 
 `brain` is outside that set for the same reason `model` and `effort` are: the set is what the job dispatches, and a rule a reader can hold is worth more than covering one more plausible repair. A job suspended because its pinned brain was down is restarted by `!cron enable` after the brain comes back, not by editing the field.
 
