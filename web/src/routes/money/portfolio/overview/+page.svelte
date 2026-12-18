@@ -13,6 +13,7 @@
   import { theme } from '$lib/stores/theme';
   import { Card, EmptyState, Alert, StatTile, LoadState, SignedValue } from '@minot/ui';
   import { signedColor, signedDirection } from '@minot/ui/ui/signed';
+  import { formatDate } from '@minot/ui/dateFormat';
   import { portfolioGroup, portfolioKnownGroups } from '$lib/money/stores/portfolio';
 
   Chart.register(DoughnutController, ArcElement, Tooltip, Legend);
@@ -175,7 +176,7 @@
     <div class="money-toolbar toolbar toolbar--bar money-toolbar--framed">
       <!-- Lone child of a space-between toolbar, so it needs the push right. -->
       <span class="caption num as-of">
-        As of {summary.exported_at.slice(0, 10)}
+        As of {formatDate(summary.exported_at)}
         {#if summary.exported_at_estimated}(estimated date){/if}
         · {summary.position_count} positions
       </span>

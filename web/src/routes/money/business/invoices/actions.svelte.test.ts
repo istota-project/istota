@@ -219,6 +219,23 @@ describe('voided rows', () => {
     expect(holder.title).toContain('INV-000010, INV-000011');
   });
 
+  it('date the void in the reader’s zone, not the UTC day of the instant', async () => {
+    // `voided_at` is `iso_now()`: an evening void west of Greenwich is the
+    // next day in UTC, so the old ten-character slice showed tomorrow.
+    listed = [invoiceRow({ ...VOIDED, voided_at: '2026-10-02T03:00:00.000000+00:00' })];
+    const runnerZone = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      render(Page);
+      const badge = await screen.findByText('Voided');
+      const holder = badge.closest('[title]') as HTMLElement;
+      expect(holder.title).toContain('Voided Oct 1, 2026');
+    } finally {
+      if (runnerZone === undefined) delete process.env.TZ;
+      else process.env.TZ = runnerZone;
+    }
+  });
+
   it('offer no pay, pending or void action, and keep Download PDF', async () => {
     render(Page);
     expect(await menuLabels('INV-000009')).toEqual(['Preview', 'Download PDF']);

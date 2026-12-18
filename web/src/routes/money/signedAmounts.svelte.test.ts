@@ -163,6 +163,38 @@ describe('portfolio amounts', () => {
   });
 });
 
+describe('portfolio export date', () => {
+  // `exported_at` is the broker's own wall-clock time with no offset, so the
+  // date it names is the same in every reader's zone.
+  it.each(['America/Los_Angeles', 'Asia/Tokyo'])('reads as the export day in %s', async (zone) => {
+    vi.mocked(getPortfolioSummary).mockResolvedValue({
+      status: 'ok',
+      summary: {
+        snapshot_id: 1,
+        exported_at: '2026-01-01T23:30:00',
+        exported_at_estimated: false,
+        total_value: 0,
+        position_count: 0,
+        by_asset_class: [],
+        by_account: [],
+        by_account_type: [],
+        by_group: [],
+        by_geography: [],
+        holdings: [],
+      },
+    });
+    const runnerZone = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      render(PortfolioOverviewPage);
+      expect(await screen.findByText(/As of Jan 1, 2026/)).toBeTruthy();
+    } finally {
+      if (runnerZone === undefined) delete process.env.TZ;
+      else process.env.TZ = runnerZone;
+    }
+  });
+});
+
 describe('invoice amounts', () => {
   it('shows a line discount as a negative amount', async () => {
     vi.mocked(getInvoices).mockResolvedValue({
