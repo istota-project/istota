@@ -8,12 +8,14 @@
     expireSession = () => {},
     showJobText = true,
     nextRunAt = null,
+    sendingMail = null,
   }: {
     subjects: NetworkSubject[];
     onChanged?: () => void;
     expireSession?: () => void;
     showJobText?: boolean;
     nextRunAt?: string | null;
+    sendingMail?: string | null;
   } = $props();
   setCurrentUser({
     user: { username: 'alice', features: {} } as unknown as User,
@@ -30,6 +32,7 @@
     {showJobText}
     {nextRunAt}
     externalSkills={['browse', 'devbox', 'wordpress']}
+    {sendingMail}
     {onChanged}
   />
 {/each}

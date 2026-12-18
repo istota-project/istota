@@ -60,6 +60,7 @@
 
   type Reach = 'limited' | 'public' | 'full';
   type Kept = 'open' | 'public';
+  type SendMail = 'held' | 'policy';
 
   let {
     job,
@@ -88,6 +89,10 @@
     { value: 'full', label: 'Full access' },
   ];
   const ACCESS_LABEL: Record<Kept, string> = { open: 'Full access', public: 'Public' };
+  const SEND_MAIL_OPTIONS = [
+    { value: 'held', label: 'Held for my approval' },
+    { value: 'policy', label: 'Follows my Sending mail setting' },
+  ];
   const CONFIG_EDITOR_HREF = `${base}/files?view=config`;
   // Where a refusal's `field` is drawn. Anything else has no place in this form.
   const RUN_FIELDS = new Set(['model', 'effort', 'brain', 'provider']);
@@ -104,6 +109,7 @@
     'publish_shared_kv',
     'publish_shared_kv_trusted',
     'egress',
+    'send_mail',
     ...RUN_FIELDS,
   ]);
   const NO_CHOICES: ModelChoices = {
@@ -149,6 +155,7 @@
       publish_shared_kv: definition?.publish_shared_kv ?? '',
       publish_shared_kv_trusted: definition?.publish_shared_kv_trusted ?? false,
       egress: definition?.egress ?? [],
+      send_mail: (definition?.send_mail === 'policy' ? 'policy' : 'held') as SendMail,
     };
   }
 
@@ -344,6 +351,7 @@
     const saved = draft.saved;
     if (publishTarget !== saved.publish_shared_kv.trim()) return true;
     if (publishTrusted !== saved.publish_shared_kv_trusted) return true;
+    if (form.send_mail !== saved.send_mail) return true;
     if (form.kind !== saved.kind) return true;
     return form.kind === 'prompt'
       ? form.prompt.trim() !== saved.prompt.trim()
@@ -394,6 +402,7 @@
       ...(publishTarget ? { publish_shared_kv: publishTarget } : {}),
       ...(publishTrusted ? { publish_shared_kv_trusted: true } : {}),
       ...(form.egress.length > 0 ? { egress: form.egress } : {}),
+      ...(form.send_mail === 'policy' ? { send_mail: 'policy' as const } : {}),
     };
   }
 
@@ -422,6 +431,7 @@
     if (publishTrusted !== saved.publish_shared_kv_trusted)
       fields.publish_shared_kv_trusted = publishTrusted;
     if ('egress' in changed) fields.egress = form.egress;
+    if ('send_mail' in changed) fields.send_mail = form.send_mail;
     return fields;
   }
 
@@ -600,6 +610,22 @@
         <ToggleGroup bind:value={form.reach} options={REACH_OPTIONS} size="md" label="Access" />
       </Field>
     {/if}
+
+    <Field
+      label="Mail this job sends"
+      description={form.send_mail === 'policy'
+        ? 'While the job runs limited this asks for your approval of its text, and until you give it every mail still waits for you. Editing the job asks again.'
+        : 'Every mail it writes waits for you to approve it, unless it has full access.'}
+      error={fieldErrors.send_mail}
+    >
+      <Select
+        value={form.send_mail}
+        options={SEND_MAIL_OPTIONS}
+        onValueChange={(value) => (form.send_mail = value as SendMail)}
+        ariaLabel="Mail this job sends"
+        fullWidth
+      />
+    </Field>
 
     <Disclosure summary="Model and run" bind:open={runOpen}>
       <div class="vstack">

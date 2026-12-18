@@ -5,9 +5,11 @@ cannot approve another user's entries here. Bodies are read bounded and parsed b
 hand, because a framework validation error echoes its input and a refused hostname
 can carry data. For the same reason no log line names a host or a job.
 
-An approval of `open:` or `public:` carries the digest of the text the page showed,
-compared with the row under the write lock, so it cannot reach text nobody read. A
+An approval of `open:`, `public:` or `mail:` carries the digest of the text the page
+showed, compared with the row under the write lock, so it cannot reach text nobody read. A
 job's access is one choice, which writes its `reach` to CRON.md and any approval it needs.
+Letting a limited job send mail under its owner's setting is a separate approval of the
+same text, which CRON.md's `send_mail` asks for and nothing here writes to the file.
 """
 
 from __future__ import annotations
@@ -175,6 +177,28 @@ async def settings_network_access(
         lambda: _set_access(config, user_id, body["subject"], body["access"], body["digest"]),
         user_id, "access",
     )
+
+
+@router.post("/settings/network/mail")
+async def settings_network_mail(
+    request: Request, user: dict = Depends(require_auth), _csrf: None = Depends(verify_origin),
+):
+    """Approve a job's exact text to send mail under its owner's Sending mail setting.
+    Taken back through `/grants/remove` with the `mail:<digest>` entry."""
+    config = request_config(request)
+    user_id = user["username"]
+    body = await _read_body(request, {"subject", "digest"})
+    if isinstance(body, JSONResponse):
+        return body
+    if not body["subject"].startswith("cron:"):
+        return not_found()
+
+    def change(conn):
+        egress.approve_job(
+            conn, user_id, body["subject"], egress.MAIL_REQUEST, body["digest"], decided_via="web",
+        )
+
+    return await _apply(config, user_id, body["subject"], change, "mail")
 
 
 @router.post("/settings/network/grants/remove")

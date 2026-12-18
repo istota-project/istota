@@ -85,6 +85,7 @@ All job types go through the same task queue with retry logic, `!stop` support, 
 | `provider` | no | Which of the native brain's providers a native job runs on. Admin-only. See below |
 | `reach` | no | `limited` (the default if left out), `public` or `full`. Says what the job runs as, and asks you for what your operator's setting does not cover. See "Network access" below |
 | `egress` | no | The hosts and skills the job needs, such as `["news.example.com", "skill:browse"]`. Asks you ahead of the first run and grants nothing. See "Network access" below |
+| `send_mail` | no | `"held"` (the default if left out) or `"policy"`. `"policy"` asks you to let a limited job's mail follow your Sending mail setting instead of all waiting for you. See "Mail a limited job sends" below |
 | `publish_shared_kv` | no | On success, publish the result text to the shared KV store as `"<namespace>/<key>"` (a bare key means the `briefing_shared_blocks` namespace) |
 | `publish_shared_kv_trusted` | no | Mark the published value trusted, so consuming briefings splice it without the untrusted-content wrapper |
 
@@ -185,7 +186,7 @@ A job is in one of three states:
 
 The card has an Access control with these three states. It writes your choice to the job's `reach` in CRON.md, because the file is what the job is read from, and CRON.md is rewritten inside its TOML block when it does, so comments in the block go. Choosing Public or Full access shows you the job's text first. If the file cannot be written, or holds an entry that does not load, a wider choice changes nothing and you are told. Limited still takes any approval off, so a job cannot stay on Full access because of a bad file. A task can edit CRON.md too, so this page does not stop a later edit changing `reach`: what that edit can reach is still bound by the table below.
 
-Where they need approval, Public and Full access are approved against the exact text of the job, which the page shows you. Characters a browser draws as nothing, such as zero-width or Unicode tag characters, are spelled out there as `\u{…}` with a warning, because the job reads them. Saving an edit on the page can keep the approval only while the text under your edit is text you approved: if CRON.md changed since, the job runs limited and asks again, showing what changed. Editing `prompt`, a `prompt_file`, `command`, `skill`, `skill_args`, `publish_shared_kv` or `publish_shared_kv_trusted` drops the approval, and the job runs limited until you approve the new text. The job's page says what was approved and when, shows what has changed since, names the next run if it would run with less, and has one button to approve the new text at the same level. Changing the schedule, model or delivery does not drop an approval. Host and skill entries stay through an edit.
+Where they need approval, Public and Full access are approved against the exact text of the job, which the page shows you. Characters a browser draws as nothing, such as zero-width or Unicode tag characters, are spelled out there as `\u{…}` with a warning, because the job reads them. Saving an edit on the page can keep the approval only while the text under your edit is text you approved: if CRON.md changed since, the job runs limited and asks again, showing what changed. Editing `prompt`, a `prompt_file`, `command`, `skill`, `skill_args`, `publish_shared_kv`, `publish_shared_kv_trusted` or `send_mail` drops the approval, and the job runs limited until you approve the new text. The job's page says what was approved and when, shows what has changed since, names the next run if it would run with less, and has one button to approve the new text at the same level. Changing the schedule, model or delivery does not drop an approval. Host and skill entries stay through an edit.
 
 A job can ask ahead of its first run. `egress = ["news.example.com", "skill:browse"]` lists what it needs, and the job's page and the bell show the request as soon as the job is written. Nothing is granted until you add it, and a recurring job runs with what it has until then. A `once` job with an unmet `egress`, or a `reach` your operator's setting does not cover, does not fire until you approve, however long that takes, because it would otherwise run limited and delete itself along with the request. Running it by hand is refused for the same reason. Dismissing a request does not release the job: add the entry or remove the job from CRON.md. A `once` job that asks for nothing still fires limited and is gone afterwards.
 
@@ -207,7 +208,17 @@ Renaming a job counts as removing it and adding a new one: the new name starts w
 
 Disabling a job does not remove what you approved. The page keeps disabled jobs under a closed Disabled jobs group at the bottom, which opens by itself when one of them has a request to answer. A job Istota suspended after repeated failures stays in the main list with a Suspended badge, since a refused host can be what made it fail.
 
-While limited, a job cannot add a feed or a bookmark, change a briefing's sources, a shared block or a group briefing, or push to another ntfy topic. Its mail to anyone but you waits as a draft. An operator can use `istota egress list|grant|revoke`. What stays open is in [Where a task may send bytes](../architecture/egress.md).
+While limited, a job cannot add a feed or a bookmark, change a briefing's sources, a shared block or a group briefing, or push to another ntfy topic. Its mail to anyone but you waits as a draft, unless you let it send mail (below). An operator can use `istota egress list|grant|revoke`. What stays open is in [Where a task may send bytes](../architecture/egress.md).
+
+### Mail a limited job sends
+
+A limited job's mail is held whatever your Sending mail setting says: every mail it writes to anyone but you waits as a draft. A job that answers mail for you can ask to follow your setting instead, with `send_mail = "policy"` in CRON.md, or "Follows my Sending mail setting" under Mail this job sends on its page. This asks and grants nothing. The job's page shows the request on its Network access card, beside the job's text, and the bell raises it. Once you approve it, the job's mail follows your setting as your own turns' mail does: under "Approve mail to untrusted recipients", mail to people on your trusted list goes out and the rest waits for you.
+
+The approval is of the job's exact text, `send_mail` included, like Public and Full access. Editing the text drops it, and the job holds its mail again until you approve the new text. An edit made while a run is queued does not carry the approval to that run. "Hold its mail again" on the card takes the approval back.
+
+A job with Public or Full access already follows your setting, so it asks nothing. Mail to Istota's own address is refused for a limited job whatever you approve, because it would come back as your own turn with full access.
+
+An operator can approve it with `istota egress grant <user> cron:<job> mail --digest <digest>`, using the digest `istota egress list` prints beside the job's text.
 
 ## Failure handling
 

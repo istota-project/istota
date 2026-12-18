@@ -83,7 +83,7 @@ The answer is on the occurrence. `_create_scheduled_job_task` writes `tasks.egre
 | `feeds add`, `feeds import-opml`, `bookmarks add`, `ntfy --topic` | Refused, `egress_limited` | Available |
 | `briefings` `sources add`, `sources set`, `blocks add`, `blocks save` | Refused. The daemon fetches what they name | Available |
 | `briefings_config` `shared-block set`, `set-prompt`, `run`, `remove`, `group save`, `group set` | Refused. Research runs with open web on what they write | Available |
-| Mail | Anything but the user's own addresses is held as a draft, a reply the job defers with `email output` included. Mail naming the bot's address is refused. Gmail through the email skill needs `skill:google_workspace` | The user's own policy |
+| Mail | Anything but the user's own addresses is held as a draft, a reply the job defers with `email output` included, unless the job's text holds an approved `mail:` (`send_mail = "policy"`, `ISTOTA_SEND_MAIL_POLICY` beside the limit), when the user's own policy applies. Mail naming the bot's address is refused either way. Gmail through the email skill needs `skill:google_workspace` | The user's own policy |
 | `room post` | No private origin, so refused | Available |
 
 A heartbeat `shell-command` has no task row and no subject. It reaches operator hosts only.

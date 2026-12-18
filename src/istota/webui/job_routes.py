@@ -106,6 +106,7 @@ def _definition_from_file(job: cron_loader.CronJob) -> dict:
         "publish_shared_kv_trusted": job.publish_shared_kv_trusted,
         "egress": list(job.egress),
         "egress_kept": list(job.egress_kept),
+        "send_mail": job.send_mail,
     }
 
 
@@ -149,6 +150,7 @@ def _definition_from_row(row: db.ScheduledJob) -> dict:
         "publish_shared_kv_trusted": bool(row.publish_shared_kv_trusted),
         "egress": _row_egress(row),
         "egress_kept": [],
+        "send_mail": row.send_mail if row.send_mail in egress.SEND_MAIL_VALUES else egress.SEND_MAIL_HELD,
     }
 
 
@@ -224,6 +226,18 @@ def _options(config, user_id: str) -> dict:
     }
 
 
+def _sending_mail(config, user_id: str) -> str | None:
+    """The user's Sending mail setting as it resolves, which a job approved to send
+    follows. Null when it cannot be read: the page then names no level."""
+    from istota.mail.outbound_policy import effective_policy
+
+    try:
+        return effective_policy(config, user_id, limited=False)
+    except Exception as exc:  # noqa: BLE001 — a label is not worth the listing
+        logger.warning("job listing: sending mail setting unreadable: %s", type(exc).__name__)
+        return None
+
+
 def _listing(config, user_id: str) -> dict:
     content = read_user_config_file(config, user_id, "CRON.md") if config.has_workspace else None
     doc = cron_loader.parse_cron_document(content, config, user_id) if content else None
@@ -254,6 +268,7 @@ def _listing(config, user_id: str) -> dict:
         "options": _options(config, user_id),
         "external_skills": sorted(usable_external_skills(config, user_id)),
         "timezone": user_tz,
+        "sending_mail": _sending_mail(config, user_id),
     }
 
 
