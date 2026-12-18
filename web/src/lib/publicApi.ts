@@ -110,11 +110,15 @@ export interface PublicContext {
 }
 
 /** The pages whose context hands out CSRF tokens. */
-export type SignInPage = 'login' | 'sign-in-code' | 'reset' | 'set-password' | 'local';
+export type SignInPage =
+  'login' | 'sign-in-code' | 'reset' | 'set-password' | 'local' | 'mobile-approve';
+
+/** A page the context knows by name: the sign-in pages, and the iOS app's last page, always in its sheet. */
+export type ContextPage = SignInPage | 'mobile-complete';
 
 /** What a page heads with: `ok` with the bot's name and mark, and the context above. */
-export function getPublicContext(signInPage?: SignInPage): Promise<PublicAnswer & PublicContext> {
-  const query = signInPage ? `?${new URLSearchParams({ page: signInPage })}` : '';
+export function getPublicContext(page?: ContextPage): Promise<PublicAnswer & PublicContext> {
+  const query = page ? `?${new URLSearchParams({ page })}` : '';
   return call<PublicContext>(`/context${query}`, { method: 'GET' });
 }
 
@@ -163,6 +167,63 @@ export function signInWithLocalCode(
 /** Always `sent` for a form that reached the server: nothing says whether the address exists. */
 export function requestPasswordReset(email: string, csrf: string): Promise<PublicAnswer> {
   return publicPost<object>('/reset', { email }, csrf);
+}
+
+// ---- The iOS app's approval ------------------------------------------------
+
+/**
+ * Whom the app's sign-in would connect: `pending` with the signed-in
+ * `account` and the `installation` (from the server's own hostname);
+ * `signed_out`; for a request that cannot go ahead `dead`, `used`, `lapsed`,
+ * `throttled` or `unavailable`; and the convention's own states. Writes
+ * nothing; the page's token comes from the context.
+ */
+export interface MobileApproval {
+  account?: { display_name: string; username: string };
+  installation?: string;
+}
+
+export function getMobileApproval(request: string): Promise<PublicAnswer & MobileApproval> {
+  return publicGet<MobileApproval>('/mobile-approve', { request });
+}
+
+/** `redirect` to the app's callback, or one of the view's refusals and the convention's own states. */
+export function approveMobile(request: string, csrf: string): Promise<PublicAnswer & SignInResult> {
+  return publicPost<SignInResult>('/mobile-approve', { request }, csrf);
+}
+
+/** The iOS app's fixed sign-in callback, which its sign-in sheet catches. */
+const APP_CALLBACK = { protocol: 'com.cynium.istota.auth:', host: 'complete' };
+const APP_CALLBACK_FIELDS = ['code', 'request_id', 'state'];
+
+/**
+ * `redirect` as the app's callback for `request`, or null for anything else.
+ * The one place a signed-out page leaves for something other than a web
+ * address: the scheme and host are fixed, the query carries exactly the three
+ * proofs once each, and it names the request this page approved.
+ */
+export function appCallback(redirect: string | undefined, request: string): string | null {
+  if (!redirect) return null;
+  let address: URL;
+  try {
+    address = new URL(redirect);
+  } catch {
+    return null;
+  }
+  if (
+    address.protocol !== APP_CALLBACK.protocol ||
+    address.host !== APP_CALLBACK.host ||
+    address.username ||
+    address.password ||
+    address.pathname ||
+    address.hash
+  ) {
+    return null;
+  }
+  const keys = [...address.searchParams.keys()].sort();
+  if (keys.join(',') !== APP_CALLBACK_FIELDS.join(',')) return null;
+  if (address.searchParams.get('request_id') !== request) return null;
+  return address.href;
 }
 
 // ---- The emailed set-password link -------------------------------------------

@@ -39,6 +39,8 @@ export const prerendered = [
   '/istota/auth/sign-in-code',
   '/istota/auth/reset',
   '/istota/auth/set-password',
+  '/istota/auth/mobile/authorize/request',
+  '/istota/auth/mobile/complete',
 ];
 
 export const version = 'test-version';

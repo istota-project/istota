@@ -23,6 +23,10 @@ export const PUBLIC_PAGES = [
   '/auth/reset',
   '/auth/set-password',
   '/auth/local',
+  // The iOS app's pages. The approve page is one document for every request id
+  // (`authorize/[request]`), so the entry is its parent and matches what is under it.
+  '/auth/mobile/authorize',
+  '/auth/mobile/complete',
 ] as const;
 
 const SETUP_PAGE = '/setup';

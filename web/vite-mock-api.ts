@@ -7856,6 +7856,8 @@ const MOCK_SIGN_IN_PAGES: Record<string, Record<string, unknown>> = {
   reset: { csrf: 'mock-csrf' },
   'set-password': { csrf: 'mock-csrf' },
   local: { csrf: 'mock-csrf' },
+  'mobile-approve': { csrf: 'mock-csrf', sheet: true },
+  'mobile-complete': { sheet: true },
 };
 
 const publicContextHandler: MockHandler = ({ url, method }) => {
@@ -7946,6 +7948,48 @@ const setPasswordHandler: MockHandler = ({ url, method, body }) => {
   }
   mockSetPasswordSpent.add(fields.token);
   return { state: 'redirect', ...common, redirect: '/istota/' };
+};
+
+// The iOS app's approve page (`/istota/auth/mobile/authorize/<id>`): `mock-request`
+// approves once, after which it reads `used`; `mock-used`, `mock-lapsed`,
+// `mock-signed-out` and `mock-unavailable` show those states, and any other id
+// is `dead`. Connect answers the app's callback, which a desktop browser cannot
+// open; the page then says to return to the app. `/istota/auth/mobile/complete`
+// is the exchange's landing.
+const MOCK_MOBILE_REFUSALS: Record<string, [number, string]> = {
+  'mock-used': [409, 'used'],
+  'mock-lapsed': [410, 'lapsed'],
+  'mock-signed-out': [401, 'signed_out'],
+  'mock-unavailable': [503, 'unavailable'],
+};
+const mockMobileApproved = new Set<string>();
+
+const mobileApproveHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/mobile-approve')) return undefined;
+  const common = { bot_name: 'Istota' };
+  const request =
+    method === 'GET'
+      ? (new URL(url, 'http://mock').searchParams.get('request') ?? '')
+      : ((body ?? {}) as Record<string, string>).request;
+  const refusal = MOCK_MOBILE_REFUSALS[request];
+  if (refusal) return { __status: refusal[0], state: refusal[1], ...common };
+  if (request !== 'mock-request') return { __status: 400, state: 'dead', ...common };
+  if (mockMobileApproved.has(request)) return { __status: 409, state: 'used', ...common };
+  if (method === 'GET') {
+    return {
+      state: 'pending',
+      ...common,
+      account: { display_name: 'Alex Rivera', username: 'alex' },
+      installation: 'https://istota.example.com/istota/',
+    };
+  }
+  if (method !== 'POST') return undefined;
+  mockMobileApproved.add(request);
+  return {
+    state: 'redirect',
+    ...common,
+    redirect: `com.cynium.istota.auth://complete?request_id=${request}&code=mock-code&state=mock-state`,
+  };
 };
 
 const credentialLinkHandler: MockHandler = ({ url, method, body }) => {
@@ -10460,6 +10504,7 @@ const handlers: MockHandler[] = [
   publicContextHandler,
   signInHandler,
   setPasswordHandler,
+  mobileApproveHandler,
   workspaceHandler,
   searchHandler,
   ({ url, method, body }) => mockWalletRoutes(url, method, body),

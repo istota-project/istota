@@ -95,6 +95,13 @@ describe('the service worker router — what it leaves alone', () => {
     // The Mac app's address; its code is in the fragment, which no request carries.
     expect(route(`${base}/auth/local`, { mode: 'navigate' })).toBe('passthrough');
     expect(route(`${base}/public/api/local-sign-in`, { method: 'POST' })).toBe('passthrough');
+    // The iOS app's sheet: its approve page at any request id, its view and approval, its last page.
+    expect(route(`${base}/auth/mobile/authorize/abc_DEF-123`, { mode: 'navigate' })).toBe(
+      'passthrough',
+    );
+    expect(route(`${base}/public/api/mobile-approve?request=abc`)).toBe('passthrough');
+    expect(route(`${base}/public/api/mobile-approve`, { method: 'POST' })).toBe('passthrough');
+    expect(route(`${base}/auth/mobile/complete`, { mode: 'navigate' })).toBe('passthrough');
   });
 });
 
@@ -139,6 +146,8 @@ describe('what the worker precaches', () => {
       `${base}/auth/reset`,
       `${base}/auth/set-password`,
       `${base}/auth/local`,
+      `${base}/auth/mobile/authorize/request`,
+      `${base}/auth/mobile/complete`,
     ];
     for (const url of prerendered.filter((u) => !signedOut.includes(u))) {
       expect(PRECACHE_URLS).toContain(url);
