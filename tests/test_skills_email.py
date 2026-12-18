@@ -18,9 +18,18 @@ from istota.skills.email import (
     list_emails,
     main,
     read_email,
-    reply_to_email,
-    send_email,
+    reply_subject,
 )
+from istota.config import Config
+from istota.mail.send import OutboundMail, Sender, bot_sender, deliver
+
+
+def _send(econf, **fields):
+    """Send through the seam's SMTP backend."""
+    return deliver(
+        Config(), user_id="alice", sender=bot_sender(econf),
+        mail=OutboundMail(**fields), origin="approved", limited=False,
+    )
 
 
 @pytest.fixture
@@ -125,12 +134,7 @@ class TestEmailOperations:
         # the constructor's return value, not an `__enter__` result.
         mock_server = mock_smtp_class.return_value
 
-        send_email(
-            to="bob@example.com",
-            subject="Hello",
-            body="Test body",
-            config=email_config,
-        )
+        _send(email_config, to=("bob@example.com",), subject="Hello", body="Test body")
 
         mock_smtp_class.assert_called_once_with("smtp.test.com", 587, timeout=60)
         mock_server.starttls.assert_called_once()
@@ -153,11 +157,11 @@ class TestEmailOperations:
         # the constructor's return value, not an `__enter__` result.
         mock_server = mock_smtp_class.return_value
 
-        reply_to_email(
-            to_addr="alice@example.com",
-            subject="Meeting",
+        _send(
+            email_config,
+            to=("alice@example.com",),
+            subject=reply_subject("Meeting"),
             body="Sure, I'll be there",
-            config=email_config,
             in_reply_to="<orig123@example.com>",
             references="<ref1@example.com> <orig123@example.com>",
         )
@@ -176,11 +180,9 @@ class TestEmailOperations:
         # the constructor's return value, not an `__enter__` result.
         mock_server = mock_smtp_class.return_value
 
-        reply_to_email(
-            to_addr="alice@example.com",
-            subject="Re: Meeting",
-            body="Confirmed",
-            config=email_config,
+        _send(
+            email_config, to=("alice@example.com",),
+            subject=reply_subject("Re: Meeting"), body="Confirmed",
         )
 
         sent_msg = mock_server.send_message.call_args[0][0]
@@ -200,21 +202,19 @@ class TestEmailOperations:
         # the constructor's return value, not an `__enter__` result.
         mock_server = mock_smtp_class.return_value
 
-        reply_to_email(
-            to_addr="alice@example.com",
-            subject="Topic",
-            body="Reply",
-            config=email_config,
-            in_reply_to="<orig@example.com>",
-            references=None,
+        _send(
+            email_config, to=("alice@example.com",), subject=reply_subject("Topic"),
+            body="Reply", in_reply_to="<orig@example.com>", references=None,
         )
 
         sent_msg = mock_server.send_message.call_args[0][0]
         assert sent_msg["References"] == "<orig@example.com>"
 
-    def test_send_email_requires_config(self):
-        with pytest.raises(ValueError, match="config is required"):
-            send_email(to="x@y.com", subject="Hi", body="Test", config=None)
+    def test_the_smtp_backend_requires_an_email_config(self):
+        sender = Sender(backend="smtp", kind="bot", email_config=None, from_addr="bot@test.com")
+        with pytest.raises(ValueError, match="email_config"):
+            deliver(Config(), user_id="alice", sender=sender,
+                    mail=OutboundMail(to=("x@y.com",)), origin="approved", limited=False)
 
     def test_list_emails_requires_config(self):
         with pytest.raises(ValueError, match="config is required"):
@@ -813,12 +813,7 @@ class TestSendEmailSanitizesSubject:
         # the constructor's return value, not an `__enter__` result.
         mock_server = mock_smtp_class.return_value
 
-        send_email(
-            to="bob@example.com",
-            subject="Hello\nWorld",
-            body="Test body",
-            config=email_config,
-        )
+        _send(email_config, to=("bob@example.com",), subject="Hello\nWorld", body="Test body")
 
         sent_msg = mock_server.send_message.call_args[0][0]
         assert "\n" not in sent_msg["Subject"]
@@ -833,11 +828,9 @@ class TestSendEmailSanitizesSubject:
         # the constructor's return value, not an `__enter__` result.
         mock_server = mock_smtp_class.return_value
 
-        reply_to_email(
-            to_addr="alice@example.com",
-            subject="Meeting\nNotes",
-            body="Reply body",
-            config=email_config,
+        _send(
+            email_config, to=("alice@example.com",),
+            subject=reply_subject("Meeting\nNotes"), body="Reply body",
         )
 
         sent_msg = mock_server.send_message.call_args[0][0]
@@ -858,13 +851,9 @@ class TestSendEmailSanitizesSubject:
         folded_refs = "<msg1@example.com>\r\n <msg2@example.com>\r\n <msg3@example.com>"
         folded_reply_to = "<msg3@example.com>\r\n"
 
-        reply_to_email(
-            to_addr="alice@example.com",
-            subject="Thread",
-            body="Reply",
-            config=email_config,
-            in_reply_to=folded_reply_to,
-            references=folded_refs,
+        _send(
+            email_config, to=("alice@example.com",), subject=reply_subject("Thread"),
+            body="Reply", in_reply_to=folded_reply_to, references=folded_refs,
         )
 
         sent_msg = mock_server.send_message.call_args[0][0]
@@ -928,7 +917,7 @@ class TestACorrespondentsTurn:
         with patch("istota.skills.email._get_mailbox", side_effect=no_touch) as mailbox, \
                 patch("istota.skills.email._config_from_env", side_effect=no_touch) as env_config, \
                 patch("istota.skills.email.resolve_account", side_effect=no_touch) as account, \
-                patch("istota.skills.email.send_email", side_effect=no_touch) as send, \
+                patch("istota.mail.send.deliver", side_effect=no_touch) as send, \
                 pytest.raises(SystemExit) as exit_info:
             main(argv)
 

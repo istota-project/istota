@@ -7,7 +7,9 @@ gate, the draft row and its bell row) is the real code.
 
 from __future__ import annotations
 
+import ast
 import logging
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -384,3 +386,194 @@ class TestTaskIsLimited:
             task_id = db.create_task(conn, prompt="Hi", user_id=USER, source_type="web")
             conn.commit()
             assert send.task_is_limited(conn, loaded, db.get_task(conn, task_id)) is False
+
+
+
+class TestTheOperatorTestMail:
+    def test_istota_email_test_is_system_mail_from_the_bot(self, tmp_path, caplog):
+        import argparse
+
+        from istota.cli import cmd_email
+        from tests.support.mail_sends import capture_sends
+
+        path = tmp_path / "config.toml"
+        path.write_text(
+            f'db_path = "{tmp_path / "istota.db"}"\n'
+            "[email]\n"
+            "enabled = true\n"
+            f'bot_email = "{BOT}"\n'
+        )
+        args = argparse.Namespace(
+            config=str(path), action="test", to=STRANGER, subject="Test", body="Hello",
+        )
+        with caplog.at_level(logging.INFO, logger="istota.mail.send"), capture_sends() as sends:
+            cmd_email(args)
+        assert sends.mail.to == (STRANGER,)
+        assert sends.sender.kind == "bot" and sends.sender.from_addr == BOT
+        assert "mail.send system caller=cli_email_test recipients=1" in caplog.text
+
+# The guards below read `src/istota` off disk, so testmon never selects them
+# (AGENTS.md, "Still uncovered"). Name this file in any run that touches a sender.
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "istota"
+
+#: Calls that put a message on a wire. Anything else sends through `deliver`.
+SEND_CALLS = frozenset({
+    "_send_smtp", "_open_smtp", "open_smtp", "build_message",
+    "SMTP", "SMTP_SSL", "LMTP", "send_raw",
+})
+
+#: Where those calls may be made, by module and then by enclosing function
+#: (``*`` for any): the seam's backend, the smtp backend's own two steps, and
+#: the one place an SMTP connection is built. `setup_checks` logs in to test the
+#: settings it was given and sends nothing. By function, so a wrapper added
+#: beside `_send_smtp` in the skill is caught as well as one added elsewhere.
+SEND_ALLOWED = {
+    "mail/send.py": {"_smtp_backend": frozenset({"build_message", "_send_smtp"})},
+    "skills/email/__init__.py": {
+        "_send_smtp": frozenset({"_open_smtp"}),
+        "_open_smtp": frozenset({"open_smtp"}),
+    },
+    "mail/connect.py": {"*": SEND_CALLS},
+    "webui/setup_checks.py": {"*": frozenset({"open_smtp"})},
+}
+
+#: Each system sender and the module it lives in (the spec's caller table). A
+#: new one is a deliberate edit here.
+SYSTEM_CALLERS = {
+    "auth_mail": "webui/auth_mail.py",
+    "group_briefing": "briefings/group_delivery.py",
+    "notification": "notifications/delivery.py",
+    "tasks_file": "tasks_file_poller.py",
+    "cli_email_test": "cli.py",
+}
+
+
+def _called_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def sends_around_the_seam(source: str, allowed: dict[str, frozenset[str]] | None = None) -> list[str]:
+    """Each send call, or import of one, in ``source`` that ``allowed`` does not cover.
+
+    ``allowed`` maps an enclosing function's name (``*`` for any) to the calls
+    it may make. An import is reported too, so ``from ... import _send_smtp as
+    s`` cannot hide the call under another name.
+    """
+    allowed = allowed or {}
+    found: list[str] = []
+
+    def permitted(name: str, function: str | None) -> bool:
+        return name in allowed.get("*", ()) or (
+            function is not None and name in allowed.get(function, ())
+        )
+
+    def visit(node: ast.AST, function: str | None) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.Call):
+            name = _called_name(node)
+            if name in SEND_CALLS and not permitted(name, function):
+                found.append(f"{node.lineno}: calls {name}")
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in SEND_CALLS and not permitted(alias.name, function):
+                    found.append(f"{node.lineno}: imports {alias.name}")
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(ast.parse(source), None)
+    return found
+
+
+def system_callers_in(source: str) -> list[tuple[int, str | None]]:
+    """Each ``system_caller=`` passed to a ``deliver`` call; ``None`` if not a literal.
+
+    A ``deliver(origin="system")`` with no ``system_caller`` is reported as
+    ``None`` as well, since only a literal can be listed.
+    """
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call) or _called_name(node) != "deliver":
+            continue
+        keywords = {k.arg: k.value for k in node.keywords if k.arg}
+        value = keywords.get("system_caller")
+        origin = keywords.get("origin")
+        is_system = isinstance(origin, ast.Constant) and origin.value == "system"
+        if value is None and not is_system:
+            continue
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            found.append((node.lineno, value.value))
+        else:
+            found.append((node.lineno, None))
+    return found
+
+
+def _sources():
+    for path in sorted(SRC.rglob("*.py")):
+        yield path.relative_to(SRC).as_posix(), path.read_text(encoding="utf-8")
+
+
+class TestTheGuards:
+    def test_nothing_sends_around_the_seam(self):
+        offences = []
+        for rel, source in _sources():
+            for found in sends_around_the_seam(source, SEND_ALLOWED.get(rel)):
+                offences.append(f"{rel}:{found}")
+        assert offences == [], (
+            "send through istota.mail.send.deliver, with origin 'system' and a "
+            "system_caller for the system's own mail:\n" + "\n".join(offences)
+        )
+
+    def test_the_system_callers_are_the_listed_ones(self):
+        found: dict[str, list[str]] = {}
+        for rel, source in _sources():
+            for line, caller in system_callers_in(source):
+                assert caller is not None, f"{rel}:{line}: system_caller must be a string literal"
+                found.setdefault(caller, []).append(rel)
+        assert found == {caller: [rel] for caller, rel in SYSTEM_CALLERS.items()}
+
+    def test_the_send_walker_sees_each_spelling(self):
+        """The control: a walker that finds nothing would pass the guard above."""
+        source = (
+            "import smtplib\n"
+            "from istota.skills.email import _send_smtp as quiet\n"
+            "from istota.mail import connect\n"
+            "def f(msg, cfg, mail):\n"
+            "    smtplib.SMTP_SSL('h')\n"
+            "    connect.open_smtp(cfg)\n"
+            "    quiet(msg, cfg)\n"
+            "    email_skill.build_message(mail, from_addr='a', domain='b')\n"
+            "    gmail_api.send_raw('t', b'')\n"
+        )
+        found = sorted(f.split(": ", 1)[1] for f in sends_around_the_seam(source))
+        assert found == [
+            "calls SMTP_SSL", "calls build_message", "calls open_smtp",
+            "calls send_raw", "imports _send_smtp",
+        ]
+        assert sends_around_the_seam(source, {"*": SEND_CALLS}) == []
+
+    def test_an_allowance_is_for_its_own_function(self):
+        """`_send_smtp` may open a session; a wrapper beside it may not send."""
+        source = (
+            "def _send_smtp(msg, config):\n"
+            "    server = _open_smtp(config)\n"
+            "def send_email(msg, config):\n"
+            "    return _send_smtp(msg, config)\n"
+        )
+        allowed = SEND_ALLOWED["skills/email/__init__.py"]
+        assert sends_around_the_seam(source, allowed) == ["4: calls _send_smtp"]
+
+    def test_the_caller_walker_reports_a_computed_caller(self):
+        source = (
+            "deliver(config, origin='system', system_caller='auth_mail')\n"
+            "deliver(config, origin='system', system_caller=name)\n"
+            "deliver(config, origin='system')\n"
+            "deliver(config, origin='user')\n"
+        )
+        assert [c for _, c in system_callers_in(source)] == ["auth_mail", None, None]

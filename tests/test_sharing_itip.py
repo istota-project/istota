@@ -31,7 +31,8 @@ import pytest
 
 from istota import db
 from istota.config import Config, EmailConfig, SiteConfig, UserConfig
-from istota.skills.email import Email, EmailEnvelope
+from istota.mail.send import OutboundMail
+from istota.skills.email import Email, EmailEnvelope, build_message
 
 icalendar = pytest.importorskip("icalendar")
 
@@ -192,21 +193,20 @@ def _body_method(part) -> str:
     return str(cal["METHOD"])
 
 
+def _built(mail: OutboundMail) -> EmailMessage:
+    msg, _ = build_message(mail, from_addr=BOT, domain="example.com")
+    return msg
+
+
 class TestTheOutboundMessage:
     @pytest.mark.parametrize("method", ["REQUEST", "CANCEL"])
     def test_the_content_type_method_is_the_body_method(self, config, method):
-        from istota.mail.support import get_email_config
-        from istota.skills.email import send_email
-
         _seed_event(config)
         event = _event(config)
         build = itip.build_request if method == "REQUEST" else itip.build_cancel
         ics = build(event, organizer=BOT, attendee=OWNER_ADDR, organizer_name="Zorg")
-        sent, smtp = _sent_messages()
-        with smtp:
-            send_email(to=OWNER_ADDR, subject="x", body="summary", config=get_email_config(config),
-                       calendar=(method, ics))
-        (msg,) = sent
+        msg = _built(OutboundMail(to=(OWNER_ADDR,), subject="x", body="summary",
+                                  calendar=(method, ics)))
         assert msg.get_content_type() == "multipart/alternative"
         part = msg.get_payload()[-1]
         assert part.get_content_type() == "text/calendar"
@@ -216,27 +216,17 @@ class TestTheOutboundMessage:
         assert msg.get_payload()[0].get_content_type() == "text/plain"
 
     def test_the_calendar_part_follows_an_html_part(self, config):
-        from istota.mail.support import get_email_config
-        from istota.skills.email import send_email
-
         _seed_event(config)
         ics = itip.build_request(_event(config), organizer=BOT, attendee=OWNER_ADDR)
-        sent, smtp = _sent_messages()
-        with smtp:
-            send_email(to=OWNER_ADDR, subject="x", body="text", html_body="<p>html</p>",
-                       config=get_email_config(config), calendar=("REQUEST", ics))
-        types = [p.get_content_type() for p in sent[0].get_payload()]
+        msg = _built(OutboundMail(to=(OWNER_ADDR,), subject="x", body="text",
+                                  html_body="<p>html</p>", calendar=("REQUEST", ics)))
+        types = [p.get_content_type() for p in msg.get_payload()]
         assert types == ["text/plain", "text/html", "text/calendar"]
 
-    def test_a_malformed_method_is_refused(self, config):
-        from istota.mail.support import get_email_config
-        from istota.skills.email import send_email
-
-        sent, smtp = _sent_messages()
-        with smtp, pytest.raises(ValueError):
-            send_email(to=OWNER_ADDR, subject="x", body="y", config=get_email_config(config),
-                       calendar=("REQUEST\r\nX-Evil: 1", b"BEGIN:VCALENDAR"))
-        assert sent == []
+    def test_a_malformed_method_is_refused(self):
+        with pytest.raises(ValueError):
+            _built(OutboundMail(to=(OWNER_ADDR,), subject="x", body="y",
+                                calendar=("REQUEST\r\nX-Evil: 1", b"BEGIN:VCALENDAR")))
 
     def test_a_request_names_the_organizer_and_one_attendee(self, config):
         _seed_event(config)

@@ -1561,7 +1561,7 @@ def _cmd_secret_retire(config, args) -> None:
 def cmd_email(args):
     """Email management commands."""
     from istota.mail.support import get_email_config
-    from .skills.email import list_emails, send_email
+    from .skills.email import list_emails
     from .transport.email import poll_emails
     config = load_config(Path(args.config) if args.config else None)
 
@@ -1601,14 +1601,14 @@ def cmd_email(args):
         if not all([args.to, args.subject, args.body]):
             print("Error: --to, --subject, and --body required for test", file=sys.stderr)
             sys.exit(1)
-        email_config = get_email_config(config)
+        from istota.mail.send import OutboundMail, bot_sender, deliver
+
         try:
-            send_email(
-                to=args.to,
-                subject=args.subject,
-                body=args.body,
-                config=email_config,
-                from_addr=config.email.bot_email,
+            # The operator's own test message, from the operator's shell.
+            deliver(
+                config, user_id="", sender=bot_sender(get_email_config(config)),
+                mail=OutboundMail(to=(args.to,), subject=args.subject, body=args.body),
+                origin="system", limited=False, system_caller="cli_email_test",
             )
             print(f"Email sent to {args.to}")
         except Exception as e:

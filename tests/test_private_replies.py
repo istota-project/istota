@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from tests.support.mail_sends import capture_sends
+
 from istota import db
 from istota.config import (
     Config, EmailConfig, NextcloudConfig, TalkConfig, UserConfig,
@@ -765,10 +767,10 @@ class TestSend:
             parent = _email_thread(conn, name="Thread")
             private = plain_talk_room(conn, "alice", name="talk")
         delivery = _deliver(config, parent, body="Shall I?")
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sends:
             delivered = asyncio.run(private_replies.send_private(config, delivery, body="Shall I?"))
         assert delivered is True
-        send.assert_not_called()
+        assert len(sends) == 0
         (post,) = talk["client"].calls_to(private.talk_ref, method="send_message")
         assert post.args["message"] == "re: Thread\n\nShall I?"
 

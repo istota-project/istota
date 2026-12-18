@@ -22,8 +22,9 @@ from istota.skills.email import (
     cmd_send,
     main,
     mark_email,
-    send_email,
+    reply_subject,
 )
+from istota.mail.send import OutboundMail, bot_sender, deliver
 
 from tests.support.skill_cli import run_skill_main
 
@@ -79,13 +80,21 @@ def skill_env(monkeypatch, tmp_path):
     return cfg
 
 
+def _send(econf, **fields) -> str:
+    """Send through the seam's SMTP backend; the Message-ID it reports."""
+    result = deliver(
+        Config(), user_id="alice", sender=bot_sender(econf),
+        mail=OutboundMail(**fields), origin="approved", limited=False,
+    )
+    return result.message_id
+
+
 @pytest.fixture
 def smtp_sent():
     """Every message the seam's SMTP backend hands to `_send_smtp`.
 
-    Patched at `_send_smtp` rather than at `send_email`, which the verbs no
-    longer call: they send through `mail.send.deliver`, so the message checked
-    here is the one the seam built.
+    The verbs send through `mail.send.deliver`, so the message checked here is
+    the one the seam built.
     """
     sent = []
 
@@ -126,9 +135,9 @@ class TestSend:
         server.send_message.side_effect = fake_send
         with patch("smtplib.SMTP", return_value=server), \
              patch("istota.skills.email._save_to_sent"):
-            send_email(
-                to="a@out.com", subject="Hi", body="b", config=econf,
-                cc="c@out.com", bcc="secret@out.com",
+            _send(
+                econf, to=("a@out.com",), subject="Hi", body="b",
+                cc=("c@out.com",), bcc=("secret@out.com",),
             )
         # Bcc stripped from headers, but present in envelope recipients.
         assert captured["msg"]["Bcc"] is None
@@ -158,9 +167,7 @@ class TestSend:
         )
         with patch("smtplib.SMTP", return_value=server), \
              patch("istota.skills.email._save_to_sent"):
-            message_id = send_email(
-                to="a@out.com", subject="Hi", body="b", config=econf,
-            )
+            message_id = _send(econf, to=("a@out.com",), subject="Hi", body="b")
 
         assert server.send_message.call_count == 1
         assert message_id  # reported as sent, because it was
@@ -177,7 +184,7 @@ class TestSend:
         with patch("smtplib.SMTP", return_value=server), \
              patch("istota.skills.email._save_to_sent"):
             with pytest.raises(smtplib.SMTPRecipientsRefused):
-                send_email(to="a@out.com", subject="Hi", body="b", config=econf)
+                _send(econf, to=("a@out.com",), subject="Hi", body="b")
 
         # Closed rather than QUIT — the session is not in a state to be quit.
         server.close.assert_called_once()
@@ -191,7 +198,7 @@ class TestSend:
         server = MagicMock()
         with patch("smtplib.SMTP", return_value=server) as ctor, \
              patch("istota.skills.email._save_to_sent"):
-            send_email(to="a@out.com", subject="Hi", body="b", config=econf)
+            _send(econf, to=("a@out.com",), subject="Hi", body="b")
 
         assert ctor.call_args.kwargs["timeout"] == _SMTP_TIMEOUT_SECONDS
 
@@ -209,8 +216,7 @@ class TestSend:
         server.send_message.side_effect = fake_send
         with patch("smtplib.SMTP", return_value=server), \
              patch("istota.skills.email._save_to_sent"):
-            send_email(to="a@out.com", subject="S", body="b", config=econf,
-                       attachments=[str(f)])
+            _send(econf, to=("a@out.com",), subject="S", body="b", attachments=(f,))
         names = [p.get_filename() for p in captured["msg"].iter_attachments()]
         assert "report.txt" in names
 
@@ -222,8 +228,8 @@ class TestSend:
         server.send_message.side_effect = lambda m, to_addrs=None: captured.__setitem__("msg", m)
         with patch("smtplib.SMTP", return_value=server), \
              patch("istota.skills.email._save_to_sent"):
-            send_email(to="a@out.com", subject="S", body="b", config=econf,
-                       reply_to="desk@example.com")
+            _send(econf, to=("a@out.com",), subject="S", body="b",
+                  reply_to="desk@example.com")
         assert captured["msg"]["Reply-To"] == "desk@example.com"
 
     def test_recipients_dedup(self):
@@ -502,9 +508,9 @@ def _capture_sent(fn):
 class TestMultipartAlternative:
     """``html_body`` turns a send into multipart/alternative (plain + HTML)."""
 
-    def test_send_email_builds_both_parts(self, econf):
-        msg = _capture_sent(lambda: send_email(
-            to="a@out.com", subject="S", body="plain text", config=econf,
+    def test_html_body_builds_both_parts(self, econf):
+        msg = _capture_sent(lambda: _send(
+            econf, to=("a@out.com",), subject="S", body="plain text",
             html_body="<html><body><p>rich</p></body></html>",
         ))
         assert msg.get_content_type() == "multipart/alternative"
@@ -514,37 +520,36 @@ class TestMultipartAlternative:
         assert "plain text" in parts[0].get_content()
         assert "<p>rich</p>" in parts[1].get_content()
 
-    def test_send_email_without_html_body_stays_single_part(self, econf):
-        msg = _capture_sent(lambda: send_email(
-            to="a@out.com", subject="S", body="plain text", config=econf,
+    def test_without_html_body_stays_single_part(self, econf):
+        msg = _capture_sent(lambda: _send(
+            econf, to=("a@out.com",), subject="S", body="plain text",
         ))
         assert msg.get_content_type() == "text/plain"
         assert not msg.is_multipart()
 
     def test_blank_html_body_stays_single_part(self, econf):
         """An empty render (the renderer's failure signal) must not go multipart."""
-        msg = _capture_sent(lambda: send_email(
-            to="a@out.com", subject="S", body="plain", config=econf, html_body="",
+        msg = _capture_sent(lambda: _send(
+            econf, to=("a@out.com",), subject="S", body="plain", html_body="",
         ))
         assert msg.get_content_type() == "text/plain"
 
     def test_multipart_with_attachment_keeps_both_alternatives(self, econf, tmp_path):
         f = tmp_path / "report.txt"
         f.write_text("data")
-        msg = _capture_sent(lambda: send_email(
-            to="a@out.com", subject="S", body="plain", config=econf,
+        msg = _capture_sent(lambda: _send(
+            econf, to=("a@out.com",), subject="S", body="plain",
             html_body="<html><body><p>rich</p></body></html>",
-            attachments=[str(f)],
+            attachments=(f,),
         ))
         assert msg.get_content_type() == "multipart/mixed"
         assert "report.txt" in [p.get_filename() for p in msg.iter_attachments()]
         body = msg.get_body(preferencelist=("html",))
         assert body is not None and "<p>rich</p>" in body.get_content()
 
-    def test_reply_to_email_builds_both_parts(self, econf):
-        from istota.skills.email import reply_to_email
-        msg = _capture_sent(lambda: reply_to_email(
-            to_addr="a@out.com", subject="Orig", body="plain text", config=econf,
+    def test_a_reply_builds_both_parts(self, econf):
+        msg = _capture_sent(lambda: _send(
+            econf, to=("a@out.com",), subject=reply_subject("Orig"), body="plain text",
             in_reply_to="<orig@x>",
             html_body="<html><body><p>rich</p></body></html>",
         ))
@@ -554,19 +559,17 @@ class TestMultipartAlternative:
         types = [p.get_content_type() for p in msg.iter_parts()]
         assert types == ["text/plain", "text/html"]
 
-    def test_reply_to_email_without_html_body_stays_single_part(self, econf):
-        from istota.skills.email import reply_to_email
-        msg = _capture_sent(lambda: reply_to_email(
-            to_addr="a@out.com", subject="Orig", body="plain", config=econf,
+    def test_a_reply_without_html_body_stays_single_part(self, econf):
+        msg = _capture_sent(lambda: _send(
+            econf, to=("a@out.com",), subject=reply_subject("Orig"), body="plain",
         ))
         assert msg.get_content_type() == "text/plain"
 
     def test_an_html_body_is_sent_with_a_derived_text_part(self, econf):
         """``content_type='html'`` alone used to send one text/html part, with
         nothing for a plain-text reader or the thread room card (ISSUE-770)."""
-        msg = _capture_sent(lambda: send_email(
-            to="a@out.com", subject="S", body=_HTML, config=econf,
-            content_type="html",
+        msg = _capture_sent(lambda: _send(
+            econf, to=("a@out.com",), subject="S", body=_HTML, html=True,
         ))
         assert msg.get_content_type() == "multipart/alternative"
         plain, rich = list(msg.iter_parts())
@@ -579,10 +582,9 @@ class TestMultipartAlternative:
         assert "Books & films" in text
 
     def test_a_reply_with_an_html_body_is_sent_with_a_derived_text_part(self, econf):
-        from istota.skills.email import reply_to_email
-        msg = _capture_sent(lambda: reply_to_email(
-            to_addr="a@out.com", subject="Orig", body=_HTML, config=econf,
-            in_reply_to="<orig@x>", content_type="html",
+        msg = _capture_sent(lambda: _send(
+            econf, to=("a@out.com",), subject=reply_subject("Orig"), body=_HTML,
+            in_reply_to="<orig@x>", html=True,
         ))
         assert msg.get_content_type() == "multipart/alternative"
         types = [p.get_content_type() for p in msg.iter_parts()]

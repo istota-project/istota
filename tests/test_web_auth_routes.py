@@ -19,6 +19,7 @@ from istota import db, user_profiles
 from istota.webui import auth as web_auth
 from istota.config import Config, SiteConfig, UserConfig, WebConfig
 from tests.support import web_sign_in as page
+from tests.support.mail_sends import capture_sends
 
 PASSWORD = "a long example passphrase"
 # Where the Nextcloud callback sends a refused sign-in (`_public_error_redirect`).
@@ -671,14 +672,11 @@ async def mail_request(client, purpose, email="alice@example.com"):
     return await page.request_code(client, email)
 
 
-async def test_mail_requests_share_budget_and_delivered_codes_work(client, configured, monkeypatch):
-    from istota.skills import email as mail
-
+async def test_mail_requests_share_budget_and_delivered_codes_work(client, configured):
     configured._config.email.enabled = True
-    sent = MagicMock()
-    monkeypatch.setattr(mail, "send_email", sent)
-    responses = [await mail_request(client, purpose) for purpose in ("reset", "reset", "login", "login")]
-    assert sent.call_count == 3
+    with capture_sends() as sent:
+        responses = [await mail_request(client, purpose) for purpose in ("reset", "reset", "login", "login")]
+    assert len(sent) == 3
     assert responses[2].content == responses[3].content
     assert all(response.status_code == 200 for response in responses)
     for response in responses:
@@ -686,7 +684,7 @@ async def test_mail_requests_share_budget_and_delivered_codes_work(client, confi
         assert_public_headers(response)
     # The third mail is the code for the first code request. The fourth request
     # was over budget and sent nothing, and must not have retired that code.
-    code = re.search(r"^(\d{6})$", sent.call_args.kwargs["body"], re.M)[1]
+    code = re.search(r"^(\d{6})$", sent.calls[-1].mail.body, re.M)[1]
     response = await page.enter_code(client, code)
     assert response.status_code == 200 and response.json()["state"] == "redirect"
     assert (await client.get("/istota/api/me")).status_code == 200
@@ -1271,14 +1269,11 @@ async def test_a_password_login_from_next_lands_on_its_page(client):
     assert response.json() == {"state": "redirect", "bot_name": "Istota", "redirect": NOTES_NEW}
 
 
-async def test_a_code_login_from_next_lands_on_its_page(client, configured, monkeypatch):
-    from istota.skills import email as mail
-
+async def test_a_code_login_from_next_lands_on_its_page(client, configured):
     configured._config.email.enabled = True
-    sent = MagicMock()
-    monkeypatch.setattr(mail, "send_email", sent)
-    await page.request_code(client, "alice@example.com", params={"next": "notes-new"})
-    code = re.search(r"^(\d{6})$", sent.call_args.kwargs["body"], re.M)[1]
+    with capture_sends() as sent:
+        await page.request_code(client, "alice@example.com", params={"next": "notes-new"})
+    code = re.search(r"^(\d{6})$", sent.calls[-1].mail.body, re.M)[1]
     response = await page.enter_code(client, code)
     assert response.status_code == 200
     assert response.json()["redirect"] == NOTES_NEW

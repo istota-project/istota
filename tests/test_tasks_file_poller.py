@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.support.mail_sends import capture_sends
+
 from istota.config import Config, EmailConfig, UserConfig
 from istota.db import Task, init_db
 from istota.tasks_file_poller import (
@@ -581,16 +583,12 @@ class TestHandleTasksFileCompletion:
         task = self._setup_task_and_istota_entry(config)
         mock_read.return_value = "- [~] Send email..."
 
-        with patch("istota.tasks_file_poller.send_email", create=True), \
-             patch("istota.skills.email.send_email") as mock_skill_send:
-            # The function imports send_email inside the try block
+        with capture_sends() as sends:
             handle_tasks_file_completion(config, task, success=True, result="Done")
 
-            # send_email is called via from .skills.email import send_email
-            mock_skill_send.assert_called_once()
-            call_kwargs = mock_skill_send.call_args
-            assert call_kwargs.kwargs.get("to") == "alice@example.com" or \
-                   call_kwargs[1].get("to") == "alice@example.com"
+        assert sends.mail.to == ("alice@example.com",)
+        assert "Task Completed" in sends.mail.subject
+        assert sends.sender.from_addr == "istota@example.com"
 
     @patch("istota.tasks_file_poller._write_tasks_file")
     @patch("istota.tasks_file_poller._read_tasks_file")
@@ -599,9 +597,9 @@ class TestHandleTasksFileCompletion:
         task = self._setup_task_and_istota_entry(config)
         mock_read.return_value = "- [~] Send email..."
 
-        with patch("istota.skills.email.send_email") as mock_send:
+        with capture_sends() as sends:
             handle_tasks_file_completion(config, task, success=True, result="Done")
-            mock_send.assert_not_called()
+        assert len(sends) == 0
 
     @patch("istota.tasks_file_poller._write_tasks_file")
     @patch("istota.tasks_file_poller._read_tasks_file")

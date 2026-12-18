@@ -6,9 +6,10 @@ of email helpers shared between those transport halves and non-transport
 callers (the briefing skill, the notification dispatcher, the TASKS.md poller,
 and the scheduler's delivery-routing / cleanup paths).
 
-The low-level IMAP/SMTP client (``list_emails`` / ``read_email`` / ``send_email``
-/ ``reply_to_email`` / ``EmailConfig``) stays in ``istota.skills.email`` — that
-is email's equivalent of ``istota.nextcloud.talk.TalkClient``.
+The low-level IMAP/SMTP client (``list_emails`` / ``read_email`` /
+``build_message`` / ``EmailConfig``) stays in ``istota.skills.email`` — that
+is email's equivalent of ``istota.nextcloud.talk.TalkClient``. Every send goes
+through ``istota.mail.send.deliver``.
 """
 
 import logging

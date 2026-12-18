@@ -69,8 +69,8 @@ def _destination(config, recipient):
 
 def _send_part(config, recipient, run, destination, part):
     from istota.async_runtime import run_coro
+    from istota.mail.send import OutboundMail, bot_sender, deliver
     from istota.mail.support import get_email_config
-    from istota.skills.email import send_email
     from istota.transport.email.outbound import _briefing_email_bodies
     from istota.transport.ntfy import _post_ntfy_blocking, ntfy_settings
     from istota.transport.talk import TalkTransport, get_talk_client
@@ -82,10 +82,16 @@ def _send_part(config, recipient, run, destination, part):
         document = run.get("document") if part["body"] == run["body_md"] else None
         plain, html, fmt = _briefing_email_bodies(config, task, part["body"], "plain",
                                                   briefing_document=document)
-        return send_email(to=destination["to"], subject=run["subject"], body=plain,
-                          html_body=html, content_type=fmt, config=get_email_config(config),
-                          from_addr=config.email.bot_email,
-                          message_id=f"<{part['send_identity']}@istota.invalid>")
+        mail = OutboundMail(
+            to=(destination["to"],), subject=run["subject"], body=plain,
+            html=fmt == "html", html_body=html,
+            message_id=f"<{part['send_identity']}@istota.invalid>",
+        )
+        sent = deliver(
+            config, user_id=recipient["user_id"], sender=bot_sender(get_email_config(config)),
+            mail=mail, origin="system", limited=False, system_caller="group_briefing",
+        )
+        return sent.message_id
     if channel == "talk":
         return run_coro(TalkTransport(config)._post_part(get_talk_client(config), destination["token"], part["body"],
             reply_to=None, reference_id=part["send_identity"], readback_allowed=True, task=None, report_errors=False))

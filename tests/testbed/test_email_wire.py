@@ -41,8 +41,9 @@ from istota.skills.email import (
     _server_capabilities,
     _supports_uid_expunge,
     mark_email,
-    reply_to_email,
+    reply_subject,
 )
+from istota.mail.send import OutboundMail, bot_sender, deliver
 from testbed.services import mail
 
 from .conftest import USER_ADDRESS, USER_ID, USER_TAG_ADDRESS
@@ -631,17 +632,30 @@ class TestTheDmarcCanary:
             assert session.uids() == []
 
 
+def _reply(wire, email_config, *, subject, in_reply_to=None, references=None) -> str:
+    """A reply as the transport sends one: `reply_subject`, then the seam."""
+    sent = deliver(
+        wire.config, user_id=USER_ID, sender=bot_sender(email_config),
+        mail=OutboundMail(
+            to=(STRANGER,), subject=reply_subject(subject), body="answered",
+            in_reply_to=in_reply_to, references=references,
+        ),
+        origin="approved", limited=False,
+    )
+    return sent.message_id
+
+
 class TestOutboundReplyHeaders:
-    """What `reply_to_email` puts on the wire, read back off it.
+    """What a reply through the send seam puts on the wire, read back off it.
 
     Asserting on the returned `Message-ID` alone would prove nothing about the
     headers, and those are what a correspondent's client threads on.
 
-    Accumulation is *not* this function's job and the cases say so. The caller
+    Accumulation is *not* the seam's job and the cases say so. The caller
     concatenates the parent's `References` and `Message-ID` — `outbound.py:543`
     on the scheduler path, `cmd_reply` on the skill path — and hands the result
     down. What is pinned here is that whatever it was handed reaches the wire
-    intact, plus the one thing this function does decide for itself: what
+    intact, plus the one thing `build_message` does decide for itself: what
     `References` is when the caller supplies none.
     """
 
@@ -654,6 +668,7 @@ class TestOutboundReplyHeaders:
             imap_password=mail.MAIL_PASSWORD,
             smtp_host=wire.server.host,
             smtp_port=wire.server.smtp_starttls_port,
+            bot_email=mail.BOT_ADDRESS,
         )
 
     def test_the_chain_the_caller_built_reaches_the_wire_intact(
@@ -666,12 +681,8 @@ class TestOutboundReplyHeaders:
         function that dropped one of the two headers, or that recomputed
         `References` from `In-Reply-To`, would still look right.
         """
-        new_id = reply_to_email(
-            to_addr=STRANGER,
-            subject="Quarterly",
-            body="answered",
-            config=email_config,
-            from_addr=mail.BOT_ADDRESS,
+        new_id = _reply(
+            wire, email_config, subject="Quarterly",
             in_reply_to="<theirs@x.test>",
             references="<first@x.test> <second@x.test>",
         )
@@ -688,21 +699,14 @@ class TestOutboundReplyHeaders:
     def test_an_absent_references_falls_back_to_the_in_reply_to(
         self, wire, email_config
     ):
-        """The branch this function owns.
+        """The branch `build_message` owns.
 
         A first reply on a thread has nothing to accumulate, and a message with
         `In-Reply-To` and no `References` threads in fewer clients than one with
         both. So the fallback is behaviour rather than tidiness, and it has no
         witness anywhere else.
         """
-        reply_to_email(
-            to_addr=STRANGER,
-            subject="Quarterly",
-            body="answered",
-            config=email_config,
-            from_addr=mail.BOT_ADDRESS,
-            in_reply_to="<theirs@x.test>",
-        )
+        _reply(wire, email_config, subject="Quarterly", in_reply_to="<theirs@x.test>")
 
         with wire.outbox() as session:
             reply = session.fetch_new_since(0)[0]
@@ -714,13 +718,7 @@ class TestOutboundReplyHeaders:
     ):
         """`Re: Re: Quarterly` is what a naive prefix produces on a long thread,
         and it is what the ledger's `normalize_subject` then has to undo."""
-        reply_to_email(
-            to_addr=STRANGER,
-            subject="Re: Quarterly",
-            body="answered",
-            config=email_config,
-            from_addr=mail.BOT_ADDRESS,
-        )
+        _reply(wire, email_config, subject="Re: Quarterly")
 
         with wire.outbox() as session:
             reply = session.fetch_new_since(0)[0]

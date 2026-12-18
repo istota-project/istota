@@ -661,7 +661,8 @@ def handle_tasks_file_completion(
     user_config = config.get_user(task.user_id)
     if user_config and user_config.email_addresses and config.email.enabled:
         try:
-            from .skills.email import send_email
+            from istota.mail.send import OutboundMail, bot_sender, deliver
+            from istota.mail.support import get_email_config
 
             to_addr = user_config.email_addresses[0]
             task_preview = istota_task.normalized_content[:50]
@@ -687,14 +688,10 @@ Error:
 {result}
 """
 
-            from istota.mail.support import get_email_config
-            email_config = get_email_config(config)
-            send_email(
-                to=to_addr,
-                subject=subject,
-                body=body,
-                config=email_config,
-                from_addr=config.email.bot_email,
+            deliver(
+                config, user_id=task.user_id, sender=bot_sender(get_email_config(config)),
+                mail=OutboundMail(to=(to_addr,), subject=subject, body=body),
+                origin="system", limited=False, system_caller="tasks_file",
             )
             logger.debug("Sent email notification for task %d to %s", task.id, to_addr)
         except Exception as e:
