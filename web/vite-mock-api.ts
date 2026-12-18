@@ -6803,7 +6803,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
         defaults: ['calendar', 'markets', 'skills', 'transcribe', 'webui', 'whisper'],
         choices: ['bookmarks', 'browse', 'contacts', 'relay'],
       },
-      outbound_approval: ['', 'off', 'untrusted', 'all'],
+      outbound_approval: ['', 'off', 'outside_threads', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
       outbound_approval_default: 'untrusted',
       answer_unknown_senders: ['', 'on', 'off'],
@@ -10810,10 +10810,11 @@ const handlers: MockHandler[] = [
       // A floor of `off` with a default of `untrusted`: the install the
       // Sending mail card exists for, so every level is on offer.
       outbound_approval: '',
-      outbound_approval_options: ['', 'off', 'untrusted', 'all'],
+      outbound_approval_options: ['', 'off', 'outside_threads', 'untrusted', 'all'],
       outbound_approval_floor: 'off',
       outbound_approval_default: 'untrusted',
       outbound_approval_effective: 'untrusted',
+      thread_grant_idle_days: 30,
       // Nothing chosen on an install that asks by default: strangers are
       // asked about, and correspondents' turns load the profile.
       answer_unknown_senders: '',

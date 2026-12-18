@@ -80,6 +80,13 @@ class TestEffectivePolicy:
             ("untrusted", "", "untrusted"),
             ("all", "", "all"),
             ("off", "", "off"),
+            # outside_threads sits between off and untrusted.
+            ("outside_threads", "off", "outside_threads"),
+            ("outside_threads", "", "outside_threads"),
+            ("outside_threads", "untrusted", "untrusted"),
+            ("off", "outside_threads", "outside_threads"),
+            ("untrusted", "outside_threads", "untrusted"),
+            ("all", "outside_threads", "all"),
         ],
     )
     def test_ordering(self, tmp_path, floor, user_setting, expected):
@@ -122,6 +129,11 @@ class TestInstallDefault:
             ("untrusted", "all", "off", "untrusted"),
             # Tightening past the default still works.
             ("off", "untrusted", "all", "all"),
+            # outside_threads as a default and as a floor.
+            ("off", "outside_threads", "", "outside_threads"),
+            ("outside_threads", "untrusted", "", "untrusted"),
+            ("outside_threads", "untrusted", "outside_threads", "outside_threads"),
+            ("outside_threads", "all", "off", "outside_threads"),
         ],
     )
     def test_resolution(self, tmp_path, floor, default, user_setting, expected):
@@ -179,6 +191,12 @@ class TestRecipientTruthTable:
             ("untrusted", CONFIG_PATTERN_MATCH, None),
             ("untrusted", DB_TRUSTED, None),
             ("untrusted", UNKNOWN, HOLD_UNTRUSTED),
+            # outside_threads — with no thread or grant, exactly untrusted,
+            # and a hold keeps the untrusted reason.
+            ("outside_threads", OWN, None),
+            ("outside_threads", CONFIG_PATTERN_MATCH, None),
+            ("outside_threads", DB_TRUSTED, None),
+            ("outside_threads", UNKNOWN, HOLD_UNTRUSTED),
             # all — only the user's own addresses clear.
             ("all", OWN, None),
             ("all", CONFIG_PATTERN_MATCH, HOLD_ALL_MODE),

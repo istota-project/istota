@@ -1228,19 +1228,20 @@ class TestSenderMatchConfirmationGate:
         ))
         return send.call_args.args[2].lower()
 
-    def test_trust_offer_discloses_the_outbound_half(self, mail_config):
+    @pytest.mark.parametrize("policy", ["untrusted", "outside_threads"])
+    def test_trust_offer_discloses_the_outbound_half(self, mail_config, policy):
         """`yes trust` grants more than the question appears to ask about.
 
         One list, two meanings since the outbound approval gate shipped: under
-        the `untrusted` policy the answer also stops holding mail *to* this
+        a policy that reads the trust list the answer also stops holding mail *to* this
         address for approval. A user who does not want the outbound half has to
         know to answer plain `yes`, so the prompt has to say so — one of the
         three disclosures `outbound_policy`'s module docstring commits to, and
         the only one on a surface the user reads under time pressure.
         """
-        config = mail_config(_users("alice"), outbound_approval_floor="untrusted")
+        config = mail_config(_users("alice"), outbound_approval_floor=policy)
 
-        prompt = self._gate_prompt(config)
+        prompt = self._gate_prompt(config, uid=f"ob-trust-{policy}")
         assert "without waiting for your approval" in prompt
         # Specifically the *outbound* direction. A sentence about processing
         # incoming mail would pass a looser assertion while saying nothing new.
@@ -1250,7 +1251,8 @@ class TestSenderMatchConfirmationGate:
     def test_no_outbound_promise_under_a_policy_that_ignores_the_trust_list(
         self, mail_config, policy,
     ):
-        """`untrusted` is the only policy that consults the trust list.
+        """`untrusted` and `outside_threads` are the policies that consult the
+        trust list.
 
         `off` holds nothing to begin with, and `all` clears only the user's own
         addresses — so under either, trusting a correspondent buys no outbound

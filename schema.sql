@@ -1084,7 +1084,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     routing TEXT NOT NULL DEFAULT '{}',                  -- JSON object: purpose -> output_target descriptor
     default_destination TEXT NOT NULL DEFAULT 'talk',    -- fallback delivery descriptor
     default_room TEXT NOT NULL DEFAULT '',               -- canonical room token a destination naming no room lands in ('' = the heuristic answers); one token for both surfaces
-    outbound_approval TEXT NOT NULL DEFAULT '',          -- outbound email approval: '' = unset (follow [email] outbound_approval_floor) | off | untrusted | all
+    outbound_approval TEXT NOT NULL DEFAULT '',          -- outbound email approval: '' = unset (follow [email] outbound_approval_default, never below the floor) | off | outside_threads | untrusted | all
     answer_unknown_senders TEXT NOT NULL DEFAULT '',     -- a stranger's first mail to the plus address runs without asking: '' = unset (follow [email] answer_unknown_senders_default) | on | off
     correspondent_user_md TEXT NOT NULL DEFAULT '',      -- USER.md and skill overlays on correspondent turns: '' = unset (on unless answer_unknown_senders resolves on) | on | off
     external_turn_display TEXT NOT NULL DEFAULT 'collapsed', -- external-origin turn body in web chat: full | collapsed | hidden (the turn itself always renders)

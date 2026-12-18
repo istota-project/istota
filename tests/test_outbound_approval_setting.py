@@ -56,6 +56,65 @@ class TestTheResolver:
         assert outbound_policy.resolve_policy(config, "untrusted") == "all"
 
 
+class TestTheOutsideThreadsLevel:
+    """`outside_threads` is a fourth level, between `off` and `untrusted`, and a
+    valid floor and install default (mail-outside-threads-grants, Stage 2)."""
+
+    def test_it_loads_as_the_floor_and_the_default(self, tmp_path):
+        from istota.config import load_config
+
+        path = tmp_path / "config.toml"
+        path.write_text(
+            '[email]\noutbound_approval_floor = "outside_threads"\n'
+            'outbound_approval_default = "outside_threads"\n'
+        )
+        config = load_config(path)
+        assert config.email.outbound_approval_floor == "outside_threads"
+        assert outbound_policy.install_default(config) == "outside_threads"
+
+    def test_a_floor_of_outside_threads_takes_off_away(self):
+        from istota.config import Config
+
+        config = Config()
+        config.email.outbound_approval_floor = "outside_threads"
+        assert outbound_policy.below_floor("off", "outside_threads")
+        assert outbound_policy.resolve_policy(config, "off") == "outside_threads"
+        assert outbound_policy.resolve_policy(config, "untrusted") == "untrusted"
+
+    async def test_the_get_offers_it_and_names_the_idle_days(
+        self, client, configured,  # noqa: F811
+    ):
+        _install(configured, "off")
+        configured._config.email.thread_grant_idle_days = 45
+        session(client, configured, "bob")
+        profile = (await client.get(PROFILE_URL)).json()["profile"]
+        assert profile["outbound_approval_options"] == [
+            "", "off", "outside_threads", "untrusted", "all",
+        ]
+        assert profile["thread_grant_idle_days"] == 45
+
+    async def test_a_user_chooses_it(self, client, configured):  # noqa: F811
+        _install(configured, "outside_threads")
+        session(client, configured, "bob")
+        response = await client.put(
+            PROFILE_URL, json={"outbound_approval": "outside_threads"},
+        )
+        assert response.status_code == 200, response.text
+        assert _stored(configured) == "outside_threads"
+        refused = await client.put(PROFILE_URL, json={"outbound_approval": "off"})
+        assert refused.status_code == 400
+        assert _stored(configured) == "outside_threads"
+
+    async def test_it_is_below_an_untrusted_floor(self, client, configured):  # noqa: F811
+        _install(configured, "untrusted")
+        session(client, configured, "bob")
+        response = await client.put(
+            PROFILE_URL, json={"outbound_approval": "outside_threads"},
+        )
+        assert response.status_code == 400
+        assert _stored(configured) == ""
+
+
 class TestTheSelfPut:
     async def test_a_user_chooses_their_own_level(self, client, configured):  # noqa: F811
         _install(configured, "off", "untrusted")
@@ -120,7 +179,9 @@ class TestTheGet:
         _install(configured, "off", "untrusted")
         session(client, configured, "bob")
         profile = (await client.get(PROFILE_URL)).json()["profile"]
-        assert profile["outbound_approval_options"] == ["", "off", "untrusted", "all"]
+        assert profile["outbound_approval_options"] == [
+            "", "off", "outside_threads", "untrusted", "all",
+        ]
         assert profile["outbound_approval_floor"] == "off"
         assert profile["outbound_approval_default"] == "untrusted"
         assert profile["outbound_approval_effective"] == "untrusted"

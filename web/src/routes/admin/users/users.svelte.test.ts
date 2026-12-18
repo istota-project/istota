@@ -62,7 +62,7 @@ const editorDetail = (userId: string) => ({
     skills: [],
     correspondent_scopes: ['web'],
     correspondent_default_scopes: ['email'],
-    outbound_approval: ['', 'off', 'untrusted', 'all'],
+    outbound_approval: ['', 'off', 'outside_threads', 'untrusted', 'all'],
     outbound_approval_floor: 'untrusted',
     email_enabled: true,
     email_login_enabled: true,

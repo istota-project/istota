@@ -516,6 +516,7 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # authserv_id = "mx.example.com"
 #
 # The weakest outbound approval policy any user may run: "off" (never hold),
+# "outside_threads" (as "untrusted", except on a thread the user is part of),
 # "untrusted" (hold mail unless every recipient is trusted) or "all" (hold
 # unless every recipient is the user's own). An invalid value fails the load.
 # outbound_approval_floor = "untrusted"

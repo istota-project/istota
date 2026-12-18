@@ -274,9 +274,10 @@ class EmailConfig:
     imap_security: str = ""
     smtp_security: str = ""
     # Outbound approval floor: the weakest policy any user may run. One of
-    # `off` (no holds), `untrusted` (hold unless every recipient is explicitly
-    # trusted), `all` (hold unless every recipient is one of the user's own
-    # addresses). A user may tighten past the floor but never loosen below it,
+    # `off` (no holds), `outside_threads` (as `untrusted`, but a recipient with
+    # a live grant on the mail's thread also clears), `untrusted` (hold unless
+    # every recipient is explicitly trusted), `all` (hold unless every
+    # recipient is one of the user's own addresses). A user may tighten past the floor but never loosen below it,
     # so this is the operator's minimum rather than a default. `untrusted` on a
     # fresh install: the gate exists because prose rules against committing on
     # the principal's behalf lose to context pressure, and an install that ships
@@ -1114,7 +1115,8 @@ class UserConfig:
     routing: dict[str, str] = field(default_factory=dict)  # purpose -> output_target descriptor
     default_destination: str = "talk"  # fallback delivery descriptor
     # Outbound approval policy: "" (unset — follow [email]
-    # outbound_approval_default, never below the floor) | off | untrusted | all.
+    # outbound_approval_default, never below the floor) | off | outside_threads
+    # | untrusted | all.
     # Unset rather than a concrete value so that raising the default or the
     # floor reaches every user who never touched it.
     outbound_approval: str = ""

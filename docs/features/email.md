@@ -450,7 +450,7 @@ smtp_port = 587
 # smtp_password = ""  # defaults to imap_password
 poll_folder = "INBOX"
 bot_email = "istota@example.com"
-outbound_approval_floor = "untrusted"  # off | untrusted | all
+outbound_approval_floor = "untrusted"  # off | outside_threads | untrusted | all
 # outbound_approval_default = ""       # what an unset user runs; "" is the floor
 ```
 

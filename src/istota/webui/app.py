@@ -20163,6 +20163,8 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "outbound_approval_effective": resolve_policy(
             _config, profile.outbound_approval, user["username"],
         ),
+        # The `outside_threads` description names how long a thread stays open.
+        "thread_grant_idle_days": _config.email.thread_grant_idle_days,
         # Stored values (`""` for unset), what unset resolves to and what the
         # row resolves to now, from the row for the same reason as above.
         "answer_unknown_senders": profile.answer_unknown_senders or "",

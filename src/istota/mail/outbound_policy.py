@@ -53,7 +53,9 @@ logger = logging.getLogger(__name__)
 
 # Ordered weakest → strongest. The operator sets a floor and the user may
 # tighten but not loosen, so both halves of `effective_policy` compare on this.
-_ORDER = {"off": 0, "untrusted": 1, "all": 2}
+# `outside_threads` clears what `untrusted` clears, plus a recipient with a live
+# grant on the thread the mail is sent on (`istota.mail.thread_grants`).
+_ORDER = {"off": 0, "outside_threads": 1, "untrusted": 2, "all": 3}
 
 VALID_POLICIES = tuple(_ORDER)
 
@@ -78,7 +80,7 @@ def effective_policy(
     config: "Config", user_id: str, *, limited: bool | None = None,
 ) -> str:
     """The user's setting, else the install default, raised to the operator
-    floor on the ``off < untrusted < all`` ordering.
+    floor on the ``off < outside_threads < untrusted < all`` ordering.
 
     Same shape as the Google scope ceiling (:mod:`istota.credentials.google_scopes`), in the
     other direction: there the operator caps what a user may grant, here the
@@ -87,7 +89,7 @@ def effective_policy(
     is the floor when unset, never below the floor. That is what makes raising
     the floor or the default reach every user who never touched the setting.
 
-    A user value that is not one of the three is treated as unset — a
+    A user value that is not a known level is treated as unset — a
     hand-edited DB row should resolve to the default rather than silently
     disable a gate the operator asked for.
 
@@ -176,7 +178,7 @@ def matches_every_address(pattern: str) -> bool:
 
 
 # Warn once per (user, pattern) rather than once per send: this runs on every
-# outbound message under the `untrusted` policy.
+# outbound message under a policy that consults the trust list.
 _warned_catch_all: set[tuple[str, str]] = set()
 
 
@@ -206,8 +208,8 @@ def _warn_catch_all_patterns(config: "Config", user_id: str) -> None:
         _warned_catch_all.add(key)
         logger.warning(
             "trusted_email_senders pattern %r for user %s matches every "
-            "address, so the 'untrusted' outbound approval policy holds "
-            "nothing. That list now authorizes outbound mail as well as "
+            "address, so the outbound approval policy holds nothing. That "
+            "list now authorizes outbound mail as well as "
             "inbound; narrow the pattern to restore the gate.",
             pattern, user_id,
         )
@@ -309,7 +311,7 @@ def recipients_require_hold(
     if not addrs:
         return HOLD_ALL_MODE if policy == "all" else HOLD_UNTRUSTED
 
-    if policy == "untrusted":
+    if policy in ("untrusted", "outside_threads"):
         _warn_catch_all_patterns(config, user_id)
 
     if policy == "all":
@@ -325,7 +327,7 @@ def recipients_require_hold(
             return None
         return HOLD_ALL_MODE
 
-    # policy == "untrusted"
+    # policy is "untrusted" or "outside_threads"
     for addr in addrs:
         if not config.is_trusted_email_sender(user_id, addr, conn):
             return HOLD_UNTRUSTED
