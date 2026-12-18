@@ -1351,7 +1351,7 @@ describe('Finishing', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      FINISHED.login_url,
+      'https://istota.example.com/istota/api/setup/state',
       expect.objectContaining({ mode: 'no-cors' }),
     );
     expect(assign).not.toHaveBeenCalled();
@@ -1363,15 +1363,30 @@ describe('Finishing', () => {
     );
   });
 
-  it('does not take the setup server’s own 404 at the same address for the stack', async () => {
-    fetchMock.mockResolvedValueOnce({ type: 'basic', ok: false });
-    fetchMock.mockResolvedValue({ type: 'basic', ok: true });
+  it('waits at the same address until the stack, not the setup server, answers', async () => {
+    // The setup server serves the same bundle, the prerendered sign-in page
+    // included, so a 200 there proves nothing; only the stack says `configured`.
+    const loginUrl = `${window.location.origin}/istota/login`;
+    vi.mocked(finishSetup).mockResolvedValue({ login_url: loginUrl, email: 'ada@example.com' });
+    const answer = (ok: boolean, phase?: string) => ({
+      type: 'basic',
+      ok,
+      json: async () => (phase ? { phase } : null),
+    });
+    fetchMock.mockResolvedValueOnce(answer(true, 'locked'));
+    fetchMock.mockResolvedValueOnce(answer(false));
+    fetchMock.mockResolvedValue(answer(true, 'configured'));
     await finish();
 
     await vi.advanceTimersByTimeAsync(3000);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${window.location.origin}/istota/api/setup/state`,
+      expect.not.objectContaining({ mode: 'no-cors' }),
+    );
+    await vi.advanceTimersByTimeAsync(3000);
     expect(assign).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(3000);
-    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith(`${loginUrl}?email=ada%40example.com`);
   });
 
   it('says it is taking longer than expected after fifteen minutes, and keeps checking', async () => {

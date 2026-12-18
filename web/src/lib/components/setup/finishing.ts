@@ -18,17 +18,43 @@ export function loginTarget(loginUrl: string, email: string): string {
 }
 
 /**
- * Whether the stack answers at `url`.
- *
- * Another origin answers opaquely, so any answer there counts. The same origin
- * is the case where the setup page was opened at the final address: there the
- * setup server, until it exits, answers the login page with a 404, which must
- * not count as the stack being up.
+ * The setup state route beside the final address's login page. Resolved
+ * against `loginUrl` itself, so it follows that address's base path.
  */
-export async function stackAnswers(url: string): Promise<boolean> {
+export function setupStateUrl(loginUrl: string): string | null {
   try {
-    const resp = await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' });
-    return resp.type === 'opaque' || resp.ok;
+    return new URL('api/setup/state', loginUrl).href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the stack answers at the final address whose login page is `loginUrl`.
+ *
+ * It asks the setup state route, which the stack's web app answers with
+ * `{phase: "configured"}` and the setup server with its own phases. Another
+ * origin answers opaquely, so any answer there counts. The same origin is the
+ * case where the setup page was opened at the final address, where the setup
+ * server, until it exits, serves the same bundle, the prerendered sign-in page
+ * included, so only `configured` counts as the stack being up.
+ */
+export async function stackAnswers(loginUrl: string): Promise<boolean> {
+  const url = setupStateUrl(loginUrl);
+  if (!url) return false;
+  try {
+    if (new URL(url).origin !== window.location.origin) {
+      const resp = await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' });
+      return resp.type === 'opaque' || resp.ok;
+    }
+    const resp = await fetch(url, { cache: 'no-store', credentials: 'omit' });
+    if (!resp.ok) return false;
+    const body: unknown = await resp.json();
+    return (
+      typeof body === 'object' &&
+      body !== null &&
+      (body as { phase?: unknown }).phase === 'configured'
+    );
   } catch {
     return false;
   }
