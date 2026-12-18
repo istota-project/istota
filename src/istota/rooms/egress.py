@@ -51,9 +51,11 @@ _ASSIGNMENT_SOURCE_TYPE = "assignment"
 TASK_TEXT_COLUMNS = ("prompt", "command", "skill", "skill_args")
 #: The publish target sends a job's answer into other users' briefings, so an
 #: approval covers it, and a limited task can write it into CRON.md. `send_mail` is
-#: what the `mail` approval is of, so a model's edit of it drops that approval.
+#: what the `mail` approval is of, so a model's edit of it drops that approval. The
+#: `precheck` runs in the job's sandbox and decides what its prompt reads.
 DIGEST_COLUMNS = (
     *TASK_TEXT_COLUMNS, "publish_shared_kv", "publish_shared_kv_trusted", "send_mail",
+    "precheck",
 )
 #: CRON.md's `send_mail`: a job's mail is held for its owner, or, once its owner has
 #: approved `mail:<digest>`, follows their Sending mail setting while it runs limited.
@@ -63,7 +65,7 @@ SEND_MAIL_VALUES = (SEND_MAIL_HELD, SEND_MAIL_POLICY)
 #: Digest columns added after approvals were granted on the digest. At its default
 #: such a column adds nothing, so a job that never set it keeps the digest its
 #: approvals name; otherwise it adds its name too, so two of them cannot trade text.
-_LATER_DIGEST_COLUMNS = frozenset({"send_mail"})
+_LATER_DIGEST_COLUMNS = frozenset({"send_mail", "precheck"})
 _JOB_ROW_COLUMNS = (
     "name, reach, once, egress_request, enabled, auto_disabled_at, " + ", ".join(DIGEST_COLUMNS)
 )
@@ -117,7 +119,9 @@ _UNDRAWN_RANGES = (
     (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xE0100, 0xE01EF),
 )
 #: The text fields `describe_subject` shows, all digested, in the order `istota egress list` prints them.
-SHOWN_COLUMNS = ("prompt", "command", "skill", "skill_args", "publish_shared_kv", "send_mail")
+SHOWN_COLUMNS = (
+    "prompt", "command", "skill", "skill_args", "publish_shared_kv", "send_mail", "precheck",
+)
 
 _LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _SKILL_RE = re.compile(r"[a-z0-9_-]{1,64}")
@@ -545,10 +549,21 @@ def occurrence_text_digest(conn: sqlite3.Connection, task_id: int) -> str | None
     return task_text_digest(stored) if stored is not None else None
 
 
+def _row_text_for_occurrence(conn: sqlite3.Connection, task_id: int, row: sqlite3.Row) -> dict:
+    """What an occurrence of ``row`` dispatches. A precheck occurrence runs the row's
+    `precheck` as its command and nothing else, so that is the text it is compared on."""
+    phase = conn.execute("SELECT job_phase FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if phase is not None and phase[0] == "precheck":
+        return {"prompt": "", "command": row["precheck"], "skill": None, "skill_args": None}
+    return {column: row[column] for column in TASK_TEXT_COLUMNS}
+
+
 def _task_runs_row_text(conn: sqlite3.Connection, root: "db.Task", row: sqlite3.Row) -> bool:
     """Whether the task is running the text its job row holds. An approval is of the
     row, and the task is what runs."""
-    return occurrence_text_digest(conn, root.id) == task_text_digest(row)
+    return occurrence_text_digest(conn, root.id) == task_text_digest(
+        _row_text_for_occurrence(conn, root.id, row),
+    )
 
 
 def stored_posture(conn: sqlite3.Connection, task_id: int) -> str | None:

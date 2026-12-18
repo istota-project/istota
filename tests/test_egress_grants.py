@@ -161,6 +161,27 @@ class TestJobDigest:
         policy = {**self.BASE, "send_mail": "policy"}
         assert egress.job_digest(policy) != egress.job_digest(self.BASE)
 
+    @pytest.mark.parametrize("value", [None, ""])
+    def test_a_job_without_a_precheck_digests_as_before(self, value):
+        import hashlib
+
+        before = hashlib.sha256()
+        for text in ("p", "", "", "", "", ""):
+            data = text.encode()
+            before.update(f"{len(data)}:".encode())
+            before.update(data)
+        assert egress.job_digest({**self.BASE, "precheck": value}) == before.hexdigest()
+
+    def test_a_precheck_is_part_of_the_approved_text(self):
+        watch = {**self.BASE, "precheck": "istota-skill email watch --account work"}
+        assert egress.job_digest(watch) != egress.job_digest(self.BASE)
+        assert "precheck" in egress.SHOWN_COLUMNS
+
+    def test_a_precheck_cannot_stand_in_for_another_later_field(self):
+        both = {**self.BASE, "precheck": "policy"}
+        mail = {**self.BASE, "send_mail": "policy"}
+        assert egress.job_digest(both) != egress.job_digest(mail)
+
     def test_send_mail_cannot_stand_in_for_text_at_the_end(self):
         """Name-tagged, so a value cannot be confused with a field that was empty."""
         policy = {**self.BASE, "send_mail": "policy"}

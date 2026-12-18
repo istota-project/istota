@@ -37,14 +37,6 @@ GMAIL_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
 WORK_SECRET = "work-imap-pass-91c3"
 
 
-def _with_job_phase(conn: sqlite3.Connection) -> None:
-    # `tasks.job_phase` is the precheck phase's column (the spec's Stage 3).
-    # Until it lands, a database without it has no precheck task at all.
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
-    if "job_phase" not in columns:
-        conn.execute("ALTER TABLE tasks ADD COLUMN job_phase TEXT NOT NULL DEFAULT ''")
-
-
 def _job(conn, user_id: str, name: str) -> int:
     return conn.execute(
         "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt) "
@@ -70,7 +62,6 @@ def store(tmp_path, monkeypatch):
     path = tmp_path / "istota.db"
     db.init_db(path)
     with db.get_db(path) as conn:
-        _with_job_phase(conn)
         job = _job(conn, "alice", "enquiries")
         bobs_job = _job(conn, "bob", "bobs")
         precheck = _task(conn, "alice", job)

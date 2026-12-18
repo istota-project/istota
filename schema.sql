@@ -190,6 +190,15 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- 1 for a task in an incognito room (ISSUE-892), frozen at creation by
     -- db.create_task from the room or the parent task.
     incognito INTEGER NOT NULL DEFAULT 0,
+    -- A scheduled job's phase: '' for its prompt, 'precheck' for the run of its
+    -- CRON.md `precheck` that decides whether the prompt runs.
+    job_phase TEXT NOT NULL DEFAULT '',
+    -- On a prompt task a precheck queued: the precheck's stdout, capped; the
+    -- `trigger` object `email watch` printed, verbatim; and the cursor to commit
+    -- once this task succeeds. Written by the scheduler, never by a task.
+    precheck_output TEXT,
+    trigger_key TEXT,
+    trigger_cursor TEXT,
 
     FOREIGN KEY (parent_task_id) REFERENCES tasks(id)
 );
@@ -455,6 +464,9 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     -- CRON.md's `send_mail`: 'held' or 'policy'. 'policy' asks for `mail:<digest>`,
     -- which lets a limited job's mail follow the owner's Sending mail setting.
     send_mail TEXT NOT NULL DEFAULT 'held',
+    -- CRON.md's `precheck`: a command run as its own task before the prompt; exit
+    -- 0 runs the prompt, exit 1 skips it. '' for none.
+    precheck TEXT NOT NULL DEFAULT '',
     UNIQUE(user_id, name)
 );
 

@@ -288,6 +288,9 @@ _PRE_TRANSCRIBE_TOTAL_TIMEOUT_SECONDS = 900.0
 #: The fence label around a transcript of audio somebody else sent.
 VOICE_TRANSCRIPT_FENCE = "VOICE TRANSCRIPT"
 
+#: The fence label around what a scheduled job's precheck printed.
+PRECHECK_OUTPUT_LABEL = "JOB PRECHECK OUTPUT"
+
 # Inbound image preparation — extension screening, the pre-decode gates,
 # normalization, the two renditions and automatic OCR — lives in
 # `image_attachments`, which owns the limits and the model-facing notices and
@@ -9513,6 +9516,14 @@ def execute_task(
         # A wake's stored prompt is a placeholder; recall keys on the goal.
         retrieval_query = wake_start.prompt.recall_query
 
+    # Fenced, since it can be a stranger's mail, and in memory only: `tasks.prompt`
+    # is what an approval is compared on (`egress.occurrence_text_digest`).
+    if task.precheck_output:
+        effective_prompt = (
+            f"{effective_prompt}\n\n"
+            f"{frame_untrusted(task.precheck_output, PRECHECK_OUTPUT_LABEL)}"
+        )
+
     # Select and load relevant skills
     from .skills._loader import (
         select_skills, load_skills, render_body_placeholders,
@@ -9608,7 +9619,9 @@ def execute_task(
     # silently take the guardrails with it. Keyed on the omission notices too,
     # since those name attacker-supplied filenames even when no image was
     # prepared.
-    if (image_prep.images or image_prep.ocr_blocks) and "untrusted_input" in skill_index:
+    if (
+        image_prep.images or image_prep.ocr_blocks or task.precheck_output
+    ) and "untrusted_input" in skill_index:
         if "untrusted_input" not in selected_skills and (
             not _disabled or "untrusted_input" not in _disabled
         ):
