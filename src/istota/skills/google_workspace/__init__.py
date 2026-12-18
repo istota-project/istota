@@ -217,15 +217,25 @@ _GMAIL_SEND_HELPERS = {
     "+forward": "istota-skill email forward <id> --account gmail --to ...",
 }
 _GMAIL_RAW_SEND = "istota-skill email send --account gmail --to ... --subject ... --body ..."
+# Exact spellings only: `.watch` is a real top-level domain, so a suffix match
+# would refuse a search for mail from one.
+_GMAIL_PUSH_METHODS = frozenset({"watch", "stop", "users.watch", "users.stop"})
 
 
-def _gmail_send_pointer(argv: list[str]) -> str | None:
-    """The email verb to use instead, when this argv sends Gmail; else None.
+def _gmail_refusal(argv: list[str]) -> str | None:
+    """Why this Gmail argv must not run, or None.
 
-    Mail sent here would never meet the outbound gate (#1315), so every send
-    goes through the email skill's Gmail account. A bare `send` token is
-    refused too: it covers `users messages send` and `users drafts send`, and
-    no Gmail read verb takes one, so a stray match only narrows.
+    Two kinds of call are refused. A send, because mail sent here would never
+    meet the outbound gate (#1315): the refusal names the email skill's Gmail
+    verb to use instead. And the mailbox's push notifications (#1328): `users
+    watch` sends the address and a history id on every change to a Pub/Sub
+    topic the caller names, and `users stop` ends whichever watch is set.
+    Neither sends mail, and a task has no use for either.
+
+    A bare `send`, `watch` or `stop` token is refused wherever it stands: it
+    covers `users messages send`, `users drafts send`, `users watch` and
+    `users stop`, and no Gmail read verb takes one, so a stray match (a
+    `--query stop`) only narrows.
 
     Exact tokens are enough for gws 0.22.5, measured with `--dry-run`: the
     service is a whole token, `gmail` or `gmail:<version>` (any case in the
@@ -236,12 +246,27 @@ def _gmail_send_pointer(argv: list[str]) -> str | None:
     """
     if not any(token == "gmail" or token.startswith("gmail:") for token in argv):
         return None
+    pointer = None
     for token in argv:
         if token in _GMAIL_SEND_HELPERS:
-            return _GMAIL_SEND_HELPERS[token]
+            pointer = _GMAIL_SEND_HELPERS[token]
+            break
+    if pointer is None:
+        for token in argv:
+            if token == "send" or token.endswith(".send"):
+                pointer = _GMAIL_RAW_SEND
+                break
+    if pointer is not None:
+        return (
+            "Sending Gmail is not available through this skill. Use the email "
+            f"skill's Gmail account instead: {pointer}"
+        )
     for token in argv:
-        if token == "send" or token.endswith(".send"):
-            return _GMAIL_RAW_SEND
+        if token in _GMAIL_PUSH_METHODS:
+            return (
+                "Gmail push notifications (users watch and users stop) are not "
+                "available through this skill."
+            )
     return None
 
 
@@ -261,13 +286,7 @@ def refused_argument(argv: list[str]) -> str | None:
                 "Model Armor (the modelarmor service and --sanitize) is not "
                 "available through this skill."
             )
-    pointer = _gmail_send_pointer(argv)
-    if pointer is not None:
-        return (
-            "Sending Gmail is not available through this skill. Use the email "
-            f"skill's Gmail account instead: {pointer}"
-        )
-    return None
+    return _gmail_refusal(argv)
 
 
 def main() -> None:
