@@ -119,6 +119,8 @@ These skip when the developer skill has no forge token configured.
 | `email.confirmation_answers` | A user whose alerts reach only email can answer a held task by mail |
 | `email.sender_match` | Whether mail from a user's own address is trusted on its `From:` header alone |
 | `email.sender_flags` | Whether suspected-injection flags can be recorded against a sender on this deployment |
+| `email.catch_all_trust` | Warns with a count when a user's trusted senders hold a pattern that matches every address, such as `*`. The remedy is a narrower pattern, or the user's own Sending mail setting, which offers unheld mail only when `[email] outbound_approval_floor` is `off`. With a higher floor the remedy says to lower it first. A user who wants strangers answered is pointed at their own setting for that |
+| `email.answer_unknown_senders_auth` | Warns with a count when users answer mail from people they don't know and `[email] authserv_id` is unset, so sender flags never count for them. Skipped with email off |
 | `mail.connect_verified` | The TLS context every IMAP and SMTP connection uses verifies the server. *image* |
 | `mail.account_isolation` | One user's task is kept away from another user's mail account passwords |
 | `push.credentials` | The APNs signing key's metadata, without opening the key or sending. Skipped under relay delivery |

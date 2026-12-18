@@ -66,6 +66,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from istota import db as _db
 from istota import user_profiles
+from istota.mail import correspondence
 from istota.webui import auth as web_auth
 from istota.webui import auth_mail as web_auth_mail
 from istota.webui import mobile_auth
@@ -3394,7 +3395,7 @@ def _whatsapp_view(binding) -> dict:
 
 
 def _admin_user_options(config) -> dict:
-    from istota.mail.outbound_policy import VALID_POLICIES
+    from istota.mail.outbound_policy import VALID_POLICIES, install_default
     from istota.rooms.scopes import CORRESPONDENT_DEFAULT_SCOPES, scope_names
     from istota.skills._loader import load_skill_index
 
@@ -3413,6 +3414,10 @@ def _admin_user_options(config) -> dict:
         "correspondent_default_scopes": sorted(CORRESPONDENT_DEFAULT_SCOPES),
         "outbound_approval": ["", *VALID_POLICIES],
         "outbound_approval_floor": config.email.outbound_approval_floor,
+        "outbound_approval_default": install_default(config),
+        "answer_unknown_senders": list(correspondence.SETTING_VALUES),
+        "answer_unknown_senders_default": bool(config.email.answer_unknown_senders_default),
+        "correspondent_user_md": list(correspondence.SETTING_VALUES),
         "email_enabled": config.email.enabled,
         "email_login_enabled": config.web.has_method("email"),
         "sms_enabled": config.sms.enabled,
@@ -12518,7 +12523,8 @@ async def chat_config(user: dict = Depends(_require_api_auth)):
     choice that happens to match the floor, and a later change to the floor
     would then not reach the user. `outbound_approval_effective` is the resolved
     answer for anything that renders rather than edits, and
-    `outbound_approval_floor` is what the user may not go below.
+    `outbound_approval_floor` is what the user may not go below, and
+    `outbound_approval_default` is what an unset value resolves to.
 
     `outbound_approval_valid` says whether the raw value is one the code
     recognizes. A hand-edited DB row can hold anything, and `effective_policy`
@@ -12538,7 +12544,9 @@ async def chat_config(user: dict = Depends(_require_api_auth)):
     the same second.
     """
     from istota import user_profiles  # noqa: PLC0415
-    from istota.mail.outbound_policy import VALID_POLICIES, effective_policy  # noqa: PLC0415
+    from istota.mail.outbound_policy import (  # noqa: PLC0415
+        VALID_POLICIES, effective_policy, install_default,
+    )
 
     chat = _config.web.chat
     username = user["username"]
@@ -12561,6 +12569,7 @@ async def chat_config(user: dict = Depends(_require_api_auth)):
         ),
         "outbound_approval_effective": effective_policy(_config, username),
         "outbound_approval_floor": _config.email.outbound_approval_floor,
+        "outbound_approval_default": install_default(_config),
     }
 
 
@@ -19374,11 +19383,13 @@ _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "disabled_skills":        {"type": "list[str]"},
     "disabled_modules":       {"type": "list[str]"},
     "weak_turn_scopes":       {"type": "weak_turn_scopes"},
+    "outbound_approval":      {"type": "outbound_approval"},
+    "answer_unknown_senders": {"type": "enum", "values": correspondence.SETTING_VALUES},
+    "correspondent_user_md":  {"type": "enum", "values": correspondence.SETTING_VALUES},
     "max_foreground_workers": {"type": "int"},
     "max_background_workers": {"type": "int"},
     # Admin-only, below: the authority table says who may send them.
     "sms_phone_number":       {"type": "sms_phone"},
-    "outbound_approval":      {"type": "outbound_approval"},
     "correspondent_scopes":   {"type": "correspondent_scopes"},
     "default_destination":    {"type": "descriptor"},
     # A canonical room token, not a descriptor: it names where a destination
@@ -19958,7 +19969,7 @@ def coerce_profile_field(
         if not isinstance(value, str) or value not in ("", *VALID_POLICIES):
             raise ValueError(
                 f"{field} must be one of: {', '.join(VALID_POLICIES)}, "
-                "or empty to follow the deployment floor",
+                "or empty to follow the deployment default",
             )
         floor = _config.email.outbound_approval_floor if _config else "untrusted"
         # Below the floor is refused rather than stored: `effective_policy`
@@ -20087,6 +20098,9 @@ def _relay_delivery_options(user_id: str) -> list[dict]:
 async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
     """Return the current user's profile fields (no plaintext secrets)."""
     from istota import user_profiles
+    from istota.mail.outbound_policy import (
+        VALID_POLICIES, below_floor, install_default, resolve_policy,
+    )
 
     if not _config:
         return {"profile": None}
@@ -20101,6 +20115,10 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         )
     with _db.get_db(_config.db_path) as conn:
         managed = sorted(user_profiles.managed_fields(conn, user["username"]))
+    floor = _config.email.outbound_approval_floor
+    answers_unknown = correspondence.resolve_answer_unknown_senders(
+        _config, profile.answer_unknown_senders, user["username"],
+    )
     return {"profile": {
         # Fields the deployment re-writes on every converge; the PUT refuses an
         # edit to them, so the page renders them disabled.
@@ -20132,6 +20150,32 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "relay_delivery_options": _relay_delivery_options(user["username"]),
         "quick_notes_folder": profile.quick_notes_folder,
         "weak_turn_scopes": profile.weak_turn_scopes,
+        # The stored value, `""` for unset; the levels the PUT accepts as a
+        # new value; and what the row resolves to now. Resolved from the row
+        # rather than `effective_policy`'s config snapshot, which can trail a
+        # save by a second.
+        "outbound_approval": profile.outbound_approval or "",
+        "outbound_approval_options": [
+            "", *(level for level in VALID_POLICIES if not below_floor(level, floor)),
+        ],
+        "outbound_approval_floor": floor,
+        "outbound_approval_default": install_default(_config),
+        "outbound_approval_effective": resolve_policy(
+            _config, profile.outbound_approval, user["username"],
+        ),
+        # Stored values (`""` for unset), what unset resolves to and what the
+        # row resolves to now, from the row for the same reason as above.
+        "answer_unknown_senders": profile.answer_unknown_senders or "",
+        "answer_unknown_senders_default": bool(_config.email.answer_unknown_senders_default),
+        "answer_unknown_senders_effective": answers_unknown,
+        "correspondent_user_md": profile.correspondent_user_md or "",
+        "correspondent_user_md_default": not answers_unknown,
+        "correspondent_user_md_effective": correspondence.correspondent_loads_user_md(
+            _config,
+            answer_unknown_senders=profile.answer_unknown_senders,
+            correspondent_user_md=profile.correspondent_user_md,
+            user_id=user["username"],
+        ),
         # The SMS control is shown only with a number bound; the number itself
         # is an operator-bound identity this page does not show.
         "sms_number_bound": bool(profile.sms_phone_number),

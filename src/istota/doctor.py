@@ -11129,6 +11129,100 @@ def check_email_sender_flags(config: "Config", probe: bool) -> CheckResult:
     )
 
 
+def check_email_catch_all_trust(config: "Config", probe: bool) -> CheckResult:
+    """Whether any user trusts every address, and so skips both mail gates.
+
+    A count rather than user ids or patterns, since the detail reaches the boot
+    log and the admin Health pane. Reads config only.
+    """
+    from istota.mail.outbound_policy import matches_every_address
+
+    name = "email.catch_all_trust"
+    catch_all_users = 0
+    for user in config.users.values():
+        if any(matches_every_address(entry) for entry in user.trusted_email_senders):
+            catch_all_users += 1
+    if not catch_all_users:
+        return CheckResult(
+            name, OK, "no user's trusted senders match every address",
+            scope=DEPLOYMENT,
+        )
+    floor = config.email.outbound_approval_floor
+    if floor == "off":
+        unheld = (
+            "A user who wants mail to go out without approval can choose that in "
+            "Settings, Preferences, Sending mail."
+        )
+    else:
+        # Settings offers only levels at or above the floor, so unheld mail is
+        # not on the list until the operator lowers it.
+        unheld = (
+            f"The outbound approval floor is `{floor}`, so no user can choose "
+            "unheld mail in Settings. To allow it, set `[email] "
+            'outbound_approval_floor = "off"` (and `outbound_approval_default` '
+            "to keep everyone else held), then the user can choose it in "
+            "Settings, Preferences, Sending mail."
+        )
+    return CheckResult(
+        name, WARN,
+        f"{catch_all_users} user(s) have a trusted sender pattern that matches "
+        "every address",
+        remedy=(
+            "A catch-all trusted sender skips the inbound gate and the outbound "
+            f"approval for every address. {unheld} A user who wants unknown "
+            "senders answered can choose that in Settings, Preferences, instead "
+            "of a catch-all trusted sender. Narrow the pattern otherwise."
+        ),
+        scope=DEPLOYMENT,
+    )
+
+
+def check_email_answer_unknown_senders_auth(config: "Config", probe: bool) -> CheckResult:
+    """Whether users who answer unknown senders have the sender checks behind them.
+
+    Answering a stranger's first mail without asking leaves the self-claim gate
+    and sender flags as what still holds mail, and both lean on
+    `authserv_id`. A count rather than user ids, since the detail reaches the
+    boot log and the admin Health pane. Reads config only.
+    """
+    from istota.mail.correspondence import answers_unknown_senders
+    from istota.transport.email.answers import email_answers_available
+
+    name = "email.answer_unknown_senders_auth"
+    if not config.email.enabled:
+        return CheckResult(name, SKIP, "email is disabled", scope=DEPLOYMENT)
+    if email_answers_available(config):
+        return CheckResult(
+            name, OK,
+            "unknown senders are answered only behind the mail server's DMARC "
+            "verdict (authserv_id is set)",
+            scope=DEPLOYMENT,
+        )
+    answering = sum(
+        1 for user_id in config.users if answers_unknown_senders(config, user_id)
+    )
+    if not answering:
+        return CheckResult(
+            name, OK,
+            "authserv_id is not set, and no user answers unknown senders",
+            scope=DEPLOYMENT,
+        )
+    return CheckResult(
+        name, WARN,
+        f"{answering} user(s) answer unknown senders and email.authserv_id is "
+        "not set",
+        remedy=(
+            "Set `[email] authserv_id` to your mail server's authserv-id, the name "
+            "before the first semicolon of the topmost Authentication-Results header "
+            "in the raw source of a message this mailbox received, so a sender "
+            "claiming a user's own address is checked. Without it, sender flags "
+            "never count, and answering unknown senders admits anyone who writes "
+            "to the plus address."
+        ),
+        scope=DEPLOYMENT,
+    )
+
+
 def check_email_sender_match(config: "Config", probe: bool) -> CheckResult:
     """Whether mail from a user's own address is trusted on its `From:` alone.
 
@@ -12156,6 +12250,8 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("email.confirmation_answers", check_email_confirmation_answers),
     ("email.sender_match", check_email_sender_match),
     ("email.sender_flags", check_email_sender_flags),
+    ("email.catch_all_trust", check_email_catch_all_trust),
+    ("email.answer_unknown_senders_auth", check_email_answer_unknown_senders_auth),
     ("mail.connect_verified", check_mail_connect_verified),
     ("mail.account_isolation", check_mail_account_isolation),
     ("sandbox.masks", check_sandbox_masks),
@@ -12358,6 +12454,8 @@ CHECK_SCOPES: dict[str, str] = {
     "email.confirmation_answers": DEPLOYMENT,
     "email.sender_match": DEPLOYMENT,
     "email.sender_flags": DEPLOYMENT,
+    "email.catch_all_trust": DEPLOYMENT,
+    "email.answer_unknown_senders_auth": DEPLOYMENT,
     # Image: it builds the TLS context and reads nothing a deployment provides.
     "mail.connect_verified": IMAGE,
     "mail.account_isolation": DEPLOYMENT,

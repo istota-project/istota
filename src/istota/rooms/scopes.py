@@ -29,9 +29,11 @@ A correspondent's turn (`turn_author`: mail somebody else wrote, on an email
 thread room or roomless) is a third posture. It runs as the host and withholds
 every scope except a short allowlist (`correspondent_scopes`), so a skill added
 later starts out of reach. The host's standing instructions, `USER.md` and
-per-skill overlays, still load although ``memory`` is withheld
-(`Reach.standing_memory_loads`), since they are fixed text the host wrote. The
-rest of their memory does not: the correspondent's mail would be the search
+per-skill overlays, load although ``memory`` is withheld
+(`Reach.standing_memory_loads`), since they are fixed text the host wrote,
+unless the user's ``correspondent_user_md`` leaves them out (by default when
+they answer unknown senders, `mail.correspondence`). The rest of their memory
+does not: the correspondent's mail would be the search
 query and the reply a way out. The native web tools go too unless the user
 allowed `web` (`Reach.web_tools_load`). The reply itself goes through the
 unchanged outbound gate. The host's own tasks on a thread room withhold nothing.
@@ -52,12 +54,15 @@ import logging
 import sqlite3
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from istota import db
 from istota.browser.owner import BRIEFINGS_IDENTITY
 from istota.rooms import egress
 from istota.sandbox.user_scope import ROOM_NOTES_WITHHELD
+
+if TYPE_CHECKING:
+    from istota.config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -91,10 +96,13 @@ _warned_scope_names: set[tuple[str, str, str]] = set()
 class CorrespondentAllowance:
     """What a correspondent's or a weak turn may reach. ``web`` names the native
     web tools, which are not a scope; a weak turn has them regardless and never
-    sets it."""
+    sets it. ``user_md`` is whether a correspondent's turn loads `USER.md` and
+    overlays, off unless `correspondent_scopes` decided it; a weak turn loads
+    them regardless."""
 
     scopes: frozenset[str] = frozenset()
     web: bool = False
+    user_md: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,7 +148,11 @@ class Reach:
     @property
     def standing_memory_loads(self) -> bool:
         """Whether `USER.md` and per-skill overlays may reach this task."""
-        return "memory" not in self.withheld or self.author == "correspondent" or self.weak
+        if self.weak:
+            return True
+        if self.author == "correspondent":
+            return self.allowance.user_md
+        return "memory" not in self.withheld
 
     @property
     def web_tools_load(self) -> bool:
@@ -194,9 +206,12 @@ def correspondent_scopes(
     user_id: str,
     *,
     skill_index: Mapping[str, object],
+    config: "Config | None" = None,
+    task: "db.Task | None" = None,
 ) -> CorrespondentAllowance:
     """What ``user_id``'s correspondents' turns keep: the default set and the
-    user's widening, of the scopes this index has.
+    user's widening, of the scopes this index has, and whether `USER.md` and
+    overlays load (`_correspondent_user_md`, for ``task`` when given).
 
     The writers refuse the names no setting may widen; this drops them too, since
     a hand-edited row reaches here unchecked. An unknown name is a typo or a
@@ -216,7 +231,63 @@ def correspondent_scopes(
         setting="correspondent_scopes",
         tokens=frozenset({"web"}),
     )
-    return CorrespondentAllowance(scopes=scopes, web="web" in tokens)
+    return CorrespondentAllowance(
+        scopes=scopes, web="web" in tokens,
+        user_md=_correspondent_user_md(conn, user_id, config, task),
+    )
+
+
+def _correspondent_user_md(
+    conn: sqlite3.Connection | None, user_id: str, config: "Config | None",
+    task: "db.Task | None",
+) -> bool:
+    """`mail.correspondence.correspondent_loads_user_md` over the profile row,
+    read here as the widening is, never the ``config.users`` snapshot. ``config``
+    supplies only the install default; without it, or when the row cannot be
+    read, the answer can only leave the profile out. So does a ``task`` whose
+    `_answered_unknown_turn` cannot be read."""
+    from istota.mail.correspondence import correspondent_loads_user_md
+    from istota.user_profiles import stored_correspondence_choices
+
+    stored = ("", "") if conn is None else stored_correspondence_choices(conn, user_id)
+    if stored is None:
+        return False
+    answered = False
+    if conn is not None and task is not None:
+        try:
+            answered = _answered_unknown_turn(conn, task)
+        except Exception as exc:
+            logger.warning(
+                "room_scopes: could not read whether task %s is in a thread "
+                "answering a stranger opened, leaving USER.md out: %s", task.id, exc,
+            )
+            return False
+    answering, user_md = stored
+    return correspondent_loads_user_md(
+        config, answer_unknown_senders=answering, correspondent_user_md=user_md,
+        user_id=user_id, answered_unknown=answered,
+    )
+
+
+def _answered_unknown_turn(conn: sqlite3.Connection, task: "db.Task") -> bool:
+    """Whether ``task`` answers a stranger let in without a yes: its room was
+    minted by such a mail (`db.room_answered_unknown`), or a link of its chain
+    is one (`processed_emails.answered_unknown`; a `!retry` copy of a roomless
+    one). A broken chain counts. Decided from the admission rather than the
+    user's current answering setting, which may have been turned off since.
+    Raises what the reads raise."""
+    token = canonical_token(conn, task.conversation_token)
+    if token is not None and db.room_answered_unknown(conn, token):
+        return True
+    for link in _turn_chain(conn, task):
+        if link is None:
+            return True
+        if conn.execute(
+            "SELECT 1 FROM processed_emails WHERE task_id = ? AND answered_unknown = 1",
+            (link.id,),
+        ).fetchone():
+            return True
+    return False
 
 
 def weak_turn_scopes(
@@ -312,6 +383,7 @@ def reach_for_task(
     *,
     skill_index: Mapping[str, object],
     own_addresses: Collection[str] | None = None,
+    config: "Config | None" = None,
 ) -> Reach:
     """What one task may not reach and who wrote its turn, from its own row.
     The one derivation the executor's reach seams and the `skills` CLI's guard
@@ -336,7 +408,9 @@ def reach_for_task(
 
     ``conn`` is ``None`` for a database that does not exist, which holds no
     room. ``own_addresses`` is `turn_author`'s, and the default can only misread
-    the user's own mail as a correspondent's. Any error reading the turn or the
+    the user's own mail as a correspondent's. ``config`` is `correspondent_scopes`',
+    and without it a correspondent's turn loads `USER.md` only where the user
+    chose that. Any error reading the turn or the
     room withholds every scope, and an unreadable author loads no standing
     memory.
     """
@@ -355,7 +429,9 @@ def reach_for_task(
     if author == "guest":
         return Reach(all_scopes(skill_index), "guest")
     if author == "correspondent":
-        allowance = correspondent_scopes(conn, task.user_id, skill_index=skill_index)
+        allowance = correspondent_scopes(
+            conn, task.user_id, skill_index=skill_index, config=config, task=task,
+        )
         return Reach(all_scopes(skill_index) - allowance.scopes, author, allowance)
     try:
         weak = is_weak_turn(conn, task)

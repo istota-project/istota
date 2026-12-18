@@ -326,6 +326,64 @@ class TestUserEnsureOutboundApproval:
         assert profile.outbound_approval == "all"
 
 
+class TestUserEnsureCorrespondence:
+    """`--answer-unknown-senders` and `--correspondent-user-md`: tri-state like
+    `--outbound-approval`, `''` meaning follow the default."""
+
+    FLAGS = ("answer_unknown_senders", "correspondent_user_md")
+
+    @pytest.mark.parametrize("flag", FLAGS)
+    def test_set_then_cleared(self, cfg_with_db, flag):
+        from istota.cli import cmd_user_ensure
+
+        cfg, db_path = cfg_with_db
+        cmd_user_ensure(_FakeArgs(config=str(cfg), name="alice", **{flag: "on"}))
+        assert getattr(user_profiles.get_profile(db_path, "alice"), flag) == "on"
+        cmd_user_ensure(_FakeArgs(config=str(cfg), name="alice", display_name="Alice K"))
+        assert getattr(user_profiles.get_profile(db_path, "alice"), flag) == "on"
+        cmd_user_ensure(_FakeArgs(config=str(cfg), name="alice", **{flag: ""}))
+        assert getattr(user_profiles.get_profile(db_path, "alice"), flag) == ""
+
+    @pytest.mark.parametrize("flag", FLAGS)
+    def test_another_value_exits_and_writes_nothing(self, cfg_with_db, flag):
+        from istota.cli import cmd_user_ensure
+
+        cfg, db_path = cfg_with_db
+        cmd_user_ensure(_FakeArgs(config=str(cfg), name="alice", **{flag: "off"}))
+        with pytest.raises(SystemExit):
+            cmd_user_ensure(_FakeArgs(config=str(cfg), name="alice", **{flag: "true"}))
+        assert getattr(user_profiles.get_profile(db_path, "alice"), flag) == "off"
+
+    def test_the_real_parser_takes_both_flags(self, cfg_with_db, monkeypatch):
+        import sys
+
+        import istota.cli as cli
+
+        cfg, db_path = cfg_with_db
+        monkeypatch.setattr(sys, "argv", [
+            "istota", "-c", str(cfg), "user", "ensure", "--name", "alice",
+            "--answer-unknown-senders", "on", "--correspondent-user-md", "off",
+        ])
+        try:
+            cli.main()
+        except SystemExit as exc:
+            assert exc.code in (0, None)
+        profile = user_profiles.get_profile(db_path, "alice")
+        assert (profile.answer_unknown_senders, profile.correspondent_user_md) == ("on", "off")
+
+    def test_show_prints_a_chosen_value(self, cfg_with_db, capsys):
+        from istota.cli import cmd_user_ensure
+
+        cfg, _ = cfg_with_db
+        cmd_user_ensure(_FakeArgs(
+            config=str(cfg), name="alice",
+            answer_unknown_senders="on", correspondent_user_md="off",
+        ))
+        out = capsys.readouterr().out
+        assert "answer_unknown_senders: on" in out
+        assert "correspondent_user_md: off" in out
+
+
 class TestUserEnsureExternalTurnDisplay:
     def test_default_is_collapsed(self, cfg_with_db):
         from istota.cli import cmd_user_ensure

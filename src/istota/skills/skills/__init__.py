@@ -127,6 +127,7 @@ def _room_reach(config, user_id: str, skill_index):
     withheld = {part.strip() for part in raw.split(",") if part.strip()}
     author = "own"
     weak = False
+    allowance = room_scopes.CorrespondentAllowance()
     egress_withheld: frozenset[str] = frozenset()
     try:
         task_id = int(os.environ.get("ISTOTA_TASK_ID", "") or 0)
@@ -143,6 +144,7 @@ def _room_reach(config, user_id: str, skill_index):
                 reach = room_scopes.reach_for_task(
                     conn, task, skill_index=skill_index,
                     own_addresses=own_addresses(config, user_id),
+                    config=config,
                 )
                 egress_withheld = reach.egress_withheld | (
                     withheld & room_scopes._external_skills(skill_index)
@@ -150,12 +152,14 @@ def _room_reach(config, user_id: str, skill_index):
                 withheld |= reach.withheld
                 author = reach.author
                 weak = reach.weak
+                allowance = reach.allowance
     except Exception:
         withheld |= room_scopes.all_scopes(skill_index)
         egress_withheld = frozenset()
         weak = False
     return room_scopes.Reach(
-        frozenset(withheld), author, egress_withheld=egress_withheld, weak=weak,
+        frozenset(withheld), author, allowance,
+        egress_withheld=egress_withheld, weak=weak,
     )
 
 

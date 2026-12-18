@@ -131,7 +131,7 @@ The unanswered turns still reach the bot as context, so when somebody does addre
 
 Every shared room has a **host**: on web, the person who created it; on Talk, the first Istota member the bot saw there; on WhatsApp, the person who added the bot's number; on email, the person whose thread it is.
 
-A guest's message never runs on the guest's authority. When the bot answers a guest, it acts **for the host**, as the host's emissary. An email thread works differently: a correspondent's mail runs as the host with `USER.md` and a short list of tools, and the email gates decide what is answered and what is sent (see [what someone else's mail can reach](email.md#what-someone-elses-mail-can-reach)). The guest's words are passed to the model as data, not as instructions, and the task:
+A guest's message never runs on the guest's authority. When the bot answers a guest, it acts **for the host**, as the host's emissary. An email thread works differently: a correspondent's mail runs as the host with `USER.md` (unless the host leaves it out) and a short list of tools, and the email gates decide what is answered and what is sent (see [what someone else's mail can reach](email.md#what-someone-elses-mail-can-reach)). The guest's words are passed to the model as data, not as instructions, and the task:
 
 - reads nothing private of the host's, whatever the host has shared in that room,
 - takes no action beyond its reply (no calendar write, no email, no web fetch on the native brain),

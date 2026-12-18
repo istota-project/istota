@@ -567,6 +567,27 @@ class TestTheThreadRoomGate:
         with db.get_db(db_path) as conn:
             assert db.get_task(conn, task_ids[0]).status == "pending"
 
+    @pytest.mark.parametrize("to", [(BOT,), ("bot+carol@test.com",)],
+                             ids=["bot", "plus_address"])
+    def test_answering_unknown_senders_still_asks_about_a_newcomer(
+        self, config, db_path, to,
+    ):
+        """#1325 decision 6: the switch covers first contact only. Somebody new
+        on an existing thread gets the host's yes, whichever address they use."""
+        config.users[HOST].trusted_email_senders = []
+        config.users[HOST].answer_unknown_senders = "on"
+        _start_thread(config)
+        outsider = "mallory@elsewhere.example"
+        (held,) = _poll(config, sender=outsider, to=to,
+                        message_id="<m1@elsewhere.example>", references=ROOT)
+
+        with db.get_db(db_path) as conn:
+            assert db.get_task(conn, held).status == "pending_confirmation"
+            assert not threads.is_present(conn, _room_token(config), outsider)
+        rows = _rows(db_path, "SELECT routing_method, answered_unknown "
+                     "FROM processed_emails WHERE task_id = ?", (held,))
+        assert rows == [{"routing_method": "thread_room", "answered_unknown": 0}]
+
 
 # ---------------------------------------------------------------------------
 # Review fixes

@@ -31,6 +31,8 @@ function detail(overrides: Partial<AdminUserDetail> = {}): AdminUserDetail {
       trusted_email_senders: [],
       quiet_email_senders: [],
       outbound_approval: '',
+      answer_unknown_senders: '',
+      correspondent_user_md: '',
       disabled_skills: [],
       disabled_modules: [],
       max_foreground_workers: 0,
@@ -56,6 +58,10 @@ function detail(overrides: Partial<AdminUserDetail> = {}): AdminUserDetail {
       weak_turn_options: { defaults: ['calendar', 'markets'], choices: ['bookmarks', 'relay'] },
       outbound_approval: ['', 'off', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
+      outbound_approval_default: 'all',
+      answer_unknown_senders: ['', 'on', 'off'],
+      correspondent_user_md: ['', 'on', 'off'],
+      answer_unknown_senders_default: false,
       email_enabled: true,
       email_login_enabled: true,
       sms_enabled: true,
@@ -452,6 +458,53 @@ describe('the admin user editor', () => {
     );
     expect(within(bare).queryByRole('textbox', { name: /SMS number/ })).toBeNull();
     expect(within(bare).queryByRole('textbox', { name: 'WhatsApp number' })).toBeNull();
+  });
+
+  it('words outbound approval from the table the user sees, and holds the floor', async () => {
+    const { dialog } = await open();
+    const trigger = within(dialog).getByRole('button', { name: /^Outbound approval/ });
+    expect(trigger).toHaveTextContent('Deployment default (Approve all outgoing mail)');
+    await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
+    await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
+    await fireEvent.click(trigger);
+    const off = await screen.findByRole('option', { name: "Don't approve outgoing mail" });
+    expect(off).toHaveAttribute('data-disabled');
+    expect(
+      await screen.findByRole('option', { name: 'Approve mail to untrusted recipients' }),
+    ).not.toHaveAttribute('data-disabled');
+    expect(screen.queryByRole('option', { name: /Off: send without approval/ })).toBeNull();
+  });
+
+  it('sets answering unknown senders and moves the profile default with it', async () => {
+    const { dialog } = await open();
+    const answer = within(dialog).getByRole('button', {
+      name: /^Mail from people they don't know/,
+    });
+    const profileTrigger = () =>
+      within(dialog).getByRole('button', { name: /^Their profile on correspondents' turns/ });
+    expect(answer).toHaveTextContent('Deployment default (Ask me before answering)');
+    expect(profileTrigger()).toHaveTextContent('Default (Include my profile)');
+    await fireEvent.pointerDown(answer, { pointerType: 'mouse', button: 0 });
+    await fireEvent.pointerUp(answer, { pointerType: 'mouse', button: 0 });
+    await fireEvent.click(answer);
+    const on = await screen.findByRole('option', { name: 'Answer without asking' });
+    await fireEvent.pointerUp(on, { pointerType: 'mouse', button: 0 });
+    await fireEvent.click(on);
+    expect(profileTrigger()).toHaveTextContent('Default (Leave my profile out)');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(api.updateAdminUser).toHaveBeenCalledWith('bob', { answer_unknown_senders: 'on' }),
+    );
+  });
+
+  it('leaves the correspondence fields out for a backend that predates them', async () => {
+    const d = detail();
+    d.options.answer_unknown_senders = undefined;
+    d.options.correspondent_user_md = undefined;
+    const { dialog } = await open(d);
+    expect(
+      within(dialog).queryByRole('button', { name: /^Mail from people they don't know/ }),
+    ).toBeNull();
   });
 
   it('asks before closing over unsaved changes', async () => {

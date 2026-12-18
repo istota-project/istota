@@ -340,6 +340,23 @@ class TestPerSenderBudget:
         assert len(quiet) == 2
         assert all(r["task_id"] is not None for r in quiet)
 
+    def test_answering_unknown_senders_does_not_lift_it(self, make_config):
+        """#1325: the switch answers a stranger without asking, and the
+        budget is what bounds what that stranger can cost."""
+        config = make_config()
+        config.users["alice"].answer_unknown_senders = "on"
+        config.scheduler.email_rate_limit_messages = 100
+        config.scheduler.email_sender_rate_limit_messages = 3
+        mailbox = FakeMailbox(range(1, 8), senders={1: "primer@example.com"})
+        _prime_cursor(config, mailbox)
+
+        _run_poll(config, mailbox)
+
+        loud = [r for r in _ledger(config) if r["sender_email"] == "stranger@example.com"]
+        assert [r["routing_method"] for r in loud] == ["plus_address"] * 3 + ["throttled"] * 3
+        statuses = {t["id"]: t["status"] for t in _tasks(config)}
+        assert [statuses[r["task_id"]] for r in loud[:3]] == ["pending"] * 3
+
     def test_per_sender_budget_is_scoped_to_the_sender(self, make_config):
         """Two senders each below the sub-budget both get through, even though
         their combined count exceeds it."""

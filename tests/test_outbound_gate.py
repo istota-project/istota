@@ -28,10 +28,14 @@ DB_TRUSTED = "friend@example.net"
 UNKNOWN = "stranger@example.invalid"
 
 
-def _config(tmp_path, *, floor="untrusted", user_setting=""):
+def _config(tmp_path, *, floor="untrusted", user_setting="", default=""):
     return Config(
         db_path=tmp_path / "test.db",
-        email=EmailConfig(enabled=True, outbound_approval_floor=floor),
+        email=EmailConfig(
+            enabled=True,
+            outbound_approval_floor=floor,
+            outbound_approval_default=default,
+        ),
         users={
             "alice": UserConfig(
                 display_name="Alice",
@@ -98,6 +102,62 @@ class TestEffectivePolicy:
         hand-built Config. It must not fail open."""
         config = _config(tmp_path, floor="nonsense")
         assert effective_policy(config, "alice") == "untrusted"
+
+
+class TestInstallDefault:
+    @pytest.mark.parametrize(
+        ("floor", "default", "user_setting", "expected"),
+        [
+            # Unset default is the floor, so every case above still holds.
+            ("off", "", "", "off"),
+            ("untrusted", "", "", "untrusted"),
+            # An unset user follows the default, not the floor.
+            ("off", "untrusted", "", "untrusted"),
+            ("off", "all", "", "all"),
+            ("untrusted", "all", "", "all"),
+            # A user may choose below the default, down to the floor.
+            ("off", "untrusted", "off", "off"),
+            ("untrusted", "all", "untrusted", "untrusted"),
+            # Never below the floor.
+            ("untrusted", "all", "off", "untrusted"),
+            # Tightening past the default still works.
+            ("off", "untrusted", "all", "all"),
+        ],
+    )
+    def test_resolution(self, tmp_path, floor, default, user_setting, expected):
+        config = _config(
+            tmp_path, floor=floor, default=default, user_setting=user_setting,
+        )
+        assert effective_policy(config, "alice") == expected
+
+    def test_an_unknown_user_gets_the_default(self, tmp_path):
+        config = _config(tmp_path, floor="off", default="untrusted")
+        assert effective_policy(config, "nobody") == "untrusted"
+
+    def test_a_garbage_user_value_falls_to_the_default(self, tmp_path):
+        config = _config(
+            tmp_path, floor="off", default="all", user_setting="banana",
+        )
+        assert effective_policy(config, "alice") == "all"
+
+    def test_egress_limited_still_answers_all(self, tmp_path, monkeypatch):
+        from istota.lib.egress_log import EGRESS_LIMITED_VAR
+
+        monkeypatch.setenv(EGRESS_LIMITED_VAR, "1")
+        config = _config(
+            tmp_path, floor="off", default="off", user_setting="off",
+        )
+        assert effective_policy(config, "alice") == "all"
+
+    def test_a_garbage_default_uses_the_floor(self, tmp_path, caplog):
+        """Load rejects this, so reaching it means a hand-built Config."""
+        config = _config(tmp_path, floor="untrusted", default="nonsense")
+        assert effective_policy(config, "alice") == "untrusted"
+        assert "nonsense" in caplog.text
+
+    def test_a_hand_built_default_below_the_floor_is_raised(self, tmp_path):
+        config = _config(tmp_path, floor="all", default="off")
+        assert effective_policy(config, "alice") == "all"
 
 
 # ---------------------------------------------------------------------------
@@ -289,9 +349,9 @@ class TestRecipientExpansion:
         ],
     )
     def test_catch_all_detection(self, pattern, catch_all):
-        from istota.mail.outbound_policy import _pattern_matches_everything
+        from istota.mail.outbound_policy import matches_every_address
 
-        assert _pattern_matches_everything(pattern) is catch_all
+        assert matches_every_address(pattern) is catch_all
 
 
 # ---------------------------------------------------------------------------
@@ -394,6 +454,65 @@ class TestFloorValidation:
         path = tmp_path / "config.toml"
         path.write_text("[email]\nenabled = true\n")
         assert load_config(path).email.outbound_approval_floor == "untrusted"
+
+
+class TestDefaultValidation:
+    def _load(self, tmp_path, body):
+        from istota.config import load_config
+
+        path = tmp_path / "config.toml"
+        path.write_text("[email]\nenabled = true\n" + body)
+        return load_config(path)
+
+    def test_unset_loads_empty(self, tmp_path):
+        config = self._load(tmp_path, "")
+        assert config.email.outbound_approval_default == ""
+
+    def test_empty_loads(self, tmp_path):
+        config = self._load(tmp_path, 'outbound_approval_default = ""\n')
+        assert config.email.outbound_approval_default == ""
+
+    @pytest.mark.parametrize(
+        ("floor", "default"),
+        [("off", "off"), ("off", "untrusted"), ("off", "all"), ("untrusted", "all")],
+    )
+    def test_at_or_above_the_floor_loads(self, tmp_path, floor, default):
+        config = self._load(
+            tmp_path,
+            f'outbound_approval_floor = "{floor}"\n'
+            f'outbound_approval_default = "{default}"\n',
+        )
+        assert config.email.outbound_approval_default == default
+
+    def test_below_the_floor_fails_the_load(self, tmp_path):
+        with pytest.raises(ValueError) as excinfo:
+            self._load(
+                tmp_path,
+                'outbound_approval_floor = "untrusted"\n'
+                'outbound_approval_default = "off"\n',
+            )
+        message = str(excinfo.value)
+        assert "outbound_approval_default" in message
+        assert "outbound_approval_floor" in message
+
+    def test_below_the_unwritten_floor_fails_the_load(self, tmp_path):
+        """The floor's own default is `untrusted`, so `off` alone is below it."""
+        with pytest.raises(ValueError):
+            self._load(tmp_path, 'outbound_approval_default = "off"\n')
+
+    def test_an_unknown_value_fails_the_load(self, tmp_path):
+        with pytest.raises(ValueError) as excinfo:
+            self._load(tmp_path, 'outbound_approval_default = "maybe"\n')
+        assert "maybe" in str(excinfo.value)
+
+    def test_a_non_string_fails_the_load(self, tmp_path):
+        with pytest.raises(ValueError) as excinfo:
+            self._load(
+                tmp_path,
+                'outbound_approval_floor = "off"\n'
+                "outbound_approval_default = false\n",
+            )
+        assert "is not valid" in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------

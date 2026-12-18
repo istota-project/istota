@@ -487,6 +487,11 @@ class Case:
     #: task without this has an own-address row, which is what makes it the
     #: user's own.
     correspondent: bool = False
+    #: `user_profiles.answer_unknown_senders` on the user's row. "on" with
+    #: `correspondent_user_md` unset leaves `USER.md` and overlays out of a
+    #: correspondent's turn (mail-answer-unknown-senders, Stage 3). The row is
+    #: what the task reads, so no `UserConfig` field is set beside it.
+    answer_unknown_senders: str = ""
     pins: bool = False
     #: Writes `config/worldview.md`, the layer between emissaries and persona
     #: (#929). Off elsewhere so the other goldens stay small.
@@ -712,6 +717,19 @@ CASES: tuple[Case, ...] = (
         memory=True,
         email_thread=True,
         correspondent=True,
+    ),
+    # The same turn for a user who answers unknown senders and left
+    # `correspondent_user_md` unset: no `USER.md` block, and nothing else
+    # changes, against `email_thread_correspondent`.
+    Case(
+        "email_thread_correspondent_no_user_md",
+        source_type="email",
+        conversation_token="rm_email_thread_fixture",
+        room=("Dinner plans", "email"),
+        memory=True,
+        email_thread=True,
+        correspondent=True,
+        answer_unknown_senders="on",
     ),
     # A stranger's held mail approved into no room (ISSUE-874): no card, so the
     # line is in the requester section, and no group notebook, though off a room
@@ -1010,6 +1028,17 @@ def _seed_shared_credentials(config: Config, case: Case, monkeypatch) -> None:
         conn.commit()
 
 
+def _seed_profile(config: Config, case: Case) -> None:
+    if not case.answer_unknown_senders:
+        return
+    from istota import user_profiles
+
+    user_profiles.ensure_profile(config.db_path, USER)
+    user_profiles.update_profile(
+        config.db_path, USER, answer_unknown_senders=case.answer_unknown_senders,
+    )
+
+
 def _seed_email_ledger(config: Config, case: Case) -> None:
     """The `processed_emails` row that says who wrote an `email` task with no
     stored turn (`rooms.scopes.turn_author`)."""
@@ -1254,6 +1283,7 @@ def assemble(case: Case, tmp_path: Path, monkeypatch) -> str:
     )
     _seed_memory(config, case)
     _seed_overlay(config, case)
+    _seed_profile(config, case)
     _seed_history(config, case)
     _seed_shared_credentials(config, case, monkeypatch)
     _seed_room(config, case)
@@ -2296,6 +2326,23 @@ class TestSharedRoomNotesAreFenced:
         )
         assert self.NOTE in user
         assert "untrusted room notes" not in user.lower()
+
+
+def test_a_correspondents_turn_without_the_profile_drops_only_user_md(tmp_path, monkeypatch):
+    """`email_thread_correspondent_no_user_md` against `email_thread_correspondent`:
+    the `USER.md` block goes, the system half is byte-identical, and nothing
+    else in the user half moves."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    with_profile = assemble(CASES_BY_NAME["email_thread_correspondent"], tmp_path / "a", monkeypatch)
+    without = assemble(CASES_BY_NAME["email_thread_correspondent_no_user_md"], tmp_path / "b", monkeypatch)
+    system_with, user_with = split_halves(with_profile)
+    system_without, user_without = split_halves(without)
+    assert "USER MEMORY: alice prefers terse answers." in user_with
+    assert "USER MEMORY" not in without
+    assert system_without == system_with
+    assert user_without != user_with
+    assert set(user_without.splitlines()) <= set(user_with.splitlines())
 
 
 @pytest.mark.parametrize("name,expected", [("pins", True), ("shared_room_notes", False), ("email_thread", True), ("email_thread_correspondent", False), ("email_roomless_correspondent", False), ("source_briefing", False)])

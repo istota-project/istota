@@ -520,6 +520,17 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # unless every recipient is the user's own). An invalid value fails the load.
 # outbound_approval_floor = "untrusted"
 #
+# The policy a user runs until they choose their own: one of the floor's values,
+# at or above the floor. Empty follows the floor. A user may still choose any
+# level at or above the floor. Below the floor or unknown fails the load.
+# outbound_approval_default = ""
+#
+# Answer the first mail a stranger (no trust, no thread) sends to a user's plus
+# address without asking the user first, for every user who has not chosen in
+# Settings. Mail claiming to be from the user, from a flagged sender or over the
+# volume limit is still held, and replies still follow the outbound policy.
+# answer_unknown_senders_default = false
+#
 # How long the one-use link to review a held email, and send or discard it,
 # stays usable, in seconds. Clamped to 300..172800.
 # draft_link_ttl_seconds = 86400
@@ -1744,7 +1755,15 @@ timezone = "America/New_York"  # IANA timezone for briefing scheduling
                                # skips the inbound confirmation gate, and mail to them
                                # is sent without waiting for approval
 # outbound_approval = "all"    # this user's outbound approval policy: off |
-                               # untrusted | all. Omit to follow the [email] floor.
+                               # untrusted | all. Omit to follow the [email] default,
+                               # never below the floor.
+                               # Read only before the user has a profile row.
+# answer_unknown_senders = "on"  # answer a stranger's first mail without asking:
+                               # on | off. Omit to follow the [email] default.
+                               # Read only before the user has a profile row.
+# correspondent_user_md = "off"  # load USER.md and skill notes when answering
+                               # someone else's mail: on | off. Omit for on, unless
+                               # unknown senders are answered for this user.
                                # Read only before the user has a profile row.
 # correspondent_scopes = ["calendar", "web"]  # what mail somebody else wrote may reach
                                # beyond the default: skill names, plus `web` for the

@@ -134,6 +134,11 @@ def _own_thread_turn(conn, attachments=None, ref="<own@example.com>") -> int:
     return task_id
 
 
+def _profile(config, **choices) -> None:
+    user_profiles.ensure_profile(config.db_path, "alice")
+    user_profiles.update_profile(config.db_path, "alice", **choices)
+
+
 def _widen(config, *names) -> None:
     user_profiles.ensure_profile(config.db_path, "alice")
     user_profiles.update_profile(config.db_path, "alice", correspondent_scopes=list(names))
@@ -686,6 +691,193 @@ class TestTheOfficeTurn:
         assert sent.mail.body == "We open at ten."
         with db.get_db(config.db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 0
+
+
+class TestAnsweringAStranger:
+    """#1325 gap 2: the same front-desk turn as `TestTheOfficeTurn` reached by
+    `answer_unknown_senders` instead of a catch-all trust entry. The inbound
+    gate is cleared and nothing outbound changes: the stranger is not trusted,
+    so under `untrusted` the reply waits for the user."""
+
+    @staticmethod
+    def _setup(config):
+        from istota.config import EmailConfig
+
+        config.email = EmailConfig(
+            enabled=True, imap_host="imap.test", imap_port=993, imap_user="user",
+            imap_password="pass", smtp_host="smtp.test", smtp_port=587,
+            bot_email="bot@test.com",
+        )
+        config.bot_name = "Zorg"
+        config.users["alice"] = UserConfig(email_addresses=["alice@test.com"],
+                                           answer_unknown_senders="on")
+        # The row is what the task reads; the snapshot above is overlaid from it
+        # in production, and is what the poller reads.
+        _profile(config, answer_unknown_senders="on")
+        _user_md(config)
+        _overlay(config)
+
+    @staticmethod
+    def _turn(config, made, message_id):
+        from .test_email_thread_rooms import _poll
+
+        def _make(conn):
+            (task_id,) = _poll(config, sender=CORRESPONDENT,
+                               to=("bot+alice@test.com",), message_id=message_id,
+                               body="Are you open Sunday?")
+            made.append(task_id)
+            return task_id
+
+        return _make
+
+    def test_first_contact_is_a_correspondents_turn_without_a_yes(self, config):
+        self._setup(config)
+        made: list[int] = []
+
+        seen = _run(config, self._turn(config, made, "<u1@example.com>"))
+
+        assert "did not write this message" in seen["system"]
+        assert "calendar" in seen["disabled"]
+        assert _user_dir(config) not in _binds(seen["argv"])
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, made[0])
+            row = conn.execute(
+                "SELECT routing_method, answered_unknown FROM processed_emails "
+                "WHERE task_id = ?", (made[0],)).fetchone()
+            trusted = conn.execute("SELECT COUNT(*) FROM trusted_email_senders").fetchone()[0]
+        assert task.confirmation_prompt is None
+        assert db.is_canonical_room_token(task.conversation_token)
+        assert tuple(row) == ("plus_address", 1)
+        assert trusted == 0
+
+    def test_the_answered_turn_loads_no_profile(self, config):
+        self._setup(config)
+        seen = _run(config, self._turn(config, [], "<u3@example.com>"))
+        text = seen["prompt"] + seen["system"]
+        assert "did not write this message" in seen["system"]
+        assert SENTINEL not in text
+        assert OVERLAY_SENTINEL not in text
+
+    @staticmethod
+    def _switch_off_then_reply(config, **choices):
+        """A thread answering started, answering then turned off, and the
+        stranger's reply on it: a correspondent's turn in the same room."""
+        from .test_email_thread_rooms import _poll
+
+        (first,) = _poll(config, sender=CORRESPONDENT, to=("bot+alice@test.com",),
+                         message_id="<u4@example.com>", body="Are you open Sunday?")
+        config.users["alice"].answer_unknown_senders = "off"
+        _profile(config, answer_unknown_senders="off", **choices)
+        made: list[int] = []
+
+        def _reply(conn):
+            (task_id,) = _poll(config, sender=CORRESPONDENT, to=("bot+alice@test.com",),
+                               message_id="<u5@example.com>", references="<u4@example.com>",
+                               subject="Re: Dinner plans", body="And Monday?")
+            made.append(task_id)
+            return task_id
+
+        seen = _run(config, _reply)
+        with db.get_db(config.db_path) as conn:
+            started, reply = db.get_task(conn, first), db.get_task(conn, made[0])
+        assert reply.confirmation_prompt is None
+        assert reply.conversation_token == started.conversation_token
+        assert "did not write this message" in seen["system"]
+        return seen["prompt"] + seen["system"]
+
+    def test_turning_answering_off_keeps_the_profile_out_of_its_threads(self, config):
+        self._setup(config)
+        text = self._switch_off_then_reply(config)
+        assert SENTINEL not in text
+        assert OVERLAY_SENTINEL not in text
+
+    def test_an_explicit_on_still_loads_it_there(self, config):
+        self._setup(config)
+        text = self._switch_off_then_reply(config, correspondent_user_md="on")
+        assert SENTINEL in text
+        assert OVERLAY_SENTINEL in text
+
+    @pytest.mark.asyncio
+    async def test_the_reply_is_held_under_untrusted(self, config):
+        from istota.executor import task_deferred_dir
+        from istota.mail.outbound_policy import effective_policy
+        from istota.scheduler import _drain_deferred_ops, post_result_to_email
+
+        self._setup(config)
+        assert effective_policy(config, "alice") == "untrusted"
+        made: list[int] = []
+
+        _run(config, self._turn(config, made, "<u2@example.com>"))
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, made[0])
+        directory = task_deferred_dir(config, task)
+        (directory / f"task_{task.id}_email_output.json").write_text(json.dumps(
+            {"subject": "", "body": "We open at ten.", "format": "plain"}))
+
+        _drain_deferred_ops(config, task, "done")
+        with capture_sends(message_id="<out@test.com>") as sent:
+            await post_result_to_email(config, task, "done")
+
+        assert len(sent) == 0
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 1
+
+
+class TestTheProfileSetting:
+    """`correspondent_user_md` through `execute_task` (mail-answer-unknown-
+    senders, Stage 3): with it off, a correspondent's turn loads neither
+    `USER.md` nor an overlay, and the host's own turn is unchanged."""
+
+    @staticmethod
+    def _seed(config):
+        _user_md(config)
+        _overlay(config)
+
+    @staticmethod
+    def _text(seen):
+        return seen["prompt"] + seen["system"]
+
+    def test_answering_unknown_senders_leaves_both_out(self, config):
+        self._seed(config)
+        _profile(config, answer_unknown_senders="on")
+        for make_turn in (_thread_turn, _roomless_turn):
+            text = self._text(_run(config, make_turn))
+            assert SENTINEL not in text
+            assert OVERLAY_SENTINEL not in text
+
+    def test_off_leaves_both_out_whoever_the_sender(self, config):
+        self._seed(config)
+        _profile(config, correspondent_user_md="off")
+        text = self._text(_run(config, _thread_turn))
+        assert SENTINEL not in text
+        assert OVERLAY_SENTINEL not in text
+
+    def test_the_install_default_leaves_both_out(self, config):
+        self._seed(config)
+        config.email.answer_unknown_senders_default = True
+        text = self._text(_run(config, _thread_turn))
+        assert SENTINEL not in text
+        assert OVERLAY_SENTINEL not in text
+
+    def test_an_explicit_on_keeps_both(self, config):
+        self._seed(config)
+        _profile(config, answer_unknown_senders="on", correspondent_user_md="on")
+        text = self._text(_run(config, _thread_turn))
+        assert SENTINEL in text
+        assert OVERLAY_SENTINEL in text
+
+    def test_control_the_hosts_own_turn_keeps_both(self, config):
+        self._seed(config)
+        _profile(config, answer_unknown_senders="on", correspondent_user_md="off")
+        text = self._text(_run(config, _own_thread_turn))
+        assert SENTINEL in text
+
+    def test_the_rest_of_the_reach_is_unchanged(self, config):
+        _profile(config, correspondent_user_md="off")
+        seen = _run(config, _thread_turn)
+        assert {"calendar", "memory", "kv"} <= seen["disabled"]
+        assert {"email", "skills"} <= seen["allowed_skills"]
+        assert "did not write this message" in seen["system"]
 
 
 CHANGELOG = "What's New in Skills"

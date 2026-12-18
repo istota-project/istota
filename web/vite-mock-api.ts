@@ -6767,6 +6767,8 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
     trusted_email_senders: [],
     quiet_email_senders: [],
     outbound_approval: '',
+    answer_unknown_senders: '',
+    correspondent_user_md: '',
     disabled_skills: [],
     disabled_modules: [],
     max_foreground_workers: 0,
@@ -6803,6 +6805,10 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
       },
       outbound_approval: ['', 'off', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
+      outbound_approval_default: 'untrusted',
+      answer_unknown_senders: ['', 'on', 'off'],
+      correspondent_user_md: ['', 'on', 'off'],
+      answer_unknown_senders_default: false,
       email_enabled: true,
       email_login_enabled: true,
       sms_enabled: true,
@@ -10801,6 +10807,21 @@ const handlers: MockHandler[] = [
         defaults: ['assignment', 'calendar', 'markets', 'skills', 'transcribe', 'webui', 'whisper'],
         choices: ['browse', 'contacts', 'relay'],
       },
+      // A floor of `off` with a default of `untrusted`: the install the
+      // Sending mail card exists for, so every level is on offer.
+      outbound_approval: '',
+      outbound_approval_options: ['', 'off', 'untrusted', 'all'],
+      outbound_approval_floor: 'off',
+      outbound_approval_default: 'untrusted',
+      outbound_approval_effective: 'untrusted',
+      // Nothing chosen on an install that asks by default: strangers are
+      // asked about, and correspondents' turns load the profile.
+      answer_unknown_senders: '',
+      answer_unknown_senders_default: false,
+      answer_unknown_senders_effective: false,
+      correspondent_user_md: '',
+      correspondent_user_md_default: true,
+      correspondent_user_md_effective: true,
       purposes: ['reply', 'alert', 'log', 'briefing', 'notification'],
       delivery_surfaces: ['email', 'ntfy', 'talk', 'web'],
       web_rooms: [
@@ -10866,10 +10887,41 @@ const handlers: MockHandler[] = [
       }
       if (url === '/istota/api/settings/profile' && method === 'PUT') {
         const patch = body as Record<string, unknown> | undefined;
+        if (patch && 'outbound_approval' in patch) {
+          const level = patch.outbound_approval;
+          const offered = mockProfile.outbound_approval_options as string[];
+          if (typeof level !== 'string' || !offered.includes(level)) {
+            return {
+              __status: 400,
+              detail: 'outbound_approval cannot be below the deployment floor (off)',
+            };
+          }
+        }
+        for (const field of ['answer_unknown_senders', 'correspondent_user_md']) {
+          if (patch && field in patch && !['', 'on', 'off'].includes(patch[field] as string)) {
+            return { __status: 400, detail: `${field} must be one of: '', 'on', 'off'` };
+          }
+        }
         if (patch && typeof patch === 'object') {
           for (const [k, v] of Object.entries(patch)) {
             mockProfile[k] = v;
           }
+          if ('answer_unknown_senders' in patch || 'correspondent_user_md' in patch) {
+            const stored = (key: string) => mockProfile[key] as string;
+            const answering =
+              stored('answer_unknown_senders') === ''
+                ? (mockProfile.answer_unknown_senders_default as boolean)
+                : stored('answer_unknown_senders') === 'on';
+            mockProfile.answer_unknown_senders_effective = answering;
+            mockProfile.correspondent_user_md_default = !answering;
+            mockProfile.correspondent_user_md_effective =
+              stored('correspondent_user_md') === ''
+                ? !answering
+                : stored('correspondent_user_md') === 'on';
+          }
+          if ('outbound_approval' in patch)
+            mockProfile.outbound_approval_effective =
+              (patch.outbound_approval as string) || mockProfile.outbound_approval_default;
           if (Array.isArray(patch.disabled_modules)) {
             mockDisabledModules.clear();
             for (const m of patch.disabled_modules as unknown[]) {

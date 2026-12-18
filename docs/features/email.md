@@ -23,7 +23,7 @@ Attachments are downloaded to `/Users/{user_id}/inbox/`. A mail held for your ap
 
 Emails from untrusted senders require explicit user confirmation before processing. This applies to:
 
-- Plus-addressed emails (`bot+user_id@domain`) from senders not in the user's trusted list
+- Plus-addressed emails (`bot+user_id@domain`) from senders not in the user's trusted list, unless the user [answers people they don't know](#answering-people-you-dont-know)
 - Emails whose `From:` names one of the user's own addresses, when `confirm_sender_match` is `"verify"` (and the message did not authenticate) or `"gate"` (default: `"off"`, never)
 - Replies on an email thread whose `From:` is not one of the thread's people, or, on a thread sent before rooms were created at the send, not one of the addresses the bot wrote to
 - Mail from an address with enough [injection flags](#flagged-senders), even when a pattern in the trust list matches it or the sender is one of the thread's people
@@ -130,9 +130,11 @@ One list, two meanings. `trusted_email_senders` decides both that this person's 
 
 That is a deliberate trade — the alternative is two lists that drift apart — but it has one consequence worth knowing: every entry written before the outbound gate shipped was made under the narrower inbound-only meaning, and those entries now carry the wider one. Read your list once (`!trust` with no argument prints it) if that matters to you.
 
-A catch-all pattern (`*`, `*@*`) therefore turns the `untrusted` outbound policy off entirely. It is logged when it happens, but narrow the pattern rather than relying on the log.
+A catch-all pattern (`*`, `*@*`) therefore turns the `untrusted` outbound policy off entirely, and the inbound gate with it. It used to be the only way for one user to have mail go out without approval. It is not the way now: where the install's floor is `off`, choose "Don't approve outgoing mail" under [your own policy](#choosing-your-own-policy) instead, which leaves the inbound gate as it was. A user can choose any level at or above the floor, and the floor is `untrusted` by default, so on most installs the operator first sets `[email] outbound_approval_floor = "off"` (and `outbound_approval_default` to keep everyone else held). A catch-all is logged the first time a send checks it, and `istota doctor` warns (`email.catch_all_trust`) with a count of users who have one. Narrow the pattern rather than relying on either.
 
-Trust decides whose mail gets an answer and whether that answer waits for approval. It does not decide what the bot can reach for that person: see [what someone else's mail can reach](#what-someone-elses-mail-can-reach). Anything the bot can read on such a turn, including your `USER.md`, the sender can ask for, and the reply goes to everyone on the thread. Trust senders sparingly, and prefer narrow patterns over a domain or a catch-all.
+A catch-all was also the only way to have a stranger's first mail answered without your `yes`. That is now a setting of its own, [answering people you don't know](#answering-people-you-dont-know), which changes nothing outbound and keeps the checks a catch-all skips.
+
+Trust decides whose mail gets an answer and whether that answer waits for approval. It does not decide what the bot can reach for that person: see [what someone else's mail can reach](#what-someone-elses-mail-can-reach). Anything the bot can read on such a turn, including your `USER.md` when it loads, the sender can ask for, and the reply goes to everyone on the thread. Trust senders sparingly, and prefer narrow patterns over a domain or a catch-all.
 
 Trusted senders are configured at two levels:
 
@@ -151,7 +153,7 @@ Runtime trusted senders are stored in the database and checked alongside config-
 
 Mail you did not write runs as you, on a short list of tools. That applies to a correspondent on an email thread, another Istota user on your thread, a held mail you approved, and any retry or subtask of those turns. Approving a held mail, or a question the bot parked about one, says the mail may be answered. It does not widen what the turn can reach.
 
-- **What loads.** Your `USER.md`, your overlays for the skills the turn can use, and the thread room's own notes (its `CHANNEL.md` and memory folder). The sender can ask about anything here, so keep private notes about a correspondent out of that thread's room. Dated memories, recalled memories, remembered facts, playbooks, pinned files and group notebooks do not, because the sender's mail would be the search and the reply would carry the result. Recall has no setting, and is off the same way on a guest's turn in other shared rooms.
+- **What loads.** The thread room's own notes (its `CHANNEL.md` and memory folder), and your `USER.md` and your overlays for the skills the turn can use unless [your profile is left out](#your-profile-on-correspondents-turns). The sender can ask about anything here, so keep private notes about a correspondent out of that thread's room. Dated memories, recalled memories, remembered facts, playbooks, pinned files and group notebooks do not, because the sender's mail would be the search and the reply would carry the result. Recall has no setting, and is off the same way on a guest's turn in other shared rooms.
 - **What it can use.** By default `email`, `skills`, `transcribe`, `whisper` and `markets`: the reply, the mail's own attachments, and public market data. On this turn `email` makes only the reply (`email output`). Every other verb, including reading the mailbox and sending elsewhere, answers `not_owner_turn`.
 - **What it cannot do.** Your workspace is not mounted, so the turn cannot read your files or write `CRON.md`, `HEARTBEAT.md`, `TASKS.md`, `USER.md` or an overlay. No other skill, web search, web fetch or stored credential is there, and a skill added later starts out of reach. Writes it queues for after the task are dropped, except the reply, alerts to you, a [sender flag](#flagged-senders) and, when `calendar` is allowed, Istota calendar events.
 - **What stays open.** The turn can still write the thread room's `CHANNEL.md`, as a guest's turn can in its room. Your own later turns on that thread see the file fenced as room notes, so a correspondent can plant text there.
@@ -166,6 +168,29 @@ An admin can widen the list for one user, by skill name, plus `web` for the nati
 `[users.X] correspondent_scopes` in `config.toml` seeds only a user with no profile row. For an existing user it is ignored with a warning, so use one of the three above. A user cannot change their own list. `files`, `memory`, `recall`, `memory_search` and `developer` are refused everywhere. Whoever sends the mail can ask for anything you add, writes included, so share a calendar with the bot read-only unless it should take writes. Whether a CalDAV write by the bot makes Nextcloud mail the attendees itself, past the outbound gate, has not been checked.
 
 Two limits depend on the deployment. On a shape with no sandbox, such as `istota serve` on macOS, the workspace stays mounted and the limit is the prompt, the skill proxy and the environment only, so a shell command can still write `CRON.md`; `istota doctor` warns. With `[security] skill_proxy_enabled = false` the skill CLIs do not learn who wrote the turn or what is withheld, so the `email` refusal does not apply; keep the proxy on, as the sandbox requires.
+
+### Answering people you don't know
+
+By default the first mail a stranger sends to your Istota address (`bot+user_id@domain`) waits for your `yes`. In Settings, Preferences, Mail from other people, "Mail from people you don't know" changes that. With "Answer without asking", such a mail opens a thread room and runs at once as a correspondent's turn, with the reach [described above](#what-someone-elses-mail-can-reach).
+
+It covers a first mail to the plus-address only: no trusted sender, no thread. These are still held or filed whatever you choose:
+
+- Mail whose `From:` is one of your own addresses, which keeps its [`confirm_sender_match`](#confirm_sender_match) gate.
+- Mail from a [flagged sender](#flagged-senders).
+- Mail over your volume limit, and mail from a quiet sender, which are filed before the gate.
+- Someone who is not one of a thread's people writing on that thread, Cc'd or replying. They still need your `yes`.
+
+A calendar invitation in such a mail is not added to your invitations, as it would not be for a held mail. It changes nothing outbound. The reply follows [your Sending mail setting](#choosing-your-own-policy): under "Approve mail to untrusted recipients" or "Approve all outgoing mail" it waits for your approval, since the stranger is not trusted, and under "Don't approve outgoing mail" it goes out. Answering a stranger never adds them to your trusted list.
+
+The first entry in the list follows `[email] answer_unknown_senders_default` (false unless the operator sets it) and names what that is. An admin can set the value in the admin user editor, with `istota user ensure --answer-unknown-senders on|off` (`""` clears it), or in a settings plan. Each mail answered this way is marked in the mail ledger (`answered_unknown`), and the log has one line, `answered unknown sender user=<id> task=<id>`, with no address.
+
+`istota doctor` warns (`email.answer_unknown_senders_auth`) with a count of users who answer unknown senders while `[email] authserv_id` is unset. Without it [sender flags](#flagged-senders) never count, so a stranger whose mail keeps trying to steer the bot is never held.
+
+#### Your profile on correspondents' turns
+
+"Your profile on correspondents' turns", on the same card, decides whether your `USER.md` and your skill overlays load when Istota answers mail someone else wrote. It applies to every correspondent's turn: trusted senders, people on a thread and strangers alike. "Leave my profile out" runs those turns with neither; the thread room's own notes still load.
+
+Left on its default, it follows the setting above: your profile is left out while you answer people you don't know, and included otherwise, so turning on answering does not change the turns you already had without saying so on the card. A thread that answering a stranger started keeps your profile out after you turn answering off, unless you choose "Include my profile". Choose "Include my profile" or "Leave my profile out" to fix it either way. An admin can set it with `istota user ensure --correspondent-user-md on|off` (`""` clears it), in the admin user editor or in a settings plan.
 
 ### Suspicious email alerts
 
@@ -224,9 +249,24 @@ Three policies, ordered `off < untrusted < all`:
 | `untrusted` | every recipient is trusted: one of your own addresses, a `trusted_email_senders` pattern, or an address you trusted at runtime |
 | `all` | every recipient is one of your own addresses |
 
-The operator sets a floor in `[email] outbound_approval_floor` (default `untrusted`). A user may tighten past it and never loosen below it, and a user who has never set their own policy follows the floor — so raising the floor reaches everyone.
+The operator sets two values in `[email]`:
 
-A user's own policy is set with `istota user ensure --outbound-approval <policy>`, or cleared back to following the floor with `--outbound-approval ""`. The `[users.X] outbound_approval` key in `config.toml` seeds the value **only for a user with no profile row yet**; on any instance that has already started once the DB row wins, so editing the TOML for an existing user does nothing. That is the general rule for per-user fields, and it is the one that bites here — use the CLI.
+- `outbound_approval_floor` (default `untrusted`) is the minimum. No user can choose a level below it, and a stored value below it counts as the floor. Raising the floor reaches everyone.
+- `outbound_approval_default` (default empty, which means the floor) is the level a user runs until they choose their own. It may sit above the floor and never below it. A value below the floor, or not one of the three levels, fails the config load.
+
+So an operator can start everyone on `untrusted` and still let a user choose `off`, by setting the floor to `off` and the default to `untrusted`.
+
+#### Choosing your own policy
+
+A user sets their own policy in Settings, Preferences, Sending mail. The list offers only the levels at or above the floor, and its first entry follows the server's default and names the level that is:
+
+- **Don't approve outgoing mail** (`off`): mail goes to anyone without asking you first, including replies that agree to a time, a price or a commitment.
+- **Approve mail to untrusted recipients** (`untrusted`): mail to people on your trusted list goes out at once. Anything else waits for your approval.
+- **Approve all outgoing mail** (`all`): every mail to someone other than you waits for your approval.
+
+When the floor is above `off`, the card says which level the server requires. A value stored before the floor was raised still shows, as an entry you cannot pick again, and counts as the floor. A field the settings plan manages shows as managed and cannot be changed here.
+
+An admin can set the same value in the admin user editor, or with `istota user ensure --outbound-approval <policy>`, and clear it back to the default with `--outbound-approval ""`. The `[users.X] outbound_approval` key in `config.toml` seeds the value **only for a user with no profile row yet**; on any instance that has already started once the DB row wins, so editing the TOML for an existing user does nothing. That is the general rule for per-user fields.
 
 An invalid floor fails the config load rather than falling back. There is no safe value to guess: `off` would disable a gate you asked for, and `untrusted` would override an operator who deliberately wrote `off`.
 
@@ -292,7 +332,7 @@ A thread with two or more people besides the bot becomes a [shared room](shared-
 - **A note for the host.** When the host was not on a message, they get one note about it in their private chat, whatever the bot did. When they were on it, they get one only when something needs them. See [the note in your private chat](#the-note-in-your-private-chat).
 - **How it replies.** A reply goes to everyone on the latest message (its sender in To, its other recipients in Cc, without the bot's own addresses), threaded to the message that asked, through the [outbound approval gate](#the-outbound-approval-gate), which checks every recipient. A held reply is a draft, approved from the note in the host's private chat. `room post` and guest proposals do not reach an email thread: a post there is refused, and the text goes out with `email reply-all` instead.
 - **The host's own question.** When the host asks the bot something on the thread, in front of everyone on it, the answer is sent without an outbound hold. Asking there is the host's consent for the answer to reach those people. This applies only when the host's mail passed DMARC as stamped by your own MTA, which needs [`authserv_id`](#confirm_sender_match) set (a `From:` naming the host is not enough, and without `authserv_id` the verdict could be one the sender wrote); only when the mail asks rather than mentions (the bot in To, `@<name>`, or the name followed by a comma or colon, not "Zorg booked the table"); only to the task that mail created; and only while the reply goes to exactly the people that mail went to. A forged or unauthenticated mail, a scheduled job, a subtask, or a thread that gained a recipient since the question are all gated as before. The bot runs at the host's full reach on that turn, and whatever it puts in the answer reaches everyone on the thread.
-- **Correspondents run as the host, on a short list.** There is no guest mode on an email thread. The host's own mail runs at their full reach with their memory loaded. Anyone else's admitted mail runs as the host with `USER.md` and overlays loaded and little else: see [what someone else's mail can reach](#what-someone-elses-mail-can-reach). The mail reaches the model marked as untrusted input. The [confirmation gate](#email-confirmation-gate) decides whose mail is processed at all, and the [outbound approval gate](#the-outbound-approval-gate) holds the reply as a draft unless every recipient is trusted. The room's guest reply setting does not apply to an email thread and is not shown in its settings. See [what trusting a sender means](#what-trusting-a-sender-means) for what this makes of a trusted sender.
+- **Correspondents run as the host, on a short list.** There is no guest mode on an email thread. The host's own mail runs at their full reach with their memory loaded. Anyone else's admitted mail runs as the host with `USER.md` and overlays loaded (unless [you leave them out](#your-profile-on-correspondents-turns)) and little else: see [what someone else's mail can reach](#what-someone-elses-mail-can-reach). The mail reaches the model marked as untrusted input. The [confirmation gate](#email-confirmation-gate) decides whose mail is processed at all, and the [outbound approval gate](#the-outbound-approval-gate) holds the reply as a draft unless every recipient is trusted. The room's guest reply setting does not apply to an email thread and is not shown in its settings. See [what trusting a sender means](#what-trusting-a-sender-means) for what this makes of a trusted sender.
 - **Private replies.** An email thread has no private chat of its own. What the bot has for you alone goes to your private chat on web, Talk or WhatsApp (or the notification bell when you have none). It is never mailed, either as a reply on the thread or to your own address.
 - **No reply limit.** On other shared rooms the bot stops answering guests after three of its own replies with no member speaking. An email thread has no such limit. A mail loop is bounded by the [volume limits](#volume-limits), which count every message from a sender.
 - **Newcomers.** Anyone newly copied on the thread narrows what the bot draws on to the conversation since they joined.
@@ -388,6 +428,7 @@ smtp_port = 587
 poll_folder = "INBOX"
 bot_email = "istota@example.com"
 outbound_approval_floor = "untrusted"  # off | untrusted | all
+# outbound_approval_default = ""       # what an unset user runs; "" is the floor
 ```
 
 SMTP credentials fall back to IMAP credentials if not set.
@@ -422,7 +463,7 @@ Where the server advertises the `UIDPLUS` capability (most do, including Dovecot
 email_addresses = ["alice@example.com"]
 trusted_email_senders = ["*@company.com", "boss@other.com"]
 alerts_channel = "room789"  # Talk room for confirmations/alerts
-outbound_approval = "all"   # tighten past the operator floor; "" follows it
+outbound_approval = "all"   # at or above the operator floor; "" follows the install default
 ```
 
-As above, `outbound_approval` here is read only when the user has no profile row yet. For an existing user set it with `istota user ensure --outbound-approval`.
+As above, `outbound_approval` here is read only when the user has no profile row yet. For an existing user it is set in Settings, Preferences, Sending mail, or by an admin with `istota user ensure --outbound-approval`.

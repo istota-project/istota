@@ -1164,6 +1164,20 @@ class TestInboundInvitations:
         assert len(created) == 1 and len(queued) == 1
         assert _invitations(config) == []
 
+    def test_a_request_answered_without_asking_is_not_recorded(self, config):
+        """Answering unknown senders runs the stranger's mail without a hold,
+        and still records no invitation, as held mail never did."""
+        config.users[OWNER].answer_unknown_senders = "on"
+        stranger = "stranger@elsewhere.example.org"
+        uid, created, queued = _poll(config, sender=stranger, to=("istota+carol@example.org",),
+                                     parts=[_request_ics(organizer=stranger)],
+                                     auth=_pass("elsewhere.example.org"))
+        assert len(created) == 1 and queued == []
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT answered_unknown FROM processed_emails"
+                                " WHERE email_id = ?", (uid,)).fetchone()[0] == 1
+        assert _invitations(config) == []
+
     def test_an_unauthenticated_request_is_not_recorded(self, config):
         _poll(config, sender=CORRESPONDENT, to=("istota+carol@example.org",),
               parts=[_request_ics()], auth=_fail("example.com"))

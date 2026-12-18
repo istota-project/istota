@@ -2105,6 +2105,9 @@ def user_ensure_updates(args):
         updates["routing"] = routing
     if getattr(args, "outbound_approval", None) is not None:
         updates["outbound_approval"] = args.outbound_approval
+    for name in ("answer_unknown_senders", "correspondent_user_md"):
+        if getattr(args, name, None) is not None:
+            updates[name] = getattr(args, name)
     if getattr(args, "external_turn_display", None) is not None:
         updates["external_turn_display"] = args.external_turn_display
     if getattr(args, "default_briefings", None) is not None:
@@ -2246,6 +2249,10 @@ def cmd_user_ensure(args):
         print(f"  default_room: {profile.default_room}")
     if profile.outbound_approval:
         print(f"  outbound_approval: {profile.outbound_approval}")
+    if profile.answer_unknown_senders:
+        print(f"  answer_unknown_senders: {profile.answer_unknown_senders}")
+    if profile.correspondent_user_md:
+        print(f"  correspondent_user_md: {profile.correspondent_user_md}")
     if profile.external_turn_display and profile.external_turn_display != "collapsed":
         print(f"  external_turn_display: {profile.external_turn_display}")
     if not profile.default_briefings:
@@ -2310,6 +2317,8 @@ def cmd_user_show(args):
         "default_destination": profile.default_destination,
         "default_room": profile.default_room,
         "outbound_approval": profile.outbound_approval,
+        "answer_unknown_senders": profile.answer_unknown_senders,
+        "correspondent_user_md": profile.correspondent_user_md,
         "external_turn_display": profile.external_turn_display,
         "default_briefings": profile.default_briefings,
         "briefing_email_html": profile.briefing_email_html,
@@ -5390,9 +5399,30 @@ def add_user_ensure_arguments(user_ensure_parser):
             "Outbound email approval policy for this user: 'off' (send "
             "everything), 'untrusted' (hold unless every recipient is trusted), "
             "or 'all' (hold unless every recipient is one of their own "
-            "addresses). Pass '' to follow the operator's "
-            "[email] outbound_approval_floor, which is the default. The floor "
-            "is a minimum — a value weaker than it has no effect."
+            "addresses). Pass '' to follow the install default, "
+            "[email] outbound_approval_default (the floor when that is unset). "
+            "[email] outbound_approval_floor is a minimum: a value weaker than "
+            "it has no effect."
+        ),
+    )
+    user_ensure_parser.add_argument(
+        "--answer-unknown-senders",
+        metavar="on|off",
+        help=(
+            "Whether the first mail a sender with no trust and no thread sends "
+            "to this user's plus address is answered without asking them. Mail "
+            "claiming to be from the user, from a flagged sender or over the "
+            "volume limit is still held. Pass '' to follow "
+            "[email] answer_unknown_senders_default."
+        ),
+    )
+    user_ensure_parser.add_argument(
+        "--correspondent-user-md",
+        metavar="on|off",
+        help=(
+            "Whether this user's USER.md and per-skill notes load when Istota "
+            "answers someone else's mail. Pass '' for the default: on, unless "
+            "unknown senders are answered for this user."
         ),
     )
     user_ensure_parser.add_argument(
