@@ -661,10 +661,12 @@ def _process_deferred_sent_emails(
     here to record outbound emails for emissary thread matching.
 
     An entry naming an ``own_send_address`` (the one address the user named
-    for a fresh send) grants it on the thread room the send landed in, after
-    `thread_grants.verified_own_send` has worked it out again from the task
-    row: the file is the task's, so its claim is never the authority. A grant
-    that fails is logged and costs nothing else.
+    for a fresh send) grants it on the thread room the send minted, only when
+    `thread_grants.verified_own_send` finds the send seam's own record of that
+    send for this task and Message-ID, the room bound to that Message-ID, and
+    the same address worked out again from the task row: the file is the
+    task's, so its claim is never the authority. A grant that fails is logged
+    and costs nothing else.
 
     Returns count of sent emails recorded.
     """
@@ -732,6 +734,8 @@ def _process_deferred_sent_emails(
             try:
                 address = thread_grants.verified_own_send(
                     conn, config, task, claimed=claimed, recipients=[*to, *cc],
+                    message_id=message_id, in_reply_to=in_reply_to,
+                    references=references, room=room,
                 )
                 if address is not None:
                     thread_grants.grant(

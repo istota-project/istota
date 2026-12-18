@@ -25,6 +25,7 @@ from istota.scheduler_deferred import (
     _purge_deferred_files_for_retry,
 )
 from istota.skills.email import cmd_send
+from istota.transport.email import threads
 
 HOST = "carol"
 HOST_ADDR = "carol@test.com"
@@ -33,6 +34,7 @@ VENDOR = "vendor@supplier.example"
 OTHER = "other@elsewhere.example"
 TRUSTED = "pat@partner.example"
 SENT = "<sent-own-1@test.com>"
+OTHER_ROOT = "<thread-a-root@test.com>"
 
 
 @pytest.fixture
@@ -126,6 +128,12 @@ def _room(config, ref=SENT):
 def _entries(deferred, task):
     path = deferred / f"task_{task.id}_sent_emails.json"
     return json.loads(path.read_text()) if path.exists() else []
+
+
+def _write_entries(deferred, task, entries):
+    """The task wrote its own sent-mail file, which it may do with no send."""
+    path = deferred / f"task_{task.id}_sent_emails.json"
+    path.write_text(json.dumps(entries))
 
 
 class TestTheNamedAddress:
@@ -275,6 +283,85 @@ class TestNothingIsGranted:
             "subject": "Report", "own_send_address": VENDOR,
         }]))
         _process_deferred_sent_emails(config, _finish(config, task), deferred)
+        assert _room(config) is not None
+        assert _grants(config) == []
+
+
+class TestTheReplayGrantsOnlyWhatTheSendRecorded:
+    """The deferred entry is the task's own file. A grant needs `deliver`'s
+    host-side record of a fresh send that cleared that address, and lands only
+    on the room minted for that send's Message-ID."""
+
+    def test_a_forged_entry_onto_an_existing_thread_grants_nothing(self, config, deferred):
+        with db.get_db(config.db_path) as conn:
+            room_a = threads.register_sent_thread(
+                conn, config, user_id=HOST, message_id=OTHER_ROOT,
+                to=["alice@a.example"], subject="Thread A", body="x",
+            )
+        assert room_a is not None
+        task = _web_task(config, f"Email {VENDOR} and ask if Thursday works.")
+        # No send at all: the task writes a reply onto thread A.
+        _write_entries(deferred, task, [{
+            "message_id": "<forged@test.com>", "to_addr": VENDOR, "to": [VENDOR],
+            "cc": [], "in_reply_to": OTHER_ROOT, "references": OTHER_ROOT,
+            "subject": "Re: Thread A", "own_send_address": VENDOR,
+        }])
+
+        _process_deferred_sent_emails(config, _finish(config, task), deferred)
+
+        assert _grants(config) == []
+
+    def test_a_message_id_no_send_recorded_grants_nothing(self, config, deferred):
+        task = _web_task(config, f"Email {VENDOR} and ask if Thursday works.")
+        _write_entries(deferred, task, [{
+            "message_id": "<never-sent@test.com>", "to_addr": VENDOR, "to": [VENDOR],
+            "cc": [], "subject": "Thursday", "own_send_address": VENDOR,
+        }])
+
+        _process_deferred_sent_emails(config, _finish(config, task), deferred)
+
+        assert _room(config, "<never-sent@test.com>") is not None
+        assert _grants(config) == []
+
+    def test_a_real_send_replayed_onto_another_thread_grants_nothing(
+        self, config, deferred, monkeypatch,
+    ):
+        with db.get_db(config.db_path) as conn:
+            room_a = threads.register_sent_thread(
+                conn, config, user_id=HOST, message_id=OTHER_ROOT,
+                to=["alice@a.example"], subject="Thread A", body="x",
+            )
+        task = _web_task(config, f"Email {VENDOR} and ask if Thursday works.")
+        _env(monkeypatch, task, deferred)
+        result, _ = _send(VENDOR)
+        assert result["status"] == "ok"
+        # The task rewrote its own file so the real send threads onto thread A.
+        (entry,) = _entries(deferred, task)
+        entry.update(in_reply_to=OTHER_ROOT, references=OTHER_ROOT)
+        _write_entries(deferred, task, [entry])
+
+        _process_deferred_sent_emails(config, _finish(config, task), deferred)
+
+        assert room_a.token not in {g["thread_key"] for g in _grants(config)}
+        assert _grants(config) == []
+
+    def test_a_send_made_while_the_policy_was_off_grants_nothing(
+        self, config, deferred, monkeypatch,
+    ):
+        config.email.outbound_approval_floor = "off"
+        task = _web_task(config, f"Email {VENDOR} and ask if Thursday works.")
+        _env(monkeypatch, task, deferred)
+        result, _ = _send(VENDOR)
+        assert result["status"] == "ok"
+        (entry,) = _entries(deferred, task)
+        assert "own_send_address" not in entry
+        # The task claims the address afterwards, and the user moves up a level.
+        entry["own_send_address"] = VENDOR
+        _write_entries(deferred, task, [entry])
+        config.email.outbound_approval_floor = "outside_threads"
+
+        _process_deferred_sent_emails(config, _finish(config, task), deferred)
+
         assert _room(config) is not None
         assert _grants(config) == []
 

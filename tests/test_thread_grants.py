@@ -215,6 +215,18 @@ class TestTheTable:
             assert _row(conn) is not None
 
 
+class TestOwnSendRecords:
+    def test_old_records_are_pruned_and_recent_ones_kept(self, conn):
+        now = datetime.now(timezone.utc)
+        thread_grants.record_own_send(conn, user_id="alice", task_id=1, message_id="<old@x>",
+                                      address="v@x.example", now=now - timedelta(days=8))
+        thread_grants.record_own_send(conn, user_id="alice", task_id=2, message_id="<new@x>",
+                                      address="v@x.example", now=now)
+        assert thread_grants.prune_own_sends(conn, now=now) == 1
+        rows = conn.execute("SELECT message_id FROM email_own_sends").fetchall()
+        assert [r["message_id"] for r in rows] == ["<new@x>"]
+
+
 class TestTheConfigKey:
     def test_the_default_is_thirty_days(self, tmp_path):
         path = tmp_path / "config.toml"

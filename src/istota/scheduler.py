@@ -104,7 +104,7 @@ def _warn_once(key: str, message: str) -> None:
     logger.warning("%s", message)
 
 from istota import confirmations, db
-from istota.mail import sender_flags
+from istota.mail import sender_flags, thread_grants
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
 from .brain import (
@@ -9505,6 +9505,9 @@ def run_cleanup_checks(config: Config) -> None:
         flag_rows = sender_flags.prune(conn, sched.email_sender_flag_window_days)
         if flag_rows > 0:
             logger.info(f"Pruned {flag_rows} email sender flag(s)")
+        own_sends = thread_grants.prune_own_sends(conn)
+        if own_sends > 0:
+            logger.info(f"Pruned {own_sends} own_send record(s)")
 
         # 4b. Age out the per-message deletion ledger. It exists only to tell a
         # live client what vanished; one further behind than this reloaded from

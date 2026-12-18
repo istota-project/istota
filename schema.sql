@@ -810,6 +810,20 @@ CREATE TABLE IF NOT EXISTS email_thread_grants (
 CREATE INDEX IF NOT EXISTS idx_email_thread_grants_thread
     ON email_thread_grants (user_id, thread_key);
 
+-- A fresh send that cleared the one address the user named (`own_send`),
+-- written host-side by the send seam once the mail has gone. The sent-mail
+-- replay grants `own_send` only on what a row here names, since the deferred
+-- file it reads is the task's own (mail/thread_grants.py).
+CREATE TABLE IF NOT EXISTS email_own_sends (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    task_id INTEGER NOT NULL,
+    message_id TEXT NOT NULL,
+    address TEXT NOT NULL,          -- folded addr-spec
+    sent_at TEXT NOT NULL,          -- ISO-Z
+    UNIQUE (task_id, message_id)
+);
+
 -- Sent emails (outbound email tracking for emissary thread matching)
 CREATE TABLE IF NOT EXISTS sent_emails (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

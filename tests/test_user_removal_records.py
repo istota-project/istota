@@ -109,12 +109,15 @@ def test_the_small_per_user_tables_go_into_the_archive(config):
         for user in ("alice", "bob"):
             thread_grants.grant(conn, user_id=user, thread_key="rm_thread", task_id=None,
                                 address="vendor@example.com", source="draft_release")
+        thread_grants.record_own_send(conn, user_id="alice", task_id=9,
+                                      message_id="<m@example.com>", address="vendor@example.com")
 
     report = removal_archive.remove_user(config, "alice")
 
     with db.get_db(config.db_path) as conn:
         for table in ("trusted_email_senders", "email_sender_flags", "workspace_pins",
-                      "heartbeat_state", "reminder_state", "email_thread_grants"):
+                      "heartbeat_state", "reminder_state", "email_thread_grants",
+                      "email_own_sends"):
             left = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = 'alice'").fetchone()[0]
             assert left == 0, table
             assert len(_archived(report.archive, table)) == 1, table

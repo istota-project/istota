@@ -138,24 +138,89 @@ def _users_words(text: str) -> str:
 
 def verified_own_send(
     conn: sqlite3.Connection, config: Config, task, *, claimed: object, recipients,
+    message_id: str, in_reply_to: str | None, references: str | None, room,
 ) -> str | None:
     """The address a sent-mail record's ``own_send_address`` may be granted, or None.
 
-    ``claimed`` and ``recipients`` come off a file the task wrote, so neither
-    is believed: the address is worked out again from the task row and must
-    equal the claim and be among the mail's recipients. A disagreement is a
-    WARNING naming the task, never the addresses.
+    Every argument but ``task`` comes off a file the task wrote, or from what
+    that file named, so none is believed. The address must be the one the
+    send seam recorded host-side for this task and ``message_id``
+    (:func:`record_own_send`), which it does only for a fresh send it cleared
+    under ``outside_threads``; worked out again from the task row, it must
+    still equal the claim and be among the recipients. ``room`` must be the
+    one minted for ``message_id`` itself, with no threading headers: a fresh
+    send starts its own thread, and an entry naming another thread's ids would
+    land the grant there. A disagreement is a WARNING naming the task, never
+    the addresses.
     """
+    from istota.mail.ownership import parse_message_ids
+
     claimed_key = address_key(claimed) if isinstance(claimed, str) else None
+    recorded = _recorded_own_send(
+        conn, user_id=task.user_id, task_id=task.id, message_id=message_id,
+    )
+    fresh = (
+        not in_reply_to and not references and room is not None
+        and parse_message_ids(message_id) == [room.ref]
+    )
     expected = own_send_address(conn, config, task)
     sent_to = {address_key(r) for r in recipients if isinstance(r, str)}
-    if claimed_key is None or expected != claimed_key or expected not in sent_to:
+    if (
+        claimed_key is None or not fresh or recorded is None
+        or expected != claimed_key or recorded != claimed_key or expected not in sent_to
+    ):
         logger.warning(
-            "Task %s: the sent mail's own_send address does not match the task's "
-            "own words; no grant written", task.id,
+            "Task %s: the sent mail's own_send address is not one this task's "
+            "send recorded on a thread of its own; no grant written", task.id,
         )
         return None
     return expected
+
+
+def record_own_send(
+    conn: sqlite3.Connection, *, user_id: str, task_id: int, message_id: str,
+    address: str, now: datetime | None = None,
+) -> None:
+    """Record that a fresh send for ``task_id`` went out as ``message_id`` and
+    cleared ``address`` as the one the user named.
+
+    Written by the send seam, host-side, once the mail has gone: the proof
+    :func:`verified_own_send` asks for, since the sent-mail file the replay
+    reads is the task's own.
+    """
+    key = address_key(address)
+    if key is None or not message_id:
+        raise ValueError("an own_send record needs an address and a Message-ID")
+    conn.execute(
+        "INSERT OR IGNORE INTO email_own_sends "
+        "(user_id, task_id, message_id, address, sent_at) VALUES (?, ?, ?, ?, ?)",
+        (user_id, task_id, message_id, key, _stamp(now)),
+    )
+
+
+def _recorded_own_send(
+    conn: sqlite3.Connection, *, user_id: str, task_id: int, message_id: object,
+) -> str | None:
+    if not isinstance(message_id, str) or not message_id:
+        return None
+    row = conn.execute(
+        "SELECT address FROM email_own_sends "
+        "WHERE user_id = ? AND task_id = ? AND message_id = ?",
+        (user_id, task_id, message_id),
+    ).fetchone()
+    return row["address"] if row is not None else None
+
+
+#: A record is read by the replay minutes after the send, a confirmed re-run
+#: included; past this it can only be a task that never replayed.
+OWN_SEND_RETENTION_DAYS = 7
+
+
+def prune_own_sends(conn: sqlite3.Connection, *, now: datetime | None = None) -> int:
+    """Delete own_send records older than :data:`OWN_SEND_RETENTION_DAYS`."""
+    cutoff = _stamp((now or datetime.now(timezone.utc)) - timedelta(days=OWN_SEND_RETENTION_DAYS))
+    cursor = conn.execute("DELETE FROM email_own_sends WHERE sent_at < ?", (cutoff,))
+    return cursor.rowcount
 
 
 def _users_own_text(conn: sqlite3.Connection, config: Config, task) -> str | None:

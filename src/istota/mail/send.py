@@ -250,8 +250,10 @@ def deliver(
     ``fresh_send`` is set by the email skill's ``send`` verb alone. Under
     ``outside_threads``, for a ``user`` mail with a ``task_id``, the gate then
     also clears the one untrusted address the user named in their own words
-    (`thread_grants.own_send_address`), and ``Sent.own_send_address`` names it
-    when it was a recipient, for the caller's record of the send.
+    (`thread_grants.own_send_address`). When it was a recipient of a mail with
+    no threading headers, the send is recorded against the task and the
+    Message-ID (:func:`_record_own_send`) and ``Sent.own_send_address`` names
+    it, for the caller's record of the send.
 
     A backend's exception propagates unchanged.
     """
@@ -283,9 +285,43 @@ def deliver(
     sent = backend(config, sender, mail)
     if thread_key:
         _touch_grants(config, user_id=user_id, thread_key=thread_key, mail=mail)
-    if own_send is not None and own_send in _recipient_keys(mail):
+    if (
+        own_send is not None and own_send in _recipient_keys(mail)
+        and not mail.in_reply_to and not mail.references
+        and _record_own_send(config, user_id=user_id, task_id=task_id,
+                             message_id=sent.message_id, address=own_send)
+    ):
         sent = replace(sent, own_send_address=own_send)
     return sent
+
+
+def _record_own_send(
+    config: "Config", *, user_id: str, task_id: int, message_id: str, address: str,
+) -> bool:
+    """Record that this fresh send cleared ``address`` as the one the user named.
+
+    The sent-mail replay grants `own_send` only on this record
+    (`thread_grants.verified_own_send`), never on the task's own file. The
+    mail has gone, so nothing here may raise: a record that could not be
+    written is False, and the send then claims no address, which fails toward
+    a hold on the reply.
+    """
+    from istota import db
+    from istota.mail import thread_grants
+
+    try:
+        with db.get_db(config.db_path) as conn:
+            thread_grants.record_own_send(
+                conn, user_id=user_id, task_id=task_id, message_id=message_id,
+                address=address,
+            )
+        return True
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning(
+            "mail.send: sent for user %s, but could not record the named "
+            "recipient (%s); no thread grant will follow", user_id, type(e).__name__,
+        )
+        return False
 
 
 def _recipient_keys(mail: OutboundMail) -> set[str]:

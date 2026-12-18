@@ -3369,8 +3369,9 @@ def _record_sent_email_direct(
     DB problem must not turn a delivered send into a failed task.
 
     ``own_send_address`` grants as the deferred replay does
-    (`scheduler_deferred._process_deferred_sent_emails`), re-checked from the
-    task row (`thread_grants.verified_own_send`).
+    (`scheduler_deferred._process_deferred_sent_emails`), only on the send
+    seam's record of this send and re-checked from the task row
+    (`thread_grants.verified_own_send`).
     """
     db_path = os.environ.get("ISTOTA_DB_PATH", "")
     # An absent file is a misconfigured path, not an empty DB — connecting
@@ -3434,7 +3435,8 @@ def _record_sent_email_direct(
 
                 address = thread_grants.verified_own_send(
                     conn, app_config, task, claimed=own_send_address,
-                    recipients=[*sent_to, *(cc or [])],
+                    recipients=[*sent_to, *(cc or [])], message_id=message_id,
+                    in_reply_to=in_reply_to, references=references, room=room,
                 )
                 if address is not None:
                     thread_grants.grant(
@@ -3460,7 +3462,8 @@ def _write_deferred_sent_email(
 
     ``own_send_address`` is the recipient the gate cleared as the one address
     the user named (`mail.send.Sent`). It is a claim: the replay grants it on
-    the thread only after working it out again from the task row.
+    the thread only on the send seam's own record of the send, and after
+    working it out again from the task row.
 
     Prefers the deferred file (the only route out of the sandbox, where the
     framework DB is read-only) and falls back to a direct DB write when no
