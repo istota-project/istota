@@ -990,7 +990,9 @@ def _record_provenance(
         )
     if room is None:
         return
-    recipients = [*draft.to_addrs, *draft.cc_addrs, *draft.bcc_addrs]
+    # To and Cc only: every approval surface shows Bcc as a count, so the
+    # approver never saw a Bcc address and approved no grant for it.
+    recipients = [*draft.to_addrs, *draft.cc_addrs]
     for address in thread_grants.grantable(config, draft.user_id, recipients):
         thread_grants.grant(
             conn, user_id=draft.user_id, thread_key=room.token, address=address,

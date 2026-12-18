@@ -430,7 +430,9 @@ class TestReleaseGrants:
     (`draft_release`), under every policy, since the approval is the same
     human act whatever the policy is."""
 
-    def test_every_recipient_is_granted_on_the_thread(self, conn, config):
+    def test_to_and_cc_are_granted_on_the_thread_and_bcc_is_not(self, conn, config):
+        """The approval surfaces show Bcc only as a count, so the approver
+        never saw the address a grant would name."""
         task_id = db.create_task(conn, prompt="p", user_id="alice", source_type="web")
         draft_id = _hold(conn, task_id=task_id, to_addrs=["Stranger <Stranger@Example.invalid>"],
                          cc_addrs=["cc@x.invalid"], bcc_addrs=["bcc@x.invalid"])
@@ -442,7 +444,7 @@ class TestReleaseGrants:
         assert _grants(conn) == [
             {"thread_key": token, "address": address, "source": "draft_release",
              "task_id": task_id, "last_used_at": None, "revoked_at": None}
-            for address in ("bcc@x.invalid", "cc@x.invalid", "stranger@example.invalid")
+            for address in ("cc@x.invalid", "stranger@example.invalid")
         ]
 
     def test_a_released_fresh_send_grants_on_the_room_it_mints(self, conn, config):
