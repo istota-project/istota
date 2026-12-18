@@ -287,6 +287,32 @@ function checked(view: ReturnType<typeof within>, name: string) {
   return accessOption(view, name).getAttribute('aria-checked') === 'true';
 }
 
+it('the text an approval covers says how the job answers mail', async () => {
+  const precheck = 'istota-skill email watch --account gmail';
+  show(subject({ job: { ...job, precheck, mail_posture_effective: 'correspondent' } }));
+  const view = await card();
+  await fireEvent.click(accessOption(view, 'Full access'));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(/Answers mail as a correspondent: no memory/)).toBeInTheDocument();
+});
+
+it('an explicit owner on a job that would answer as a correspondent says so', async () => {
+  const precheck = 'istota-skill email watch --account gmail';
+  const owner = {
+    ...job,
+    precheck,
+    mail_posture: 'owner',
+    mail_posture_effective: 'owner',
+    mail_posture_default: 'correspondent',
+  };
+  show(subject({ job: owner }));
+  const view = await card();
+  await fireEvent.click(accessOption(view, 'Full access'));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(/full context loaded, including your memory/)).toBeInTheDocument();
+  expect(dialog.queryByText(/as a correspondent/)).toBeNull();
+});
+
 it('the text an approval covers includes the precheck', async () => {
   const precheck = "istota-skill email watch --account gmail --to 'flat+*@example.com'";
   show(subject({ job: { ...job, precheck } }));

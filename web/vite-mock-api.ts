@@ -7014,6 +7014,10 @@ function mockJobText(digest: string, prompt: string, sendMail: 'held' | 'policy'
     publish_shared_kv_trusted: false,
     send_mail: sendMail,
     mail_approved: false,
+    precheck: '',
+    mail_posture: '' as '' | 'correspondent' | 'owner',
+    mail_posture_effective: 'owner' as 'correspondent' | 'owner',
+    mail_posture_default: 'owner' as 'correspondent' | 'owner',
   };
 }
 const mockNetwork = {
@@ -7070,11 +7074,16 @@ const mockNetwork = {
       hosts: [] as string[],
       skills: [] as string[],
       approvals: [] as string[],
-      job: mockJobText(
-        'c',
-        "Answer enquiries about the flat: price, viewing times, availability. Don't agree to anything else.",
-        'policy',
-      ),
+      job: {
+        ...mockJobText(
+          'c',
+          "Answer enquiries about the flat: price, viewing times, availability. Don't agree to anything else.",
+          'policy',
+        ),
+        precheck: "istota-skill email watch --account gmail --to 'enquiries+*@example.com'",
+        mail_posture_effective: 'correspondent' as const,
+        mail_posture_default: 'correspondent' as const,
+      },
       waiting_on: [] as string[],
       refused: [{ entry: 'mail', hits: 1, last_seen: '2026-10-30 07:00:00' }],
     },
@@ -7167,6 +7176,8 @@ function mockJobDefinition(fields: Record<string, unknown>) {
     egress_kept: [] as string[],
     timezone: '',
     send_mail: 'held',
+    precheck: '',
+    mail_posture: '',
     ...fields,
   };
 }
@@ -7236,6 +7247,7 @@ const mockJobs: MockJob[] = [
       target: 'web:web-carol-general',
       room: 'web-carol-general',
       send_mail: 'policy',
+      precheck: "istota-skill email watch --account gmail --to 'enquiries+*@example.com'",
     }),
     revision: 'rev-3',
     editable: true,

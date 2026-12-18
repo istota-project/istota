@@ -76,6 +76,7 @@
     publish_shared_kv_trusted: 'Publish marked trusted (1 means yes)',
     send_mail: 'Mail it sends',
     precheck: 'Precheck',
+    mail_posture: 'How it answers mail',
   };
 
   const job = $derived(subject.job);
@@ -253,6 +254,14 @@
     {/if}
     {#if job.send_mail === 'policy'}
       <p>Asks that its mail follow your Sending mail setting while it runs limited.</p>
+    {/if}
+    {#if job.mail_posture_effective === 'correspondent'}
+      <p>
+        Answers mail as a correspondent: no memory, files or notes; only the message that triggered
+        it.
+      </p>
+    {:else if job.mail_posture === 'owner' && job.mail_posture_default === 'correspondent'}
+      <p>Answers mail with your full context loaded, including your memory and files.</p>
     {/if}
   {/if}
 {/snippet}

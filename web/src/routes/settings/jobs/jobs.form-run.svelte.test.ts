@@ -709,3 +709,37 @@ describe('mail this job sends', () => {
     expect(api.createScheduledJob.mock.calls[0][0].send_mail).toBe('policy');
   });
 });
+
+describe('how it answers mail', () => {
+  const WATCH = "istota-skill email watch --account gmail --to 'flat+*@example.com'";
+
+  it('is offered only beside a precheck', async () => {
+    open(FORM, [job()]);
+    await select('Mail this job sends');
+    expect(screen.queryByRole('button', { name: selectName('How it answers mail') })).toBeNull();
+  });
+
+  it('derives by default, says what each choice means and sends only a change', async () => {
+    open(FORM, [job({ precheck: WATCH, send_mail: 'policy' })]);
+    expect(await select('How it answers mail')).toHaveTextContent('Decided by the job');
+    await pick('How it answers mail', 'With my full context');
+    expect(screen.getByText(/full context loaded, including your memory/)).toBeInTheDocument();
+    await save();
+    expect(await sent()).toEqual({ mail_posture: 'owner', revision: 'r1' });
+  });
+
+  it('going back to the derived posture sends the empty value', async () => {
+    open(FORM, [job({ precheck: WATCH, mail_posture: 'owner' })]);
+    await pick('How it answers mail', 'Decided by the job');
+    await save();
+    expect(await sent()).toEqual({ mail_posture: '', revision: 'r1' });
+  });
+
+  it('a change asks whether to keep an approval, since the digest covers it', async () => {
+    open(FORM, [job({ precheck: WATCH }, { network: network('open') })]);
+    await pick('How it answers mail', 'As a correspondent');
+    await save();
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(api.updateScheduledJob).not.toHaveBeenCalled();
+  });
+});

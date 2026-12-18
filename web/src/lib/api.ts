@@ -6622,6 +6622,12 @@ export interface NetworkJob {
   mail_approved?: boolean;
   /** CRON.md's `precheck`, run before the prompt and part of the approved text. */
   precheck?: string;
+  /** CRON.md's `mail_posture` as written: '' derives it. Part of the approved text. */
+  mail_posture?: '' | 'correspondent' | 'owner';
+  /** How the job answers mail as its text reads now. */
+  mail_posture_effective?: 'correspondent' | 'owner';
+  /** How it would with `mail_posture` unset. */
+  mail_posture_default?: 'correspondent' | 'owner';
   /** The text fields above hold characters a browser draws as nothing, spelled out as `\u{…}`. */
   hidden_characters: boolean;
 }
@@ -6659,6 +6665,10 @@ export interface ScheduledJobDefinition {
   timezone?: string;
   /** `policy` asks that a limited job's mail follow your Sending mail setting. */
   send_mail?: 'held' | 'policy';
+  /** CRON.md's `precheck`. The page shows it and does not edit it. */
+  precheck?: string;
+  /** '' derives it from the job; only meaningful beside a precheck. */
+  mail_posture?: '' | 'correspondent' | 'owner';
 }
 export interface ScheduledJob {
   /** Null while the job is in CRON.md and not yet in the table. */
@@ -6743,6 +6753,7 @@ export interface ScheduledJobFields {
   publish_shared_kv_trusted?: boolean;
   egress?: string[];
   send_mail?: 'held' | 'policy';
+  mail_posture?: '' | 'correspondent' | 'owner';
 }
 /** A refused save. `field` names the field it belongs beside, `errors` are the parser's sentences. */
 export class JobSaveError extends Error {
