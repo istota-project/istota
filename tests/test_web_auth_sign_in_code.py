@@ -17,11 +17,11 @@ from istota.webui import auth
 
 pytest.importorskip("fastapi")
 from tests import test_web_auth_routes as routes
+from tests.support import web_sign_in as page
 
 # The route fixtures, shared rather than copied.
 configured = routes.configured
 client = routes.client
-csrf = routes.csrf
 session_value = routes.session_value
 
 SECRET = "client-held-secret-0123456789abcdef"
@@ -234,13 +234,18 @@ def test_operator_code_needs_a_pending_request(db_path, identity, policy):
 
 # --- routes -----------------------------------------------------------------
 
-REQUEST = "/istota/auth/sign-in-code/request"
-REDEEM = "/istota/auth/sign-in-code"
+REQUEST = page.CODE_REQUEST
+REDEEM = page.CODE
+CODE_PAGE = "/istota/auth/sign-in-code"
 
 
 async def request_code(client, email="alice@example.com"):
-    page = await client.get("/istota/login")
-    return await client.post(REQUEST, data={"email": email, "csrf_token": csrf(page, REQUEST)})
+    return await page.request_code(client, email)
+
+
+async def redeem(client, code, token=None):
+    """Post a code as the code page does, with the token its context hands out."""
+    return await page.post(client, REDEEM, {"code": code}, token or await page.csrf(client, "sign-in-code"))
 
 
 @pytest.fixture
@@ -257,22 +262,23 @@ def emailed_code(mailbox):
     return re.search(r"^(\d{6})$", mailbox.call_args.kwargs["body"], re.M)[1]
 
 
-async def test_login_page_offers_a_code_rather_than_a_link(client):
-    page = await client.get("/istota/login")
-    assert f'action="{REQUEST}"' in page.text
-    assert "login-link" not in page.text
+async def test_the_sign_in_page_gets_a_token_for_a_code_request(client):
+    answer = (await page.context(client)).json()
+    assert answer["code_csrf"]
+    assert session_value(client)["csrf.sign-in-code-request"] == answer["code_csrf"]
 
 
 async def test_code_sign_in_end_to_end(client, configured, mailbox):
     response = await request_code(client)
     assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
-    assert 'autocomplete="one-time-code"' in response.text
+    assert response.json()["state"] == "sent"
+    routes.assert_public_headers(response)
     code = emailed_code(mailbox)
     assert code in mailbox.call_args.kwargs["subject"]
     assert "http" not in mailbox.call_args.kwargs["body"]
-    signed_in = await client.post(REDEEM, data={"code": code, "csrf_token": csrf(response, REDEEM)})
-    assert signed_in.status_code == 302 and signed_in.headers["location"] == "/istota/"
+    signed_in = await redeem(client, code)
+    assert signed_in.status_code == 200
+    assert signed_in.json() == {"state": "redirect", "bot_name": "Istota", "redirect": "/istota/"}
     session = session_value(client)
     assert session["user"]["username"] == "alice"
     assert "sign_in" not in session
@@ -286,28 +292,29 @@ async def test_the_code_does_not_work_in_another_browser(client, configured, mai
     code = emailed_code(mailbox)
     async with AsyncClient(transport=ASGITransport(app=configured.app),
                            base_url="https://example.com") as other:
-        page = await other.get("/istota/login")
-        other_form = await other.post(REQUEST, data={"email": "bob@example.com", "csrf_token": csrf(page, REQUEST)})
-        stolen = await other.post(REDEEM, data={"code": code, "csrf_token": csrf(other_form, REDEEM)})
+        await page.request_code(other, "bob@example.com")
+        stolen = await redeem(other, code)
         assert stolen.status_code == 400
         assert (await other.get("/istota/api/me")).status_code == 401
-    signed_in = await client.post(REDEEM, data={"code": code, "csrf_token": csrf(response, REDEEM)})
-    assert signed_in.status_code == 302
+    assert response.json()["state"] == "sent"
+    signed_in = await redeem(client, code)
+    assert signed_in.json()["state"] == "redirect"
 
 
 async def test_wrong_code_reprompts_and_the_fifth_ends_the_request(client, configured, mailbox):
-    response = await request_code(client)
+    await request_code(client)
     code = emailed_code(mailbox)
     wrong = "000000" if code != "000000" else "111111"
-    token = csrf(response, REDEEM)
+    token = await page.csrf(client, "sign-in-code")
     for _ in range(auth.SIGN_IN_CODE_ATTEMPTS - 1):
-        retry = await client.post(REDEEM, data={"code": wrong, "csrf_token": token})
-        assert retry.status_code == 400 and "not accepted" in retry.text
-        assert f'action="{REDEEM}"' in retry.text
-    final = await client.post(REDEEM, data={"code": wrong, "csrf_token": token})
-    assert final.status_code == 400 and "expired" in final.text
+        retry = await redeem(client, wrong, token)
+        assert retry.status_code == 400 and retry.json()["state"] == "bad"
+        assert "sign_in" in session_value(client)
+    final = await redeem(client, wrong, token)
+    assert final.status_code == 400 and final.json()["state"] == "dead"
     assert "sign_in" not in session_value(client)
-    assert (await client.post(REDEEM, data={"code": code, "csrf_token": token})).status_code == 400
+    replay = await redeem(client, code, token)
+    assert replay.status_code == 400 and replay.json()["state"] == "dead"
 
 
 async def test_request_responses_do_not_disclose_identity(client, configured, mailbox):
@@ -315,27 +322,75 @@ async def test_request_responses_do_not_disclose_identity(client, configured, ma
     unknown = await request_code(client, "unknown@example.com")
     auth.set_disabled(configured._config.db_path, "alice", True)
     disabled = await request_code(client)
-    strip = lambda response: re.sub(r'value="[^"]*"', "", response.text)  # noqa: E731
-    assert strip(known) == strip(unknown) == strip(disabled)
+    assert known.content == unknown.content == disabled.content
+    assert known.status_code == unknown.status_code == disabled.status_code == 200
     assert mailbox.call_count == 1
 
 
+@pytest.mark.parametrize("email", ["", "   ", "a" * 321])
+async def test_a_request_with_no_address_is_refused_before_any_work(client, configured, monkeypatch, email):
+    start = MagicMock()
+    monkeypatch.setattr(auth, "start_sign_in", start)
+    response = await request_code(client, email)
+    assert response.status_code == 400 and response.json()["state"] == "invalid_email"
+    start.assert_not_called()
+    assert "sign_in" not in session_value(client)
+
+
+async def test_a_request_past_the_ingress_gate_is_throttled(client, configured, monkeypatch):
+    configured._config.web.auth_throttle_max_email = 1
+    assert (await request_code(client)).json()["state"] == "sent"
+    start = MagicMock()
+    monkeypatch.setattr(auth, "start_sign_in", start)
+    response = await request_code(client)
+    assert response.status_code == 429 and response.json()["state"] == "throttled"
+    start.assert_not_called()
+
+
+async def test_a_request_the_database_cannot_record_is_unavailable(client, configured, monkeypatch):
+    def unavailable(*args):
+        raise sqlite3.OperationalError("private alice@example.com")
+    monkeypatch.setattr(auth, "start_sign_in", unavailable)
+    response = await request_code(client)
+    assert response.status_code == 503 and response.json()["state"] == "unavailable"
+    assert "alice@example.com" not in response.text
+    assert "sign_in" not in session_value(client)
+
+
+async def test_a_redemption_the_database_cannot_run_is_unavailable(client, configured, mailbox, monkeypatch):
+    await request_code(client)
+    def unavailable(*args):
+        raise sqlite3.OperationalError("private")
+    monkeypatch.setattr(auth, "redeem_sign_in_code", unavailable)
+    response = await redeem(client, emailed_code(mailbox))
+    assert response.status_code == 503 and response.json()["state"] == "unavailable"
+    assert (await client.get("/istota/api/me")).status_code == 401
+
+
 async def test_redeem_without_a_pending_request_is_refused(client):
-    page = await client.get(REDEEM)
-    assert page.status_code == 302 and page.headers["location"] == "/istota/login"
+    response = await client.get(CODE_PAGE)
+    assert response.status_code == 302 and response.headers["location"] == "/istota/login"
+    refused = await redeem(client, "123456")
+    assert refused.status_code == 400 and refused.json()["state"] == "dead"
 
 
 async def test_redeem_requires_csrf(client, configured, mailbox):
     await request_code(client)
-    response = await client.post(REDEEM, data={"code": emailed_code(mailbox)})
-    assert response.status_code == 403 and "form expired" in response.text
+    response = await redeem(client, emailed_code(mailbox), "wrong")
+    assert response.status_code == 403 and response.json()["state"] == "expired"
     assert (await client.get("/istota/api/me")).status_code == 401
+    assert "sign_in" in session_value(client)
 
 
-@pytest.mark.parametrize("method,route", [("POST", REQUEST), ("GET", REDEEM), ("POST", REDEEM)])
+@pytest.mark.parametrize("method,route", [("POST", REQUEST), ("GET", CODE_PAGE), ("POST", REDEEM)])
 async def test_code_routes_need_the_email_method(client, configured, method, route):
     configured._config.web.auth = ["nextcloud"]
     assert (await client.request(method, route)).status_code == 404
+
+
+@pytest.mark.parametrize("route", ["/istota/auth/sign-in-code/request", CODE_PAGE])
+async def test_the_old_form_posts_are_gone(client, route):
+    assert (await client.post(route, data={"email": "x"})).status_code in (404, 405)
 
 
 @pytest.mark.parametrize("method,route", [
@@ -345,7 +400,7 @@ async def test_code_routes_need_the_email_method(client, configured, method, rou
 async def test_the_login_link_routes_are_gone(client, method, route):
     if route.startswith("/istota/api/"):
         # Signed in as the admin, so the API's body guard lets it reach routing.
-        assert (await routes.sign_in(client)).status_code == 302
+        assert routes.signed_in(await routes.sign_in(client))
     assert (await client.request(method, route)).status_code in (404, 405)
 
 

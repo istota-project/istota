@@ -158,8 +158,9 @@ class TestOnlyTheAppsUserSignsInWithoutAPassword:
         async with _client(local) as client:
             assert (await client.get("/istota/api/me")).status_code == 401
             page = await client.get("/istota/login")
-        assert page.status_code == 200
+            context = await client.get("/istota/public/api/context", params={"page": "login"})
         assert 'action="/istota/auth/local"' not in page.text
+        assert context.status_code == 200 and "local_code" in context.json()["methods"]
 
     async def test_a_code_works_once_and_fails_the_second_time(self, local):
         code = mint(local._config.db_path)
@@ -236,7 +237,7 @@ class TestTheRoutes:
             assert (await client.get("/istota/auth/local")).status_code == 404
             resp = await client.post("/istota/auth/local", data={"code": code, "csrf_token": "x"})
             assert resp.status_code == 404
-            assert (await client.get("/istota/login")).status_code == 200
+            assert (await client.get("/istota/public/api/context")).status_code == 200
 
     async def test_a_local_code_session_ends_when_the_method_is_turned_off(self, local):
         async with _client(local) as client:
@@ -251,12 +252,12 @@ class TestTheRoutes:
             assert (await client.get("/istota/api/me")).status_code == 401
 
     async def test_a_login_page_with_only_local_codes_says_where_to_sign_in(self, local):
+        """The page says to open Istota from the Mac app when no other method is on."""
         local._config.web.auth = ["local_code"]
         async with _client(local) as client:
-            page = await client.get("/istota/login")
-        assert page.status_code == 200
-        assert 'name="password"' not in page.text
-        assert "app on this Mac" in page.text
+            context = await client.get("/istota/public/api/context", params={"page": "login"})
+        assert context.status_code == 200
+        assert context.json()["methods"] == ["local_code"]
 
 
 # ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@ import pytest
 from istota import db, user_profiles
 from istota.config import Config, SiteConfig, UserConfig, WebConfig
 from istota.webui import auth
+from tests.support import web_sign_in
 
 ROOT = "/istota/auth/mobile"
 PASSWORD = "a long example passphrase"
@@ -66,10 +67,13 @@ async def create(client):
 
 
 async def sign_in(client):
-    page = await client.get("/istota/login")
-    return await client.post("/istota/login/email", data={
-        "email": "alice@example.com", "password": PASSWORD, "csrf_token": csrf(page),
-    })
+    return await web_sign_in.sign_in(client, "alice@example.com", PASSWORD)
+
+
+def landing(response) -> str:
+    """Where a JSON sign-in sends the page."""
+    assert response.status_code == 200 and response.json()["state"] == "redirect", response.text
+    return response.json()["redirect"]
 
 
 async def approve(client, attempt):
@@ -92,7 +96,7 @@ async def test_email_handoff_continues_login_and_creates_fresh_session(client, c
     response = await client.get(attempt["authorize_path"])
     assert response.status_code == 302 and response.headers["location"] == "/istota/login"
     login = await sign_in(client)
-    assert login.headers["location"] == attempt["authorize_path"]
+    assert landing(login) == attempt["authorize_path"]
     browser_session = session(client)
     callback = await approve(client, attempt)
     assert callback["state"] == state and callback["request_id"] == attempt["request_id"]
@@ -126,39 +130,34 @@ def in_app_sheet(page) -> bool:
     return '<body class="in-app-sheet">' in page.text
 
 
+async def sheet(client, which="login") -> bool:
+    """Whether the sign-in pages' context says they are in the app's sheet (ISSUE-821)."""
+    return (await web_sign_in.context(client, which)).json()["sheet"]
+
+
 async def test_sign_in_pages_inside_the_app_sheet_drop_the_page_chrome(client, configured, monkeypatch):
+    """The sheet's UA cannot say, so the server does; the page drops its chrome and locks the viewport."""
     monkeypatch.setattr(configured, "_LOGIN_FAILURE_SECONDS", 0)
-    plain = await client.get("/istota/login")
-    assert not in_app_sheet(plain) and "<footer>" in plain.text
+    assert not await sheet(client)
     attempt, _, _ = await create(client)
     await client.get(attempt["authorize_path"])
-    login = await client.get("/istota/login")
-    assert in_app_sheet(login) and "<footer>" not in login.text
-    refused = await client.post("/istota/login/email", data={
-        "email": "alice@example.com", "password": "not the password", "csrf_token": csrf(login),
-    })
-    assert refused.status_code == 400 and in_app_sheet(refused)
+    for which in ("login", "sign-in-code", "reset"):
+        assert await sheet(client, which)
+    refused = await web_sign_in.post(client, web_sign_in.SIGN_IN,
+                                     {"email": "alice@example.com", "password": "not the password"},
+                                     await web_sign_in.csrf(client))
+    assert refused.status_code == 400 and await sheet(client)
     await sign_in(client)
     # The fresh session no longer holds the request; the authorize path still says where we are.
     assert in_app_sheet(await client.get(attempt["authorize_path"]))
 
 
-async def test_sign_in_pages_inside_the_app_sheet_do_not_zoom(client, configured):
-    """ISSUE-821: the sheet's UA cannot say, so the server locks the viewport."""
-    locked = f'<meta name="viewport" content="{configured._VIEWPORT_LOCKED}">'
-    assert locked not in (await client.get("/istota/login")).text
-    attempt, _, _ = await create(client)
-    await client.get(attempt["authorize_path"])
-    assert locked in (await client.get("/istota/login")).text
-
-
 async def test_a_browser_sign_in_keeps_the_full_page(client, configured, monkeypatch):
     monkeypatch.setattr(configured, "_LOGIN_FAILURE_SECONDS", 0)
-    refused = await client.post("/istota/login/email", data={
-        "email": "alice@example.com", "password": "not the password",
-        "csrf_token": csrf(await client.get("/istota/login")),
-    })
-    assert refused.status_code == 400 and not in_app_sheet(refused) and "<footer>" in refused.text
+    refused = await web_sign_in.post(client, web_sign_in.SIGN_IN,
+                                     {"email": "alice@example.com", "password": "not the password"},
+                                     await web_sign_in.csrf(client))
+    assert refused.status_code == 400 and not await sheet(client)
 
 
 @pytest.mark.parametrize("endpoint,content_type", [
@@ -310,15 +309,11 @@ async def test_creation_is_throttled_through_http(client):
 async def test_email_code_resumes_mobile_approval(client, configured):
     attempt, _, _ = await create(client)
     await client.get(attempt["authorize_path"])
-    page = await client.get("/istota/login")
-    code_token = re.findall(r'name="csrf_token" value="([^"]+)"', page.text)[1]
-    response = await client.post("/istota/auth/sign-in-code/request", data={
-        "email": "alice@example.com", "csrf_token": code_token,
-    })
+    requested = await web_sign_in.request_code(client, "alice@example.com")
+    assert requested.json()["state"] == "sent"
     code = auth.mint_sign_in_code(configured._config.db_path, "alice").code
-    signed_in = await client.post("/istota/auth/sign-in-code", data={"code": code, "csrf_token": csrf(response)})
-    assert signed_in.status_code == 302
-    assert signed_in.headers["location"] == attempt["authorize_path"]
+    signed_in = await web_sign_in.enter_code(client, code)
+    assert landing(signed_in) == attempt["authorize_path"]
     assert "mobile_login_request" not in session(client)
     await approve(client, attempt)
 
@@ -369,12 +364,9 @@ async def test_continuation_expiry_and_arbitrary_next_are_not_redirects(client, 
     await client.get(attempt["authorize_path"])
     with db.get_db(configured._config.db_path) as conn:
         conn.execute("UPDATE web_mobile_auth_requests SET expires_at=datetime('now','-1 second')")
-    page = await client.get("/istota/login?next=https://other.example.com/")
-    response = await client.post("/istota/login/email", data={
-        "email": "alice@example.com", "password": PASSWORD, "csrf_token": csrf(page),
-        "next": "https://other.example.com/",
-    })
-    assert response.headers["location"] == "/istota/"
+    response = await web_sign_in.sign_in(client, "alice@example.com", PASSWORD,
+                                         params={"next": "https://other.example.com/"})
+    assert landing(response) == "/istota/"
     assert "mobile_login_request" not in session(client)
     assert (await client.get(attempt["authorize_path"])).status_code == 410
     assert (await client.get("/istota/api/mobile/session")).status_code == 401

@@ -38,6 +38,7 @@ from dataclasses import dataclass
 import httpx
 import pytest
 
+from ..support import web_sign_in
 from . import lima
 
 pytestmark = pytest.mark.vm
@@ -78,6 +79,24 @@ def _cookies(response: httpx.Response, jar: dict[str, str]) -> None:
 
 def _cookie_header(jar: dict[str, str]) -> dict[str, str]:
     return {"cookie": "; ".join(f"{k}={v}" for k, v in jar.items())} if jar else {}
+
+
+# The site's origin as setup wrote it (`localhost:8080`), which the sign-in
+# page's posts carry and `_verify_origin` checks.
+SITE_ORIGIN = "http://localhost:8080"
+
+
+def _post_password(browser: httpx.Client, jar: dict[str, str]) -> httpx.Response:
+    """What the sign-in page does: read its CSRF token from the context, post JSON."""
+    context = browser.get(web_sign_in.CONTEXT, params={"page": "login"}, headers=_cookie_header(jar))
+    assert context.status_code == 200, context.text[-2000:]
+    _cookies(context, jar)
+    signed_in = browser.post(
+        web_sign_in.SIGN_IN, json={"email": EMAIL, "password": PASSWORD},
+        headers={**_cookie_header(jar), "Origin": SITE_ORIGIN, "X-CSRF-Token": context.json()["csrf"]},
+    )
+    _cookies(signed_in, jar)
+    return signed_in
 
 
 def _wait(client: httpx.Client, path: str, *, timeout: float, what: str) -> httpx.Response:
@@ -152,13 +171,7 @@ systemd-run --unit {UNIT} --property=Type=exec --property=RemainAfterExit=yes \\
                                what="the stack's login page")
             jar = {}
             _cookies(login_page, jar)
-            form = re.search(r'<form\b[^>]*action="/istota/login/email"[^>]*>(.*?)</form>', login_page.text, re.S)
-            fields = dict(re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form[1])) if form else {}
-            signed_in = browser.post(
-                "/istota/login/email", data={**fields, "email": EMAIL, "password": PASSWORD},
-                headers=_cookie_header(jar),
-            )
-            _cookies(signed_in, jar)
+            signed_in = _post_password(browser, jar)
             me = browser.get("/istota/api/me", headers=_cookie_header(jar))
 
         return WebSetupOnVm(
@@ -193,8 +206,9 @@ class TestSetupWebLocal:
         assert "no setup in progress" in web_setup.code_after
 
     def test_the_admin_signs_in_on_the_same_port(self, web_setup):
-        assert f'value="{EMAIL}"' in web_setup.login_page.text
-        assert web_setup.signed_in.status_code == 302, web_setup.signed_in.text[-2000:]
+        # The page fills the field from `?email=` itself; the server serves its document.
+        assert web_setup.login_page.status_code == 200, web_setup.login_page.text[-2000:]
+        assert web_sign_in.redirected(web_setup.signed_in), web_setup.signed_in.text[-2000:]
         assert web_setup.me.status_code == 200, web_setup.me.text
         assert web_setup.me.json()["username"] == lima.USER
 
@@ -279,13 +293,7 @@ def _sign_in(vm: lima.Vm) -> tuple[httpx.Response, httpx.Response]:
                            what="the stack's login page after the re-run")
         jar: dict[str, str] = {}
         _cookies(login_page, jar)
-        form = re.search(r'<form\b[^>]*action="/istota/login/email"[^>]*>(.*?)</form>', login_page.text, re.S)
-        fields = dict(re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form[1])) if form else {}
-        signed_in = browser.post(
-            "/istota/login/email", data={**fields, "email": EMAIL, "password": PASSWORD},
-            headers=_cookie_header(jar),
-        )
-        _cookies(signed_in, jar)
+        signed_in = _post_password(browser, jar)
         return signed_in, browser.get("/istota/api/me", headers=_cookie_header(jar))
 
 
@@ -412,6 +420,6 @@ class TestSetupWebRerunFinished:
         assert web_rerun.finish_watchdog_after == web_rerun.watchdog_before
 
     def test_the_admin_keeps_their_password(self, web_rerun):
-        assert web_rerun.signed_in.status_code == 302, web_rerun.signed_in.text[-2000:]
+        assert web_sign_in.redirected(web_rerun.signed_in), web_rerun.signed_in.text[-2000:]
         assert web_rerun.me.status_code == 200, web_rerun.me.text
         assert web_rerun.me.json()["username"] == lima.USER

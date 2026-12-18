@@ -666,6 +666,11 @@ async def _handle_login_redirect(request: Request, exc: _LoginRedirectException)
 # ============================================================================
 
 auth_router = APIRouter(prefix="/istota")
+# Signed-out pages (`webui/public_api.py`): a SvelteKit route rendered bare,
+# whose document `_public_shell` serves at the address that carries its token,
+# and whose JSON calls live under `/istota/public/api/`, outside the body guard
+# on `/istota/api/` and out of nginx's access log.
+public_router = APIRouter(prefix=public_api.PREFIX)
 
 
 def _nc_redirect_uri(request: Request) -> str:
@@ -1378,6 +1383,12 @@ async def _read_auth_form(request: Request, limit: int = _AUTH_FORM_BODY_LIMIT, 
 
 @auth_router.get("/login")
 async def login(request: Request):
+    """The sign-in page, or with ``?go=1`` the Nextcloud provider hop.
+
+    A known ``?next=`` key is recorded in the session here, before the page
+    loads, so every way of signing in lands by the server's own table. The
+    page reads ``?email=`` (first-run setup's) itself; the server never echoes it.
+    """
     request.session.pop(_POST_LOGIN_KEY, None)
     next_key = _requested_post_login_key(request)
     if next_key is not None:
@@ -1388,17 +1399,7 @@ async def login(request: Request):
         if _oauth is None or not hasattr(_oauth, "nextcloud"):
             return Response("Auth not configured", status_code=500, headers=_AUTH_PAGE_HEADERS)
         return await _oauth.nextcloud.authorize_redirect(request, _nc_redirect_uri(request))
-    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_page_mark)
-    # First-run setup ends here with `?email=`, so the new admin types only the
-    # password. Escaped on the way into the field like every other value.
-    email = request.query_params.get("email", "")
-    return HTMLResponse(_render_login_page(
-        _config.bot_name, mark, methods=_config.web.auth,
-        login_csrf=_csrf_token(request, "login"),
-        code_csrf=_csrf_token(request, "sign-in-code-request"),
-        email_prefill=email if len(email) <= 320 else "",
-        sheet=_in_app_sheet(request), next_key=next_key,
-    ), headers=_AUTH_PAGE_HEADERS)
+    return await _public_shell(request, _SIGN_IN_SHELL)
 
 
 def _requested_post_login_key(request: Request) -> str | None:
@@ -1412,20 +1413,24 @@ def _landing_after_login(request: Request) -> str:
     return _post_login_target(request.session.get(_POST_LOGIN_KEY))
 
 
-@auth_router.post("/login/email")
+@public_router.post("/sign-in")
 async def login_email(request: Request):
+    """Sign in with an email and password: ``{email, password}``, CSRF purpose ``login``.
+
+    ``redirect`` with the server's landing, else one ``failed`` answer for a
+    wrong password, an unknown or disabled address, an orphaned identity and
+    the throttle alike, each held to `_LOGIN_FAILURE_SECONDS`.
+    """
     started = time.monotonic()
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "login", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
-    email = form.get("email", "")
-    password = form.get("password", "")
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _SIGN_IN_FIELDS, purpose="login")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    email, password = body["email"], body["password"]
     status, identity = "bad", None
-    if isinstance(email, str) and isinstance(password, str) and len(email) <= 320:
+    if len(email) <= 320:
         email = web_auth.normalize_email(email)
         ip = _client_ip(request)
         policy = web_auth.policy_from_config(_config)
@@ -1444,9 +1449,9 @@ async def login_email(request: Request):
         if profile is not None:
             landing = await _mobile_login_target(request) or _landing_after_login(request)
             _start_session(request, identity.user_id, profile.display_name, "email", identity.credential_epoch)
-            return RedirectResponse(landing, status_code=302, headers=_AUTH_PAGE_HEADERS)
+            return _public_answer("redirect", redirect=landing)
     await asyncio.sleep(max(0, _LOGIN_FAILURE_SECONDS - (time.monotonic() - started)))
-    return await _auth_error(request, "Sign-in failed", "Email or password was not accepted.", 400)
+    return _public_answer("failed", 400)
 
 
 async def _run_password_work(function, *args, **kwargs):
@@ -1492,7 +1497,15 @@ async def _peek_auth_link(token: object):
 
 
 async def _start_email_session(request: Request, result, method: str = "email") -> Response | None:
-    """Mint the session for a verified email credential, or ``None`` if it went stale.
+    """`_email_session_landing` as the form routes answer it: a redirect there, or ``None``."""
+    landing = await _email_session_landing(request, result, method)
+    if landing is None:
+        return None
+    return RedirectResponse(landing, status_code=302, headers=_AUTH_PAGE_HEADERS)
+
+
+async def _email_session_landing(request: Request, result, method: str = "email") -> str | None:
+    """Mint the session for a verified email credential and say where it lands, or ``None`` if it went stale.
 
     ``method`` is the one the session records, so turning that method off
     ends the session (`_session_auth`).
@@ -1509,7 +1522,7 @@ async def _start_email_session(request: Request, result, method: str = "email") 
         return None
     landing = await _mobile_login_target(request) or _landing_after_login(request)
     _start_session(request, user_id, profile.display_name, method, epoch)
-    return RedirectResponse(landing, status_code=302, headers=_AUTH_PAGE_HEADERS)
+    return landing
 
 
 async def _set_password_form(request: Request, token: str, purpose: str, error: str = ""):
@@ -2304,17 +2317,26 @@ async def public_error_page(request: Request):
     return await _public_shell(request, _PUBLIC_ERROR_SHELL)
 
 
-# Signed-out pages (`webui/public_api.py`): a SvelteKit route rendered bare,
-# whose document `_public_shell` serves at the address that carries its token,
-# and whose JSON calls live under `/istota/public/api/`, outside the body guard
-# on `/istota/api/` and out of nginx's access log.
-public_router = APIRouter(prefix=public_api.PREFIX)
-# The CSRF purpose every signed-out page's POST checks; the GET hands it out.
+# The CSRF purpose a secret link's POST checks; its GET hands it out. The
+# sign-in pages keep a purpose per form (`_SIGN_IN_PAGE_PURPOSES`).
 _PUBLIC_CSRF = "public"
 # The prerendered routes the server answers (`routes/(public)/<page>`).
 _SECRET_LINK_SHELL = "secret"
 _GOOGLE_CONNECTED_SHELL = "google/connected"
 _PUBLIC_ERROR_SHELL = "auth/error"
+_SIGN_IN_SHELL = "login"
+_SIGN_IN_CODE_SHELL = "auth/sign-in-code"
+_RESET_SHELL = "auth/reset"
+# Which CSRF tokens the context hands each sign-in page: ``csrf`` for its form,
+# and on the sign-in page ``code_csrf`` for the email-code request beside it.
+_SIGN_IN_PAGE_PURPOSES = {
+    "login": ("login", "sign-in-code-request"),
+    "sign-in-code": ("sign-in-code", None),
+    "reset": ("reset", None),
+}
+_SIGN_IN_FIELDS = frozenset({"email", "password"})
+_EMAIL_FIELDS = frozenset({"email"})
+_CODE_FIELDS = frozenset({"code"})
 # The intents the secret link page renders; any other reads as dead there.
 _SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review", "google_connect"})
 _CREDENTIAL_LINK_FIELDS = frozenset({"token", "action", "value", "username"})
@@ -2359,22 +2381,33 @@ async def _public_mark() -> str | None:
 
 @public_router.get("/context")
 async def public_context(request: Request):
-    """What a signed-out page with no link of its own heads with: the bot's name and mark.
+    """What a signed-out page with no link of its own heads with.
 
-    Hands out no CSRF token, since no page that reads only this posts anything.
+    The bot's name and mark, the enabled sign-in ``methods``, and ``sheet``
+    (`_in_app_sheet`: the iOS app's sign-in sheet, which the page cannot
+    detect). With ``?page=`` one of `_SIGN_IN_PAGE_PURPOSES` it also hands out
+    that page's CSRF tokens, which sets the session cookie, and on the sign-in
+    page ``next``, the landing key `login` recorded, for the Nextcloud link.
+    Any other page gets no token, since nothing it shows posts.
     """
-    return _public_answer("ok", mark=await _public_mark())
-
-
-def _public_csrf_ok(request: Request, submitted: str) -> bool:
-    return _check_csrf(request, _PUBLIC_CSRF, submitted)
+    fields: dict = {"methods": list(_config.web.auth), "sheet": _in_app_sheet(request)}
+    purposes = _SIGN_IN_PAGE_PURPOSES.get(request.query_params.get("page", ""))
+    if purposes is not None:
+        form, code_request = purposes
+        fields["csrf"] = _csrf_token(request, form)
+        if code_request is not None:
+            fields["code_csrf"] = _csrf_token(request, code_request)
+            key = request.session.get(_POST_LOGIN_KEY)
+            fields["next"] = key if key in _POST_LOGIN_TARGETS else None
+    return _public_answer("ok", mark=await _public_mark(), **fields)
 
 
 async def _read_public_json(request: Request, fields: frozenset[str],
-                            limit: int = public_api.BODY_LIMIT) -> dict[str, str]:
-    """`public_api.read_json` with this app's origin and CSRF checks."""
+                            limit: int = public_api.BODY_LIMIT, purpose: str = _PUBLIC_CSRF) -> dict[str, str]:
+    """`public_api.read_json` with this app's origin check and the CSRF token of ``purpose``."""
     return await public_api.read_json(
-        request, fields=fields, verify_origin=_verify_origin, verify_csrf=_public_csrf_ok, limit=limit)
+        request, fields=fields, verify_origin=_verify_origin, limit=limit,
+        verify_csrf=lambda checked, submitted: _check_csrf(checked, purpose, submitted))
 
 
 def _draft_review_lookup(token: object) -> dict | None:
@@ -2630,22 +2663,6 @@ def _pending_sign_in(request: Request) -> dict | None:
     return None
 
 
-async def _sign_in_code_form(request: Request, error: str = "", status_code: int = 200) -> HTMLResponse:
-    body = f'<p class="form-error">{escape(error)}</p>' if error else ""
-    body += (
-        '<p class="tagline">If this address can sign in, a 6-digit code is on its way. '
-        'Enter it here, in this window.</p>'
-        '<form method="post" action="/istota/auth/sign-in-code">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "sign-in-code"))}">'
-        '<div class="form-field"><label for="sign-in-code">Code</label>'
-        '<input id="sign-in-code" class="code-input" type="text" name="code" inputmode="numeric" '
-        'autocomplete="one-time-code" maxlength="9" required autofocus></div>'
-        '<button class="btn btn-primary" type="submit">Sign in</button></form>'
-        '<a class="recovery" href="/istota/login">Use a different address or send a new code</a>'
-    )
-    return await _auth_form(request, "Check your email", body, status_code)
-
-
 def _send_sign_in_code(config, request_id: str):
     # BackgroundTask runs this after the response, so the identity lookup and
     # the mail cannot be timed from the page.
@@ -2668,23 +2685,28 @@ def _send_sign_in_code(config, request_id: str):
         logger.warning("Requested sign-in code could not be sent")
 
 
-@auth_router.post("/auth/sign-in-code/request")
+@public_router.post("/sign-in-code/request")
 async def sign_in_code_request(request: Request):
+    """Ask for an emailed sign-in code: ``{email}``, CSRF purpose ``sign-in-code-request``.
+
+    ``sent`` whether or not the address can sign in, the mail going out after
+    the response, and the page then moves to `/istota/auth/sign-in-code`;
+    ``invalid_email`` (400), ``throttled`` (429), ``unavailable`` (503).
+    """
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "sign-in-code-request", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
-    email = form.get("email", "")
-    if not isinstance(email, str) or not email.strip() or len(email) > 320:
-        return await _auth_error(request, "Sign-in failed", "Enter a valid email address.", 400)
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _EMAIL_FIELDS, purpose="sign-in-code-request")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    email = body["email"]
+    if not email.strip() or len(email) > 320:
+        return _public_answer("invalid_email", 400)
     email = web_auth.normalize_email(email)
     policy = web_auth.policy_from_config(_config)
     # Address-blind: the same gate as a password attempt, before any database work.
     if not _admit_password_request(email, _client_ip(request), policy):
-        return await _auth_error(request, "Too many attempts", "Wait a few minutes and try again.", 429)
+        return _public_answer("throttled", 429)
     # One secret per browser, so a repeat request past the mail budget leaves
     # the code already sent working rather than stranding the user.
     previous = _pending_sign_in(request)
@@ -2693,53 +2715,55 @@ async def sign_in_code_request(request: Request):
         request_id = await asyncio.to_thread(web_auth.start_sign_in, _config.db_path, policy, email, secret)
     except Exception:
         logger.warning("Sign-in request could not be recorded")
-        return await _auth_error(request, "Sign-in is unavailable", "Try again in a moment.", 503)
+        return _public_answer("unavailable", 503)
     request.session[_SIGN_IN_SESSION_KEY] = {"secret": secret}
-    response = await _sign_in_code_form(request)
+    response = _public_answer("sent")
     response.background = BackgroundTask(_send_sign_in_code, _config, request_id)
     return response
 
 
 @auth_router.get("/auth/sign-in-code")
 async def sign_in_code_page(request: Request):
+    """Where the emailed code is typed, in the browser that asked; back to sign-in with no request."""
     if not _config.web.has_method("email"):
         raise HTTPException(status_code=404)
     if _pending_sign_in(request) is None:
         return RedirectResponse("/istota/login", status_code=302, headers=_AUTH_PAGE_HEADERS)
-    return await _sign_in_code_form(request)
+    return await _public_shell(request, _SIGN_IN_CODE_SHELL)
 
 
-@auth_router.post("/auth/sign-in-code")
+@public_router.post("/sign-in-code")
 async def sign_in_code_submit(request: Request):
+    """Redeem the emailed code: ``{code}``, CSRF purpose ``sign-in-code``.
+
+    ``redirect`` with the server's landing; ``bad`` (400) leaves the request
+    live for another try; ``dead`` (400) ends it, whether it was used,
+    replaced, mistyped too often or never there; ``unavailable`` (503).
+    """
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "sign-in-code", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _CODE_FIELDS, purpose="sign-in-code")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
     pending = _pending_sign_in(request)
-    code = form.get("code", "")
     status, result = "dead", None
-    if pending is not None and isinstance(code, str):
+    if pending is not None:
         try:
             status, result = await asyncio.to_thread(
-                web_auth.redeem_sign_in_code, _config.db_path, pending["secret"], code,
+                web_auth.redeem_sign_in_code, _config.db_path, pending["secret"], body["code"],
             )
         except Exception:
             logger.warning("Sign-in code redemption failed")
-            return await _auth_error(request, "Sign-in is unavailable", "Try again in a moment.", 503)
+            return _public_answer("unavailable", 503)
     if status == "ok":
-        response = await _start_email_session(request, result)
-        if response is not None:
-            return response
+        landing = await _email_session_landing(request, result)
+        if landing is not None:
+            return _public_answer("redirect", redirect=landing)
     elif status == "bad":
-        return await _sign_in_code_form(request, "That code was not accepted. Check it and try again.", 400)
+        return _public_answer("bad", 400)
     request.session.pop(_SIGN_IN_SESSION_KEY, None)
-    return await _auth_error(request, 
-        "This code has expired",
-        "It may have been used, replaced by a newer one, or mistyped too many times. Request a new code.", 400,
-    )
+    return _public_answer("dead", 400)
 
 
 # Local login codes (the Mac app). `istota web login-code` mints one inside the
@@ -2835,38 +2859,32 @@ def _send_requested_auth_link(config, email: str, pending_key: tuple[str, str]):
 
 @auth_router.get("/auth/reset")
 async def reset_page(request: Request):
+    """Ask for a password reset link. Also the Security card's link for a user with no password."""
     if not _config.web.has_method("email"):
         raise HTTPException(status_code=404)
-    body = (
-        '<form method="post" action="/istota/auth/reset">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "reset"))}">'
-        '<label for="reset-email">Email</label>'
-        '<input id="reset-email" type="email" name="email" autocomplete="email" required>'
-        '<button class="btn" type="submit">Send password reset link</button></form>'
-    )
-    return await _auth_form(request, "Reset your password", body)
+    return await _public_shell(request, _RESET_SHELL)
 
 
-@auth_router.post("/auth/reset")
+@public_router.post("/reset")
 async def reset_submit(request: Request):
+    """Ask for a password reset link: ``{email}``, CSRF purpose ``reset``.
+
+    Always ``sent``, the lookup and the mail running after the response, so
+    nothing says whether the address can sign in.
+    """
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "reset", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
-    response = await _auth_form(request, 
-        "Check your email",
-        '<p class="tagline">If this address can sign in, an email with a link will arrive shortly.</p>'
-        '<a class="btn" href="/istota/login">Back to sign in</a>',
-    )
-    email = form.get("email", "")
-    if isinstance(email, str) and len(email) <= 320:
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _EMAIL_FIELDS, purpose="reset")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    response = _public_answer("sent")
+    email = body["email"]
+    if len(email) <= 320:
         email = web_auth.normalize_email(email)
         key = (str(_config.db_path), email)
-        # Reserve after the final await, so cancellation during rendering cannot
-        # leave a marker for a background task that was never handed off.
+        # Reserve after the last await, so a cancelled request cannot leave a
+        # marker for a background task that was never handed off.
         with _mail_link_lock:
             if key not in _mail_link_pending:
                 _mail_link_pending.add(key)

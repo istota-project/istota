@@ -895,13 +895,14 @@ class TestAdminBotIconClear:
 
 # --- the login page's mark --------------------------------------------------
 #
-# The server-rendered login card inlines the bot icon as a `data:` URI rather
-# than gaining a second route for one image on one page. That is explicitly not
-# a privacy measure — the same page already serves the favicon and the sigil to
-# an unauthenticated browser off the static mount — so what these assert is the
-# two things that *are* load-bearing: the blob is not read out of SQLite per
-# request, and the icon does not inherit the sigil's light-theme inversion,
-# which would render a photograph as a negative.
+# The sign-in page's context hands the bot icon over as a `data:` URI rather
+# than the app gaining a second route for one image. That is explicitly not a
+# privacy measure — the same page already serves the favicon and the sigil to an
+# unauthenticated browser off the static mount — so what these assert is what
+# *is* load-bearing on the server: the blob is not read out of SQLite per
+# request, and a cleared icon is never served from the memo. That the icon does
+# not take the sigil's light-theme inversion is `PublicPage.svelte`'s, held by
+# its vitest.
 
 
 @pytest.fixture(autouse=True)
@@ -921,31 +922,28 @@ def _seed_bot_icon(db_path, color=(120, 130, 140)):
     return image, digest
 
 
+CONTEXT = "/istota/public/api/context"
+
+
+async def _mark(client):
+    resp = await client.get(CONTEXT, params={"page": "login"})
+    assert resp.status_code == 200
+    return resp.json()["mark"]
+
+
 class TestTheLoginPageMark:
-    async def test_the_sigil_renders_when_no_icon_is_set(self, client):
-        html = (await client.get("/istota/login")).text
-        assert "/istota/octopus-sigil.webp" in html
-        assert "data:image/webp;base64," not in html
+    """The sign-in page's mark comes from the signed-out context call."""
+
+    async def test_the_sigil_is_the_mark_when_no_icon_is_set(self, client):
+        # The page draws the sigil for a null mark.
+        assert await _mark(client) is None
 
     async def test_the_icon_is_inlined_when_one_is_set(self, client, db_path):
         image, _ = _seed_bot_icon(db_path)
-        html = (await client.get("/istota/login")).text
-        assert "/istota/octopus-sigil.webp" not in html
         expected = base64.b64encode(image).decode("ascii")
-        assert f"data:image/webp;base64,{expected}" in html
+        assert await _mark(client) == f"data:image/webp;base64,{expected}"
 
-    async def test_the_inlined_icon_opts_out_of_the_light_theme_inversion(
-        self, client, db_path,
-    ):
-        # `.mark` is inverted for the light theme because the sigil is a flat
-        # near-white silhouette. Running a photograph through that filter
-        # produces a negative — the same reason `Avatar.svelte` applies none.
-        _seed_bot_icon(db_path)
-        html = (await client.get("/istota/login")).text
-        assert 'class="mark icon"' in html
-        assert ":root[data-theme='light'] .mark.icon { filter: none; }" in html
-
-    async def test_the_blob_is_read_once_across_two_renders(
+    async def test_the_blob_is_read_once_across_two_reads(
         self, client, db_path, monkeypatch,
     ):
         _seed_bot_icon(db_path)
@@ -956,63 +954,58 @@ class TestTheLoginPageMark:
             avatars_mod, "get_bot_avatar",
             lambda conn: blob_reads.append(1) or real(conn),
         )
-        first = (await client.get("/istota/login")).text
-        second = (await client.get("/istota/login")).text
+        first = await _mark(client)
+        second = await _mark(client)
         assert first == second
         assert len(blob_reads) == 1
 
     async def test_a_new_icon_re_encodes(self, client, db_path):
         _seed_bot_icon(db_path)
-        first = (await client.get("/istota/login")).text
+        first = await _mark(client)
         image, _ = _seed_bot_icon(db_path, color=(2, 4, 8))
-        second = (await client.get("/istota/login")).text
+        second = await _mark(client)
         assert first != second
         assert base64.b64encode(image).decode("ascii") in second
 
-    async def test_clearing_the_icon_reverts_the_login_page_while_the_memo_is_warm(
+    async def test_clearing_the_icon_reverts_the_mark_while_the_memo_is_warm(
         self, client, db_path,
     ):
-        # The ordering inside `_login_page_mark` is what makes this true: the
+        # The ordering inside `_login_icon_src` is what makes this true: the
         # hash is queried *before* the memo is read, so a cleared icon takes the
         # early return above it. Reading the memo first — the obvious way to
-        # save the connection this route now opens — serves a deleted icon on
-        # the login page forever, and every other test in this class stays
-        # green. This is the one that goes red.
+        # save the connection — serves a deleted icon on the sign-in page
+        # forever, and every other test in this class stays green. This is the
+        # one that goes red.
         _seed_bot_icon(db_path)
-        assert "data:image/webp;base64," in (await client.get("/istota/login")).text
+        assert (await _mark(client)).startswith("data:image/webp;base64,")
         with db.get_db(db_path) as conn:
             assert avatars.delete_bot_avatar(conn) is True
-        html = (await client.get("/istota/login")).text
-        assert "data:image/webp;base64," not in html
-        assert "/istota/octopus-sigil.webp" in html
+        assert await _mark(client) is None
 
-    async def test_a_quote_in_the_stored_mime_cannot_break_the_attribute(
+    async def test_a_quote_in_the_stored_mime_cannot_break_out(
         self, client, db_path,
     ):
         # Unreachable through `put_bot_avatar`, which binds the literal
-        # `NORMALIZED_MIME` — but `get_bot_avatar` reads the column back, this
-        # lands in an `src="…"` on the one page an anonymous browser sees, and
-        # the app ships no CSP. Written against the column directly, which is
-        # the only way a second writer could ever arrive.
+        # `NORMALIZED_MIME` — but `get_bot_avatar` reads the column back, and
+        # the server-rendered cards still put this in an `src="…"`. Written
+        # against the column directly, the only way a second writer could arrive.
         image, digest = _seed_bot_icon(db_path)
         with db.get_db(db_path) as conn:
             conn.execute(
                 "UPDATE bot_avatar SET mime = ? WHERE id = 1",
                 ['image/webp" onerror="alert(1)'],
             )
-        html = (await client.get("/istota/login")).text
-        assert 'onerror="alert(1)"' not in html
-        assert "&quot;" in html
+        mark = await _mark(client)
+        assert '"' not in mark
+        assert "&quot;" in mark
         # Still the icon, still inline — escaped rather than dropped.
-        assert base64.b64encode(image).decode("ascii") in html
+        assert base64.b64encode(image).decode("ascii") in mark
 
     async def test_a_read_failure_falls_back_to_the_sigil(self, client, db_path):
-        # Nothing on the login path may raise on account of decoration.
+        # Nothing on the sign-in path may raise on account of decoration.
         with db.get_db(db_path) as conn:
             conn.execute("DROP TABLE bot_avatar")
-        resp = await client.get("/istota/login")
-        assert resp.status_code == 200
-        assert "/istota/octopus-sigil.webp" in resp.text
+        assert await _mark(client) is None
 
     async def test_the_error_card_carries_the_same_mark(self, client, db_path):
         import istota.webui.app as mod

@@ -56,7 +56,7 @@ def test_the_page_loads_nothing_from_elsewhere():
 
 # The sign-in pages carved out of /istota/ for their body cap (ISSUE-777) are
 # still web UI pages, and the Mac app opens /istota/auth/local before `web` is up.
-WEB_UI_LOCATIONS = {"/istota/", "/istota/auth/", "= /istota/login/email"}
+WEB_UI_LOCATIONS = {"/istota/", "/istota/auth/"}
 # Under /istota/ but not pages: the chat stream and the browser console's
 # websocket are APIs, and set-password's, a secret link's, the signed-out
 # pages' calls and the calendar feed's access logs are off, which an internal

@@ -663,5 +663,6 @@ class TestConnectingFromALink:
     async def test_the_context_names_the_bot_and_its_mark(self, app, client):
         answer = await client.get("/istota/public/api/context")
         assert answer.status_code == 200
-        assert answer.json() == {"state": "ok", "bot_name": "Ada", "mark": None}
+        assert answer.json() == {"state": "ok", "bot_name": "Ada", "mark": None,
+                                 "methods": app._config.web.auth, "sheet": False}
         _assert_public_headers(answer)

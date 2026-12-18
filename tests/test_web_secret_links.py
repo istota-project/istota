@@ -12,7 +12,6 @@ never echoed back, never logged and never put in an exception.
 import asyncio
 import json
 import logging
-import re
 from collections import OrderedDict
 from unittest.mock import MagicMock
 
@@ -31,6 +30,7 @@ from istota.credentials.broker import bindings, grants
 from istota.notifications import store as notification_store
 from istota.webui import auth as web_auth
 from istota.webui import secret_links
+from tests.support import web_sign_in
 
 PASSWORD = "a long example passphrase"
 VALUE = "correct-horse-battery-staple-1729"
@@ -154,12 +154,8 @@ async def _post(client, token, *, action="save", value=VALUE, username=USERNAME,
 
 
 async def _sign_in(client, email):
-    page = await client.get("/istota/login")
-    form = re.search(r'<form[^>]*action="/istota/login/email"[^>]*>(.*?)</form>', page.text, re.S)
-    csrf = re.search(r'name="csrf_token" value="([^"]+)"', form[1])[1]
-    answer = await client.post("/istota/login/email",
-                               data={"email": email, "password": PASSWORD, "csrf_token": csrf})
-    assert answer.status_code == 302
+    answer = await web_sign_in.sign_in(client, email, PASSWORD)
+    assert answer.json()["state"] == "redirect"
 
 
 class TestTheLinkAddress:

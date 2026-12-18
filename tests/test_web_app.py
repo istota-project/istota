@@ -115,10 +115,10 @@ class TestRootRedirect:
 
 @_needs_web_deps
 class TestLoginRoute:
-    async def test_login_shows_landing_page(self, client, app):
-        resp = await client.get("/istota/login")
+    async def test_login_page_offers_nextcloud(self, client, app):
+        resp = await client.get("/istota/public/api/context", params={"page": "login"})
         assert resp.status_code == 200
-        assert "Log in with Nextcloud" in resp.text
+        assert resp.json()["methods"] == ["nextcloud"]
 
     def test_every_auth_card_renderer_omits_the_version(self):
         """The login, login-error and form pages share one card (ISSUE-569)."""
@@ -135,35 +135,16 @@ class TestLoginRoute:
             assert "Running" in html
             assert not re.search(r"\bv?\d+\.\d+\.\d+", html)
 
-    async def test_login_page_shows_logo_and_enabled_method(self, client, app):
+    async def test_the_sign_in_context_names_no_version(self, client, app):
         from istota import __version__
         from istota.build_info import RUNNING_VERSION
 
-        resp = await client.get("/istota/login")
-        # Logo + project link in the footer.
-        assert "/istota/octopus-sigil.webp" in resp.text
-        assert "istota.cynium.com" in resp.text
+        resp = await client.get("/istota/public/api/context", params={"page": "login"})
         # ISSUE-569: an unauthenticated page names no version or commit, since
         # an exact version tells a visitor which advisories apply.
         assert __version__ not in resp.text
         assert RUNNING_VERSION not in resp.text
-        # This deployment enables only Nextcloud.
-        assert "Coming soon" not in resp.text
-        assert 'name="password"' not in resp.text
-        assert 'href="/istota/login?go=1"' in resp.text
-        assert resp.text.count('href="/istota/login?go=1"') == 1
-
-    async def test_login_page_escapes_bot_name(self, client, app):
-        import istota.webui.app as mod
-
-        original = mod._config.bot_name
-        mod._config.bot_name = '<script>alert(1)</script>'
-        try:
-            resp = await client.get("/istota/login")
-        finally:
-            mod._config.bot_name = original
-        assert "<script>alert(1)</script>" not in resp.text
-        assert "&lt;script&gt;" in resp.text
+        assert resp.json()["mark"] is None
 
     async def test_login_with_go_redirects_to_oidc(self, client, app):
         import istota.webui.app as mod

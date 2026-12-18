@@ -232,17 +232,6 @@ API = "/istota/api"
 ACCEPT_WAIT_SECONDS = 60
 
 
-def _form_fields(page: str, action: str) -> dict[str, str]:
-    import re
-    from html import unescape
-
-    form = re.search(r'<form\b[^>]*action="' + re.escape(action) + r'"[^>]*>(.*?)</form>',
-                     page, re.S)
-    assert form is not None, f"Missing form: {action}"
-    return {name: unescape(value) for name, value
-            in re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form[1])}
-
-
 @pytest.fixture(scope="module")
 def web(ocm_stack):
     """testuser signed in to the web app with an email identity, as a person accepts an offer.
@@ -267,13 +256,10 @@ def web(ocm_stack):
     port = ocm_stack.published_port("nginx", 80)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60, trust_env=False,
                           headers={"Origin": f"http://{SITE}"})
-    page = client.get("/istota/login")
-    assert page.status_code == 200, page.text
-    signed_in = client.post("/istota/login/email", data={
-        **_form_fields(page.text, "/istota/login/email"),
-        "email": "testuser@ocm.example.test", "password": password,
-    })
-    assert signed_in.status_code == 302, signed_in.text
+    from tests.support import web_sign_in
+
+    signed_in = web_sign_in.sign_in_sync(client, "testuser@ocm.example.test", password, f"http://{SITE}")
+    assert web_sign_in.redirected(signed_in), signed_in.text
     yield client
     client.close()
 
