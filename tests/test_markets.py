@@ -2,7 +2,9 @@
 
 import json
 import sys
+from datetime import datetime
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -21,6 +23,24 @@ from istota.skills.markets import (
     get_futures_quotes,
     get_session_closes,
 )
+
+
+class _BarStart(datetime):
+    """A bar's index stamp: a datetime with the one pandas method the code calls."""
+
+    def to_pydatetime(self):
+        return datetime.combine(self.date(), self.timetz())
+
+
+def _history_yf(bars):
+    """A yfinance mock whose `history()` is `{"Close": {stamp: close}}`, all the code reads."""
+    closes = {}
+    for start, value in bars:
+        stamp = datetime.fromisoformat(start)
+        closes[_BarStart.combine(stamp.date(), stamp.time(), tzinfo=ZoneInfo("America/New_York"))] = value
+    mock_yf = MagicMock()
+    mock_yf.Ticker.return_value.history.return_value = {"Close": closes}
+    return mock_yf
 
 
 def _make_mock_yf(prices: dict[str, tuple[float, float]]):
@@ -205,14 +225,7 @@ class TestGetSessionCloses:
 
     @staticmethod
     def _yf(closes):
-        import pandas as pd
-
-        index = pd.DatetimeIndex(
-            [pd.Timestamp(day, tz="America/New_York") for day, _ in closes])
-        frame = pd.DataFrame({"Close": [value for _, value in closes]}, index=index)
-        mock_yf = MagicMock()
-        mock_yf.Ticker.return_value.history.return_value = frame
-        return mock_yf
+        return _history_yf(closes)
 
     def test_reads_the_bar_for_the_session_and_the_one_before(self):
         from datetime import date
@@ -252,18 +265,10 @@ class TestGetFuturesQuotes:
 
     @staticmethod
     def _yf(bars):
-        import pandas as pd
-
-        index = pd.DatetimeIndex([pd.Timestamp(start, tz="America/New_York") for start, _ in bars])
-        frame = pd.DataFrame({"Close": [value for _, value in bars]}, index=index)
-        mock_yf = MagicMock()
-        mock_yf.Ticker.return_value.history.return_value = frame
-        return mock_yf
+        return _history_yf(bars)
 
     @staticmethod
     def _et(*args):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
         return datetime(*args, tzinfo=ZoneInfo("America/New_York"))
 
     BARS = [
