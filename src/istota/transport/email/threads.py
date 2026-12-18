@@ -770,7 +770,7 @@ def held_mail_room_vetoed(conn, config: "Config", task) -> bool:
 
 
 def _admit_approved_mail(conn, config: "Config", task) -> str | None:
-    from istota.mail import thread_grants
+    from istota.mail import sender_flags, thread_grants
     from istota.rooms.veto import is_vetoed
 
     from ..ingest import record_inbound, record_phone_turn
@@ -830,10 +830,13 @@ def _admit_approved_mail(conn, config: "Config", task) -> str | None:
                  (room.token, task.id))
     # The user's yes is a human act on this thread: Istota may answer the
     # sender on it (`inbound_admit`). Only here; spec 4's answered-unknown
-    # admission never reaches this function and grants nothing.
-    for address in thread_grants.grantable(config, user_id, [row["sender_email"]]):
-        thread_grants.grant(conn, user_id=user_id, thread_key=room.token,
-                            address=address, source="inbound_admit", task_id=task.id)
+    # admission never reaches this function and grants nothing. A flagged
+    # sender's question offers a yes to process the mail and says nothing of
+    # replying unasked, so that yes grants nothing.
+    if sender_flags.holding_count(conn, config, user_id, row["sender_email"]) == 0:
+        for address in thread_grants.grantable(config, user_id, [row["sender_email"]]):
+            thread_grants.grant(conn, user_id=user_id, thread_key=room.token,
+                                address=address, source="inbound_admit", task_id=task.id)
     _point_task_at(conn, task, room.token, result.message_id,
                    host_absent=intake_facts(config, email, room.host).host_absent)
     return room.token

@@ -16,6 +16,7 @@ from istota import confirmations, db
 from istota.rooms import policy as room_policy
 from istota.rooms import speech_gate
 from istota.config import Config, EmailConfig, UserConfig
+from istota.mail import thread_grants
 from istota.memory.sleep_cycle import gather_day_data
 from istota.skills.email import Email, EmailEnvelope
 from istota.rooms.surfaces import is_room_member_for
@@ -820,6 +821,16 @@ def _grants(db_path):
                           "ORDER BY thread_key, address")
 
 
+def _flag(db_path, sender, count=3):
+    """Enough flagged mails from ``sender`` to hold its next one (threshold 3)."""
+    with db.get_db(db_path) as conn:
+        for n in range(count):
+            conn.execute(
+                "INSERT INTO email_sender_flags (user_id, sender, task_id, reason) "
+                "VALUES (?, ?, ?, 'other')", (HOST, sender, 90_000 + n),
+            )
+
+
 def _admit_mallory(config):
     """A newcomer on the host's thread, held and then approved with a yes."""
     _start_thread(config)
@@ -852,6 +863,38 @@ class TestAYesGrantsTheNewcomer:
         assert token is not None
         assert [(g["thread_key"], g["address"], g["source"])
                 for g in _grants(db_path)] == [(token, MALLORY, "inbound_admit")]
+
+    def test_a_yes_to_a_flagged_senders_mail_grants_nothing(self, config, db_path):
+        """The flagged-sender question offers a plain yes to process the mail
+        and says nothing of replying unasked, so the yes grants nothing."""
+        config.users[HOST].trusted_email_senders = []
+        config.email.outbound_approval_floor = "outside_threads"
+        _flag(db_path, MALLORY)
+        held = _admit_mallory(config)
+
+        with db.get_db(db_path) as conn:
+            assert db.get_task(conn, held).conversation_token == _room_token(config)
+        assert _grants(db_path) == []
+
+    def test_a_revoked_grant_stays_revoked_after_a_yes_to_a_flagged_sender(
+        self, config, db_path,
+    ):
+        config.users[HOST].trusted_email_senders = []
+        _admit_mallory(config)
+        token = _room_token(config)
+        with db.get_db(db_path) as conn:
+            assert thread_grants.revoke(conn, user_id=HOST, thread_key=token, address=MALLORY)
+        _flag(db_path, MALLORY)
+        (held,) = _poll(config, sender=MALLORY, to=(BOT,),
+                        message_id="<m2@elsewhere.example>",
+                        references=f"{ROOT} <m1@elsewhere.example>")
+        with db.get_db(db_path) as conn:
+            task = db.get_task(conn, held)
+            assert task.status == "pending_confirmation"
+            confirmations.approve(conn, task, config=config)
+
+        (grant,) = _grants(db_path)
+        assert grant["address"] == MALLORY and grant["revoked_at"] is not None
 
     def test_a_declined_mail_grants_nothing(self, config, db_path):
         config.users[HOST].trusted_email_senders = []
