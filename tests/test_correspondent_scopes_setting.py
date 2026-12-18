@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from istota import cli, db, user_profiles
-from istota.config import UserConfig, load_config
+from istota.config import Config, EmailConfig, UserConfig, load_config
 from istota.lib import toml_write
 from istota.rooms import scopes
 from istota.settings_plan import engine
@@ -379,3 +379,114 @@ class TestTheReader:
         conn.close()
         assert allowance.scopes == {"email", "skills", "transcribe", "whisper", "markets"}
         assert caplog.records
+
+
+def _profile_choice(database, user="alice", **choices):
+    user_profiles.ensure_profile(database, user)
+    user_profiles.update_profile(database, user, **choices)
+
+
+def _user_md(database, config, user="alice"):
+    with db.get_db(database) as conn:
+        return scopes.correspondent_scopes(conn, user, skill_index=INDEX, config=config).user_md
+
+
+class TestTheProfileOnACorrespondentsTurn:
+    """`USER.md` and overlays on a correspondent's turn (mail-answer-unknown-
+    senders, Stage 3): read from the profile row at the task, as the scope
+    widening is, with the install default from the config."""
+
+    def test_it_loads_when_nobody_chose_anything(self, install):
+        _, database = install
+        assert _user_md(database, Config()) is True
+
+    def test_answering_unknown_senders_leaves_it_out(self, install):
+        _, database = install
+        _profile_choice(database, answer_unknown_senders="on")
+        assert _user_md(database, Config()) is False
+
+    def test_the_install_default_answering_leaves_it_out(self, install):
+        _, database = install
+        config = Config(email=EmailConfig(answer_unknown_senders_default=True))
+        assert _user_md(database, config) is False
+        _profile_choice(database, answer_unknown_senders="off")
+        assert _user_md(database, config) is True
+
+    @pytest.mark.parametrize("answering", ["", "on", "off"])
+    def test_a_choice_wins_whatever_answering_says(self, install, answering):
+        _, database = install
+        _profile_choice(database, answer_unknown_senders=answering, correspondent_user_md="on")
+        assert _user_md(database, Config()) is True
+        _profile_choice(database, answer_unknown_senders=answering, correspondent_user_md="off")
+        assert _user_md(database, Config()) is False
+
+    def test_the_row_is_read_not_the_config_snapshot(self, install):
+        _, database = install
+        config = Config(users={"alice": UserConfig(correspondent_user_md="on")})
+        _profile_choice(database, correspondent_user_md="off")
+        assert _user_md(database, config) is False
+
+    def test_another_users_row_does_not_apply(self, install):
+        _, database = install
+        _profile_choice(database, user="bob", correspondent_user_md="off")
+        assert _user_md(database, Config()) is True
+
+    def test_without_a_config_an_unset_answer_leaves_it_out(self, install):
+        _, database = install
+        assert _user_md(database, None) is False
+        _profile_choice(database, answer_unknown_senders="off")
+        assert _user_md(database, None) is True
+
+    def test_with_no_database_the_config_default_decides(self):
+        allowance = scopes.correspondent_scopes(None, "alice", skill_index=INDEX, config=Config())
+        assert allowance.user_md is True
+
+    def test_a_row_that_cannot_be_read_leaves_it_out(self, tmp_path, caplog):
+        conn = sqlite3.connect(tmp_path / "old.db")
+        conn.execute("CREATE TABLE user_profiles (user_id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO user_profiles VALUES ('alice')")
+        with caplog.at_level(logging.WARNING, logger="istota.user_profiles"):
+            allowance = scopes.correspondent_scopes(conn, "alice", skill_index=INDEX, config=Config())
+        conn.close()
+        assert allowance.user_md is False
+        assert [r for r in caplog.records if "correspondent_user_md" in r.getMessage()]
+
+
+class TestStandingMemory:
+    """`Reach.standing_memory_loads` reads the allowance on a correspondent's
+    turn and nowhere else."""
+
+    WITHHELD = frozenset({"memory", "files", "calendar"})
+
+    @pytest.mark.parametrize("user_md", [True, False])
+    def test_a_correspondents_turn_follows_the_setting(self, user_md):
+        reach = scopes.Reach(
+            self.WITHHELD, "correspondent", scopes.CorrespondentAllowance(user_md=user_md),
+        )
+        assert reach.standing_memory_loads is user_md
+
+    @pytest.mark.parametrize("user_md", [True, False])
+    def test_a_weak_turn_loads_it_regardless(self, user_md):
+        reach = scopes.Reach(
+            self.WITHHELD, "own", scopes.CorrespondentAllowance(user_md=user_md), weak=True,
+        )
+        assert reach.standing_memory_loads is True
+
+    def test_an_own_turn_is_unchanged(self):
+        off = scopes.CorrespondentAllowance(user_md=False)
+        assert scopes.Reach(frozenset(), "own", off).standing_memory_loads is True
+        assert scopes.Reach(self.WITHHELD, "own", off).standing_memory_loads is False
+        assert scopes.Reach(self.WITHHELD, "guest").standing_memory_loads is False
+
+    def test_reach_for_task_carries_it(self, install):
+        _, database = install
+        _profile_choice(database, answer_unknown_senders="on")
+        with db.get_db(database) as conn:
+            task_id = db.create_task(conn, prompt="p", user_id="alice", source_type="email")
+            db.mark_email_processed(conn, "uid-1", "carol@example.com", user_id="alice",
+                                    task_id=task_id, routing_method="plus_address")
+            task = db.get_task(conn, task_id)
+            reach = scopes.reach_for_task(conn, task, skill_index=INDEX, config=Config())
+        assert reach.author == "correspondent"
+        assert reach.allowance.user_md is False
+        assert reach.standing_memory_loads is False

@@ -12,9 +12,12 @@ outbound), to ``Config.is_trusted_email_sender`` (trust) or to
 :mod:`istota.rooms.scopes` (reach, which should not hold mail config), and both
 are read from more than one place, hence a module of their own.
 
-The ``resolve_*`` functions take a stored value the caller already holds, for
-the settings page, which reads the profile row rather than the ``config.users``
-snapshot that can trail a save by a second.
+The ``resolve_*`` functions and `correspondent_loads_user_md` take stored
+values the caller already holds. ``correspondent_user_md`` is reach, so it is
+read from the profile row at the task, as ``correspondent_scopes`` is, and the
+settings page reads the same row. Only `answers_unknown_senders`, the inbound
+poller's question, reads the ``config.users`` snapshot, which the daemon
+overlays from those rows.
 """
 
 from __future__ import annotations
@@ -55,7 +58,7 @@ def resolve_answer_unknown_senders(config: "Config", chosen: object, user_id: st
 
 
 def resolve_correspondent_user_md(
-    config: "Config", chosen: object, *, answers_unknown: bool, user_id: str = "",
+    config: "Config | None", chosen: object, *, answers_unknown: bool, user_id: str = "",
 ) -> bool:
     value = _choice("correspondent_user_md", chosen, user_id)
     if value:
@@ -69,11 +72,29 @@ def answers_unknown_senders(config: "Config", user_id: str) -> bool:
     return resolve_answer_unknown_senders(config, chosen, user_id)
 
 
-def correspondent_loads_user_md(config: "Config", user_id: str) -> bool:
-    user = config.users.get(user_id)
-    chosen = getattr(user, "correspondent_user_md", "") if user else ""
+def correspondent_loads_user_md(
+    config: "Config | None",
+    *,
+    answer_unknown_senders: object,
+    correspondent_user_md: object,
+    user_id: str = "",
+) -> bool:
+    """Whether a correspondent's turn loads ``USER.md`` and overlays, from the
+    two values stored on the profile row.
+
+    The task (`rooms.scopes.correspondent_scopes`) and the settings page both
+    pass the row's values, never the ``config.users`` snapshot. Without a
+    config the install default is unknown, so an unset answer reads as on,
+    which can only leave the profile out.
+    """
+    if config is None:
+        answers_unknown = _choice(
+            "answer_unknown_senders", answer_unknown_senders, user_id,
+        ) != "off"
+    else:
+        answers_unknown = resolve_answer_unknown_senders(
+            config, answer_unknown_senders, user_id,
+        )
     return resolve_correspondent_user_md(
-        config, chosen,
-        answers_unknown=answers_unknown_senders(config, user_id),
-        user_id=user_id,
+        config, correspondent_user_md, answers_unknown=answers_unknown, user_id=user_id,
     )

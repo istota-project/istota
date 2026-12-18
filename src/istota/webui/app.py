@@ -20157,9 +20157,11 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "answer_unknown_senders_effective": answers_unknown,
         "correspondent_user_md": profile.correspondent_user_md or "",
         "correspondent_user_md_default": not answers_unknown,
-        "correspondent_user_md_effective": correspondence.resolve_correspondent_user_md(
-            _config, profile.correspondent_user_md,
-            answers_unknown=answers_unknown, user_id=user["username"],
+        "correspondent_user_md_effective": correspondence.correspondent_loads_user_md(
+            _config,
+            answer_unknown_senders=profile.answer_unknown_senders,
+            correspondent_user_md=profile.correspondent_user_md,
+            user_id=user["username"],
         ),
         # The SMS control is shown only with a number bound; the number itself
         # is an operator-bound identity this page does not show.

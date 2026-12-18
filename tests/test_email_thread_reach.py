@@ -133,6 +133,11 @@ def _own_thread_turn(conn, attachments=None, ref="<own@example.com>") -> int:
     return task_id
 
 
+def _profile(config, **choices) -> None:
+    user_profiles.ensure_profile(config.db_path, "alice")
+    user_profiles.update_profile(config.db_path, "alice", **choices)
+
+
 def _widen(config, *names) -> None:
     user_profiles.ensure_profile(config.db_path, "alice")
     user_profiles.update_profile(config.db_path, "alice", correspondent_scopes=list(names))
@@ -706,7 +711,11 @@ class TestAnsweringAStranger:
         config.bot_name = "Zorg"
         config.users["alice"] = UserConfig(email_addresses=["alice@test.com"],
                                            answer_unknown_senders="on")
+        # The row is what the task reads; the snapshot above is overlaid from it
+        # in production, and is what the poller reads.
+        _profile(config, answer_unknown_senders="on")
         _user_md(config)
+        _overlay(config)
 
     @staticmethod
     def _turn(config, made, message_id):
@@ -741,6 +750,14 @@ class TestAnsweringAStranger:
         assert tuple(row) == ("plus_address", 1)
         assert trusted == 0
 
+    def test_the_answered_turn_loads_no_profile(self, config):
+        self._setup(config)
+        seen = _run(config, self._turn(config, [], "<u3@example.com>"))
+        text = seen["prompt"] + seen["system"]
+        assert "did not write this message" in seen["system"]
+        assert SENTINEL not in text
+        assert OVERLAY_SENTINEL not in text
+
     @pytest.mark.asyncio
     async def test_the_reply_is_held_under_untrusted(self, config):
         from istota.executor import task_deferred_dir
@@ -766,6 +783,63 @@ class TestAnsweringAStranger:
         reply.assert_not_called()
         with db.get_db(config.db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 1
+
+
+class TestTheProfileSetting:
+    """`correspondent_user_md` through `execute_task` (mail-answer-unknown-
+    senders, Stage 3): with it off, a correspondent's turn loads neither
+    `USER.md` nor an overlay, and the host's own turn is unchanged."""
+
+    @staticmethod
+    def _seed(config):
+        _user_md(config)
+        _overlay(config)
+
+    @staticmethod
+    def _text(seen):
+        return seen["prompt"] + seen["system"]
+
+    def test_answering_unknown_senders_leaves_both_out(self, config):
+        self._seed(config)
+        _profile(config, answer_unknown_senders="on")
+        for make_turn in (_thread_turn, _roomless_turn):
+            text = self._text(_run(config, make_turn))
+            assert SENTINEL not in text
+            assert OVERLAY_SENTINEL not in text
+
+    def test_off_leaves_both_out_whoever_the_sender(self, config):
+        self._seed(config)
+        _profile(config, correspondent_user_md="off")
+        text = self._text(_run(config, _thread_turn))
+        assert SENTINEL not in text
+        assert OVERLAY_SENTINEL not in text
+
+    def test_the_install_default_leaves_both_out(self, config):
+        self._seed(config)
+        config.email.answer_unknown_senders_default = True
+        text = self._text(_run(config, _thread_turn))
+        assert SENTINEL not in text
+        assert OVERLAY_SENTINEL not in text
+
+    def test_an_explicit_on_keeps_both(self, config):
+        self._seed(config)
+        _profile(config, answer_unknown_senders="on", correspondent_user_md="on")
+        text = self._text(_run(config, _thread_turn))
+        assert SENTINEL in text
+        assert OVERLAY_SENTINEL in text
+
+    def test_control_the_hosts_own_turn_keeps_both(self, config):
+        self._seed(config)
+        _profile(config, answer_unknown_senders="on", correspondent_user_md="off")
+        text = self._text(_run(config, _own_thread_turn))
+        assert SENTINEL in text
+
+    def test_the_rest_of_the_reach_is_unchanged(self, config):
+        _profile(config, correspondent_user_md="off")
+        seen = _run(config, _thread_turn)
+        assert {"calendar", "memory", "kv"} <= seen["disabled"]
+        assert {"email", "skills"} <= seen["allowed_skills"]
+        assert "did not write this message" in seen["system"]
 
 
 CHANGELOG = "What's New in Skills"

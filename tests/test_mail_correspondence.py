@@ -58,25 +58,41 @@ class TestAnsweringUnknownSenders:
         assert correspondence.resolve_answer_unknown_senders(config, "") is True
 
 
+def _loads(config, answering="", user_md=""):
+    return correspondence.correspondent_loads_user_md(
+        config, answer_unknown_senders=answering, correspondent_user_md=user_md,
+        user_id="alice",
+    )
+
+
 class TestUserMdOnCorrespondentTurns:
+    """From the two stored values, as the task reads them off the profile row
+    (`rooms.scopes.correspondent_scopes`) and the settings page does."""
+
     def test_on_when_nobody_chose_anything(self):
-        assert correspondence.correspondent_loads_user_md(_config(), "alice") is True
+        assert _loads(_config()) is True
 
     def test_unset_is_off_when_unknown_senders_are_answered(self):
-        config = _config(answer_unknown_senders="on")
-        assert correspondence.correspondent_loads_user_md(config, "alice") is False
+        assert _loads(_config(), answering="on") is False
 
     def test_unset_follows_the_install_default_through_answering(self):
-        assert correspondence.correspondent_loads_user_md(_config(True), "alice") is False
-        config = _config(True, answer_unknown_senders="off")
-        assert correspondence.correspondent_loads_user_md(config, "alice") is True
+        assert _loads(_config(True)) is False
+        assert _loads(_config(True), answering="off") is True
 
     @pytest.mark.parametrize("answering", ["", "on", "off"])
-    def test_a_choice_wins_whatever_answering_says(self, answering):
-        on = _config(True, answer_unknown_senders=answering, correspondent_user_md="on")
-        off = _config(False, answer_unknown_senders=answering, correspondent_user_md="off")
-        assert correspondence.correspondent_loads_user_md(on, "alice") is True
-        assert correspondence.correspondent_loads_user_md(off, "alice") is False
+    @pytest.mark.parametrize("default", [False, True])
+    def test_a_choice_wins_whatever_answering_says(self, answering, default):
+        assert _loads(_config(default), answering, "on") is True
+        assert _loads(_config(default), answering, "off") is False
+
+    def test_the_snapshot_is_not_read(self):
+        config = _config(answer_unknown_senders="on", correspondent_user_md="off")
+        assert _loads(config) is True
+
+    def test_without_a_config_an_unset_answer_reads_as_answering(self):
+        assert _loads(None) is False
+        assert _loads(None, answering="off") is True
+        assert _loads(None, user_md="on") is True
 
     def test_a_stored_value_resolves_without_the_snapshot(self):
         config = _config()
@@ -86,12 +102,12 @@ class TestUserMdOnCorrespondentTurns:
 
 class TestAnUnknownStoredValue:
     def test_reads_as_unset_and_warns_once(self, caplog):
-        config = _config(True, answer_unknown_senders="sometimes", correspondent_user_md="maybe")
+        config = _config(True, answer_unknown_senders="sometimes")
         with caplog.at_level(logging.WARNING, logger="istota.mail.correspondence"):
             assert correspondence.answers_unknown_senders(config, "alice") is True
             assert correspondence.answers_unknown_senders(config, "alice") is True
-            assert correspondence.correspondent_loads_user_md(config, "alice") is False
-            assert correspondence.correspondent_loads_user_md(config, "alice") is False
+            assert _loads(config, "sometimes", "maybe") is False
+            assert _loads(config, "sometimes", "maybe") is False
         warnings = [r.getMessage() for r in caplog.records]
         assert sum("answer_unknown_senders" in m and "sometimes" in m for m in warnings) == 1
         assert sum("correspondent_user_md" in m and "maybe" in m for m in warnings) == 1

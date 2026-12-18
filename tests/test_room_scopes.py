@@ -382,12 +382,24 @@ class TestTheReach:
     INDEX = _CORRESPONDENT_INDEX
 
     def test_it_carries_the_posture_beside_the_set(self, conn):
+        from istota.config import Config
+
         task = _roomless_mail(conn, "carol@example.com")
-        reach = room_scopes.reach_for_task(conn, task, skill_index=self.INDEX)
+        reach = room_scopes.reach_for_task(
+            conn, task, skill_index=self.INDEX, config=Config(),
+        )
         assert reach.author == "correspondent"
         assert reach.withheld == _WITHHELD_FROM_A_CORRESPONDENT
         assert reach.allowance.web is False
         assert reach.standing_memory_loads is True
+
+    def test_without_a_config_a_correspondents_standing_memory_does_not_load(self, conn):
+        # The install default for answering unknown senders is unknown, so an
+        # unset choice reads as answering, which leaves `USER.md` out.
+        task = _roomless_mail(conn, "carol@example.com")
+        reach = room_scopes.reach_for_task(conn, task, skill_index=self.INDEX)
+        assert reach.author == "correspondent"
+        assert reach.standing_memory_loads is False
 
     def test_a_guests_standing_memory_does_not_load(self, make_task):
         task = make_task(user_id="alice", source_type="web", guest_participant_id=1)

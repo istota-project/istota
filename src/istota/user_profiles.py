@@ -279,6 +279,32 @@ def stored_weak_turn_scopes(conn: sqlite3.Connection, user_id: str) -> list[str]
     return _stored_scope_widening(conn, user_id, "weak_turn_scopes")
 
 
+def stored_correspondence_choices(
+    conn: sqlite3.Connection, user_id: str,
+) -> tuple[str, str] | None:
+    """`user_id`'s stored ``(answer_unknown_senders, correspondent_user_md)``,
+    ``""`` for unset or no row, read at a task as `stored_correspondent_scopes`
+    is. None, with a WARNING, when the row cannot be read: the caller leaves
+    the profile out rather than guess.
+    """
+    try:
+        row = conn.execute(
+            "SELECT answer_unknown_senders, correspondent_user_md FROM user_profiles "
+            "WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        logger.warning(
+            "user_profiles: could not read answer_unknown_senders and "
+            "correspondent_user_md for %s (%s); leaving the profile out",
+            user_id, type(exc).__name__,
+        )
+        return None
+    if row is None:
+        return "", ""
+    return row[0] or "", row[1] or ""
+
+
 def _stored_scope_widening(conn: sqlite3.Connection, user_id: str, column: str) -> list[str]:
     # `column` is one of the two literals above, never caller data.
     try:
