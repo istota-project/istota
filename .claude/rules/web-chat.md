@@ -242,6 +242,7 @@ The second linking route (`.claude/rules/transport.md`, "Private replies", which
 - Optimistic removal is suppressed for `ANSWERED_SUPPRESS_MS` only on acceptance. Seeded on entry, refreshed by `recoverStream`; `refreshDrafts` coalesces callers. The full-row latch resets when no longer truncated.
 - `placement: 'turn' | 'banner'`: banner is `compact` (whitespace-collapsed CSS-clipped peek; Send/Edit/Discard kept; not while `editing` or `unreadable`/`truncated`/`sending`). Send and Edit use the stored `body`, never `shownBody`/`peek`.
 - `--chat-body-max` lives in `Message.svelte` on `.content > :global(.draft-card)` and `.content > :global(.confirm-card)`, pinned against source in `DraftCard.svelte.test.ts` (that file's margin regex reads comments too).
+- **Web gets no held mail notice and no answer by reply** (#1316, by decision): the card already sits beside the answer, and a notice there would not be the last thing the bot said, so a "yes" might answer something else. `private_replies.draft_review_destination` refuses a web room. The review page a notice links to is not a SvelteKit route: it is the server-rendered secret-link page (`GET`/`POST /istota/secret`, `.claude/rules/sandbox.md`, "Secret links"), so no signed-out endpoint serves a draft body to the app.
 
 ## Phone rooms are read-only
 
