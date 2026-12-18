@@ -32,7 +32,10 @@ live, and nobody has written in the room since. The user's first message after
 it is read by `classify_reply`, which sees that message and a fixed question
 and nothing of the draft, so nothing a draft or a stranger's mail says can
 approve it. Each classified message is one `draft_answer_decisions` row
-(`record_decision`). The surfaces call these; nothing here sends or discards.
+(`record_decision`). A surface classifies before its write transaction
+(`classify_ahead`) and re-checks the offer inside it (`offer_for_reply`), so
+no model call holds the write lock. The surfaces call these; nothing here
+sends or discards.
 """
 
 from __future__ import annotations
@@ -509,6 +512,26 @@ def open_offer(conn, *, user_id: str, room_token: str) -> Offer | None:
     return Offer(draft_id, notice["id"], secret_links.expiry(link.expires_at))
 
 
+def offer_for_reply(conn, *, user_id: str, room_ref: str, surface: str) -> Offer | None:
+    """The open offer a reply from ``user_id`` in ``room_ref`` may answer, or None.
+
+    `open_offer`, in a room that still takes a notice on ``surface``: a
+    private Talk room for ``talk``, the user's own chat for ``whatsapp``. A
+    room shared since the notice answers nothing. Read only; both a surface's
+    pre-pass and its re-check in the transaction ask this.
+    """
+    from istota.rooms import private_replies
+
+    try:
+        dest = private_replies.draft_review_destination(conn, room_ref, user_id)
+    except sqlite3.Error as exc:
+        logger.warning("Held mail offer lookup failed (%s); no offer", type(exc).__name__)
+        return None
+    if dest is None or dest.surface != surface:
+        return None
+    return open_offer(conn, user_id=user_id, room_token=dest.room_token)
+
+
 @dataclass(frozen=True)
 class ReplyVerdict:
     """What the classifier made of a reply. Only ``approve`` and ``discard`` act."""
@@ -579,6 +602,33 @@ def classify_reply(config, *, user_id: str, surface: str, text: object) -> Reply
                        "no output" if not raw else "no answer in its output")
         return ReplyVerdict(OTHER, RUNG_FAILED, model=model, latency_ms=latency)
     return ReplyVerdict(answer, RUNG_CLASSIFIER, model=model, latency_ms=latency)
+
+
+def classify_ahead(config, *, user_id: str, surface: str, room_ref: str, text: object,
+                   busy_timeout_ms: int | None = None) -> tuple[Offer, ReplyVerdict] | None:
+    """A surface's pre-pass for one message: the offer it may answer and the
+    classifier's verdict, or None when nothing is asked.
+
+    Runs before the surface opens its write transaction, on a read connection
+    of its own that is closed before the model is called. None when
+    `[email] draft_reply_answers` is off, the text is empty or a ``!command``,
+    or the room holds no open offer for ``user_id`` (`offer_for_reply`). The
+    verdict is a proposal: the transaction asks `offer_for_reply` again and
+    applies it only to the same draft. Never raises.
+    """
+    if not config.email.draft_reply_answers:
+        return None
+    if not isinstance(text, str) or not text.strip() or text.strip().startswith("!"):
+        return None
+    try:
+        with db.get_db(config.db_path, busy_timeout_ms=busy_timeout_ms) as conn:
+            offer = offer_for_reply(conn, user_id=user_id, room_ref=room_ref, surface=surface)
+    except Exception as exc:  # noqa: BLE001 - no offer makes a normal task
+        logger.warning("Held mail offer lookup failed (%s); no offer", type(exc).__name__)
+        return None
+    if offer is None:
+        return None
+    return offer, classify_reply(config, user_id=user_id, surface=surface, text=text)
 
 
 def record_decision(conn, *, user_id: str, room_token: str, surface: str,

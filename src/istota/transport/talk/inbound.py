@@ -1750,36 +1750,104 @@ async def _classify_batch_ahead(
                     replied_to_bot=replies_to_bot(msg, config.talk.bot_username),
                 )))
             earlier.append((actor_id, text))
+    return await _run_ahead(
+        jobs, lambda kwargs: classify_ahead(config, **kwargs),
+        per_call_seconds=float(config.speech_gate.timeout_seconds),
+        what="speech gate",
+    )
+
+
+async def _run_ahead(jobs: list, call, *, per_call_seconds: float, what: str) -> dict:
+    """``call(kwargs)`` for each ``(key, kwargs)`` job, in threads, keyed by
+    ``key``; a None answer, a raise or a call past the deadline is left out.
+
+    A few at a time, under one deadline for the whole pass: every room in
+    the batch waits on it. A call still running at the deadline is abandoned.
+    """
     if not jobs:
         return {}
-
     limit = asyncio.Semaphore(_CLASSIFY_AHEAD_CONCURRENCY)
 
     async def _one(kwargs: dict):
         async with limit:
-            return await asyncio.to_thread(classify_ahead, config, **kwargs)
+            return await asyncio.to_thread(call, kwargs)
 
     tasks = {key: asyncio.ensure_future(_one(kwargs)) for key, kwargs in jobs}
     rounds = -(-len(jobs) // _CLASSIFY_AHEAD_CONCURRENCY)
-    deadline = (
-        float(config.speech_gate.timeout_seconds) * rounds
-        + _CLASSIFY_AHEAD_GRACE_SECONDS
-    )
+    deadline = per_call_seconds * rounds + _CLASSIFY_AHEAD_GRACE_SECONDS
     _done, pending = await asyncio.wait(tasks.values(), timeout=deadline)
     for task in pending:
         task.cancel()
     if pending:
         logger.warning(
-            "speech gate: %d of %d classifications missed the batch deadline",
-            len(pending), len(jobs),
+            "%s: %d of %d classifications missed the batch deadline",
+            what, len(pending), len(jobs),
         )
-    decisions: dict[tuple[str, int], speech_gate.GateDecision] = {}
+    answers: dict = {}
     for key, task in tasks.items():
         if task.done() and not task.cancelled() and task.exception() is None:
-            decision = task.result()
-            if decision is not None:
-                decisions[key] = decision
-    return decisions
+            answer = task.result()
+            if answer is not None:
+                answers[key] = answer
+    return answers
+
+
+async def _classify_draft_replies_ahead(
+    config: Config,
+    results: list[tuple[str, list[dict]]],
+) -> dict[tuple[str, int], tuple]:
+    """The held mail classifier's ``(offer, verdict)`` for a batch, keyed ``(token, id)``.
+
+    Runs before ``_process_poll_results`` opens its transaction, beside
+    ``_classify_batch_ahead`` and for the same reason. Only a conversation's
+    first human message in the batch is asked about: the ones after it are
+    not stored yet, so `open_offer` cannot see that they are no longer the
+    first reply after the notice. That message is submitted only when an
+    istota user wrote it, it has text, it is no ``!command`` and carries no
+    file (an approval would drop the file). `draft_answers.classify_ahead`
+    decides the rest: the setting, a private Talk room, an open offer.
+    ``handle_draft_reply`` re-checks the offer in the transaction.
+    """
+    from istota.mail import draft_answers
+
+    if not config.email.draft_reply_answers:
+        return {}
+    jobs: list[tuple[tuple[str, int], dict]] = []
+    for conversation_token, messages in results:
+        for msg in messages:
+            if msg.get("messageType", "") == "system":
+                continue
+            reference_id = msg.get("referenceId") or ""
+            if isinstance(reference_id, str) and reference_id.startswith(
+                WEBMIRROR_REF_PREFIX
+            ):
+                # Stored from web already, where `open_offer` sees it.
+                continue
+            if _is_own_post(msg, config):
+                continue
+            author = _message_author(msg, config)
+            message_id = msg.get("id")
+            content = clean_message_content(
+                msg, bot_username=config.talk.bot_username,
+            ).strip()
+            if (author.user_id is not None and message_id and content
+                    and not content.startswith("!") and not extract_attachments(msg)):
+                jobs.append(((conversation_token, message_id), dict(
+                    user_id=author.user_id, room_ref=conversation_token, text=content,
+                )))
+            break
+    try:
+        return await _run_ahead(
+            jobs,
+            lambda kwargs: draft_answers.classify_ahead(
+                config, surface="talk", busy_timeout_ms=DB_BUSY_TIMEOUT_MS, **kwargs,
+            ),
+            per_call_seconds=float(config.email.draft_reply_timeout_seconds),
+            what="held mail replies",
+        )
+    except Exception as e:  # noqa: BLE001 — an unclassified reply is a task
+        logger.warning("held mail replies: the pre-pass failed (%s)", type(e).__name__)
+        return {}
 
 
 async def _process_poll_results(
@@ -1809,6 +1877,7 @@ async def _process_poll_results(
     # Before the transaction opens: a classifier call under it would hold the
     # WAL write lock for the whole model call.
     ahead = await _classify_batch_ahead(config, client, results, conv_types)
+    draft_replies = await _classify_draft_replies_ahead(config, results)
 
     async with contextlib.AsyncExitStack() as stack:
         # Same order as the room pass above, and the same reason. This is the
@@ -2084,6 +2153,21 @@ async def _process_poll_results(
                             created.append(task_id)
                         continue
 
+                # The first reply after a held mail notice, classified ahead.
+                # Before the confirmation intercept, which a collision with a
+                # parked question is decided against inside it.
+                if engaged and await _await_in_txn(
+                    hold,
+                    handle_draft_reply(
+                        conn, config, actor_id, content, conversation_token,
+                        room_token=room_token,
+                        ahead=draft_replies.get((conversation_token, message_id)),
+                        message_id=message_id,
+                        reply_to_talk_id=reply_to_talk_id,
+                    ),
+                ):
+                    continue
+
                 # Check if this is a confirmation reply before creating a new task
                 if engaged and await _await_in_txn(
                     hold,
@@ -2299,6 +2383,94 @@ async def handle_confirmation_reply(
             await _post_ack(config, conversation_token, "Confirm relay questions from a verified private conversation.")
             return True
     ack = confirmations.apply_answer(conn, res.task, answer, config, by="talk", conversation_token=room_token)
+    await _post_ack(config, conversation_token, ack)
+    confirmations.record_exchange(
+        conn, room_token, answer_text=content, ack=ack, origin_surface="talk",
+        answered_by=actor_id,
+    )
+    return True
+
+
+async def handle_draft_reply(
+    conn,
+    config: Config,
+    actor_id: str,
+    content: str,
+    conversation_token: str,
+    *,
+    room_token: str,
+    ahead,
+    message_id: int | None,
+    reply_to_talk_id: int | None = None,
+) -> bool:
+    """Answer a held mail notice with the verdict ``_classify_draft_replies_ahead``
+    reached for this message, inside the poll's transaction.
+
+    True when the message was consumed: the draft was sent or discarded, or
+    the answer also matched a parked question and the two are listed for the
+    user to pick (nothing acts then). False, and the message goes on to the
+    confirmation intercept and task creation, when it was not classified, the
+    verdict is ``other``, or the offer is no longer open for the same draft
+    (released from the bell meanwhile, expired, or no longer the first reply).
+
+    An approve or discard creates no task, so the room's parked questions are
+    not cancelled. A discard runs in this transaction. A send commits it
+    first, as ``!drafts send`` does: ``drafts.release`` commits a claim on a
+    connection of its own before SMTP, which a second writer cannot do while
+    this one holds the lock, and the user's decision is durable before the
+    mail. The release then runs in a thread, off the loop that carries Talk.
+    """
+    from istota.commands import _visible_recipients, release_draft_reply
+    from istota.mail import draft_answers, drafts
+
+    if ahead is None:
+        return False
+    offer, verdict = ahead
+    current = draft_answers.offer_for_reply(
+        conn, user_id=actor_id, room_ref=conversation_token, surface="talk",
+    )
+    live = current is not None and current.draft_id == offer.draft_id
+
+    def record(rung: str | None = None) -> None:
+        # A verdict on an offer that closed meanwhile is recorded with no draft.
+        draft_answers.record_decision(
+            conn, user_id=actor_id, room_token=room_token, surface="talk",
+            message_ref=message_id, verdict=verdict,
+            draft_id=offer.draft_id if live else None, rung=rung,
+        )
+
+    if not live or verdict.answer not in (draft_answers.APPROVE, draft_answers.DISCARD):
+        record()
+        return False
+    draft = drafts.get(conn, offer.draft_id)
+
+    if confirmations.parse_answer(content) is not None:
+        res = confirmations.resolve(
+            conn, actor_id, conversation_token=room_token,
+            talk_response_id=reply_to_talk_id,
+        )
+        parked = list(res.ambiguous) or ([res.task] if res.task is not None else [])
+        if parked:
+            # Nothing decided, so nothing recorded, as for an ambiguous answer.
+            record(draft_answers.RUNG_COLLISION)
+            await _post_ack(
+                config, conversation_token,
+                draft_answers.collision_listing(conn, parked, draft),
+            )
+            return True
+
+    record()
+    if verdict.answer == draft_answers.DISCARD:
+        try:
+            drafts.discard(conn, draft.id, by="talk")
+            ack = draft_answers.discard_ack(draft)
+        except drafts.DraftError:
+            ack = f"Draft #{draft.id} isn't waiting any more."
+    else:
+        conn.commit()
+        ack = await asyncio.to_thread(
+            release_draft_reply, config, draft.id, _visible_recipients(draft), by="talk",
+        )
     await _post_ack(config, conversation_token, ack)
     confirmations.record_exchange(
         conn, room_token, answer_text=content, ack=ack, origin_surface="talk",
