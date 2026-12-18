@@ -110,6 +110,159 @@ def derive_background_tokens(context_window: int) -> int:
     return max(1, min(_BACKGROUND_CEILING, context_window // 8))
 
 
+_SUMMARY_ALLOWANCE_CEILING = 4096
+# chars/4 undercounts dense content (hex, base64, minified code, non-Latin
+# text) by a factor of two or three; past this a measurement is more likely
+# to be noise than density.
+_DENSITY_CEILING = 4.0
+
+
+def derive_summary_allowance_tokens(context_window: int) -> int:
+    """Room held for a first summary, before there is one to measure.
+
+    An eighth of the window, capped at 4096, floored at 1.
+    """
+    return max(1, min(_SUMMARY_ALLOWANCE_CEILING, context_window // 8))
+
+
+def request_tokens(usage: Usage) -> int:
+    """The prompt side of one reported turn: everything the request sent."""
+    return max(0, usage.total_tokens - usage.output_tokens)
+
+
+def fixed_prefix_ceiling(system_prompt: str, tools: list | None) -> int:
+    """The most the system prompt and tool schemas can plausibly cost.
+
+    Their chars/4 estimate at ``_DENSITY_CEILING``. Bounds a measurement that
+    would otherwise charge a dense first message to the prefix.
+    """
+    chars = len(system_prompt or "")
+    for tool in tools or []:
+        schema = getattr(tool, "schema", tool)
+        chars += len(getattr(schema, "name", "")) + len(getattr(schema, "description", ""))
+        chars += len(repr(getattr(schema, "parameters", [])))
+    return int(chars // 4 * _DENSITY_CEILING)
+
+
+def measure_fixed_prefix(messages: list, ceiling: int | None = None) -> int | None:
+    """Tokens of the part of every request no cut can free (ISSUE-1321).
+
+    The system prompt and the tool schemas go out with every request and
+    compaction only ever cuts messages. Measured off the first assistant turn
+    that reported usage: its request tokens less a chars/4 estimate of the
+    messages that request carried. A first message denser than chars/4 (code,
+    non-Latin text, an image costing more than its flat estimate) shows up as
+    prefix, so ``ceiling`` bounds the result. Only meaningful before the first
+    cut, when the messages ahead of that turn are the ones it was sent.
+    ``None`` when no turn has reported usage yet.
+    """
+    for i, msg in enumerate(messages):
+        if isinstance(msg, AssistantMessage) and not msg.failed:
+            sent = request_tokens(msg.usage)
+            if sent <= 0:
+                continue
+            carried = sum(_msg_tokens(m) for m in messages[:i])
+            measured = max(0, sent - carried)
+            return measured if ceiling is None else min(measured, ceiling)
+    return None
+
+
+def measure_token_density(messages: list, prefix: int) -> float:
+    """Real tokens per chars/4 token for the messages, from the last report.
+
+    The newest assistant turn with usage reported what its request cost; less
+    the fixed prefix, that is what the messages ahead of it really cost.
+    Floored at 1.0, so a sparse conversation never shrinks an estimate, and
+    capped at ``_DENSITY_CEILING``.
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if isinstance(msg, AssistantMessage) and not msg.failed:
+            sent = request_tokens(msg.usage)
+            if sent <= 0:
+                continue
+            estimated = sum(_msg_tokens(m) for m in messages[:i])
+            real = sent - prefix
+            if estimated <= 0 or real <= 0:
+                return 1.0
+            return min(_DENSITY_CEILING, max(1.0, real / estimated))
+    return 1.0
+
+
+def summary_allowance_tokens(previous_summary: str | None, context_window: int) -> int:
+    """Room to hold for the summary a cut will place.
+
+    An update carries every earlier entry forward and adds the new ones, so it
+    is held at the previous summary plus a quarter.
+    """
+    floor = derive_summary_allowance_tokens(context_window)
+    if not previous_summary:
+        return floor
+    previous = max(1, len(previous_summary) // 4)
+    return max(floor, previous + previous // 4)
+
+
+def fit_keep_recent_tokens(
+    *,
+    threshold: int,
+    prefix: int,
+    summary_tokens: int,
+    keep_recent_tokens: int,
+    density: float = 1.0,
+) -> int:
+    """The kept-tail budget, in chars/4 tokens, that lands a cut below ``threshold``.
+
+    ``keep_recent_tokens`` shrunk until prefix + summary + tail fits; 0 when
+    not even an empty tail does, and a proactive cut can then never get the
+    context under the threshold.
+    """
+    room = threshold - prefix - summary_tokens
+    if room <= 0:
+        return 0
+    return max(0, min(keep_recent_tokens, int(room / max(density, 1.0))))
+
+
+def projected_tokens_after_cut(
+    kept: list, *, prefix: int, summary_tokens: int, density: float = 1.0
+) -> int:
+    """What the next request would cost if ``kept`` followed a new summary."""
+    tail = sum(_msg_tokens(m) for m in kept)
+    return prefix + summary_tokens + int(tail * max(density, 1.0))
+
+
+def fit_cut_point(
+    messages: list,
+    cut: int,
+    *,
+    threshold: int,
+    prefix: int,
+    summary_tokens: int,
+    density: float = 1.0,
+    pin=None,
+) -> int:
+    """``cut`` moved forward until the kept tail lands below ``threshold``.
+
+    ``find_cut_point`` keeps the message that crosses its budget, so a tail
+    fitted to the room can still overshoot by one message. This drops whole
+    messages from the front of the tail instead, never starting it on a
+    tool_result, and keeps at least the newest message. ``pin`` is the image
+    pin placed beside the summary, counted when given. Returns 0 when no cut
+    lands below the threshold, so a summary would buy nothing.
+    """
+    if cut <= 0:
+        return 0
+    held = summary_tokens + (_msg_tokens(pin) if pin is not None else 0)
+    for i in range(cut, len(messages)):
+        if isinstance(messages[i], ToolResultMessage):
+            continue
+        landing = projected_tokens_after_cut(
+            messages[i:], prefix=prefix, summary_tokens=held, density=density
+        )
+        if landing < threshold:
+            return i
+    return 0
+
+
 def _msg_tokens(m) -> int:
     """Estimate one message's tokens, including a CompactionSummaryMessage.
 

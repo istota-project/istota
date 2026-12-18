@@ -474,7 +474,9 @@ def _run_proactive_compaction(tmp_path) -> list[dict]:
     # Big enough that `find_cut_point` has something to cut: it walks back
     # from the newest accumulating estimated tokens, so a three-message
     # conversation of short strings never reaches any budget and returns 0.
-    target.write_text((MARKER + "\n") * 200)
+    # Small enough that the kept result and a summary still land below the
+    # threshold, or the cut is refused (ISSUE-1321).
+    target.write_text((MARKER + "\n") * 40)
     root = tmp_path / "logs"
     provider = MockProvider(
         [
@@ -485,7 +487,9 @@ def _run_proactive_compaction(tmp_path) -> list[dict]:
                     )
                 ],
                 stop_reason="tool_use",
-                usage=Usage(input_tokens=1800, output_tokens=20),
+                # Output-side: a large input over the prompt "go" reads as a
+                # fixed prefix no cut can free (ISSUE-1321).
+                usage=Usage(input_tokens=20, output_tokens=1800),
             ),
             _text_turn("SUMMARY OF THE RUN"),  # the summarizer's own call
             _text_turn("Done."),

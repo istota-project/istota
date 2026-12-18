@@ -22,6 +22,7 @@ from istota.llm.types import (
     UserMessage,
 )
 from istota.session.compaction import (
+    _msg_tokens,
     _serialize_for_summary,
     compact_messages,
     derive_keep_recent_tokens,
@@ -29,9 +30,15 @@ from istota.session.compaction import (
     estimate_context_tokens,
     find_cut_point,
     find_image_message,
+    fit_cut_point,
+    fit_keep_recent_tokens,
+    fixed_prefix_ceiling,
+    measure_fixed_prefix,
+    measure_token_density,
     plan_image_pin,
     should_compact,
     strip_reasoning,
+    summary_allowance_tokens,
 )
 from istota.session.messages import CompactionDetails, CompactionSummaryMessage
 
@@ -680,11 +687,21 @@ SYSTEM_SENTINEL = "ISTOTA-SYSTEM-SENTINEL-9c41f2"
 REQUEST_SENTINEL = "USER-REQUEST-SENTINEL-4ab7e0"
 
 
+def _tripping_usage() -> Usage:
+    """What a turn reports to trip the threshold in `_run_compacting_task`.
+
+    The size is on the output side. A request's input is the fixed prefix plus
+    the messages it carried, so a large input over a tiny prompt reads as a
+    prefix no cut can free, and the cut is refused (ISSUE-1321).
+    """
+    return Usage(input_tokens=20, output_tokens=10_000)
+
+
 def _bulky_tool_turn() -> AssistantMessage:
     """A turn that both continues the loop and trips the cut.
 
     The tool call is what makes the loop run ``prepare_next_turn`` at all; the
-    reported usage is what trips ``should_compact`` against the tiny window; and
+    reported usage is what trips ``should_compact`` against the window; and
     the bulky narration is what makes the walk back from the newest reach the
     recent budget before index 0, so the cut lands *after* the initial user
     message rather than returning 0.
@@ -698,7 +715,7 @@ def _bulky_tool_turn() -> AssistantMessage:
                 arguments={"file_path": "out.txt", "content": "hi"},
             ),
         ],
-        usage=Usage(input_tokens=5000, output_tokens=10),
+        usage=_tripping_usage(),
         stop_reason="tool_use",
     )
 
@@ -718,7 +735,7 @@ def _final_turn() -> AssistantMessage:
     # back to the newest message reporting `total_tokens > 0`, so with 25 here
     # the check after this terminal turn is under the threshold and no second
     # compaction fires. Drop it and the walk falls through to the bulky turn's
-    # 5010, a second cut fires, the script runs out of turns, and the run fails
+    # 10,020, a second cut fires, the script runs out of turns, and the run fails
     # somewhere far from the line that caused it.
     return AssistantMessage(
         content=[TextContent(text="done")],
@@ -818,12 +835,14 @@ def _run_compacting_task(
     fields = dict(
         model="claude-sonnet-4-6",
         # A window small enough that the first turn's reported usage trips
-        # `should_compact`, and a recent budget the bulky turn clears on its
-        # own. 20,000 chars is chosen against the 3000 here through the
-        # chars/4 estimate: below roughly 12,000 `find_cut_point` returns 0
-        # and nothing is compacted, which fails loudly at
-        # `_assert_one_compaction` rather than passing quietly.
-        context_window=100,
+        # `should_compact` (threshold 9000), and a recent budget the bulky
+        # turn clears on its own. 20,000 chars is chosen against the 3000 here
+        # through the chars/4 estimate: below roughly 12,000 `find_cut_point`
+        # returns 0 and nothing is compacted, which fails loudly at
+        # `_assert_one_compaction` rather than passing quietly. The window
+        # also has to hold that kept turn and a summary below the threshold,
+        # or the cut is refused (ISSUE-1321).
+        context_window=12_000,
         compaction_keep_recent_tokens=3000,
         session_log=SessionLogConfig(enabled=True, dir=str(root)),
     )
@@ -1101,7 +1120,7 @@ def _bulky_turn(n: int) -> AssistantMessage:
                 arguments={"file_path": f"out{n}.txt", "content": "hi"},
             ),
         ],
-        usage=Usage(input_tokens=5000, output_tokens=10),
+        usage=_tripping_usage(),
         stop_reason="tool_use",
     )
 
@@ -1199,9 +1218,9 @@ class TestAFailedProactiveSummaryNeverCuts:
             prompt=REQUEST_SENTINEL,
             turns=[_bulky_tool_turn(), summary, _final_turn()],
         )
-        # Two main turns (5010 and 25 tokens) plus the summary's 740.
-        assert result.usage.output_tokens == 10 + 5 + 40
-        assert result.usage.billed_input_tokens == 5000 + 20 + 700
+        # Two main turns (10,020 and 25 tokens) plus the summary's 740.
+        assert result.usage.output_tokens == 10_000 + 5 + 40
+        assert result.usage.billed_input_tokens == 20 + 20 + 700
         assert result.usage.turns == 2
         (final,) = [r for r in records if r["type"] == "result"]
         assert final["turns"] == result.usage.turns
@@ -1224,7 +1243,7 @@ def _signed_thinking(signature: str = "sig-before-the-cut") -> ThinkingContent:
     )
 
 
-def _thinking_tool_turn(n: int = 1, input_tokens: int = 5000) -> AssistantMessage:
+def _thinking_tool_turn(n: int = 1, usage: Usage | None = None) -> AssistantMessage:
     """`_bulky_turn` with a signed thinking block ahead of its text."""
     return AssistantMessage(
         content=[
@@ -1236,7 +1255,7 @@ def _thinking_tool_turn(n: int = 1, input_tokens: int = 5000) -> AssistantMessag
                 arguments={"file_path": f"out{n}.txt", "content": "hi"},
             ),
         ],
-        usage=Usage(input_tokens=input_tokens, output_tokens=10),
+        usage=usage or _tripping_usage(),
         stop_reason="tool_use",
     )
 
@@ -1339,7 +1358,7 @@ class TestThinkingAcrossCompaction:
             composed=_composed_file(tmp_path),
             prompt=REQUEST_SENTINEL,
             turns=[
-                _thinking_tool_turn(input_tokens=20),
+                _thinking_tool_turn(usage=Usage(input_tokens=20, output_tokens=10)),
                 overflow,
                 _summary_turn(),
                 _final_turn(),
@@ -1390,3 +1409,202 @@ class TestThinkingAcrossCompaction:
         assert len(_thinking_blocks(main[-1]["messages"])) == 1
         compaction = _assert_one_compaction(records, "overflow")
         assert compaction["messages_dropped"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# The fixed prefix: what no cut can free (ISSUE-1321)
+# --------------------------------------------------------------------------- #
+
+
+def _sized_tool_turn(n: int, *, chars: int, input_tokens: int) -> AssistantMessage:
+    """A tool turn of a chosen size, reporting the request it was sent.
+
+    ``chars`` sets its chars/4 estimate once it sits in the history, and
+    ``input_tokens`` what its own request cost: the fixed prefix plus the
+    messages ahead of it.
+    """
+    return AssistantMessage(
+        content=[
+            TextContent(text="q" * chars),
+            ToolCallContent(
+                id=f"c{n}",
+                name="Write",
+                arguments={"file_path": f"out{n}.txt", "content": "hi"},
+            ),
+        ],
+        usage=Usage(input_tokens=input_tokens, output_tokens=10),
+        stop_reason="tool_use",
+    )
+
+
+def _error_kinds(records) -> list[str]:
+    return [r["kind"] for r in records if r["type"] == "error"]
+
+
+def _ok_result(call_id: str) -> ToolResultMessage:
+    return ToolResultMessage(
+        tool_call_id=call_id, tool_name="Write", content=[TextContent(text="ok")]
+    )
+
+
+class TestTheFixedPrefixHelpers:
+    def test_the_prefix_is_the_first_request_less_its_messages(self):
+        msgs = [
+            _user("a" * 400),
+            _assistant("b", usage=Usage(input_tokens=1100, output_tokens=7)),
+        ]
+        assert measure_fixed_prefix(msgs) == 1000
+
+    def test_a_dense_first_message_is_not_charged_to_the_prefix_past_the_ceiling(self):
+        # 3000 chars of Japanese estimate 750 tokens and cost far more, so the
+        # raw measurement charges the difference to the prefix.
+        msgs = [
+            _user("日本語" * 1000),
+            _assistant("b", usage=Usage(input_tokens=4000)),
+        ]
+        assert measure_fixed_prefix(msgs) == 3250
+        ceiling = fixed_prefix_ceiling("s" * 400, None)
+        assert ceiling == 400
+        assert measure_fixed_prefix(msgs, ceiling=ceiling) == 400
+
+    def test_the_ceiling_counts_the_tool_schemas(self):
+        from istota.llm.types import ToolSchema
+
+        bare = fixed_prefix_ceiling("s" * 400, None)
+        tools = [ToolSchema(name="Write", description="d" * 400)]
+        assert fixed_prefix_ceiling("s" * 400, tools) > bare + 400
+
+    def test_no_reported_turn_means_no_measurement(self):
+        assert measure_fixed_prefix([_user("a"), _assistant("b")]) is None
+
+    def test_a_failed_turn_is_not_measured(self):
+        failed = AssistantMessage(
+            stop_reason="error", usage=Usage(input_tokens=9000), error_message="x"
+        )
+        ok = _assistant("b", usage=Usage(input_tokens=600))
+        # The failed turn is still in the history the good one was sent with.
+        assert measure_fixed_prefix([_user("a" * 400), failed, ok]) == 600 - 100 - 1
+
+    def test_density_reads_dense_content_from_the_last_report(self):
+        # 400 chars estimate 100 tokens; the request reported 250 more than
+        # the 1000-token prefix, so the history is 2.5 times its estimate.
+        msgs = [_user("a" * 400), _assistant("b", usage=Usage(input_tokens=1250))]
+        assert measure_token_density(msgs, 1000) == pytest.approx(2.5)
+
+    def test_density_never_shrinks_an_estimate(self):
+        msgs = [_user("a" * 4000), _assistant("b", usage=Usage(input_tokens=1100))]
+        assert measure_token_density(msgs, 1000) == 1.0
+
+    def test_the_tail_shrinks_to_the_room_left(self):
+        assert fit_keep_recent_tokens(
+            threshold=1500, prefix=900, summary_tokens=250, keep_recent_tokens=550
+        ) == 350
+        assert fit_keep_recent_tokens(
+            threshold=1500, prefix=900, summary_tokens=250,
+            keep_recent_tokens=550, density=2.0,
+        ) == 175
+
+    def test_no_room_means_no_tail(self):
+        assert fit_keep_recent_tokens(
+            threshold=750, prefix=700, summary_tokens=125, keep_recent_tokens=500
+        ) == 0
+
+    def test_a_summary_update_is_held_at_the_previous_plus_a_quarter(self):
+        assert summary_allowance_tokens(None, 2000) == 250
+        assert summary_allowance_tokens("s" * 40_000, 2000) == 12_500
+
+    def test_the_cut_moves_past_a_message_that_would_overshoot(self):
+        msgs = [
+            _user("p"),
+            _sized_tool_turn(1, chars=1200, input_tokens=0), _ok_result("c1"),
+            _sized_tool_turn(2, chars=1200, input_tokens=0), _ok_result("c2"),
+        ]
+        # From 1 the tail is about 625 and lands at 1775; from 3 it is about
+        # 313 and lands at 1463. Index 2 is a tool result and never a cut.
+        assert fit_cut_point(
+            msgs, 1, threshold=1500, prefix=900, summary_tokens=250
+        ) == 3
+
+    def test_an_image_pin_is_held_beside_the_summary(self):
+        msgs = [
+            _user("p"),
+            _sized_tool_turn(1, chars=1200, input_tokens=0), _ok_result("c1"),
+            _sized_tool_turn(2, chars=1200, input_tokens=0), _ok_result("c2"),
+        ]
+        pin = UserMessage(content=[ImageContent(data="x", media_type="image/png")])
+        # From 3 the landing is about 1463 without the pin and about 2663
+        # with its ~1200 tokens, so no cut fits.
+        assert fit_cut_point(
+            msgs, 1, threshold=1500, prefix=900, summary_tokens=250, pin=pin
+        ) == 0
+
+    def test_no_fitting_cut_is_zero(self):
+        msgs = [_user("p"), _assistant("b" * 4000)]
+        assert fit_cut_point(
+            msgs, 1, threshold=1500, prefix=900, summary_tokens=250
+        ) == 0
+
+
+@pytest.mark.usefixtures("_no_tool_server")
+class TestTheFixedPrefixBoundsCompaction:
+    """ISSUE-1321: the system prompt and tools are part of every request.
+
+    The kept tail was sized from the raw window and nothing checked where a
+    cut would land, so when prefix + summary + tail was already over the
+    threshold every boundary compacted again, paying for a summary and
+    dropping one more result.
+    """
+
+    def _run(self, tmp_path, turns, window):
+        return _run_compacting_task(
+            tmp_path,
+            composed=_composed_file(tmp_path),
+            prompt=REQUEST_SENTINEL,
+            turns=turns,
+            context_window=window,
+            compaction_keep_recent_tokens=0,
+        )
+
+    def test_a_prefix_that_leaves_no_room_pays_for_no_summary(self, tmp_path):
+        # Window 1000: threshold 750, summary allowance 125, prefix about 700.
+        turns = [
+            _sized_tool_turn(1, chars=2400, input_tokens=707),
+            _sized_tool_turn(2, chars=2400, input_tokens=1320),
+            _sized_tool_turn(3, chars=2400, input_tokens=1933),
+            _final_turn(),
+        ]
+        result, provider, records = self._run(tmp_path, turns, 1000)
+        assert result.success is True, result.result_text
+        assert len(provider.calls) == 4
+        assert [c for c in provider.calls if not c["tools"]] == []
+        assert [r for r in records if r["type"] == "compaction"] == []
+        # Said once, at the first boundary over the threshold.
+        assert _error_kinds(records) == ["compaction_unfit"]
+
+    def test_a_prefix_over_the_threshold_is_reported(self, tmp_path):
+        turns = [_sized_tool_turn(1, chars=2400, input_tokens=820), _final_turn()]
+        result, provider, records = self._run(tmp_path, turns, 1000)
+        assert result.success is True, result.result_text
+        assert [c for c in provider.calls if not c["tools"]] == []
+        assert _error_kinds(records) == ["prefix_over_window", "compaction_unfit"]
+
+    def test_the_cut_lands_the_next_request_below_the_threshold(self, tmp_path):
+        # Window 2000: threshold 1500, summary allowance 250, prefix about
+        # 900, so a kept tail has about 350 tokens. Each turn is about 311.
+        turns = [
+            _sized_tool_turn(1, chars=1200, input_tokens=907),
+            _sized_tool_turn(2, chars=1200, input_tokens=1220),
+            _sized_tool_turn(3, chars=1200, input_tokens=1533),
+            _summary_turn(),
+            _final_turn(),
+        ]
+        result, provider, records = self._run(tmp_path, turns, 2000)
+        assert result.success is True, result.result_text
+        main = [c for c in provider.calls if c["tools"]]
+        cut = _assert_one_compaction(records, "proactive")
+        assert cut["ok"] is True
+        # Everything but the newest turn and its result goes.
+        assert cut["cut_index"] == 5
+        prefix = 907 - sum(_msg_tokens(m) for m in main[0]["messages"])
+        after = main[-1]["messages"]
+        assert prefix + sum(_msg_tokens(m) for m in after) < 1500
