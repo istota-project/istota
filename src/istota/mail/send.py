@@ -98,6 +98,8 @@ class Sent:
     #: The recipient the gate cleared as the one address the user named for
     #: this fresh send (`fresh_send`), folded; None otherwise.
     own_send_address: str | None = None
+    #: Gmail's id for the sent message; None off the gmail_api backend.
+    gmail_message_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -184,7 +186,11 @@ def _gmail_backend(config: "Config", sender: Sender, mail: OutboundMail) -> Sent
         )
         message_id = _stored_message_id(token, answer.get("id"), ours, client)
     thread_id = answer.get("threadId")
-    return Sent(message_id, thread_id if isinstance(thread_id, str) else None, "saved")
+    gmail_id = answer.get("id")
+    return Sent(
+        message_id, thread_id if isinstance(thread_id, str) else None, "saved",
+        gmail_message_id=gmail_id if isinstance(gmail_id, str) else None,
+    )
 
 
 def _stored_message_id(token: str, gmail_id: object, ours: str, client) -> str:
@@ -235,6 +241,7 @@ def deliver(
     on_hold: Literal["draft", "refuse"] = "draft",
     conn: "sqlite3.Connection | None" = None,
     system_caller: str | None = None,
+    job_task_id: int | None = None,
 ) -> Sent | Held | Refused:
     """Send ``mail``, hold it as a draft, or refuse it.
 
@@ -260,6 +267,12 @@ def deliver(
     no threading headers, the send is recorded against the task and the
     Message-ID, and on Gmail the thread it started (:func:`_record_own_send`),
     and ``Sent.own_send_address`` names it, for the caller's record of the send.
+
+    A Gmail send for a task of a scheduled job is recorded in ``mail_job_sends``
+    (:func:`_record_job_send`), which the correspondent posture's ``thread`` reads.
+    The task is ``job_task_id`` when given, else ``task_id``: the email CLI looks
+    the task context up only when the policy can hold, so it names the task
+    separately for this record.
 
     A backend's exception propagates unchanged.
     """
@@ -292,6 +305,11 @@ def deliver(
         )
 
     sent = backend(config, sender, mail)
+    if sender.backend == "gmail_api":
+        _record_job_send(
+            config, user_id=user_id, sent=sent,
+            task_id=job_task_id if job_task_id is not None else task_id,
+        )
     if thread_key:
         _touch_grants(config, user_id=user_id, thread_key=thread_key, mail=mail)
     if (
@@ -340,6 +358,35 @@ def _record_own_send(
             "recipient (%s); no thread grant will follow", user_id, type(e).__name__,
         )
         return False
+
+
+def _record_job_send(config: "Config", *, user_id: str, task_id: int | None, sent: Sent) -> None:
+    """Record a Gmail send made for a task of ``user_id``'s scheduled job.
+
+    The task row decides: one of another user, or with no job, records nothing.
+    The mail has gone, so nothing here may raise; a missed record hides the
+    job's own reply from its next `thread`, which shows less, never more.
+    """
+    if task_id is None or not sent.gmail_thread_id or not sent.gmail_message_id:
+        return
+    from istota import db
+    from istota.mail import job_posture
+
+    try:
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, task_id)
+            if task is None or task.user_id != user_id or task.scheduled_job_id is None:
+                return
+            job_posture.record_job_send(
+                conn, user_id=user_id, scheduled_job_id=task.scheduled_job_id,
+                account="gmail", gmail_thread_id=sent.gmail_thread_id,
+                gmail_message_id=sent.gmail_message_id,
+            )
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning(
+            "mail.send: sent for user %s, but could not record the job's send (%s)",
+            user_id, type(e).__name__,
+        )
 
 
 def _recipient_keys(mail: OutboundMail) -> set[str]:

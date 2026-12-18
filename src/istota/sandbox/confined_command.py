@@ -143,6 +143,7 @@ def run_confined_command(
         egress_log=egress_log,
         send_mail_policy=reach.send_mail_policy,
         mail_trigger=reach.mail_trigger,
+        posture_gmail=reach.posture_gmail,
     )
 
     # An unattended shell, so a `git commit` from it refuses when a scan cannot run.

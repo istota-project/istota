@@ -386,3 +386,583 @@ class TestTheDeferredDrain:
 
     def test_control_an_owner_job_replays_everything(self, config):
         assert self._kept(config, mail_posture="owner") is None
+
+
+# ---------------------------------------------------------------- enforcement
+#
+# Stage 6: what a posture task may do once it runs. The email CLI is the first
+# check and the skill proxy's channels hold if it is bypassed; both read the
+# trigger from the proxy's snapshot of `TRIGGER_VAR`, never from the model. The
+# CLI cases are driven through `main` with Gmail on an HTTP mock transport and
+# the real proxy on the private channel (`test_email_skill_accounts`' fixtures).
+
+from tests import test_email_skill_accounts as accounts_tests  # noqa: E402
+
+store = accounts_tests.store
+channel = accounts_tests.channel
+google = accounts_tests.google
+imap = accounts_tests.imap
+run = accounts_tests.run
+GMAIL_TOKEN = accounts_tests.GMAIL_TOKEN
+GMAIL_READONLY = accounts_tests.GMAIL_READONLY
+GMAIL_MODIFY = accounts_tests.GMAIL_MODIFY
+
+STRANGER = "lee@example.org"
+THREAD = GMAIL_TRIGGER["thread_id"]
+TRIGGER_ID = GMAIL_TRIGGER["message_id"]
+JOB_SENT_ID = "m0job"
+
+
+def _thread_messages():
+    """The trigger's Gmail thread: the stranger's two messages, the user's own
+    earlier mail to somebody else, a third party, this job's reply and another
+    job's."""
+    message = accounts_tests._gmail_message
+    return [
+        message("m0old", thread=THREAD, subject="Flat", sender="alice@gmail.example",
+                labels=("SENT",)),
+        message("m0dan", thread=THREAD, subject="Re: Flat", sender="dana@example.org"),
+        message(TRIGGER_ID, thread=THREAD, subject="Re: Flat", sender=f"Lee <{STRANGER}>"),
+        message(JOB_SENT_ID, thread=THREAD, subject="Re: Flat", sender="alice@gmail.example",
+                labels=("SENT",)),
+        message("m0oth", thread=THREAD, subject="Re: Flat", sender="alice@gmail.example",
+                labels=("SENT",)),
+        message("m1fol", thread=THREAD, subject="Re: Flat", sender=STRANGER),
+        message("m9far", thread="t9far", subject="Elsewhere", sender=STRANGER),
+    ]
+
+
+@pytest.fixture
+def gmail_api(google, monkeypatch):
+    """Gmail on a mock transport holding the trigger's thread; every request recorded."""
+    import httpx
+
+    from istota.mail import gmail_api as api
+
+    google["grant"]([GMAIL_MODIFY])
+    messages = {m["id"]: m for m in _thread_messages()}
+    calls: list = []
+
+    def handler(request):
+        calls.append(request)
+        if request.url.path == "/upload/gmail/v1/users/me/messages/send":
+            meta, _ = accounts_tests._uploaded(request)
+            sent = {"id": "m2rep", "threadId": meta.get("threadId") or "t2new",
+                    "labelIds": ["SENT"],
+                    "payload": {"headers": [{"name": "Message-ID", "value": "<m2rep@x>"}]}}
+            messages["m2rep"] = sent
+            return httpx.Response(200, json={"id": "m2rep", "threadId": sent["threadId"]})
+        path = request.url.path.removeprefix("/gmail/v1/users/me/")
+        parts = path.split("/")
+        if path == "profile":
+            return httpx.Response(200, json={"emailAddress": "alice@gmail.example"})
+        if parts[0] == "threads":
+            return httpx.Response(200, json={"id": parts[1], "messages": [
+                m for m in messages.values() if m["threadId"] == parts[1]
+            ]})
+        if parts[0] == "messages" and len(parts) == 2 and parts[1] in messages:
+            return httpx.Response(200, json=messages[parts[1]])
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    monkeypatch.setattr(api, "new_client", lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+    return {"calls": calls, "messages": messages, **google}
+
+
+@pytest.fixture
+def posture(store, google, monkeypatch, tmp_path):
+    """A posture occurrence in the account tests' database, and a way to start the
+    email skill's private channel for it, with the trigger in the proxy's
+    snapshot and in the CLI's environment (which is that snapshot)."""
+    import socket
+    import threading
+
+    from istota.config import UserConfig
+    from istota.credentials import google_tokens
+    from istota.sandbox.host_paths import TURN_AUTHOR_VAR
+    from istota.sandbox.skill_proxy import SkillProxy
+
+    config = store["config"]
+    config.users[USER] = UserConfig(email_addresses=["alice@gmail.example"],
+                                    outbound_approval="off")
+    config.email.outbound_approval_floor = "off"
+    with db.get_db(store["path"]) as c:
+        job_id = _job(c)
+        other_job = _job(c, name="other")
+        task = _occurrence(c, job_id)
+        c.commit()
+    narrowed: list = []
+
+    def narrowed_token_for(conn, cfg, user_id, scopes):
+        narrowed.append((user_id, tuple(scopes)))
+        return GMAIL_TOKEN
+
+    monkeypatch.setattr(google_tokens, "narrowed_token_for", narrowed_token_for)
+    opened: list = []
+
+    def proxy(trigger=GMAIL_TRIGGER, *, gmail_granted=True, raw=None, task_id=None):
+        base_env = {TURN_AUTHOR_VAR: "own"}
+        value = raw if raw is not None else (
+            job_posture.trigger_env_value(trigger) if trigger is not None else None
+        )
+        if value is not None:
+            base_env[job_posture.TRIGGER_VAR] = value
+        if gmail_granted:
+            base_env[job_posture.GMAIL_GRANTED_VAR] = "1"
+        return SkillProxy(tmp_path / "proxy.sock", {}, base_env, config=config,
+                          user_id=USER, task_id=task_id or task.id)
+
+    def start(trigger=GMAIL_TRIGGER, **kwargs):
+        served = proxy(trigger, **kwargs)
+        client, server = socket.socketpair()
+        worker = threading.Thread(target=served._serve_credential_channel, args=(server,),
+                                  kwargs={"skill": "email"})
+        worker.start()
+        opened.append((client, server, worker))
+        monkeypatch.setenv("ISTOTA_CRED_FD", str(client.fileno()))
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task.id))
+        if job_posture.TRIGGER_VAR in served.base_env:
+            monkeypatch.setenv(job_posture.TRIGGER_VAR, served.base_env[job_posture.TRIGGER_VAR])
+        return served
+
+    yield {"task": task, "job_id": job_id, "other_job": other_job, "start": start,
+           "proxy": proxy, "narrowed": narrowed, "config": config, **store}
+    for client, server, worker in opened:
+        client.close()
+        worker.join(3)
+        server.close()
+        assert not worker.is_alive()
+
+
+def _record_job_sends(posture):
+    with db.get_db(posture["path"]) as c:
+        job_posture.record_job_send(
+            c, user_id=USER, scheduled_job_id=posture["job_id"], account="gmail",
+            gmail_thread_id=THREAD, gmail_message_id=JOB_SENT_ID,
+        )
+        job_posture.record_job_send(
+            c, user_id=USER, scheduled_job_id=posture["other_job"], account="gmail",
+            gmail_thread_id=THREAD, gmail_message_id="m0oth",
+        )
+        c.commit()
+
+
+REFUSED_ON_GMAIL = [
+    ["list"],
+    ["search", "from:lee"],
+    ["from-senders", "--senders", STRANGER],
+    ["newsletters", "--sources", "example.org"],
+    ["send", "--to", STRANGER, "--subject", "s", "--body", "b"],
+    ["forward", TRIGGER_ID, "--to", STRANGER],
+    ["mark", TRIGGER_ID, "read", "--confirmed"],
+    ["delete", TRIGGER_ID, "--confirmed"],
+    ["folders"],
+    ["watch", "--account", "gmail"],
+    ["output", "--body", "b"],
+    ["signup-inbox", "--slug", "x"],
+    # Another message, another account, another folder.
+    ["read", "m0old"],
+    ["read", "m0old", "--account", "gmail"],
+    ["read", TRIGGER_ID, "--account", "work"],
+    ["read", TRIGGER_ID, "--account", "bot"],
+    ["read", TRIGGER_ID, "--folder", "SENT"],
+    ["thread", "m0old"],
+    ["reply", "m0dan", "--body", "b"],
+    ["reply-all", "m0old", "--body", "b"],
+    ["read", TRIGGER_ID, "--scope", "all"],
+]
+
+
+class TestTheVerbGuard:
+    """Only the trigger's own message, on the trigger's own account, is reached;
+    every other verb and id is refused before anything is fetched."""
+
+    @pytest.mark.parametrize("argv", REFUSED_ON_GMAIL, ids=lambda a: " ".join(a))
+    def test_refused_before_any_fetch(self, posture, gmail_api, imap, capsys, argv):
+        posture["start"]()
+        code, out = run(capsys, *argv)
+        assert code == 1, out
+        assert out["reason"] == "posture_refused"
+        assert gmail_api["calls"] == []
+        assert imap["calls"] == []
+        assert posture["narrowed"] == []
+        assert gmail_api["minted"] == []
+
+    def test_read_of_the_trigger_is_served_with_a_narrowed_token(self, posture, gmail_api, capsys):
+        posture["start"]()
+        code, out = run(capsys, "read", TRIGGER_ID)
+        assert code == 0, out
+        assert out["account"] == "gmail" and out["email"]["id"] == TRIGGER_ID
+        assert posture["narrowed"] == [(USER, (GMAIL_MODIFY,))]
+        assert gmail_api["minted"] == []
+
+    def test_the_trigger_account_may_be_named(self, posture, gmail_api, capsys):
+        posture["start"]()
+        code, out = run(capsys, "read", TRIGGER_ID, "--account", "gmail")
+        assert code == 0, out
+
+    def test_accounts_is_always_answered(self, posture, gmail_api, capsys):
+        posture["start"]()
+        code, out = run(capsys, "accounts")
+        assert code == 0, out
+
+    def test_a_reply_to_the_trigger_goes_out_on_its_thread(self, posture, gmail_api, capsys):
+        posture["start"]()
+        code, out = run(capsys, "reply", TRIGGER_ID, "--body", "Viewings are on Tuesdays.")
+        assert code == 0, out
+        assert out["thread_id"] == THREAD
+
+    def test_attachments_of_the_trigger_only(self, posture, monkeypatch):
+        from istota.skills import email as email_skill
+
+        monkeypatch.setenv(job_posture.TRIGGER_VAR, job_posture.trigger_env_value(GMAIL_TRIGGER))
+        parser = email_skill.build_parser()
+        allowed = parser.parse_args(["attachments", TRIGGER_ID, "--dest", "/tmp/x"])
+        email_skill._bind_to_the_trigger(allowed)
+        assert allowed.account == "gmail"
+        refused = parser.parse_args(["attachments", "m0old", "--dest", "/tmp/x"])
+        with pytest.raises(SystemExit):
+            email_skill._bind_to_the_trigger(refused)
+
+    def test_an_unreadable_trigger_refuses_every_verb(self, posture, gmail_api, capsys):
+        posture["start"](raw="not json")
+        for argv in (["accounts"], ["read", TRIGGER_ID]):
+            code, out = run(capsys, *argv)
+            assert (code, out["reason"]) == (1, "posture_refused")
+        assert gmail_api["calls"] == []
+
+    def test_control_an_ordinary_turn_reads_another_message(self, channel, gmail_api, capsys):
+        """The same verb on an ordinary turn reaches Gmail: the guard is what refused it."""
+        code, out = run(capsys, "read", "m0old", "--account", "gmail")
+        assert code == 0, out
+        assert gmail_api["calls"]
+
+
+class TestTheVerbGuardOnImap:
+    TRIGGER = {**IMAP_TRIGGER, "uidvalidity": 9}  # what the fake mailbox reports
+
+    @pytest.mark.parametrize("argv", [
+        ["read", "43"],
+        ["read", "042"],
+        ["read", "42", "--account", "home"],
+        ["read", "42", "--account", "gmail"],
+        ["read", "42", "--folder", "Archive"],
+        ["thread", "42"],
+        ["reply", "41", "--body", "b"],
+        ["list", "--account", "work"],
+    ], ids=lambda a: " ".join(a))
+    def test_refused_before_any_fetch(self, posture, imap, capsys, argv):
+        posture["start"](self.TRIGGER)
+        code, out = run(capsys, *argv)
+        assert (code, out["reason"]) == (1, "posture_refused"), out
+        assert imap["calls"] == []
+
+    def test_the_trigger_uid_in_its_folder_is_read(self, posture, imap, capsys):
+        imap["mailbox"].fetch.return_value = [accounts_tests._message(uid="42")]
+        posture["start"](self.TRIGGER)
+        code, out = run(capsys, "read", "42")
+        assert code == 0, out
+        assert out["account"] == "work" and out["folder"] == "INBOX"
+
+    def test_a_folder_whose_uids_restarted_is_refused(self, posture, imap, capsys):
+        """UIDVALIDITY 7 at the trigger, 9 now: uid 42 may be another message."""
+        posture["start"](IMAP_TRIGGER)
+        code, out = run(capsys, "read", "42")
+        assert (code, out["reason"]) == (1, "posture_refused"), out
+        imap["mailbox"].fetch.assert_not_called()
+
+
+class TestTheThreadFilter:
+    """#1325 decision 7: a stranger who threads into an old conversation sees
+    their own messages and this job's, never the user's other mail there."""
+
+    def test_only_the_senders_messages_and_this_jobs(self, posture, gmail_api, capsys):
+        _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert code == 0, out
+        assert sorted(m["id"] for m in out["messages"]) == sorted([TRIGGER_ID, "m1fol", JOB_SENT_ID])
+
+    def test_without_records_only_the_senders(self, posture, gmail_api, capsys):
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert sorted(m["id"] for m in out["messages"]) == sorted([TRIGGER_ID, "m1fol"])
+
+    def test_control_an_owner_turn_sees_the_whole_thread(self, channel, gmail_api, capsys):
+        code, out = run(capsys, "thread", TRIGGER_ID, "--account", "gmail")
+        assert code == 0, out
+        assert len(out["messages"]) == 6
+
+
+class TestMailJobSends:
+    def test_a_jobs_gmail_send_is_recorded(self, posture, gmail_api, capsys):
+        posture["start"]()
+        code, out = run(capsys, "reply", TRIGGER_ID, "--body", "Viewings are on Tuesdays.")
+        assert code == 0, out
+        with db.get_db(posture["path"]) as c:
+            rows = [tuple(r) for r in c.execute(
+                "SELECT user_id, scheduled_job_id, account, gmail_thread_id, gmail_message_id "
+                "FROM mail_job_sends")]
+        assert rows == [(USER, posture["job_id"], "gmail", THREAD, "m2rep")]
+
+    def test_a_send_of_a_task_with_no_job_records_nothing(self, posture, gmail_api, capsys):
+        from istota.mail import send as mail_send
+
+        with db.get_db(posture["path"]) as c:
+            chat = db.create_task(c, prompt="p", user_id=USER, source_type="talk")
+            c.commit()
+        sender = mail_send.Sender(backend="gmail_api", kind="gmail", email_config=None,
+                                  from_addr="alice@gmail.example", gmail_token=GMAIL_TOKEN)
+        mail = mail_send.OutboundMail(to=(STRANGER,), subject="s", body="b",
+                                      gmail_thread_id=THREAD)
+        sent = mail_send.deliver(posture["config"], user_id=USER, sender=sender, mail=mail,
+                                 origin="user", limited=False, task_id=chat)
+        assert sent.gmail_message_id == "m2rep"
+        with db.get_db(posture["path"]) as c:
+            assert c.execute("SELECT COUNT(*) FROM mail_job_sends").fetchone()[0] == 0
+
+    def test_old_records_are_pruned(self, conn):
+        job_posture.record_job_send(conn, user_id=USER, scheduled_job_id=1, account="gmail",
+                                    gmail_thread_id=THREAD, gmail_message_id="m1",
+                                    sent_at="2000-01-01T00:00:00Z")
+        job_posture.record_job_send(conn, user_id=USER, scheduled_job_id=1, account="gmail",
+                                    gmail_thread_id=THREAD, gmail_message_id="m2")
+        assert job_posture.prune_job_sends(conn, 30) == 1
+        assert job_posture.job_sent_message_ids(
+            conn, user_id=USER, scheduled_job_id=1, account="gmail", gmail_thread_id=THREAD,
+        ) == {"m2"}
+
+    def test_the_cleanup_pass_prunes_them_with_usage(self, tmp_path):
+        from istota.config import EmailConfig as AppEmailConfig
+        from istota.config import SchedulerConfig
+        from istota.scheduler import run_cleanup_checks
+
+        config = Config(db_path=tmp_path / "c.db", email=AppEmailConfig(enabled=False),
+                        scheduler=SchedulerConfig(usage_retention_days=30),
+                        temp_dir=tmp_path / "temp")
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as c:
+            job_posture.record_job_send(c, user_id=USER, scheduled_job_id=1, account="gmail",
+                                        gmail_thread_id=THREAD, gmail_message_id="m1",
+                                        sent_at="2000-01-01T00:00:00Z")
+        run_cleanup_checks(config)
+        with db.get_db(config.db_path) as c:
+            assert c.execute("SELECT COUNT(*) FROM mail_job_sends").fetchone()[0] == 0
+
+
+def _ask(proxy, payload):
+    import socket
+    import threading
+
+    client, server = socket.socketpair()
+    worker = threading.Thread(target=proxy._serve_credential_channel, args=(server,),
+                              kwargs={"skill": "email"})
+    worker.start()
+    try:
+        client.settimeout(3)
+        client.sendall(json.dumps(payload).encode() + b"\n")
+        return json.loads(client.makefile("rb").readline())
+    finally:
+        client.close()
+        worker.join(3)
+        server.close()
+
+
+class TestTheChannels:
+    """The proxy reads the posture from its own snapshot and holds if the CLI is
+    bypassed: no other account, and Gmail only with the job's grant, narrowed."""
+
+    def _gmail(self, purpose="read"):
+        return {"type": "gmail_token", "purpose": purpose}
+
+    def test_a_read_token_carries_the_gmail_scope_the_grant_holds(self, posture, google):
+        google["grant"]([GMAIL_READONLY])
+        assert _ask(posture["proxy"](), self._gmail()) == {"token": GMAIL_TOKEN}
+        assert posture["narrowed"] == [(USER, (GMAIL_READONLY,))]
+        assert google["minted"] == []
+
+    def test_a_send_token_carries_gmail_modify_only(self, posture, google):
+        google["grant"]([GMAIL_MODIFY, accounts_tests.DRIVE_READONLY])
+        assert _ask(posture["proxy"](), self._gmail("send")) == {"token": GMAIL_TOKEN}
+        assert posture["narrowed"] == [(USER, (GMAIL_MODIFY,))]
+
+    def test_without_the_jobs_grant_gmail_is_refused(self, posture, google):
+        google["grant"]([GMAIL_MODIFY])
+        reply = _ask(posture["proxy"](gmail_granted=False), self._gmail())
+        assert reply == {"ok": False, "reason": "gmail_not_granted_to_task"}
+        assert posture["narrowed"] == []
+
+    def test_an_imap_trigger_gets_no_gmail_token(self, posture, google):
+        google["grant"]([GMAIL_MODIFY])
+        reply = _ask(posture["proxy"](IMAP_TRIGGER), self._gmail())
+        assert reply == {"ok": False, "reason": "posture_refused"}
+
+    def test_an_unreadable_trigger_gets_nothing(self, posture, google):
+        google["grant"]([GMAIL_MODIFY])
+        reply = _ask(posture["proxy"](raw="{}"), self._gmail())
+        assert reply == {"ok": False, "reason": "posture_refused"}
+        reply = _ask(posture["proxy"](raw="{}"), {
+            "type": "mail_account", "account_id": posture["work"], "purpose": "read"})
+        assert reply == {"ok": False, "reason": "posture_refused"}
+
+    def test_google_refusing_the_narrowing_refuses_the_call(self, posture, google, monkeypatch):
+        from istota.credentials import google_tokens
+
+        google["grant"]([GMAIL_MODIFY])
+
+        def refuses(*args, **kwargs):
+            raise google_tokens.NarrowingRefused(google_tokens.NARROWING_REFUSED)
+
+        monkeypatch.setattr(google_tokens, "narrowed_token_for", refuses)
+        reply = _ask(posture["proxy"](), self._gmail())
+        assert reply == {"ok": False, "reason": "gmail_narrowing_refused"}
+        assert google["minted"] == []
+
+    def test_control_a_non_posture_task_keeps_every_refusal(self, posture, google):
+        from istota.sandbox.host_paths import WITHHELD_SCOPES_VAR
+        from istota.sandbox.skill_proxy import SkillProxy
+
+        google["grant"]([GMAIL_MODIFY])
+        withheld = SkillProxy(posture["path"].parent / "p.sock", {},
+                              {WITHHELD_SCOPES_VAR: "google_workspace"},
+                              config=posture["config"], user_id=USER, task_id=posture["task"].id)
+        reply = _ask(withheld, self._gmail())
+        assert reply == {"ok": False, "reason": "gmail_not_granted_to_task"}
+        # The grant marker without a trigger is nothing.
+        marker_only = SkillProxy(posture["path"].parent / "q.sock", {},
+                                 {WITHHELD_SCOPES_VAR: "google_workspace",
+                                  job_posture.GMAIL_GRANTED_VAR: "1"},
+                                 config=posture["config"], user_id=USER,
+                                 task_id=posture["task"].id)
+        assert _ask(marker_only, self._gmail())["reason"] == "gmail_not_granted_to_task"
+        assert posture["narrowed"] == []
+
+    def test_a_mail_account_on_a_gmail_trigger_is_refused(self, posture):
+        posture["config"].mail_accounts = accounts_tests.MailAccountsConfig(enabled=True)
+        reply = _ask(posture["proxy"](), {
+            "type": "mail_account", "account_id": posture["work"], "purpose": "read"})
+        assert reply == {"ok": False, "reason": "posture_refused"}
+
+    def test_only_the_imap_triggers_own_account(self, posture):
+        posture["config"].mail_accounts = accounts_tests.MailAccountsConfig(enabled=True)
+        proxy = posture["proxy"](IMAP_TRIGGER)
+        reply = _ask(proxy, {"type": "mail_account", "account_id": posture["home"],
+                             "purpose": "read"})
+        assert reply == {"ok": False, "reason": "posture_refused"}
+        served = _ask(proxy, {"type": "mail_account", "account_id": posture["work"],
+                              "purpose": "read"})
+        assert "imap" in served
+
+
+class TestTheGmailGrantSignal:
+    """The posture withholds `google_workspace` always, so the job's own
+    `skill:google_workspace` grant reaches the channel by its own marker."""
+
+    def test_a_limited_job_without_the_grant(self, conn, index):
+        assert _reach(conn, _occurrence(conn, _job(conn)), index).posture_gmail is False
+
+    def test_a_limited_job_with_the_grant(self, conn, index):
+        job_id = _job(conn)
+        egress.add_grant(conn, USER, "cron:enquiries", "skill:google_workspace",
+                         decided_via="cli", skill_index=index)
+        reach = _reach(conn, _occurrence(conn, job_id), index)
+        assert reach.posture_gmail is True
+        assert "google_workspace" in reach.withheld
+
+    def test_an_open_job(self, conn, index):
+        job_id = _job(conn)
+        row = egress.job_row_by_subject(conn, USER, "cron:enquiries")
+        egress.add_grant(conn, USER, "cron:enquiries", f"open:{egress.job_digest(row)}",
+                         decided_via="cli", skill_index=index)
+        assert _reach(conn, _occurrence(conn, job_id), index).posture_gmail is True
+
+    def test_never_outside_the_posture(self, conn, index):
+        egress.add_grant(conn, USER, "cron:enquiries", "skill:google_workspace",
+                         decided_via="cli", skill_index=index)
+        task = _occurrence(conn, _job(conn, mail_posture="owner"))
+        assert _reach(conn, task, index).posture_gmail is False
+
+
+# ---------------------------------------------------------------- the narrowed token
+
+
+class TestTheNarrowedToken:
+    """`google_tokens.narrowed_token_for`: one refresh asking for a subset of the
+    grant, handed out and never stored, so gws keeps the user's wider token."""
+
+    @pytest.fixture
+    def tokens(self, tmp_path, monkeypatch):
+        from istota.config import GoogleWorkspaceConfig
+
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+        config = Config(db_path=tmp_path / "t.db", google_workspace=GoogleWorkspaceConfig(
+            enabled=True, client_id="id", client_secret="secret",
+            scopes=[GMAIL_MODIFY, accounts_tests.DRIVE_READONLY],
+        ))
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as c:
+            db.upsert_google_token(c, USER, "wide-token", "refresh-token", "2099-01-01T00:00:00",
+                                   json.dumps([GMAIL_MODIFY, accounts_tests.DRIVE_READONLY]))
+            c.commit()
+        return config
+
+    def _post(self, monkeypatch, response):
+        import httpx
+
+        posted = []
+
+        def post(url, data=None, timeout=None):
+            posted.append(data)
+            return response if isinstance(response, httpx.Response) else response(data)
+
+        monkeypatch.setattr("httpx.post", post)
+        return posted
+
+    def _row(self, config):
+        with db.get_db(config.db_path) as c:
+            return db.get_google_token(c, USER)
+
+    def test_minted_with_the_subset_and_not_stored(self, tokens, monkeypatch):
+        import httpx
+
+        from istota.credentials import google_tokens
+
+        before = self._row(tokens)
+        posted = self._post(monkeypatch, httpx.Response(200, json={
+            "access_token": "narrow-token", "expires_in": 3600, "scope": GMAIL_MODIFY}))
+        with db.get_db(tokens.db_path) as c:
+            assert google_tokens.narrowed_token_for(c, tokens, USER, [GMAIL_MODIFY]) == "narrow-token"
+        assert posted[0]["scope"] == GMAIL_MODIFY
+        assert self._row(tokens) == before
+
+    def test_invalid_scope_raises_and_leaves_the_row(self, tokens, monkeypatch):
+        import httpx
+
+        from istota.credentials import google_tokens
+
+        before = self._row(tokens)
+        self._post(monkeypatch, httpx.Response(400, json={"error": "invalid_scope"}))
+        with db.get_db(tokens.db_path) as c:
+            with pytest.raises(google_tokens.NarrowingRefused):
+                google_tokens.narrowed_token_for(c, tokens, USER, [GMAIL_MODIFY])
+        assert self._row(tokens) == before
+
+    def test_an_answer_wider_than_asked_is_refused(self, tokens, monkeypatch):
+        import httpx
+
+        from istota.credentials import google_tokens
+
+        self._post(monkeypatch, httpx.Response(200, json={
+            "access_token": "wide", "expires_in": 3600,
+            "scope": f"{GMAIL_MODIFY} {accounts_tests.DRIVE_READONLY}"}))
+        with db.get_db(tokens.db_path) as c:
+            with pytest.raises(google_tokens.NarrowingRefused):
+                google_tokens.narrowed_token_for(c, tokens, USER, [GMAIL_MODIFY])
+
+    def test_a_scope_outside_the_grant_asks_google_nothing(self, tokens, monkeypatch):
+        from istota.credentials import google_tokens
+
+        posted = self._post(monkeypatch, lambda data: pytest.fail("asked Google"))
+        with db.get_db(tokens.db_path) as c:
+            assert google_tokens.narrowed_token_for(c, tokens, USER, [GMAIL_READONLY]) is None
+            assert google_tokens.narrowed_token_for(c, tokens, USER, []) is None
+        assert posted == []

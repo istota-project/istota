@@ -152,6 +152,10 @@ class Reach:
     #: occurrence's stored trigger (`job_mail_posture`): the correspondent posture.
     #: Its author stays ``own``; what it may reach is `allowance` alone.
     mail_trigger: Mapping[str, object] | None = field(default=None, hash=False)
+    #: On that posture, whether the job may read its Gmail account through the email
+    #: skill: open egress, or a `skill:google_workspace` grant. `google_workspace`
+    #: itself stays withheld, so this is the only place that grant shows.
+    posture_gmail: bool = False
     #: Why this task may not run at all, or None. Set with every scope withheld.
     refusal: str | None = None
 
@@ -574,6 +578,7 @@ def _mail_posture_reach(
         withheld | egress_withheld, "own", allowance, isolated_browser=True,
         egress_hosts=egress_hosts, egress_withheld=egress_withheld, egress_subject=subject,
         send_mail_policy=send_mail_policy, mail_trigger=trigger,
+        posture_gmail=egress_hosts is None or "google_workspace" in granted_skills,
     )
 
 

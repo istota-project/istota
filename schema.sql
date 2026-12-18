@@ -843,6 +843,24 @@ CREATE TABLE IF NOT EXISTS email_own_sends (
     UNIQUE (task_id, message_id)
 );
 
+-- What a scheduled job sent from the Gmail account, written by the send seam.
+-- Read only by the correspondent posture's `email thread` filter, which shows a
+-- job its own replies on the trigger's thread and none of the user's other mail
+-- there (mail/job_posture.py). Holds no authorization; pruned with task_usage.
+CREATE TABLE IF NOT EXISTS mail_job_sends (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    scheduled_job_id INTEGER NOT NULL,
+    account TEXT NOT NULL,          -- the account slug: 'gmail'
+    gmail_thread_id TEXT NOT NULL,
+    gmail_message_id TEXT NOT NULL,
+    sent_at TEXT NOT NULL,          -- ISO-Z
+    UNIQUE (scheduled_job_id, account, gmail_message_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mail_job_sends_thread
+    ON mail_job_sends (user_id, scheduled_job_id, account, gmail_thread_id);
+
 -- Sent emails (outbound email tracking for emissary thread matching)
 CREATE TABLE IF NOT EXISTS sent_emails (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

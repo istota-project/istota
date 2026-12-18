@@ -594,7 +594,7 @@ class TestTheGmailBackend:
         mail = OutboundMail(to=(STRANGER,), bcc=(TRUSTED,), subject="Lunch", body="Tuesday.",
                             gmail_thread_id="18c0beef01")
         result = self._deliver(config, mail)
-        assert result == Sent(GMAIL_STORED_ID, "18c0beef01", "saved")
+        assert result == Sent(GMAIL_STORED_ID, "18c0beef01", "saved", gmail_message_id="18c0sent01")
         upload, read_back = gmail["calls"]
         assert upload.headers["authorization"] == f"Bearer {GMAIL_TOKEN}"
         meta, message = _uploaded(upload)

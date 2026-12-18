@@ -105,7 +105,7 @@ def _warn_once(key: str, message: str) -> None:
     logger.warning("%s", message)
 
 from istota import confirmations, db
-from istota.mail import sender_flags, thread_grants
+from istota.mail import job_posture, sender_flags, thread_grants
 from istota.webui import admin_browsers, avatars
 from istota.rooms import speech_gate
 from .brain import (
@@ -9829,8 +9829,12 @@ def run_cleanup_checks(config: Config) -> None:
     try:
         with db.get_db(config.db_path) as conn:
             usage_rows = db.prune_old_usage(conn, sched.usage_retention_days)
+            # A job's Gmail sends, kept as long as the spend of the runs that made them.
+            job_send_rows = job_posture.prune_job_sends(conn, sched.usage_retention_days)
         if usage_rows > 0:
             logger.info(f"Pruned {usage_rows} usage row(s)")
+        if job_send_rows > 0:
+            logger.info(f"Pruned {job_send_rows} job mail send record(s)")
     except Exception as e:
         # Swallowed — telemetry retention is never worth failing a cleanup pass
         # over. But logged at warning, not debug: this is the only thing bounding

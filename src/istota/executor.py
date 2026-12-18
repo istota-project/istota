@@ -10193,6 +10193,7 @@ def execute_task(
             egress_log=_egress_log,
             send_mail_policy=_reach.send_mail_policy,
             mail_trigger=_reach.mail_trigger,
+            posture_gmail=_reach.posture_gmail,
         )
         env = _runtime.env
         _proxy_ctx = _runtime.proxy_ctx

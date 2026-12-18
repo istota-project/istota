@@ -38,6 +38,11 @@ NARROWING_REFUSED = (
 )
 
 
+class NarrowingRefused(RefreshRefused):
+    """Google answered ``invalid_scope`` to a refresh asking for fewer scopes, or
+    answered with more than was asked. The grant itself may still be good."""
+
+
 def _refresh_token(
     refresh_token: str, client_id: str, client_secret: str, scopes: list[str] | None = None,
 ) -> dict | None:
@@ -76,7 +81,7 @@ def _refresh_token(
             description = body.get("error_description")
             raise RefreshRefused(description if isinstance(description, str) else "")
         if scopes and isinstance(body, dict) and body.get("error") == "invalid_scope":
-            raise RefreshRefused(NARROWING_REFUSED)
+            raise NarrowingRefused(NARROWING_REFUSED)
         return None
     try:
         return resp.json()
@@ -207,6 +212,62 @@ def access_token_for(conn, config, user_id: str) -> str | None:
         return None
     logger.debug("Refreshed Google token for user %s", user_id)
     return access_token
+
+
+def narrowed_token_for(conn, config, user_id: str, scopes: list[str]) -> str | None:
+    """An access token minted for ``scopes`` alone, handed out and never stored.
+
+    For a task that may reach one Google service and not the rest: a job answering
+    Gmail as a correspondent gets a Gmail token, while gws, which shares the
+    user's connection, keeps the wider stored one. So every call is one refresh,
+    asking for ``scopes`` (the narrowing `access_token_for` does against the
+    ceiling, ISSUE-1207), and nothing here writes the token row.
+
+    ``scopes`` must be a non-empty subset of the grant as the ceiling allows it
+    (`usable_scopes`); anything else is None with nothing asked. Raises
+    `NarrowingRefused` when Google refuses the subset or answers with a scope
+    beyond it, so a caller never falls back to the wide token. A dead refresh
+    token is marked as `access_token_for` marks it, and is None.
+    """
+    gw_config = getattr(config, "google_workspace", None)
+    if not gw_config or not gw_config.enabled or not scopes:
+        return None
+    usable = usable_scopes(conn, config, user_id) or []
+    if any(scope not in usable for scope in scopes):
+        return None
+    token_data = db.get_google_token(conn, user_id)
+    if not token_data or token_data["refused_at"]:
+        return None
+    try:
+        refreshed = _refresh_token(
+            token_data["refresh_token"], gw_config.client_id, gw_config.client_secret,
+            list(scopes),
+        )
+    except NarrowingRefused:
+        raise
+    except RefreshRefused as refused:
+        _note_refused(
+            conn, config, user_id, refused.reason, token_data["sealed_refresh_token"],
+        )
+        return None
+    if not refreshed or "access_token" not in refreshed:
+        logger.warning("Could not mint a narrowed Google token for user %s", user_id)
+        return None
+    answered = refreshed.get("scope")
+    if isinstance(answered, str) and answered:
+        from istota.credentials import google_scopes
+
+        wider = [
+            s for s in answered.split()
+            if s not in scopes and s not in google_scopes.BOILERPLATE_SCOPES
+        ]
+        if wider:
+            logger.warning(
+                "Google answered user %s's narrowed refresh with %d scope(s) beyond "
+                "the ones asked for; withholding the token", user_id, len(wider),
+            )
+            raise NarrowingRefused(NARROWING_REFUSED)
+    return refreshed["access_token"]
 
 
 def usable_scopes(conn, config, user_id: str) -> list[str] | None:

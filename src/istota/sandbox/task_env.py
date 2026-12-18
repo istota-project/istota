@@ -238,6 +238,7 @@ def build_task_runtime(
     egress_log: Path | None = None,
     send_mail_policy: bool = False,
     mail_trigger: "Mapping[str, object] | None" = None,
+    posture_gmail: bool = False,
 ) -> TaskRuntime:
     """Build the model's environment and the per-task proxies for one attempt.
 
@@ -276,6 +277,8 @@ def build_task_runtime(
     ``mail_trigger`` is ``Reach.mail_trigger``: on a job's correspondent posture the
     message it is bound to, handed to the proxy's skill CLIs as JSON in
     ``mail.job_posture.TRIGGER_VAR``, never the model's env. Absent otherwise.
+    ``posture_gmail`` (``Reach.posture_gmail``) sets ``GMAIL_GRANTED_VAR`` beside
+    it, which the proxy's Gmail channel reads in place of the withheld set.
 
     ``group_ids`` is the task's resolved group set
     (``room_scopes.task_group_ids``), handed to the proxy's skill CLIs as
@@ -583,11 +586,15 @@ def build_task_runtime(
             proxy_base_env[SEND_MAIL_POLICY_VAR] = "1"
         else:
             proxy_base_env.pop(SEND_MAIL_POLICY_VAR, None)
-        from istota.mail.job_posture import TRIGGER_VAR, trigger_env_value
+        from istota.mail.job_posture import GMAIL_GRANTED_VAR, TRIGGER_VAR, trigger_env_value
         if mail_trigger is not None:
             proxy_base_env[TRIGGER_VAR] = trigger_env_value(dict(mail_trigger))
         else:
             proxy_base_env.pop(TRIGGER_VAR, None)
+        if mail_trigger is not None and posture_gmail:
+            proxy_base_env[GMAIL_GRANTED_VAR] = "1"
+        else:
+            proxy_base_env.pop(GMAIL_GRANTED_VAR, None)
         if group_ids:
             from istota.sandbox.host_paths import TASK_GROUPS_VAR
             proxy_base_env[TASK_GROUPS_VAR] = ",".join(sorted(group_ids))

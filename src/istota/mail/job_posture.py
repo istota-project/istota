@@ -16,6 +16,10 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import sqlite3
 
 CORRESPONDENT = "correspondent"
 OWNER = "owner"
@@ -26,8 +30,18 @@ MAIL_POSTURE_VALUES = ("", CORRESPONDENT, OWNER)
 #: only, never the model's. The email CLI and the proxy's channels read it.
 TRIGGER_VAR = "ISTOTA_MAIL_TRIGGER"
 
+#: Set beside `TRIGGER_VAR` when the job may read its Gmail account: open egress, or
+#: a `skill:google_workspace` grant (`Reach.posture_gmail`). The posture withholds
+#: `google_workspace` itself always, so the withheld set cannot say this. Proxy
+#: env only, and meaningless without a trigger.
+GMAIL_GRANTED_VAR = "ISTOTA_MAIL_TRIGGER_GMAIL"
+
 #: Why a posture task with no usable trigger does not run.
 POSTURE_WITHOUT_TRIGGER = "posture_without_trigger"
+
+#: Why the email CLI or a proxy channel refused something a posture task asked
+#: for: another verb, another message, another account.
+POSTURE_REFUSED = "posture_refused"
 
 _WATCH = ("istota-skill", "email", "watch")
 _BOT_SLUG = "bot"
@@ -124,3 +138,68 @@ def parse_trigger(text: object) -> dict | None:
 def trigger_env_value(trigger: dict) -> str:
     """`TRIGGER_VAR`'s value for a parsed trigger."""
     return json.dumps(trigger, sort_keys=True, separators=(",", ":"))
+
+
+def gmail_token_scopes(usable: list[str], purpose: str) -> list[str] | None:
+    """The Gmail scopes a posture task's token is minted with, or None.
+
+    ``usable`` is the user's grant cut to the ceiling. ``send`` takes the
+    read-and-write scopes; ``read`` the read-only ones where the grant holds them,
+    else the read-and-write ones, since Google narrows a refresh only to scopes
+    the grant names. Never Drive or the rest of the grant.
+    """
+    from istota.credentials import google_scopes
+
+    gmail = google_scopes.service("gmail")
+    if gmail is None:
+        return None
+    choices = [gmail.full] if purpose == "send" else [gmail.readonly, gmail.full]
+    for scopes in choices:
+        if scopes and all(scope in usable for scope in scopes):
+            return list(scopes)
+    return None
+
+
+# ---------------------------------------------------------------- mail_job_sends
+#
+# What a job sent from the Gmail account, so the posture's `thread` can show the
+# job its own earlier replies on a thread and nothing else the user wrote there.
+# Written by the send seam, read only by that filter, holding no authorization.
+
+
+def record_job_send(
+    conn: "sqlite3.Connection", *, user_id: str, scheduled_job_id: int, account: str,
+    gmail_thread_id: str, gmail_message_id: str, sent_at: str | None = None,
+) -> None:
+    from istota import db
+
+    conn.execute(
+        "INSERT OR IGNORE INTO mail_job_sends (user_id, scheduled_job_id, account, "
+        "gmail_thread_id, gmail_message_id, sent_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (user_id, scheduled_job_id, account, gmail_thread_id, gmail_message_id,
+         sent_at or db.iso_utc_now()),
+    )
+
+
+def job_sent_message_ids(
+    conn: "sqlite3.Connection", *, user_id: str, scheduled_job_id: int, account: str,
+    gmail_thread_id: str,
+) -> set[str]:
+    rows = conn.execute(
+        "SELECT gmail_message_id FROM mail_job_sends WHERE user_id = ? AND "
+        "scheduled_job_id = ? AND account = ? AND gmail_thread_id = ?",
+        (user_id, scheduled_job_id, account, gmail_thread_id),
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
+def prune_job_sends(conn: "sqlite3.Connection", retention_days: int) -> int:
+    """Delete records older than ``retention_days`` (``0`` keeps everything)."""
+    from istota import db
+
+    if retention_days <= 0:
+        return 0
+    cursor = conn.execute(
+        "DELETE FROM mail_job_sends WHERE sent_at < ?", (db.iso_utc_days_ago(retention_days),),
+    )
+    return cursor.rowcount
