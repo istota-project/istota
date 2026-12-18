@@ -255,6 +255,19 @@ def is_live(conn: sqlite3.Connection, link_id: object, user_id: str) -> bool:
     ).fetchone() is not None
 
 
+def live_draft_review(conn: sqlite3.Connection, *, user_id: str, draft_id: int,
+                      room_token: str) -> SecretLink | None:
+    """``user_id``'s live ``draft_review`` link for ``draft_id``, issued into
+    ``room_token``, or None. One live link per draft, so this is the newest."""
+    row = conn.execute(
+        "SELECT * FROM secret_links WHERE user_id = ? AND intent = 'draft_review' "
+        "AND json_extract(params, '$.draft_id') = ? AND room_token = ? "
+        "AND used_at IS NULL AND expires_at > ? ORDER BY id DESC LIMIT 1",
+        (user_id, draft_id, room_token, _timestamp()),
+    ).fetchone()
+    return _link(row) if row is not None else None
+
+
 def spent_link(conn: sqlite3.Connection, link_id: object) -> tuple[SecretLink | None, str | None]:
     """``(link, outcome)`` for a spent link, by id; ``(None, None)`` for an unknown or unspent one.
 

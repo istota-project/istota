@@ -527,6 +527,14 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # After a task holds mail in a private Talk room or the user's WhatsApp chat,
 # post a notice there with a one-use review link for each held email.
 # draft_links = true
+#
+# Read the user's first reply after a notice for one held email ("send it",
+# "no, don't") with a small model that sees only that reply, and send or
+# discard the email. Off: the notice and its link stay, replies become tasks.
+# draft_reply_answers = true
+# draft_reply_model = "fast"  # role alias, resolved per brain
+# draft_reply_timeout_seconds = 8.0  # at least 1
+# draft_reply_decision_retention_days = 30  # 0 keeps them forever
 
 # SMS uses one active provider. A complete inactive provider block remains
 # available for signed delivery callbacks after a provider switch.

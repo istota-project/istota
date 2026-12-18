@@ -1971,6 +1971,28 @@ CREATE INDEX IF NOT EXISTS idx_speech_gate_created ON speech_gate_decisions (cre
 -- The room card's reply-kind lookup goes from a task's message to its decision.
 CREATE INDEX IF NOT EXISTS idx_speech_gate_message ON speech_gate_decisions (message_id);
 
+-- One row per reply the held mail classifier read (`mail.draft_answers`): the
+-- user's first message after a single-draft notice on Talk or WhatsApp.
+-- `message_ref` is the Talk message id or the WhatsApp message fingerprint,
+-- never text. Pruned by age on the scheduler's cleanup tick
+-- (`[email] draft_reply_decision_retention_days`).
+CREATE TABLE IF NOT EXISTS draft_answer_decisions (
+    id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    user_id TEXT NOT NULL,
+    room_token TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    message_ref TEXT,
+    -- 'classifier'|'failed'|'collision'
+    rung TEXT NOT NULL,
+    -- 'approve'|'discard'|'other'
+    answer TEXT NOT NULL,
+    draft_id INTEGER,
+    model TEXT,
+    latency_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_draft_answer_decisions_created ON draft_answer_decisions(created_at);
+
 -- One-time data-migration ledger (markered, so heavy backfills run once).
 CREATE TABLE IF NOT EXISTS _migration_state (
     name        TEXT PRIMARY KEY,

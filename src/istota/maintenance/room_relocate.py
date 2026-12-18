@@ -36,6 +36,7 @@ REWRITE_COLUMNS: dict[tuple[str, str], str] = {
     ("room_notices", "room_token"): "room_token",
     ("room_epochs", "room_token"): "room_token",
     ("speech_gate_decisions", "room_token"): "room_token",
+    ("draft_answer_decisions", "room_token"): "room_token",
     ("messages", "room_token"): "room_token",
     ("messages", "about_room_token"): "room_token",
     ("message_deletions", "room_token"): "room_token",

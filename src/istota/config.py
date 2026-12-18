@@ -286,6 +286,16 @@ class EmailConfig:
     # After a task holds mail in a private Talk room or the private WhatsApp
     # chat, post a notice there with a review link per draft. Off: no notice.
     draft_links: bool = True
+    # The user's first message after a single-draft notice is read by a small
+    # classifier that sees only that message (`mail.draft_answers`). Off:
+    # notices and links stay, and no reply is classified.
+    draft_reply_answers: bool = True
+    # A role alias resolved per brain namespace, like `[speech_gate] model`.
+    draft_reply_model: str = "fast"
+    # A hang bound on the classifier call, floored at 1 second.
+    draft_reply_timeout_seconds: float = 8.0
+    # draft_answer_decisions rows; 0 keeps them forever.
+    draft_reply_decision_retention_days: int = 30
 
     @property
     def effective_smtp_user(self) -> str:
@@ -399,6 +409,9 @@ SECRET_LINK_TTL_RANGE = (60, 3600)
 
 #: `[email] draft_link_ttl_seconds`: five minutes to two days.
 DRAFT_LINK_TTL_RANGE = (300, 172800)
+
+#: `[email] draft_reply_timeout_seconds`: below a second no model answers.
+DRAFT_REPLY_TIMEOUT_MIN = 1.0
 
 
 # What a host in `[private_hosts]` may look like: a host name (with an optional
@@ -5173,6 +5186,23 @@ def _at_least(minimum: int) -> Hook:
     return hook
 
 
+def _float_at_least(minimum: float) -> Hook:
+    """`_at_least` for a number that may be fractional: below the floor is raised to it."""
+    def hook(raw: object, key: str) -> object:
+        value = coerce_float(raw, key)
+        if value is _KEEP:
+            return _KEEP
+        if value < minimum:
+            report_problem(
+                "discarded", key_path(key),
+                "[config] %s=%s is below the minimum; using %s", key, Value(raw), minimum,
+            )
+            return minimum
+        return value
+
+    return hook
+
+
 def _between(minimum: int, maximum: int) -> Hook:
     """A hook for an integer with both bounds, clamped with a problem as `_at_least` is."""
     def hook(raw: object, key: str) -> object:
@@ -6020,6 +6050,8 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "sharing.ocm.max_discovery_fetches_per_minute": _positive_int,
     "secret_links.ttl_seconds": _between(*SECRET_LINK_TTL_RANGE),
     "email.draft_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
+    "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
+    "email.draft_reply_decision_retention_days": _non_negative_int,
     "brain.claude_code.advisor_model": _advisor_model,
     # 0 means unlimited here, so a negative value cannot be clamped to 0 -- that
     # reads as the opposite of what someone typing one meant.
