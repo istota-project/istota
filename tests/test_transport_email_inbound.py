@@ -1122,6 +1122,33 @@ class TestAnsweringUnknownSenders:
         assert _task(config, task_id).status == "pending_confirmation"
         assert _answered_unknown(config, task_id) == 0
 
+    @staticmethod
+    def _room_marked(config, root):
+        with db.get_db(config.db_path) as conn:
+            token = db.resolve_room_token(conn, "email", root)
+            return token is not None and db.room_answered_unknown(conn, token)
+
+    def test_the_room_it_opens_is_marked(self, mail_config):
+        config = mail_config(_users("carol", answer_unknown_senders="on"))
+        (task_id,) = _poll(config, self._stranger(id="au9"))
+        assert _answered_unknown(config, task_id) == 1
+        assert self._room_marked(config, "<au9@evil.com>")
+
+    def test_the_room_is_marked_when_the_first_mail_is_only_recorded(self, mail_config):
+        """The host on Cc and the bot not named: the turn is recorded with no
+        task, and the room it opened is still one answering let the stranger
+        into."""
+        config = mail_config(_users("carol", answer_unknown_senders="on"))
+        created = _poll(config, self._stranger(id="au10", cc=("carol@test.com",)))
+        assert created == []
+        assert self._room_marked(config, "<au10@evil.com>")
+
+    def test_control_a_trusted_senders_room_is_not_marked(self, mail_config):
+        config = mail_config(_users("carol", answer_unknown_senders="on",
+                                    trusted_email_senders=["friend@trusted.com"]))
+        _poll(config, self._stranger(id="au11", sender="friend@trusted.com"))
+        assert not self._room_marked(config, "<au11@evil.com>")
+
     def test_an_older_database_gains_the_column(self, db_path):
         import sqlite3
 

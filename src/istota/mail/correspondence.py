@@ -37,8 +37,9 @@ _warned: set[tuple[str, str, str]] = set()
 
 
 def _choice(field: str, chosen: object, user_id: str) -> str:
-    """``"on"``, ``"off"`` or ``""``; anything else warns once and reads as unset."""
-    value = chosen.strip() if isinstance(chosen, str) else ""
+    """``"on"``, ``"off"`` or ``""``, in any case; anything else warns once and
+    reads as unset."""
+    value = chosen.strip().lower() if isinstance(chosen, str) else ""
     if value in SETTING_VALUES:
         return value
     key = (user_id, field, repr(chosen))
@@ -78,6 +79,7 @@ def correspondent_loads_user_md(
     answer_unknown_senders: object,
     correspondent_user_md: object,
     user_id: str = "",
+    answered_unknown: bool = False,
 ) -> bool:
     """Whether a correspondent's turn loads ``USER.md`` and overlays, from the
     two values stored on the profile row.
@@ -85,8 +87,12 @@ def correspondent_loads_user_md(
     The task (`rooms.scopes.correspondent_scopes`) and the settings page both
     pass the row's values, never the ``config.users`` snapshot. Without a
     config the install default is unknown, so an unset answer reads as on,
-    which can only leave the profile out.
+    which can only leave the profile out. ``answered_unknown`` is a turn in a
+    thread a stranger's first mail opened without a yes: only an explicit
+    ``on`` loads there, since answering may have been turned off since.
     """
+    if answered_unknown:
+        return _choice("correspondent_user_md", correspondent_user_md, user_id) == "on"
     if config is None:
         answers_unknown = _choice(
             "answer_unknown_senders", answer_unknown_senders, user_id,

@@ -4401,10 +4401,11 @@ def _validate_authserv_id(raw: object) -> str:
 
 def _on_off_setting(raw: object) -> str:
     """A `[users.X]` tri-state: a TOML boolean is read as the choice it spells,
-    since `true` would otherwise store as `"True"` and resolve as unset."""
+    and a string in any case, since `true` or `"Off"` would otherwise resolve as
+    unset, and unset `correspondent_user_md` loads `USER.md`."""
     if isinstance(raw, bool):
         return "on" if raw else "off"
-    return str(raw or "")
+    return str(raw or "").strip().lower()
 
 
 def _validate_outbound_approval_floor(raw: object) -> str:

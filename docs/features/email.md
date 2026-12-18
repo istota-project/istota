@@ -180,7 +180,7 @@ It covers a first mail to the plus-address only: no trusted sender, no thread. T
 - Mail over your volume limit, and mail from a quiet sender, which are filed before the gate.
 - Someone who is not one of a thread's people writing on that thread, Cc'd or replying. They still need your `yes`.
 
-It changes nothing outbound. The reply follows [your Sending mail setting](#choosing-your-own-policy): under "Approve mail to untrusted recipients" or "Approve all outgoing mail" it waits for your approval, since the stranger is not trusted, and under "Don't approve outgoing mail" it goes out. Answering a stranger never adds them to your trusted list.
+A calendar invitation in such a mail is not added to your invitations, as it would not be for a held mail. It changes nothing outbound. The reply follows [your Sending mail setting](#choosing-your-own-policy): under "Approve mail to untrusted recipients" or "Approve all outgoing mail" it waits for your approval, since the stranger is not trusted, and under "Don't approve outgoing mail" it goes out. Answering a stranger never adds them to your trusted list.
 
 The first entry in the list follows `[email] answer_unknown_senders_default` (false unless the operator sets it) and names what that is. An admin can set the value in the admin user editor, with `istota user ensure --answer-unknown-senders on|off` (`""` clears it), or in a settings plan. Each mail answered this way is marked in the mail ledger (`answered_unknown`), and the log has one line, `answered unknown sender user=<id> task=<id>`, with no address.
 
@@ -190,7 +190,7 @@ The first entry in the list follows `[email] answer_unknown_senders_default` (fa
 
 "Your profile on correspondents' turns", on the same card, decides whether your `USER.md` and your skill overlays load when Istota answers mail someone else wrote. It applies to every correspondent's turn: trusted senders, people on a thread and strangers alike. "Leave my profile out" runs those turns with neither; the thread room's own notes still load.
 
-Left on its default, it follows the setting above: your profile is left out while you answer people you don't know, and included otherwise, so turning on answering does not change the turns you already had without saying so on the card. Choose "Include my profile" or "Leave my profile out" to fix it either way. An admin can set it with `istota user ensure --correspondent-user-md on|off` (`""` clears it), in the admin user editor or in a settings plan.
+Left on its default, it follows the setting above: your profile is left out while you answer people you don't know, and included otherwise, so turning on answering does not change the turns you already had without saying so on the card. A thread that answering a stranger started keeps your profile out after you turn answering off, unless you choose "Include my profile". Choose "Include my profile" or "Leave my profile out" to fix it either way. An admin can set it with `istota user ensure --correspondent-user-md on|off` (`""` clears it), in the admin user editor or in a settings plan.
 
 ### Suspicious email alerts
 

@@ -97,11 +97,12 @@ class CorrespondentAllowance:
     """What a correspondent's or a weak turn may reach. ``web`` names the native
     web tools, which are not a scope; a weak turn has them regardless and never
     sets it. ``user_md`` is whether a correspondent's turn loads `USER.md` and
-    overlays; a weak turn loads them regardless."""
+    overlays, off unless `correspondent_scopes` decided it; a weak turn loads
+    them regardless."""
 
     scopes: frozenset[str] = frozenset()
     web: bool = False
-    user_md: bool = True
+    user_md: bool = False
 
 
 @dataclass(frozen=True)
@@ -206,10 +207,11 @@ def correspondent_scopes(
     *,
     skill_index: Mapping[str, object],
     config: "Config | None" = None,
+    task: "db.Task | None" = None,
 ) -> CorrespondentAllowance:
     """What ``user_id``'s correspondents' turns keep: the default set and the
     user's widening, of the scopes this index has, and whether `USER.md` and
-    overlays load (`_correspondent_user_md`).
+    overlays load (`_correspondent_user_md`, for ``task`` when given).
 
     The writers refuse the names no setting may widen; this drops them too, since
     a hand-edited row reaches here unchecked. An unknown name is a typo or a
@@ -231,28 +233,61 @@ def correspondent_scopes(
     )
     return CorrespondentAllowance(
         scopes=scopes, web="web" in tokens,
-        user_md=_correspondent_user_md(conn, user_id, config),
+        user_md=_correspondent_user_md(conn, user_id, config, task),
     )
 
 
 def _correspondent_user_md(
     conn: sqlite3.Connection | None, user_id: str, config: "Config | None",
+    task: "db.Task | None",
 ) -> bool:
     """`mail.correspondence.correspondent_loads_user_md` over the profile row,
     read here as the widening is, never the ``config.users`` snapshot. ``config``
     supplies only the install default; without it, or when the row cannot be
-    read, the answer can only leave the profile out."""
+    read, the answer can only leave the profile out. So does a ``task`` whose
+    `_answered_unknown_turn` cannot be read."""
     from istota.mail.correspondence import correspondent_loads_user_md
     from istota.user_profiles import stored_correspondence_choices
 
     stored = ("", "") if conn is None else stored_correspondence_choices(conn, user_id)
     if stored is None:
         return False
+    answered = False
+    if conn is not None and task is not None:
+        try:
+            answered = _answered_unknown_turn(conn, task)
+        except Exception as exc:
+            logger.warning(
+                "room_scopes: could not read whether task %s is in a thread "
+                "answering a stranger opened, leaving USER.md out: %s", task.id, exc,
+            )
+            return False
     answering, user_md = stored
     return correspondent_loads_user_md(
         config, answer_unknown_senders=answering, correspondent_user_md=user_md,
-        user_id=user_id,
+        user_id=user_id, answered_unknown=answered,
     )
+
+
+def _answered_unknown_turn(conn: sqlite3.Connection, task: "db.Task") -> bool:
+    """Whether ``task`` answers a stranger let in without a yes: its room was
+    minted by such a mail (`db.room_answered_unknown`), or a link of its chain
+    is one (`processed_emails.answered_unknown`; a `!retry` copy of a roomless
+    one). A broken chain counts. Decided from the admission rather than the
+    user's current answering setting, which may have been turned off since.
+    Raises what the reads raise."""
+    token = canonical_token(conn, task.conversation_token)
+    if token is not None and db.room_answered_unknown(conn, token):
+        return True
+    for link in _turn_chain(conn, task):
+        if link is None:
+            return True
+        if conn.execute(
+            "SELECT 1 FROM processed_emails WHERE task_id = ? AND answered_unknown = 1",
+            (link.id,),
+        ).fetchone():
+            return True
+    return False
 
 
 def weak_turn_scopes(
@@ -395,7 +430,7 @@ def reach_for_task(
         return Reach(all_scopes(skill_index), "guest")
     if author == "correspondent":
         allowance = correspondent_scopes(
-            conn, task.user_id, skill_index=skill_index, config=config,
+            conn, task.user_id, skill_index=skill_index, config=config, task=task,
         )
         return Reach(all_scopes(skill_index) - allowance.scopes, author, allowance)
     try:

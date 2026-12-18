@@ -100,6 +100,20 @@ class TestUserMdOnCorrespondentTurns:
         assert correspondence.resolve_correspondent_user_md(config, "on", answers_unknown=True) is True
 
 
+class TestCase:
+    """A stored value in another case is the choice it spells, not unset: an
+    unset `correspondent_user_md` loads the profile (#1325 review, finding 4)."""
+
+    def test_off_in_another_case_leaves_the_profile_out(self):
+        assert _loads(_config(), user_md="Off") is False
+        assert _loads(_config(), user_md=" OFF ") is False
+
+    def test_answering_in_another_case_is_answering(self):
+        assert correspondence.answers_unknown_senders(
+            _config(answer_unknown_senders="ON"), "alice") is True
+        assert _loads(_config(), answering="On") is False
+
+
 class TestAnUnknownStoredValue:
     def test_reads_as_unset_and_warns_once(self, caplog):
         config = _config(True, answer_unknown_senders="sometimes")
@@ -205,6 +219,17 @@ class TestTheTomlUser:
         path.write_text(
             f'db_path = "{tmp_path / "istota.db"}"\n'
             "[users.alice]\nanswer_unknown_senders = true\ncorrespondent_user_md = false\n"
+        )
+        user = load_config(path, apply_db_overlays=False).users["alice"]
+        assert (user.answer_unknown_senders, user.correspondent_user_md) == ("on", "off")
+
+    def test_a_value_in_another_case_reads_as_the_choice(self, tmp_path):
+        from istota.config import load_config
+
+        path = tmp_path / "config.toml"
+        path.write_text(
+            f'db_path = "{tmp_path / "istota.db"}"\n'
+            '[users.alice]\nanswer_unknown_senders = " On"\ncorrespondent_user_md = "Off"\n'
         )
         user = load_config(path, apply_db_overlays=False).users["alice"]
         assert (user.answer_unknown_senders, user.correspondent_user_md) == ("on", "off")

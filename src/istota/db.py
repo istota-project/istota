@@ -1345,6 +1345,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _migrate_room_group(conn)
     _migrate_group_owned_rooms(conn)
     _migrate_room_incognito(conn)
+    _migrate_room_answered_unknown(conn)
     # After every migration that shapes a room, since the backfill reads them
     # all through `default_web_room`: membership (a shared room judged private
     # is the one ISSUE-473 keeps out), `room_participants` and
@@ -9918,6 +9919,27 @@ def _migrate_room_incognito(conn: sqlite3.Connection) -> None:
     """Add `rooms.incognito` (ISSUE-892). Nothing is backfilled: the flag is
     set when a room is created, so no existing room can have it."""
     _add_columns(conn, "rooms", {"incognito": "INTEGER NOT NULL DEFAULT 0"})
+
+
+def _migrate_room_answered_unknown(conn: sqlite3.Connection) -> None:
+    """Add `rooms.answered_unknown`. Nothing is backfilled: no release minted a
+    room by answering an unknown sender before the column."""
+    _add_columns(conn, "rooms", {"answered_unknown": "INTEGER NOT NULL DEFAULT 0"})
+
+
+def mark_room_answered_unknown(conn: sqlite3.Connection, token: str) -> None:
+    """Record that ``token``'s room was minted by a stranger's first mail
+    answered without asking. Never cleared."""
+    conn.execute("UPDATE rooms SET answered_unknown = 1 WHERE token = ?", (token,))
+
+
+def room_answered_unknown(conn: sqlite3.Connection, token: str) -> bool:
+    """Whether `mark_room_answered_unknown` marked ``token``'s room. Raises what
+    the read raises; the caller chooses its failure direction."""
+    row = conn.execute(
+        "SELECT answered_unknown FROM rooms WHERE token = ?", (token,),
+    ).fetchone()
+    return bool(row and row[0])
 
 
 def _migrate_room_group(conn: sqlite3.Connection) -> None:

@@ -1547,7 +1547,13 @@ CREATE TABLE IF NOT EXISTS rooms (
     -- would read the old ones as history and put them in memory through its
     -- answer. Web rooms with one member only. `tasks.incognito` is what the
     -- memory writers read. db._migrate_room_incognito adds it.
-    incognito   INTEGER NOT NULL DEFAULT 0
+    incognito   INTEGER NOT NULL DEFAULT 0,
+    -- Set when the room is an email thread minted by a stranger's first mail
+    -- answered without asking (`answer_unknown_senders`), never cleared: a
+    -- correspondent's turn here loads USER.md only on an explicit
+    -- `correspondent_user_md = on`, whatever answering says later.
+    -- db._migrate_room_answered_unknown adds it.
+    answered_unknown INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rooms_user ON rooms (user_id, archived);
 CREATE INDEX IF NOT EXISTS idx_rooms_group_source ON rooms (group_id, membership_source);

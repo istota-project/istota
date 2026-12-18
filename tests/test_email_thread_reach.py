@@ -758,6 +758,45 @@ class TestAnsweringAStranger:
         assert SENTINEL not in text
         assert OVERLAY_SENTINEL not in text
 
+    @staticmethod
+    def _switch_off_then_reply(config, **choices):
+        """A thread answering started, answering then turned off, and the
+        stranger's reply on it: a correspondent's turn in the same room."""
+        from .test_email_thread_rooms import _poll
+
+        (first,) = _poll(config, sender=CORRESPONDENT, to=("bot+alice@test.com",),
+                         message_id="<u4@example.com>", body="Are you open Sunday?")
+        config.users["alice"].answer_unknown_senders = "off"
+        _profile(config, answer_unknown_senders="off", **choices)
+        made: list[int] = []
+
+        def _reply(conn):
+            (task_id,) = _poll(config, sender=CORRESPONDENT, to=("bot+alice@test.com",),
+                               message_id="<u5@example.com>", references="<u4@example.com>",
+                               subject="Re: Dinner plans", body="And Monday?")
+            made.append(task_id)
+            return task_id
+
+        seen = _run(config, _reply)
+        with db.get_db(config.db_path) as conn:
+            started, reply = db.get_task(conn, first), db.get_task(conn, made[0])
+        assert reply.confirmation_prompt is None
+        assert reply.conversation_token == started.conversation_token
+        assert "did not write this message" in seen["system"]
+        return seen["prompt"] + seen["system"]
+
+    def test_turning_answering_off_keeps_the_profile_out_of_its_threads(self, config):
+        self._setup(config)
+        text = self._switch_off_then_reply(config)
+        assert SENTINEL not in text
+        assert OVERLAY_SENTINEL not in text
+
+    def test_an_explicit_on_still_loads_it_there(self, config):
+        self._setup(config)
+        text = self._switch_off_then_reply(config, correspondent_user_md="on")
+        assert SENTINEL in text
+        assert OVERLAY_SENTINEL in text
+
     @pytest.mark.asyncio
     async def test_the_reply_is_held_under_untrusted(self, config):
         from istota.executor import task_deferred_dir

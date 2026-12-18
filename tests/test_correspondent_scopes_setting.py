@@ -452,6 +452,69 @@ class TestTheProfileOnACorrespondentsTurn:
         assert [r for r in caplog.records if "correspondent_user_md" in r.getMessage()]
 
 
+class TestAThreadAnsweringOpened:
+    """A correspondent's turn in a room a stranger's first mail opened without
+    a yes keeps the profile out unless the user chose `on`, whatever answering
+    says now (#1325 review, finding 1)."""
+
+    @staticmethod
+    def _turn(database, *, marked=True):
+        with db.get_db(database) as conn:
+            room = db.register_bound_room(conn, "alice", origin="email", name="Hi",
+                                          surface="email", surface_ref="<s@example.com>")
+            if marked:
+                db.mark_room_answered_unknown(conn, room.token)
+            task_id = db.create_task(conn, prompt="hi", user_id="alice", source_type="email",
+                                     conversation_token="<s@example.com>")
+            return db.get_task(conn, task_id)
+
+    def _user_md(self, database, task):
+        with db.get_db(database) as conn:
+            return scopes.correspondent_scopes(
+                conn, "alice", skill_index=INDEX, config=Config(), task=task,
+            ).user_md
+
+    def test_answering_off_leaves_it_out(self, install):
+        _, database = install
+        _profile_choice(database, answer_unknown_senders="off")
+        assert self._user_md(database, self._turn(database)) is False
+
+    def test_an_explicit_on_loads_it(self, install):
+        _, database = install
+        _profile_choice(database, answer_unknown_senders="off", correspondent_user_md="on")
+        assert self._user_md(database, self._turn(database)) is True
+
+    def test_control_an_unmarked_room_follows_the_setting(self, install):
+        _, database = install
+        _profile_choice(database, answer_unknown_senders="off")
+        assert self._user_md(database, self._turn(database, marked=False)) is True
+
+    def test_a_retry_of_a_roomless_answered_mail_leaves_it_out(self, install):
+        _, database = install
+        _profile_choice(database, answer_unknown_senders="off")
+        with db.get_db(database) as conn:
+            first = db.create_task(conn, prompt="hi", user_id="alice", source_type="email")
+            db.mark_email_processed(conn, "uid-1", "s@example.com", user_id="alice",
+                                    task_id=first, answered_unknown=True)
+            retry = db.get_task(conn, db.create_task(
+                conn, prompt="hi", user_id="alice", source_type="email", parent_task_id=first,
+            ))
+        assert self._user_md(database, retry) is False
+
+    def test_a_mark_that_cannot_be_read_leaves_it_out(self, install, monkeypatch, caplog):
+        _, database = install
+        _profile_choice(database, correspondent_user_md="on")
+        task = self._turn(database)
+
+        def _broken(conn, token):
+            raise sqlite3.OperationalError("no such column: answered_unknown")
+
+        monkeypatch.setattr(db, "room_answered_unknown", _broken)
+        with caplog.at_level(logging.WARNING, logger=SCOPES_LOGGER):
+            assert self._user_md(database, task) is False
+        assert [r for r in caplog.records if "leaving USER.md out" in r.getMessage()]
+
+
 class TestStandingMemory:
     """`Reach.standing_memory_loads` reads the allowance on a correspondent's
     turn and nowhere else."""
@@ -471,6 +534,10 @@ class TestStandingMemory:
             self.WITHHELD, "own", scopes.CorrespondentAllowance(user_md=user_md), weak=True,
         )
         assert reach.standing_memory_loads is True
+
+    def test_an_allowance_nobody_filled_in_loads_nothing(self):
+        assert scopes.CorrespondentAllowance().user_md is False
+        assert scopes.Reach(self.WITHHELD, "correspondent").standing_memory_loads is False
 
     def test_an_own_turn_is_unchanged(self):
         off = scopes.CorrespondentAllowance(user_md=False)
