@@ -90,6 +90,8 @@ istota-skill email forward MESSAGE_ID --account gmail --to user@example.com
 
 Reading, labels and `drafts create` stay here. A draft you create waits in the user's Gmail until they send it themselves.
 
+Gmail push notifications are not available either: `gmail users watch` and `users stop` are refused with the same reason. Read what changed with `gmail users history list` instead.
+
 Google's own identifiers are untouched: `--fileId`, `--parents FOLDER_ID`, spreadsheet ids and a `--query` containing a slash are not host paths and are passed through as written.
 
 Relative input paths resolve against the user's workspace, so `+upload notes.pdf` means the file of that name in it. Files are copied into private read-only storage before `gws` opens them. Directory arguments and local output files are unsupported; use stdout for output. Run through `istota-skill`, which cleans up the copies after the command ends.

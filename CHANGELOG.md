@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **Gmail can no longer be sent through the Google Workspace skill.** Mail sent with `gws gmail +send`, `+reply`, `+reply-all`, `+forward` or the raw send methods never met the outbound approval check, so a recipient the email skill would hold got the mail at once. Those commands are now refused and name the email command to use instead; reading Gmail and creating drafts through Google Workspace still work.
+- **Gmail push notifications can no longer be set up through the Google Workspace skill.** `gws gmail users watch` sent your mailbox's change notices, your address and a change id each time, to a Pub/Sub topic the caller named, which could be one outside your control. `users watch` and `users stop` are now refused, as the send commands are.
 
 ## [0.55.0] - 2026-12-12
 
