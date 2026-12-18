@@ -1,7 +1,7 @@
 """Signing in through the sign-in pages' JSON calls, as the pages do.
 
 The pages are SvelteKit routes (`web/src/routes/(public)/login`, `auth/sign-in-code`,
-`auth/reset`); each reads its CSRF token from the signed-out context call and
+`auth/reset`, `auth/set-password`); each reads its CSRF token from the signed-out context call and
 posts JSON with it and the page's own origin. The plain functions take an async
 httpx client on the ASGI app, whose base URL is the site's origin; the `*_sync`
 ones take the deployment tiers' sync clients, which reach nginx at a published
@@ -15,6 +15,7 @@ SIGN_IN = "/istota/public/api/sign-in"
 CODE_REQUEST = "/istota/public/api/sign-in-code/request"
 CODE = "/istota/public/api/sign-in-code"
 RESET = "/istota/public/api/reset"
+SET_PASSWORD = "/istota/public/api/set-password"
 
 
 def origin(client) -> dict[str, str]:
@@ -52,6 +53,18 @@ async def enter_code(client, code: str):
 
 async def request_reset(client, email: str):
     return await post(client, RESET, {"email": email}, await csrf(client, "reset"))
+
+
+async def peek_link(client, token: str):
+    """An emailed set-password link's view: ``pending`` with its ``purpose``, or ``dead``."""
+    return await client.get(SET_PASSWORD, params={"token": token})
+
+
+async def set_password(client, token: str, password: str, confirm: str | None = None):
+    """Post the set-password form for ``token``; the answer is ``redirect`` on success."""
+    body = {"token": token, "password": password,
+            "confirm_password": password if confirm is None else confirm}
+    return await post(client, SET_PASSWORD, body, await csrf(client, "set-password"))
 
 
 def post_sync(client, path: str, body: dict, token: str, origin: str):

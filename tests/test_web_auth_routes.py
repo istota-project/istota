@@ -66,17 +66,24 @@ def built(configured, tmp_path, monkeypatch):
     """A web build holding the sign-in pages' prerendered documents."""
     static = tmp_path / "build"
     (static / "auth").mkdir(parents=True)
-    for name in ("login", "auth/reset", "auth/sign-in-code"):
+    for name in ("login", "auth/reset", "auth/sign-in-code", "auth/set-password"):
         (static / f"{name}.html").write_text(SHELL)
     monkeypatch.setattr(configured, "_STATIC_DIR", static)
     return static
 
 
 def csrf(form_page, action):
-    """The CSRF token of a server-rendered form (set-password's, until it moves)."""
+    """The CSRF token of a server-rendered form (the Mac app's, which `test_local_login` reads, until it moves)."""
     form = re.search(r'<form[^>]*action="' + re.escape(action) + r'"[^>]*>(.*?)</form>', form_page.text, re.S)
     assert form, form_page.text
     return re.search(r'name="csrf_token" value="([^"]+)"', form[1])[1]
+
+
+def auth_rows(path):
+    """Every identity and link row, to show a read wrote nothing."""
+    with db.get_db(path) as conn:
+        return [tuple(row) for table in ("web_auth_identities", "web_auth_tokens")
+                for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
 
 
 async def sign_in(client, email="alice@example.com", password=PASSWORD):
@@ -125,7 +132,8 @@ async def test_login_choices(client, configured, built, methods):
     assert_public_headers(answer)
 
 
-@pytest.mark.parametrize("path", ["/istota/login", "/istota/auth/reset"])
+@pytest.mark.parametrize("path", ["/istota/login", "/istota/auth/reset",
+                                  "/istota/auth/set-password?token=anything"])
 async def test_a_sign_in_page_is_its_document_at_its_old_address(client, built, path):
     shell = await client.get(path)
     assert shell.status_code == 200 and shell.text == SHELL
@@ -162,7 +170,8 @@ async def test_a_context_for_no_sign_in_page_hands_out_no_token(client, params):
     assert "istota_session" not in client.cookies
 
 
-@pytest.mark.parametrize("which,purpose", [("sign-in-code", "sign-in-code"), ("reset", "reset")])
+@pytest.mark.parametrize("which,purpose", [("sign-in-code", "sign-in-code"), ("reset", "reset"),
+                                           ("set-password", "set-password")])
 async def test_each_sign_in_page_gets_its_own_purpose(client, which, purpose):
     answer = (await page.context(client, which)).json()
     assert session_value(client)[f"csrf.{purpose}"] == answer["csrf"]
@@ -423,13 +432,12 @@ async def test_password_work_is_bounded_off_event_loop(client, configured, monke
         def send():
             return page.post(client, page.SIGN_IN, {"email": "alice@example.com", "password": "wrong"}, login_csrf)
     else:
-        route = "/istota/auth/set-password"
         token = web_auth.issue_token(configured._config.db_path, "alice", "enrol", 3600)
-        form = await client.get(route, params={"token": token})
-        data = {"token": token, "password": PASSWORD, "confirm_password": PASSWORD, "csrf_token": csrf(form, route)}
+        link_csrf = await page.csrf(client, "set-password")
+        data = {"token": token, "password": PASSWORD, "confirm_password": PASSWORD}
 
         def send():
-            return client.post(route, data=data)
+            return page.post(client, page.SET_PASSWORD, data, link_csrf)
     loop_thread = threading.get_ident()
     active = 0
     peak = 0
@@ -508,34 +516,71 @@ async def test_callback_database_failure_does_not_mint_session(client, configure
 
 
 @pytest.mark.parametrize("purpose", ["enrol", "reset"])
-async def test_link_get_is_read_only_and_post_rotates_session(client, configured, purpose):
+async def test_link_get_is_read_only_and_post_rotates_session(client, configured, built, purpose):
     path = configured._config.db_path
     before = web_auth.get_identity(path, "alice")
     token = web_auth.issue_token(path, "alice", purpose, 3600)
-    route = "/istota/auth/set-password"
     set_session(client, configured, {"planted": "old"})
-    page = await client.get(route, params={"token": token})
-    assert page.status_code == 200
-    assert page.headers["cache-control"] == "no-store"
-    assert page.headers["referrer-policy"] == "no-referrer"
-    assert web_auth.peek_token(path, token) is not None
+    rows = auth_rows(path)
+    # A link preview fetches the address and may run the page: neither writes.
+    shell = await client.get("/istota/auth/set-password", params={"token": token})
+    assert shell.status_code == 200 and shell.text == SHELL
+    assert_public_headers(shell)
+    view = await page.peek_link(client, token)
+    assert view.status_code == 200
+    assert view.json()["state"] == "pending" and view.json()["purpose"] == purpose
+    assert token not in view.text and "alice" not in view.text
+    assert_public_headers(view)
+    assert auth_rows(path) == rows
+    assert session_value(client) == {"planted": "old"}
     assert (await client.get("/istota/api/me")).status_code == 401
-    data = {"token": token, "csrf_token": csrf(page, route),
-            "password": "a different example passphrase", "confirm_password": "a different example passphrase"}
-    # The scanner's cookie is not needed: the browser obtains its own form.
-    page = await client.get(route, params={"token": token})
-    data["csrf_token"] = csrf(page, route)
-    response = await client.post(route, data=data)
-    assert response.status_code == 302
-    assert response.headers["location"] == "/istota/"
+    response = await page.set_password(client, token, "a different example passphrase")
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "redirect" and response.json()["redirect"] == "/istota/"
+    assert_public_headers(response)
     session = session_value(client)
     assert "planted" not in session
     assert session["user"] == {"username": "alice", "display_name": "Alice"}
     assert session["auth"] == {"method": "email", "epoch": before.credential_epoch + 1}
     assert (await client.get("/istota/api/me")).status_code == 200
     assert web_auth.peek_token(path, token) is None
-    replay = await client.post(route, data=data)
-    assert replay.status_code == 400 and "link is invalid" in replay.text
+    replay = await page.set_password(client, token, "a different example passphrase")
+    assert replay.status_code == 400 and replay.json()["state"] == "dead"
+    assert (await page.peek_link(client, token)).json()["state"] == "dead"
+
+
+async def test_a_set_password_link_starts_no_session_until_the_form_asks(client, configured, built):
+    token = web_auth.issue_token(configured._config.db_path, "alice", "enrol", 3600)
+    await client.get("/istota/auth/set-password", params={"token": token})
+    await page.peek_link(client, token)
+    assert "istota_session" not in client.cookies
+    await page.csrf(client, "set-password")
+    assert set(session_value(client)) == {"csrf.set-password"}
+
+
+async def test_a_set_password_link_lands_where_next_said(client, configured):
+    await client.get("/istota/login", params={"next": "notes-new"})
+    token = web_auth.issue_token(configured._config.db_path, "alice", "reset", 3600)
+    response = await page.set_password(client, token, "a different example passphrase")
+    assert response.json() == {"state": "redirect", "bot_name": "Istota", "redirect": NOTES_NEW}
+
+
+async def test_the_set_password_address_takes_no_form_post(client, configured):
+    token = web_auth.issue_token(configured._config.db_path, "alice", "reset", 3600)
+    response = await client.post("/istota/auth/set-password", data={
+        "token": token, "password": PASSWORD, "confirm_password": PASSWORD, "csrf_token": "x"})
+    assert response.status_code == 405
+    assert web_auth.peek_token(configured._config.db_path, token) is not None
+
+
+async def test_a_set_password_from_another_origin_is_refused(client, configured):
+    token = web_auth.issue_token(configured._config.db_path, "alice", "reset", 3600)
+    link_csrf = await page.csrf(client, "set-password")
+    response = await client.post(page.SET_PASSWORD, json={
+        "token": token, "password": PASSWORD, "confirm_password": PASSWORD,
+    }, headers={"Origin": "https://evil.example", "X-CSRF-Token": link_csrf})
+    assert response.status_code == 403 and response.json()["state"] == "forbidden"
+    assert web_auth.peek_token(configured._config.db_path, token) is not None
 
 
 async def test_login_csrf_survives_reset_page(client):
@@ -546,7 +591,7 @@ async def test_login_csrf_survives_reset_page(client):
 
 
 @pytest.mark.parametrize("method,route", [
-    ("GET", "/auth/set-password"), ("POST", "/auth/set-password"),
+    ("GET", "/auth/set-password"), ("GET", "/public/api/set-password"), ("POST", "/public/api/set-password"),
     ("GET", "/auth/reset"), ("POST", "/public/api/reset"),
     ("POST", "/public/api/sign-in-code/request"), ("GET", "/auth/sign-in-code"),
     ("POST", "/public/api/sign-in-code"),
@@ -573,34 +618,52 @@ async def test_invalid_links_have_one_card(client, configured, purpose, mutation
         web_auth.upsert_identity(path, "alice", "alice@example.com")
     elif mutation == "orphan":
         user_profiles.delete_profile(path, "alice")
-    route = "/istota/auth/set-password"
-    invalid = await client.get(route, params={"token": "invalid"})
-    response = await client.get(route, params={"token": token})
-    post = await client.post(route, data={"token": token, "password": PASSWORD})
+    invalid = await page.peek_link(client, "invalid")
+    response = await page.peek_link(client, token)
+    post = await page.set_password(client, token, PASSWORD)
     assert response.status_code == post.status_code == invalid.status_code == 400
     assert response.content == post.content == invalid.content
-    assert response.headers["cache-control"] == "no-store"
-    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.json()["state"] == "dead"
+    assert_public_headers(response)
+    assert_public_headers(post)
 
 
-@pytest.mark.parametrize("route,purpose", [("set-password", "enrol"), ("set-password", "reset")])
-async def test_token_post_requires_csrf(client, configured, route, purpose):
+@pytest.mark.parametrize("purpose", ["enrol", "reset"])
+@pytest.mark.parametrize("submitted", [None, "wrong", "login"])
+async def test_token_post_requires_csrf(client, configured, purpose, submitted):
     token = web_auth.issue_token(configured._config.db_path, "alice", purpose, 3600)
-    response = await client.post("/istota/auth/" + route, data={"token": token, "password": PASSWORD})
-    assert response.status_code == 403 and "form expired" in response.text
+    # Another page's token, even from this session, is not this form's.
+    link_csrf = "" if submitted is None else (await page.csrf(client) if submitted == "login" else submitted)
+    response = await page.post(client, page.SET_PASSWORD,
+                               {"token": token, "password": PASSWORD, "confirm_password": PASSWORD}, link_csrf)
+    assert response.status_code == 403 and response.json()["state"] == "expired"
     assert web_auth.peek_token(configured._config.db_path, token) is not None
+    assert (await client.get("/istota/api/me")).status_code == 401
 
 
 async def test_password_policy_and_confirmation_leave_token_usable(client, configured):
     token = web_auth.issue_token(configured._config.db_path, "alice", "enrol", 3600)
-    route = "/istota/auth/set-password"
-    page = await client.get(route, params={"token": token})
-    for password, confirm, message in [("short", "short", "at least"), (PASSWORD, "different", "match")]:
-        response = await client.post(route, data={"token": token, "csrf_token": csrf(page, route),
-                                                 "password": password, "confirm_password": confirm})
-        assert response.status_code == 400 and message in response.text
+    cases = [("short", "short", "weak", "at least"), (PASSWORD, "different", "mismatch", None),
+             ("alice@example.com", "alice@example.com", "weak", "differ")]
+    for password, confirm, state, message in cases:
+        response = await page.set_password(client, token, password, confirm)
+        assert response.status_code == 400 and response.json()["state"] == state
+        if message:
+            assert message in response.json()["message"]
+        else:
+            assert "message" not in response.json()
         assert web_auth.peek_token(configured._config.db_path, token) is not None
-        assert PASSWORD not in response.text
+        assert PASSWORD not in response.text and "user" not in session_value(client)
+
+
+@pytest.mark.parametrize("body", [
+    {"token": "t", "password": PASSWORD},
+    {"token": "t", "password": PASSWORD, "confirm_password": PASSWORD, "extra": "x"},
+    {"token": "t", "password": PASSWORD, "confirm_password": 1},
+])
+async def test_a_set_password_body_of_another_shape_is_refused(client, body):
+    response = await page.post(client, page.SET_PASSWORD, body, await page.csrf(client, "set-password"))
+    assert response.status_code == 400 and response.json()["state"] == "invalid_request"
 
 
 async def mail_request(client, purpose, email="alice@example.com"):
@@ -741,17 +804,15 @@ async def test_background_failure_is_generic_and_releases_pending_address(client
 async def test_token_password_write_failure_rolls_back_and_can_retry(client, configured):
     path = configured._config.db_path
     token = web_auth.issue_token(path, "alice", "reset", 3600)
-    page = await client.get("/istota/auth/set-password", params={"token": token})
-    data = {"token": token, "password": PASSWORD, "confirm_password": PASSWORD,
-            "csrf_token": csrf(page, "/istota/auth/set-password")}
     with db.get_db(path) as conn:
         conn.execute("CREATE TRIGGER reject_password BEFORE UPDATE OF password_hash ON web_auth_identities BEGIN SELECT RAISE(ABORT, 'test failure'); END")
-    response = await client.post("/istota/auth/set-password", data=data)
-    assert response.status_code == 400 and "link is invalid" in response.text
+    response = await page.set_password(client, token, PASSWORD)
+    assert response.status_code == 400 and response.json()["state"] == "dead"
+    assert "test failure" not in response.text
     assert web_auth.peek_token(path, token) is not None
     with db.get_db(path) as conn:
         conn.execute("DROP TRIGGER reject_password")
-    assert (await client.post("/istota/auth/set-password", data=data)).status_code == 302
+    assert page.redirected(await page.set_password(client, token, PASSWORD))
 
 
 @pytest.mark.parametrize("purpose", ["enrol", "reset"])
@@ -760,10 +821,9 @@ async def test_token_database_failure_is_a_generic_card(client, configured, monk
     def unavailable(*args):
         raise sqlite3.OperationalError("private-token alice@example.com")
     monkeypatch.setattr(web_auth, "peek_token", unavailable)
-    route = "/istota/auth/set-password"
-    response = await client.get(route, params={"token": token})
-    assert response.status_code == 400 and "link is invalid" in response.text
-    assert "private-token" not in response.text
+    for response in (await page.peek_link(client, token), await page.set_password(client, token, PASSWORD)):
+        assert response.status_code == 400 and response.json()["state"] == "dead"
+        assert "private-token" not in response.text
 
 
 async def test_account_password_revokes_both_clients(client, configured):
@@ -971,22 +1031,23 @@ async def test_recovery_codes_need_step_up_on_an_email_session(client, configure
 # parsed before the CSRF check and the throttle, and the proxy's general limit
 # is 512 MiB, so a cookie-less client could make the app take in megabytes.
 AUTH_FORM_ROUTES = (
-    "/istota/auth/set-password",
     "/istota/auth/local",
 )
-# Sign-in, the email code and the reset request post JSON, read through
-# `public_api.read_json` at its 16 KiB limit once the CSRF token checks.
+# Sign-in, the email code, the reset request and set-password post JSON, read
+# through `public_api.read_json` at its 16 KiB limit once the CSRF token checks.
 SIGN_IN_JSON_ROUTES = (
     "/istota/public/api/sign-in",
     "/istota/public/api/sign-in-code/request",
     "/istota/public/api/sign-in-code",
     "/istota/public/api/reset",
+    "/istota/public/api/set-password",
 )
 SIGN_IN_JSON_PURPOSES = {
     "/istota/public/api/sign-in": ("login", "csrf"),
     "/istota/public/api/sign-in-code/request": ("login", "code_csrf"),
     "/istota/public/api/sign-in-code": ("sign-in-code", "csrf"),
     "/istota/public/api/reset": ("reset", "csrf"),
+    "/istota/public/api/set-password": ("set-password", "csrf"),
 }
 LOCAL_HOST = "localhost:8123"
 OVERSIZED = 2 * 1024 * 1024
@@ -1120,17 +1181,16 @@ async def test_a_sign_in_body_of_another_shape_is_refused(client, body):
 
 
 async def test_the_largest_set_password_form_fits_under_the_limit(client, configured):
-    """Two passwords at the 1024-byte cap, every byte percent-encoded, still sign in."""
+    """Two passwords at the 1024-byte cap, every character escaped to six in JSON, still sign in."""
+    from istota.webui import public_api
+
     token = web_auth.issue_token(configured._config.db_path, "alice", "reset", 3600)
-    page = await client.get("/istota/auth/set-password", params={"token": token})
-    password = "€" * 341 + "a"
+    password = "\x01" * 1024
     assert len(password.encode()) == 1024
-    response = await client.post("/istota/auth/set-password", data={
-        "token": token, "password": password, "confirm_password": password,
-        "csrf_token": csrf(page, "/istota/auth/set-password"),
-    })
-    assert len(response.request.content) > 6 * 1024
-    assert response.status_code == 302, response.text
+    response = await page.set_password(client, token, password)
+    assert len(response.request.content) > 12 * 1024
+    assert len(response.request.content) < public_api.BODY_LIMIT
+    assert page.redirected(response), response.text
 
 
 # ISSUE-783: FastAPI reads a declared body parameter before any dependency

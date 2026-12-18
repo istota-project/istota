@@ -187,12 +187,15 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
 
     routers = (web_app.auth_router, web_app.public_router)
     posts = sorted(route.path for router in routers for route in router.routes if "POST" in route.methods)
-    assert "/istota/auth/set-password" in posts
-    # Sign-in, the email code and the reset request post JSON on the signed-out prefix.
+    assert "/istota/auth/local" in posts
+    # Sign-in, the email code, the reset request and set-password post JSON on
+    # the signed-out prefix, whose location keeps no access log: set-password's
+    # body carries its link's token.
     assert {"/istota/public/api/sign-in", "/istota/public/api/sign-in-code/request",
-            "/istota/public/api/sign-in-code", "/istota/public/api/reset"} <= set(posts)
+            "/istota/public/api/sign-in-code", "/istota/public/api/reset",
+            "/istota/public/api/set-password"} <= set(posts)
     assert not {"/istota/login/email", "/istota/auth/reset", "/istota/auth/sign-in-code",
-                "/istota/auth/sign-in-code/request"} & set(posts)
+                "/istota/auth/sign-in-code/request", "/istota/auth/set-password"} & set(posts)
     assert "/istota/public/api/draft-review" in posts
     assert "/istota/public/api/credential-link" in posts and "/istota/public/api/google-link" in posts
     # A secret link's address is a document only; every link posts JSON.

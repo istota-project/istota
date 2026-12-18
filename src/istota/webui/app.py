@@ -1347,10 +1347,11 @@ async def _auth_error(request: Request, headline: str, detail: str, status_code:
     )
 
 
-# The largest of the sign-in forms is set-password: two passwords at
-# `web_auth`'s 1024-byte cap, percent-encoded to at most 3 KiB each, plus a
-# link token and a CSRF token. These forms are read with no session (ISSUE-777),
-# and nginx caps their locations at twice this.
+# The form still posted under /istota/auth/ is the Mac app's login code. It is
+# read with no session (ISSUE-777), and nginx caps the location at twice this.
+# Set-password's JSON, the largest sign-in body (two passwords at `web_auth`'s
+# 1024-byte cap, escaped to at most 6 KiB each), fits `public_api.BODY_LIMIT`,
+# the same 16 KiB.
 _AUTH_FORM_BODY_LIMIT = 16 * 1024
 
 
@@ -1481,10 +1482,6 @@ async def _auth_form(
     )
 
 
-async def _invalid_auth_link(request: Request) -> HTMLResponse:
-    return await _auth_error(request, "This link is invalid", "It may have expired or already been used. Request a new link.", 400)
-
-
 async def _peek_auth_link(token: object):
     if not isinstance(token, str):
         return None
@@ -1497,7 +1494,7 @@ async def _peek_auth_link(token: object):
 
 
 async def _start_email_session(request: Request, result, method: str = "email") -> Response | None:
-    """`_email_session_landing` as the form routes answer it: a redirect there, or ``None``."""
+    """`_email_session_landing` as the Mac app's form answers it: a redirect there, or ``None``."""
     landing = await _email_session_landing(request, result, method)
     if landing is None:
         return None
@@ -1523,22 +1520,6 @@ async def _email_session_landing(request: Request, result, method: str = "email"
     landing = await _mobile_login_target(request) or _landing_after_login(request)
     _start_session(request, user_id, profile.display_name, method, epoch)
     return landing
-
-
-async def _set_password_form(request: Request, token: str, purpose: str, error: str = ""):
-    headline = "Reset your password" if purpose == "reset" else "Set your password"
-    body = f'<p class="form-error">{escape(error)}</p>' if error else ""
-    body += (
-        '<form method="post" action="/istota/auth/set-password">'
-        f'<input type="hidden" name="token" value="{escape(token)}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "set-password"))}">'
-        '<label for="new-password">New password</label>'
-        '<input id="new-password" type="password" name="password" autocomplete="new-password" required>'
-        '<label for="confirm-password">Confirm password</label>'
-        '<input id="confirm-password" type="password" name="confirm_password" autocomplete="new-password" required>'
-        '<button class="btn" type="submit">Set password and sign in</button></form>'
-    )
-    return await _auth_form(request, headline, body, 400 if error else 200)
 
 
 _MOBILE_LOGIN_KEY = "mobile_login_request"
@@ -1695,44 +1676,70 @@ async def mobile_complete(request: Request):
 
 @auth_router.get("/auth/set-password")
 async def set_password_page(request: Request):
+    """An emailed enrol or reset link's address: the signed-out page, whatever the token. Reads and writes nothing.
+
+    The address is printed and mailed (`cli.py`, `_send_requested_auth_link`,
+    `_admin_send_auth_link`, the Mac app's `istota-stack`), so it never moves.
+    The page asks `set_password_link` whether the token is live.
+    """
     if not _config.web.has_method("email"):
         raise HTTPException(status_code=404)
-    token = request.query_params.get("token", "")
-    record = await _peek_auth_link(token)
+    return await _public_shell(request, _SET_PASSWORD_SHELL)
+
+
+@public_router.get("/set-password")
+async def set_password_link(request: Request):
+    """An enrol or reset link's view: ``pending`` with its ``purpose``, else ``dead`` (400). Writes nothing.
+
+    One ``dead`` answer for an unknown, expired, used or superseded link and a
+    failed lookup alike. The page's CSRF token comes from the context.
+    """
+    if not _config.web.has_method("email"):
+        return _public_answer("method_off", 404)
+    record = await _peek_auth_link(request.query_params.get("token", ""))
     if record is None:
-        return await _invalid_auth_link(request)
-    return await _set_password_form(request, token, record.purpose)
+        return _public_answer("dead", 400)
+    return _public_answer("pending", purpose=record.purpose)
 
 
-@auth_router.post("/auth/set-password")
+@public_router.post("/set-password")
 async def set_password_submit(request: Request):
+    """Set the password an enrol or reset link allows and sign in: CSRF purpose ``set-password``.
+
+    ``{token, password, confirm_password}``. ``redirect`` with the server's
+    landing; ``mismatch`` (400) and ``weak`` (400, with the policy's
+    ``message``) leave the link live; ``dead`` (400) for a link that is not,
+    and for a write or a session that failed.
+    """
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    token = form.get("token", "")
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _SET_PASSWORD_FIELDS, purpose="set-password")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    token, password = body["token"], body["password"]
     record = await _peek_auth_link(token)
     if record is None:
-        return await _invalid_auth_link(request)
-    if not _check_csrf(request, "set-password", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
-    password = form.get("password", "")
-    if not isinstance(password, str) or password != form.get("confirm_password"):
-        return await _set_password_form(request, token, record.purpose, "Passwords must match.")
+        return _public_answer("dead", 400)
+    if password != body["confirm_password"]:
+        return _public_answer("mismatch", 400)
     policy = web_auth.policy_from_config(_config)
     error = web_auth.password_policy_error(password, policy, email=record.email, user_id=record.user_id)
     if error:
-        return await _set_password_form(request, token, record.purpose, error)
+        # The policy's own sentence: fixed text naming no value, so the page
+        # keeps no copy of the rules.
+        return _public_answer("weak", 400, message=error)
     try:
         result = await _run_password_work(
             web_auth.consume_and_set_password, _config.db_path, token, record.purpose, password, policy,
         )
     except Exception:
         logger.warning("Auth link password update failed")
-        return await _invalid_auth_link(request)
-    response = await _start_email_session(request, result) if result is not None else None
-    return response or await _invalid_auth_link(request)
+        return _public_answer("dead", 400)
+    landing = await _email_session_landing(request, result) if result is not None else None
+    if landing is None:
+        return _public_answer("dead", 400)
+    return _public_answer("redirect", redirect=landing)
 
 
 # Secret links (`webui/secret_links.py`, issued by `istota-credential
@@ -2327,16 +2334,19 @@ _PUBLIC_ERROR_SHELL = "auth/error"
 _SIGN_IN_SHELL = "login"
 _SIGN_IN_CODE_SHELL = "auth/sign-in-code"
 _RESET_SHELL = "auth/reset"
+_SET_PASSWORD_SHELL = "auth/set-password"
 # Which CSRF tokens the context hands each sign-in page: ``csrf`` for its form,
 # and on the sign-in page ``code_csrf`` for the email-code request beside it.
 _SIGN_IN_PAGE_PURPOSES = {
     "login": ("login", "sign-in-code-request"),
     "sign-in-code": ("sign-in-code", None),
     "reset": ("reset", None),
+    "set-password": ("set-password", None),
 }
 _SIGN_IN_FIELDS = frozenset({"email", "password"})
 _EMAIL_FIELDS = frozenset({"email"})
 _CODE_FIELDS = frozenset({"code"})
+_SET_PASSWORD_FIELDS = frozenset({"token", "password", "confirm_password"})
 # The intents the secret link page renders; any other reads as dead there.
 _SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review", "google_connect"})
 _CREDENTIAL_LINK_FIELDS = frozenset({"token", "action", "value", "username"})
