@@ -810,12 +810,12 @@ CREATE INDEX IF NOT EXISTS idx_email_sender_flags_lookup
     ON email_sender_flags(user_id, sender, flagged_at);
 
 -- Who Istota may mail on one thread without asking (mail/thread_grants.py).
--- Written only by a human act on that thread, never by observing mail. Spec 5
--- of #1325 widens the source CHECK when it adds a job source.
+-- Written only by a human act on that thread, never by observing mail; a job's
+-- own sends and its trigger mail grant nothing.
 CREATE TABLE IF NOT EXISTS email_thread_grants (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL,
-    thread_key TEXT NOT NULL,       -- a thread room token; 'gmail:<account>:<threadId>' from spec 5
+    thread_key TEXT NOT NULL,       -- a thread room token, or 'gmail:gmail:<threadId>'
     address TEXT NOT NULL,          -- folded addr-spec
     source TEXT NOT NULL CHECK (source IN ('own_send', 'draft_release', 'inbound_admit')),
     task_id INTEGER,                -- the task whose human act wrote it, NULL when none
@@ -838,6 +838,7 @@ CREATE TABLE IF NOT EXISTS email_own_sends (
     task_id INTEGER NOT NULL,
     message_id TEXT NOT NULL,
     address TEXT NOT NULL,          -- folded addr-spec
+    thread_key TEXT,                -- 'gmail:gmail:<threadId>' Gmail started; NULL on the bot box
     sent_at TEXT NOT NULL,          -- ISO-Z
     UNIQUE (task_id, message_id)
 );

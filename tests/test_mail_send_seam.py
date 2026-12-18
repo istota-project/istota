@@ -664,6 +664,49 @@ class TestTheGmailBackend:
         assert gmail["calls"] == []
 
 
+def _own_send_rows(config):
+    with db.get_db(config.db_path) as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT task_id, message_id, address, thread_key FROM email_own_sends").fetchall()]
+
+
+class TestTheOwnSendRecord:
+    """What `deliver` records of a fresh send, which is all the replay believes:
+    on Gmail, the thread Gmail started for it."""
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        db.init_db(tmp_path / "test.db")
+        return _config(tmp_path, floor="outside_threads")
+
+    def test_a_fresh_gmail_send_records_the_thread_gmail_started(self, config, gmail):
+        task_id = _turn(config, f"Email {STRANGER} about Thursday")
+        result = deliver(config, user_id=USER, sender=_gmail_sender(),
+                         mail=OutboundMail(to=(STRANGER,), body="x"), origin="user",
+                         limited=False, task_id=task_id, fresh_send=True)
+        assert isinstance(result, Sent)
+        assert result.own_send_address == STRANGER
+        assert _own_send_rows(config) == [{
+            "task_id": task_id, "message_id": GMAIL_STORED_ID, "address": STRANGER,
+            "thread_key": "gmail:gmail:18c0beef01",
+        }]
+
+    def test_a_gmail_send_filed_in_an_existing_thread_records_nothing(self, config, gmail):
+        task_id = _turn(config, f"Email {STRANGER} about Thursday")
+        result = deliver(config, user_id=USER, sender=_gmail_sender(),
+                         mail=OutboundMail(to=(STRANGER,), body="x", gmail_thread_id="18c0beef01"),
+                         origin="user", limited=False, task_id=task_id, fresh_send=True)
+        assert result.own_send_address is None
+        assert _own_send_rows(config) == []
+
+    def test_a_bot_box_send_records_no_thread(self, config, smtp):
+        task_id = _turn(config, f"Email {STRANGER} about Thursday")
+        result = _deliver(config, STRANGER, task_id=task_id, fresh_send=True)
+        assert result.own_send_address == STRANGER
+        [row] = _own_send_rows(config)
+        assert row["thread_key"] is None
+
+
 class TestBuildMessage:
     def test_headers_body_and_recipients(self):
         mail = OutboundMail(

@@ -249,7 +249,7 @@ def deliver(
     is not ``off``.
 
     ``thread_key`` names the thread the mail is sent on (a thread room's
-    token), or None. Under ``outside_threads`` the gate clears a recipient
+    token, or a Gmail thread's `thread_grants.gmail_thread_key`), or None. Under ``outside_threads`` the gate clears a recipient
     holding a live grant on it, and after a send every recipient's live grant
     there is refreshed, on a connection of its own (:func:`_touch_grants`).
 
@@ -258,8 +258,8 @@ def deliver(
     also clears the one untrusted address the user named in their own words
     (`thread_grants.own_send_address`). When it was a recipient of a mail with
     no threading headers, the send is recorded against the task and the
-    Message-ID (:func:`_record_own_send`) and ``Sent.own_send_address`` names
-    it, for the caller's record of the send.
+    Message-ID, and on Gmail the thread it started (:func:`_record_own_send`),
+    and ``Sent.own_send_address`` names it, for the caller's record of the send.
 
     A backend's exception propagates unchanged.
     """
@@ -297,32 +297,41 @@ def deliver(
     if (
         own_send is not None and own_send in _recipient_keys(mail)
         and not mail.in_reply_to and not mail.references
-        and _record_own_send(config, user_id=user_id, task_id=task_id,
-                             message_id=sent.message_id, address=own_send)
+        and _record_own_send(config, user_id=user_id, task_id=task_id, sender=sender,
+                             mail=mail, sent=sent, address=own_send)
     ):
         sent = replace(sent, own_send_address=own_send)
     return sent
 
 
 def _record_own_send(
-    config: "Config", *, user_id: str, task_id: int, message_id: str, address: str,
+    config: "Config", *, user_id: str, task_id: int, sender: Sender,
+    mail: OutboundMail, sent: Sent, address: str,
 ) -> bool:
     """Record that this fresh send cleared ``address`` as the one the user named.
 
     The sent-mail replay grants `own_send` only on this record
-    (`thread_grants.verified_own_send`), never on the task's own file. The
-    mail has gone, so nothing here may raise: a record that could not be
+    (`thread_grants.verified_own_send`), never on the task's own file. On
+    Gmail the record names the thread Gmail started for the send, which is
+    where the `mail_grants` replay grants it; a Gmail send filed in a thread
+    of its own choosing, or one Gmail named no thread for, is not recorded.
+    The mail has gone, so nothing here may raise: a record that could not be
     written is False, and the send then claims no address, which fails toward
     a hold on the reply.
     """
     from istota import db
     from istota.mail import thread_grants
 
+    thread_key = None
+    if sender.backend == "gmail_api":
+        thread_key = thread_grants.gmail_thread_key(sent.gmail_thread_id)
+        if mail.gmail_thread_id or thread_key is None:
+            return False
     try:
         with db.get_db(config.db_path) as conn:
             thread_grants.record_own_send(
-                conn, user_id=user_id, task_id=task_id, message_id=message_id,
-                address=address,
+                conn, user_id=user_id, task_id=task_id, message_id=sent.message_id,
+                address=address, thread_key=thread_key,
             )
         return True
     except Exception as e:  # noqa: BLE001 — see the docstring

@@ -607,6 +607,10 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # table's rebuilds.
     _add_columns(conn, "assignments", {"home_room": "TEXT"})
 
+    # The Gmail thread a fresh Gmail send started; NULL, on every older row,
+    # is a bot-box send.
+    _add_columns(conn, "email_own_sends", {"thread_key": "TEXT"})
+
     # Sent emails: carry the originating task's resolved Talk room so
     # thread-match follow-ups can deliver to the right channel without re-resolving.
     _add_columns(conn, "sent_emails", {

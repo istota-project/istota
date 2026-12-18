@@ -715,10 +715,12 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     a `DraftError` and the draft stays pending. It writes no `sent_emails` row
     and registers no thread, since nothing polls that mailbox for the reply.
     **A draft whose ``account_backend`` is ``gmail_api``** goes out through
-    Gmail the same way, re-checked by `_gmail_sender`.
+    Gmail the same way, re-checked by `_gmail_sender`, and its To and Cc are
+    granted on the Gmail thread Gmail sent it on.
     """
     from istota import db
     from istota.mail import send as mail_send
+    from istota.mail import thread_grants
     from istota.mail.support import get_email_config
     from istota.skills.email import text_part_is_markdown, plain_part
 
@@ -907,10 +909,15 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             )
             # Nothing polls a connected account or Gmail, so a `sent_emails`
             # row or a thread room for its mail would wait for a reply that
-            # never arrives through istota.
+            # never arrives through istota. A Gmail thread is Gmail's own, so
+            # its grants need no room.
             if sender.kind == "bot":
                 _record_provenance(conn, config, draft, message_id, sent_text,
                                    markdown=markdown)
+            elif sender.kind == "gmail":
+                gmail_key = thread_grants.gmail_thread_key(sent.gmail_thread_id)
+                if gmail_key is not None:
+                    _grant_released_draft(conn, config, draft, gmail_key)
             # The card on the room's row for this mail, if it has one
             # (ISSUE-612). Swallowed for the same reason: a view of the send.
             try:
@@ -947,13 +954,10 @@ def _record_provenance(
     falling to the alerts ladder. `origin_target` was resolved at hold time,
     when the task was still in scope.
 
-    Approving the mail is a human act on its thread, so every recipient, Bcc
-    included, is granted on the room (`draft_release`), under every policy.
-    Unlike the provenance rows, a failed grant write is not swallowed: it
-    reaches `release` as `DraftSentButUnrecorded`.
+    Approving the mail is a human act on its thread, so its To and Cc are
+    granted on the room (:func:`_grant_released_draft`), under every policy.
     """
     from istota import db
-    from istota.mail import thread_grants
     from istota.transport.email import threads as email_threads
 
     room = None
@@ -990,12 +994,26 @@ def _record_provenance(
         )
     if room is None:
         return
-    # To and Cc only: every approval surface shows Bcc as a count, so the
-    # approver never saw a Bcc address and approved no grant for it.
+    _grant_released_draft(conn, config, draft, room.token)
+
+
+def _grant_released_draft(
+    conn: sqlite3.Connection, config: "Config", draft: OutboundDraft, thread_key: str,
+) -> None:
+    """Grant a released draft's recipients on ``thread_key`` (`draft_release`).
+
+    The one writer for both release arms: a bot-box draft's thread room, and
+    the Gmail thread a Gmail draft went out on. To and Cc only: every approval
+    surface shows Bcc as a count, so the approver never saw a Bcc address and
+    approved no grant for it. A failed write is not swallowed: it reaches
+    `release` as `DraftSentButUnrecorded`.
+    """
+    from istota.mail import thread_grants
+
     recipients = [*draft.to_addrs, *draft.cc_addrs]
     for address in thread_grants.grantable(config, draft.user_id, recipients):
         thread_grants.grant(
-            conn, user_id=draft.user_id, thread_key=room.token, address=address,
+            conn, user_id=draft.user_id, thread_key=thread_key, address=address,
             source="draft_release", task_id=draft.task_id,
         )
 

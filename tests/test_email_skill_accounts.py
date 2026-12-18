@@ -1170,9 +1170,8 @@ class TestGmailSends:
     def test_a_reply_under_outside_threads_reads_no_bot_box_grant(
         self, store, channel, gmail, smtp, task_env, capsys,
     ):
-        """Gmail has no thread key in this spec, so a reply clears on trust
-        alone, even where a bot-box thread room bound to the same Message-ID
-        holds a grant for the recipient."""
+        """A Gmail reply reads grants on its Gmail thread only, never on a
+        bot-box thread room bound to the same Message-ID."""
         from istota.config import UserConfig
         from istota.mail import thread_grants
         from istota.transport.email import threads

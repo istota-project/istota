@@ -59,6 +59,7 @@ _KNOWN_DEFERRED_SUFFIXES = (
     "subtasks",
     "tracked_transactions",
     "sent_emails",
+    "mail_grants",
     "kv_ops",
     "kg_ops",
     "user_alerts",
@@ -750,6 +751,62 @@ def _process_deferred_sent_emails(
 
     if count:
         logger.info("Recorded %d deferred sent emails for task %d", count, task.id)
+    deferred.unlink(path)
+    return count
+
+
+def _process_deferred_mail_grants(
+    config: Config, task: db.Task, user_temp_dir: Path,
+) -> int:
+    """Grant the address a fresh Gmail send named, on the thread Gmail started.
+
+    The email skill writes one entry per such send (`thread_key`, `address`,
+    `source`, `message_id`). The file is the task's, so none of it is the
+    authority: `thread_grants.verified_gmail_own_send` requires the send
+    seam's own record of this task's send of that Message-ID to that address
+    on that Gmail thread, the same address worked out again from the task
+    row, and Gmail still connected. Only `own_send` is written here. An entry
+    that fails is a WARNING naming the task, and the file is removed.
+
+    Returns the number of grants written.
+    """
+    from .mail import thread_grants
+
+    loaded = _load_deferred_json(user_temp_dir, task.id, "mail_grants")
+    if loaded is None:
+        return 0
+    path, data = loaded
+
+    count = 0
+    with db.get_db(config.db_path) as conn:
+        for entry in data:
+            if not isinstance(entry, dict) or entry.get("source") != "own_send":
+                logger.warning(
+                    "Task %d: a deferred mail grant that is not an own_send entry "
+                    "was dropped", task.id,
+                )
+                continue
+            thread_key = entry.get("thread_key")
+            try:
+                address = thread_grants.verified_gmail_own_send(
+                    conn, config, task, claimed=entry.get("address"),
+                    thread_key=thread_key, message_id=entry.get("message_id"),
+                )
+                if address is None:
+                    continue
+                thread_grants.grant(
+                    conn, user_id=task.user_id, thread_key=thread_key,
+                    address=address, source="own_send", task_id=task.id,
+                )
+                count += 1
+            except Exception as e:
+                logger.warning(
+                    "Task %d: could not write the Gmail own_send grant (%s)",
+                    task.id, type(e).__name__,
+                )
+
+    if count:
+        logger.info("Granted %d Gmail thread recipients for task %d", count, task.id)
     deferred.unlink(path)
     return count
 

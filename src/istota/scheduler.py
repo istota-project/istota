@@ -218,6 +218,7 @@ from .scheduler_deferred import (  # noqa: F401  -- re-exported for back-compat
     _process_deferred_istota_events,
     _process_deferred_kg_ops,
     _process_deferred_kv_ops,
+    _process_deferred_mail_grants,
     _process_deferred_sent_emails,
     _process_deferred_subtasks,
     _process_deferred_sender_flags,
@@ -3560,8 +3561,12 @@ WEAK_TURN_KEPT_SUFFIXES = _kept_suffix_map("user_alerts", "subtasks", "istota_ev
 
 #: What the drain leaves of a job answering a connected account's mail as a
 #: correspondent (`rooms.scopes.job_mail_posture`). A correspondent's list less the
-#: bot mailbox's `email output`: a connected account replies through the seam.
-JOB_POSTURE_KEPT_SUFFIXES = _kept_suffix_map("user_alerts", "sender_flags", "istota_events")
+#: bot mailbox's `email output`: a connected account replies through the seam. Its
+#: `mail_grants` file is replayed and grants nothing, since a job's own send names
+#: no address (`thread_grants.own_send_address`); kept so the handler decides.
+JOB_POSTURE_KEPT_SUFFIXES = _kept_suffix_map(
+    "user_alerts", "sender_flags", "istota_events", "mail_grants",
+)
 
 
 #: A public job's model is reading strangers' pages, with its own deferred directory
@@ -3714,6 +3719,7 @@ def _drain_deferred_ops(config: Config, task: db.Task, result: str) -> None:
         ("retired_files", _process_retired_deferred_files),
         ("subtasks", _process_deferred_subtasks),
         ("sent_emails", _process_deferred_sent_emails),
+        ("mail_grants", _process_deferred_mail_grants),
         ("kv_ops", _process_deferred_kv_ops),
         ("kg_ops", _process_deferred_kg_ops),
         ("health_ops", _process_deferred_health_ops),

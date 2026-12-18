@@ -3538,6 +3538,33 @@ def _write_deferred_sent_email(
     deferred.append_json(path, [entry])
 
 
+def _write_deferred_mail_grant(sent) -> None:
+    """Ask the scheduler to grant a Gmail fresh send's named recipient on the
+    thread Gmail started for it.
+
+    A claim, like the sent-mail file's ``own_send_address``: the replay
+    (`scheduler_deferred._process_deferred_mail_grants`) grants it only on the
+    send seam's own record of this send, and after working the address out
+    again from the task row. With no task or no deferred directory nothing is
+    written, and a reply on the thread is held.
+    """
+    from ...mail import thread_grants
+
+    task_id = os.environ.get("ISTOTA_TASK_ID", "")
+    deferred_dir = os.environ.get("ISTOTA_DEFERRED_DIR", "")
+    thread_key = thread_grants.gmail_thread_key(sent.gmail_thread_id)
+    if not task_id or not deferred_dir or thread_key is None:
+        return
+    entry = {
+        "thread_key": thread_key,
+        "address": sent.own_send_address,
+        "source": "own_send",
+        "message_id": sent.message_id,
+    }
+    path = Path(deferred_dir) / f"task_{task_id}_mail_grants.json"
+    deferred.append_json(path, [entry])
+
+
 def _read_body(args) -> str:
     """Resolve an email body from --body / --body-file, raising if neither set.
 
@@ -3721,8 +3748,10 @@ def _deliver_user_mail(
     backend's exception propagates, for `_exception_envelope` to classify.
 
     ``replying_to`` is the mail a bot-box reply answers, whose thread is the
-    seam's ``thread_key`` (:func:`_thread_key`). ``fresh_send`` is the seam's,
-    and only `cmd_send` sets it.
+    seam's ``thread_key`` (:func:`_thread_key`). On the Gmail account the
+    thread is the one ``mail`` is filed in (`gmail_thread_id`, set by a reply
+    or a forward to the original's), keyed `thread_grants.gmail_thread_key`.
+    ``fresh_send`` is the seam's, and only `cmd_send` sets it.
 
     The policy is read here once before the seam reads it again, so that `off`
     opens no database: the task context is looked up only when a hold could
@@ -3753,6 +3782,10 @@ def _deliver_user_mail(
             task_id, room_token, origin_target = _task_context(app_config, user_id)
             if replying_to is not None:
                 thread_key = _thread_key(app_config, user_id, replying_to)
+            elif sender.backend == "gmail_api" and mail.gmail_thread_id:
+                from ...mail import thread_grants
+
+                thread_key = thread_grants.gmail_thread_key(mail.gmail_thread_id)
     except Exception as e:  # noqa: BLE001 — a gate that fails open is not a gate
         logger.warning("outbound gate: refusing to send: %s", e)
         return _gate_error(f"the approval check could not run ({e})")
@@ -3889,6 +3922,8 @@ def cmd_send(args):
         markdown=text_part_is_markdown(body, content_type=content_type),
         own_send_address=result.own_send_address,
     )
+    if _is_gmail_account(account) and result.own_send_address:
+        _write_deferred_mail_grant(result)
 
     return {
         "status": "ok",
@@ -3989,8 +4024,8 @@ def cmd_reply(args):
         references=references or None,
         gmail_thread_id=orig.thread_id if _is_gmail_account(account) else None,
     )
-    # Thread grants are bot-box thread rooms'. A connected account's reply has
-    # no thread key, so only trust clears it under `outside_threads`.
+    # An IMAP account's reply has no thread key (no server-assigned thread),
+    # so only trust clears it under `outside_threads`; Gmail's is its thread.
     result = _deliver_user_mail(
         _sender_for(account), mail, replying_to=orig if account.is_bot else None,
     )

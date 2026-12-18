@@ -226,6 +226,20 @@ class TestOwnSendRecords:
         rows = conn.execute("SELECT message_id FROM email_own_sends").fetchall()
         assert [r["message_id"] for r in rows] == ["<new@x>"]
 
+    def test_an_existing_table_gains_the_thread_column(self, config):
+        with db.get_db(config.db_path) as conn:
+            conn.execute("DROP TABLE email_own_sends")
+            conn.execute(
+                "CREATE TABLE email_own_sends (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, "
+                "task_id INTEGER NOT NULL, message_id TEXT NOT NULL, address TEXT NOT NULL, "
+                "sent_at TEXT NOT NULL, UNIQUE (task_id, message_id))")
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            thread_grants.record_own_send(conn, user_id="alice", task_id=1, message_id="<m@x>",
+                                          address="v@x.example", thread_key="gmail:gmail:abc1")
+            row = conn.execute("SELECT thread_key FROM email_own_sends").fetchone()
+        assert row["thread_key"] == "gmail:gmail:abc1"
+
 
 class TestTheConfigKey:
     def test_the_default_is_thirty_days(self, tmp_path):
@@ -260,12 +274,15 @@ class TestTheConfigKey:
 SRC = Path(__file__).resolve().parents[1] / "src" / "istota"
 
 #: The three human acts that grant, by module and enclosing function. `own_send`
-#: has two: the deferred replay and the direct write when there is no deferred
-#: directory. A new writer is a deliberate edit here and in the spec.
+#: has three: the bot box's deferred replay, its direct write when there is no
+#: deferred directory, and the Gmail account's deferred replay. `draft_release`
+#: has one function both release arms (bot box and Gmail) call. A new writer is
+#: a deliberate edit here and in the spec.
 GRANT_WRITERS = {
-    ("mail/drafts.py", "_record_provenance"),
+    ("mail/drafts.py", "_grant_released_draft"),
     ("transport/email/threads.py", "_admit_approved_mail"),
     ("scheduler_deferred.py", "_process_deferred_sent_emails"),
+    ("scheduler_deferred.py", "_process_deferred_mail_grants"),
     ("skills/email/__init__.py", "_record_sent_email_direct"),
 }
 
