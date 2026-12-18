@@ -12,6 +12,7 @@ import unicodedata
 import uuid
 
 from istota import db
+from istota.lib.attachment_names import cut_attachment_names
 
 MAX_CONTENT_CHARS = 2000
 QUEUE_DEADLINE_SECONDS = 600
@@ -582,11 +583,7 @@ def _names_recipient(config, task, recipient_user_id: str) -> bool:
     Attachment file names are cut out first, because a web send with no typed
     text stores a stand-in prompt that lists its files.
     """
-    prompt = task.prompt or ""
-    for path in task.attachments or []:
-        name = str(path).replace("\\", "/").rsplit("/", 1)[-1]
-        if name:
-            prompt = re.sub(re.escape(name), " ", prompt, flags=re.IGNORECASE)
+    prompt = cut_attachment_names(task.prompt or "", task.attachments)
     user = config.users.get(recipient_user_id)
     for name in (recipient_user_id, getattr(user, "display_name", "") or ""):
         name = name.strip()
@@ -614,11 +611,7 @@ def _quotes_prompt(task, text: str) -> bool:
     wanted = text.strip()
     if not wanted:
         return False
-    prompt = task.prompt or ""
-    for path in task.attachments or []:
-        name = str(path).replace("\\", "/").rsplit("/", 1)[-1]
-        if name:
-            prompt = prompt.replace(name, " ")
+    prompt = cut_attachment_names(task.prompt or "", task.attachments)
     units = {prompt.strip()}
     units.update(line.strip() for line in prompt.splitlines())
     for match in _QUOTED_SPAN.finditer(prompt):

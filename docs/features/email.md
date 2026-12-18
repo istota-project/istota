@@ -243,18 +243,19 @@ Mail to someone you have not authorized is not sent on the bot's judgement. It i
 
 The decision is made on the **recipients** and nothing else. It does not read the message, does not try to judge whether the text commits you to anything, and cannot be argued past — the check runs in the send path outside the sandbox, so the model has no way to assert around it. A single unauthorized address in To, Cc or Bcc holds the whole message; there are no partial sends.
 
-Three policies, ordered `off < untrusted < all`:
+Four policies, ordered `off < outside_threads < untrusted < all`:
 
 | Policy | A message is sent immediately when |
 |---|---|
 | `off` | always — no holds |
+| `outside_threads` | every recipient is trusted, or holds a live grant on the thread the mail goes out on, or is the one address you named for a new mail (see [threads you are part of](#threads-you-are-part-of)) |
 | `untrusted` | every recipient is trusted: one of your own addresses, a `trusted_email_senders` pattern, or an address you trusted at runtime |
 | `all` | every recipient is one of your own addresses |
 
 The operator sets two values in `[email]`:
 
 - `outbound_approval_floor` (default `untrusted`) is the minimum. No user can choose a level below it, and a stored value below it counts as the floor. Raising the floor reaches everyone.
-- `outbound_approval_default` (default empty, which means the floor) is the level a user runs until they choose their own. It may sit above the floor and never below it. A value below the floor, or not one of the three levels, fails the config load.
+- `outbound_approval_default` (default empty, which means the floor) is the level a user runs until they choose their own. It may sit above the floor and never below it. A value below the floor, or not one of the four levels, fails the config load.
 
 So an operator can start everyone on `untrusted` and still let a user choose `off`, by setting the floor to `off` and the default to `untrusted`.
 
@@ -263,6 +264,7 @@ So an operator can start everyone on `untrusted` and still let a user choose `of
 A user sets their own policy in Settings, Preferences, Sending mail. The list offers only the levels at or above the floor, and its first entry follows the server's default and names the level that is:
 
 - **Don't approve outgoing mail** (`off`): mail goes to anyone without asking you first, including replies that agree to a time, a price or a commitment.
+- **Approve mail to untrusted recipients, except on threads I'm part of** (`outside_threads`): mail to people on your trusted list goes out at once, and so does mail on a thread you are part of: one you started, a held mail you approved, or one where you said yes to someone new. Anything else waits for you. On such a thread Istota can agree to a time, a price or a commitment without asking you first. The card says how many days a thread stays open with no mail from Istota (`[email] thread_grant_idle_days`).
 - **Approve mail to untrusted recipients** (`untrusted`): mail to people on your trusted list goes out at once. Anything else waits for your approval.
 - **Approve all outgoing mail** (`all`): every mail to someone other than you waits for your approval.
 
@@ -272,7 +274,7 @@ An admin can set the same value in the admin user editor, or with `istota user e
 
 An invalid floor fails the config load rather than falling back. There is no safe value to guess: `off` would disable a gate you asked for, and `untrusted` would override an operator who deliberately wrote `off`.
 
-**What is authorized is only what you said so.** The allowlist is your own addresses, your configured patterns, and addresses you trusted by hand. It is never derived from who you have corresponded with. An earlier attempt at this gate built its allowlist from observed mail and inverted itself — one message from a stranger permanently authorized mailing them back — which is exactly the wrong direction, since the addresses the gate most needs to hold are the ones that reach you.
+**What is authorized is only what you said so.** The allowlist is your own addresses, your configured patterns, and addresses you trusted by hand, plus, under `outside_threads`, the thread grants below, each written by something you did on that thread. It is never derived from who you have corresponded with. An earlier attempt at this gate built its allowlist from observed mail and inverted itself — one message from a stranger permanently authorized mailing them back — which is exactly the wrong direction, since the addresses the gate most needs to hold are the ones that reach you.
 
 ### Answering a held draft
 
@@ -314,7 +316,25 @@ A reply held at the delivery leg raises a notification the moment it is held. Th
 
 One fidelity note. A held message stores a single body, so a briefing held on its way into an email thread is released as plain text, losing the HTML alternative with its article links. What you approve is what is sent, which is the property worth keeping; the links are the cost.
 
-One thing worth knowing about what an inbound approval means. Answering `yes` to an inbound confirmation prompt approves *reading* that message and admits its sender to that one thread, so their later mail on it passes the inbound gate. It writes no trust row, so it does not authorize mailing that sender back — the reply is held separately under whatever policy applies. Answering `yes trust` does authorize both, because it adds the address to your trusted list.
+#### Threads you are part of
+
+Under `outside_threads`, a recipient clears the gate when it is trusted, as under `untrusted`, or when it holds a live grant on the thread the mail goes out on. A grant is one address on one thread. Only three things write one, and each is something you did on that thread:
+
+- **You asked for the mail.** In your own turn in your private room on web chat, Talk, WhatsApp or the CLI, or in mail you send from your own address to your private email room, you ask for a new mail to exactly one address that is not trusted: "Email vendor@example.com and ask if Thursday works." That mail goes out without approval, and once the task finishes the address is granted on the thread the mail starts. Your own addresses count toward the one, so "email bob@example.com, my address is me@example.org" names two people and is held. Only what you wrote counts: lines quoted with `>`, everything from an "On ... wrote:" line or a forward marker down, and header lines of a pasted mail (`From:`, `To:`, `Cc:`, `Reply-To:`, `Sender:`) are left out. Two or more such addresses in your message hold the mail, and so does a recipient you did not write, an address that appears only in an attachment's name, a forward, an incognito room, a scheduled job, a briefing, a subtask, an SMS turn, and a turn anyone else wrote. The grant needs Istota's own record that it sent that mail to that address under `outside_threads`, so a mail sent under another level grants nothing later. If the task fails after the send, nothing is granted and the first reply is held once.
+- **You approved a held draft.** Releasing a draft grants its To and Cc recipients on its thread: the thread it replied on, or the one a new mail starts. Bcc recipients are not granted, since the approval shows Bcc only as a count, so you never saw the address. This happens under every policy, so threads you approved are already open if you move to `outside_threads` later.
+- **You said yes to someone new.** Under `outside_threads` the question says what a yes does. For a newcomer on a thread: "Answering yes also lets Istota reply to them on this thread without asking you. 'yes trust' lets it write to them anywhere." For a first mail to your plus-address: "Answering yes starts a thread with them, and Istota can reply on it without asking you." The grant is on that thread only. `yes trust` adds the address to your trusted list as before. A yes to mail held because its sender was [flagged](#flagged-senders) grants nothing, since that question offers only yes or no to processing the mail.
+
+Nothing else grants. Mail arriving never does, nor does a correspondent adding someone to Cc, nor anything the bot recorded about who is on the thread. So when someone on a granted thread copies in a colleague, the colleague's mail reaches the thread, but the bot's reply-all is held whole until you approve it, and approving grants the colleague.
+
+A grant lapses after `[email] thread_grant_idle_days` (default 30) with no mail from Istota to that address on that thread. Only the bot's sends restart the clock; mail from the other person does not. A lapsed grant clears nothing: the next reply is held once, and approving it grants afresh. `0` means grants never lapse, and a negative value stops the configuration from loading. Lapse is worked out when a grant is read, so raising `thread_grant_idle_days`, or setting it to `0`, brings older grants back unless you revoked them. Lapsing affects only what the bot sends. Someone you admitted to a thread stays admitted, and their mail is answered as before; only the reply waits.
+
+The thread room's settings list its grants under **Mail without approval**: each address, with the date of a live grant or "lapsed", and Revoke on each, a lapsed one included, since raising the idle days would bring it back. Only the thread's host sees the list and can revoke. A revoked address clears nothing until your next approval on that thread grants it again, which is why Revoke asks for no confirmation. Grants stay in place when you change your sending setting. They are read only under `outside_threads`, and the section says so under any other level.
+
+A mail held under `outside_threads` gives the same reason as under `untrusted`: a recipient was not authorized.
+
+Known limits. Grants exist only on the bot's own mailbox, where a thread has a room. On a connected IMAP account or the Gmail account, a new mail to the one address you named goes out and nothing is granted, and a reply, reply-all or forward clears only trusted recipients, as under `untrusted`. The bot does not look up a name in your contacts ("mail Ana"): write the address. A scheduled job whose network access is limited runs under `all`, so grants do not apply to it.
+
+One thing worth knowing about what an inbound approval means. Answering `yes` to an inbound confirmation prompt approves *reading* that message and admits its sender to that one thread, so their later mail on it passes the inbound gate. It writes no trust row. Under `untrusted` and `all` the reply to them is therefore held separately; under `outside_threads` the yes also grants them on that thread, as above. Answering `yes trust` authorizes both everywhere, because it adds the address to your trusted list.
 
 ### Forwarding a message
 
@@ -450,8 +470,9 @@ smtp_port = 587
 # smtp_password = ""  # defaults to imap_password
 poll_folder = "INBOX"
 bot_email = "istota@example.com"
-outbound_approval_floor = "untrusted"  # off | untrusted | all
+outbound_approval_floor = "untrusted"  # off | outside_threads | untrusted | all
 # outbound_approval_default = ""       # what an unset user runs; "" is the floor
+# thread_grant_idle_days = 30          # outside_threads: days a thread grant lasts unused; 0 never lapses
 ```
 
 SMTP credentials fall back to IMAP credentials if not set.

@@ -9799,6 +9799,75 @@ def _chat_remove_member(username: str, room_id: int, target: str) -> tuple[int, 
     return 204, {}
 
 
+def _email_grants_room(conn, username: str, room_id: int):
+    """The registry room when it is an email thread room ``username`` hosts, else None.
+
+    Grants are the host's outbound authorization, so a co-member, a guest and
+    a correspondent see none of them, and every refusal is the same 404.
+    """
+    from istota.rooms.scopes import is_email_thread_room
+    from istota.transport.email.threads import find_host
+
+    found = _chat_member_room(conn, username, room_id)
+    if found is None:
+        return None
+    _handle, reg = found
+    if not is_email_thread_room(conn, reg.token) or find_host(conn, reg.token) != username:
+        return None
+    return reg
+
+
+def _chat_list_email_grants(username: str, room_id: int) -> dict | None:
+    """The live and lapsed grants on the thread, with the caller's policy.
+
+    A revoked grant is left out: it lets nothing through, and the next human
+    act on the thread writes a fresh one.
+    """
+    from istota import db
+    from istota.mail import thread_grants
+    from istota.mail.outbound_policy import effective_policy
+
+    with db.get_db(_config.db_path) as conn:
+        reg = _email_grants_room(conn, username, room_id)
+        if reg is None:
+            return None
+        views = thread_grants.for_thread(conn, _config, user_id=username, thread_key=reg.token)
+    grants = [
+        {
+            "address": view.address,
+            "source": view.source,
+            "granted_at": view.granted_at,
+            "last_used_at": view.last_used_at,
+            "live": view.live,
+        }
+        for view in views
+        if view.revoked_at is None
+    ]
+    return {
+        "grants": grants,
+        "idle_days": _config.email.thread_grant_idle_days,
+        # The web process is never a limited task, so the user's own level.
+        "policy": effective_policy(_config, username, limited=False),
+    }
+
+
+def _chat_revoke_email_grant(username: str, room_id: int, address: str) -> bool | None:
+    """Revoke one grant: None for a room the caller may not see, False for no grant."""
+    from istota import db
+    from istota.mail import thread_grants
+
+    with db.get_db(_config.db_path) as conn:
+        reg = _email_grants_room(conn, username, room_id)
+        if reg is None:
+            return None
+        revoked = thread_grants.revoke(
+            conn, user_id=username, thread_key=reg.token, address=address,
+        )
+    if revoked:
+        logger.info("email_grant_revoked user=%s room=%s", username, reg.token)
+    return revoked
+
+
 def _chat_users_directory() -> list[dict]:
     """The deployment's own users, to invite from. A user id and a display name
     and nothing else: no address, no profile field. Storage-agnostic on
@@ -13281,6 +13350,35 @@ async def chat_remove_room_member(
     if status == 204:
         return Response(status_code=204)
     return JSONResponse(payload, status_code=status)
+
+
+@api_router.get("/chat/rooms/{room_id}/email-grants")
+async def chat_room_email_grants(
+    room_id: int,
+    user: dict = Depends(_require_api_auth),
+):
+    """Who Istota may mail on this thread without asking: the host's alone."""
+    result = await asyncio.to_thread(_chat_list_email_grants, user["username"], room_id)
+    if result is None:
+        return JSONResponse({"error": "room not found"}, status_code=404)
+    return result
+
+
+@api_router.delete("/chat/rooms/{room_id}/email-grants/{address}")
+async def chat_revoke_room_email_grant(
+    room_id: int,
+    address: str,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    revoked = await asyncio.to_thread(
+        _chat_revoke_email_grant, user["username"], room_id, address,
+    )
+    if revoked is None:
+        return JSONResponse({"error": "room not found"}, status_code=404)
+    if not revoked:
+        return JSONResponse({"error": "no grant for that address"}, status_code=404)
+    return Response(status_code=204)
 
 
 @api_router.post("/chat/rooms/{room_id}/host")
@@ -20163,6 +20261,8 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "outbound_approval_effective": resolve_policy(
             _config, profile.outbound_approval, user["username"],
         ),
+        # The `outside_threads` description names how long a thread stays open.
+        "thread_grant_idle_days": _config.email.thread_grant_idle_days,
         # Stored values (`""` for unset), what unset resolves to and what the
         # row resolves to now, from the row for the same reason as above.
         "answer_unknown_senders": profile.answer_unknown_senders or "",

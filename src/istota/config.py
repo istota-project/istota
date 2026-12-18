@@ -274,9 +274,10 @@ class EmailConfig:
     imap_security: str = ""
     smtp_security: str = ""
     # Outbound approval floor: the weakest policy any user may run. One of
-    # `off` (no holds), `untrusted` (hold unless every recipient is explicitly
-    # trusted), `all` (hold unless every recipient is one of the user's own
-    # addresses). A user may tighten past the floor but never loosen below it,
+    # `off` (no holds), `outside_threads` (as `untrusted`, but a recipient with
+    # a live grant on the mail's thread also clears), `untrusted` (hold unless
+    # every recipient is explicitly trusted), `all` (hold unless every
+    # recipient is one of the user's own addresses). A user may tighten past the floor but never loosen below it,
     # so this is the operator's minimum rather than a default. `untrusted` on a
     # fresh install: the gate exists because prose rules against committing on
     # the principal's behalf lose to context pressure, and an install that ships
@@ -308,6 +309,10 @@ class EmailConfig:
     draft_reply_timeout_seconds: float = 8.0
     # draft_answer_decisions rows; 0 keeps them forever.
     draft_reply_decision_retention_days: int = 30
+    # A per-thread outbound grant lapses after this many days with no mail
+    # from Istota to that address on that thread; 0 never lapses.
+    # See istota.mail.thread_grants.
+    thread_grant_idle_days: int = 30
 
     @property
     def effective_smtp_user(self) -> str:
@@ -1110,7 +1115,8 @@ class UserConfig:
     routing: dict[str, str] = field(default_factory=dict)  # purpose -> output_target descriptor
     default_destination: str = "talk"  # fallback delivery descriptor
     # Outbound approval policy: "" (unset — follow [email]
-    # outbound_approval_default, never below the floor) | off | untrusted | all.
+    # outbound_approval_default, never below the floor) | off | outside_threads
+    # | untrusted | all.
     # Unset rather than a concrete value so that raising the default or the
     # floor reaches every user who never touched it.
     outbound_approval: str = ""
@@ -5212,6 +5218,24 @@ def _non_negative_int(raw: object, key: str) -> object:
     return value
 
 
+def _thread_grant_idle_days(raw: object, key: str) -> object:
+    """``[email] thread_grant_idle_days``, where a negative value fails the load.
+
+    Not discarded with the default kept, as other counts are: a grant lets
+    mail out unasked, and an operator who typed ``-1`` meant something other
+    than 30 days, so the process stops rather than picking for them.
+    """
+    value = coerce_int(raw, key)
+    if value is _KEEP:
+        return _KEEP
+    if value < 0:
+        raise ValueError(
+            f"[email] thread_grant_idle_days={value} is not valid. Use 0 for "
+            "grants that never lapse, or a number of days."
+        )
+    return value
+
+
 def _positive_float(raw: object, key: str) -> object:
     """A number that must be greater than zero to mean anything.
 
@@ -6119,6 +6143,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
+    "email.thread_grant_idle_days": _thread_grant_idle_days,
     "brain.claude_code.advisor_model": _advisor_model,
     # 0 means unlimited here, so a negative value cannot be clamped to 0 -- that
     # reads as the opposite of what someone typing one meant.

@@ -2,6 +2,7 @@ import { base } from '$app/paths';
 import { uploadFromPath, nativeUploadAvailable, type Picked } from '$lib/platform/nativePicker';
 import { noteTransport } from '$lib/stores/connectivity';
 import type { BasemapSpec } from '$lib/basemap';
+import type { OutboundPolicy } from '$lib/mail/outboundPolicy';
 
 class AuthError extends Error {
   readonly status = 401;
@@ -1159,7 +1160,7 @@ export interface AdminUserProfile {
   email_addresses: string[];
   trusted_email_senders: string[];
   quiet_email_senders: string[];
-  outbound_approval: '' | 'off' | 'untrusted' | 'all';
+  outbound_approval: '' | OutboundPolicy;
   /** Whether a stranger's first mail is answered without asking; `''` follows
    *  the server default. Absent on a backend that predates it. */
   answer_unknown_senders?: CorrespondenceSetting;
@@ -1213,10 +1214,10 @@ export interface AdminUserDetail {
     /** The user's own Text messages options, as their Preferences page reads them. */
     weak_turn_options: WeakTurnOptions;
     outbound_approval: AdminUserProfile['outbound_approval'][];
-    outbound_approval_floor: 'off' | 'untrusted' | 'all';
+    outbound_approval_floor: OutboundPolicy;
     /** What an unset value resolves to: the configured default, or the floor.
      *  Absent on a backend that predates it. */
-    outbound_approval_default?: 'off' | 'untrusted' | 'all';
+    outbound_approval_default?: OutboundPolicy;
     /** The values both correspondence settings take, `''` first. Absent on a
      *  backend that predates them. */
     answer_unknown_senders?: CorrespondenceSetting[];
@@ -2734,6 +2735,9 @@ export interface UserProfile {
   outbound_approval_default?: string;
   // Read-only: what the stored value resolves to now.
   outbound_approval_effective?: string;
+  // Read-only: `[email] thread_grant_idle_days`, how long a thread stays open
+  // under `outside_threads` (0 never lapses). Absent on an older server.
+  thread_grant_idle_days?: number;
   // Whether a stranger's first mail to the plus address is answered without
   // asking: '' follows the server default. Absent on a server that predates it.
   answer_unknown_senders?: string;
@@ -4778,6 +4782,35 @@ export async function removeRoomMember(id: number, userId: string): Promise<void
       field: typeof detail?.field === 'string' ? detail.field : null,
     });
   }
+}
+
+/** A person Istota may mail on an email thread without asking (a grant).
+ * `live` is false once it has lapsed after `idle_days` with no mail to them. */
+export interface EmailThreadGrant {
+  address: string;
+  source: 'own_send' | 'draft_release' | 'inbound_admit';
+  granted_at: string;
+  last_used_at: string | null;
+  live: boolean;
+}
+
+export interface EmailThreadGrants {
+  grants: EmailThreadGrant[];
+  /** `[email] thread_grant_idle_days`; 0 never lapses. */
+  idle_days: number;
+  /** The viewer's effective sending setting: grants apply under `outside_threads` only. */
+  policy: OutboundPolicy;
+}
+
+/** The thread's grants. 404 unless the room is an email thread the viewer hosts. */
+export function getEmailThreadGrants(roomId: number): Promise<EmailThreadGrants> {
+  return apiFetch<EmailThreadGrants>(`/chat/rooms/${roomId}/email-grants`);
+}
+
+export function revokeEmailThreadGrant(roomId: number, address: string): Promise<void> {
+  return apiFetch<void>(`/chat/rooms/${roomId}/email-grants/${encodeURIComponent(address)}`, {
+    method: 'DELETE',
+  });
 }
 
 export interface DirectoryUser {

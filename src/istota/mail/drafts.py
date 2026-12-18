@@ -939,16 +939,24 @@ def _record_provenance(
     conn: sqlite3.Connection, config: "Config", draft: OutboundDraft,
     message_id: str, sent_text: str, *, markdown: bool = False,
 ) -> None:
-    """The `sent_emails` row and thread room a released bot-box draft gets.
+    """The `sent_emails` row, thread room and grants a released bot-box draft
+    gets.
 
     The provenance row the direct send path writes, so a reply to the released
     mail routes back to the room the originating task came from rather than
     falling to the alerts ladder. `origin_target` was resolved at hold time,
     when the task was still in scope.
+
+    Approving the mail is a human act on its thread, so every recipient, Bcc
+    included, is granted on the room (`draft_release`), under every policy.
+    Unlike the provenance rows, a failed grant write is not swallowed: it
+    reaches `release` as `DraftSentButUnrecorded`.
     """
     from istota import db
+    from istota.mail import thread_grants
     from istota.transport.email import threads as email_threads
 
+    room = None
     try:
         db.record_sent_email(
             conn,
@@ -966,7 +974,7 @@ def _record_provenance(
             origin_target=draft.origin_target,
         )
         # Never raises; a failure rolls back only its own writes.
-        email_threads.register_sent_thread(
+        room = email_threads.register_sent_thread(
             conn, config, user_id=draft.user_id, message_id=message_id,
             in_reply_to=draft.in_reply_to, references=draft.references,
             to=list(draft.to_addrs), cc=list(draft.cc_addrs),
@@ -979,6 +987,16 @@ def _record_provenance(
         # deliberately, unlike the status update itself.
         logger.warning(
             "released draft %d but failed to record sent_emails: %s", draft.id, e,
+        )
+    if room is None:
+        return
+    # To and Cc only: every approval surface shows Bcc as a count, so the
+    # approver never saw a Bcc address and approved no grant for it.
+    recipients = [*draft.to_addrs, *draft.cc_addrs]
+    for address in thread_grants.grantable(config, draft.user_id, recipients):
+        thread_grants.grant(
+            conn, user_id=draft.user_id, thread_key=room.token, address=address,
+            source="draft_release", task_id=draft.task_id,
         )
 
 

@@ -425,7 +425,7 @@ class TestPerFieldEditorKeys:
         payload = view.build_config_view(Config())
         assert "encrypted" in _field(payload, "web.token_storage")["choices"]
         assert _field(payload, "web.token_storage")["editor"] == "choice"
-        assert set(_field(payload, "email.outbound_approval_floor")["choices"]) == {"off", "untrusted", "all"}
+        assert set(_field(payload, "email.outbound_approval_floor")["choices"]) == {"off", "outside_threads", "untrusted", "all"}
         assert _field(payload, "bot_name")["choices"] is None
 
     def test_multi_choices(self, no_overrides):

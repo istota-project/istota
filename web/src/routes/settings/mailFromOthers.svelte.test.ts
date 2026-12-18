@@ -35,7 +35,7 @@ function profile(overrides: Partial<UserProfile> = {}): UserProfile {
     weak_turn_scopes: [],
     sms_number_bound: false,
     outbound_approval: '',
-    outbound_approval_options: ['', 'off', 'untrusted', 'all'],
+    outbound_approval_options: ['', 'off', 'outside_threads', 'untrusted', 'all'],
     outbound_approval_floor: 'off',
     outbound_approval_default: 'untrusted',
     outbound_approval_effective: 'untrusted',

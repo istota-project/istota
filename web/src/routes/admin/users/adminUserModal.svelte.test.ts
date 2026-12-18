@@ -56,7 +56,7 @@ function detail(overrides: Partial<AdminUserDetail> = {}): AdminUserDetail {
       correspondent_scopes: ['web', 'calendar', 'contacts'],
       correspondent_default_scopes: ['email', 'markets', 'skills', 'transcribe', 'whisper'],
       weak_turn_options: { defaults: ['calendar', 'markets'], choices: ['bookmarks', 'relay'] },
-      outbound_approval: ['', 'off', 'untrusted', 'all'],
+      outbound_approval: ['', 'off', 'outside_threads', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
       outbound_approval_default: 'all',
       answer_unknown_senders: ['', 'on', 'off'],
@@ -469,6 +469,12 @@ describe('the admin user editor', () => {
     await fireEvent.click(trigger);
     const off = await screen.findByRole('option', { name: "Don't approve outgoing mail" });
     expect(off).toHaveAttribute('data-disabled');
+    // Below the untrusted floor too, and worded from the same table.
+    expect(
+      await screen.findByRole('option', {
+        name: "Approve mail to untrusted recipients, except on threads I'm part of",
+      }),
+    ).toHaveAttribute('data-disabled');
     expect(
       await screen.findByRole('option', { name: 'Approve mail to untrusted recipients' }),
     ).not.toHaveAttribute('data-disabled');

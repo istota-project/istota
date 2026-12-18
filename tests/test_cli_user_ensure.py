@@ -258,7 +258,7 @@ class TestUserEnsureOutboundApproval:
         # lets an operator raise it and reach everyone.
         assert profile.outbound_approval == ""
 
-    @pytest.mark.parametrize("policy", ["off", "untrusted", "all"])
+    @pytest.mark.parametrize("policy", ["off", "outside_threads", "untrusted", "all"])
     def test_each_policy_persists(self, cfg_with_db, policy):
         from istota.cli import cmd_user_ensure
 

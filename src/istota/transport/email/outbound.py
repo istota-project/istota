@@ -198,6 +198,7 @@ def _send_task_mail(
     *,
     approved: bool = False,
     room_token: str | None = None,
+    thread_key: str | None = None,
 ) -> Sent | Held | Refused:
     """One task's mail from the bot box, through the send seam.
 
@@ -207,8 +208,9 @@ def _send_task_mail(
     ``approved`` (the host's own question on the thread, ISSUE-607) the mail
     goes out as ``approved`` and nothing gates it. ``room_token`` names the
     room a held draft shows in when it is not the task's own (an approved post
-    into an email thread room). A hold is announced before this returns; a
-    backend's exception propagates.
+    into an email thread room). ``thread_key`` is the thread room the mail is
+    sent on, whose grants the seam reads and refreshes. A hold is announced
+    before this returns; a backend's exception propagates.
 
     **Why the gate runs here as well as in the CLI verbs.** ``send``,
     ``reply`` and ``reply-all`` reach the seam themselves, but those are the
@@ -235,7 +237,7 @@ def _send_task_mail(
     if approved:
         return mail_send.deliver(
             config, user_id=task.user_id, sender=sender, mail=mail,
-            origin="approved", limited=False, task_id=task.id,
+            origin="approved", limited=False, task_id=task.id, thread_key=thread_key,
         )
 
     limits = mail_send.MailLimits(limited=False, forced_all=False)
@@ -270,6 +272,7 @@ def _send_task_mail(
         config, user_id=task.user_id, sender=sender, mail=mail, origin="user",
         limited=limits.limited, forced_all=limits.forced_all,
         task_id=task.id, room_token=room, origin_target=origin,
+        thread_key=thread_key,
     )
     if isinstance(result, Refused):
         # A draft that could not be stored is in here too: the composed body
@@ -502,6 +505,25 @@ def _stamp_thread_mail(
         logger.warning("Could not record the thread mail on message %s: %s", message_id, e)
 
 
+def _thread_key(config: "Config", user_id: str, room_token: str | None) -> str | None:
+    """``room_token`` when it is an email thread room ``user_id`` hosts, else None.
+
+    The user's private email room is no thread (`thread_binding`). A failed
+    read answers None, so only trust clears the reply: that fails toward a
+    hold.
+    """
+    if not room_token:
+        return None
+    try:
+        with db.get_db(config.db_path) as conn:
+            binding = email_threads.thread_binding(conn, room_token)
+            host = email_threads.find_host(conn, room_token) if binding is not None else None
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning("Could not read whether room %s is a thread: %s", room_token, e)
+        return None
+    return room_token if host == user_id else None
+
+
 async def _send_thread_reply(
     config: "Config", task: db.Task, plan: "email_threads.ReplyAll", *,
     subject: str, body: str, content_type: str = "plain",
@@ -545,6 +567,7 @@ async def _send_thread_reply(
     try:
         result = _send_task_mail(
             config, task, mail, approved=approved, room_token=room_token,
+            thread_key=_thread_key(config, task.user_id, room_token),
         )
     except Exception as e:
         logger.error("Failed to send the thread reply-all (task %s): %s", task.id, e)

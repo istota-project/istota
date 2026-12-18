@@ -210,7 +210,7 @@ class TestGet:
         assert data["channels"] == {"log_channel": "tok1", "alerts_channel": ""}
         assert data["managed"] == ["email_addresses"]
         options = data["options"]
-        assert options["outbound_approval"] == ["", "off", "untrusted", "all"]
+        assert options["outbound_approval"] == ["", "off", "outside_threads", "untrusted", "all"]
         assert options["outbound_approval_floor"] == "untrusted"
         assert options["sms_enabled"] is True and options["whatsapp_enabled"] is True
         assert options["skills"] and options["modules"]

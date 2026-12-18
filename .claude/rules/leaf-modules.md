@@ -300,6 +300,20 @@ This costs nothing new: every caller already handles the same answer from the al
 
 stdlib-only leaf, never raises.
 
+## lib/addresses.py
+
+`addresses_in_text(text)`: the addr-specs in free text (a bare address in a sentence, `<a@b.example>`, `mailto:a@b.example`), lowercased, deduplicated, in order. Its one caller is `mail.thread_grants.own_send_address`, which decides which recipient the user named for a fresh send under `outside_threads` (#1325 decision 2), so it errs toward finding nothing: a miss holds a mail for approval, and an address it invented could clear one. The tree's other address patterns (`sharing/itip.py`, `skills/wordpress/admin.py`, `mail/gmail_api.py`) are anchored validators for one value and cannot find an address inside a sentence.
+
+- **One pattern, bounded.** Local part `[A-Za-z0-9._%+-]{1,64}`, one to ten dotted labels of at most 63 characters, a letters-only top-level domain of two or more. A label must end in a dot, so the split between labels is fixed and the pattern does not backtrack across them; the timing tests run runs of `@`, `a@`, dotted labels and maximal local parts.
+- **Neither end starts or stops inside a word.** A lookbehind refuses a local part that continues to the left (a 70-character local part is not cut down to its last 64, `éa@x` is not read as `a@x`) and a lookahead refuses a domain that continues to the right (`a@b.example1`) or a dot followed by another label (`bob@mail.example.рф`, `bob@corp.example.2nd` find nothing rather than a shorter address). A sentence-ending dot is never taken, since the top-level domain is letters only.
+- **ASCII only**, which is also what the gate's grant fold compares (`outbound_policy._cleared_outside_trust` clears only ASCII addresses outside trust).
+
+stdlib-only leaf, imports nothing from istota, never raises.
+
+## lib/attachment_names.py
+
+`cut_attachment_names(text, attachments)`: `text` with each attachment's base name replaced by a space, case-insensitively. A web send with no typed text stores a stand-in prompt that lists its files, and a file name is somebody's choice of words, not what the user typed. Three checks read "the user's own words" out of `tasks.prompt` and cut the names first: relay's `_names_recipient` and `_quotes_prompt` (the clean-turn rule) and `mail.thread_grants.own_send_address`. The two relay copies differed, one case-insensitive and one not; the shared one is case-insensitive, which cuts more and so can only hold more. stdlib-only leaf, never raises.
+
 ## lib/duration_parse.py
 
 `parse_duration(value, units)`: a whole number and one unit letter (`s`, `m`, `h`, `d`) as a `timedelta`, with the allowed letters passed by the caller, or a `ValueError` with a plain message (ISSUE-834). Four skill CLIs had a copy: `skills/tasks.parse_since` (`mhd`), `skills/location._share_duration` (`smh`), `assignments/charter.parse_duration_minutes` (`mhd`) and `skills/email._parse_since` (`d`). Only the charter capped the digits and only `parse_since` bounded the value before building a `timedelta`, so the email one raised `OverflowError` on a huge window, which its command reported as an out-of-range date or, on a connected account, as a connection failure; three matched `\d`, which takes any Unicode digit. The strict answer wins on each: ASCII digits only, at most `MAX_DIGITS` (9) significant digits (leading zeros do not count), so building the answer cannot overflow for any unit. Whitespace is stripped and the unit matched without case, the charter's rule, which widens the other three slightly.

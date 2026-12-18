@@ -1167,6 +1167,33 @@ class TestGmailSends:
             _, message = self._upload(gmail)
             assert message["Cc"] == "erin@example.net"
 
+    def test_a_reply_under_outside_threads_reads_no_bot_box_grant(
+        self, store, channel, gmail, smtp, task_env, capsys,
+    ):
+        """Gmail has no thread key in this spec, so a reply clears on trust
+        alone, even where a bot-box thread room bound to the same Message-ID
+        holds a grant for the recipient."""
+        from istota.config import UserConfig
+        from istota.mail import thread_grants
+        from istota.transport.email import threads
+
+        _policy(store, "outside_threads")
+        store["config"].users["alice"] = UserConfig(email_addresses=["alice@gmail.example"])
+        with db.get_db(store["path"]) as conn:
+            room = threads.register_sent_thread(
+                conn, store["config"], user_id="alice",
+                message_id="<18c0ffee01@mail.example.org>", to=["dana@example.org"],
+                subject="Quarterly numbers",
+            )
+            assert room is not None
+            thread_grants.grant(conn, user_id="alice", thread_key=room.token,
+                                address="dana@example.org", source="draft_release",
+                                task_id=None)
+        code, out = self._run(capsys, gmail, "reply", "18c0ffee01", "--body", "Yes.")
+        assert code == 0, out
+        assert out["status"] == "held"
+        assert [c for c in gmail["calls"] if c.url.path.startswith("/upload/")] == []
+
     def test_a_held_send_is_a_gmail_draft(self, store, channel, gmail, smtp, task_env, capsys):
         _policy(store, "all")
         code, out = self._run(capsys, gmail, "send", "--to", "dana@example.org",
