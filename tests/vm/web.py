@@ -7,14 +7,13 @@ writes of `/data/db/istota.db` from inside the daemon container. Shared by
 
 from __future__ import annotations
 
-import re
 import secrets
 import shlex
 import time
-from html import unescape
 
 import httpx
 
+from ..support import web_sign_in
 from . import lima
 
 #: `lima.local_mode` publishes nginx on the VM's 127.0.0.1:8080 with the site
@@ -85,15 +84,6 @@ class WebSession:
         self.client.close()
 
 
-def form_fields(page: str, action: str) -> dict[str, str]:
-    form = re.search(r'<form\b[^>]*action="' + re.escape(action) + r'"[^>]*>(.*?)</form>', page, re.S)
-    assert form is not None, f"no form posting to {action}"
-    return {
-        name: unescape(value)
-        for name, value in re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form[1])
-    }
-
-
 def db_read(vm: lima.Vm, sql: str, *args: str) -> str:
     """The first column of the first row, '' for none."""
     argv = " ".join(shlex.quote(str(a)) for a in (sql, *args))
@@ -115,11 +105,8 @@ def sign_in(vm: lima.Vm, web: WebSession) -> None:
         lima.stack_exec(vm, f"istota auth set-password {lima.USER} --password-stdin", stdin_file=path)
     finally:
         vm.run(f"rm -f {path}")
-    page = web.get("/istota/login")
-    assert page.status_code == 200, page.text[:2000]
-    fields = form_fields(page.text, "/istota/login/email")
-    signed_in = web.post("/istota/login/email", data={**fields, "email": EMAIL, "password": password})
-    assert signed_in.status_code == 302, signed_in.text[:2000]
+    signed_in = web_sign_in.sign_in_sync(web, EMAIL, password, ORIGIN)
+    assert web_sign_in.redirected(signed_in), signed_in.text[:2000]
     me = web.get(f"{API}/me")
     assert me.status_code == 200 and me.json()["username"] == lima.USER, me.text[:2000]
     web.password = password

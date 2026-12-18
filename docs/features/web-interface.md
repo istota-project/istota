@@ -64,8 +64,8 @@ The server supports browser approval and a one-use session handoff for mobile pr
 | Route | Contract |
 | --- | --- |
 | `POST /istota/auth/mobile/requests` | Anonymous JSON with `challenge` and `state`, each a canonical base64url 32-byte value. Returns `request_id`, `authorize_path` and `expires_in: 600`. |
-| `GET /istota/auth/mobile/authorize/{request_id}` | Requires a live request. Signs in through the existing login page if necessary, then displays the account and configured installation for explicit approval. |
-| `POST /istota/auth/mobile/authorize/{request_id}` | Requires live authentication and the approval form's CSRF token. Redirects to the fixed `com.cynium.istota.auth://complete` callback with only `request_id`, `code` and `state`. |
+| `GET /istota/auth/mobile/authorize/{request_id}` | Requires a live request. Signs in through the login page if necessary, then serves the approval page, which shows the account and configured installation for explicit approval. |
+| `POST /istota/public/api/mobile-approve` | The approval page's JSON post, `{request}`. Requires live authentication, a matching Origin and the page's CSRF token. Answers `{state: "redirect", redirect}` naming the fixed `com.cynium.istota.auth://complete` callback with only `request_id`, `code` and `state`, and the page goes there. The old form post to the authorize address answers 405. |
 | `POST /istota/auth/mobile/pair` | Anonymous JSON with `pairing`, `challenge` and `state`: a [QR sign-in code](#ios-sign-in-by-qr-code) in place of the browser approval above. Spends the code and returns `{request_id, code, state}` for the exchange. Replay 409, expired or cancelled 410, other invalid proof or a changed credential 400, at most 10 attempts per source per 10 minutes. |
 | `POST /istota/auth/mobile/exchange` | Anonymous form with `request_id`, `code` and `verifier`. Consumes the verifier-bound code, replaces all ambient session fields with a fresh ordinary session, and returns a 303 to `/istota/auth/mobile/complete`. |
 | `GET /istota/api/mobile/session` | Requires the handoff's live signed session. Returns `{request_id, user_id}` so a native client can confirm the exact exchange before enabling its bridge. An ordinary browser session is not a receipt. |
@@ -123,7 +123,7 @@ Settings has a Security card wherever email sign-in is enabled and the user has 
 
 Run `istota doctor --only web.auth` for method source, hostname, mail configuration, identity counts, admin allowlist, proxy IP throttle and session-secret checks. Mail configuration checks do not send a probe. The IP verification budget is inactive while `web.trusted_proxy_hops` is zero. A positive value selects the client address from the forwarded chain; only enable it when the backend cannot be reached around those proxies.
 
-The shipped proxies suppress access logs for `/istota/auth/set-password`; both web launchers disable uvicorn access logs. An outer proxy must do the same or omit query strings, since the token grants access. Authentication pages are not cached and send no referrer. `["none"]` is reserved for the direct `istota serve` loopback launcher without a public reverse proxy; The stack and direct uvicorn refuse it.
+The shipped proxies suppress access logs for `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/`, whose calls carry the same tokens in their query or body; both web launchers disable uvicorn access logs. An outer proxy must do the same or omit query strings, since the token grants access. Authentication pages are not cached and send no referrer. Every signed-out page is a page of the web app and needs JavaScript. `["none"]` is reserved for the direct `istota serve` loopback launcher without a public reverse proxy; The stack and direct uvicorn refuse it.
 
 ## User settings editor
 
@@ -203,7 +203,7 @@ The two secrets are files under `/srv/app/istota/secrets/` (`istota_web_oauth2_c
 
 Restart the stack (`istota-stack down && istota-stack up`). The web app is the stack's `web` service, built into the image with the frontend, and its logs are `istota-stack compose logs -f web`.
 
-The stack's nginx is the only listener, and it already routes `/istota/` and keeps `/istota/auth/set-password` out of its access log. A reverse proxy of your own in front of it (`proxied` ingress) forwards the whole hostname, and needs the same access-log exclusion for `/istota/auth/set-password`, or no query strings in its logs. It should also cap request bodies on `/istota/login/email` and `/istota/auth/` at a few tens of kilobytes, as the stack's nginx does (32k), because those forms are posted without a session. See [Ingress and TLS](../deployment/running-the-stack.md#ingress-and-tls).
+The stack's nginx is the only listener, and it already routes `/istota/` and keeps `/istota/auth/set-password`, `/istota/secret` and `/istota/public/api/` out of its access log. A reverse proxy of your own in front of it (`proxied` ingress) forwards the whole hostname, and needs the same access-log exclusion for those three, or no query strings in its logs: `/istota/public/api/` is where the signed-out pages send their tokens. It should also cap request bodies on `/istota/public/api/` and `/istota/auth/` at a few tens of kilobytes, as the stack's nginx does (32k and 8k, with 128k for `/istota/public/api/credential-link`), because those are posted without a session. See [Ingress and TLS](../deployment/running-the-stack.md#ingress-and-tls).
 
 TLS is required — session cookies are set with `secure=true` and the registered redirect URI must use HTTPS. `direct` ingress gets a certificate from certbot; `proxied` takes it from your proxy.
 
@@ -220,9 +220,9 @@ TLS is required — session cookies are set with `secure=true` and the registere
 
 If the token response doesn't include `user_id` (older NC versions or custom auth backends), istota falls back to fetching identity from the OCS userinfo endpoint with the bearer token before discarding it.
 
-Users not in the config are rejected with a 403 even if they have a valid Nextcloud account.
+Users not in the config are refused even if they have a valid Nextcloud account.
 
-A callback that fails does not 500. A state mismatch or a declined authorization renders a login-shaped error card with a 400, and an unreachable provider a 502; the card never echoes provider- or exception-derived text back to the browser. Logging out is confirmation-gated in the UI — the logout and menu icons sit side by side and are small on a phone, so a mistap used to end the session and send you back through the login screen.
+A callback that fails does not 500. Every failure (a state mismatch, a declined authorization, an unreachable provider, an identity that cannot be confirmed, a user who is not configured) redirects (302) to `/istota/auth/error` with a fixed code in `reason`, and that page says what went wrong and offers to try again. A monitor sees 302 then 200 where it used to see 400, 403 or 502. Nothing derived from the provider or an exception reaches the browser. Logging out is confirmation-gated in the UI — the logout and menu icons sit side by side and are small on a phone, so a mistap used to end the session and send you back through the login screen.
 
 A light/dark theme toggle in the shell header switches the whole UI between themes; the choice persists per browser.
 
@@ -274,15 +274,15 @@ A **Browsers** page lists each live browser instance (user, slot, idle time). It
 
 | Route | Purpose |
 |---|---|
-| `/istota/login` | Enabled login methods, password and email-code forms |
-| `/istota/login/email` | Password sign-in (POST) |
-| `/istota/auth/sign-in-code/request` | Request an emailed sign-in code for this browser (POST) |
-| `/istota/auth/sign-in-code` | Enter the code (GET/POST) |
-| `/istota/auth/reset` | Request a password-reset link (GET/POST) |
-| `/istota/auth/set-password` | Enrolment or reset form (GET/POST) |
-| `/istota/auth/local` | The Mac app's one-use login code, read from the URL fragment (GET/POST; `local_code` only) |
-| `/istota/secret` | A [secret link](../configuration/credentials.md#secret-links)'s form, or its Google connect page; the token in the query is the authority, with no login (GET/POST). A held-mail review link gets the signed-out review page here, which needs JavaScript (GET) |
-| `/istota/public/api/draft-review` | The review page's view of a held draft (GET, `?token=`) and its Send or Discard (POST, JSON); no login, no access log |
+| `/istota/login` | The sign-in page: the enabled login methods, password and email-code forms (GET); `?go=1` starts Nextcloud sign-in |
+| `/istota/auth/sign-in-code` | The page to enter an emailed code (GET) |
+| `/istota/auth/reset` | The page to request a password-reset link (GET) |
+| `/istota/auth/set-password` | The enrolment or reset page for an emailed link (GET) |
+| `/istota/auth/local` | The Mac app's sign-in page, which reads the one-use code from the URL fragment (GET; `local_code` only) |
+| `/istota/auth/error` | Where a failed Nextcloud or Google sign-in ends, with a fixed `reason` code the page words (GET) |
+| `/istota/secret` | A [secret link](../configuration/credentials.md#secret-links)'s page: a credential to enter, a Google account to connect or a held mail to review; the token in the query is the authority, with no login (GET) |
+| `/istota/google/connected` | Where a Google connection started from a link ends (GET) |
+| `/istota/public/api/` | The JSON calls of the pages above, with no login and no access log: `context`, `sign-in`, `sign-in-code/request`, `sign-in-code`, `reset`, `set-password`, `local-sign-in`, `mobile-approve`, `secret-link`, `credential-link`, `google-link`, `draft-review`. A POST needs a matching Origin and the page's CSRF token |
 | `/istota/api/account/password` | Change password and end every session (POST) |
 | `/istota/api/admin/users` | List or create profiles and email identities |
 | `/istota/api/admin/users/{user_id}` | One user's settings (GET, PATCH); remove an email identity (DELETE); action suffixes: invite, reset, disable, logout-all (POST) |

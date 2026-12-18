@@ -115,55 +115,29 @@ class TestRootRedirect:
 
 @_needs_web_deps
 class TestLoginRoute:
-    async def test_login_shows_landing_page(self, client, app):
-        resp = await client.get("/istota/login")
+    async def test_login_page_offers_nextcloud(self, client, app):
+        resp = await client.get("/istota/public/api/context", params={"page": "login"})
         assert resp.status_code == 200
-        assert "Log in with Nextcloud" in resp.text
+        assert resp.json()["methods"] == ["nextcloud"]
 
-    def test_every_auth_card_renderer_omits_the_version(self):
-        """The login, login-error and form pages share one card (ISSUE-569)."""
-        import re
-
-        from istota.webui import app as web_app
-
-        pages = [
-            web_app._render_form_page("Bot", "Headline", "<p>body</p>", ""),
-            web_app._render_login_error_page("Bot", "Headline", "detail", ""),
-            web_app._render_login_page("Bot", "", methods=["nextcloud", "email"]),
-        ]
-        for html in pages:
-            assert "Running" in html
-            assert not re.search(r"\bv?\d+\.\d+\.\d+", html)
-
-    async def test_login_page_shows_logo_and_enabled_method(self, client, app):
+    @pytest.mark.parametrize("page", [
+        "", "login", "sign-in-code", "reset", "set-password", "local",
+        "mobile-approve", "mobile-complete", "error",
+    ])
+    async def test_the_public_shell_is_handed_no_version(self, client, app, page):
+        """ISSUE-569: a signed-out page names no version or commit, since an
+        exact version tells a visitor which advisories apply. The shell
+        (`PublicPage.svelte`) shows only what the context hands it; its
+        footer's wording is the sign-in page's vitest."""
         from istota import __version__
         from istota.build_info import RUNNING_VERSION
 
-        resp = await client.get("/istota/login")
-        # Logo + project link in the footer.
-        assert "/istota/octopus-sigil.webp" in resp.text
-        assert "istota.cynium.com" in resp.text
-        # ISSUE-569: an unauthenticated page names no version or commit, since
-        # an exact version tells a visitor which advisories apply.
+        resp = await client.get("/istota/public/api/context", params={"page": page})
+        assert resp.status_code == 200
         assert __version__ not in resp.text
         assert RUNNING_VERSION not in resp.text
-        # This deployment enables only Nextcloud.
-        assert "Coming soon" not in resp.text
-        assert 'name="password"' not in resp.text
-        assert 'href="/istota/login?go=1"' in resp.text
-        assert resp.text.count('href="/istota/login?go=1"') == 1
-
-    async def test_login_page_escapes_bot_name(self, client, app):
-        import istota.webui.app as mod
-
-        original = mod._config.bot_name
-        mod._config.bot_name = '<script>alert(1)</script>'
-        try:
-            resp = await client.get("/istota/login")
-        finally:
-            mod._config.bot_name = original
-        assert "<script>alert(1)</script>" not in resp.text
-        assert "&lt;script&gt;" in resp.text
+        assert not re.search(r"\bv?\d+\.\d+\.\d+", resp.text)
+        assert resp.json()["mark"] is None
 
     async def test_login_with_go_redirects_to_oidc(self, client, app):
         import istota.webui.app as mod
@@ -177,122 +151,64 @@ class TestLoginRoute:
         mod._oauth.nextcloud.authorize_redirect.assert_called_once()
 
 
-# Runs the auth card's inline script under node against a stub DOM, one tap per
-# case, and reports whether the focused field was blurred or the tap cancelled.
-_KEYBOARD_DISMISS_HARNESS = r'''
-const source = process.argv[1];
-const cases = JSON.parse(process.argv[2]);
-const results = {};
-for (const c of cases) {
-  const handlers = {};
-  let blurred = false;
-  function el(tag, ancestors = [], control = null, type = 'text') {
-    return {
-      tagName: tag, type, isContentEditable: false,
-      blur() { if (document.activeElement === this) { blurred = true; document.activeElement = body; } },
-      closest(sel) {
-        const tags = sel.split(',').map(s => s.trim().replace(/\[.*\]$/, '').toUpperCase());
-        for (const t of [tag, ...ancestors]) if (tags.includes(t)) return {tagName: t, control};
-        return null;
-      },
-    };
-  }
-  const body = el('BODY');
-  const field = el('INPUT');
-  const targets = {
-    blank: el('DIV', ['MAIN']), card: el('P', ['MAIN']), other_field: el('INPUT'),
-    label: el('LABEL', [], el('INPUT')), tab_label: el('LABEL', [], el('INPUT', [], null, 'radio')),
-    link: el('A', ['P']), button_icon: el('SVG', ['BUTTON', 'FORM']), button: el('BUTTON', ['FORM']),
-  };
-  const window = {
-    matchMedia: q => ({matches: q === '(pointer: coarse)' && c.coarse}),
-    addEventListener: (type, fn) => { (handlers[type] ||= []).push(fn); },
-  };
-  const document = {activeElement: c.focused ? field : body};
-  new Function('window', 'document', source)(window, document);
-  let cancelled = false;
-  const fire = (type, x, y) => (handlers[type] || []).forEach(fn => fn({
-    type, target: targets[c.target], clientX: x, clientY: y,
-    preventDefault() { cancelled = true; },
-  }));
-  fire('pointerdown', 100, 100);
-  fire('pointerup', 100, 100 + (c.moved || 0));
-  results[c.name] = {blurred, cancelled};
-}
-console.log(JSON.stringify(results));
-'''
-
-
 @_needs_web_deps
-class TestAuthCardKeyboardDismiss:
-    """ISSUE-582: a tap off a field on an auth page puts the iOS keyboard away."""
+class TestNoServerRenderedPage:
+    """Every page is the web app's (the signed-out pages spec, stage 8). The one
+    `HTMLResponse` left is `public_api.shell_response`, which serves a route's
+    prerendered document; `webui/app.py` builds no HTML page of its own."""
 
-    def _run(self, cases):
-        import shutil
-        import subprocess
-
+    def test_the_app_module_builds_no_html_page(self):
         from istota.webui import app as web_app
+        from tests.support.drift import source_of
 
-        node = shutil.which("node")
-        if not node:
-            pytest.skip("node is needed to execute the auth card's inline script")
-        result = subprocess.run(
-            [node, "-e", _KEYBOARD_DISMISS_HARNESS,
-             web_app._LOGIN_PAGE_KEYBOARD_SCRIPT, json.dumps(cases)],
-            capture_output=True, text=True, check=True,
-        )
-        return json.loads(result.stdout)
+        source = source_of(web_app)
+        assert "<!doctype" not in source.lower()
+        assert "<html" not in source.lower()
+        assert "HTMLResponse" not in source
 
-    def test_every_auth_card_carries_the_dismiss_script(self):
-        from istota.webui import app as web_app
+    def test_the_shell_helper_is_the_one_html_response(self):
+        from istota.webui import public_api
+        from tests.support.drift import source_of
 
-        pages = [
-            web_app._render_form_page("Bot", "Check your email", "<p>body</p>", ""),
-            web_app._render_login_error_page("Bot", "Headline", "detail", ""),
-            web_app._render_login_page("Bot", "", methods=["email"]),
-        ]
-        for html in pages:
-            assert web_app._LOGIN_PAGE_KEYBOARD_SCRIPT in html
+        source = source_of(public_api)
+        assert source.count("HTMLResponse(") == 1
+        assert "HTMLResponse(" in source_of(public_api.shell_response)
+        assert "<!doctype" not in source.lower()
 
-    def test_a_tap_on_blank_space_blurs_the_focused_field(self):
-        results = self._run([
-            {"name": "blank", "target": "blank", "focused": True, "coarse": True},
-            {"name": "card", "target": "card", "focused": True, "coarse": True},
-        ])
-        assert results["blank"]["blurred"] is True
-        assert results["card"]["blurred"] is True
+    async def test_no_build_is_plain_text_with_the_signed_out_headers(
+            self, client, app, tmp_path, monkeypatch):
+        from istota import __version__
+        from istota.build_info import RUNNING_VERSION
+        import istota.webui.app as mod
+        from istota.webui import public_api
 
-    def test_a_tab_label_is_not_a_field_and_still_blurs(self):
-        # The Password / Email code tabs label radios, so they move no text focus.
-        results = self._run([
-            {"name": "tab", "target": "tab_label", "focused": True, "coarse": True},
-        ])
-        assert results["tab"]["blurred"] is True
+        monkeypatch.setattr(mod, "_STATIC_DIR", tmp_path / "missing")
+        resp = await client.get("/istota/login")
+        assert resp.status_code == 503
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert "build the web app" in resp.text
+        assert __version__ not in resp.text and RUNNING_VERSION not in resp.text
+        for name, value in public_api.HEADERS.items():
+            assert resp.headers[name] == value
 
-    def test_the_first_tap_on_submit_is_left_to_submit(self):
-        # ISSUE-204: a focus change before the click arrives can make it miss.
-        results = self._run([
-            {"name": "button", "target": "button", "focused": True, "coarse": True},
-            {"name": "icon", "target": "button_icon", "focused": True, "coarse": True},
-            {"name": "link", "target": "link", "focused": True, "coarse": True},
-        ])
-        for name in ("button", "icon", "link"):
-            assert results[name] == {"blurred": False, "cancelled": False}
 
-    def test_fields_labels_and_drags_keep_the_keyboard(self):
-        results = self._run([
-            {"name": "other_field", "target": "other_field", "focused": True, "coarse": True},
-            {"name": "label", "target": "label", "focused": True, "coarse": True},
-            {"name": "drag", "target": "blank", "focused": True, "coarse": True, "moved": 40},
-            {"name": "fine_pointer", "target": "blank", "focused": True, "coarse": False},
-            {"name": "nothing_focused", "target": "blank", "focused": False, "coarse": True},
-        ])
-        for name, outcome in results.items():
-            assert outcome["blurred"] is False, name
+ERROR_PAGE = "/istota/auth/error?reason="
+
+
+async def _refused_to(client, resp, reason):
+    """A callback failure: a 302 to the signed-out error page with ``reason``, and no session."""
+    assert resp.status_code == 302
+    assert resp.headers["location"] == ERROR_PAGE + reason
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert (await client.get("/istota/api/me")).status_code == 401
 
 
 @_needs_web_deps
 class TestCallbackRoute:
+    """Every failure ends on the signed-out error page (`routes/(public)/auth/error`)
+    with a fixed code, so a monitor sees 302 then 200 where it saw 400, 403 or 502."""
+
     async def test_callback_valid_user_sets_session(self, client, app):
         import istota.webui.app as mod
 
@@ -304,8 +220,9 @@ class TestCallbackRoute:
         assert resp.status_code == 302
         assert resp.headers["location"] == "/istota/"
         assert any("istota_session" in c for c in resp.headers.get_list("set-cookie"))
+        assert (await client.get("/istota/api/me")).status_code == 200
 
-    async def test_callback_unknown_user_returns_403(self, client, app):
+    async def test_callback_unknown_user_is_sent_to_the_error_page(self, client, app):
         import istota.webui.app as mod
 
         mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={
@@ -313,7 +230,8 @@ class TestCallbackRoute:
         })
 
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 403
+        await _refused_to(client, resp, "user_not_configured")
+        assert "unknown_person" not in resp.headers["location"]
 
     async def test_callback_falls_back_to_ocs_userinfo(self, client, app, monkeypatch):
         """When NC's OAuth2 token response omits ``user_id`` (older NC or
@@ -329,9 +247,25 @@ class TestCallbackRoute:
 
         resp = await client.get("/istota/callback", follow_redirects=False)
         assert resp.status_code == 302
+        assert resp.headers["location"] == "/istota/"
         mod._nc_oauth2_userinfo.assert_called_once()
 
-    async def test_callback_state_mismatch_returns_400_not_500(self, client, app):
+    async def test_callback_userinfo_failure_is_sent_to_the_error_page(
+        self, client, app, monkeypatch, caplog,
+    ):
+        """The plain-text "identity verification failed" (502) became a code."""
+        import istota.webui.app as mod
+
+        mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"access_token": "abc"})
+        monkeypatch.setattr(mod, "_nc_oauth2_userinfo", AsyncMock(
+            side_effect=RuntimeError("upstream said <script>x</script>")))
+
+        with caplog.at_level("WARNING", logger="istota.webui.app"):
+            resp = await client.get("/istota/callback", follow_redirects=False)
+        await _refused_to(client, resp, "identity_unverified")
+        assert "OAuth2 userinfo fetch failed" in caplog.text
+
+    async def test_callback_state_mismatch_is_sent_to_the_error_page(self, client, app, caplog):
         """A failed state check is a recoverable client-side condition, not a
         server fault.
 
@@ -340,7 +274,7 @@ class TestCallbackRoute:
         bookmarked or re-submitted callback URL, or an embedded WebView handing
         the authorize hop to the system browser (a separate cookie jar). Left
         unhandled it surfaces as a bare 500 with a traceback, which says
-        nothing about how to recover.
+        nothing about how to recover; the error page offers a sign-in again.
         """
         import istota.webui.app as mod
         from authlib.integrations.base_client.errors import MismatchingStateError
@@ -349,12 +283,12 @@ class TestCallbackRoute:
             side_effect=MismatchingStateError()
         )
 
-        resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 400
-        # The user must be told how to get out of it.
-        assert "/istota/login" in resp.text
+        with caplog.at_level("WARNING", logger="istota.webui.app"):
+            resp = await client.get("/istota/callback", follow_redirects=False)
+        await _refused_to(client, resp, "sign_in_expired")
+        assert "OAuth2 callback state mismatch" in caplog.text
 
-    async def test_callback_provider_error_returns_400(self, client, app):
+    async def test_callback_provider_error_is_sent_to_the_error_page(self, client, app):
         """The provider declining (e.g. the user cancels consent) comes back as
         an OAuthError too, and is equally not a server fault."""
         import istota.webui.app as mod
@@ -365,12 +299,11 @@ class TestCallbackRoute:
         )
 
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 400
+        await _refused_to(client, resp, "sign_in_declined")
 
-    async def test_callback_token_exchange_failure_returns_502(self, client, app):
-        """A token-endpoint failure is an upstream problem, so it must stay
-        distinguishable from the 400s above rather than collapsing into one
-        generic error — 502 matches what the userinfo fallback already returns."""
+    async def test_callback_token_exchange_failure_is_sent_to_the_error_page(self, client, app):
+        """A token-endpoint failure is an upstream problem, so it keeps a code of
+        its own rather than collapsing into the declined one."""
         import istota.webui.app as mod
 
         mod._oauth.nextcloud.authorize_access_token = AsyncMock(
@@ -378,11 +311,11 @@ class TestCallbackRoute:
         )
 
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 502
+        await _refused_to(client, resp, "sign_in_unavailable")
 
     async def test_callback_failure_does_not_leak_exception_text(self, client, app):
-        """Whatever the provider put in the error, it is attacker-influenceable
-        and reflected into a browser response, so it must not be echoed."""
+        """Whatever the provider put in the error, it is attacker-influenceable,
+        so neither the address nor the body carries it."""
         import istota.webui.app as mod
         from authlib.integrations.base_client.errors import OAuthError
 
@@ -391,10 +324,15 @@ class TestCallbackRoute:
         )
 
         resp = await client.get("/istota/callback", follow_redirects=False)
-        assert resp.status_code == 400
-        # Not `"<script>" not in ...`: the page carries its own inline theme
-        # script, so only the payload itself is evidence of reflection.
+        await _refused_to(client, resp, "sign_in_declined")
+        assert "alert(1)" not in resp.headers["location"]
         assert "alert(1)" not in resp.text
+
+    async def test_the_old_card_renderer_is_gone(self):
+        from istota.webui import app as web_app
+
+        assert not hasattr(web_app, "_render_login_error_page")
+        assert not hasattr(web_app, "_render_form_page")
 
 
 @_needs_web_deps

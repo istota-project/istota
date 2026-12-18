@@ -10,12 +10,17 @@
    * `title` is the heading and, with the bot's name, the tab's title, so a
    * page that changes state changes both. `lead` is a line of body text under
    * the heading, for what the reader needs before the content.
+   *
+   * `sheet` is the iOS app's sign-in sheet, which the server knows and the page
+   * cannot (the context's `sheet`): the sheet has chrome of its own showing the
+   * host, so the page drops its footer and locks the viewport.
    */
   import type { Snippet } from 'svelte';
   import { base } from '$app/paths';
   import { Sun, Moon } from '@lucide/svelte';
   import { IconButton, PageHeader } from '@minot/ui';
   import { theme, toggleTheme } from '$lib/stores/theme';
+  import { lockViewportZoom } from '$lib/zoomPin';
 
   interface Props {
     botName: string;
@@ -25,16 +30,30 @@
     lead?: string;
     children: Snippet;
     footer?: Snippet;
+    sheet?: boolean;
   }
 
-  let { botName, mark = null, title, description, lead, children, footer }: Props = $props();
+  let {
+    botName,
+    mark = null,
+    title,
+    description,
+    lead,
+    children,
+    footer,
+    sheet = false,
+  }: Props = $props();
+
+  $effect(() => {
+    if (sheet) return lockViewportZoom();
+  });
 </script>
 
 <svelte:head>
   <title>{title} · {botName}</title>
 </svelte:head>
 
-<div class="public-page">
+<div class="public-page" class:sheet>
   <header class="public-head">
     <span class="public-bot">
       {#if mark}
@@ -68,7 +87,7 @@
     {@render children()}
   </div>
 
-  {#if footer}
+  {#if footer && !sheet}
     <footer class="public-footer caption">{@render footer()}</footer>
   {/if}
 </div>
@@ -87,6 +106,12 @@
     --page-header-gap: 0;
     margin-inline: auto;
     padding: var(--space-6) var(--space-4) max(var(--space-8), var(--safe-bottom));
+  }
+
+  /* The sheet's engine may ignore the viewport lock; this still stops
+     double-tap zoom there. */
+  .public-page.sheet {
+    touch-action: manipulation;
   }
 
   .public-head {

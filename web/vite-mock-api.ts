@@ -7740,6 +7740,300 @@ const draftReviewHandler: MockHandler = ({ url, method, body }) => {
   return { state, ...common };
 };
 
+// ---- The credential link (`routes/(public)/secret`) -----------------------
+// Open `/istota/secret?token=mock-cred-new` (asks for a username, with the
+// caution a link not asked for cleanly carries), `mock-cred-existing` (an
+// update that keeps the stored username) or `mock-cred-other` (another
+// account's). A password with a space at either end is refused, as the store
+// refuses it; the fifth refusal closes the link. A save or cancel spends the
+// link for the life of the dev server. `mock-cred-gone` is the dead link.
+const MOCK_CREDENTIAL_LINKS: Record<string, Record<string, unknown>> = {
+  'mock-cred-new': {
+    credential: {
+      name: 'acme_portal',
+      hosts: ['portal.acme.example'],
+      existing: false,
+      asks_username: true,
+      username_set: false,
+      display_name: 'Alex',
+    },
+    caution:
+      'This link was requested partway through other work. Only continue if you asked to give me a password.',
+  },
+  'mock-cred-existing': {
+    credential: {
+      name: 'router_admin',
+      hosts: ['router.home.example', 'router.example'],
+      existing: true,
+      asks_username: true,
+      username_set: true,
+      display_name: 'Alex',
+    },
+    caution: null,
+  },
+  'mock-cred-other': { other_account: true },
+};
+const mockCredentialSpent = new Set<string>();
+const mockCredentialFailures = new Map<string, number>();
+
+/** What a secret link's address is: the lookup the page at `/istota/secret` asks first. */
+const secretLinkHandler: MockHandler = ({ url, method }) => {
+  if (!url.startsWith('/istota/public/api/secret-link') || method !== 'GET') return undefined;
+  const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+  const common = { bot_name: 'Istota', mark: null, csrf: 'mock-csrf' };
+  if (MOCK_CREDENTIAL_LINKS[token] && !mockCredentialSpent.has(token))
+    return { state: 'live', intent: 'credential', ...common };
+  if (MOCK_DRAFT_REVIEWS[token] && !mockDraftReviewAnswers.has(token))
+    return { state: 'live', intent: 'draft_review', ...common };
+  if (MOCK_GOOGLE_LINKS[token] && !mockGoogleSpent.has(token))
+    return { state: 'live', intent: 'google_connect', ...common };
+  return { __status: 404, state: 'dead', ...common };
+};
+
+// ---- The Google connect link (`routes/(public)/secret`) --------------------
+// Open `/istota/secret?token=mock-google` (two services, with the caution a
+// link not asked for cleanly carries), `mock-google-none` (no services
+// selected), `mock-google-unset` (Google not set up here), `mock-google-down`
+// (Google unreachable on Continue) or `mock-google-other` (another account's).
+// Continue on `mock-google` answers the dev server's own connected page, since
+// the mock has no Google; a continue or a cancel spends the link. The pages a
+// callback ends on are `/istota/google/connected` and
+// `/istota/auth/error?reason=google_not_connected` (or `google_unavailable`).
+const MOCK_GOOGLE_SERVICES = [
+  { label: 'Drive', level: 'Read-only' },
+  { label: 'Gmail', level: 'Read and write' },
+];
+const MOCK_GOOGLE_LINKS: Record<string, Record<string, unknown>> = {
+  'mock-google': {
+    caution:
+      'This link was requested partway through other work. Only continue if you want to connect your own Google account.',
+  },
+  'mock-google-none': { no_services: true },
+  'mock-google-unset': { unavailable: true },
+  'mock-google-down': { unreachable: true, caution: null },
+  'mock-google-other': { other_account: true },
+};
+const mockGoogleSpent = new Set<string>();
+
+const googleLinkHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/google-link')) return undefined;
+  const common = { bot_name: 'Istota' };
+  if (method === 'GET') {
+    const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+    const link = MOCK_GOOGLE_LINKS[token];
+    const view = { ...common, mark: null, csrf: 'mock-csrf' };
+    if (!link || mockGoogleSpent.has(token)) return { __status: 400, state: 'dead', ...view };
+    if (link.other_account) return { __status: 403, state: 'other_account', ...view };
+    if (link.unavailable) return { __status: 503, state: 'unavailable', ...view };
+    if (link.no_services) return { state: 'no_services', ...view };
+    return {
+      state: 'pending',
+      ...view,
+      google: { account: 'Alex', services: MOCK_GOOGLE_SERVICES },
+      expires: '11:14 UTC',
+      caution: link.caution ?? null,
+    };
+  }
+  if (method !== 'POST') return undefined;
+  const { token, action } = (body ?? {}) as Record<string, string>;
+  const link = MOCK_GOOGLE_LINKS[token];
+  if (!link || mockGoogleSpent.has(token)) return { __status: 400, state: 'dead', ...common };
+  if (link.other_account) return { __status: 403, state: 'other_account', ...common };
+  if (action === 'cancel') {
+    mockGoogleSpent.add(token);
+    return { state: 'cancelled', ...common };
+  }
+  if (link.unavailable) return { __status: 503, state: 'unavailable', ...common };
+  if (link.no_services) return { __status: 400, state: 'no_services', ...common };
+  if (link.unreachable) return { __status: 502, state: 'google_unreachable', ...common };
+  mockGoogleSpent.add(token);
+  return { state: 'redirect', ...common, redirect: '/istota/google/connected' };
+};
+
+const MOCK_SIGN_IN_PAGES: Record<string, Record<string, unknown>> = {
+  login: { csrf: 'mock-csrf', code_csrf: 'mock-code-csrf', next: null },
+  'sign-in-code': { csrf: 'mock-csrf' },
+  reset: { csrf: 'mock-csrf' },
+  'set-password': { csrf: 'mock-csrf' },
+  local: { csrf: 'mock-csrf' },
+  'mobile-approve': { csrf: 'mock-csrf', sheet: true },
+  'mobile-complete': { sheet: true },
+};
+
+const publicContextHandler: MockHandler = ({ url, method }) => {
+  if (!url.startsWith('/istota/public/api/context') || method !== 'GET') return undefined;
+  const signInPage = new URL(url, 'http://mock').searchParams.get('page') ?? '';
+  return {
+    state: 'ok',
+    bot_name: 'Istota',
+    mark: null,
+    methods: ['nextcloud', 'email'],
+    sheet: false,
+    ...(MOCK_SIGN_IN_PAGES[signInPage] ?? {}),
+  };
+};
+
+// The sign-in pages (`/istota/login`, `/istota/auth/sign-in-code`,
+// `/istota/auth/reset`). Each refusal is reached by what is typed: the
+// password `wrong` is refused, the address `throttled@example.com` is
+// throttled and `nobody` is no address; the code `000000` is wrong and
+// `111111` dead. Anything else signs in, landing on the dashboard. The
+// Mac app's page (`/istota/auth/local#<code>`) is refused the code `used`.
+// The Nextcloud button's `/istota/login?go=1` is the real server's alone.
+const signInHandler: MockHandler = ({ url, method, body }) => {
+  if (method !== 'POST') return undefined;
+  const common = { bot_name: 'Istota' };
+  const fields = (body ?? {}) as Record<string, string>;
+  if (url === '/istota/public/api/sign-in') {
+    if (fields.password === 'wrong') return { __status: 400, state: 'failed', ...common };
+    return { state: 'redirect', ...common, redirect: '/istota/' };
+  }
+  if (url === '/istota/public/api/sign-in-code/request') {
+    if (!fields.email?.includes('@')) return { __status: 400, state: 'invalid_email', ...common };
+    if (fields.email === 'throttled@example.com') {
+      return { __status: 429, state: 'throttled', ...common };
+    }
+    return { state: 'sent', ...common };
+  }
+  if (url === '/istota/public/api/sign-in-code') {
+    const code = (fields.code ?? '').replace(/[\s-]/g, '');
+    if (code === '000000') return { __status: 400, state: 'bad', ...common };
+    if (code === '111111') return { __status: 400, state: 'dead', ...common };
+    return { state: 'redirect', ...common, redirect: '/istota/' };
+  }
+  if (url === '/istota/public/api/reset') return { state: 'sent', ...common };
+  if (url === '/istota/public/api/local-sign-in') {
+    if (fields.code === 'used') return { __status: 400, state: 'dead', ...common };
+    return { state: 'redirect', ...common, redirect: '/istota/' };
+  }
+  return undefined;
+};
+
+// The emailed set-password link (`/istota/auth/set-password?token=`):
+// `mock-enrol` sets a first password and `mock-reset` resets one; any other
+// token, or one already used, is dead. Two different passwords are a
+// mismatch and one under 8 characters is refused by the policy.
+const MOCK_SET_PASSWORD_LINKS: Record<string, 'enrol' | 'reset'> = {
+  'mock-enrol': 'enrol',
+  'mock-reset': 'reset',
+};
+const mockSetPasswordSpent = new Set<string>();
+
+const setPasswordHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/set-password')) return undefined;
+  const common = { bot_name: 'Istota' };
+  if (method === 'GET') {
+    const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+    const purpose = MOCK_SET_PASSWORD_LINKS[token];
+    if (!purpose || mockSetPasswordSpent.has(token)) {
+      return { __status: 400, state: 'dead', ...common };
+    }
+    return { state: 'pending', ...common, purpose };
+  }
+  if (method !== 'POST') return undefined;
+  const fields = (body ?? {}) as Record<string, string>;
+  if (!MOCK_SET_PASSWORD_LINKS[fields.token] || mockSetPasswordSpent.has(fields.token)) {
+    return { __status: 400, state: 'dead', ...common };
+  }
+  if (fields.password !== fields.confirm_password) {
+    return { __status: 400, state: 'mismatch', ...common };
+  }
+  if ((fields.password ?? '').length < 8) {
+    return {
+      __status: 400,
+      state: 'weak',
+      ...common,
+      message: 'Password must be at least 8 characters',
+    };
+  }
+  mockSetPasswordSpent.add(fields.token);
+  return { state: 'redirect', ...common, redirect: '/istota/' };
+};
+
+// The iOS app's approve page (`/istota/auth/mobile/authorize/<id>`): `mock-request`
+// approves once, after which it reads `used`; `mock-used`, `mock-lapsed`,
+// `mock-signed-out` and `mock-unavailable` show those states, and any other id
+// is `dead`. Connect answers the app's callback, which a desktop browser cannot
+// open; the page then says to return to the app. `/istota/auth/mobile/complete`
+// is the exchange's landing.
+const MOCK_MOBILE_REFUSALS: Record<string, [number, string]> = {
+  'mock-used': [409, 'used'],
+  'mock-lapsed': [410, 'lapsed'],
+  'mock-signed-out': [401, 'signed_out'],
+  'mock-unavailable': [503, 'unavailable'],
+};
+const mockMobileApproved = new Set<string>();
+
+const mobileApproveHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/mobile-approve')) return undefined;
+  const common = { bot_name: 'Istota' };
+  const request =
+    method === 'GET'
+      ? (new URL(url, 'http://mock').searchParams.get('request') ?? '')
+      : ((body ?? {}) as Record<string, string>).request;
+  const refusal = MOCK_MOBILE_REFUSALS[request];
+  if (refusal) return { __status: refusal[0], state: refusal[1], ...common };
+  if (request !== 'mock-request') return { __status: 400, state: 'dead', ...common };
+  if (mockMobileApproved.has(request)) return { __status: 409, state: 'used', ...common };
+  if (method === 'GET') {
+    return {
+      state: 'pending',
+      ...common,
+      account: { display_name: 'Alex Rivera', username: 'alex' },
+      installation: 'https://istota.example.com/istota/',
+    };
+  }
+  if (method !== 'POST') return undefined;
+  mockMobileApproved.add(request);
+  return {
+    state: 'redirect',
+    ...common,
+    redirect: `com.cynium.istota.auth://complete?request_id=${request}&code=mock-code&state=mock-state`,
+  };
+};
+
+const credentialLinkHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/credential-link')) return undefined;
+  const common = { bot_name: 'Istota' };
+  if (method === 'GET') {
+    const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+    const link = MOCK_CREDENTIAL_LINKS[token];
+    const view = { ...common, mark: null, csrf: 'mock-csrf' };
+    if (!link || mockCredentialSpent.has(token)) return { __status: 400, state: 'dead', ...view };
+    if (link.other_account) return { __status: 403, state: 'other_account', ...view };
+    return { state: 'pending', ...view, ...link, expires: '11:14 UTC' };
+  }
+  if (method !== 'POST') return undefined;
+  const { token, action, value } = (body ?? {}) as Record<string, string>;
+  const link = MOCK_CREDENTIAL_LINKS[token];
+  if (!link || mockCredentialSpent.has(token)) return { __status: 400, state: 'dead', ...common };
+  if (link.other_account) return { __status: 403, state: 'other_account', ...common };
+  if (action === 'cancel') {
+    mockCredentialSpent.add(token);
+    return { state: 'cancelled', ...common };
+  }
+  if (!value || value !== value.trim()) {
+    const failures = (mockCredentialFailures.get(token) ?? 0) + 1;
+    mockCredentialFailures.set(token, failures);
+    if (failures >= 5) {
+      mockCredentialSpent.add(token);
+      return { __status: 400, state: 'closed', ...common };
+    }
+    return {
+      __status: 400,
+      state: 'retry',
+      ...common,
+      field: 'value',
+      message: value
+        ? 'The password cannot start or end with whitespace.'
+        : 'The password is required.',
+      tries_left: 5 - failures,
+    };
+  }
+  mockCredentialSpent.add(token);
+  return { state: 'stored', ...common };
+};
+
 const setupHandler: MockHandler = ({ url, method, body }) => {
   if (!url.startsWith('/istota/api/setup/')) return undefined;
   const route = url.slice('/istota/api/setup'.length).split('?')[0];
@@ -10204,6 +10498,13 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
 const handlers: MockHandler[] = [
   setupHandler,
   draftReviewHandler,
+  secretLinkHandler,
+  credentialLinkHandler,
+  googleLinkHandler,
+  publicContextHandler,
+  signInHandler,
+  setPasswordHandler,
+  mobileApproveHandler,
   workspaceHandler,
   searchHandler,
   ({ url, method, body }) => mockWalletRoutes(url, method, body),

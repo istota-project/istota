@@ -21,12 +21,13 @@ rendered without the app's shell. It has two server halves, both here:
   only through `read_json`: ``application/json`` (a cross-site form cannot send
   it without a preflight, which nothing answers), from the page's own origin
   (the app's `_verify_origin`), carrying in `CSRF_HEADER` the token the page's
-  GET handed out with the session cookie, under `BODY_LIMIT`, with exactly the
-  string fields the route names.
+  GET handed out with the session cookie, under `BODY_LIMIT` (or the route's
+  own limit), with exactly the string fields the route names.
 
 nginx's location for `PREFIX` keeps no access log, since a GET carries a token
-in its query, and caps a body at twice `BODY_LIMIT`. The web half of the
-convention is ``web/src/lib/publicApi.ts``.
+in its query, and caps a body at twice `BODY_LIMIT`; a route with a limit of its
+own has an exact location with twice that. The web half of the convention is
+``web/src/lib/publicApi.ts``.
 """
 
 from __future__ import annotations
@@ -82,13 +83,15 @@ def shell_response(static_dir: Path, page: str) -> HTMLResponse | None:
 
 async def read_json(
     request: Request, *, fields: frozenset[str], verify_origin: Callable[[Request], None],
-    verify_csrf: Callable[[Request, str], bool],
+    verify_csrf: Callable[[Request, str], bool], limit: int = BODY_LIMIT,
 ) -> dict[str, str]:
     """The POST body as exactly ``fields``, each a string, or `Refusal`.
 
     The content type, the origin and the CSRF token are checked before a byte
     is read. ``verify_origin`` is the app's own check, and anything it raises
     refuses; ``verify_csrf`` is handed the request and `CSRF_HEADER`'s value.
+    ``limit`` is `BODY_LIMIT` unless the route carries a credential value,
+    whose nginx location then needs a cap of its own.
     """
     content_types = request.headers.getlist("content-type")
     if len(content_types) != 1 or content_types[0].strip().lower() not in _JSON_TYPES:
@@ -100,7 +103,7 @@ async def read_json(
     if not verify_csrf(request, request.headers.get(CSRF_HEADER, "")):
         raise Refusal(403, "expired")
     try:
-        raw = await read_bounded_body(request, BODY_LIMIT, require_length=False)
+        raw = await read_bounded_body(request, limit, require_length=False)
     except BodyError as exc:
         raise Refusal(413 if exc.status == 413 else 400, "invalid_request") from None
     try:

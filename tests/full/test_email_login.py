@@ -2,28 +2,20 @@
 
 from __future__ import annotations
 
-from html import unescape
 import re
 import secrets
 import subprocess
 import time
+import tomllib
 
 import httpx
 import pytest
 
 from testbed.services import mail
 from testbed.stack import CONTAINER_CONFIG
+from tests.support import web_sign_in as page
 
 pytestmark = pytest.mark.full
-
-
-def _form_fields(page: str, action: str) -> dict[str, str]:
-    form = re.search(r'<form\b[^>]*action="' + re.escape(action) + r'"[^>]*>(.*?)</form>', page, re.S)
-    assert form is not None, f"Missing form: {action}"
-    return {
-        name: unescape(value)
-        for name, value in re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form[1])
-    }
 
 
 def _delivered_code(service, since: int, recipient: str) -> str:
@@ -55,64 +47,51 @@ def test_delivered_sign_in_code_and_password_login(stack):
 
     port = stack.published_port("nginx", 80)
     origin = f"http://127.0.0.1:{port}"
+    # The pages post with the site's own origin, which `_verify_origin` checks.
+    site = "http://" + tomllib.loads(stack.exec(["cat", CONTAINER_CONFIG]).stdout)["site"]["hostname"]
     service = stack.service("mail")
     with service.session(mail.EXTERNAL_ADDRESS) as inbox:
         since = max(inbox.uids(), default=0)
 
     try:
         with httpx.Client(base_url=origin, timeout=30, trust_env=False) as browser:
-            page = browser.get("/istota/login")
-            assert page.status_code == 200
-            assert "Log in with Nextcloud" in page.text
-            password_form = _form_fields(page.text, "/istota/login/email")
-            assert "csrf_token" in password_form
-            assert 'type="password"' in page.text
-            request_form = _form_fields(page.text, "/istota/auth/sign-in-code/request")
-            requested = browser.post("/istota/auth/sign-in-code/request", data={**request_form, "email": address})
-            assert requested.status_code == 200
-            assert 'autocomplete="one-time-code"' in requested.text
+            context = browser.get(page.CONTEXT, params={"page": "login"})
+            assert context.status_code == 200
+            assert {"nextcloud", "email"} <= set(context.json()["methods"])
+            requested = page.request_code_sync(browser, address, site)
+            assert requested.status_code == 200 and requested.json()["state"] == "sent"
+            assert browser.get("/istota/auth/sign-in-code").status_code == 200
             assert browser.get("/istota/api/me").status_code == 401
             code = _delivered_code(service, since, address)
 
             # The code is bound to the browser that asked: another client that
             # started its own request cannot spend it.
             with httpx.Client(base_url=origin, timeout=30, trust_env=False) as other:
-                other_page = other.get("/istota/login")
-                other_form = _form_fields(other_page.text, "/istota/auth/sign-in-code/request")
-                other_request = other.post("/istota/auth/sign-in-code/request",
-                                           data={**other_form, "email": "someone-else@ext.test"})
-                stolen = other.post("/istota/auth/sign-in-code", data={
-                    **_form_fields(other_request.text, "/istota/auth/sign-in-code"), "code": code,
-                })
+                assert page.request_code_sync(other, "someone-else@ext.test", site).json()["state"] == "sent"
+                stolen = page.enter_code_sync(other, code, site)
                 assert stolen.status_code == 400
                 assert other.get("/istota/api/me").status_code == 401
 
-            fields = _form_fields(requested.text, "/istota/auth/sign-in-code")
-            signed_in = browser.post("/istota/auth/sign-in-code", data={**fields, "code": code})
-            assert signed_in.status_code == 302
+            signed_in = page.enter_code_sync(browser, code, site)
+            assert page.redirected(signed_in), signed_in.text
             me = browser.get("/istota/api/me")
             assert me.status_code == 200
             assert me.json()["username"] == user_id
             assert me.json()["auth"] == {"method": "email", "email": address, "can_change_password": False,
                                          "can_set_password": True}
-            replayed = browser.post("/istota/auth/sign-in-code", data={**fields, "code": code})
+            replayed = page.enter_code_sync(browser, code, site)
             assert replayed.status_code in (400, 403)
 
         # Operator recovery: the CLI prints a code for the user's own pending
         # request, which still works only in the browser that made it.
         with httpx.Client(base_url=origin, timeout=30, trust_env=False) as browser:
-            page = browser.get("/istota/login")
-            requested = browser.post("/istota/auth/sign-in-code/request", data={
-                **_form_fields(page.text, "/istota/auth/sign-in-code/request"), "email": address,
-            })
+            requested = page.request_code_sync(browser, address, site)
             assert requested.status_code == 200
             printed = stack.exec(command + ["sign-in-code", user_id])
             assert printed.returncode == 0, printed.stderr
             code = re.search(r"code=(\d{6})", printed.stdout)[1]
-            signed_in = browser.post("/istota/auth/sign-in-code", data={
-                **_form_fields(requested.text, "/istota/auth/sign-in-code"), "code": code,
-            })
-            assert signed_in.status_code == 302
+            signed_in = page.enter_code_sync(browser, code, site)
+            assert page.redirected(signed_in), signed_in.text
             assert browser.get("/istota/api/me").status_code == 200
 
             password = secrets.token_urlsafe(24)
@@ -124,10 +103,8 @@ def test_delivered_sign_in_code_and_password_login(stack):
             assert browser.get("/istota/api/me").status_code == 401
 
         with httpx.Client(base_url=origin, timeout=30, trust_env=False) as browser:
-            page = browser.get("/istota/login")
-            fields = _form_fields(page.text, "/istota/login/email")
-            signed_in = browser.post("/istota/login/email", data={**fields, "email": address, "password": password})
-            assert signed_in.status_code == 302
+            signed_in = page.sign_in_sync(browser, address, password, site)
+            assert page.redirected(signed_in), signed_in.text
             me = browser.get("/istota/api/me")
             assert me.status_code == 200
             assert me.json()["username"] == user_id

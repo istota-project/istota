@@ -55,8 +55,8 @@ from fastapi import (
     WebSocket,
 )
 from fastapi.responses import (
-    HTMLResponse,
     JSONResponse,
+    PlainTextResponse,
     RedirectResponse,
     Response,
     StreamingResponse,
@@ -662,10 +662,16 @@ async def _handle_login_redirect(request: Request, exc: _LoginRedirectException)
 
 
 # ============================================================================
-# Auth routes (server-rendered, not SvelteKit)
+# Auth routes: sessions, OAuth hops and callbacks, and the addresses of the
+# signed-out pages, whose documents are the web app's
 # ============================================================================
 
 auth_router = APIRouter(prefix="/istota")
+# Signed-out pages (`webui/public_api.py`): a SvelteKit route rendered bare,
+# whose document `_public_shell` serves at the address that carries its token,
+# and whose JSON calls live under `/istota/public/api/`, outside the body guard
+# on `/istota/api/` and out of nginx's access log.
+public_router = APIRouter(prefix=public_api.PREFIX)
 
 
 def _nc_redirect_uri(request: Request) -> str:
@@ -720,386 +726,16 @@ async def _nc_oauth2_userinfo(token: dict) -> dict:
     return inner
 
 
-# Project homepage, linked from the login footer. Names the software, not the
-# deployment — a rebranded `bot_name` still runs Istota.
-ISTOTA_SITE_URL = "https://istota.cynium.com"
-
-# Tokens mirror web/src/app.css. Dark is the default (as in the app); an explicit
-# `data-theme="light"` from the stored preference flips it, so a user who picked
-# light in the app doesn't get flashed a dark login page.
-_LOGIN_PAGE_CSS = """
-:root {
-  color-scheme: dark;
-  --surface-base: #111;
-  --surface-card: #1a1a1a;
-  --surface-raised: #222;
-  --text-primary: #e0e0e0;
-  --text-muted: #888;
-  --text-dim: #666;
-  --border-default: #333;
-  --border-subtle: #222;
-  --accent-amber: #f5a623;
-  --accent-blue: #7aa3d8;
-  --glow: rgba(245, 166, 35, 0.09);
-}
-:root[data-theme='light'] {
-  color-scheme: light;
-  --surface-base: #ffffff;
-  --surface-card: #f4f4f5;
-  --surface-raised: #e8e8ea;
-  --text-primary: #1a1a1a;
-  --text-muted: #6b6b70;
-  --text-dim: #8a8a90;
-  --border-default: #d4d4d8;
-  --border-subtle: #e4e4e7;
-  --accent-amber: #b9740a;
-  --accent-blue: #2563b0;
-  --glow: rgba(185, 116, 10, 0.07);
-}
-* { box-sizing: border-box; touch-action: manipulation; }
-body {
-  margin: 0;
-  min-height: 100vh;
-  padding: max(2rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right))
-    max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1.5rem;
-  background: var(--surface-base);
-  background-image: radial-gradient(60rem 32rem at 50% -8rem, var(--glow), transparent 70%);
-  color: var(--text-primary);
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
-  -webkit-font-smoothing: antialiased;
-}
-.card {
-  width: 100%;
-  max-width: 22rem;
-  padding: 1.75rem 1.5rem 1.5rem;
-  background: var(--surface-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: 1rem;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 12px 32px rgba(0, 0, 0, 0.25);
-  text-align: center;
-}
-/* The sigil is a flat near-white silhouette on transparency, so it needs no
-   badge chrome — and light theme inverts it to near-black rather than shipping
-   a second asset. Mirrors .app-nav .app-name .sigil in app.css. */
-.mark {
-  height: 3.25rem;
-  width: auto;
-  margin: 0 auto 1rem;
-  display: block;
-}
-:root[data-theme='light'] .mark { filter: invert(1); }
-/* The bot icon is a photograph rather than a silhouette, so it opts out of the
-   inversion above — running one through that filter produces a negative. Same
-   reason `Avatar.svelte` never applies `--sigil-filter`. */
-.mark.icon { border-radius: 1rem; }
-:root[data-theme='light'] .mark.icon { filter: none; }
-h1 {
-  margin: 0;
-  font-size: 1.35rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-.tagline {
-  margin: 0.4rem 0 1.25rem;
-  font-size: 0.85rem;
-  color: var(--text-muted);
-}
-.btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.6rem;
-  width: 100%;
-  padding: 0.7rem 1rem;
-  border-radius: 0.6rem;
-  border: 1px solid var(--border-default);
-  font-family: inherit;
-  font-size: 0.9rem;
-  line-height: 1.4;
-  font-weight: 500;
-  text-decoration: none;
-  color: var(--text-primary);
-  background: var(--surface-raised);
-  transition: border-color 0.15s, background 0.15s, transform 0.15s;
-}
-.btn:hover {
-  border-color: var(--accent-amber);
-  transform: translateY(-1px);
-}
-.btn:focus-visible, input:focus-visible, .recovery:focus-visible {
-  outline: 2px solid var(--accent-amber);
-  outline-offset: 2px;
-}
-.btn svg { flex: none; }
-.lucide-cloud { color: var(--accent-blue); }
-.btn-disabled {
-  margin-top: 0.75rem;
-  color: var(--text-dim);
-  background: transparent;
-  border-style: dashed;
-  cursor: not-allowed;
-}
-.soon {
-  padding: 0.1rem 0.45rem;
-  border-radius: 999px;
-  background: var(--surface-raised);
-  border: 1px solid var(--border-subtle);
-  font-size: 0.65rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-.divider {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin: 1.25rem 0;
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-dim);
-}
-.divider::before, .divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--border-subtle);
-}
-form { display: grid; gap: 0.75rem; width: 100%; text-align: left; }
-label { font-size: 0.85rem; color: var(--text-muted); }
-input { box-sizing: border-box; width: 100%; padding: 0.7rem; font: inherit;
-  font-size: 16px; color: var(--text-primary); background: var(--surface-base);
-  border: 1px solid var(--border-default); border-radius: 0.4rem; }
-button.btn { cursor: pointer; }
-.btn-primary { background: var(--text-primary); color: var(--surface-base); }
-.email-login {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.email-choice {
-  padding: 0.65rem 0.5rem;
-  border-bottom: 2px solid var(--border-default);
-  cursor: pointer;
-}
-.email-login > input:checked + label {
-  color: var(--text-primary);
-  border-color: var(--accent-blue);
-}
-.email-login > input:focus-visible + label {
-  outline: 2px solid var(--accent-blue);
-  outline-offset: 2px;
-}
-.email-panel { display: none; grid-column: 1 / -1; padding-top: 1.25rem; }
-#email-password:checked ~ .password-panel,
-#email-code:checked ~ .code-panel { display: block; }
-.code-input { font-size: 1.4rem; letter-spacing: 0.3em; text-align: center; font-variant-numeric: tabular-nums; }
-.form-field { display: grid; gap: 0.4rem; }
-.password-label { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
-.recovery { color: var(--text-muted); font-size: 0.75rem; text-decoration: none; }
-.recovery:hover { color: var(--text-primary); text-decoration: underline; }
-.form-help { margin: 0; color: var(--text-muted); font-size: 0.8rem; line-height: 1.5; }
-.form-error { color: var(--text-primary); }
-/* The secret link form: what is being stored, then the fields. */
-.link-summary {
-  margin: 0 0 1.25rem;
-  padding: 0 0.9rem;
-  text-align: left;
-  font-size: 0.85rem;
-  background: var(--surface-base);
-  border: 1px solid var(--border-subtle);
-  border-radius: 0.6rem;
-}
-.link-summary > div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.55rem 0;
-}
-.link-summary > div + div { border-top: 1px solid var(--border-subtle); }
-.link-summary dt { flex: none; color: var(--text-muted); }
-.link-summary dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; }
-.link-summary code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
-.form-alert, .field-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-  margin: 0;
-  text-align: left;
-  line-height: 1.45;
-  color: var(--text-primary);
-}
-.form-alert {
-  margin: 0 0 1rem;
-  padding: 0.6rem 0.75rem;
-  font-size: 0.85rem;
-  background: var(--surface-base);
-  border: 1px solid var(--border-default);
-  border-left: 3px solid var(--accent-amber);
-  border-radius: 0.5rem;
-}
-.field-error { font-size: 0.8rem; }
-.form-alert svg, .field-error svg { flex: none; width: 1rem; height: 1rem; margin-top: 0.1rem; color: var(--accent-amber); }
-input[aria-invalid='true'] { border-color: var(--accent-amber); }
-.reveal { padding: 0; font: inherit; font-size: 0.75rem; background: none; border: 0; cursor: pointer; }
-.btn-text {
-  width: 100%;
-  padding: 0.6rem;
-  font: inherit;
-  font-size: 0.8rem;
-  color: var(--text-muted);
-  background: none;
-  border: 0;
-  border-radius: 0.4rem;
-  cursor: pointer;
-}
-.btn-text:hover { color: var(--text-primary); text-decoration: underline; }
-.btn-text:focus-visible { outline: 2px solid var(--accent-amber); outline-offset: 2px; }
-.result-icon { display: flex; justify-content: center; margin: 0 0 0.75rem; color: var(--accent-amber); }
-.result-icon svg { width: 2rem; height: 2rem; }
-footer {
-  font-size: 0.72rem;
-  color: var(--text-dim);
-}
-footer a {
-  color: var(--text-muted);
-  text-decoration: none;
-  border-bottom: 1px solid var(--border-default);
-}
-footer a:hover { color: var(--accent-amber); border-bottom-color: var(--accent-amber); }
-/* Inside the iOS app's sign-in sheet, which brings its own header and host
-   line: the form starts at the top with no card around it, so it reads as part
-   of the sheet rather than a web page floating in it. */
-body.in-app-sheet {
-  min-height: 0;
-  justify-content: flex-start;
-  padding: 1.5rem max(1.25rem, env(safe-area-inset-right))
-    max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
-  background-image: none;
-}
-.in-app-sheet .card {
-  max-width: 24rem;
-  padding: 0;
-  background: none;
-  border: 0;
-  box-shadow: none;
-}
-.in-app-sheet .mark { height: 2.75rem; margin-bottom: 0.75rem; }
-@media (prefers-reduced-motion: reduce) {
-  .btn { transition: none; }
-  .btn:hover { transform: none; }
-}
-"""
-
-# Reads the same localStorage key the SvelteKit theme store writes (a JSON
-# string), so the login page matches the app the user is about to enter. Runs
-# before first paint — keep it in <head>.
-# No stored choice follows the OS, as the web UI's pre-paint script does.
-# In the iOS app's WebView it also locks the viewport, as app.html does
-# (ISSUE-821); the sign-in sheet's UA cannot say, so `_render_form_page` locks
-# that one server-side. nginx's starting page carries a copy of this script.
-_VIEWPORT_LOCKED = (
-    "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
-)
-_LOGIN_PAGE_THEME_SCRIPT = (
-    "try{var t=JSON.parse(localStorage.getItem('theme'));"
-    "if(t==='light'||(t!=='dark'&&window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches))"
-    "document.documentElement.setAttribute('data-theme','light')}catch(e){}"
-    r"if(/(?:^|\s)IstotaApp\//.test(navigator.userAgent)){"
-    "var v=document.querySelector('meta[name=\"viewport\"]');"
-    f"if(v)v.setAttribute('content','{_VIEWPORT_LOCKED}')}}"
-)
-
-# A cut-down `installKeyboardDismiss()` (web/src/lib/platform/input.ts), which
-# these pages can't import. Links and buttons are exempt: a blur before their
-# click arrives can make the first tap miss (ISSUE-204).
-_LOGIN_PAGE_KEYBOARD_SCRIPT = (
-    "(function(){"
-    "function entry(el){return !!el&&((el.tagName==='INPUT'&&!/^(radio|checkbox)$/.test(el.type))"
-    "||el.tagName==='TEXTAREA'||el.isContentEditable===true)}"
-    "var opts={capture:true,passive:true},start=null;"
-    "window.addEventListener('pointerdown',function(e){start={x:e.clientX,y:e.clientY}},opts);"
-    "window.addEventListener('pointercancel',function(){start=null},opts);"
-    "window.addEventListener('pointerup',function(e){"
-    "var s=start;start=null;"
-    "if(!s||Math.abs(e.clientX-s.x)>10||Math.abs(e.clientY-s.y)>10)return;"
-    "if(!window.matchMedia||!window.matchMedia('(pointer: coarse)').matches)return;"
-    "var field=document.activeElement,t=e.target;"
-    "if(!entry(field)||!t||typeof t.closest!=='function')return;"
-    "if(t===field||entry(t)||t.closest('a[href],button,select,summary'))return;"
-    "var label=t.closest('label');if(label&&entry(label.control))return;"
-    "field.blur()},opts)})();"
-)
-
-# Lucide icons, inlined. This page is server-rendered FastAPI HTML, so it can't
-# import `@lucide/svelte` the way the SvelteKit app does — the path data and the
-# default attributes are copied verbatim from the package so the two surfaces
-# draw the same glyphs.
-def _lucide(name: str, body: str) -> str:
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" '
-        f'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-        f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
-        f'class="lucide lucide-{name}">{body}</svg>'
-    )
-
-
-_CLOUD_ICON = _lucide("cloud", '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>')
-
-_MAIL_ICON = _lucide(
-    "mail",
-    '<path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/>'
-    '<rect x="2" y="4" width="20" height="16" rx="2"/>',
-)
-
-_LOCK_ICON = _lucide(
-    "lock",
-    '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>'
-    '<path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
-)
-
-_CIRCLE_CHECK_ICON = _lucide(
-    "circle-check",
-    '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
-)
-
-_CIRCLE_ALERT_ICON = _lucide(
-    "circle-alert",
-    '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/>'
-    '<line x1="12" x2="12.01" y1="16" y2="16"/>',
-)
-
-
-# The mark at the top of both server-rendered cards: the deployment's bot icon
-# when an admin has set one, and the octopus sigil otherwise.
+# The mark every signed-out page heads with (`_public_mark`, in the context and
+# view answers): the deployment's bot icon when an admin has set one, and null
+# for the octopus sigil, which the page draws itself.
 #
 # The icon is inlined as a `data:` URI rather than reached through a second
-# route. That is **not** a privacy measure and should not be read as one — this
-# same page already serves the favicon and the sigil to an unauthenticated
-# browser off the static mount, and the inlined icon is public by the same
-# token. It is one fewer route for one image on one page, and the icon is
-# deployment branding rather than anything confidential.
+# route. That is **not** a privacy measure and should not be read as one — the
+# same pages already load the favicon and the sigil unauthenticated off the
+# static mount, and the inlined icon is public by the same token. It is one
+# fewer route for one image, and the icon is deployment branding rather than
+# anything confidential.
 #
 # Memoized on the content hash, so a page load costs one connection and a
 # `SELECT content_hash`, never a BLOB. The connection is not saved by the memo
@@ -1107,9 +743,9 @@ _CIRCLE_ALERT_ICON = _lucide(
 # and the two branches that depend on it are one line apart. A *replaced* icon
 # misses because the key is the hash. A *cleared* one takes the early return
 # above the memo read, which is the only thing standing between a warm memo and
-# an icon served on the login page after an admin deleted it — so the hash must
+# an icon served on the sign-in page after an admin deleted it — so the hash must
 # be queried before the memo is consulted, and
-# `test_clearing_the_icon_reverts_the_login_page_while_the_memo_is_warm` is what
+# `test_clearing_the_icon_reverts_the_mark_while_the_memo_is_warm` is what
 # holds that ordering against the obvious "check the memo first" optimization.
 #
 # One tuple replaced whole: two threads racing here encode the same bytes from
@@ -1120,15 +756,11 @@ _CIRCLE_ALERT_ICON = _lucide(
 # reason the doctor deep check and the avatar decode each have one: this is the
 # app's only *unauthenticated* route that touches SQLite, and the default pool
 # is shared with every other `to_thread` caller in a single-process uvicorn — so
-# an anonymous flood against the login page would otherwise contend with the
-# authenticated app for the same bounded threads. Serializing costs nothing
+# an anonymous flood against the signed-out pages would otherwise contend with
+# the authenticated app for the same bounded threads. Serializing costs nothing
 # worth measuring: a memo hit is one indexed row.
 _login_mark_executor = ThreadPoolExecutor(
     max_workers=1, thread_name_prefix="login-mark",
-)
-_LOGIN_SIGIL_MARK = (
-    '<img class="mark sigil" src="/istota/octopus-sigil.webp" alt="" '
-    'width="68" height="72">'
 )
 _login_icon_memo: tuple[str, str] | None = None
 
@@ -1136,9 +768,9 @@ _login_icon_memo: tuple[str, str] | None = None
 def _login_icon_src() -> str | None:
     """The bot icon as a ``data:`` URI, or None for the sigil.
 
-    Never raises. This runs on the unauthenticated login path, the sign-in
-    failure path and the signed-out pages' views, and a decoration that could
-    take any of those down would be a worse bug than a missing picture.
+    Never raises. This runs on every signed-out page's context or view, the
+    sign-in failure page's included, and a decoration that could take any of
+    those down would be a worse bug than a missing picture.
     """
     global _login_icon_memo
 
@@ -1163,24 +795,16 @@ def _login_icon_src() -> str | None:
         # as though that column were untrusted (it tolerates a NULL). Only
         # `put_bot_avatar` writes it and it binds the literal `NORMALIZED_MIME`,
         # so nothing shipped can put a quote in there — but this lands in an
-        # `src="…"` attribute on the one page an anonymous browser sees, and the
-        # app has no CSP behind it. Escaped so the guarantee is this line's
+        # image's `src` on the pages an anonymous browser sees, and the app has
+        # no CSP behind it. Escaped so the guarantee is this line's
         # rather than a different function's. The base64 needs none: it is
         # `[A-Za-z0-9+/=]` by construction.
         src = f"data:{escape(icon.mime, quote=True)};base64,{encoded}"
         _login_icon_memo = (icon.content_hash, src)
         return src
     except Exception:
-        logger.debug("bot icon unavailable for the login page", exc_info=True)
+        logger.debug("bot icon unavailable for the signed-out pages", exc_info=True)
         return None
-
-
-def _login_page_mark() -> str:
-    """The card's `<img>`: the bot icon inlined, or the sigil. Never raises."""
-    src = _login_icon_src()
-    if src is None:
-        return _LOGIN_SIGIL_MARK
-    return f'<img class="mark icon" src="{src}" alt="" width="72" height="72">'
 
 
 _AUTH_PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
@@ -1254,147 +878,14 @@ def _release_password_request(email: str, ip: str | None, admitted_at: float) ->
             times.remove(admitted_at)
 
 
-def _render_form_page(
-    bot_name: str, headline: str, body: str, mark: str, head: str = "", *, sheet: bool = False,
-) -> str:
-    """Shared auth card. Body is rendered HTML; scalar callers escape fields.
-
-    Unauthenticated, so it names no version: an exact version tells a visitor
-    which advisories apply (ISSUE-569). `/admin` carries it instead.
-
-    `sheet` is the iOS app's sign-in sheet (see `_in_app_sheet`): the sheet has
-    its own chrome showing the host, so the page drops its card, glow and footer,
-    and locks the viewport (ISSUE-821). The sheet runs Safari's engine, which
-    may ignore the lock; `touch-action` still stops double-tap zoom there.
-    """
-    name = escape(bot_name)
-    body_class = ' class="in-app-sheet"' if sheet else ""
-    viewport = _VIEWPORT_LOCKED if sheet else "width=device-width, initial-scale=1"
-    footer = "" if sheet else (
-        f'<footer>Running <a href="{ISTOTA_SITE_URL}" target="_blank" '
-        'rel="noopener">Istota</a></footer>'
-    )
-    return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        f'<meta name="viewport" content="{viewport}">'
-        f'<title>{escape(headline)} &middot; {name}</title>'
-        '<link rel="icon" href="/istota/favicon.png">'
-        f'<script>{_LOGIN_PAGE_THEME_SCRIPT}</script>'
-        f'<style>{_LOGIN_PAGE_CSS}</style>{head}</head>'
-        f'<body{body_class}>'
-        f'<main class="card">{mark}<h1>{name}</h1>'
-        f'<p class="tagline">{escape(headline)}</p>{body}</main>{footer}'
-        f'<script>{_LOGIN_PAGE_KEYBOARD_SCRIPT}</script></body></html>'
-    )
-
-
-def _render_login_page(
-    bot_name: str, mark: str, *, methods: list[str],
-    login_csrf: str = "", code_csrf: str = "", error: str | None = None,
-    email_prefill: str = "", sheet: bool = False, next_key: str | None = None,
-) -> str:
-    body = f'<p class="form-error">{escape(error)}</p>' if error else ""
-    if "nextcloud" in methods:
-        # The provider hop is a second GET /login, which starts the marker over,
-        # so the key has to ride on the link as well as in the session.
-        go = "/istota/login?go=1" + (f"&next={next_key}" if next_key else "")
-        body += (f'<a class="btn" href="{escape(go)}">{_CLOUD_ICON}'
-                 'Log in with Nextcloud</a>')
-    if "email" in methods:
-        if "nextcloud" in methods:
-            body += '<div class="divider">or</div>'
-        body += (
-            '<fieldset class="email-login"><legend class="visually-hidden">Sign in with email</legend>'
-            '<input class="visually-hidden" type="radio" name="email-method" id="email-password" checked>'
-            '<label class="email-choice" for="email-password">Password</label>'
-            '<input class="visually-hidden" type="radio" name="email-method" id="email-code">'
-            '<label class="email-choice" for="email-code">Email code</label>'
-            '<div class="email-panel password-panel">'
-            '<form method="post" action="/istota/login/email">'
-            f'<input type="hidden" name="csrf_token" value="{escape(login_csrf)}">'
-            '<div class="form-field"><label for="login-email">Email</label>'
-            f'<input id="login-email" type="email" name="email" value="{escape(email_prefill)}" '
-            'autocomplete="username" required></div>'
-            '<div class="form-field"><div class="password-label"><label for="login-password">Password</label>'
-            '<a class="recovery" href="/istota/auth/reset">Forgot password?</a></div>'
-            '<input id="login-password" type="password" name="password" '
-            'autocomplete="current-password" required></div>'
-            '<button class="btn btn-primary" type="submit">Log in</button></form></div>'
-            '<div class="email-panel code-panel">'
-            '<form method="post" action="/istota/auth/sign-in-code/request">'
-            f'<input type="hidden" name="csrf_token" value="{escape(code_csrf)}">'
-            '<div class="form-field"><label for="code-email">Email</label>'
-            f'<input id="code-email" type="email" name="email" value="{escape(email_prefill)}" '
-            'autocomplete="email" aria-describedby="code-help" required></div>'
-            '<p class="form-help" id="code-help">We’ll email you a 6-digit sign-in code. No password needed.</p>'
-            f'<button class="btn btn-primary" type="submit">{_MAIL_ICON}Email me a code</button>'
-            '</form></div></fieldset>'
-            '<script>'
-            'const passwordEmail = document.getElementById("login-email");'
-            'const codeEmail = document.getElementById("code-email");'
-            'document.getElementById("email-code").addEventListener("change", () => {'
-            'codeEmail.value = passwordEmail.value;});'
-            'document.getElementById("email-password").addEventListener("change", () => {'
-            'passwordEmail.value = codeEmail.value;});'
-            '</script>'
-        )
-    if "local_code" in methods and not {"nextcloud", "email"} & set(methods):
-        body += '<p class="tagline">Open Istota from the app on this Mac to sign in.</p>'
-    return _render_form_page(bot_name, "Sign in to continue", body, mark, sheet=sheet)
-
-
-def _render_login_error_page(
-    bot_name: str, headline: str, detail: str, mark: str, *, sheet: bool = False,
-) -> str:
-    body = (f'<p class="tagline">{escape(detail)}</p>'
-            '<a class="btn" href="/istota/login">Try signing in again</a>')
-    return _render_form_page(bot_name, headline, body, mark, sheet=sheet)
-
-
-async def _auth_error(request: Request, headline: str, detail: str, status_code: int) -> HTMLResponse:
-    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_page_mark)
-    return HTMLResponse(
-        _render_login_error_page(_config.bot_name, headline, detail, mark, sheet=_in_app_sheet(request)),
-        status_code=status_code, headers=_AUTH_PAGE_HEADERS,
-    )
-
-
-# The largest of the sign-in forms is set-password: two passwords at
-# `web_auth`'s 1024-byte cap, percent-encoded to at most 3 KiB each, plus a
-# link token and a CSRF token. These forms are read with no session (ISSUE-777),
-# and nginx caps their locations at twice this.
-_AUTH_FORM_BODY_LIMIT = 16 * 1024
-
-
-async def _read_auth_form(request: Request, limit: int = _AUTH_FORM_BODY_LIMIT, refuse=None):
-    """The posted sign-in form, or the page refusing it, as ``(form, refusal)``.
-
-    The body is read through `read_bounded_body` before anything parses it,
-    and Starlette's parser is then handed only those bytes. ``refuse`` builds
-    the refusal page for a form that is not a sign-in, from ``(headline,
-    detail, status)``.
-    """
-    refuse = refuse or (lambda headline, detail, status: _auth_error(request, headline, detail, status))
-    try:
-        raw = await read_bounded_body(request, limit)
-    except BodyError as exc:
-        if exc.status == 413:
-            return None, await refuse("This form is too large", "Reload and try again.", 413)
-        return None, await refuse("This form was interrupted", "Reload and try again.", 400)
-    replayed = False
-
-    async def receive():
-        nonlocal replayed
-        if replayed:
-            return {"type": "http.disconnect"}
-        replayed = True
-        return {"type": "http.request", "body": raw, "more_body": False}
-
-    return await Request(request.scope, receive).form(), None
-
-
 @auth_router.get("/login")
 async def login(request: Request):
+    """The sign-in page, or with ``?go=1`` the Nextcloud provider hop.
+
+    A known ``?next=`` key is recorded in the session here, before the page
+    loads, so every way of signing in lands by the server's own table. The
+    page reads ``?email=`` (first-run setup's) itself; the server never echoes it.
+    """
     request.session.pop(_POST_LOGIN_KEY, None)
     next_key = _requested_post_login_key(request)
     if next_key is not None:
@@ -1405,17 +896,7 @@ async def login(request: Request):
         if _oauth is None or not hasattr(_oauth, "nextcloud"):
             return Response("Auth not configured", status_code=500, headers=_AUTH_PAGE_HEADERS)
         return await _oauth.nextcloud.authorize_redirect(request, _nc_redirect_uri(request))
-    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_page_mark)
-    # First-run setup ends here with `?email=`, so the new admin types only the
-    # password. Escaped on the way into the field like every other value.
-    email = request.query_params.get("email", "")
-    return HTMLResponse(_render_login_page(
-        _config.bot_name, mark, methods=_config.web.auth,
-        login_csrf=_csrf_token(request, "login"),
-        code_csrf=_csrf_token(request, "sign-in-code-request"),
-        email_prefill=email if len(email) <= 320 else "",
-        sheet=_in_app_sheet(request), next_key=next_key,
-    ), headers=_AUTH_PAGE_HEADERS)
+    return await _public_shell(request, _SIGN_IN_SHELL)
 
 
 def _requested_post_login_key(request: Request) -> str | None:
@@ -1429,20 +910,24 @@ def _landing_after_login(request: Request) -> str:
     return _post_login_target(request.session.get(_POST_LOGIN_KEY))
 
 
-@auth_router.post("/login/email")
+@public_router.post("/sign-in")
 async def login_email(request: Request):
+    """Sign in with an email and password: ``{email, password}``, CSRF purpose ``login``.
+
+    ``redirect`` with the server's landing, else one ``failed`` answer for a
+    wrong password, an unknown or disabled address, an orphaned identity and
+    the throttle alike, each held to `_LOGIN_FAILURE_SECONDS`.
+    """
     started = time.monotonic()
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "login", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
-    email = form.get("email", "")
-    password = form.get("password", "")
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _SIGN_IN_FIELDS, purpose="login")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    email, password = body["email"], body["password"]
     status, identity = "bad", None
-    if isinstance(email, str) and isinstance(password, str) and len(email) <= 320:
+    if len(email) <= 320:
         email = web_auth.normalize_email(email)
         ip = _client_ip(request)
         policy = web_auth.policy_from_config(_config)
@@ -1461,9 +946,9 @@ async def login_email(request: Request):
         if profile is not None:
             landing = await _mobile_login_target(request) or _landing_after_login(request)
             _start_session(request, identity.user_id, profile.display_name, "email", identity.credential_epoch)
-            return RedirectResponse(landing, status_code=302, headers=_AUTH_PAGE_HEADERS)
+            return _public_answer("redirect", redirect=landing)
     await asyncio.sleep(max(0, _LOGIN_FAILURE_SECONDS - (time.monotonic() - started)))
-    return await _auth_error(request, "Sign-in failed", "Email or password was not accepted.", 400)
+    return _public_answer("failed", 400)
 
 
 async def _run_password_work(function, *args, **kwargs):
@@ -1482,21 +967,6 @@ async def _run_password_work(function, *args, **kwargs):
     return await asyncio.shield(work)
 
 
-async def _auth_form(
-    request: Request, headline: str, body: str, status_code: int = 200, head: str = "",
-    headers: dict | None = None,
-) -> HTMLResponse:
-    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_page_mark)
-    return HTMLResponse(
-        _render_form_page(_config.bot_name, headline, body, mark, head, sheet=_in_app_sheet(request)),
-        status_code=status_code, headers=headers or _AUTH_PAGE_HEADERS,
-    )
-
-
-async def _invalid_auth_link(request: Request) -> HTMLResponse:
-    return await _auth_error(request, "This link is invalid", "It may have expired or already been used. Request a new link.", 400)
-
-
 async def _peek_auth_link(token: object):
     if not isinstance(token, str):
         return None
@@ -1508,8 +978,8 @@ async def _peek_auth_link(token: object):
     return record if record and record.purpose in {"enrol", "reset"} else None
 
 
-async def _start_email_session(request: Request, result, method: str = "email") -> Response | None:
-    """Mint the session for a verified email credential, or ``None`` if it went stale.
+async def _email_session_landing(request: Request, result, method: str = "email") -> str | None:
+    """Mint the session for a verified email credential and say where it lands, or ``None`` if it went stale.
 
     ``method`` is the one the session records, so turning that method off
     ends the session (`_session_auth`).
@@ -1526,23 +996,7 @@ async def _start_email_session(request: Request, result, method: str = "email") 
         return None
     landing = await _mobile_login_target(request) or _landing_after_login(request)
     _start_session(request, user_id, profile.display_name, method, epoch)
-    return RedirectResponse(landing, status_code=302, headers=_AUTH_PAGE_HEADERS)
-
-
-async def _set_password_form(request: Request, token: str, purpose: str, error: str = ""):
-    headline = "Reset your password" if purpose == "reset" else "Set your password"
-    body = f'<p class="form-error">{escape(error)}</p>' if error else ""
-    body += (
-        '<form method="post" action="/istota/auth/set-password">'
-        f'<input type="hidden" name="token" value="{escape(token)}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "set-password"))}">'
-        '<label for="new-password">New password</label>'
-        '<input id="new-password" type="password" name="password" autocomplete="new-password" required>'
-        '<label for="confirm-password">Confirm password</label>'
-        '<input id="confirm-password" type="password" name="confirm_password" autocomplete="new-password" required>'
-        '<button class="btn" type="submit">Set password and sign in</button></form>'
-    )
-    return await _auth_form(request, headline, body, 400 if error else 200)
+    return landing
 
 
 _MOBILE_LOGIN_KEY = "mobile_login_request"
@@ -1579,11 +1033,17 @@ async def _mobile_login_target(request: Request) -> str | None:
     return f"{_MOBILE_ROOT}/authorize/{attempt.request_id}"
 
 
+# A handoff refusal's reason → the approve page's state and the status both answers carry.
+_HANDOFF_REFUSALS = {"replay": ("used", 409), "expired": ("lapsed", 410),
+                     "throttled": ("throttled", 429)}
+_HANDOFF_REFUSAL_DEFAULT = ("dead", 400)
+
+
 def _mobile_error(exc) -> JSONResponse:
     if isinstance(exc, BodyError):
         status = exc.status
     elif isinstance(exc, mobile_auth.HandoffError):
-        status = {"replay": 409, "expired": 410, "throttled": 429}.get(str(exc), 400)
+        status = _HANDOFF_REFUSALS.get(str(exc), _HANDOFF_REFUSAL_DEFAULT)[1]
     else:
         status = 503
     return JSONResponse({"error": "mobile_handoff_failed"}, status_code=status, headers=_AUTH_PAGE_HEADERS)
@@ -1622,59 +1082,113 @@ async def mobile_pair(request: Request):
 
 @auth_router.get("/auth/mobile/authorize/{request_id}")
 async def mobile_authorize_page(request: Request, request_id: str):
+    """The address the app opens in its sign-in sheet (``authorize_path``).
+
+    The protocol's answers are unchanged: a request that is not live is the
+    handoff error at its status, and a reader with no session has the request
+    parked and goes to sign in. A signed-in reader gets the signed-out page,
+    which asks `mobile_approval` whom it would connect and posts the approval.
+    """
     try:
         await asyncio.to_thread(mobile_auth.get_request, _config.db_path, request_id)
     except (mobile_auth.HandoffError, sqlite3.Error) as exc:
         return _mobile_error(exc)
     try:
-        user = await asyncio.to_thread(_require_api_auth, request)
+        await asyncio.to_thread(_require_api_auth, request)
     except _UnauthorizedException:
         # One server-owned id, bounded by the request's DB expiry. Never a URL
         # supplied by a caller, and separate from the provider's OAuth state.
         request.session[_MOBILE_LOGIN_KEY] = request_id
         return RedirectResponse("/istota/login", status_code=302, headers=_AUTH_PAGE_HEADERS)
-    from istota.webui.origin import external_origin
-
     try:
-        host, scheme = external_origin(_config)
+        _mobile_installation()
     except ValueError as exc:
         return _mobile_error(exc)
-    body = (
-        f'<p>Connect the Istota app as <strong>{escape(user["display_name"])}</strong> '
-        f'({escape(user["username"])}) on {escape(f"{scheme}://{host}/istota/")}?</p>'
-        f'<form method="post" action="{_MOBILE_ROOT}/authorize/{request_id}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "mobile-approve"))}">'
-        '<button class="btn btn-primary" type="submit">Connect app</button></form>'
-        '<p class="tagline">Approve only if you started this sign-in in the app. '
-        'To cancel, close this sign-in window.</p>'
-    )
-    return await _auth_form(request, "Connect the Istota app", body)
+    return await _public_shell(request, _MOBILE_APPROVE_SHELL)
 
 
-@auth_router.post("/auth/mobile/authorize/{request_id}")
-async def mobile_authorize(request: Request, request_id: str):
+# The one place an approval may send the sheet: the app's fixed callback, which
+# ASWebAuthenticationSession catches. The page follows it and nothing else.
+_MOBILE_CALLBACK = "com.cynium.istota.auth://complete"
+_MOBILE_APPROVE_FIELDS = frozenset({"request"})
+
+
+def _mobile_installation() -> str:
+    """The installation an approval names, from `[site] hostname` alone; ValueError without one."""
+    from istota.webui.origin import external_origin
+
+    host, scheme = external_origin(_config)
+    return f"{scheme}://{host}/istota/"
+
+
+def _handoff_answer(exc: Exception) -> JSONResponse:
+    """A handoff refusal as the approve page words it, at `_mobile_error`'s status."""
+    if isinstance(exc, mobile_auth.HandoffError):
+        state, status = _HANDOFF_REFUSALS.get(str(exc), _HANDOFF_REFUSAL_DEFAULT)
+    else:
+        state, status = "unavailable", 503
+    return _public_answer(state, status)
+
+
+@public_router.get("/mobile-approve")
+async def mobile_approval(request: Request):
+    """Whom the app's sign-in would connect, for the approve page: ``?request=``. Writes nothing.
+
+    ``pending`` with ``account`` (the session's ``display_name`` and
+    ``username``, raw: the page renders text) and ``installation``;
+    ``signed_out`` (401) with no live session; for a request that is not
+    live, `_handoff_answer`'s ``dead``, ``used``, ``lapsed`` or
+    ``unavailable``. The page's CSRF token and ``sheet`` come from the context.
+    """
+    try:
+        await asyncio.to_thread(mobile_auth.get_request, _config.db_path, request.query_params.get("request", ""))
+    except (mobile_auth.HandoffError, sqlite3.Error) as exc:
+        return _handoff_answer(exc)
+    try:
+        user = await asyncio.to_thread(_require_api_auth, request)
+    except _UnauthorizedException:
+        return _public_answer("signed_out", 401)
+    try:
+        installation = _mobile_installation()
+    except ValueError:
+        return _public_answer("unavailable", 503)
+    return _public_answer("pending", installation=installation,
+                          account={"display_name": user["display_name"], "username": user["username"]})
+
+
+@public_router.post("/mobile-approve")
+async def mobile_approve(request: Request):
+    """Approve the app's sign-in for this session: ``{request}``, CSRF purpose ``mobile-approve``.
+
+    ``redirect`` to `_MOBILE_CALLBACK` with exactly ``request_id``, ``code``
+    and ``state``; ``signed_out`` (401) before the body is read, without a
+    live session or after its credential changed; `_handoff_answer`'s states
+    for a request `mobile_auth.approve_request` refuses, which rechecks the
+    session's method and epoch in the same transaction.
+    """
     try:
         user = await asyncio.to_thread(_require_api_auth, request)
         credential = await asyncio.to_thread(_session_auth, request)
     except _UnauthorizedException:
-        return JSONResponse({"error": "unauthorized"}, status_code=401, headers=_AUTH_PAGE_HEADERS)
+        return _public_answer("signed_out", 401)
     try:
-        fields = await read_handoff_fields(request, _config, json_body=False, names={"csrf_token"})
-        if not _check_csrf(request, "mobile-approve", fields["csrf_token"]):
-            raise BodyError(403, "form expired")
+        body = await _read_public_json(request, _MOBILE_APPROVE_FIELDS, purpose="mobile-approve")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    try:
         approval = await asyncio.to_thread(
-            mobile_auth.approve_request, _config, request_id, user_id=user["username"],
+            mobile_auth.approve_request, _config, body["request"], user_id=user["username"],
             method=credential["method"], epoch=credential["epoch"],
         )
-    except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
-        return _mobile_error(exc)
+    except (mobile_auth.HandoffError, sqlite3.Error) as exc:
+        return _handoff_answer(exc)
     from urllib.parse import urlencode
 
     request.session.pop(_MOBILE_LOGIN_KEY, None)
-    callback = "com.cynium.istota.auth://complete?" + urlencode({
+    callback = _MOBILE_CALLBACK + "?" + urlencode({
         "request_id": approval.request_id, "code": approval.code, "state": approval.state,
     })
-    return RedirectResponse(callback, status_code=303, headers=_AUTH_PAGE_HEADERS)
+    return _public_answer("redirect", redirect=callback)
 
 
 @auth_router.post("/auth/mobile/exchange")
@@ -1694,77 +1208,88 @@ async def mobile_exchange(request: Request):
 
 @auth_router.get("/auth/mobile/complete")
 async def mobile_complete(request: Request):
-    return await _auth_form(request, "Return to the Istota app", '<p>Your sign-in has been received.</p>')
+    """Where the exchange lands: the signed-out page. The app's exchange view runs no script and waits for a 200."""
+    return await _public_shell(request, _MOBILE_COMPLETE_SHELL)
 
 
 @auth_router.get("/auth/set-password")
 async def set_password_page(request: Request):
+    """An emailed enrol or reset link's address: the signed-out page, whatever the token. Reads and writes nothing.
+
+    The address is printed and mailed (`cli.py`, `_send_requested_auth_link`,
+    `_admin_send_auth_link`, the Mac app's `istota-stack`), so it never moves.
+    The page asks `set_password_link` whether the token is live.
+    """
     if not _config.web.has_method("email"):
         raise HTTPException(status_code=404)
-    token = request.query_params.get("token", "")
-    record = await _peek_auth_link(token)
+    return await _public_shell(request, _SET_PASSWORD_SHELL)
+
+
+@public_router.get("/set-password")
+async def set_password_link(request: Request):
+    """An enrol or reset link's view: ``pending`` with its ``purpose``, else ``dead`` (400). Writes nothing.
+
+    One ``dead`` answer for an unknown, expired, used or superseded link and a
+    failed lookup alike. The page's CSRF token comes from the context.
+    """
+    if not _config.web.has_method("email"):
+        return _public_answer("method_off", 404)
+    record = await _peek_auth_link(request.query_params.get("token", ""))
     if record is None:
-        return await _invalid_auth_link(request)
-    return await _set_password_form(request, token, record.purpose)
+        return _public_answer("dead", 400)
+    return _public_answer("pending", purpose=record.purpose)
 
 
-@auth_router.post("/auth/set-password")
+@public_router.post("/set-password")
 async def set_password_submit(request: Request):
+    """Set the password an enrol or reset link allows and sign in: CSRF purpose ``set-password``.
+
+    ``{token, password, confirm_password}``. ``redirect`` with the server's
+    landing; ``mismatch`` (400) and ``weak`` (400, with the policy's
+    ``message``) leave the link live; ``dead`` (400) for a link that is not,
+    and for a write or a session that failed.
+    """
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    token = form.get("token", "")
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _SET_PASSWORD_FIELDS, purpose="set-password")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    token, password = body["token"], body["password"]
     record = await _peek_auth_link(token)
     if record is None:
-        return await _invalid_auth_link(request)
-    if not _check_csrf(request, "set-password", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
-    password = form.get("password", "")
-    if not isinstance(password, str) or password != form.get("confirm_password"):
-        return await _set_password_form(request, token, record.purpose, "Passwords must match.")
+        return _public_answer("dead", 400)
+    if password != body["confirm_password"]:
+        return _public_answer("mismatch", 400)
     policy = web_auth.policy_from_config(_config)
     error = web_auth.password_policy_error(password, policy, email=record.email, user_id=record.user_id)
     if error:
-        return await _set_password_form(request, token, record.purpose, error)
+        # The policy's own sentence: fixed text naming no value, so the page
+        # keeps no copy of the rules.
+        return _public_answer("weak", 400, message=error)
     try:
         result = await _run_password_work(
             web_auth.consume_and_set_password, _config.db_path, token, record.purpose, password, policy,
         )
     except Exception:
         logger.warning("Auth link password update failed")
-        return await _invalid_auth_link(request)
-    response = await _start_email_session(request, result) if result is not None else None
-    return response or await _invalid_auth_link(request)
+        return _public_answer("dead", 400)
+    landing = await _email_session_landing(request, result) if result is not None else None
+    if landing is None:
+        return _public_answer("dead", 400)
+    return _public_answer("redirect", redirect=landing)
 
 
 # Secret links (`webui/secret_links.py`, issued by `istota-credential
-# request-link`): a one-use form that stores one credential, opened from the
+# request-link`): a one-use page that stores one credential, opened from the
 # user's private chat. The token is the authority, so no login is needed, and
-# GET writes nothing, since link previews fetch it. A `draft_review` link,
-# issued by the daemon, gets the signed-out review page at this same address
-# (`_public_shell`), whose JSON calls are `draft_review_view` and
-# `draft_review_answer` below.
-_SECRET_LINK_PATH = "/istota/secret"
-_SECRET_LINK_HEADERS = {
-    **_AUTH_PAGE_HEADERS,
-    "Content-Security-Policy": "frame-ancestors 'none'",
-    "X-Robots-Tag": "noindex",
-}
-# A value and a username at the store's 8 KiB cap, each percent-encoded to up
-# to three times that, plus the two tokens. nginx caps the location at twice this.
+# GET writes nothing, since link previews fetch it. Every link's address is the
+# signed-out page (`_public_shell`), whose JSON calls are on `public_router`
+# below.
+# A value and a username at the store's 8 KiB cap, each escaped to twice that
+# in JSON (six for a control character), plus the token. nginx caps the
+# credential link's location at twice this.
 _SECRET_FORM_BODY_LIMIT = 64 * 1024
-# The field goes back to a password before the form is sent, so a password
-# manager still offers to save it.
-_SECRET_REVEAL_SCRIPT = (
-    "(function(){var b=document.getElementById('secret-reveal'),"
-    "i=document.getElementById('secret-value');if(!b||!i)return;b.hidden=false;"
-    "b.addEventListener('click',function(){var s=i.type==='password';"
-    "i.type=s?'text':'password';b.textContent=s?'Hide':'Show';"
-    "b.setAttribute('aria-pressed',s?'true':'false');i.focus()});"
-    "i.form.addEventListener('submit',function(){i.type='password'})})();"
-)
 _SECRET_FIELD_LABELS = {"value": "The password", "username": "The username"}
 
 
@@ -1790,13 +1315,12 @@ def _secret_link_account_refusal(conn, user_id: str, *, vault: bool = True) -> b
 
 
 def _secret_link_view(token: object) -> dict | None:
-    """What the page shows for a live link, or None. Writes nothing.
+    """What the page shows for a live ``credential`` link, or None. Writes nothing.
 
     For a credential name that already exists, the hosts are the ones the
     stored credential is bound to, which the save keeps, not the URL the link
-    carried. A ``google_connect`` link's view is `_google_link_view`'s. A
-    ``draft_review`` link's is the intent alone, since its page is the
-    signed-out route, which reads the draft through `draft_review_view`.
+    carried. A ``google_connect`` link's view is `_google_link_view`'s, and a
+    ``draft_review`` link's `_draft_link_view`'s.
     """
     from istota import db
     from istota.credentials import local
@@ -1804,10 +1328,6 @@ def _secret_link_view(token: object) -> dict | None:
     from istota.webui import secret_links
 
     link = secret_links.peek(_config.db_path, token)
-    if link is not None and link.intent == "google_connect":
-        return _google_link_view(link)
-    if link is not None and link.intent == "draft_review":
-        return {"intent": "draft_review", "link": link}
     if link is None or link.intent != "credential":
         return None
     name = link.params["name"]
@@ -2040,27 +1560,6 @@ def _secret_link_notice(link, kind: str) -> None:
         logger.warning("secret_link id=%s: notice could not be sent: %s", link.id, type(exc).__name__)
 
 
-async def _secret_link_page(request: Request, headline: str, detail: str, status_code: int,
-                            icon: str = "") -> HTMLResponse:
-    body = (f'<div class="result-icon">{icon}</div>' if icon else "") + f"<p>{escape(detail)}</p>"
-    return await _auth_form(request, headline, body, status_code, headers=_SECRET_LINK_HEADERS)
-
-
-async def _secret_link_dead(request: Request) -> HTMLResponse:
-    # One page for unknown, expired, used and cancelled, so a guess learns nothing.
-    return await _secret_link_page(
-        request, "This link has expired or was already used",
-        f"Ask {_config.bot_name} for a new one.", 400,
-    )
-
-
-async def _secret_link_other_account(request: Request) -> HTMLResponse:
-    return await _secret_link_page(
-        request, "This link belongs to another account",
-        "Sign out first, or open the link where you are not signed in.", 403,
-    )
-
-
 async def _secret_link_signed_in_as(request: Request) -> str | None:
     """The user a valid web session is for, or None without one."""
     try:
@@ -2079,92 +1578,6 @@ def _secret_link_error_text(field: str, message: str) -> str:
     return message if message.endswith(".") else message + "."
 
 
-def _secret_field_error(field_id: str, error: str) -> tuple[str, str]:
-    """The input's invalid attributes and the message under it, for the field the store refused."""
-    if not error:
-        return "", ""
-    attrs = f' aria-invalid="true" aria-describedby="{field_id}-error"'
-    message = (f'<p class="field-error" id="{field_id}-error" role="alert">'
-               f'{_CIRCLE_ALERT_ICON}<span>{escape(error)}</span></p>')
-    return attrs, message
-
-
-def _secret_link_caution(view: dict) -> str:
-    """The page's copy of the caution a link not asked for cleanly carries (#1001), or nothing."""
-    if not view.get("caution"):
-        return ""
-    return f'<p class="form-alert">{_CIRCLE_ALERT_ICON}<span>{escape(view["caution"])}</span></p>'
-
-
-async def _secret_link_form(
-    request: Request, token: str, view: dict, error: str = "", error_field: str = "", username: str = "",
-) -> HTMLResponse:
-    bot = escape(_config.bot_name)
-    # Beside the field it concerns; anything else above the form.
-    field = error_field if error_field in ("value", "username") and (
-        error_field == "value" or view["asks_username"]) else ""
-    used_on = ", ".join(view["hosts"]) if view["hosts"] else "No site yet"
-    rows = (
-        ("Credential", f'<code>{escape(view["name"])}</code>'),
-        ("Used on", escape(used_on)),
-        ("Account", escape(view["display_name"])),
-        ("Link expires", escape(view["expires"])),
-    )
-    body = '<dl class="link-summary">' + "".join(
-        f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in rows) + "</dl>"
-    body += _secret_link_caution(view)
-    if error and not field:
-        body += f'<p class="form-alert" role="alert">{_CIRCLE_ALERT_ICON}<span>{escape(error)}</span></p>'
-    user_invalid, user_error = _secret_field_error("secret-username", error if field == "username" else "")
-    value_invalid, value_error = _secret_field_error("secret-value", error if field == "value" else "")
-    hidden = (
-        f'<input type="hidden" name="token" value="{escape(token)}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "secret-link"))}">'
-    )
-    body += f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}<input type="hidden" name="action" value="save">'
-    if view["asks_username"]:
-        keep = view["username_set"]
-        described = " ".join(filter(None, (
-            "secret-username-help" if keep else "", "secret-username-error" if user_error else "")))
-        body += (
-            '<div class="form-field"><label for="secret-username">Username</label>'
-            '<input id="secret-username" type="text" name="username" autocomplete="username" '
-            'autocapitalize="off" autocorrect="off" spellcheck="false"'
-            f' value="{escape(username)}"'
-            + (' aria-invalid="true"' if user_error else "")
-            + (f' aria-describedby="{described}"' if described else "") + ">"
-            + user_error
-            + ('<p class="form-help" id="secret-username-help">Leave it empty to keep the stored one.</p>'
-               if keep else "")
-            + "</div>"
-        )
-    body += (
-        '<div class="form-field"><div class="password-label"><label for="secret-value">Password</label>'
-        '<button class="recovery reveal" type="button" id="secret-reveal" aria-controls="secret-value" '
-        'aria-pressed="false" hidden>Show</button></div>'
-        '<input id="secret-value" type="password" name="value" autocomplete="current-password" '
-        'autocapitalize="off" autocorrect="off" spellcheck="false" required'
-        + (value_invalid.replace('"secret-value-error"', '"secret-value-error secret-value-help"')
-           if value_invalid else ' aria-describedby="secret-value-help"')
-        + f'>{value_error}</div>'
-        f'<p class="form-help" id="secret-value-help">This goes straight to {bot}’s credential '
-        'store, not into the chat.</p>'
-        f'<button class="btn btn-primary" type="submit">{_LOCK_ICON}Save</button></form>'
-        f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}'
-        '<input type="hidden" name="action" value="cancel">'
-        '<button class="btn-text" type="submit">Cancel this link</button></form>'
-        f"<script>{_SECRET_REVEAL_SCRIPT}</script>"
-    )
-    headline = "Update a password" if view["existing"] else "Enter a password"
-    return await _auth_form(request, headline, body, 400 if error else 200, headers=_SECRET_LINK_HEADERS)
-
-
-_EXTERNAL_LINK_ICON = _lucide(
-    "external-link",
-    '<path d="M15 3h6v6"/><path d="M10 14 21 3"/>'
-    '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
-)
-
 # A `google_connect` link's POST binds its user to this browser session for the
 # callback, which then needs no login. The keys live until the callback or the
 # link's own lifetime, whichever comes first.
@@ -2172,68 +1585,19 @@ _GOOGLE_LINK_USER_KEY = "secret_link_user"
 _GOOGLE_LINK_ID_KEY = "secret_link_id"
 _GOOGLE_LINK_UNTIL_KEY = "secret_link_until"
 _GOOGLE_CONNECTED_PATH = "/istota/google/connected"
+# The signed-out page an OAuth callback sends a failure to, with a fixed code in
+# `reason` that the page words (`routes/(public)/auth/error`).
+_PUBLIC_ERROR_PATH = "/istota/auth/error"
 
 
 def _google_oauth_ready() -> bool:
     return _oauth is not None and hasattr(_oauth, "google")
 
 
-async def _google_unavailable(request: Request) -> HTMLResponse:
-    return await _secret_link_page(
-        request, "Google isn’t set up here",
-        f"Ask whoever runs {_config.bot_name} to set up Google Workspace. This link still works "
-        "until it expires.", 503,
-    )
-
-
-async def _google_no_services(request: Request, status_code: int) -> HTMLResponse:
-    return await _secret_link_page(
-        request, "Choose Google services first",
-        "No Google services are selected for this account. Choose them in Settings, "
-        "Connections, then open this link again.", status_code,
-    )
-
-
-async def _google_not_connected(request: Request) -> HTMLResponse:
-    return await _secret_link_page(
-        request, "Google wasn’t connected",
-        f"Nothing was stored. Ask {_config.bot_name} for a new link to try again.", 400,
-    )
-
-
-async def _google_link_form(request: Request, token: str, view: dict) -> HTMLResponse:
-    rows = [("Account", escape(view["display_name"]))]
-    rows += [(escape(label), escape(level)) for label, level in view["services"]]
-    rows.append(("Link expires", escape(view["expires"])))
-    hidden = (
-        f'<input type="hidden" name="token" value="{escape(token)}">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "secret-link"))}">'
-    )
-    body = (
-        '<dl class="link-summary">'
-        + "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in rows)
-        + "</dl>"
-        + _secret_link_caution(view)
-        + f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}'
-        '<input type="hidden" name="action" value="connect">'
-        '<p class="form-help">Google asks you to sign in and approve this access. The Google '
-        f'account you approve is connected to {escape(view["display_name"])} in '
-        f'{escape(_config.bot_name)}.</p>'
-        f'<button class="btn btn-primary" type="submit">{_EXTERNAL_LINK_ICON}Continue to Google</button>'
-        '</form>'
-        f'<form method="post" action="{_SECRET_LINK_PATH}">{hidden}'
-        '<input type="hidden" name="action" value="cancel">'
-        '<button class="btn-text" type="submit">Cancel this link</button></form>'
-    )
-    return await _auth_form(request, "Connect Google", body, headers=_SECRET_LINK_HEADERS)
-
-
-async def _google_link_page(request: Request, token: str, view: dict) -> HTMLResponse:
-    if not _google_oauth_ready():
-        return await _google_unavailable(request)
-    if not view["scopes"]:
-        return await _google_no_services(request, 200)
-    return await _google_link_form(request, token, view)
+def _public_error_redirect(reason: str) -> RedirectResponse:
+    """A callback failure sent to the error page as a fixed code, never the provider's text."""
+    return RedirectResponse(url=f"{_PUBLIC_ERROR_PATH}?reason={reason}", status_code=302,
+                            headers=_AUTH_PAGE_HEADERS)
 
 
 def _spend_google_link(token: object, outcome: str):
@@ -2275,45 +1639,42 @@ async def _google_authorize(request: Request, scopes: list[str]):
     )
 
 
-async def _google_link_submit(request: Request, form, link) -> Response:
-    """POST on a ``google_connect`` link: cancel it, or spend it and start Google's consent.
+async def _google_link_release(request: Request, token: str, action: str, link) -> JSONResponse:
+    """Cancel a ``google_connect`` link, or spend it and answer Google's consent address.
 
-    The redirect is built before the link is spent, so a failure reaching
-    Google leaves the link usable. The spend binds the link's user to this
-    browser session for `google_callback`.
+    The consent address is built before the link is spent, so a failure
+    reaching Google leaves the link usable. The spend binds the link's user to
+    this browser session for `google_callback`; authlib's own state goes into
+    the same session, so the page must navigate in this browser.
     """
-    token = form.get("token", "")
-    action = form.get("action")
-    if action not in ("connect", "cancel"):
-        return await _secret_link_page(request, "This form was interrupted", "Reload the page and try again.", 400)
     if action == "cancel":
         result, spent = await asyncio.to_thread(_spend_google_link, token, "cancelled")
         if result != "spent":
-            return await _secret_link_dead(request)
+            return _public_answer("dead", 400)
         logger.info("secret_link id=%s google_connect: cancelled", spent.id)
         await asyncio.to_thread(_secret_link_notice, spent, "cancelled")
-        return await _secret_link_page(request, "Link cancelled", "Nothing was connected. You can close this page.", 200)
+        return _public_answer("cancelled")
     if not _google_oauth_ready():
-        return await _google_unavailable(request)
+        return _public_answer("unavailable", 503)
     scopes = await asyncio.to_thread(_google_requested_scopes, link.user_id)
     if not scopes:
-        return await _google_no_services(request, 400)
+        return _public_answer("no_services", 400)
     try:
         redirect = await _google_authorize(request, scopes)
+        target = redirect.headers["location"]
     except Exception as exc:
         logger.error("secret_link id=%s google_connect: consent could not start: %s", link.id, type(exc).__name__)
-        return await _secret_link_page(
-            request, "Google couldn’t be reached", "Nothing was connected. Try this link again in a minute.", 502)
+        return _public_answer("google_unreachable", 502)
     result, spent = await asyncio.to_thread(_spend_google_link, token, "consent_started")
     if result != "spent":
         if result == "refused":
             logger.info("secret_link id=%s google_connect: refused, the account changed since issue", spent.id)
-        return await _secret_link_dead(request)
+        return _public_answer("dead", 400)
     request.session[_GOOGLE_LINK_USER_KEY] = spent.user_id
     request.session[_GOOGLE_LINK_ID_KEY] = spent.id
     request.session[_GOOGLE_LINK_UNTIL_KEY] = int(time.time()) + _config.secret_links.ttl_seconds
     logger.info("secret_link id=%s google_connect: consent started", spent.id)
-    return redirect
+    return _public_answer("redirect", redirect=target)
 
 
 def _pop_google_link_binding(request: Request) -> dict | None:
@@ -2459,124 +1820,91 @@ async def _draft_review_release(link, token: str, action: str, digest: str) -> J
     return _public_answer("sent")
 
 
-@auth_router.get("/secret")
-async def secret_link_page(request: Request):
-    token = request.query_params.get("token", "")
-    try:
-        view = await asyncio.to_thread(_secret_link_view, token)
-    except Exception as exc:
-        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
-        view = None
-    if view is None:
-        return await _secret_link_dead(request)
-    if view["intent"] == "draft_review":
-        # The signed-out page, at this address: it reads the token from the
-        # query and asks `draft_review_view` for the rest.
-        return await _public_shell(request, _SECRET_LINK_SHELL)
-    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
-        return await _secret_link_other_account(request)
-    if view["intent"] == "google_connect":
-        return await _google_link_page(request, token, view)
-    return await _secret_link_form(request, token, view)
-
-
-@auth_router.post("/secret")
-async def secret_link_submit(request: Request):
-    from istota.credentials import names as secrets_vault
+def _peek_secret_link(token: object):
+    """The live link ``token`` names, or None, a failed read logged by its type only."""
     from istota.webui import secret_links
 
-    def refuse(headline, detail, status):
-        return _secret_link_page(request, headline, detail, status)
-
-    form, refused = await _read_auth_form(request, _SECRET_FORM_BODY_LIMIT, refuse)
-    if refused is not None:
-        return refused
-    token = form.get("token", "")
     try:
-        link = await asyncio.to_thread(secret_links.peek, _config.db_path, token)
+        return secret_links.peek(_config.db_path, token)
     except Exception as exc:
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
-        link = None
-    if link is None or link.intent not in ("credential", "google_connect"):
-        return await _secret_link_dead(request)
-    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return await _secret_link_other_account(request)
-    if not _check_csrf(request, "secret-link", form.get("csrf_token")):
-        return await _secret_link_page(request, "This form expired", "Reload the page and try again.", 403)
-    if link.intent == "google_connect":
-        return await _google_link_submit(request, form, link)
-    action = form.get("action")
-    if action not in ("save", "cancel"):
-        return await _secret_link_page(request, "This form was interrupted", "Reload the page and try again.", 400)
-    value, username = form.get("value", ""), form.get("username", "")
-    value = value if isinstance(value, str) else ""
-    username = username if isinstance(username, str) else ""
-    try:
-        outcome = await asyncio.to_thread(_store_secret_link, token, action, value, username)
-    except _SecretLinkRace:
-        return await _secret_link_dead(request)
-    except Exception as exc:
-        # The type only: an exception's text could carry what was being stored.
-        logger.error("secret_link id=%s: store failed: %s", link.id, type(exc).__name__)
-        return await _secret_link_page(
-            request, "Something went wrong", "Nothing was stored. Go back and try again.", 500)
-    result = outcome["result"]
-    label = secrets_vault._label(link.params["name"])
-    if result in ("invalid", "refused"):
-        if result == "refused":
-            logger.info("secret_link id=%s name=%s: refused, the account changed since issue", link.id, label)
-        return await _secret_link_dead(request)
-    if result == "cancelled":
-        logger.info("secret_link id=%s name=%s: cancelled", link.id, label)
-        await asyncio.to_thread(_secret_link_notice, link, "cancelled")
-        return await _secret_link_page(request, "Link cancelled", "Nothing was stored. You can close this page.", 200)
-    if result == "closed":
-        logger.info("secret_link id=%s name=%s: closed after %s failures", link.id, label, outcome["failures"])
-        await asyncio.to_thread(_secret_link_notice, link, "closed")
-        return await _secret_link_page(
-            request, "This link is closed",
-            f"It failed too many times, so nothing was stored. Ask {_config.bot_name} for a new one.", 400)
-    if result == "retry":
-        logger.info("secret_link id=%s name=%s: refused field=%s", link.id, label, outcome["field"] or "-")
-        view = await asyncio.to_thread(_secret_link_view, token)
-        if view is None:
-            return await _secret_link_dead(request)
-        left = secret_links.MAX_FAILURES - outcome["failures"]
-        error = _secret_link_error_text(outcome["field"], outcome["message"])
-        error += f" {left} {'try' if left == 1 else 'tries'} left."
-        return await _secret_link_form(request, token, view, error, outcome["field"] or "", username)
-    logger.info("secret_link id=%s name=%s: stored (%s)", link.id, label,
-                "created" if outcome["created"] else "updated")
-    await asyncio.to_thread(_secret_link_notice, link, "stored")
-    return await _secret_link_page(
-        request, "Saved",
-        f"The password for {link.params['name']} is stored. You can close this page and go back to the chat.",
-        200, icon=_CIRCLE_CHECK_ICON)
+        return None
 
 
-# Signed-out pages (`webui/public_api.py`): a SvelteKit route rendered bare,
-# whose document `_public_shell` serves at the address that carries its token,
-# and whose JSON calls live under `/istota/public/api/`, outside the body guard
-# on `/istota/api/` and out of nginx's access log.
-public_router = APIRouter(prefix=public_api.PREFIX)
-# The CSRF purpose every signed-out page's POST checks; the GET hands it out.
+@auth_router.get("/secret")
+async def secret_link_page(request: Request):
+    """A secret link's address: the signed-out page, whatever the token. Reads and writes nothing.
+
+    The page reads the token from the query and asks `secret_link_lookup` what
+    it is, so a dead token gets the same document as a live one and the
+    page's one dead-link answer.
+    """
+    return await _public_shell(request, _SECRET_LINK_SHELL)
+
+
+@auth_router.get("/google/connected")
+async def google_connected(request: Request):
+    """Where a link-started Google connection ends. It says nothing about who."""
+    return await _public_shell(request, _GOOGLE_CONNECTED_SHELL)
+
+
+@auth_router.get("/auth/error")
+async def public_error_page(request: Request):
+    """Where an OAuth callback sends a failure; the page words its ``reason`` code."""
+    return await _public_shell(request, _PUBLIC_ERROR_SHELL)
+
+
+# The CSRF purpose a secret link's POST checks; its GET hands it out. The
+# sign-in pages keep a purpose per form (`_SIGN_IN_PAGE_PURPOSES`).
 _PUBLIC_CSRF = "public"
-# The prerendered route a secret link's address serves (`routes/(public)/secret`).
+# The prerendered routes the server answers (`routes/(public)/<page>`).
 _SECRET_LINK_SHELL = "secret"
+_GOOGLE_CONNECTED_SHELL = "google/connected"
+_PUBLIC_ERROR_SHELL = "auth/error"
+_SIGN_IN_SHELL = "login"
+_SIGN_IN_CODE_SHELL = "auth/sign-in-code"
+_RESET_SHELL = "auth/reset"
+_SET_PASSWORD_SHELL = "auth/set-password"
+_LOCAL_SIGN_IN_SHELL = "auth/local"
+# One document for every request id: the route is `[request]`, prerendered once.
+_MOBILE_APPROVE_SHELL = "auth/mobile/authorize/request"
+_MOBILE_COMPLETE_SHELL = "auth/mobile/complete"
+# Which CSRF tokens the context hands each sign-in page: ``csrf`` for its form,
+# and on the sign-in page ``code_csrf`` for the email-code request beside it.
+_SIGN_IN_PAGE_PURPOSES = {
+    "login": ("login", "sign-in-code-request"),
+    "sign-in-code": ("sign-in-code", None),
+    "reset": ("reset", None),
+    "set-password": ("set-password", None),
+    "local": ("local-login", None),
+    "mobile-approve": ("mobile-approve", None),
+}
+# The app's own pages, under `_MOBILE_ROOT`: in its sheet by definition, as
+# `_in_app_sheet` says of that path, though the context is asked from another.
+_MOBILE_PAGES = frozenset({"mobile-approve", "mobile-complete"})
+_SIGN_IN_FIELDS = frozenset({"email", "password"})
+_EMAIL_FIELDS = frozenset({"email"})
+_CODE_FIELDS = frozenset({"code"})
+_SET_PASSWORD_FIELDS = frozenset({"token", "password", "confirm_password"})
+# The intents the secret link page renders; any other reads as dead there.
+_SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review", "google_connect"})
+_CREDENTIAL_LINK_FIELDS = frozenset({"token", "action", "value", "username"})
 _DRAFT_REVIEW_FIELDS = frozenset({"token", "action", "digest"})
+_GOOGLE_LINK_FIELDS = frozenset({"token", "action"})
 
 
 async def _public_shell(request: Request, page: str) -> Response:
     """A signed-out route's document, with `public_api.HEADERS`.
 
-    A checkout with no web build has none, and gets a plain page saying so.
+    A checkout with no web build has none, and gets a fixed line of plain text
+    saying so: an operator's problem, and no page is built here to say it.
     """
     response = public_api.shell_response(_STATIC_DIR, page)
     if response is None:
         logger.warning("public page %s: the web build has no document for it", page)
-        return await _secret_link_page(
-            request, "This page isn’t available here",
-            f"Ask whoever runs {_config.bot_name} to build the web app.", 503)
+        return PlainTextResponse(
+            f"This page isn't available here. Ask whoever runs {_config.bot_name} to build the web app.",
+            status_code=503, headers=public_api.HEADERS)
     return response
 
 
@@ -2593,18 +1921,45 @@ async def _public_view_answer(request: Request, state: str, status: int = 200, *
     back in `public_api.CSRF_HEADER`; asking for it sets the session cookie
     the check reads.
     """
-    mark = await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_icon_src)
-    return _public_answer(state, status, mark=mark, csrf=_csrf_token(request, _PUBLIC_CSRF), **fields)
+    return _public_answer(state, status, mark=await _public_mark(),
+                          csrf=_csrf_token(request, _PUBLIC_CSRF), **fields)
 
 
-def _public_csrf_ok(request: Request, submitted: str) -> bool:
-    return _check_csrf(request, _PUBLIC_CSRF, submitted)
+async def _public_mark() -> str | None:
+    return await asyncio.get_running_loop().run_in_executor(_login_mark_executor, _login_icon_src)
 
 
-async def _read_public_json(request: Request, fields: frozenset[str]) -> dict[str, str]:
-    """`public_api.read_json` with this app's origin and CSRF checks."""
+@public_router.get("/context")
+async def public_context(request: Request):
+    """What a signed-out page with no link of its own heads with.
+
+    The bot's name and mark, the enabled sign-in ``methods``, and ``sheet``
+    (`_in_app_sheet`: the iOS app's sign-in sheet, which the page cannot
+    detect). With ``?page=`` one of `_SIGN_IN_PAGE_PURPOSES` it also hands out
+    that page's CSRF tokens, which sets the session cookie, and on the sign-in
+    page ``next``, the landing key `login` recorded, for the Nextcloud link.
+    Any other page gets no token, since nothing it shows posts. The app's own
+    pages (`_MOBILE_PAGES`) are always in the sheet.
+    """
+    page = request.query_params.get("page", "")
+    fields: dict = {"methods": list(_config.web.auth), "sheet": _in_app_sheet(request) or page in _MOBILE_PAGES}
+    purposes = _SIGN_IN_PAGE_PURPOSES.get(page)
+    if purposes is not None:
+        form, code_request = purposes
+        fields["csrf"] = _csrf_token(request, form)
+        if code_request is not None:
+            fields["code_csrf"] = _csrf_token(request, code_request)
+            key = request.session.get(_POST_LOGIN_KEY)
+            fields["next"] = key if key in _POST_LOGIN_TARGETS else None
+    return _public_answer("ok", mark=await _public_mark(), **fields)
+
+
+async def _read_public_json(request: Request, fields: frozenset[str],
+                            limit: int = public_api.BODY_LIMIT, purpose: str = _PUBLIC_CSRF) -> dict[str, str]:
+    """`public_api.read_json` with this app's origin check and the CSRF token of ``purpose``."""
     return await public_api.read_json(
-        request, fields=fields, verify_origin=_verify_origin, verify_csrf=_public_csrf_ok)
+        request, fields=fields, verify_origin=_verify_origin, limit=limit,
+        verify_csrf=lambda checked, submitted: _check_csrf(checked, purpose, submitted))
 
 
 def _draft_review_lookup(token: object) -> dict | None:
@@ -2678,6 +2033,174 @@ async def draft_review_answer(request: Request):
     return await _draft_review_release(link, token, action, digest)
 
 
+@public_router.get("/secret-link")
+async def secret_link_lookup(request: Request):
+    """Which page a secret link's address shows: ``live`` with its ``intent``, else ``dead`` (404).
+
+    Writes nothing. Only the intents the signed-out page renders are named;
+    each has its own view, which makes every other check.
+    """
+    link = await asyncio.to_thread(_peek_secret_link, request.query_params.get("token", ""))
+    if link is None or link.intent not in _SECRET_LINK_PAGE_INTENTS:
+        return await _public_view_answer(request, "dead", 404)
+    return await _public_view_answer(request, "live", intent=link.intent)
+
+
+def _credential_link_payload(view: dict) -> dict:
+    keys = ("name", "hosts", "existing", "asks_username", "username_set", "display_name")
+    return {key: view[key] for key in keys}
+
+
+@public_router.get("/credential-link")
+async def credential_link_view(request: Request):
+    """What a ``credential`` link's page shows. Writes nothing.
+
+    ``dead`` (400) for an unknown, expired, used or cancelled link, another
+    intent, or an account changed since issue, so a guess learns nothing;
+    ``other_account`` (403) for a session of another user; else ``pending``
+    with the credential, the expiry in the user's zone and the link's caution,
+    the fixed line a link not asked for cleanly carries in its message too.
+    """
+    token = request.query_params.get("token", "")
+    try:
+        view = await asyncio.to_thread(_secret_link_view, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return await _public_view_answer(request, "dead", 400)
+    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
+        return await _public_view_answer(request, "other_account", 403)
+    return await _public_view_answer(
+        request, "pending", credential=_credential_link_payload(view), expires=view["expires"],
+        caution=view["caution"])
+
+
+@public_router.post("/credential-link")
+async def credential_link_answer(request: Request):
+    """Save or cancel through a ``credential`` link: ``{token, action, value, username}``.
+
+    The origin, the CSRF token and the JSON body are `_read_public_json`'s, at
+    `_SECRET_FORM_BODY_LIMIT`, since the body carries a credential value. The
+    store is `_store_secret_link`. A refused value answers ``retry`` with the
+    field it concerns, the store's fixed sentence for it (which never holds the
+    value) and the tries left; every other answer is a state alone.
+    """
+    from istota.credentials import names as secrets_vault
+    from istota.webui import secret_links
+
+    try:
+        body = await _read_public_json(request, _CREDENTIAL_LINK_FIELDS, limit=_SECRET_FORM_BODY_LIMIT)
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    token, action = body["token"], body["action"]
+    if action not in ("save", "cancel"):
+        return _public_answer("invalid_request", 400)
+    link = await asyncio.to_thread(_peek_secret_link, token)
+    if link is None or link.intent != "credential":
+        return _public_answer("dead", 400)
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
+        return _public_answer("other_account", 403)
+    try:
+        outcome = await asyncio.to_thread(_store_secret_link, token, action, body["value"], body["username"])
+    except _SecretLinkRace:
+        return _public_answer("dead", 400)
+    except Exception as exc:
+        # The type only: an exception's text could carry what was being stored.
+        logger.error("secret_link id=%s: store failed: %s", link.id, type(exc).__name__)
+        return _public_answer("error", 500)
+    result = outcome["result"]
+    label = secrets_vault._label(link.params["name"])
+    if result in ("invalid", "refused"):
+        if result == "refused":
+            logger.info("secret_link id=%s name=%s: refused, the account changed since issue", link.id, label)
+        return _public_answer("dead", 400)
+    if result == "cancelled":
+        logger.info("secret_link id=%s name=%s: cancelled", link.id, label)
+        await asyncio.to_thread(_secret_link_notice, link, "cancelled")
+        return _public_answer("cancelled")
+    if result == "closed":
+        logger.info("secret_link id=%s name=%s: closed after %s failures", link.id, label, outcome["failures"])
+        await asyncio.to_thread(_secret_link_notice, link, "closed")
+        return _public_answer("closed", 400)
+    if result == "retry":
+        logger.info("secret_link id=%s name=%s: refused field=%s", link.id, label, outcome["field"] or "-")
+        field = outcome["field"] if outcome["field"] in _SECRET_FIELD_LABELS else None
+        return _public_answer(
+            "retry", 400, field=field, message=_secret_link_error_text(outcome["field"], outcome["message"]),
+            tries_left=secret_links.MAX_FAILURES - outcome["failures"])
+    logger.info("secret_link id=%s name=%s: stored (%s)", link.id, label,
+                "created" if outcome["created"] else "updated")
+    await asyncio.to_thread(_secret_link_notice, link, "stored")
+    return _public_answer("stored")
+
+
+def _google_link_lookup(token: object) -> dict | None:
+    """A live ``google_connect`` link's view, or None. Writes nothing."""
+    from istota.webui import secret_links
+
+    link = secret_links.peek(_config.db_path, token)
+    if link is None or link.intent != "google_connect":
+        return None
+    return _google_link_view(link)
+
+
+@public_router.get("/google-link")
+async def google_link_view(request: Request):
+    """What a ``google_connect`` link's page shows. Writes nothing.
+
+    ``dead`` (400) for an unknown, expired, used or cancelled link, another
+    intent, or an account changed since issue; ``other_account`` (403) for a
+    session of another user; ``unavailable`` (503) when Google is not set up
+    here and ``no_services`` when the user has none selected, both leaving the
+    link live; else ``pending`` with the account, the services the consent
+    would ask for, the expiry and the link's caution.
+    """
+    token = request.query_params.get("token", "")
+    try:
+        view = await asyncio.to_thread(_google_link_lookup, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return await _public_view_answer(request, "dead", 400)
+    if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
+        return await _public_view_answer(request, "other_account", 403)
+    if not _google_oauth_ready():
+        return await _public_view_answer(request, "unavailable", 503)
+    if not view["scopes"]:
+        return await _public_view_answer(request, "no_services")
+    google = {
+        "account": view["display_name"],
+        "services": [{"label": label, "level": level} for label, level in view["services"]],
+    }
+    return await _public_view_answer(
+        request, "pending", google=google, expires=view["expires"], caution=view["caution"])
+
+
+@public_router.post("/google-link")
+async def google_link_answer(request: Request):
+    """Continue to Google or cancel through a ``google_connect`` link: ``{token, action}``.
+
+    The origin, the CSRF token and the JSON body are `_read_public_json`'s. A
+    continue answers ``redirect`` with Google's consent address, which the page
+    navigates to; the spend and the session binding are `_google_link_release`'s.
+    """
+    try:
+        body = await _read_public_json(request, _GOOGLE_LINK_FIELDS)
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    token, action = body["token"], body["action"]
+    if action not in ("connect", "cancel"):
+        return _public_answer("invalid_request", 400)
+    link = await asyncio.to_thread(_peek_secret_link, token)
+    if link is None or link.intent != "google_connect":
+        return _public_answer("dead", 400)
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
+        return _public_answer("other_account", 403)
+    return await _google_link_release(request, token, action, link)
+
+
 # Email sign-in by code (ISSUE-574). The browser that asks holds a secret in its
 # signed session, and the emailed code redeems only together with it. A link
 # opened in whatever app reads the mail, iOS's browser rather than the istota
@@ -2690,22 +2213,6 @@ def _pending_sign_in(request: Request) -> dict | None:
     if isinstance(value, dict) and isinstance(value.get("secret"), str):
         return value
     return None
-
-
-async def _sign_in_code_form(request: Request, error: str = "", status_code: int = 200) -> HTMLResponse:
-    body = f'<p class="form-error">{escape(error)}</p>' if error else ""
-    body += (
-        '<p class="tagline">If this address can sign in, a 6-digit code is on its way. '
-        'Enter it here, in this window.</p>'
-        '<form method="post" action="/istota/auth/sign-in-code">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "sign-in-code"))}">'
-        '<div class="form-field"><label for="sign-in-code">Code</label>'
-        '<input id="sign-in-code" class="code-input" type="text" name="code" inputmode="numeric" '
-        'autocomplete="one-time-code" maxlength="9" required autofocus></div>'
-        '<button class="btn btn-primary" type="submit">Sign in</button></form>'
-        '<a class="recovery" href="/istota/login">Use a different address or send a new code</a>'
-    )
-    return await _auth_form(request, "Check your email", body, status_code)
 
 
 def _send_sign_in_code(config, request_id: str):
@@ -2730,23 +2237,28 @@ def _send_sign_in_code(config, request_id: str):
         logger.warning("Requested sign-in code could not be sent")
 
 
-@auth_router.post("/auth/sign-in-code/request")
+@public_router.post("/sign-in-code/request")
 async def sign_in_code_request(request: Request):
+    """Ask for an emailed sign-in code: ``{email}``, CSRF purpose ``sign-in-code-request``.
+
+    ``sent`` whether or not the address can sign in, the mail going out after
+    the response, and the page then moves to `/istota/auth/sign-in-code`;
+    ``invalid_email`` (400), ``throttled`` (429), ``unavailable`` (503).
+    """
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "sign-in-code-request", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
-    email = form.get("email", "")
-    if not isinstance(email, str) or not email.strip() or len(email) > 320:
-        return await _auth_error(request, "Sign-in failed", "Enter a valid email address.", 400)
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _EMAIL_FIELDS, purpose="sign-in-code-request")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    email = body["email"]
+    if not email.strip() or len(email) > 320:
+        return _public_answer("invalid_email", 400)
     email = web_auth.normalize_email(email)
     policy = web_auth.policy_from_config(_config)
     # Address-blind: the same gate as a password attempt, before any database work.
     if not _admit_password_request(email, _client_ip(request), policy):
-        return await _auth_error(request, "Too many attempts", "Wait a few minutes and try again.", 429)
+        return _public_answer("throttled", 429)
     # One secret per browser, so a repeat request past the mail budget leaves
     # the code already sent working rather than stranding the user.
     previous = _pending_sign_in(request)
@@ -2755,111 +2267,93 @@ async def sign_in_code_request(request: Request):
         request_id = await asyncio.to_thread(web_auth.start_sign_in, _config.db_path, policy, email, secret)
     except Exception:
         logger.warning("Sign-in request could not be recorded")
-        return await _auth_error(request, "Sign-in is unavailable", "Try again in a moment.", 503)
+        return _public_answer("unavailable", 503)
     request.session[_SIGN_IN_SESSION_KEY] = {"secret": secret}
-    response = await _sign_in_code_form(request)
+    response = _public_answer("sent")
     response.background = BackgroundTask(_send_sign_in_code, _config, request_id)
     return response
 
 
 @auth_router.get("/auth/sign-in-code")
 async def sign_in_code_page(request: Request):
+    """Where the emailed code is typed, in the browser that asked; back to sign-in with no request."""
     if not _config.web.has_method("email"):
         raise HTTPException(status_code=404)
     if _pending_sign_in(request) is None:
         return RedirectResponse("/istota/login", status_code=302, headers=_AUTH_PAGE_HEADERS)
-    return await _sign_in_code_form(request)
+    return await _public_shell(request, _SIGN_IN_CODE_SHELL)
 
 
-@auth_router.post("/auth/sign-in-code")
+@public_router.post("/sign-in-code")
 async def sign_in_code_submit(request: Request):
+    """Redeem the emailed code: ``{code}``, CSRF purpose ``sign-in-code``.
+
+    ``redirect`` with the server's landing; ``bad`` (400) leaves the request
+    live for another try; ``dead`` (400) ends it, whether it was used,
+    replaced, mistyped too often or never there; ``unavailable`` (503).
+    """
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "sign-in-code", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _CODE_FIELDS, purpose="sign-in-code")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
     pending = _pending_sign_in(request)
-    code = form.get("code", "")
     status, result = "dead", None
-    if pending is not None and isinstance(code, str):
+    if pending is not None:
         try:
             status, result = await asyncio.to_thread(
-                web_auth.redeem_sign_in_code, _config.db_path, pending["secret"], code,
+                web_auth.redeem_sign_in_code, _config.db_path, pending["secret"], body["code"],
             )
         except Exception:
             logger.warning("Sign-in code redemption failed")
-            return await _auth_error(request, "Sign-in is unavailable", "Try again in a moment.", 503)
+            return _public_answer("unavailable", 503)
     if status == "ok":
-        response = await _start_email_session(request, result)
-        if response is not None:
-            return response
+        landing = await _email_session_landing(request, result)
+        if landing is not None:
+            return _public_answer("redirect", redirect=landing)
     elif status == "bad":
-        return await _sign_in_code_form(request, "That code was not accepted. Check it and try again.", 400)
+        return _public_answer("bad", 400)
     request.session.pop(_SIGN_IN_SESSION_KEY, None)
-    return await _auth_error(request, 
-        "This code has expired",
-        "It may have been used, replaced by a newer one, or mistyped too many times. Request a new code.", 400,
-    )
+    return _public_answer("dead", 400)
 
 
 # Local login codes (the Mac app). `istota web login-code` mints one inside the
 # VM and the app opens /istota/auth/local#<code>: the fragment never reaches a
 # server log, and the page drops it from history before posting it here.
-_LOCAL_LOGIN_SCRIPT = (
-    'const form = document.getElementById("local-login");'
-    'const code = decodeURIComponent(location.hash.slice(1));'
-    'history.replaceState(null, "", location.pathname);'
-    'if (code) { form.elements.code.value = code; form.submit(); }'
-)
-
-
-# The page stays on screen through the POST, the redirect and the web UI's first
-# paint, so with a code to post it never draws the card: the Mac app's window
-# goes from its own "Signing in…" to this one to the web UI.
-_LOCAL_LOGIN_HANDOFF = (
-    '<style>html.handoff main,html.handoff footer{display:none}'
-    'html.handoff body{display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}'
-    'html.handoff body::before{content:"Signing in\\2026";color:var(--text-muted)}</style>'
-    '<script>if(location.hash.length>1)document.documentElement.classList.add("handoff")</script>'
-)
-
-
 @auth_router.get("/auth/local")
 async def local_login_page(request: Request):
+    """The Mac app's sign-in address: the signed-out page, which reads the code from the fragment."""
     if not _config.web.has_method("local_code"):
         raise HTTPException(status_code=404)
-    body = (
-        '<form method="post" action="/istota/auth/local" id="local-login">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "local-login"))}">'
-        '<div class="form-field"><label for="local-code">Login code</label>'
-        '<input id="local-code" type="text" name="code" autocomplete="off" spellcheck="false" required></div>'
-        '<button class="btn btn-primary" type="submit">Sign in</button></form>'
-        f'<script>{_LOCAL_LOGIN_SCRIPT}</script>'
-    )
-    return await _auth_form(request, "Signing in on this Mac", body, head=_LOCAL_LOGIN_HANDOFF)
+    return await _public_shell(request, _LOCAL_SIGN_IN_SHELL)
 
 
-@auth_router.post("/auth/local")
+@public_router.post("/local-sign-in")
 async def local_login_submit(request: Request):
+    """Spend a local login code: ``{code}``, CSRF purpose ``local-login``.
+
+    ``redirect`` with the server's landing, else ``dead`` (400) for a code that
+    is unknown, used, expired or retired by a newer one, or whose account
+    changed since; ``unavailable`` (503) when the lookup fails; ``method_off``
+    (404) without `local_code`. The host guard has already answered any other
+    name with 403.
+    """
     if not _config.web.has_method("local_code"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "local-login", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Open Istota from the app again.", 403)
+        return _public_answer("method_off", 404)
     try:
-        result = await asyncio.to_thread(web_auth.consume_local_login, _config.db_path, form.get("code"))
+        body = await _read_public_json(request, _CODE_FIELDS, purpose="local-login")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    try:
+        result = await asyncio.to_thread(web_auth.consume_local_login, _config.db_path, body["code"])
     except Exception:
         logger.warning("Local login code redemption failed")
-        return await _auth_error(request, "Sign-in is unavailable", "Try again in a moment.", 503)
-    response = await _start_email_session(request, result, "local_code") if result is not None else None
-    return response or await _auth_error(request, 
-        "This login code has expired",
-        "A login code works once, for a minute. Open Istota from the app again.", 400,
-    )
+        return _public_answer("unavailable", 503)
+    landing = await _email_session_landing(request, result, "local_code") if result is not None else None
+    if landing is None:
+        return _public_answer("dead", 400)
+    return _public_answer("redirect", redirect=landing)
 
 
 _mail_link_pending: set[tuple[str, str]] = set()
@@ -2897,38 +2391,32 @@ def _send_requested_auth_link(config, email: str, pending_key: tuple[str, str]):
 
 @auth_router.get("/auth/reset")
 async def reset_page(request: Request):
+    """Ask for a password reset link. Also the Security card's link for a user with no password."""
     if not _config.web.has_method("email"):
         raise HTTPException(status_code=404)
-    body = (
-        '<form method="post" action="/istota/auth/reset">'
-        f'<input type="hidden" name="csrf_token" value="{escape(_csrf_token(request, "reset"))}">'
-        '<label for="reset-email">Email</label>'
-        '<input id="reset-email" type="email" name="email" autocomplete="email" required>'
-        '<button class="btn" type="submit">Send password reset link</button></form>'
-    )
-    return await _auth_form(request, "Reset your password", body)
+    return await _public_shell(request, _RESET_SHELL)
 
 
-@auth_router.post("/auth/reset")
+@public_router.post("/reset")
 async def reset_submit(request: Request):
+    """Ask for a password reset link: ``{email}``, CSRF purpose ``reset``.
+
+    Always ``sent``, the lookup and the mail running after the response, so
+    nothing says whether the address can sign in.
+    """
     if not _config.web.has_method("email"):
-        raise HTTPException(status_code=404)
-    form, refused = await _read_auth_form(request)
-    if refused is not None:
-        return refused
-    if not _check_csrf(request, "reset", form.get("csrf_token")):
-        return await _auth_error(request, "This form expired", "Reload and try again.", 403)
-    response = await _auth_form(request, 
-        "Check your email",
-        '<p class="tagline">If this address can sign in, an email with a link will arrive shortly.</p>'
-        '<a class="btn" href="/istota/login">Back to sign in</a>',
-    )
-    email = form.get("email", "")
-    if isinstance(email, str) and len(email) <= 320:
+        return _public_answer("method_off", 404)
+    try:
+        body = await _read_public_json(request, _EMAIL_FIELDS, purpose="reset")
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status)
+    response = _public_answer("sent")
+    email = body["email"]
+    if len(email) <= 320:
         email = web_auth.normalize_email(email)
         key = (str(_config.db_path), email)
-        # Reserve after the final await, so cancellation during rendering cannot
-        # leave a marker for a background task that was never handed off.
+        # Reserve after the last await, so a cancelled request cannot leave a
+        # marker for a background task that was never handed off.
         with _mail_link_lock:
             if key not in _mail_link_pending:
                 _mail_link_pending.add(key)
@@ -2995,26 +2483,12 @@ async def reconnect(request: Request):
 
 @auth_router.get("/callback")
 async def callback(request: Request):
+    """Nextcloud's OAuth return. A refused sign-in ends on the signed-out error
+    page with a fixed ``reason`` (`_public_error_redirect`), which the page words."""
     if not _config.web.has_method("nextcloud"):
         raise HTTPException(status_code=404)
     if _oauth is None or not hasattr(_oauth, "nextcloud"):
         return Response("Auth not configured", status_code=500)
-
-    _bot_name = _config.bot_name if _config else "Istota"
-
-    async def _login_error(status: int, headline: str, detail: str) -> HTMLResponse:
-        # `async` so the mark's one indexed read stays off the event loop, the
-        # same way the login page resolves it. The card is the login card, so
-        # the two must not diverge on what they render at the top.
-        mark = await asyncio.get_running_loop().run_in_executor(
-            _login_mark_executor, _login_page_mark,
-        )
-        return HTMLResponse(
-            _render_login_error_page(
-                _bot_name, headline, detail, mark, sheet=_in_app_sheet(request),
-            ),
-            status_code=status, headers=_AUTH_PAGE_HEADERS,
-        )
 
     # A failure here is not a server fault and must not surface as a bare 500.
     # The common causes are all recoverable by starting again: the session
@@ -3029,29 +2503,16 @@ async def callback(request: Request):
             "OAuth2 callback state mismatch — session cookie missing or stale "
             "(client=%s)", request.client.host if request.client else "?",
         )
-        return await _login_error(
-            400,
-            "Sign-in could not be completed",
-            "This sign-in link has expired, or your browser did not send the "
-            "cookie that started it. Please sign in again.",
-        )
+        return _public_error_redirect("sign_in_expired")
     except OAuthError as e:
         # The provider declined — a cancelled consent, a revoked client.
         logger.warning("OAuth2 callback rejected by provider: %s", e)
-        return await _login_error(
-            400,
-            "Sign-in was declined",
-            "The identity provider did not authorise this sign-in.",
-        )
+        return _public_error_redirect("sign_in_declined")
     except Exception:
         # Token-endpoint unreachable or misbehaving. Distinct from the above:
         # retrying may work, but nothing the user did caused it.
         logger.exception("OAuth2 token exchange failed")
-        return await _login_error(
-            502,
-            "Sign-in is temporarily unavailable",
-            "Could not reach the identity provider. Please try again shortly.",
-        )
+        return _public_error_redirect("sign_in_unavailable")
 
     # NC's built-in OAuth2 returns the resource owner's username inline in
     # the token response (`user_id`), so we don't need a second HTTP round-trip.
@@ -3065,7 +2526,7 @@ async def callback(request: Request):
             data = await _nc_oauth2_userinfo(token)
         except Exception as e:
             logger.warning("OAuth2 userinfo fetch failed: %s", e)
-            return Response("identity verification failed", status_code=502)
+            return _public_error_redirect("identity_unverified")
         username = data.get("id") or data.get("user_id") or ""
         display_name = data.get("displayname") or data.get("display-name") or ""
     if not display_name:
@@ -3077,7 +2538,7 @@ async def callback(request: Request):
         await asyncio.to_thread(refresh_user_profiles_if_changed, _config)
         username = _config.resolve_user_id(username) or username
     if not username or (_config and _config.users and username not in _config.users):
-        return Response("Access denied: user not configured", status_code=403)
+        return _public_error_redirect("user_not_configured")
 
     try:
         identity = await asyncio.to_thread(web_auth.get_identity, _config.db_path, username)
@@ -3086,9 +2547,9 @@ async def callback(request: Request):
         )
     except Exception:
         logger.warning("OAuth session credential lookup failed", exc_info=True)
-        return await _login_error(403, "Sign-in failed", "Sign-in could not be completed.")
+        return _public_error_redirect("sign_in_failed")
     if identity and identity.disabled:
-        return await _login_error(403, "Sign-in failed", "Sign-in could not be completed.")
+        return _public_error_redirect("sign_in_failed")
 
     # Phase 6: auto-seed the user_profiles row on first login.
     # Idempotent — existing rows are not overwritten on subsequent logins.
@@ -3117,7 +2578,7 @@ async def callback(request: Request):
                 _up.update_profile(_config.db_path, username, display_name=display_name)
         except ValueError:
             logger.warning("user_profile auto-seed refused user=%s", username)
-            return await _login_error(403, "Sign-in failed", "Sign-in could not be completed.")
+            return _public_error_redirect("sign_in_failed")
         except Exception as e:  # noqa: BLE001
             logger.warning("user_profile auto-seed failed user=%s: %s", username, e)
 
@@ -3194,9 +2655,10 @@ async def google_callback(request: Request):
     """Handle Google OAuth callback — store tokens in DB.
 
     Two ways in: a logged-in session, as before, or a session a
-    ``google_connect`` secret link bound to its user (`_google_link_submit`),
+    ``google_connect`` secret link bound to its user (`_google_link_release`),
     which needs no login. A logged-in session decides the user when there is
-    one. A link-bound callback ends on the link's card, never a raw error.
+    one. A link-bound callback that fails ends on the signed-out error page
+    with a fixed code, never a raw error.
     """
     binding = _pop_google_link_binding(request)
     try:
@@ -3210,12 +2672,12 @@ async def google_callback(request: Request):
 
     async def failed() -> Response:
         if user is None:
-            return await _google_not_connected(request)
+            return _public_error_redirect("google_not_connected")
         return RedirectResponse(url="/istota/settings/connections?google=error", status_code=302)
 
     if not _oauth or not hasattr(_oauth, "google"):
         if user is None:
-            return await _google_unavailable(request)
+            return _public_error_redirect("google_unavailable")
         return Response("Google Workspace not configured", status_code=500)
     try:
         token = await _oauth.google.authorize_access_token(request)
@@ -3297,15 +2759,6 @@ async def google_callback(request: Request):
         return RedirectResponse(url=_GOOGLE_CONNECTED_PATH, status_code=302)
     logger.info("Google account connected for user %s", user_id)
     return RedirectResponse(url="/istota/settings/connections?google=connected", status_code=302)
-
-
-@auth_router.get("/google/connected")
-async def google_connected(request: Request):
-    """Where a link-started Google connection ends. Static: it says nothing about who."""
-    return await _secret_link_page(
-        request, "Google connected", "You can close this page and go back to the chat.", 200,
-        icon=_CIRCLE_CHECK_ICON,
-    )
 
 
 # ============================================================================

@@ -17,8 +17,10 @@ from testbed.stack import lean_config
 
 REPO = Path(__file__).resolve().parent.parent
 # Email sign-in is a typed code (ISSUE-574), so set-password and a secret link
-# are the routes that carry a credential in their query string.
-TOKEN_PATHS = ("/istota/auth/set-password", "/istota/secret")
+# are the routes that carry a credential in their query string. A credential
+# link's JSON calls carry its token too, and its POST a credential value, so
+# they have an exact location of their own beside the signed-out prefix.
+TOKEN_PATHS = ("/istota/auth/set-password", "/istota/secret", "/istota/public/api/credential-link")
 # An upstream failure writes the request line to the error log (ISSUE-1024).
 QUIET_ERROR_LOG = "error_log stderr crit;"
 NGINX = ("docker/nginx/istota.conf.template",)
@@ -181,18 +183,39 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
     pytest.importorskip("fastapi")
     from istota.webui import app as web_app
 
-    from istota.webui import public_api
+    from istota.webui import mobile_routes, public_api
 
     routers = (web_app.auth_router, web_app.public_router)
     posts = sorted(route.path for router in routers for route in router.routes if "POST" in route.methods)
-    assert "/istota/login/email" in posts and "/istota/auth/set-password" in posts
-    assert "/istota/secret" in posts and "/istota/public/api/draft-review" in posts
+    # Every sign-in posts JSON on the signed-out prefix, whose location keeps
+    # no access log: set-password's body carries its link's token, the Mac
+    # app's its login code. The iOS app's approval is posted there too.
+    assert {"/istota/public/api/sign-in", "/istota/public/api/sign-in-code/request",
+            "/istota/public/api/sign-in-code", "/istota/public/api/reset",
+            "/istota/public/api/set-password", "/istota/public/api/local-sign-in",
+            "/istota/public/api/mobile-approve"} <= set(posts)
+    assert not {"/istota/login/email", "/istota/auth/reset", "/istota/auth/sign-in-code",
+                "/istota/auth/sign-in-code/request", "/istota/auth/set-password",
+                "/istota/auth/local", "/istota/auth/mobile/authorize/{request_id}"} & set(posts)
+    # What still posts under /istota/auth/ is the iOS app's own handoff, read
+    # at its 4 KiB (`read_handoff_fields`), which nginx's location is held to.
+    handoff = {path for path in posts if path.startswith("/istota/auth/")}
+    assert handoff == {"/istota/auth/mobile/requests", "/istota/auth/mobile/pair",
+                       "/istota/auth/mobile/exchange"}
+    assert "/istota/public/api/draft-review" in posts
+    assert "/istota/public/api/credential-link" in posts and "/istota/public/api/google-link" in posts
+    # A secret link's address is a document only; every link posts JSON.
+    assert "/istota/secret" not in posts
     text = nginx_render(NGINX[0])
-    # The secret link form carries a credential value at the store's cap.
-    limits = {"/istota/secret": web_app._SECRET_FORM_BODY_LIMIT}
-    limits.update((path, public_api.BODY_LIMIT) for path in posts if path.startswith(public_api.PREFIX))
+    # A credential link's JSON carries a credential value at the store's cap.
+    limits = {"/istota/public/api/credential-link": web_app._SECRET_FORM_BODY_LIMIT}
     for path in posts:
-        limit = limits.get(path, web_app._AUTH_FORM_BODY_LIMIT)
+        if path.startswith(public_api.PREFIX):
+            limits.setdefault(path, public_api.BODY_LIMIT)
+    for path in handoff:
+        limits[path] = mobile_routes.HANDOFF_BODY_LIMIT
+    for path in posts:
+        limit = limits[path]
         block = nginx_location_for(text, path)
         assert block is not None, f"no location for {path}"
         found = re.search(r"client_max_body_size\s+(\S+);", block)

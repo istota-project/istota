@@ -3,8 +3,10 @@
   What the stack's nginx answers, as a 503, when it cannot reach the web
   service: the minutes an `istota-stack update` restarts it, or a crash. Served
   by nginx alone, so nothing here may load from the app: the sigil is inlined
-  (tests/test_nginx_starting_page.py holds it to web/static/octopus-sigil.webp)
-  and the tokens are the login page's (`_LOGIN_PAGE_CSS` in webui/app.py).
+  (tests/test_nginx_starting_page.py holds it to web/static/octopus-sigil.webp),
+  the pre-paint script is web/src/app.html's, held by the same test, and the
+  tokens are the web app's (web/src/lib/styles/startingPage.test.ts), bar
+  `--glow`, which is this page's own.
 -->
 <html lang="en">
 <head>
@@ -12,7 +14,47 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>Starting up &middot; Istota</title>
-<script>try{var t=JSON.parse(localStorage.getItem('theme'));if(t==='light'||(t!=='dark'&&window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches))document.documentElement.setAttribute('data-theme','light')}catch(e){}if(/(?:^|\s)IstotaApp\//.test(navigator.userAgent)){var v=document.querySelector('meta[name="viewport"]');if(v)v.setAttribute('content','width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover')}</script>
+<script>
+  // Apply the saved theme and text scale, and the iOS app's viewport lock,
+  // before first paint to avoid a flash
+  // of the wrong theme / a reflow once the size lands. Mirrors
+  // @minot/ui's ui/persisted (values are JSON-encoded).
+  (function () {
+    var root = document.documentElement;
+    function read(key, fallback) {
+      try {
+        var raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch (e) {
+        return fallback;
+      }
+    }
+    // No stored choice follows the OS, as lib/stores/theme.ts does.
+    var stored = read('theme', null);
+    var theme =
+      stored === 'light' || stored === 'dark'
+        ? stored
+        : window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+          ? 'light'
+          : 'dark';
+    root.setAttribute('data-theme', theme);
+    var chrome = document.querySelector('meta[name="theme-color"]');
+    if (chrome) chrome.setAttribute('content', theme === 'light' ? '#f4f4f5' : '#1a1a1a');
+    var size = read('fontSize', 'medium');
+    root.setAttribute('data-font-size', size === 'small' || size === 'large' ? size : 'medium');
+    // The iOS app never page-zooms (ISSUE-818). Set before first paint, not
+    // after hydration, or a double tap in between can still zoom. Mirrors
+    // VIEWPORT_LOCKED in lib/zoomPin.ts; a browser keeps pinch-zoom.
+    if (/(?:^|\s)IstotaApp\//.test(navigator.userAgent)) {
+      var viewport = document.querySelector('meta[name="viewport"]');
+      if (viewport)
+        viewport.setAttribute(
+          'content',
+          'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover',
+        );
+    }
+  })();
+</script>
 <noscript><meta http-equiv="refresh" content="15"></noscript>
 <style>
 :root {
@@ -21,8 +63,8 @@
   --surface-card: #1a1a1a;
   --surface-raised: #222;
   --text-primary: #e0e0e0;
-  --text-muted: #888;
-  --text-dim: #666;
+  --text-muted: #969696;
+  --text-dim: #8c8c8c;
   --border-default: #333;
   --border-subtle: #222;
   --accent-amber: #f5a623;
@@ -35,8 +77,8 @@
   --surface-card: #f4f4f5;
   --surface-raised: #e8e8ea;
   --text-primary: #1a1a1a;
-  --text-muted: #6b6b70;
-  --text-dim: #8a8a90;
+  --text-muted: #58585e;
+  --text-dim: #636369;
   --border-default: #d4d4d8;
   --border-subtle: #e4e4e7;
   --accent-amber: #b9740a;

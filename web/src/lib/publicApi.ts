@@ -74,6 +74,319 @@ export function publicPost<T extends object>(
   });
 }
 
+/**
+ * `redirect` as an address the page may navigate to, or null for anything but
+ * a web address (a `javascript:` one). The server alone chooses where a page
+ * goes; this only refuses to go anywhere a link could not.
+ */
+export function webAddress(redirect: string | undefined): string | null {
+  if (!redirect) return null;
+  try {
+    const address = new URL(redirect, window.location.href);
+    return address.protocol === 'https:' || address.protocol === 'http:' ? address.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---- The context -------------------------------------------------------------
+
+/** A sign-in method `[web] auth` may enable. */
+export type SignInMethod = 'nextcloud' | 'email' | 'local_code';
+
+/**
+ * What the server knows that the page cannot: the enabled sign-in `methods`,
+ * and `sheet`, whether the page is in the iOS app's sign-in sheet, which a
+ * page has no way to detect. A sign-in page's context adds its CSRF tokens:
+ * `csrf` for its form, and on the sign-in page `code_csrf` for the code
+ * request and `next`, the landing key the server recorded, for the Nextcloud
+ * link.
+ */
+export interface PublicContext {
+  methods?: SignInMethod[];
+  sheet?: boolean;
+  code_csrf?: string;
+  next?: string | null;
+}
+
+/** The pages whose context hands out CSRF tokens. */
+export type SignInPage =
+  'login' | 'sign-in-code' | 'reset' | 'set-password' | 'local' | 'mobile-approve';
+
+/** A page the context knows by name: the sign-in pages, and the iOS app's last page, always in its sheet. */
+export type ContextPage = SignInPage | 'mobile-complete';
+
+/** What a page heads with: `ok` with the bot's name and mark, and the context above. */
+export function getPublicContext(page?: ContextPage): Promise<PublicAnswer & PublicContext> {
+  const query = page ? `?${new URLSearchParams({ page })}` : '';
+  return call<PublicContext>(`/context${query}`, { method: 'GET' });
+}
+
+// ---- Signing in ----------------------------------------------------------------
+
+/**
+ * A sign-in's answer: `redirect` with the server's landing, which the page
+ * navigates to, or a fixed state. The password form's every refusal is
+ * `failed`; the code request's are `invalid_email`, `throttled` and
+ * `unavailable`; a code's are `bad` (try again) and `dead` (ask again).
+ * `method_off` when email sign-in is off, and the convention's own states.
+ */
+export interface SignInResult {
+  redirect?: string;
+}
+
+export function signInWithPassword(
+  email: string,
+  password: string,
+  csrf: string,
+): Promise<PublicAnswer & SignInResult> {
+  return publicPost<SignInResult>('/sign-in', { email, password }, csrf);
+}
+
+/** `sent` whether or not the address can sign in; the page then asks for the code. */
+export function requestSignInCode(email: string, csrf: string): Promise<PublicAnswer> {
+  return publicPost<object>('/sign-in-code/request', { email }, csrf);
+}
+
+export function enterSignInCode(code: string, csrf: string): Promise<PublicAnswer & SignInResult> {
+  return publicPost<SignInResult>('/sign-in-code', { code }, csrf);
+}
+
+/**
+ * The Mac app's one-use login code, from its page's fragment: `redirect`, or
+ * `dead` for every code that cannot sign in, `unavailable`, `method_off` and
+ * the convention's own states.
+ */
+export function signInWithLocalCode(
+  code: string,
+  csrf: string,
+): Promise<PublicAnswer & SignInResult> {
+  return publicPost<SignInResult>('/local-sign-in', { code }, csrf);
+}
+
+/** Always `sent` for a form that reached the server: nothing says whether the address exists. */
+export function requestPasswordReset(email: string, csrf: string): Promise<PublicAnswer> {
+  return publicPost<object>('/reset', { email }, csrf);
+}
+
+// ---- The iOS app's approval ------------------------------------------------
+
+/**
+ * Whom the app's sign-in would connect: `pending` with the signed-in
+ * `account` and the `installation` (from the server's own hostname);
+ * `signed_out`; for a request that cannot go ahead `dead`, `used`, `lapsed`,
+ * `throttled` or `unavailable`; and the convention's own states. Writes
+ * nothing; the page's token comes from the context.
+ */
+export interface MobileApproval {
+  account?: { display_name: string; username: string };
+  installation?: string;
+}
+
+export function getMobileApproval(request: string): Promise<PublicAnswer & MobileApproval> {
+  return publicGet<MobileApproval>('/mobile-approve', { request });
+}
+
+/** `redirect` to the app's callback, or one of the view's refusals and the convention's own states. */
+export function approveMobile(request: string, csrf: string): Promise<PublicAnswer & SignInResult> {
+  return publicPost<SignInResult>('/mobile-approve', { request }, csrf);
+}
+
+/** The iOS app's fixed sign-in callback, which its sign-in sheet catches. */
+const APP_CALLBACK = { protocol: 'com.cynium.istota.auth:', host: 'complete' };
+const APP_CALLBACK_FIELDS = ['code', 'request_id', 'state'];
+
+/**
+ * `redirect` as the app's callback for `request`, or null for anything else.
+ * The one place a signed-out page leaves for something other than a web
+ * address: the scheme and host are fixed, the query carries exactly the three
+ * proofs once each, and it names the request this page approved.
+ */
+export function appCallback(redirect: string | undefined, request: string): string | null {
+  if (!redirect) return null;
+  let address: URL;
+  try {
+    address = new URL(redirect);
+  } catch {
+    return null;
+  }
+  if (
+    address.protocol !== APP_CALLBACK.protocol ||
+    address.host !== APP_CALLBACK.host ||
+    address.username ||
+    address.password ||
+    address.pathname ||
+    address.hash
+  ) {
+    return null;
+  }
+  const keys = [...address.searchParams.keys()].sort();
+  if (keys.join(',') !== APP_CALLBACK_FIELDS.join(',')) return null;
+  if (address.searchParams.get('request_id') !== request) return null;
+  return address.href;
+}
+
+// ---- The emailed set-password link -------------------------------------------
+
+/**
+ * `pending` with the link's `purpose` (`enrol` for a new account, `reset`),
+ * else one `dead` for every link that cannot set a password, `method_off`,
+ * and the convention's own states. Writes nothing; the page's token comes
+ * from the context.
+ */
+export interface SetPasswordLink {
+  purpose?: 'enrol' | 'reset';
+}
+
+export function getSetPasswordLink(token: string): Promise<PublicAnswer & SetPasswordLink> {
+  return publicGet<SetPasswordLink>('/set-password', { token });
+}
+
+/**
+ * `redirect` with the server's landing, which the page navigates to;
+ * `mismatch`, and `weak` with the password policy's own `message`, both of
+ * which leave the link live; `dead`; `method_off`; the convention's own states.
+ */
+export interface SetPasswordResult {
+  redirect?: string;
+  message?: string;
+}
+
+export function setPassword(
+  token: string,
+  password: string,
+  confirmPassword: string,
+  csrf: string,
+): Promise<PublicAnswer & SetPasswordResult> {
+  return publicPost<SetPasswordResult>(
+    '/set-password',
+    { token, password, confirm_password: confirmPassword },
+    csrf,
+  );
+}
+
+// ---- A secret link's address -------------------------------------------------
+
+/** The secret links the page at `/istota/secret` renders. */
+export type SecretLinkIntent = 'credential' | 'draft_review' | 'google_connect';
+
+/** `live` with the link's `intent`, else `dead` and the convention's own states. */
+export interface SecretLinkAnswer {
+  intent?: SecretLinkIntent;
+}
+
+export function getSecretLink(token: string): Promise<PublicAnswer & SecretLinkAnswer> {
+  return publicGet<SecretLinkAnswer>('/secret-link', { token });
+}
+
+// ---- The credential link -----------------------------------------------------
+
+/** What a credential link stores into, as its page shows it. Never a value. */
+export interface CredentialLink {
+  name: string;
+  /** The hosts it is used on: for a stored credential, the ones it is bound to. */
+  hosts: string[];
+  /** Whether the name is stored already, so the save replaces its value. */
+  existing: boolean;
+  asks_username: boolean;
+  /** Whether a stored username exists, which an empty field keeps. */
+  username_set: boolean;
+  display_name: string;
+}
+
+/**
+ * `pending` (with `credential`, `expires` and `caution`), `dead`,
+ * `other_account`, and the convention's own states. `caution` is the fixed
+ * line a link not asked for cleanly carries in its chat message too.
+ */
+export interface CredentialLinkAnswer {
+  credential?: CredentialLink;
+  expires?: string;
+  caution?: string | null;
+}
+
+/**
+ * `stored`, `cancelled`, `closed`, `dead`, `other_account`, `error`, the
+ * convention's own states, or `retry`: the store refused the value, and says
+ * which field (`value`, `username`, or null for neither) in a fixed sentence
+ * that never holds what was typed.
+ */
+export interface CredentialLinkResult {
+  field?: 'value' | 'username' | null;
+  message?: string;
+  tries_left?: number;
+}
+
+export function getCredentialLink(token: string): Promise<PublicAnswer & CredentialLinkAnswer> {
+  return publicGet<CredentialLinkAnswer>('/credential-link', { token });
+}
+
+export function saveCredentialLink(
+  token: string,
+  value: string,
+  username: string,
+  csrf: string,
+): Promise<PublicAnswer & CredentialLinkResult> {
+  return publicPost<CredentialLinkResult>(
+    '/credential-link',
+    { token, action: 'save', value, username },
+    csrf,
+  );
+}
+
+export function cancelCredentialLink(
+  token: string,
+  csrf: string,
+): Promise<PublicAnswer & CredentialLinkResult> {
+  return publicPost<CredentialLinkResult>(
+    '/credential-link',
+    { token, action: 'cancel', value: '', username: '' },
+    csrf,
+  );
+}
+
+// ---- The Google connect link -------------------------------------------------
+
+/** What a Google connect link would connect, as its page shows it. */
+export interface GoogleLink {
+  /** The display name of the account the Google account is connected to. */
+  account: string;
+  /** Each service the consent asks for, with its access level, in the server's words. */
+  services: { label: string; level: string }[];
+}
+
+/**
+ * `pending` (with `google`, `expires` and `caution`), `no_services` and
+ * `unavailable` (both leave the link live), `dead`, `other_account`, and the
+ * convention's own states.
+ */
+export interface GoogleLinkAnswer {
+  google?: GoogleLink;
+  expires?: string;
+  caution?: string | null;
+}
+
+/**
+ * `redirect` with Google's consent address, which the page navigates to;
+ * `cancelled`; `no_services`, `unavailable` and `google_unreachable`, which
+ * leave the link live; `dead`, `other_account`, and the convention's own states.
+ */
+export interface GoogleLinkResult {
+  redirect?: string;
+}
+
+export function getGoogleLink(token: string): Promise<PublicAnswer & GoogleLinkAnswer> {
+  return publicGet<GoogleLinkAnswer>('/google-link', { token });
+}
+
+export function answerGoogleLink(
+  token: string,
+  action: 'connect' | 'cancel',
+  csrf: string,
+): Promise<PublicAnswer & GoogleLinkResult> {
+  return publicPost<GoogleLinkResult>('/google-link', { token, action }, csrf);
+}
+
 // ---- The held-mail review link ---------------------------------------------
 
 /** A held draft as the review page reads it: raw values, rendered as text. */
