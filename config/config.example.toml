@@ -519,6 +519,10 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # "untrusted" (hold mail unless every recipient is trusted) or "all" (hold
 # unless every recipient is the user's own). An invalid value fails the load.
 # outbound_approval_floor = "untrusted"
+#
+# How long the one-use link to review a held email, and send or discard it,
+# stays usable, in seconds. Clamped to 300..172800.
+# draft_link_ttl_seconds = 86400
 
 # SMS uses one active provider. A complete inactive provider block remains
 # available for signed delivery callbacks after a provider switch.

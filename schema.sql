@@ -3026,22 +3026,22 @@ CREATE TABLE IF NOT EXISTS web_mobile_pairings (
 CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_user ON web_mobile_pairings(user_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_expiry ON web_mobile_pairings(expires_at);
 
--- One-purpose links that let a user enter a secret without a web session
--- (istota.webui.secret_links). Only token digests are stored, and params
--- never holds a secret. Not joined to web_auth_identities, so a user with no
+-- One-purpose links that let a user enter a secret, or answer one held
+-- outbound draft, without a web session (istota.webui.secret_links). Only
+-- token digests are stored, and params never holds a secret. Not joined to web_auth_identities, so a user with no
 -- native web login can still be sent one.
 CREATE TABLE IF NOT EXISTS secret_links (
     id INTEGER PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     user_id TEXT NOT NULL,
-    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect')),
+    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review')),
     params TEXT NOT NULL DEFAULT '{}',
     task_id INTEGER NOT NULL,
     room_token TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     used_at TEXT,
-    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected')),
+    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded')),
     failures INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_secret_links_user ON secret_links(user_id, used_at, expires_at);

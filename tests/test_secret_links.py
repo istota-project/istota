@@ -286,6 +286,52 @@ class TestTheConsentStartedMigration:
                 upgraded.execute("UPDATE secret_links SET outcome='anything' WHERE id=3")
 
 
+# The table as it stood before #1316, with no `draft_review` intent and no
+# `sent` or `discarded` outcome.
+_PRE_DRAFT_REVIEW = _PRE_CONSENT_STARTED.replace(
+    "'superseded', 'connected'", "'superseded', 'consent_started', 'connected'")
+
+
+class TestTheDraftReviewMigration:
+    def _old(self, tmp_path):
+        old = tmp_path / "pre-1316.db"
+        db.init_db(old)
+        conn = sqlite3.connect(old)
+        try:
+            conn.execute("DROP TABLE secret_links")
+            conn.execute(_PRE_DRAFT_REVIEW)
+            conn.execute("CREATE INDEX idx_secret_links_user ON secret_links(user_id, used_at, expires_at)")
+            conn.executemany(
+                "INSERT INTO secret_links (id, token_hash, user_id, intent, params, task_id, room_token, "
+                "expires_at, used_at, outcome, failures) VALUES (?, ?, 'alice', ?, ?, 7, 'room-abc', "
+                "'2026-12-18 00:15:00.000000', ?, ?, ?)",
+                [(4, "credential-digest", "credential", '{"name": "acme"}', None, None, 2),
+                 (5, "google-digest", "google_connect", "{}", "2026-12-18 00:01:00.000000",
+                  "consent_started", 0)])
+            conn.commit()
+        finally:
+            conn.close()
+        return old
+
+    def test_an_upgraded_table_matches_a_fresh_one_and_keeps_every_row(self, tmp_path, db_path):
+        old = self._old(tmp_path)
+        with db.get_db(old) as conn:
+            before = [tuple(r) for r in conn.execute("SELECT * FROM secret_links ORDER BY id")]
+        db.init_db(old)
+        db.init_db(old)
+        with db.get_db(db_path) as fresh, db.get_db(old) as upgraded:
+            assert _table_shape(upgraded) == _table_shape(fresh)
+            assert [tuple(r) for r in upgraded.execute("SELECT * FROM secret_links ORDER BY id")] == before
+            upgraded.execute(
+                "INSERT INTO secret_links (token_hash, user_id, intent, params, task_id, room_token, "
+                "expires_at) VALUES ('draft-digest', 'alice', 'draft_review', '{\"draft_id\": 1}', 7, "
+                "'room-abc', '2099-01-01 00:00:00.000000')")
+            upgraded.execute("UPDATE secret_links SET outcome='sent' WHERE id=4")
+            upgraded.execute("UPDATE secret_links SET outcome='discarded' WHERE id=5")
+            with pytest.raises(sqlite3.IntegrityError):
+                upgraded.execute("UPDATE secret_links SET outcome='anything' WHERE id=4")
+
+
 class TestRecordFailure:
     def test_failures_count_and_the_fifth_spends(self, db_path):
         token, link = _issued(db_path)

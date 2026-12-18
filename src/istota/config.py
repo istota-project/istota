@@ -279,6 +279,10 @@ class EmailConfig:
     # the principal's behalf lose to context pressure, and an install that ships
     # with it off has no gate at all. See istota.mail.outbound_policy.
     outbound_approval_floor: str = "untrusted"
+    # How long a held draft's one-use review link stays usable, clamped to
+    # `DRAFT_LINK_TTL_RANGE`. Its own key: `[secret_links] ttl_seconds` caps
+    # at an hour, and a held mail is often answered the next day.
+    draft_link_ttl_seconds: int = 86400
 
     @property
     def effective_smtp_user(self) -> str:
@@ -389,6 +393,9 @@ class SecretLinksConfig:
 #: One minute to one hour: long enough to reach a password manager, short
 #: enough that a link left in a chat backup is dead.
 SECRET_LINK_TTL_RANGE = (60, 3600)
+
+#: `[email] draft_link_ttl_seconds`: five minutes to two days.
+DRAFT_LINK_TTL_RANGE = (300, 172800)
 
 
 # What a host in `[private_hosts]` may look like: a host name (with an optional
@@ -6009,6 +6016,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "sharing.ocm.pending_days": _positive_int,
     "sharing.ocm.max_discovery_fetches_per_minute": _positive_int,
     "secret_links.ttl_seconds": _between(*SECRET_LINK_TTL_RANGE),
+    "email.draft_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
     "brain.claude_code.advisor_model": _advisor_model,
     # 0 means unlimited here, so a negative value cannot be clamped to 0 -- that
     # reads as the opposite of what someone typing one meant.
