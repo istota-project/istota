@@ -178,6 +178,7 @@ MODEL_FIELDS: dict[tuple[str, ...], ModelField] = {
     # Both money passes call `build_narrow_completer`, as the speech gate does.
     ("money", "classifier_model"): ModelField("any", effort=False),
     ("money", "statement_model"): ModelField("any", effort=False),
+    ("scheduler", "confirmation_model"): ModelField("any", effort=False),
 }
 
 #: `model` / `*_model` string fields that are not edited with the picker.

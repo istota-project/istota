@@ -3,7 +3,12 @@ import { aliasesDraft, aliasesForm, aliasesToml, withAlias, withTarget } from '.
 
 describe('aliasesForm', () => {
   it('has a row per tier even when the file overrides none', () => {
-    expect(aliasesForm({}).map((row) => row.name)).toEqual(['fast', 'general', 'smart']);
+    expect(aliasesForm({}).map((row) => row.name)).toEqual([
+      'fast',
+      'general',
+      'smart',
+      'classifier',
+    ]);
   });
 
   it('reads each namespace’s target, flat strings and the portable flag', () => {

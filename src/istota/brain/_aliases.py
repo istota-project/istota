@@ -2,7 +2,8 @@
 
 Two things live here, both at the naming boundary every brain shares:
 
-**Portable tiers.** Role tiers (``fast`` / ``general`` / ``smart``, plus
+**Portable tiers.** Role tiers (``fast`` / ``general`` / ``smart`` /
+``classifier``, plus
 operator-declared portable custom aliases) are the *only* provider-agnostic
 model names. They are semantic intents, not provider IDs: ``smart`` means "the
 best model this brain has" regardless of which brain is loaded. Every brain MUST
@@ -31,7 +32,12 @@ from collections.abc import Iterable
 
 # The canonical role tiers every brain must resolve. Single source of truth —
 # each brain's alias table imports this rather than re-declaring the names.
-CANONICAL_ROLES: tuple[str, ...] = ("fast", "general", "smart")
+CANONICAL_ROLES: tuple[str, ...] = ("fast", "general", "smart", "classifier")
+
+# A role with no target of its own under a brain's keys reads the role named
+# here, so `classifier` is `fast` until an operator binds it (#1318). A
+# fallback rather than a copied target, which could drift from `fast`.
+ROLE_FALLBACKS: dict[str, str] = {"classifier": "fast"}
 
 # The effort levels the ``:effort`` modifier accepts — the single source of
 # truth, re-imported by ``commands._EFFORT_LEVELS`` and the brains. A model that
@@ -85,4 +91,4 @@ def is_portable_alias(
     return False
 
 
-__all__ = ["CANONICAL_ROLES", "EFFORT_LEVELS", "is_portable_alias", "split_effort"]
+__all__ = ["CANONICAL_ROLES", "EFFORT_LEVELS", "ROLE_FALLBACKS", "is_portable_alias", "split_effort"]

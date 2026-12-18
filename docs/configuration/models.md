@@ -62,7 +62,7 @@ A native room or scheduled job runs on one provider, stored beside its model: th
 
 An admin's `provider/id` in `!room model`, the room settings, `!model` or a CRON.md `model` is split into the two: `!room model local/qwen3-32b` moves the room to `local` and stores `qwen3-32b`. Anyone else picks a model within the room's provider; naming another provider's model is refused. A room moved to another provider keeps its model only if that provider has it, and a move that would leave the room with neither a model nor the provider's default model is refused.
 
-Each provider's default model is `[providers.<id>] default_model`, what a room on it runs with no model of its own. Native's default provider uses `[brain.native] model`. A tier (`fast`, `general`, `smart`) with no target for the room's provider means that provider's default model too.
+Each provider's default model is `[providers.<id>] default_model`, what a room on it runs with no model of its own. Native's default provider uses `[brain.native] model`. A tier (`fast`, `general`, `smart`, `classifier`) with no target for the room's provider means that provider's default model too.
 
 A room or job pinned to a provider the list no longer holds runs on native's default provider, with a warning in the log, and doctor's `models.catalogue` names each such room and job. The pin comes back into force if the provider is listed again. A room whose brain moves to `claude_code` loses its provider, since that brain runs on `anthropic` alone.
 
@@ -134,7 +134,7 @@ Leave the file empty to use the shipped list alone.
 
 A selection is an alias or a model:
 
-- **Aliases.** The tiers `fast`, `general` and `smart` (shipped as `haiku`, `sonnet` and `opus`), the family shortcuts `opus`, `sonnet` and `haiku`, `default`, and any you add in `[models.aliases]` ([reference](reference.md#modelsaliases)). A family is the newest current model of that family in the catalogue, so a new Anthropic model reaches the tiers when the catalogue lists it. On the native brain an unremapped tier means the room's provider's default model.
+- **Aliases.** The tiers `fast`, `general`, `smart` and `classifier` (shipped as `haiku`, `sonnet`, `opus`, and whatever `fast` is), the family shortcuts `opus`, `sonnet` and `haiku`, `default`, and any you add in `[models.aliases]` ([reference](reference.md#modelsaliases)). A family is the newest current model of that family in the catalogue, so a new Anthropic model reaches the tiers when the catalogue lists it. On the native brain an unremapped tier means the room's provider's default model.
 - **Per-provider targets.** `[models.aliases.<name>.<provider id>]` gives an alias a target on one provider. `anthropic` is the CLI brains' (and a native room's on `anthropic`); any other id is a native room's on that provider. An alias with no target for a room's provider cannot be picked there and never resolves into another provider. The old `openai_compat` key is read, for one release, as native's default provider.
 - **A reference**, `provider/id`. A bare id also works where only one provider lists it; where several do, the brain's own provider is preferred, and otherwise the choice is refused with the candidates listed.
 - **A pattern**, a fragment of an id or name, in `!model` and `!room model` only. Never in a config file or CRON.md, where a later catalogue refresh would change what it means.

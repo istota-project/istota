@@ -41,7 +41,7 @@ All context settings live in the `[conversation]` section:
 | `enabled` | `true` | Enable conversation context |
 | `lookback_count` | 25 | Messages to consider |
 | `skip_selection_threshold` | 3 | Include all if history is this small |
-| `selection_model` | `"fast"` | Role alias for relevance matching. On `claude_code` the `fast` tier is the newest Haiku; on `native` an unremapped tier is the native brain's own model |
+| `selection_model` | `"classifier"` | Role alias for relevance matching. The `classifier` role follows `fast` unless bound: on `claude_code` the newest Haiku, on `native` an unremapped tier is the native brain's own model |
 | `selection_timeout` | 30.0 | Timeout for LLM selection |
 | `use_selection` | `true` | Use LLM selection (false = include all) |
 | `always_include_recent` | 5 | Always include this many recent messages |

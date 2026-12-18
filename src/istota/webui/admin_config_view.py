@@ -557,7 +557,7 @@ def _model_catalogue(config: "Config") -> dict:
 
     aliases_table = parse_alias_overrides(config.models.aliases, log=False)
     providers = config_providers(config)
-    names = [*sorted(DEFAULT_TIER_TARGETS), *FAMILY_SHORTCUTS]
+    names = [*DEFAULT_TIER_TARGETS, *FAMILY_SHORTCUTS]
     names += sorted(n for n in aliases_table.names() if n not in names and n != DEFAULT_ALIAS)
     aliases = []
     for name in names:

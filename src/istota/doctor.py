@@ -897,6 +897,8 @@ _INTERNAL_MODEL_FIELDS = (
     ("[sleep_cycle] curation_model", ("sleep_cycle", "curation_model")),
     ("[channel_sleep_cycle] extraction_model", ("channel_sleep_cycle", "extraction_model")),
     ("[developer.review] model", ("developer", "review", "model")),
+    ("[money] classifier_model", ("money", "classifier_model")),
+    ("[scheduler] confirmation_model", ("scheduler", "confirmation_model")),
 )
 _SHOWN_MODEL_CHARS = 80
 
