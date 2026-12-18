@@ -79,6 +79,28 @@ def skill_env(monkeypatch, tmp_path):
     return cfg
 
 
+@pytest.fixture
+def smtp_sent():
+    """Every message the seam's SMTP backend hands to `_send_smtp`.
+
+    Patched at `_send_smtp` rather than at `send_email`, which the verbs no
+    longer call: they send through `mail.send.deliver`, so the message checked
+    here is the one the seam built.
+    """
+    sent = []
+
+    def fake(msg, config, recipients=None, sent_folder=""):
+        sent.append({"msg": msg, "recipients": recipients, "sent_folder": sent_folder})
+        return "saved"
+
+    with patch("istota.skills.email._send_smtp", side_effect=fake):
+        yield sent
+
+
+def _attachment_texts(msg) -> list[str]:
+    return [part.get_content() for part in msg.iter_attachments()]
+
+
 def _mail(uid, sender, *, to=(), cc=(), message_id=None, references=None, subject="Subj"):
     return Email(
         id=uid, subject=subject, sender=sender, date="Mon, 01 Jun 2026 00:00:00 +0000",
@@ -207,20 +229,23 @@ class TestSend:
     def test_recipients_dedup(self):
         assert _recipients("a@x.com", ["a@x.com", "b@y.com"], None) == ["a@x.com", "b@y.com"]
 
-    def test_cmd_send_passes_options(self, skill_env):
+    def test_cmd_send_passes_options(self, skill_env, smtp_sent):
         attachment = skill_env._test_attachment
         args = MagicMock(to="a@out.com", subject="S", body="hi", body_file=None,
                          html=False, cc="c@out.com", bcc="d@out.com",
                          attach=[attachment], reply_to="r@x.com", account=None)
-        with patch("istota.skills.email.send_email", return_value="<mid@x>") as se, \
-             patch("istota.skills.email._write_deferred_sent_email"):
+        with patch("istota.skills.email._write_deferred_sent_email"):
             res = cmd_send(args)
         assert res["status"] == "ok"
-        _, kwargs = se.call_args
-        assert kwargs["cc"] == ["c@out.com"]
-        assert kwargs["bcc"] == ["d@out.com"]
-        assert kwargs["attachments"] == [attachment]
-        assert kwargs["reply_to"] == "r@x.com"
+        [sent] = smtp_sent
+        msg = sent["msg"]
+        assert msg["Cc"] == "c@out.com"
+        assert msg["Bcc"] is None
+        assert sent["recipients"] == ["a@out.com", "c@out.com", "d@out.com"]
+        assert _attachment_texts(msg) == ["attachment"]
+        assert msg["Reply-To"] == "r@x.com"
+        assert msg["From"] == BOT
+        assert sent["sent_folder"] == "Sent Items"
 
     def test_an_attachment_outside_the_workspace_is_refused(self, skill_env):
         """The CLI runs host-side with the daemon's filesystem view, so a path
@@ -230,17 +255,17 @@ class TestSend:
         `parse_and_resolve`, so a hand-built namespace reaches no boundary at
         all and this would pass against a verb carrying no stamp.
         """
-        with patch("istota.skills.email.send_email") as se, \
+        with patch("istota.skills.email._send_smtp") as smtp, \
              patch("istota.skills.email._write_deferred_sent_email"):
             run = run_skill_main(main, [
                 "send", "--to", "a@out.com", "--subject", "S", "--body", "hi",
                 "--attach", "/etc/hosts",
             ])
-        se.assert_not_called()
+        smtp.assert_not_called()
         assert run.exit_code == 1
         assert run.envelope["reason"] == "host_path_refused"
 
-    def test_an_attachment_in_the_deferred_dir_is_sent(self, skill_env):
+    def test_an_attachment_in_the_deferred_dir_is_sent(self, skill_env, smtp_sent):
         """The root `EGRESS` keeps, and the one it is easy to drop by accident.
 
         What `EGRESS` excludes is *shared* material — `{mount}/Talk` and the
@@ -253,64 +278,65 @@ class TestSend:
         the workspace alone at release, because a draft outlives the temp dir
         — which is a durability rule rather than this one.
         """
-        with patch("istota.skills.email.send_email", return_value="<m@x>") as se, \
-             patch("istota.skills.email._write_deferred_sent_email"):
+        with patch("istota.skills.email._write_deferred_sent_email"):
             run = run_skill_main(main, [
                 "send", "--to", "a@out.com", "--subject", "S", "--body", "hi",
                 "--attach", skill_env._test_deferred_attachment,
             ])
         assert run.exit_code == 0, run.stdout
-        _, kwargs = se.call_args
-        assert kwargs["attachments"] == [skill_env._test_deferred_attachment]
+        [sent] = smtp_sent
+        assert _attachment_texts(sent["msg"]) == ["in the deferred dir"]
 
-    def test_an_attachment_in_the_workspace_is_sent(self, skill_env):
+    def test_an_attachment_in_the_workspace_is_sent(self, skill_env, smtp_sent):
         """The other half: the refusal above passes against a verb that refuses
         everything, so the admitted case has to be asserted beside it."""
-        with patch("istota.skills.email.send_email", return_value="<m@x>") as se, \
-             patch("istota.skills.email._write_deferred_sent_email"):
+        with patch("istota.skills.email._write_deferred_sent_email"):
             run = run_skill_main(main, [
                 "send", "--to", "a@out.com", "--subject", "S", "--body", "hi",
                 "--attach", skill_env._test_attachment,
             ])
         assert run.exit_code == 0, run.stdout
-        _, kwargs = se.call_args
-        assert kwargs["attachments"] == [skill_env._test_attachment]
+        [sent] = smtp_sent
+        assert _attachment_texts(sent["msg"]) == ["attachment"]
 
-    def test_cmd_send_echoes_message_id(self, skill_env):
+    def test_cmd_send_echoes_message_id(self, skill_env, smtp_sent):
         """The ok envelope carries the sent Message-ID so 'sent' is backed by
         a concrete identifier the agent can quote (ISSUE-175)."""
         args = MagicMock(to="a@out.com", subject="S", body="hi", body_file=None,
                          html=False, cc=None, bcc=None, attach=None, reply_to=None,
                          account=None)
-        with patch("istota.skills.email.send_email", return_value="<mid@x>"), \
-             patch("istota.skills.email._write_deferred_sent_email"):
+        with patch("istota.skills.email._write_deferred_sent_email"):
             res = cmd_send(args)
-        assert res["message_id"] == "<mid@x>"
+        [sent] = smtp_sent
+        assert res["message_id"] == sent["msg"]["Message-ID"]
+        assert res["message_id"].endswith("@example.com>")
 
 
 # --- reply / reply-all -----------------------------------------------------
 
 
 class TestReply:
-    def test_reply_threads_from_fetched_message(self, skill_env):
+    def test_reply_threads_from_fetched_message(self, skill_env, smtp_sent):
         orig = _mail("5", "client@out.com", to=[BOT], message_id="<orig@x>",
                      references="<older@x>", subject="Project")
         args = MagicMock(id="5", body="thanks", body_file=None, html=False,
                          attach=None, all=False, scope="all", command="reply",
                          account=None, folder=None)
         with patch("istota.skills.email.read_email", return_value=orig), \
-             patch("istota.skills.email.send_email", return_value="<new@x>") as se, \
              patch("istota.skills.email._write_deferred_sent_email"):
             res = cmd_reply(args)
         assert res["status"] == "ok"
         assert res["to"] == "client@out.com"
-        assert res["message_id"] == "<new@x>"
-        _, kwargs = se.call_args
-        assert kwargs["in_reply_to"] == "<orig@x>"
-        assert "<orig@x>" in kwargs["references"] and "<older@x>" in kwargs["references"]
-        assert kwargs["subject"] == "Re: Project"
+        [sent] = smtp_sent
+        msg = sent["msg"]
+        assert res["message_id"] == msg["Message-ID"]
+        assert msg["To"] == "client@out.com"
+        assert msg["In-Reply-To"] == "<orig@x>"
+        assert msg["References"] == "<older@x> <orig@x>"
+        assert msg["Subject"] == "Re: Project"
+        assert sent["recipients"] == ["client@out.com"]
 
-    def test_reply_all_includes_others_excludes_bot_and_self(self, skill_env):
+    def test_reply_all_includes_others_excludes_bot_and_self(self, skill_env, smtp_sent):
         orig = _mail(
             "5", "client@out.com",
             to=[BOT, "colleague@out.com", "bot+alice@example.com"],
@@ -320,10 +346,10 @@ class TestReply:
                          attach=None, all=True, scope="all", command="reply",
                          account=None, folder=None)
         with patch("istota.skills.email.read_email", return_value=orig), \
-             patch("istota.skills.email.send_email", return_value="<new@x>"), \
              patch("istota.skills.email._write_deferred_sent_email"):
             res = cmd_reply(args)
         cc = res["cc"]
+        assert smtp_sent[0]["msg"]["Cc"] == ", ".join(cc)
         assert "colleague@out.com" in cc
         assert "cc1@out.com" in cc
         # bot base + plus-address + the original sender (already the To) excluded

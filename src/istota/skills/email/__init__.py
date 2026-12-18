@@ -30,11 +30,9 @@ from istota.lib.filenames import (
 from istota.sandbox.host_paths import (
     TURN_AUTHOR_VAR,
     mkdir_resolved,
-    path_under_roots,
     read_resolved,
     read_resolved_text,
     resolve_in_roots,
-    user_workspace_root,
     write_resolved,
 )
 from istota.sandbox import credential_shim
@@ -42,7 +40,7 @@ from istota.mail.send import OutboundMail
 from istota.skills._cli import error_envelope, fail, parse_and_resolve, run_skill_cli
 from istota.skills._credref import SecretValue
 from istota.skills._hostpath import EGRESS, WRITE, host_path
-from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
+from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited
 from istota.lib.untrusted import frame_untrusted
 from istota.lib.duration_parse import DurationTooLong, parse_duration
 
@@ -3170,17 +3168,12 @@ def reply_subject(subject: str) -> str:
 
 # --- Outbound approval gate -----------------------------------------------
 #
-# The one place every outward verb funnels through. It lives here rather than in
-# the skill proxy (which would need to parse per-skill argv to find recipients,
-# putting email knowledge in a generic dispatcher) or the scheduler (which sees
-# the task only after SMTP has already run). This module runs host-side under
-# the proxy, outside the sandbox, so the model cannot reach around it.
-#
-# It is deliberately **not** in `send_email` itself. That function is also the
-# send path for briefing delivery and for `outbound_drafts.release` — gating it
-# would hold every briefing and re-hold every approval the user just granted,
-# forever. The gate belongs to the *verbs the model invokes*, which is what
-# `send`, `reply` and `reply-all` are.
+# `send`, `reply` and `reply-all` hand their mail to `mail.send.deliver` with
+# origin `user`, which runs the approval policy, writes the draft on a hold and
+# otherwise sends. What stays here is what only the CLI has: the identity and
+# task from its environment, and the envelope the model reads back. This module
+# runs host-side under the proxy, outside the sandbox, so the model cannot
+# reach around it.
 #
 # There is no `--confirmed` escape. A self-supplied flag is not a gate; the
 # failure being fixed is a model talking itself past a rule under third-party
@@ -3198,7 +3191,7 @@ def _gate_error(message: str) -> dict:
     }
 
 
-def _task_context(conn, user_id: str) -> tuple[int | None, str | None, str | None]:
+def _task_context(app_config, user_id: str) -> tuple[int | None, str | None, str | None]:
     """``(task_id, room_token, origin_target)`` for the task making this send.
 
     ``origin_target`` is stamped onto the ``sent_emails`` row at release so a
@@ -3212,6 +3205,8 @@ def _task_context(conn, user_id: str) -> tuple[int | None, str | None, str | Non
     same rule `_record_sent_email_direct` follows. A disagreement means the env
     is not describing this task, so we attribute the draft to nobody rather than
     to someone else's conversation.
+
+    Opens the database only when the env names a task.
     """
     raw = os.environ.get("ISTOTA_TASK_ID", "").strip()
     if not raw.isdecimal():
@@ -3219,16 +3214,17 @@ def _task_context(conn, user_id: str) -> tuple[int | None, str | None, str | Non
     from ... import db
     from ...transport import routing
 
-    task = db.get_task(conn, int(raw))
-    if task is None:
-        return None, None, None
-    if task.user_id != user_id:
-        logger.warning(
-            "outbound gate: task %s belongs to another user; holding the draft "
-            "unattributed", raw,
-        )
-        return None, None, None
-    origin = routing.origin_descriptor(task, conn)
+    with db.get_db(app_config.db_path) as conn:
+        task = db.get_task(conn, int(raw))
+        if task is None:
+            return None, None, None
+        if task.user_id != user_id:
+            logger.warning(
+                "outbound gate: task %s belongs to another user; holding the draft "
+                "unattributed", raw,
+            )
+            return None, None, None
+        origin = routing.origin_descriptor(task, conn)
     room = origin[len("room:"):] if origin and origin.startswith("room:") else None
     return task.id, room, origin
 
@@ -3295,229 +3291,101 @@ def _held_message(reason: str, held: list[str]) -> str:
     )
 
 
-def _unholdable_attachments(paths: list[str]) -> list[str]:
-    """Which of `paths` a released draft would refuse. Usually none.
+def _outbound_gate(result) -> dict:
+    """The envelope for a mail `deliver` held or refused.
 
-    `outbound_drafts._confined_attachment` confines a released attachment to
-    `{mount}/Users/{uid}` and nothing else, on a durability argument rather
-    than a sharing one: a pending draft is designed to sit indefinitely and
-    the task's temp directory does not survive that long. The `EGRESS` stamp
-    on `--attach` admits that directory, so the two sets differ by exactly
-    one root and this is where the difference is caught.
-
-    It is deliberately *not* a second copy of the release-time check. That one
-    re-resolves at release because the workspace stays writable in between and
-    a path validated hours ago can be swapped; this one only asks whether the
-    path is somewhere that will still exist, so that the refusal arrives in
-    the turn that asked instead of landing on the user who approved the draft.
-
-    Returns `[]` when no workspace root resolves at all, which is the same
-    posture `_confined_attachment` takes from the other direction: it raises
-    there rather than being second-guessed here, and refusing every hold on a
-    deployment this CLI cannot introspect would be worse than letting the
-    release be the judge.
-    """
-    root = user_workspace_root()
-    if root is None:
-        return []
-    return [
-        path for path in paths
-        if not path_under_roots(Path(path).resolve(), [root])
-    ]
-
-
-def _outbound_gate(
-    *,
-    to: list[str],
-    cc: list[str],
-    bcc: list[str],
-    subject: str,
-    body: str,
-    html: bool,
-    attachments: list[str],
-    reply_to: str | None = None,
-    in_reply_to: str | None = None,
-    references: str | None = None,
-    account_id: int | None = None,
-) -> tuple[dict | None, list[str]]:
-    """``(None, attachment_paths)`` to send, else ``(envelope, [])``.
-
-    ``account_id`` is the connected account a held draft goes out through on
-    release, ``None`` for the bot box. The policy is the same either way: it
-    looks at the recipients, not at the From address.
-
-    A hold is a **successful** outcome (`status: "held"`, exit 0) — the verb did
+    A hold is a **successful** outcome (`status: "held"`, exit 0): the verb did
     what it was asked, and a non-zero exit invites the model to retry with
-    different arguments. A gate that could not run returns `status: "error"`
-    and exits non-zero, which is the one case where these verbs fail.
-
-    The second element carries the attachment paths back to the caller, which
-    attaches those. Since ISSUE-447 they arrive already resolved: `--attach` is
-    declared `EGRESS` on the parser and `parse_and_resolve` rewrites the value
-    on the namespace, so there is no unresolved original left anywhere for a
-    caller to re-open. The element stays on the return rather than the callers
-    reading `args.attach` directly, because a hold has to carry the same list
-    into the draft and one source for it is what keeps the two in step. Held
-    and direct do not answer *identically*, and the one root they differ by is
-    named at the hold below.
+    different arguments. A refusal returns `status: "error"` and exits
+    non-zero, which is the one case where these verbs fail.
     """
-    from istota import db
-    from istota.mail import drafts
-    from istota.notifications.resolvers import outbound_draft as draft_source
-    from istota.mail.outbound_policy import effective_policy, recipients_require_hold
+    from istota.mail.send import Held
+
+    if isinstance(result, Held):
+        held = list(result.held_recipients)
+        return {
+            "status": "held",
+            "needs_confirmation": True,
+            "draft_id": result.draft_id,
+            "reason": result.reason,
+            "held_recipients": held,
+            "message": _held_message(result.reason, held),
+        }
+    if result.reason == EGRESS_LIMITED_REASON:
+        return error_envelope(result.message, reason=EGRESS_LIMITED_REASON)
+    return _gate_error(result.message)
+
+
+def _deliver_user_mail(sender, mail: OutboundMail):
+    """Send ``mail`` through the seam as the user's own; ``Sent`` or an envelope.
+
+    The envelope is a hold or a refusal, from :func:`_outbound_gate`. A
+    backend's exception propagates, for `_exception_envelope` to classify.
+
+    The policy is read here once before the seam reads it again, so that `off`
+    opens no database: the task context is looked up only when a hold could
+    need it. Opening first made an unreachable or merely busy database fail a
+    send on an instance that had switched the gate off.
+    """
+    from istota.mail import send as mail_send
+    from istota.mail.outbound_policy import effective_policy
 
     user_id = os.environ.get("ISTOTA_USER_ID", "").strip()
     if not user_id:
         # No identity, no policy. The verb is reachable from an operator shell
         # this way, and refusing there is the right trade: an unattributed send
         # is exactly the one nothing would have held.
-        return _gate_error("ISTOTA_USER_ID is not set, so no approval policy applies"), []
-
-    # Already resolved, and already narrowed to what the user owns: the
-    # `EGRESS` stamp on `--attach` did both at parse time, under every policy
-    # and before this gate could be switched off. That the scoping is not
-    # reachable-around by setting the policy to `off` used to be a property of
-    # where the call sat in this function; it is now a property of the verb.
-    send_paths = list(attachments)
+        return _gate_error("ISTOTA_USER_ID is not set, so no approval policy applies")
 
     try:
         from ...config import load_config
         app_config = load_config()
     except Exception as e:  # noqa: BLE001 — any load failure is a refusal
-        return _gate_error(f"the configuration could not be loaded ({e})"), []
+        return _gate_error(f"the configuration could not be loaded ({e})")
 
-    if egress_limited():
-        from ...mail.ownership import is_bot_address
-
-        recipients = [e for e in (*to, *cc, *bcc) if isinstance(e, str)]
-        if any(is_bot_address(app_config, addr) for _, addr in getaddresses(recipients)):
-            # From a connected account this comes back as the user's own attended
-            # turn, at full reach with open egress. Refused, not held: approving a
-            # draft reads as sending a mail, not as granting that.
-            return error_envelope(
-                limited_refusal("Mail to this assistant's own address"),
-                reason=EGRESS_LIMITED_REASON,
-            ), []
-
-    # Resolved before the connection is opened, so `off` costs no database at
-    # all. Opening first made an unreachable or merely busy DB fail a send on an
-    # instance that had deliberately switched the gate off — a path that never
-    # touched the framework DB before this feature existed.
-    if effective_policy(app_config, user_id) == "off":
-        return None, send_paths
-
-    entries = [*to, *cc, *bcc]
+    limited = egress_limited()
+    task_id = room_token = origin_target = None
     try:
-        with db.get_db(app_config.db_path) as conn:
-            reason = recipients_require_hold(app_config, conn, user_id, entries)
-            if reason is None:
-                return None, send_paths
-
-            # Which entries failed, re-asking the same predicate one at a time
-            # rather than reimplementing it. Named because the model has to tell
-            # the user *who* the message is waiting on.
-            held = [
-                e for e in entries
-                if isinstance(e, str)
-                and recipients_require_hold(app_config, conn, user_id, [e])
-            ]
-            # `EGRESS` scoped the list at parse, under every policy and
-            # before this gate could be switched off — that is what brought
-            # the held and direct paths together, and what `_holdable_
-            # attachments` used to do on this branch alone.
-            #
-            # **A hold asks one more question, and it is a different rule
-            # rather than a leftover of that one.** `EGRESS` admits the
-            # task's own temp directory, because what it excludes is material
-            # *other people* put there. A draft is released hours later, by
-            # which time the scheduler has swept that directory — so
-            # `outbound_drafts._confined_attachment` re-checks against
-            # `{mount}/Users/{uid}` alone, and a path this branch let through
-            # would be a draft the user approves and that then fails at
-            # release, returns to `pending`, and is nagged about for as long
-            # as it sits there. Refused here instead, in the turn that asked,
-            # where the model can copy the file into the workspace and retry.
-            unholdable = _unholdable_attachments(send_paths)
-            if unholdable:
-                return _gate_error(
-                    "a held message is sent after this task is over, when its "
-                    "temp directory is gone, so an attachment has to be in the "
-                    "user's own workspace: "
-                    + ", ".join(Path(p).name for p in unholdable)
-                    + ". Copy it into the workspace and attach the copy."
-                ), []
-            paths = send_paths
-            task_id, room_token, origin_target = _task_context(conn, user_id)
-            draft_id = drafts.hold(
-                conn,
-                user_id=user_id,
-                task_id=task_id,
-                room_token=room_token,
-                to_addrs=list(to),
-                cc_addrs=list(cc),
-                bcc_addrs=list(bcc),
-                subject=subject or "",
-                body=body or "",
-                html=html,
-                in_reply_to=in_reply_to,
-                references=references,
-                reply_to=reply_to,
-                attachments=paths,
-                origin_target=origin_target,
-                hold_reason=reason,
-                account_id=account_id,
-            )
-            # Written and **not** delivered. This runs in the skill proxy's
-            # short-lived child process, and `deliver_pending` fans out through
-            # Talk and ntfy — network I/O in a subprocess whose whole job is to
-            # answer one CLI verb. The user learns about the draft from the
-            # bell; the model learns about it from this function's own return
-            # value, which is the surface that matters in-turn.
-            #
-            # On the caller's connection, inside the transaction `hold` just
-            # wrote in: a second connection here would wait out the full 30s
-            # busy timeout on that write lock.
-            draft_source.write(
-                conn, user_id, draft_id=draft_id,
-                title=draft_source.title_for(to[0] if to else ""),
-                body=draft_source.delivery_body_for(
-                    subject, draft_id,
-                    draft_source.visible_recipients(to, cc, bcc),
-                    config=app_config,
-                ),
-                room_token=room_token,
-            )
-    except drafts.DraftError as e:
-        return _gate_error(f"the draft could not be stored ({e})"), []
+        if effective_policy(app_config, user_id, limited=limited) != "off":
+            task_id, room_token, origin_target = _task_context(app_config, user_id)
     except Exception as e:  # noqa: BLE001 — a gate that fails open is not a gate
         logger.warning("outbound gate: refusing to send: %s", e)
-        return _gate_error(f"the approval check could not run ({e})"), []
+        return _gate_error(f"the approval check could not run ({e})")
 
-    return {
-        "status": "held",
-        "needs_confirmation": True,
-        "draft_id": draft_id,
-        "reason": reason,
-        "held_recipients": held,
-        "message": _held_message(reason, held),
-    }, []
+    result = mail_send.deliver(
+        app_config,
+        user_id=user_id,
+        sender=sender,
+        mail=mail,
+        origin="user",
+        limited=limited,
+        task_id=task_id,
+        room_token=room_token,
+        origin_target=origin_target,
+    )
+    if isinstance(result, mail_send.Sent):
+        return result
+    return _outbound_gate(result)
 
 
-def _sender_options(account: Account, outcome: dict) -> dict:
-    """`send_email`'s From and sent-copy options for a connected account.
+def _sender_for(account: Account):
+    """The seam's `Sender` for the mailbox a verb sends from."""
+    from istota.mail.send import Sender, bot_sender
 
-    Empty for the bot box, whose From and sent folder are `send_email`'s
-    defaults. ``outcome`` collects what happened to the sent copy.
-    """
     if account.is_bot:
-        return {}
-    return {
-        "from_addr": account.from_address, "from_name": account.from_name,
-        "sent_folder": account.sent_folder, "outcome": outcome,
-    }
+        return bot_sender(account.config)
+    return Sender(
+        backend="smtp",
+        kind="account",
+        email_config=account.config,
+        from_addr=account.from_address,
+        from_name=account.from_name,
+        sent_folder=account.sent_folder,
+        account_id=account.account_id,
+    )
 
 
-def _sent_fields(account: Account, outcome: dict) -> dict:
+def _sent_fields(account: Account, sent_copy: str) -> dict:
     """What a send from a connected account adds to its envelope.
 
     A sent-copy failure is a warning beside a delivered message, not an error.
@@ -3525,7 +3393,6 @@ def _sent_fields(account: Account, outcome: dict) -> dict:
     """
     if account.is_bot:
         return {}
-    sent_copy = outcome.get("sent_copy", "none")
     if sent_copy == "failed":
         logger.warning("email: account %s sent copy failed", account.slug)
     return {"account": account.slug, "sent_copy": sent_copy}
@@ -3545,44 +3412,30 @@ def cmd_send(args):
     """Send an email via CLI (with optional cc/bcc/attachments/reply-to)."""
     account = resolve_account(_account_arg(args), purpose="send")
     args.resolved_account = account
-    config = account.config
     body = _read_body(args)
     content_type = "html" if args.html else "plain"
     cc = _split_csv(getattr(args, "cc", None))
     bcc = _split_csv(getattr(args, "bcc", None))
+    # Already resolved, and narrowed to what the user owns: `--attach` is
+    # `EGRESS`, so `parse_and_resolve` rewrote the value on the namespace under
+    # every policy, before the gate could be switched off (ISSUE-447). One list
+    # goes to the seam, so a hold and a send carry the same files.
     attachments = list(getattr(args, "attach", None) or [])
 
-    held, send_paths = _outbound_gate(
-        to=[args.to],
-        cc=cc,
-        bcc=bcc,
+    mail = OutboundMail(
+        to=(args.to,),
+        cc=tuple(cc),
+        bcc=tuple(bcc),
         subject=args.subject,
         body=body,
         html=bool(args.html),
-        attachments=attachments,
-        reply_to=getattr(args, "reply_to", None),
-        account_id=account.account_id,
-    )
-    if held is not None:
-        return held
-
-    outcome: dict = {}
-    message_id = send_email(
-        to=args.to,
-        subject=args.subject,
-        body=body,
-        config=config,
-        **_sender_options(account, outcome),
-        content_type=content_type,
-        cc=cc or None,
-        bcc=bcc or None,
-        # The gate's copy of the list rather than `attachments` directly, so
-        # the held and direct branches attach the same thing. Both are already
-        # resolved — the `EGRESS` stamp rewrote the value on the namespace —
-        # so there is no unresolved original left to re-open.
-        attachments=send_paths or None,
+        attachments=tuple(Path(a) for a in attachments),
         reply_to=getattr(args, "reply_to", None),
     )
+    result = _deliver_user_mail(_sender_for(account), mail)
+    if isinstance(result, dict):
+        return result
+    message_id = result.message_id
 
     _record_sent(
         account, message_id, args.to, args.subject, cc=cc,
@@ -3597,7 +3450,7 @@ def cmd_send(args):
         "cc": cc,
         "subject": args.subject,
         "attachments": [Path(a).name for a in attachments],
-        **_sent_fields(account, outcome),
+        **_sent_fields(account, result.sent_copy),
     }
 
 
@@ -3651,39 +3504,26 @@ def cmd_reply(args):
         references = (references + " " + orig.message_id).strip()
 
     attachments = list(getattr(args, "attach", None) or [])
-    # The gate runs *after* the threading headers are derived, so a held draft
-    # carries the snapshot from the message we already fetched. Re-deriving them
-    # at release would be a second IMAP round trip that can fail or come back
-    # different — and by then the message may have been moved or deleted.
-    held, send_paths = _outbound_gate(
-        to=[to_addr],
-        cc=cc,
-        bcc=[],
+    # The threading headers are derived before the seam is asked, so a held
+    # draft carries the snapshot from the message we already fetched.
+    # Re-deriving them at release would be a second IMAP round trip that can
+    # fail or come back different, and by then the message may have moved.
+    mail = OutboundMail(
+        to=(to_addr,),
+        cc=tuple(cc),
         subject=subject,
         body=body,
         html=bool(getattr(args, "html", False)),
-        attachments=attachments,
+        attachments=tuple(Path(a) for a in attachments),
         in_reply_to=orig.message_id,
         references=references or None,
-        account_id=account.account_id,
     )
-    if held is not None:
-        return held
+    result = _deliver_user_mail(_sender_for(account), mail)
+    if isinstance(result, dict):
+        return result
+    message_id = result.message_id
 
     content_type = "html" if getattr(args, "html", False) else "plain"
-    outcome: dict = {}
-    message_id = send_email(
-        to=to_addr,
-        subject=subject,
-        body=body,
-        config=email_config,
-        **_sender_options(account, outcome),
-        content_type=content_type,
-        cc=cc or None,
-        attachments=send_paths or None,
-        in_reply_to=orig.message_id,
-        references=references or None,
-    )
     _record_sent(
         account, message_id, to_addr, subject, cc=cc, in_reply_to=orig.message_id,
         references=references or None,
@@ -3697,7 +3537,7 @@ def cmd_reply(args):
         "cc": cc,
         "subject": subject,
         "in_reply_to": orig.message_id,
-        **_sent_fields(account, outcome),
+        **_sent_fields(account, result.sent_copy),
     }
 
 

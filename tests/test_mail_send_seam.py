@@ -229,12 +229,17 @@ class TestTheGateFailsClosed:
 
 
 class TestHeldAttachments:
+    """The root is the one `drafts.release` confines to, read from config.
+
+    No skill CLI environment is set here: a daemon caller has none, and the
+    check must give it the same answer the CLI gets.
+    """
+
     @pytest.fixture
-    def workspace(self, tmp_path, monkeypatch):
+    def workspace(self, config, tmp_path):
         mount = tmp_path / "mount"
         (mount / "Users" / USER).mkdir(parents=True)
-        monkeypatch.setenv("ISTOTA_WORKSPACE_PATH", str(mount))
-        monkeypatch.setenv("ISTOTA_USER_ID", USER)
+        config.workspace_path = mount
         return mount / "Users" / USER
 
     def test_an_attachment_outside_the_workspace_is_refused(self, config, smtp, workspace, tmp_path):
@@ -254,6 +259,13 @@ class TestHeldAttachments:
         result = _deliver(config, mail=OutboundMail(to=(STRANGER,), body="x", attachments=(inside,)))
         assert isinstance(result, Held)
         assert str(inside) in _drafts(config)[0]["attachments"]
+
+    def test_with_no_workspace_release_is_left_to_judge(self, config, smtp, tmp_path):
+        """No root to check against: held, and `release` refuses it there."""
+        elsewhere = tmp_path / "report.pdf"
+        elsewhere.write_bytes(b"%PDF")
+        result = _deliver(config, mail=OutboundMail(to=(STRANGER,), body="x", attachments=(elsewhere,)))
+        assert isinstance(result, Held)
 
 
 class TestTheSmtpBackend:

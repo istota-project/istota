@@ -306,9 +306,9 @@ def _check_and_hold(
 
     # A draft is released after this task is over, when its temp directory is
     # gone, so a held attachment has to be in the user's own workspace.
-    from istota.skills.email import _unholdable_attachments
-
-    unholdable = _unholdable_attachments([str(a) for a in mail.attachments])
+    unholdable = _unholdable_attachments(
+        config, user_id, [str(a) for a in mail.attachments],
+    )
     if unholdable:
         return Refused(
             ATTACHMENT_NOT_HOLDABLE,
@@ -359,6 +359,32 @@ def _check_and_hold(
         conn.rollback()
         raise
     return Held(draft_id, reason, held)
+
+
+def _unholdable_attachments(config: "Config", user_id: str, paths: list[str]) -> list[str]:
+    """Which of ``paths`` a released draft would refuse. Usually none.
+
+    ``drafts._confined_attachment`` confines a released attachment to
+    ``config.workspace_root(user_id)`` and nothing else, because a pending
+    draft can sit for days and the task's temp directory does not last that
+    long. The skill's ``EGRESS`` stamp on ``--attach`` also admits that temp
+    directory, so this is where the two differ. The root is the one release
+    uses, read from config rather than a skill CLI's environment, so a daemon
+    caller gets the same answer.
+
+    Not a second copy of the release-time check, which re-resolves because
+    the workspace stays writable in between. This only asks whether the path
+    is somewhere that will still exist, so the refusal reaches the turn that
+    asked rather than the user who approves the draft. ``[]`` when there is
+    no workspace root: release refuses those itself.
+    """
+    from istota.sandbox.host_paths import path_under_roots
+
+    root = config.workspace_root(user_id)
+    if root is None:
+        return []
+    roots = [Path(root).resolve()]
+    return [p for p in paths if not path_under_roots(Path(p).resolve(), roots)]
 
 
 def task_is_limited(conn: "sqlite3.Connection | None", config: "Config", task: "Task") -> bool:

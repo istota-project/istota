@@ -974,12 +974,25 @@ class TestALimitedTask:
         monkeypatch.setenv("ISTOTA_EGRESS_LIMITED", "1")
         return skill_env
 
-    def _gate(self, **kw):
-        from istota.skills.email import _outbound_gate
+    def _gate(self, *, to=(STRANGER,), cc=(), bcc=(), account_id=None):
+        """The verbs' seam call, from the bot box or a connected account."""
+        from istota.mail.send import OutboundMail, Sender
+        from istota.skills.email import EmailConfig as SkillEmailConfig
+        from istota.skills.email import _deliver_user_mail
 
-        fields = {"to": [STRANGER], "cc": [], "bcc": [], "subject": "s", "body": "b",
-                  "html": False, "attachments": []}
-        return _outbound_gate(**{**fields, **kw})
+        econf = SkillEmailConfig(
+            imap_host="imap.test", imap_port=993, imap_user="u", imap_password="p",
+            smtp_host="smtp.test", smtp_port=587, bot_email=BOT,
+        )
+        sender = Sender(
+            backend="smtp", kind="bot" if account_id is None else "account",
+            email_config=econf, from_addr=BOT, account_id=account_id,
+        )
+        mail = OutboundMail(to=tuple(to), cc=tuple(cc), bcc=tuple(bcc),
+                            subject="s", body="b")
+        with patch("istota.skills.email._send_smtp", return_value="none") as smtp:
+            result = _deliver_user_mail(sender, mail)
+        return result, smtp
 
     def test_the_flag_is_the_policy(self, limited):
         from istota.mail.outbound_policy import effective_policy
@@ -1008,8 +1021,11 @@ class TestALimitedTask:
         assert result["status"] == "held"
 
     def test_the_users_own_address_goes_out(self, limited):
-        held, _ = self._gate(to=[OWN])
-        assert held is None
+        from istota.mail.send import Sent
+
+        result, smtp = self._gate(to=[OWN])
+        assert isinstance(result, Sent)
+        smtp.assert_called_once()
 
     @pytest.mark.parametrize("fields", [
         {"to": [BOT]},
@@ -1020,10 +1036,10 @@ class TestALimitedTask:
         {"to": [OWN], "bcc": ["bot+alice@test.invalid"]},
     ])
     def test_mail_to_the_bot_is_refused_with_no_draft(self, limited, fields):
-        refused, paths = self._gate(account_id=7, **fields)
+        refused, smtp = self._gate(account_id=7, **fields)
         assert refused["status"] == "error"
         assert refused["reason"] == "egress_limited"
-        assert paths == []
+        smtp.assert_not_called()
         assert _pending(limited) == []
 
     def test_refused_when_the_bot_is_listed_as_an_own_address(self, limited):
@@ -1042,5 +1058,7 @@ class TestALimitedTask:
 
     def test_an_open_task_is_held_as_before(self, skill_env, monkeypatch):
         monkeypatch.delenv("ISTOTA_EGRESS_LIMITED", raising=False)
-        held, _ = self._gate(to=[BOT], account_id=7)
+        held, smtp = self._gate(to=[BOT], account_id=7)
         assert held["status"] == "held"
+        smtp.assert_not_called()
+        assert _pending(skill_env)[0].account_id == 7

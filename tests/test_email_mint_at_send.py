@@ -83,7 +83,8 @@ def _send(config, task, deferred, *, to, cc=None, subject="Saturday",
     """`email send` in the sandbox, then the scheduler's replay of its file."""
     args = SimpleNamespace(to=to, subject=subject, body=body, body_file=None,
                            html=html, cc=cc, bcc=None, attach=None, reply_to=None)
-    with patch("istota.skills.email.send_email", return_value=SENT):
+    with patch("istota.skills.email._send_smtp", return_value="saved"), \
+         patch("istota.skills.email._generate_message_id", return_value=SENT):
         assert cmd_send(args)["status"] == "ok"
     _process_deferred_sent_emails(config, task, deferred)
 

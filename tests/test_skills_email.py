@@ -310,9 +310,8 @@ class TestCmdSend:
         monkeypatch.setenv("SMTP_HOST", "smtp.test.com")
 
     @patch("istota.skills.email._config_from_env")
-    @patch("istota.skills.email.send_email")
+    @patch("istota.skills.email._send_smtp", return_value="saved")
     def test_send_basic(self, mock_send, mock_config):
-        mock_send.return_value = "<msg-id@test.com>"
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
             smtp_host="smtp.test.com", smtp_port=587, bot_email="bot@test.com",
@@ -330,27 +329,26 @@ class TestCmdSend:
 
         result = cmd_send(args)
 
-        mock_send.assert_called_once_with(
-            to="alice@example.com",
-            subject="Hello",
-            body="Test body",
-            config=mock_config.return_value,
-            content_type="plain",
-            cc=None,
-            bcc=None,
-            attachments=None,
-            reply_to=None,
-        )
+        mock_send.assert_called_once()
+        msg, econf = mock_send.call_args.args
+        assert econf is mock_config.return_value
+        assert mock_send.call_args.kwargs == {
+            "recipients": ["alice@example.com"], "sent_folder": "Sent Items",
+        }
+        assert msg["To"] == "alice@example.com"
+        assert msg["From"] == "bot@test.com"
+        assert msg["Subject"] == "Hello"
+        assert msg["Reply-To"] is None
+        assert msg.get_content().strip() == "Test body"
         assert result == {
-            "status": "ok", "message_id": "<msg-id@test.com>",
+            "status": "ok", "message_id": msg["Message-ID"],
             "to": "alice@example.com", "cc": [],
             "subject": "Hello", "attachments": [],
         }
 
     @patch("istota.skills.email._config_from_env")
-    @patch("istota.skills.email.send_email")
+    @patch("istota.skills.email._send_smtp", return_value="saved")
     def test_send_html(self, mock_send, mock_config):
-        mock_send.return_value = "<msg-id@test.com>"
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
             smtp_host="smtp.test.com", smtp_port=587,
@@ -365,12 +363,13 @@ class TestCmdSend:
         cmd_send(args)
 
         mock_send.assert_called_once()
-        assert mock_send.call_args.kwargs["content_type"] == "html"
+        msg = mock_send.call_args.args[0]
+        html = msg.get_body(preferencelist=("html",))
+        assert "<h1>Report</h1>" in html.get_content()
 
     @patch("istota.skills.email._config_from_env")
-    @patch("istota.skills.email.send_email")
+    @patch("istota.skills.email._send_smtp", return_value="saved")
     def test_send_body_file(self, mock_send, mock_config, tmp_path):
-        mock_send.return_value = "<msg-id@test.com>"
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
             smtp_host="smtp.test.com", smtp_port=587,
@@ -388,7 +387,9 @@ class TestCmdSend:
         cmd_send(args)
 
         mock_send.assert_called_once()
-        assert mock_send.call_args.kwargs["body"] == "<p>Hello from file</p>"
+        msg = mock_send.call_args.args[0]
+        html = msg.get_body(preferencelist=("html",))
+        assert "<p>Hello from file</p>" in html.get_content()
 
     @patch("istota.skills.email._config_from_env")
     def test_send_no_body_raises(self, mock_config):
@@ -418,9 +419,8 @@ class TestEmailCLIMain:
         monkeypatch.setenv("SMTP_HOST", "smtp.test.com")
 
     @patch("istota.skills.email._config_from_env")
-    @patch("istota.skills.email.send_email")
+    @patch("istota.skills.email._send_smtp", return_value="saved")
     def test_main_send(self, mock_send, mock_config, capsys):
-        mock_send.return_value = "<msg-id@test.com>"
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
             smtp_host="smtp.test.com", smtp_port=587,
@@ -434,7 +434,7 @@ class TestEmailCLIMain:
         assert output["to"] == "alice@test.com"
 
     @patch("istota.skills.email._config_from_env")
-    @patch("istota.skills.email.send_email")
+    @patch("istota.skills.email._send_smtp")
     def test_main_send_error(self, mock_send, mock_config, capsys):
         mock_config.return_value = EmailConfig(
             imap_host="", imap_port=993, imap_user="", imap_password="",
