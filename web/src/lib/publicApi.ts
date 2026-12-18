@@ -74,6 +74,86 @@ export function publicPost<T extends object>(
   });
 }
 
+// ---- A secret link's address -------------------------------------------------
+
+/** The secret links the page at `/istota/secret` renders. */
+export type SecretLinkIntent = 'credential' | 'draft_review';
+
+/** `live` with the link's `intent`, else `dead` and the convention's own states. */
+export interface SecretLinkAnswer {
+  intent?: SecretLinkIntent;
+}
+
+export function getSecretLink(token: string): Promise<PublicAnswer & SecretLinkAnswer> {
+  return publicGet<SecretLinkAnswer>('/secret-link', { token });
+}
+
+// ---- The credential link -----------------------------------------------------
+
+/** What a credential link stores into, as its page shows it. Never a value. */
+export interface CredentialLink {
+  name: string;
+  /** The hosts it is used on: for a stored credential, the ones it is bound to. */
+  hosts: string[];
+  /** Whether the name is stored already, so the save replaces its value. */
+  existing: boolean;
+  asks_username: boolean;
+  /** Whether a stored username exists, which an empty field keeps. */
+  username_set: boolean;
+  display_name: string;
+}
+
+/**
+ * `pending` (with `credential`, `expires` and `caution`), `dead`,
+ * `other_account`, and the convention's own states. `caution` is the fixed
+ * line a link not asked for cleanly carries in its chat message too.
+ */
+export interface CredentialLinkAnswer {
+  credential?: CredentialLink;
+  expires?: string;
+  caution?: string | null;
+}
+
+/**
+ * `stored`, `cancelled`, `closed`, `dead`, `other_account`, `error`, the
+ * convention's own states, or `retry`: the store refused the value, and says
+ * which field (`value`, `username`, or null for neither) in a fixed sentence
+ * that never holds what was typed.
+ */
+export interface CredentialLinkResult {
+  field?: 'value' | 'username' | null;
+  message?: string;
+  tries_left?: number;
+}
+
+export function getCredentialLink(token: string): Promise<PublicAnswer & CredentialLinkAnswer> {
+  return publicGet<CredentialLinkAnswer>('/credential-link', { token });
+}
+
+export function saveCredentialLink(
+  token: string,
+  value: string,
+  username: string,
+  csrf: string,
+): Promise<PublicAnswer & CredentialLinkResult> {
+  return publicPost<CredentialLinkResult>(
+    '/credential-link',
+    { token, action: 'save', value, username },
+    csrf,
+  );
+}
+
+export function cancelCredentialLink(
+  token: string,
+  csrf: string,
+): Promise<PublicAnswer & CredentialLinkResult> {
+  return publicPost<CredentialLinkResult>(
+    '/credential-link',
+    { token, action: 'cancel', value: '', username: '' },
+    csrf,
+  );
+}
+
 // ---- The held-mail review link ---------------------------------------------
 
 /** A held draft as the review page reads it: raw values, rendered as text. */

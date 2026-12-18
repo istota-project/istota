@@ -7740,6 +7740,96 @@ const draftReviewHandler: MockHandler = ({ url, method, body }) => {
   return { state, ...common };
 };
 
+// ---- The credential link (`routes/(public)/secret`) -----------------------
+// Open `/istota/secret?token=mock-cred-new` (asks for a username, with the
+// caution a link not asked for cleanly carries), `mock-cred-existing` (an
+// update that keeps the stored username) or `mock-cred-other` (another
+// account's). A password with a space at either end is refused, as the store
+// refuses it; the fifth refusal closes the link. A save or cancel spends the
+// link for the life of the dev server. `mock-cred-gone` is the dead link.
+const MOCK_CREDENTIAL_LINKS: Record<string, Record<string, unknown>> = {
+  'mock-cred-new': {
+    credential: {
+      name: 'acme_portal',
+      hosts: ['portal.acme.example'],
+      existing: false,
+      asks_username: true,
+      username_set: false,
+      display_name: 'Alex',
+    },
+    caution:
+      'This link was requested partway through other work. Only continue if you asked to give me a password.',
+  },
+  'mock-cred-existing': {
+    credential: {
+      name: 'router_admin',
+      hosts: ['router.home.example', 'router.example'],
+      existing: true,
+      asks_username: true,
+      username_set: true,
+      display_name: 'Alex',
+    },
+    caution: null,
+  },
+  'mock-cred-other': { other_account: true },
+};
+const mockCredentialSpent = new Set<string>();
+const mockCredentialFailures = new Map<string, number>();
+
+/** What a secret link's address is: the lookup the page at `/istota/secret` asks first. */
+const secretLinkHandler: MockHandler = ({ url, method }) => {
+  if (!url.startsWith('/istota/public/api/secret-link') || method !== 'GET') return undefined;
+  const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+  const common = { bot_name: 'Istota', mark: null, csrf: 'mock-csrf' };
+  if (MOCK_CREDENTIAL_LINKS[token] && !mockCredentialSpent.has(token))
+    return { state: 'live', intent: 'credential', ...common };
+  if (MOCK_DRAFT_REVIEWS[token] && !mockDraftReviewAnswers.has(token))
+    return { state: 'live', intent: 'draft_review', ...common };
+  return { __status: 404, state: 'dead', ...common };
+};
+
+const credentialLinkHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/credential-link')) return undefined;
+  const common = { bot_name: 'Istota' };
+  if (method === 'GET') {
+    const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+    const link = MOCK_CREDENTIAL_LINKS[token];
+    const view = { ...common, mark: null, csrf: 'mock-csrf' };
+    if (!link || mockCredentialSpent.has(token)) return { __status: 400, state: 'dead', ...view };
+    if (link.other_account) return { __status: 403, state: 'other_account', ...view };
+    return { state: 'pending', ...view, ...link, expires: '11:14 UTC' };
+  }
+  if (method !== 'POST') return undefined;
+  const { token, action, value } = (body ?? {}) as Record<string, string>;
+  const link = MOCK_CREDENTIAL_LINKS[token];
+  if (!link || mockCredentialSpent.has(token)) return { __status: 400, state: 'dead', ...common };
+  if (link.other_account) return { __status: 403, state: 'other_account', ...common };
+  if (action === 'cancel') {
+    mockCredentialSpent.add(token);
+    return { state: 'cancelled', ...common };
+  }
+  if (!value || value !== value.trim()) {
+    const failures = (mockCredentialFailures.get(token) ?? 0) + 1;
+    mockCredentialFailures.set(token, failures);
+    if (failures >= 5) {
+      mockCredentialSpent.add(token);
+      return { __status: 400, state: 'closed', ...common };
+    }
+    return {
+      __status: 400,
+      state: 'retry',
+      ...common,
+      field: 'value',
+      message: value
+        ? 'The password cannot start or end with whitespace.'
+        : 'The password is required.',
+      tries_left: 5 - failures,
+    };
+  }
+  mockCredentialSpent.add(token);
+  return { state: 'stored', ...common };
+};
+
 const setupHandler: MockHandler = ({ url, method, body }) => {
   if (!url.startsWith('/istota/api/setup/')) return undefined;
   const route = url.slice('/istota/api/setup'.length).split('?')[0];
@@ -10204,6 +10294,8 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
 const handlers: MockHandler[] = [
   setupHandler,
   draftReviewHandler,
+  secretLinkHandler,
+  credentialLinkHandler,
   workspaceHandler,
   searchHandler,
   ({ url, method, body }) => mockWalletRoutes(url, method, body),

@@ -1,9 +1,11 @@
 /**
  * The held-mail review link, signed out (`routes/(public)/secret`).
  *
- * The page reads the token from its address, asks the view, and answers with
- * the token, the action, the digest of what it showed and the view's CSRF
- * token. The server's JSON is the boundary, so `fetch` is the one thing
+ * The page reads the token from its address, asks what the link is (the
+ * lookup, answered here as a live `draft_review` link and kept apart in
+ * `lookups`), asks the view, and answers with the token, the action, the
+ * digest of what it showed and the view's CSRF token. The credential link's
+ * cases are in `credential.svelte.test.ts`. The server's JSON is the boundary, so `fetch` is the one thing
  * mocked. Named without the `+` for the reason `layout.svelte.test.ts` gives.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -45,6 +47,16 @@ interface Call {
   init: RequestInit;
 }
 let calls: Call[] = [];
+let lookups: Call[] = [];
+
+const LOOKUP = '/public/api/secret-link';
+const LIVE_DRAFT = {
+  state: 'live',
+  intent: 'draft_review',
+  bot_name: 'Ada',
+  mark: null,
+  csrf: 'csrf-0',
+};
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -53,12 +65,17 @@ function json(status: number, body: unknown): Response {
   });
 }
 
-/** The server: the view answers `view`, a POST answers `answer`. */
+/** The server: the lookup says a draft link, the view answers `view`, a POST `answer`. */
 function serve(view: [number, unknown], answer: [number, unknown] = [200, { state: 'sent' }]) {
   calls = [];
+  lookups = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url.startsWith(LOOKUP)) {
+        lookups.push({ url, init });
+        return json(200, LIVE_DRAFT);
+      }
       calls.push({ url, init });
       const [status, body] = (init.method ?? 'GET') === 'GET' ? view : answer;
       return json(status, body);
@@ -102,6 +119,7 @@ describe('a pending draft', () => {
     serve(pending(PLAIN));
     render(Page);
     await screen.findByText('Re: Thursday');
+    expect(lookups.map((c) => c.url)).toEqual([`${LOOKUP}?token=${TOKEN}`]);
     expect(calls[0].url).toBe(`/public/api/draft-review?token=${TOKEN}`);
     expect(calls[0].init.method).toBe('GET');
   });
@@ -352,7 +370,8 @@ describe('every state has its own heading and words', () => {
     page.url = new URL('http://localhost/secret');
     serve(pending(PLAIN));
     render(Page);
-    await waitFor(() => expect(heading()).toBe('This link can’t be used'));
+    await waitFor(() => expect(heading()).toBe('This link has expired or was already used'));
     expect(calls).toEqual([]);
+    expect(lookups).toEqual([]);
   });
 });
