@@ -703,6 +703,36 @@ def resolve_for_precheck(
     return arm(conn, identity)
 
 
+def _bound_cloud(conn, identity: WhatsAppUserIdentity) -> str | None:
+    bound = db.get_whatsapp_binding_by_bsuid(conn, identity.bsuid) if identity.bsuid else None
+    return bound.user_id if bound is not None else None
+
+
+def _bound_baileys(conn, identity: WhatsAppUserIdentity) -> str | None:
+    jid = normalize_jid(identity.jid)
+    bound = db.get_whatsapp_binding_by_jid(conn, jid) if jid else None
+    return bound.user_id if bound is not None else None
+
+
+_BOUND_ARMS = {
+    db.WHATSAPP_LEGACY_PROVIDER: _bound_cloud,
+    db.WHATSAPP_BAILEYS_PROVIDER: _bound_baileys,
+}
+
+
+def bound_user(conn, identity: WhatsAppUserIdentity, *, provider: str) -> str | None:
+    """The user this sender is already bound as, by the adapter's identity
+    column alone, or None. Reads only.
+
+    Narrower than `resolve_for_precheck`: no bootstrap number, since a sender
+    who would resolve only by latching has not been established yet, and
+    nothing may act for them before the transaction latches. The held mail
+    reply pre-pass asks this before `handle_whatsapp_batch` takes its lock.
+    """
+    arm = _BOUND_ARMS.get(provider)
+    return arm(conn, identity) if arm is not None else None
+
+
 def identity_fingerprint(identity: WhatsAppUserIdentity, *, provider: str) -> str:
     """What a log line may say about the sender of a refused message.
 
@@ -720,6 +750,7 @@ def identity_fingerprint(identity: WhatsAppUserIdentity, *, provider: str) -> st
 __all__ = [
     "JID_USER_DOMAIN",
     "Resolution",
+    "bound_user",
     "identity_fingerprint",
     "jid_number",
     "normalize_jid",

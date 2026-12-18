@@ -405,6 +405,9 @@ RUNG_FAILED = "failed"
 #: The classifier said approve or discard and a parked question in the same
 #: room also took the message as its answer, so nothing acted.
 RUNG_COLLISION = "collision"
+#: The classifier said approve or discard on a WhatsApp turn that reached us
+#: late (`rooms/catch_up.py`), so it was refused as stale and nothing acted.
+RUNG_STALE = "stale"
 
 #: The label on the fence around the user's reply.
 REPLY_LABEL = "user reply"
@@ -636,8 +639,8 @@ def record_decision(conn, *, user_id: str, room_token: str, surface: str,
                     rung: str | None = None) -> int | None:
     """Write one `draft_answer_decisions` row; the id, or None when it failed.
 
-    ``message_ref`` is the Talk message id or the WhatsApp fingerprint, never
-    text. ``rung`` overrides the verdict's, for a ``collision``. A failed
+    ``message_ref`` is the Talk message id or the WhatsApp message id as
+    `processed_whatsapp` stores it, never text. ``rung`` overrides the verdict's, for a ``collision``. A failed
     write does not change what the surface does, so it is logged and swallowed.
     """
     try:

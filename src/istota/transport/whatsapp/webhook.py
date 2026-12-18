@@ -234,6 +234,11 @@ class WhatsAppEventResult:
     react_turn_id: int | None = None
     # The ack's type, which picks its reaction list (ISSUE-657).
     react_ack_type: str | None = None
+    # A held mail draft the user approved by reply (#1316): released after
+    # the commit, whose report replaces `response_text`, as
+    # `transport/email/answers.AnswerAck.release_draft_id` is.
+    release_draft_id: int | None = None
+    release_recipients: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -932,7 +937,7 @@ def _parse_callback(callback_data: str) -> tuple[int, str] | None:
 
 def _handle_inbound(
     conn, config: Config, event: InboundWhatsAppEvent, *, provider: str,
-    classified=None,
+    classified=None, draft_reply=None,
 ) -> WhatsAppEventResult:
     if not config.whatsapp.enabled:
         return WhatsAppEventResult("unconfigured")
@@ -1028,6 +1033,7 @@ def _handle_inbound(
 
     result = _dispatch_inbound(
         conn, config, _media_for_user(event, user_id), user_id, binding,
+        draft_reply=draft_reply,
     )
     # An alert the *resolution* raised on its way to succeeding — today the
     # cross-adapter one, where a principal was re-established from the phone
@@ -1140,6 +1146,7 @@ def _media_for_user(
 
 def _dispatch_inbound(
     conn, config: Config, event: InboundWhatsAppEvent, user_id: str, binding,
+    *, draft_reply=None,
 ) -> WhatsAppEventResult:
     token = whatsapp_conversation_token(user_id)
     token = db.resolve_room_token(conn, "whatsapp", token) or token
@@ -1200,6 +1207,15 @@ def _dispatch_inbound(
     relay_result = match_whatsapp_reply(conn, config, actor_user_id=user_id, event=event)
     if relay_result is not None:
         return relay_result
+
+    # The first reply after a held mail notice, classified ahead. Before the
+    # bare-answer block, which a collision with a parked question is decided
+    # against here, and before task creation, whose cancel it must not cause.
+    draft_result = _draft_reply(
+        conn, config, event, user_id, token, text, late=late, ahead=draft_reply,
+    )
+    if draft_result is not None:
+        return draft_result
 
     # Above the opt-out gate, and on the same rule the callback branch is:
     # an answer to a question istota asked is a state change the user
@@ -1337,6 +1353,137 @@ def _stale_answer(conn, config, event, user_id, text, late) -> WhatsAppEventResu
     )
 
 
+def _draft_reply(
+    conn, config, event, user_id, token, text, *, late, ahead,
+) -> WhatsAppEventResult | None:
+    """Answer a held mail notice with the verdict `_classify_draft_replies_ahead`
+    reached for this message, inside the batch transaction.
+
+    None, and the message goes on to the bare-answer block and task creation,
+    when it was not classified, the verdict is ``other``, or the offer is no
+    longer open for the same draft. A late turn never acts: an approve or
+    discard is refused as stale. A yes or no that `private_chat_resolution`
+    also resolves lists both and acts on neither. A discard runs here; a send
+    is carried out of the transaction on ``release_draft_id``, since
+    `drafts.release` commits a claim on a connection of its own.
+    """
+    from istota.commands import _visible_recipients
+    from istota.mail import draft_answers, drafts
+
+    if ahead is None:
+        return None
+    offer, verdict = ahead
+    current = draft_answers.offer_for_reply(
+        conn, user_id=user_id, room_ref=token, surface="whatsapp",
+    )
+    live = current is not None and current.draft_id == offer.draft_id
+
+    def record(rung: str | None = None) -> None:
+        # A verdict on an offer that closed meanwhile is recorded with no draft.
+        draft_answers.record_decision(
+            conn, user_id=user_id, room_token=token, surface="whatsapp",
+            message_ref=event.message_id, verdict=verdict,
+            draft_id=offer.draft_id if live else None, rung=rung,
+        )
+
+    if not live or verdict.answer not in (draft_answers.APPROVE, draft_answers.DISCARD):
+        record()
+        return None
+    if late is not None:
+        record(draft_answers.RUNG_STALE)
+        return _stale_answer(conn, config, event, user_id, text, late)
+    draft = drafts.get(conn, offer.draft_id)
+    reply_key = f"draft-answer:{event.message_id}"
+
+    if confirmations.parse_answer(text) is not None:
+        resolution = private_chat_resolution(conn, user_id, token)
+        parked = list(resolution.ambiguous) or (
+            [resolution.task] if resolution.task is not None else []
+        )
+        if parked:
+            record(draft_answers.RUNG_COLLISION)
+            turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
+            listing = draft_answers.collision_listing(conn, parked, draft)
+            _ack_in_private_room(conn, user_id, turn.room_token, listing)
+            return WhatsAppEventResult(
+                "draft_answer_collision", user_id=user_id, response_text=listing,
+                response_logical_key=reply_key,
+            )
+
+    record()
+    turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
+    if verdict.answer == draft_answers.DISCARD:
+        try:
+            drafts.discard(conn, draft.id, by="whatsapp")
+            ack = draft_answers.discard_ack(draft)
+        except drafts.DraftError:
+            ack = f"Draft #{draft.id} isn't waiting any more."
+        _ack_in_private_room(conn, user_id, turn.room_token, ack)
+        return WhatsAppEventResult(
+            "draft_discarded", user_id=user_id, response_text=ack,
+            response_logical_key=reply_key,
+        )
+    return WhatsAppEventResult(
+        "draft_approved", user_id=user_id, response_logical_key=reply_key,
+        conversation_token=turn.room_token,
+        release_draft_id=draft.id, release_recipients=_visible_recipients(draft),
+    )
+
+
+def _classify_draft_replies_ahead(
+    config: Config, events: Sequence[WhatsAppEvent], *, provider: str,
+) -> dict[str, tuple]:
+    """The held mail classifier's ``(offer, verdict)`` for a batch, keyed by
+    message id. Call before the batch's `BEGIN IMMEDIATE`.
+
+    A private-chat message only, never a group's, and only each sender's first
+    one in the batch: the ones after it are not stored yet, so `open_offer`
+    cannot see that they are no longer the first reply. That message is
+    submitted only when it is text with no file (an approval would drop the
+    file), not a ``!command`` and not STOP, START or HELP, and its sender is
+    already bound (`identity.bound_user`, no bootstrap latch).
+    `draft_answers.classify_ahead` decides the rest. `_draft_reply`
+    re-checks the offer in the transaction. Never raises.
+    """
+    from istota.mail import draft_answers
+
+    if (not config.email.draft_reply_answers or not config.whatsapp.enabled
+            or provider != config.whatsapp.provider):
+        return {}
+    jobs: list[tuple[str, str, str, str]] = []
+    try:
+        with db.get_db(config.db_path) as conn:
+            seen: set[str] = set()
+            for event in events:
+                if (not isinstance(event, InboundWhatsAppEvent) or event.group is not None
+                        or event.message_type == "group"):
+                    continue
+                user_id = identity_rules.bound_user(conn, event.from_user, provider=provider)
+                if user_id is None or user_id in seen:
+                    continue
+                seen.add(user_id)
+                text = (event.text or "").strip()
+                if (event.message_type not in _TEXT_TYPES or event.callback_data is not None
+                        or event.media is not None or not event.message_id
+                        or len(event.message_id) > 255 or not text or text.startswith("!")
+                        or text.upper() in ("STOP", "START", "HELP")):
+                    continue
+                room = whatsapp_conversation_token(user_id)
+                room = db.resolve_room_token(conn, "whatsapp", room) or room
+                jobs.append((event.message_id, user_id, room, text))
+    except Exception as exc:  # noqa: BLE001 - an unclassified reply is a task
+        logger.warning("held mail replies: the pre-pass failed (%s)", type(exc).__name__)
+        return {}
+    answers: dict[str, tuple] = {}
+    for message_id, user_id, room, text in jobs:
+        answer = draft_answers.classify_ahead(
+            config, user_id=user_id, surface="whatsapp", room_ref=room, text=text,
+        )
+        if answer is not None:
+            answers[message_id] = answer
+    return answers
+
+
 def _answer_in_private_chat(conn, config, task, answer, user_id, token) -> str:
     """Apply a bare answer typed in the private chat; a relay-held task first
     passes the private-origin check `!confirm` runs for it."""
@@ -1444,7 +1591,10 @@ def handle_whatsapp_batch(
 
     ``classified`` maps a group message's id to the speech gate's classifier
     answer, asked by `groups.classify_group_event` before this was called,
-    since the model call must not run under the lock taken below.
+    since the model call must not run under the lock taken below. The held
+    mail reply classifier is asked here, before the lock, for the same reason
+    (`_classify_draft_replies_ahead`), so a caller must not hold a write
+    transaction on ``conn`` when it calls this.
 
     `BEGIN IMMEDIATE` up front, so the write lock is taken before the first
     read the later writes depend on rather than being upgraded halfway through
@@ -1475,6 +1625,9 @@ def handle_whatsapp_batch(
     """
     if not events:
         return []
+    # Before the lock, for the reason `classified` is asked before it: the
+    # model call would hold the write lock for its whole length.
+    draft_replies = _classify_draft_replies_ahead(config, events, provider=provider)
     conn.execute("BEGIN IMMEDIATE")
     results: list[WhatsAppEventResult] = []
     for event in events:
@@ -1483,9 +1636,11 @@ def handle_whatsapp_batch(
         elif isinstance(event, WhatsAppGroupRoster):
             results.append(_handle_roster(conn, config, event, provider=provider))
         else:
+            message_id = getattr(event, "message_id", "")
             results.append(_handle_inbound(
                 conn, config, event, provider=provider,
-                classified=(classified or {}).get(getattr(event, "message_id", "")),
+                classified=(classified or {}).get(message_id),
+                draft_reply=draft_replies.get(message_id),
             ))
     return results
 
@@ -1519,6 +1674,15 @@ async def resolve_event_response(
             result.command_text, surface="whatsapp",
         )
         return command.text or None
+    if result.release_draft_id is not None:
+        # The user's approval committed with the batch; the send blocks on
+        # SMTP, so it runs off the loop, and its report is the ack.
+        from istota.commands import release_draft_reply
+
+        return await asyncio.to_thread(
+            release_draft_reply, config, result.release_draft_id,
+            result.release_recipients, by="whatsapp",
+        )
     return result.response_text
 
 
@@ -1562,7 +1726,7 @@ async def deliver_event_responses(
 
     Every reply is keyed off the *inbound* message id (`help:<id>`,
     `opt-out:<id>`, `command:<id>`, `unsupported:<id>`,
-    `confirmation-answer:<id>`), which is what makes a redelivered webhook cost
+    `confirmation-answer:<id>`, `draft-answer:<id>`), which is what makes a redelivered webhook cost
     nothing: the ledger already holds that logical key in a settled state and
     refuses a second send. Never raises — the 200 has already gone out, and a
     reply that cannot be sent is a ledger row and a log line, not a retry Meta
@@ -1609,6 +1773,17 @@ async def deliver_event_responses(
             await asyncio.to_thread(
                 mirror_phone_command_reply, config, "whatsapp", owner,
                 result.conversation_token, text, result.response_logical_key,
+            )
+        elif result.release_draft_id is not None:
+            # The release's report is known only now, so its ack joins the
+            # private room here rather than in the transaction, as a command
+            # reply does, keyed on the ledger key so a retry adds no second row.
+            from istota.notifications.delivery import mirror_phone_to_room
+
+            await asyncio.to_thread(
+                mirror_phone_to_room, config, "whatsapp", owner, text,
+                reference_id=result.response_logical_key,
+                reference_kind="draft-answer", in_room=result.conversation_token,
             )
 
 

@@ -1983,7 +1983,7 @@ CREATE TABLE IF NOT EXISTS draft_answer_decisions (
     room_token TEXT NOT NULL,
     surface TEXT NOT NULL,
     message_ref TEXT,
-    -- 'classifier'|'failed'|'collision'
+    -- 'classifier'|'failed'|'collision'|'stale'
     rung TEXT NOT NULL,
     -- 'approve'|'discard'|'other'
     answer TEXT NOT NULL,

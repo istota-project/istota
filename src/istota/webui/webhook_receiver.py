@@ -8,6 +8,7 @@ Currently handles:
 - /webhooks/whatsapp — Meta Cloud API verification and signed events
 """
 
+import asyncio
 import logging
 import math
 import re
@@ -634,16 +635,22 @@ async def receive_whatsapp(request: Request, background: BackgroundTasks):
     # the common case — most callbacks are delivery statuses.
     events = await stage_cloud_media(config, events)
 
-    try:
+    def apply_batch():
         with db.get_db(config.db_path) as conn:
             # Named rather than defaulted: this route is Meta's signed
             # callback and nothing else, so the provenance is a fact about
             # the route. The gate inside compares it against the *active*
             # provider, which is what refuses an inbound message arriving for
             # an adapter this deployment no longer runs.
-            results = handle_whatsapp_batch(
+            return handle_whatsapp_batch(
                 conn, config, events, provider=db.WHATSAPP_LEGACY_PROVIDER,
             )
+
+    try:
+        # In a thread, with its connection: the batch may ask the held mail
+        # reply classifier before its lock, which would otherwise stall the
+        # loop this router shares with the web app for up to its timeout.
+        results = await asyncio.to_thread(apply_batch)
     except Exception:
         # Every exception, not just `sqlite3.Error`. The transaction rolls back
         # either way — `get_db` closes the connection, which discards an
