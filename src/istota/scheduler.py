@@ -958,22 +958,16 @@ def _write_draft_notices(config, task) -> None:
     """
     from istota.mail import draft_answers
     from istota.rooms import private_replies
-    from istota.webui.origin import external_origin
 
-    if not config.email.draft_links or not config.web.enabled:
-        return
-    try:
-        host, scheme = external_origin(config)
-    except ValueError:
+    base_url = draft_answers.review_base_url(config)
+    if base_url is None:
         return
     try:
         with db.get_db(config.db_path) as conn:
             if not draft_answers.has_pending_for_task(conn, task.user_id, task.id):
                 return
             conn.execute("BEGIN IMMEDIATE")
-            written = draft_answers.record_notice(
-                conn, config, task, base_url=f"{scheme}://{host}",
-            )
+            written = draft_answers.record_notice(conn, config, task, base_url=base_url)
             if written is not None:
                 db.log_task(conn, task.id, "info", "Held mail notice written")
     except Exception as exc:
@@ -9632,6 +9626,8 @@ def run_cleanup_checks(config: Config) -> None:
 # same-day answer is never nagged" and "soon enough that a reply the user
 # believes went out is not discovered days later".
 STALE_DRAFT_HOURS = 24
+#: How the stale-draft nag names the chat its review link went to.
+_LINK_SURFACE_NAMES = {"talk": "Talk", "whatsapp": "WhatsApp"}
 
 
 def nag_stale_outbound_drafts(config: Config) -> int:
@@ -9654,8 +9650,12 @@ def nag_stale_outbound_drafts(config: Config) -> int:
     rather than the delivery would let one silent failure swallow the reminder
     permanently. A failed send leaves `nagged_at` NULL and the next sweep
     retries.
+
+    A fresh review link goes beside it as a note of its own
+    (`draft_answers.post_link_note`), never in this body, and the body then
+    says which chat it is in.
     """
-    from istota.mail import drafts
+    from istota.mail import draft_answers, drafts
     from istota.transport.email.answers import drafts_answer_places
 
     # Read and deliver in separate transactions, and deliver outside both: an
@@ -9682,6 +9682,11 @@ def nag_stale_outbound_drafts(config: Config) -> int:
             f"{drafts_answer_places(config)}: `!drafts` lists it, `!drafts send {draft.id}` "
             f"releases it, `!drafts discard {draft.id}` bins it."
         )
+        # The link goes as its own note and never in this body, which is
+        # copied into the bell, its mirrors and ntfy.
+        link_surface = draft_answers.post_link_note(config, draft.id, origin="nag")
+        if link_surface is not None:
+            message += f"\n\nA review link was sent to your {_LINK_SURFACE_NAMES[link_surface]} chat."
         try:
             sent = send_notification(
                 config, draft.user_id, message, purpose="alert",
