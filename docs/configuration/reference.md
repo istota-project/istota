@@ -312,6 +312,9 @@ One persisted, typed event stream per task (the `task_events` table) feeds Talk,
 |---|---|---|
 | `task_timeout_minutes` | `30` | Task execution timeout, on every brain |
 | `confirmation_timeout_minutes` | `120` | Auto-cancel confirmations after |
+| `confirmation_classifier` | `true` | When an answer ends on a question that names an action (send, post, delete, buy, book…) and the built-in phrase rule does not recognise it as an approval request, ask a model whether it is one, so the task waits for your answer. Off, or when the call fails or says no, the answer is delivered as usual. Only the last 1,500 characters of the answer are sent. Scheduled jobs, briefings and subtasks use the phrase rule alone |
+| `confirmation_model` | `"classifier"` | Role alias or model for that call |
+| `confirmation_timeout_seconds` | `20.0` | Seconds that call may take |
 | `stale_pending_warn_minutes` | `30` | Warn for long-pending tasks |
 | `stale_pending_fail_hours` | `2` | Auto-fail ancient tasks |
 | `worker_heartbeat_seconds` | `60` | How often a running worker pings liveness (0 disables). Stuck-task reclaim uses the heartbeat to tell a slow-but-alive worker from a dead one. |
@@ -470,7 +473,7 @@ Shipped defaults (base names, no baked effort):
 
 A family follows the catalogue (see [Models and providers](models.md)), so a new Anthropic model reaches the tiers when the catalogue lists it, and `!models` shows what each resolves to today. On the native brain an unremapped tier means the room's provider's default model (`[brain.native] model` on native's default provider, `[providers.<id>] default_model` on another). Each alias may also take an effort-only table (`[models.aliases.general] anthropic = { effort = "medium" }`) that keeps the target and changes the effort.
 
-`classifier` is the default of every cheap classifier call: the speech gate (`[speech_gate] model`), conversation triage (`[conversation] selection_model`) and the money transaction classifier (`[money] classifier_model`). With no target of its own on a provider it follows `fast` there, including an operator's rebinding of `fast`, so an install that never sets it sees no change. Binding it moves all of those callers and nothing else; each caller's own setting still overrides it. It resolves inside the provider the call already uses, like every other alias:
+`classifier` is the default of every cheap classifier call: the speech gate (`[speech_gate] model`), conversation triage (`[conversation] selection_model`), the money transaction classifier (`[money] classifier_model`) and the confirmation detector (`[scheduler] confirmation_model`). With no target of its own on a provider it follows `fast` there, including an operator's rebinding of `fast`, so an install that never sets it sees no change. Binding it moves all of those callers and nothing else; each caller's own setting still overrides it. It resolves inside the provider the call already uses, like every other alias:
 
 ```toml
 [models.aliases.classifier]

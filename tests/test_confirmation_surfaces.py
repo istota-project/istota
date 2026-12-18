@@ -1040,6 +1040,103 @@ def _seed_room_task(config, *, source_type):
 _ASKS = "Should I proceed with booking Tuesday at 2pm? Reply yes or no."
 
 
+class TestTheApprovalQuestionParks:
+    """#1317: the rule's new shapes and the classifier park through the real
+    completion path, and a failed classifier leaves the answer delivered."""
+
+    def _run(self, config, answer, completer=None, *, source_type="email", dry_run=False):
+        from istota.scheduler import process_one_task
+
+        _room, task_id = _seed_room_task(config, source_type=source_type)
+        built = []
+
+        def _build(*_a, **kw):
+            built.append(kw)
+            return completer
+
+        with patch("istota.scheduler.execute_task",
+                   return_value=(True, answer, None, None)), \
+                patch("istota.executor.build_narrow_completer", side_effect=_build):
+            assert process_one_task(config, dry_run=dry_run) is not None
+        with db.get_db(config.db_path) as conn:
+            return db.get_task(conn, task_id), built
+
+    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+    def test_a_rule_question_parks_without_a_model_call(
+        self, _rc, make_config, db_path, fake_talk,
+    ):
+        answer = ("Draft:\n\nHi, the heater is broken.\n\n"
+                  "Shall I send this to landlord@example.org as written, "
+                  "or would you like changes first?")
+        task, built = self._run(_confirming_config(make_config), answer)
+        assert task.status == "pending_confirmation"
+        assert built == []
+
+    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+    def test_the_classifier_parks_what_the_rule_leaves(
+        self, _rc, make_config, db_path, fake_talk,
+    ):
+        config = _confirming_config(make_config)
+        task, built = self._run(
+            config, "Draft:\n\nHi Pat.\n\nReady for me to send it to Pat?",
+            completer=lambda _prompt: "yes",
+        )
+        assert task.status == "pending_confirmation"
+        assert built[0]["model"] == "classifier"
+        assert built[0]["origin"] == "confirmation_detector"
+
+    @pytest.mark.parametrize("completer", [
+        lambda _p: "no", lambda _p: None, lambda _p: "maybe",
+    ])
+    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+    def test_a_no_or_a_failed_call_delivers_the_answer(
+        self, _rc, completer, make_config, db_path, fake_talk,
+    ):
+        task, _ = self._run(
+            _confirming_config(make_config),
+            "Draft:\n\nHi Pat.\n\nReady for me to send it to Pat?",
+            completer=completer,
+        )
+        assert task.status == "completed"
+
+    @pytest.mark.parametrize("answer", [
+        "Draft:\n\nHi Pat.\n\nShall I send this to Pat?",
+        "Draft:\n\nHi Pat.\n\nReady for me to send it to Pat?",
+    ])
+    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+    def test_a_scheduled_task_keeps_the_phrase_rule_and_calls_no_model(
+        self, _rc, answer, make_config, db_path, fake_talk,
+    ):
+        task, built = self._run(
+            _confirming_config(make_config), answer,
+            completer=lambda _p: "yes", source_type="scheduled",
+        )
+        assert task.status == "completed"
+        assert built == []
+
+    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+    def test_a_dry_run_calls_no_model(self, _rc, make_config, db_path, fake_talk):
+        _task, built = self._run(
+            _confirming_config(make_config),
+            "Draft:\n\nHi Pat.\n\nReady for me to send it to Pat?",
+            completer=lambda _p: "yes", dry_run=True,
+        )
+        assert built == []
+
+    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+    def test_switched_off_the_classifier_is_never_built(
+        self, _rc, make_config, db_path, fake_talk,
+    ):
+        config = _confirming_config(make_config)
+        config.scheduler.confirmation_classifier = False
+        task, built = self._run(
+            config, "Draft:\n\nHi Pat.\n\nReady for me to send it to Pat?",
+            completer=lambda _p: "yes",
+        )
+        assert task.status == "completed"
+        assert built == []
+
+
 class TestSchedulerConfirmationOnMirrorLeg:
     """Asserted at the Talk seam, on a room whose two tokens differ.
 

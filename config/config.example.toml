@@ -807,6 +807,12 @@ log_channel_show_skills = true
 # Robustness settings
 # Auto-cancel tasks awaiting confirmation after N minutes (default: 120 = 2 hours)
 confirmation_timeout_minutes = 120
+# When an answer ends on a question naming an action ("Ready to send it?")
+# that the phrase rule does not recognise, ask a model whether it asks for
+# approval. Off, failed or "no": the answer is delivered as usual.
+# confirmation_classifier = true
+# confirmation_model = "classifier"
+# confirmation_timeout_seconds = 20.0
 # Log warnings for tasks pending longer than N minutes (default: 30)
 stale_pending_warn_minutes = 30
 # Auto-fail tasks pending longer than N hours (default: 2)
@@ -1107,7 +1113,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #   smart      → opus     (exists for `!model smart` from Talk + any code
 #                          path that wants "the best model")
 #   classifier → fast     (used by: the speech gate, context triage, the
-#                          money classifier; bind it to move all of them)
+#                          money classifier, the confirmation detector;
+#                          bind it to move all of them)
 #   opus / sonnet / haiku   (shortcuts → the newest current model of each)
 # docs/configuration/reference.md describes both forms below in full.
 
