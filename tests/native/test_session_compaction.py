@@ -10,10 +10,12 @@ import json
 
 import pytest
 
+from istota.llm.anthropic_messages import ANTHROPIC_THINKING_SOURCE
 from istota.llm.types import (
     AssistantMessage,
     ImageContent,
     TextContent,
+    ThinkingContent,
     ToolCallContent,
     ToolResultMessage,
     Usage,
@@ -29,6 +31,7 @@ from istota.session.compaction import (
     find_image_message,
     plan_image_pin,
     should_compact,
+    strip_reasoning,
 )
 from istota.session.messages import CompactionDetails, CompactionSummaryMessage
 
@@ -784,7 +787,9 @@ def _composed_file(tmp_path):
     return path
 
 
-def _run_compacting_task(tmp_path, *, composed, prompt, turns=None):
+def _run_compacting_task(
+    tmp_path, *, composed, prompt, turns=None, reasoning_bound_to_prefix=None, **config
+):
     """One `NativeBrain.execute` whose window forces a cut mid-run.
 
     Module-level rather than a method, so the negative control below calls the
@@ -792,6 +797,10 @@ def _run_compacting_task(tmp_path, *, composed, prompt, turns=None):
     that reaches its subject through another test class's `self` silently stops
     running whatever setup that class grows later — and a control that has
     quietly stopped being able to fail is the one thing worse than no control.
+
+    ``reasoning_bound_to_prefix`` set puts that property on the provider, as
+    the Messages provider (true) and the compat provider (false) carry it.
+    ``config`` overrides the `NativeBrainConfig` fields set below.
     """
     from istota.brain import BrainRequest
     from istota.brain.native import NativeBrain
@@ -804,21 +813,22 @@ def _run_compacting_task(tmp_path, *, composed, prompt, turns=None):
         list(turns) if turns is not None
         else [_bulky_tool_turn(), _summary_turn(), _final_turn()]
     )
-    brain = NativeBrain(
-        NativeBrainConfig(
-            model="claude-sonnet-4-6",
-            # A window small enough that the first turn's reported usage trips
-            # `should_compact`, and a recent budget the bulky turn clears on its
-            # own. 20,000 chars is chosen against the 3000 here through the
-            # chars/4 estimate: below roughly 12,000 `find_cut_point` returns 0
-            # and nothing is compacted, which fails loudly at
-            # `_assert_one_compaction` rather than passing quietly.
-            context_window=100,
-            compaction_keep_recent_tokens=3000,
-            session_log=SessionLogConfig(enabled=True, dir=str(root)),
-        ),
-        provider=provider,
+    if reasoning_bound_to_prefix is not None:
+        provider.reasoning_bound_to_prefix = reasoning_bound_to_prefix
+    fields = dict(
+        model="claude-sonnet-4-6",
+        # A window small enough that the first turn's reported usage trips
+        # `should_compact`, and a recent budget the bulky turn clears on its
+        # own. 20,000 chars is chosen against the 3000 here through the
+        # chars/4 estimate: below roughly 12,000 `find_cut_point` returns 0
+        # and nothing is compacted, which fails loudly at
+        # `_assert_one_compaction` rather than passing quietly.
+        context_window=100,
+        compaction_keep_recent_tokens=3000,
+        session_log=SessionLogConfig(enabled=True, dir=str(root)),
     )
+    fields.update(config)
+    brain = NativeBrain(NativeBrainConfig(**fields), provider=provider)
     req = BrainRequest(
         prompt=prompt,
         allowed_tools=["Write"],
@@ -1199,3 +1209,184 @@ class TestAFailedProactiveSummaryNeverCuts:
         assert cut["ok"] is True
         assert cut["usage"]["input_tokens"] == 700
         assert cut["usage"]["output_tokens"] == 40
+
+
+# --------------------------------------------------------------------------- #
+# Thinking across compaction
+# --------------------------------------------------------------------------- #
+
+
+def _signed_thinking(signature: str = "sig-before-the-cut") -> ThinkingContent:
+    return ThinkingContent(
+        thinking="",
+        details=[{"type": "thinking", "thinking": "", "signature": signature}],
+        source_field=ANTHROPIC_THINKING_SOURCE,
+    )
+
+
+def _thinking_tool_turn(n: int = 1, input_tokens: int = 5000) -> AssistantMessage:
+    """`_bulky_turn` with a signed thinking block ahead of its text."""
+    return AssistantMessage(
+        content=[
+            _signed_thinking(f"sig-{n}"),
+            TextContent(text="z" * 20_000),
+            ToolCallContent(
+                id=f"c{n}",
+                name="Write",
+                arguments={"file_path": f"out{n}.txt", "content": "hi"},
+            ),
+        ],
+        usage=Usage(input_tokens=input_tokens, output_tokens=10),
+        stop_reason="tool_use",
+    )
+
+
+def _thinking_blocks(messages) -> list[ThinkingContent]:
+    return [
+        block
+        for m in messages
+        if isinstance(m, AssistantMessage)
+        for block in m.content
+        if isinstance(block, ThinkingContent)
+    ]
+
+
+def _kept_tool_calls(messages) -> list[str]:
+    return [
+        block.id
+        for m in messages
+        if isinstance(m, AssistantMessage)
+        for block in m.content
+        if isinstance(block, ToolCallContent)
+    ]
+
+
+class TestStripReasoning:
+    def test_every_thinking_block_goes_and_the_rest_keep_their_order(self):
+        call = ToolCallContent(id="c1", name="Write", arguments={})
+        msgs = [
+            _user("q"),
+            AssistantMessage(
+                content=[_signed_thinking("a"), TextContent(text="t"), _signed_thinking("b"), call],
+                stop_reason="tool_use",
+            ),
+            ToolResultMessage(tool_call_id="c1", content=[TextContent(text="ok")]),
+        ]
+        out = strip_reasoning(msgs)
+        assert _thinking_blocks(out) == []
+        assert [type(b) for b in out[1].content] == [TextContent, ToolCallContent]
+        assert out[1].content[1] is call
+        assert out[1].stop_reason == "tool_use"
+
+    def test_the_input_is_never_mutated(self):
+        thinking = _signed_thinking()
+        assistant = AssistantMessage(content=[thinking, TextContent(text="t")])
+        msgs = [_user("q"), assistant]
+        out = strip_reasoning(msgs)
+        assert out is not msgs
+        assert msgs[1] is assistant
+        assert assistant.content[0] is thinking
+        assert len(assistant.content) == 2
+
+    def test_messages_without_reasoning_pass_through_by_identity(self):
+        plain = AssistantMessage(content=[TextContent(text="t")])
+        user = _user("q")
+        summary = CompactionSummaryMessage(summary="S")
+        result = ToolResultMessage(tool_call_id="c", content=[TextContent(text="r")])
+        out = strip_reasoning([summary, user, plain, result])
+        assert len(out) == 4
+        assert all(a is b for a, b in zip(out, [summary, user, plain, result]))
+
+    def test_an_assistant_left_with_nothing_is_kept_empty(self):
+        only = AssistantMessage(content=[_signed_thinking()], stop_reason="end_turn")
+        out = strip_reasoning([_user("q"), only])
+        assert len(out) == 2
+        assert isinstance(out[1], AssistantMessage)
+        assert out[1].content == []
+
+    def test_an_empty_list(self):
+        assert strip_reasoning([]) == []
+
+
+@pytest.mark.usefixtures("_no_tool_server")
+class TestThinkingAcrossCompaction:
+    """A kept tail loses its thinking blocks when the provider binds them.
+
+    Anthropic's signature is bound to the prefix it was produced under, so a
+    block kept across a cut fails the next request with a 400. A provider whose
+    reasoning is not bound (OpenRouter's) keeps its tail as it was. The
+    background placement is covered in `test_background_compaction.py`.
+    """
+
+    def _proactive(self, tmp_path, bound):
+        return _run_compacting_task(
+            tmp_path,
+            composed=_composed_file(tmp_path),
+            prompt=REQUEST_SENTINEL,
+            turns=[_thinking_tool_turn(), _summary_turn(), _final_turn()],
+            reasoning_bound_to_prefix=bound,
+        )
+
+    def _overflow(self, tmp_path, bound):
+        overflow = AssistantMessage(
+            stop_reason="error", error_message="API Error: 400 context length exceeded"
+        )
+        # A window the first turn does not trip, so only the overflow cuts,
+        # and the bulky first turn is what fills the recent budget, so the cut
+        # keeps it and its tool result.
+        return _run_compacting_task(
+            tmp_path,
+            composed=_composed_file(tmp_path),
+            prompt=REQUEST_SENTINEL,
+            turns=[
+                _thinking_tool_turn(input_tokens=20),
+                overflow,
+                _summary_turn(),
+                _final_turn(),
+            ],
+            reasoning_bound_to_prefix=bound,
+            context_window=200_000,
+        )
+
+    def test_the_proactive_cut_strips_the_kept_tail(self, tmp_path):
+        result, provider, records = self._proactive(tmp_path, True)
+        assert result.success is True, result.result_text
+        (_first, after), _summary = _split_calls(provider)
+        cut = _assert_one_compaction(records, "proactive")
+        assert cut["cut_index"] == 1
+        # The assistant turn was kept, with its call, and only lost its thinking.
+        assert _kept_tool_calls(after["messages"]) == ["c1"]
+        assert "z" * 100 in str(after["messages"])
+        assert _thinking_blocks(after["messages"]) == []
+
+    def test_the_proactive_cut_keeps_an_unbound_tail(self, tmp_path):
+        _result, provider, _records = self._proactive(tmp_path, False)
+        (_first, after), _summary = _split_calls(provider)
+        (kept,) = _thinking_blocks(after["messages"])
+        assert kept.details[0]["signature"] == "sig-1"
+
+    def test_a_provider_that_does_not_say_keeps_its_tail(self, tmp_path):
+        _result, provider, _records = self._proactive(tmp_path, None)
+        (_first, after), _summary = _split_calls(provider)
+        assert len(_thinking_blocks(after["messages"])) == 1
+
+    def test_the_overflow_recovery_strips_the_kept_tail(self, tmp_path):
+        result, provider, records = self._overflow(tmp_path, True)
+        assert result.success is True, result.result_text
+        main, _summary = _split_calls(provider, expected=4)
+        compaction = _assert_one_compaction(records, "overflow")
+        assert compaction["ok"] is True
+        continued = main[-1]
+        assert _kept_tool_calls(continued["messages"]) == ["c1"]
+        assert _thinking_blocks(continued["messages"]) == []
+        # The initial request and the failed turn are the two dropped; the
+        # kept assistant does not count as dropped for losing its reasoning.
+        assert compaction["messages_dropped"] == 2
+
+    def test_the_overflow_recovery_keeps_an_unbound_tail(self, tmp_path):
+        _result, provider, records = self._overflow(tmp_path, False)
+        main, _summary = _split_calls(provider, expected=4)
+        assert _kept_tool_calls(main[-1]["messages"]) == ["c1"]
+        assert len(_thinking_blocks(main[-1]["messages"])) == 1
+        compaction = _assert_one_compaction(records, "overflow")
+        assert compaction["messages_dropped"] == 2

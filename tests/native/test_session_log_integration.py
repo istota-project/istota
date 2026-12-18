@@ -244,6 +244,41 @@ class TestTheRecordSequence:
         assert records[-1]["duration_ms"] >= 0
 
 
+class TestTheHeaderNamesTheWireApiAndThinking:
+    """The header says which wire API a run used and whether thinking was
+    requested, so a transcript says what reached the model."""
+
+    def test_the_provider_s_wire_api_and_the_thinking_passed(self, tmp_path):
+        class _MessagesProvider(MockProvider):
+            wire_api = "messages"
+
+        root = tmp_path / "logs"
+        # `claude-sonnet-4-6` on the `anthropic` provider is the shipped
+        # record, which takes adaptive thinking.
+        provider = _MessagesProvider([_text_turn("ok")])
+        _brain(provider, root).execute(_req("hi", tmp_path))
+        header = _read(root)[0]
+        assert header["api"] == "messages"
+        assert header["thinking"] == "adaptive"
+        assert provider.calls[0]["thinking"] == "adaptive"
+
+    def test_empty_when_the_provider_names_none_and_no_thinking_went(self, tmp_path):
+        root = tmp_path / "logs"
+        provider = MockProvider([_text_turn("ok")])
+        # A model the catalogue lacks: `_DEFAULT`, no thinking.
+        config = NativeBrainConfig(
+            model="qwen-local", provider="anthropic",
+            session_log=SessionLogConfig(enabled=True, dir=str(root)),
+        )
+        req = _req("hi", tmp_path)
+        req.model = "qwen-local"
+        NativeBrain(config, provider=provider).execute(req)
+        header = _read(root)[0]
+        assert header["api"] == ""
+        assert header["thinking"] == ""
+        assert provider.calls[0]["thinking"] is None
+
+
 class TestTheContextRecordNamesTheRealSource:
     """`system_prompt_source` describes the prompt that was assembled, not the
     request field. The two disagree in both directions: a custom file is

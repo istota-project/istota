@@ -606,6 +606,9 @@ _USAGE_LIMIT_KEYWORDS: tuple[str, ...] = (
     "monthly limit",
     "usage cap",
     "spending limit",
+    # The Messages API's spend-cap 429 is documented by its `details.error_code`
+    # alone; its message text is not, and a 429 is otherwise retried.
+    "enforced_spend_limit_reached",
 )
 
 # "...exceeded ... limit" where the two words are close together (an explicit

@@ -39,13 +39,14 @@ summaries, file-operation tracking, structured prompt format.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from istota.llm.tokens import estimate_tokens
 from istota.llm.types import (
     AssistantMessage,
     ImageContent,
     TextContent,
+    ThinkingContent,
     ToolResultMessage,
     Usage,
     UserMessage,
@@ -207,6 +208,26 @@ def find_cut_point(messages: list, keep_recent_tokens: int = 20000) -> int:
     while back > 0 and isinstance(messages[back], ToolResultMessage):
         back -= 1
     return back
+
+
+def strip_reasoning(messages: list) -> list:
+    """``messages`` with every ``ThinkingContent`` taken out of assistant turns.
+
+    For a kept tail whose provider binds reasoning to the conversation prefix
+    (Anthropic's signed thinking): once a cut rewrites that prefix, a kept block
+    is refused. An assistant turn left with no content stays, since the wire
+    converter drops it. Pure: a changed message is a copy, the rest pass through.
+    """
+    out: list = []
+    for m in messages:
+        if isinstance(m, AssistantMessage) and any(
+            isinstance(block, ThinkingContent) for block in m.content
+        ):
+            kept = [block for block in m.content if not isinstance(block, ThinkingContent)]
+            out.append(replace(m, content=kept))
+        else:
+            out.append(m)
+    return out
 
 
 def _extract_file_operations(messages: list) -> dict[str, list[str]]:

@@ -96,6 +96,7 @@ from istota.session.compaction import (
     find_cut_point,
     plan_image_pin,
     should_compact,
+    strip_reasoning,
 )
 from istota.session.loop_detection import _result_text, detect_repeated_tool_calls
 from istota.session.messages import CompactionSummaryMessage
@@ -953,12 +954,15 @@ class _RetryingProvider:
         reasoning_effort=None,
         render_tool_images=False,
         prompt_caching=None,
+        thinking=None,
     ):
         attempt = 0
         while True:
             # Forwarded only when set, so a turn call reaches the inner provider
             # with exactly the arguments it took before the override existed.
             extra = {} if prompt_caching is None else {"prompt_caching": prompt_caching}
+            if thinking is not None:
+                extra["thinking"] = thinking
             if self._cache_affinity_key is not None:
                 extra["cache_affinity_key"] = self._cache_affinity_key
             for feature in _REISSUABLE_FEATURES:
@@ -998,8 +1002,15 @@ class _RetryingProvider:
             ):
                 continue
 
-            cls = classify_error(pending_error.message.error_message or "")
-            if not cls.retryable or attempt >= _API_RETRY_MAX_ATTEMPTS:
+            # A usage limit is a 429 too, but waiting will not lift it: hand it
+            # back at once so the brain can reroute to the fallback.
+            error_text = pending_error.message.error_message or ""
+            cls = classify_error(error_text)
+            if (
+                not cls.retryable
+                or attempt >= _API_RETRY_MAX_ATTEMPTS
+                or is_usage_limit_error(error_text)
+            ):
                 yield pending_error
                 return
 
@@ -1683,6 +1694,10 @@ class NativeBrain:
             )
         stats["effort_requested"] = effort
         stats["effort_used"] = effort_level or ""
+        # Asked for whatever the effort, as the CLI does on the same model. The
+        # record decides it, never the provider: the Claude 4.5 models think
+        # only with a budget and answer adaptive with a 400.
+        thinking = "adaptive" if model_info.adaptive_thinking else None
 
         # --- session log --------------------------------------------------
         # Opened here, once the model and the effort are resolved, so the
@@ -1710,6 +1725,10 @@ class NativeBrain:
                 "model": model,
                 "effort": effort,
                 "reasoning_effort": reasoning_effort,
+                "thinking": thinking or "",
+                # Which wire API the provider speaks; an injected test double
+                # names none.
+                "api": getattr(self._provider, "wire_api", ""),
                 "max_turns": self._max_turns(req),
                 "max_tokens": self._config.max_tokens,
                 "context_window": (
@@ -2009,6 +2028,14 @@ class NativeBrain:
         # `_MAX_PROACTIVE_COMPACTION_FAILURES` the proactive path stops trying
         # and the overflow path is the only compaction left.
         compaction_state = {"summary": None, "details": None, "failures": 0}
+        # Anthropic's signed thinking is bound to the prefix it was produced
+        # under, so a block kept across a cut is refused with a 400. Every site
+        # that places a summary passes its kept tail through this.
+        reasoning_bound = getattr(self._provider, "reasoning_bound_to_prefix", False) is True
+
+        def _kept_tail(messages: list) -> list:
+            return strip_reasoning(messages) if reasoning_bound else messages
+
         # Background compaction: a summary started below the blocking threshold
         # and placed at a later boundary. One in flight at a time; `prefix` is
         # the snapshot it summarizes, checked by identity before it is placed.
@@ -2079,7 +2106,7 @@ class NativeBrain:
                     tokens_before=tokens_before,
                     details=outcome.details,
                 )
-                remaining = ctx.messages[cut:]
+                remaining = _kept_tail(ctx.messages[cut:])
                 compacted = (
                     [pin, summary_msg, *remaining]
                     if pin is not None
@@ -2258,7 +2285,7 @@ class NativeBrain:
                 cut = find_cut_point(ctx.messages, keep_recent_tokens=keep_recent)
                 if cut > 0:
                     to_compact = ctx.messages[:cut]
-                    remaining = ctx.messages[cut:]
+                    remaining = _kept_tail(ctx.messages[cut:])
                     # The task's own image attachments sit in the message at
                     # index 0 and `find_cut_point` walks back from the newest,
                     # so the first compaction is exactly the cut that drops
@@ -2448,6 +2475,7 @@ class NativeBrain:
             tool_execution="parallel",
             max_tokens=self._config.max_tokens,
             reasoning_effort=reasoning_effort,
+            thinking=thinking,
             render_tool_images=supports_vision,
             abort=abort,
             get_steering_messages=(
@@ -2664,6 +2692,9 @@ class NativeBrain:
                     break
                 compaction_state["summary"] = outcome.summary
                 compaction_state["details"] = outcome.details
+                # After the compaction record, which reads the kept tail back by
+                # identity: a stripped message is a copy.
+                recovery_ctx.messages = _kept_tail(recovery_ctx.messages)
                 # Clear the error markers so the post-continue re-check sees the
                 # continue's own outcome, not the prior overflow.
                 final_stop["reason"] = ""

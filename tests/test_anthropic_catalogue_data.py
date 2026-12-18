@@ -7,6 +7,7 @@ import pytest
 
 from istota.brain import claude_code
 from istota.brain._aliases import EFFORT_LEVELS
+from istota.brain._resolve import clamp_effort_level
 from istota.llm.catalog import (
     build_catalogue,
     latest_shipped_id,
@@ -38,6 +39,29 @@ def test_ids_are_unique():
 def test_effort_maps_name_only_known_levels():
     for info in shipped_anthropic_models():
         assert set(info.effort_map) <= set(EFFORT_LEVELS), info.id
+
+
+def _is_4_5(model_id: str) -> bool:
+    return model_id.endswith("-4-5")
+
+
+def test_every_reasoning_model_after_the_4_5_family_takes_adaptive_thinking():
+    for info in shipped_anthropic_models():
+        if info.reasoning and not _is_4_5(info.id):
+            assert info.adaptive_thinking is True, info.id
+
+
+def test_the_4_5_family_takes_no_adaptive_thinking():
+    four_five = [m for m in shipped_anthropic_models() if _is_4_5(m.id)]
+    assert four_five
+    for info in four_five:
+        assert info.adaptive_thinking is False, info.id
+
+
+def test_haiku_4_5_takes_no_effort():
+    haiku = {m.id: m for m in shipped_anthropic_models()}["claude-haiku-4-5"]
+    for level in EFFORT_LEVELS:
+        assert clamp_effort_level(haiku, level) is None, level
 
 
 @pytest.mark.parametrize("family", FAMILIES)

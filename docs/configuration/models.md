@@ -30,7 +30,7 @@ model = "qwen3-32b"
 
 A table with a built-in id sets fields on the built-in; giving a built-in another `kind` is refused. A table that cannot be used (an unknown kind, a base URL that is not http or https, a model without an id) is left out while the rest of the config loads. `istota apply --check` refuses it and doctor's `models.catalogue` fails on it.
 
-The `kind` decides what the endpoint is sent: cache breakpoints by default for `anthropic`, the reported-cost request and attribution headers for `openrouter`, neither for `openai_compat`. `prompt_caching`, `prompt_cache_key`, `prompt_cache_ttl`, `strict_tool_schemas` and `reasoning_replay` can each be set on the provider's table and win over the kind's default. The [native brain runbook](native-brain.md) describes each one.
+The `kind` decides which API the native brain speaks to the endpoint and what it is sent. An `anthropic` provider gets Anthropic's Messages API (`{base_url}/v1/messages`), with cache breakpoints by default, so its base URL is the API root, as for the `claude` CLI. `openrouter` and `openai_compat` get the OpenAI-compatible chat completions API: the reported-cost request and attribution headers for `openrouter`, neither for `openai_compat`. A gateway that speaks only the OpenAI-compatible API is an `openai_compat` provider, whoever's models it serves. `prompt_caching`, `prompt_cache_key`, `prompt_cache_ttl`, `strict_tool_schemas` and `reasoning_replay` can each be set on the provider's table and win over the kind's default. The [native brain runbook](native-brain.md) describes each one.
 
 ### Keys
 

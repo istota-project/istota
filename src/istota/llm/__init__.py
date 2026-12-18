@@ -1,8 +1,11 @@
 """Istota LLM provider abstraction (Layer 1 of the native brain).
 
-Provider-agnostic inference. The interface is the OpenAI-compatible chat
-completions API (``OpenAICompatibleProvider``), which works against Anthropic,
-OpenRouter, and any local OpenAI-compatible endpoint.
+Provider-agnostic inference over two wire APIs. An ``anthropic``-kind provider
+speaks Anthropic's Messages API (``AnthropicMessagesProvider``), which takes
+cache breakpoints, effort and adaptive thinking. Every other kind speaks the
+OpenAI-compatible chat completions API (``OpenAICompatibleProvider``), which
+covers OpenRouter and any local OpenAI-compatible endpoint. ``make_provider``
+picks between them by kind.
 
 This layer knows nothing about tools dispatch or agent loops — it converts
 istota's ``Message`` types to/from a provider's wire format and yields
@@ -64,8 +67,10 @@ def make_provider(spec):
 
     ``spec`` is a ``llm.providers.ProviderSpec``: the endpoint, its key (an
     ``InferenceKey``, the only key type this accepts) and the resolved compat.
-    Every provider kind is reached over the OpenAI-compatible chat API; the kind
-    decides the path rule and the wire defaults, never a base-URL substring.
+    The kind decides the wire API, the path rule and the wire defaults, never a
+    base-URL substring: the ``anthropic`` kind gets the Messages API, every
+    other kind the OpenAI-compatible chat API. An operator who wants
+    Anthropic's OpenAI-compatible endpoint declares it as ``openai_compat``.
     """
     from .openai_compat import OpenAICompatibleProvider
     from .providers import (
@@ -79,6 +84,22 @@ def make_provider(spec):
         raise TypeError(f"make_provider takes a ProviderSpec, got {type(spec).__name__}")
     compat = spec.compat
     extra_headers = dict(spec.extra_headers or {})
+    if spec.kind == "anthropic":
+        from .anthropic_messages import AnthropicMessagesProvider
+
+        # `prompt_cache_key`, `cost_accounting`, `attribution_headers` and
+        # `max_completion_tokens` have no Messages API counterpart.
+        return AnthropicMessagesProvider(
+            api_key=reveal_inference_key(spec.inference_key),
+            # `{base_url}/v1` for this kind; the provider posts to `/messages`.
+            base_url=spec.openai_base_url,
+            extra_headers=extra_headers,
+            prompt_caching=compat.prompt_caching,
+            reasoning_replay=compat.reasoning_replay,
+            prompt_cache_ttl=compat.prompt_cache_ttl,
+            strict_tool_schemas=compat.strict_tool_schemas,
+            reasoning_effort=compat.reasoning_effort,
+        )
     if compat.attribution_headers:
         # Operator-set headers win (case-insensitively), so a deployment can
         # rebrand or clear them.

@@ -7,8 +7,12 @@ its explicit settings, never from a base-URL substring.
 import pytest
 
 from istota.llm import make_provider
+from istota.llm.anthropic_messages import ANTHROPIC_VERSION, AnthropicMessagesProvider
 from istota.llm.openai_compat import OpenAICompatibleProvider
 from istota.llm.providers import InferenceKey, ProviderSpec, resolve_compat
+from istota.llm.types import TextContent, UserMessage
+
+from ._fake_http import FakeClient, FakeStreamResponse
 
 
 def _spec(kind="openai_compat", base_url="https://x.example/v1", key="k", headers=None, **settings):
@@ -24,6 +28,66 @@ def _spec(kind="openai_compat", base_url="https://x.example/v1", key="k", header
 
 def test_a_spec_builds_the_openai_compatible_provider():
     assert isinstance(make_provider(_spec()), OpenAICompatibleProvider)
+
+
+class TestTheKindPicksTheWireApi:
+    """The anthropic kind speaks the Messages API, every other kind the
+    OpenAI-compatible one. The host plays no part."""
+
+    async def test_an_anthropic_spec_posts_to_v1_messages(self):
+        provider = make_provider(_spec("anthropic", "https://api.anthropic.com", key="sk-ant-x"))
+        assert isinstance(provider, AnthropicMessagesProvider)
+        assert provider.wire_api == "messages"
+        assert str(provider._client.base_url).rstrip("/") == "https://api.anthropic.com/v1"
+        assert provider._client.headers["x-api-key"] == "sk-ant-x"
+        assert provider._client.headers["anthropic-version"] == ANTHROPIC_VERSION
+        assert "authorization" not in provider._client.headers
+        await provider.aclose()
+
+        provider._client = FakeClient(FakeStreamResponse(500, body=b"{}"))
+        _ = [
+            e async for e in provider.stream(
+                "", [UserMessage(content=[TextContent(text="hi")])], [], model="claude-x"
+            )
+        ]
+        assert provider._client.paths == ["/messages"]
+
+    @pytest.mark.parametrize(
+        "kind, base_url",
+        [
+            ("openrouter", "https://openrouter.ai/api/v1"),
+            ("openai_compat", "http://localhost:11434/v1"),
+            # The way back to Anthropic's OpenAI-compatible endpoint.
+            ("openai_compat", "https://api.anthropic.com/v1"),
+        ],
+    )
+    def test_every_other_kind_keeps_the_compat_provider(self, kind, base_url):
+        provider = make_provider(_spec(kind, base_url))
+        assert isinstance(provider, OpenAICompatibleProvider)
+        assert provider.wire_api == "chat_completions"
+
+    def test_the_providers_settings_reach_the_messages_provider(self):
+        spec = _spec(
+            "anthropic", "https://api.anthropic.com",
+            prompt_cache_ttl="1h", reasoning_replay="off", strict_tool_schemas="on",
+            reasoning_effort=False,
+        )
+        provider = make_provider(spec)
+        assert isinstance(provider, AnthropicMessagesProvider)
+        assert provider.prompt_caching is True
+        assert provider.prompt_cache_ttl == "1h"
+        assert provider.reasoning_replay == "off"
+        assert provider.strict_tool_schemas == "on"
+        assert provider._reasoning_effort is False
+
+    def test_an_operator_header_reaches_the_messages_provider(self):
+        spec = _spec(
+            "anthropic", "https://gateway.example",
+            headers={"Anthropic-Version": "2023-06-01", "anthropic-beta": "x"},
+        )
+        headers = make_provider(spec)._client.headers
+        assert headers["anthropic-version"] == "2023-06-01"
+        assert headers["anthropic-beta"] == "x"
 
 
 def test_anything_but_a_spec_is_refused():
@@ -94,8 +158,9 @@ class TestOpenRouterAppAttribution:
 
 
 class TestPromptCacheKeyResolution:
-    """Unset means on for OpenRouter and OpenAI's own host, off elsewhere,
-    including Anthropic; an explicit value always wins."""
+    """Unset means on for OpenRouter and OpenAI's own host, off elsewhere. An
+    explicit value wins, except on the anthropic kind: the Messages API has no
+    such field."""
 
     @pytest.mark.parametrize(
         "kind, base_url, setting, expected",
@@ -104,7 +169,7 @@ class TestPromptCacheKeyResolution:
             ("openai_compat", "https://api.openai.com/v1", None, True),
             ("anthropic", "https://api.anthropic.com", None, False),
             ("openai_compat", "http://localhost:11434/v1", None, False),
-            ("anthropic", "https://api.anthropic.com", True, True),
+            ("anthropic", "https://api.anthropic.com", True, False),
             ("openai_compat", "http://localhost:11434/v1", True, True),
             ("openrouter", "https://openrouter.ai/api/v1", False, False),
             ("openai_compat", "https://api.openai.com/v1", False, False),

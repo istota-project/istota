@@ -292,6 +292,7 @@ async def _stream_assistant_response(
         max_tokens=config.max_tokens,
         reasoning_effort=config.reasoning_effort,
         render_tool_images=config.render_tool_images,
+        thinking=config.thinking,
     )
 
     iterator = stream.__aiter__()
