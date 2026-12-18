@@ -38,6 +38,7 @@ from istota.sandbox.host_paths import path_under_roots
 
 if TYPE_CHECKING:
     from istota.config import Config
+    from istota.mail.send import Sender
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,7 @@ class OutboundDraft:
         Genuinely the envelope: :func:`hold` normalizes each address to a bare
         addr-spec, one per element, so this list, the policy decision and the
         SMTP recipients are the same set. Storing raw entries would break that
-        — ``send_email`` re-parses with ``getaddresses``, so one stored string
+        — ``build_message`` re-parses with ``getaddresses``, so one stored string
         holding two addresses becomes two envelope recipients while this
         property reports one.
         """
@@ -209,7 +210,7 @@ def normalize_addresses(values: list[str], *, field: str) -> list[str]:
     two addresses is split; a ``Name <addr>`` form is reduced to the address.
 
     Raises on anything that does not yield a usable address, including a value
-    with an embedded newline — `send_email` sets ``To``/``Cc`` without running
+    with an embedded newline — `build_message` sets ``To``/``Cc`` without running
     them through ``_sanitize_header``, so such a value would raise deep inside
     the email package at release time rather than being refused now.
     """
@@ -611,7 +612,8 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             expect_digest: str | None = None) -> str:
     """Send a pending draft and return the sent Message-ID.
 
-    The only function here that touches SMTP.
+    The only function here that sends, through the seam as ``approved``: the
+    user approved this mail as it stands, so nothing gates it again.
 
     ``expect_digest`` is the `review_digest` of the draft as a page showed it.
     With it, the read and the claim run under one ``BEGIN IMMEDIATE``, and a
@@ -656,8 +658,9 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     and registers no thread, since nothing polls that mailbox for the reply.
     """
     from istota import db
+    from istota.mail import send as mail_send
     from istota.mail.support import get_email_config
-    from istota.skills.email import text_part_is_markdown, plain_part, send_email
+    from istota.skills.email import text_part_is_markdown, plain_part
 
     with db.get_db(config.db_path) as conn:
         current = conn.execute(
@@ -667,7 +670,8 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     account_id = current["account_id"] if current else None
 
     # How the draft goes out, decided before the claim so a refusal leaves it
-    # pending with the reason. `sender` stays None for the bot box.
+    # pending with the reason. `sender` stays None for an account draft whose
+    # row was not pending at the check.
     sender = None
     if account_id is None:
         email_config = get_email_config(config)
@@ -677,6 +681,7 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             # whatever local MTA happens to be listening rather than refusing.
             # Reads as a config error, not a transient send failure.
             raise DraftError("email sending is not configured on this instance")
+        sender = mail_send.bot_sender(email_config)
     elif current["status"] == STATUS_PENDING:
         # The account may have been turned off, downgraded to read or lost
         # its password since the hold.
@@ -781,37 +786,31 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
         _revert("the sending account was not checked for this claim")
         raise DraftError(f"draft {draft_id} changed while being sent; try again")
 
-    outcome: dict = {}
-    if sender is None:
-        sending = {"config": email_config, "from_addr": config.email.bot_email}
-    else:
-        sending = {
-            "config": sender.config, "from_addr": sender.from_address,
-            "from_name": sender.from_name, "sent_folder": sender.sent_folder,
-            "outcome": outcome,
-        }
-
     try:
-        attachments = [
-            str(_confined_attachment(config, draft, p)) for p in draft.attachments
-        ]
-        message_id = send_email(
-            to=", ".join(draft.to_addrs),
+        attachments = tuple(
+            _confined_attachment(config, draft, p) for p in draft.attachments
+        )
+        mail = mail_send.OutboundMail(
+            to=tuple(draft.to_addrs),
+            cc=tuple(draft.cc_addrs),
+            bcc=tuple(draft.bcc_addrs),
             subject=draft.subject,
             body=draft.body,
-            **sending,
-            content_type="html" if draft.html else "plain",
-            cc=draft.cc_addrs or None,
-            bcc=draft.bcc_addrs or None,
-            attachments=attachments or None,
+            html=draft.html,
+            attachments=attachments,
             reply_to=draft.reply_to,
             in_reply_to=draft.in_reply_to,
             references=draft.references,
         )
+        sent = mail_send.deliver(
+            config, user_id=draft.user_id, sender=sender, mail=mail,
+            origin="approved", limited=False, task_id=draft.task_id,
+        )
     except Exception:
         _revert("send failed")
         raise
-    if outcome.get("sent_copy") == "failed":
+    message_id = sent.message_id
+    if account_id is not None and sent.sent_copy == "failed":
         logger.warning(
             "released draft %d from mail account %s; its sent copy failed",
             draft_id, account_id,
@@ -914,14 +913,6 @@ def _record_provenance(
         )
 
 
-@dataclass
-class _AccountSender:
-    config: object  # the email skill's EmailConfig
-    from_address: str
-    from_name: str
-    sent_folder: str
-
-
 _UNSENDABLE = {
     "mail_accounts_disabled": "connected mail accounts are turned off on this instance",
     "account_not_found": "the mail account this draft was written from no longer exists or is turned off",
@@ -930,7 +921,7 @@ _UNSENDABLE = {
 }
 
 
-def _account_sender(config: "Config", user_id: str, account_id: int) -> _AccountSender:
+def _account_sender(config: "Config", user_id: str, account_id: int) -> "Sender":
     """How an account draft goes out, or a `DraftError` naming why it cannot.
 
     The same refusals as the private channel, through the one function the
@@ -938,6 +929,7 @@ def _account_sender(config: "Config", user_id: str, account_id: int) -> _Account
     """
     from istota import db
     from istota.mail import accounts
+    from istota.mail.send import Sender
     from istota.skills.email import account_email_config
 
     resolved = accounts.resolve_for_daemon(
@@ -957,9 +949,10 @@ def _account_sender(config: "Config", user_id: str, account_id: int) -> _Account
         account, accounts.login_blocks(resolved),
         private_hosts=config.mail_accounts.private_hosts, readonly=False,
     )
-    return _AccountSender(
-        config=email_config, from_address=account.from_address,
-        from_name=account.from_name, sent_folder=account.sent_folder,
+    return Sender(
+        backend="smtp", kind="account", email_config=email_config,
+        from_addr=account.from_address, from_name=account.from_name,
+        sent_folder=account.sent_folder, account_id=account_id,
     )
 
 

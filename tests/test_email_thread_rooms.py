@@ -23,6 +23,7 @@ from istota.transport import classify_ahead
 from istota.transport.email import threads
 from istota.transport.email.inbound import poll_emails
 from istota.transport.email.outbound import deliver_email_result
+from tests.support.mail_sends import capture_sends
 
 HOST = "carol"
 HOST_ADDR = "carol@test.com"
@@ -292,16 +293,15 @@ class TestTheReplyIsAReplyAll:
         with db.get_db(db_path) as conn:
             task = db.get_task(conn, task_ids[0])
 
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>") as reply:
+        with capture_sends(message_id="<out@test.com>") as sent:
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is True
-        kwargs = reply.call_args.kwargs
-        assert kwargs["to_addr"] == HOST_ADDR
-        assert kwargs["cc"] == [ALICE]
-        assert kwargs["in_reply_to"] == "<c3@test.com>"
-        assert kwargs["references"] == f"{ROOT} <a2@ext.example> <c3@test.com>"
+        mail = sent.mail
+        assert mail.to == (HOST_ADDR,)
+        assert mail.cc == (ALICE,)
+        assert mail.in_reply_to == "<c3@test.com>"
+        assert mail.references == f"{ROOT} <a2@ext.example> <c3@test.com>"
         sent = _rows(db_path, "SELECT to_addr, conversation_token FROM sent_emails")
         assert sent == [{"to_addr": f"{HOST_ADDR}, {ALICE}",
                          "conversation_token": _room_token(config)}]
@@ -315,11 +315,11 @@ class TestTheReplyIsAReplyAll:
         with db.get_db(db_path) as conn:
             task = db.get_task(conn, task_ids[0])
 
-        with patch("istota.transport.email.outbound.reply_to_email") as reply:
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is True
-        reply.assert_not_called()
+        assert len(sent) == 0
         drafts = _rows(db_path, "SELECT to_addrs, cc_addrs, room_token FROM outbound_drafts")
         assert len(drafts) == 1
         assert json.loads(drafts[0]["to_addrs"]) == [HOST_ADDR]
@@ -332,13 +332,12 @@ class TestTheReplyIsAReplyAll:
         with db.get_db(db_path) as conn:
             task = db.get_task(conn, task_ids[0])
 
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>") as reply:
+        with capture_sends(message_id="<out@test.com>") as sent:
             await deliver_email_result(config, task, _structured())
 
-        kwargs = reply.call_args.kwargs
-        assert kwargs["to_addr"] == HOST_ADDR
-        assert not kwargs.get("cc")
+        mail = sent.mail
+        assert mail.to == (HOST_ADDR,)
+        assert not mail.cc
 
 
 # ---------------------------------------------------------------------------
@@ -385,12 +384,12 @@ class TestThePrivateNote:
             delivery = private_replies.deliver_private(
                 conn, config, user_id=HOST, about_token=_room_token(config),
                 kind="confirmation", reference="7:abc", body="You are free after 7.")
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             ok = await private_replies.send_private(
                 config, delivery, body="You are free after 7.")
 
         assert ok is False
-        send.assert_not_called()
+        assert len(sent) == 0
 
     def test_a_shared_thread_asks_its_confirmations_privately(self, config, db_path):
         from istota.rooms import private_replies
@@ -538,11 +537,11 @@ class TestHeldPostsAndWhispers:
             private_replies.enqueue_whisper(conn, config, actor_user_id=HOST,
                                        task_id=task_ids[0], request_key="w1",
                                        text="Only for you.")
-        with patch("istota.skills.email.send_email") as send, \
+        with capture_sends() as sent, \
                 patch("istota.notifications.store.deliver_pending"):
             asyncio.run(requests.drain_requests(config))
 
-        send.assert_not_called()
+        assert len(sent) == 0
         rows = _rows(db_path, "SELECT title FROM notifications WHERE source='task_alert'")
         assert rows == [{"title": "Private note about Dinner plans"}]
 
@@ -797,14 +796,13 @@ class TestTheReplyIsThreadedToItsTrigger:
         with db.get_db(db_path) as conn:
             task = db.get_task(conn, task_ids[0])
 
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>") as reply:
+        with capture_sends(message_id="<out@test.com>") as sent:
             await deliver_email_result(config, task, _structured())
 
-        kwargs = reply.call_args.kwargs
-        assert kwargs["in_reply_to"] == ROOT
-        assert kwargs["to_addr"] == ALICE
-        assert kwargs["cc"] == [HOST_ADDR]
+        mail = sent.mail
+        assert mail.in_reply_to == ROOT
+        assert mail.to == (ALICE,)
+        assert mail.cc == (HOST_ADDR,)
 
 
 class TestAQuestionInAThreadRoomParks:
@@ -871,10 +869,9 @@ async def _answer_by_mail(config, db_path, shown, mailed=None):
         task = db.get_task(conn, task_ids[0])
         db.store_turn_message(conn, token, role="assistant", task_id=task.id,
                               body=shown, origin_surface="email")
-    with patch("istota.transport.email.outbound.reply_to_email",
-               return_value="<out@test.com>") as reply:
+    with capture_sends(message_id="<out@test.com>") as sent:
         await deliver_email_result(config, task, _structured(mailed or shown))
-    return reply, token
+    return sent, token
 
 
 class TestTheBotsMailIsACard:
@@ -884,7 +881,7 @@ class TestTheBotsMailIsACard:
         config.email.thread_disclosure_footer = True
         reply, token = await _answer_by_mail(config, db_path, "Thursday after 7 works")
 
-        assert "\n\n--\n" in reply.call_args.kwargs["body"]
+        assert "\n\n--\n" in reply.mail.body
         (row,) = _mail_rows(db_path, token)
         assert "body" not in json.loads(row["outgoing_mail"])
 
@@ -908,8 +905,7 @@ class TestTheBotsMailIsACard:
             db.store_turn_message(conn, token, role="assistant", task_id=task.id,
                                   body="I told them Thursday at 7.", origin_surface="email")
 
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>"):
+        with capture_sends(message_id="<out@test.com>"):
             await deliver_email_result(config, task, _structured("Thursday at 7 works."))
 
         (row,) = _mail_rows(db_path, token)
@@ -931,15 +927,15 @@ class TestTheBotsMailIsACard:
             db.store_turn_message(conn, token, role="assistant", task_id=task.id,
                                   body="Thursday at 7 works.", origin_surface="email")
 
-        with patch("istota.transport.email.outbound.reply_to_email") as reply:
+        with capture_sends() as sent:
             await deliver_email_result(config, task, _structured())
-        reply.assert_not_called()
+        assert len(sent) == 0
         (row,) = _mail_rows(db_path, token)
         mail = json.loads(row["outgoing_mail"])
         assert mail["state"] == "held" and isinstance(mail["draft_id"], int)
         assert "body" not in mail
 
-        with patch("istota.skills.email.send_email", return_value="<rel@test.com>"):
+        with capture_sends(message_id="<rel@test.com>") as sent:
             drafts.release(config, mail["draft_id"], by="web")
         assert json.loads(_mail_rows(db_path, token)[0]["outgoing_mail"])["state"] == "sent"
 
@@ -954,7 +950,7 @@ class TestTheBotsMailIsACard:
             task = db.get_task(conn, task_ids[0])
             db.store_turn_message(conn, token, role="assistant", task_id=task.id,
                                   body="Thursday at 7 works.", origin_surface="email")
-        with patch("istota.transport.email.outbound.reply_to_email"):
+        with capture_sends():
             await deliver_email_result(config, task, _structured())
         draft_id = json.loads(_mail_rows(db_path, token)[0]["outgoing_mail"])["draft_id"]
 
@@ -968,8 +964,7 @@ class TestTheBotsMailIsACard:
         task_ids = _start_thread(config)
         with db.get_db(db_path) as conn:
             task = db.get_task(conn, task_ids[0])
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>"):
+        with capture_sends(message_id="<out@test.com>"):
             await deliver_email_result(config, task, _structured())
         assert _mail_rows(db_path, _room_token(config)) == []
 
@@ -1016,12 +1011,11 @@ def _complete(config, result, *, deferred_body=None, task_id=None):
         (out / f"task_{task.id}_email_output.json").write_text(json.dumps(
             {"subject": "", "body": deferred_body, "format": "plain"}))
     with (
+        capture_sends(message_id="<out@test.com>") as sent,
         patch("istota.scheduler.execute_task", return_value=(True, result, None, None)),
-        patch("istota.transport.email.outbound.reply_to_email",
-              return_value="<out@test.com>") as reply,
     ):
         process_one_task(config)
-    return reply
+    return sent
 
 
 def _assistant_rows(db_path, token):
@@ -1037,7 +1031,7 @@ class TestTheThreadRecordsTheMail:
             deferred_body="Thursday at 7 works.", task_id=task_id,
         )
 
-        reply.assert_called_once()
+        assert len(reply) == 1
         (row,) = _assistant_rows(db_path, _room_token(config))
         assert row["body"] == "Thursday at 7 works."
         # The row is the mail, so the card does not repeat the body.
@@ -1053,7 +1047,7 @@ class TestTheThreadRecordsTheMail:
     def test_no_action_leaves_no_row(self, config, db_path):
         _start_thread(config)
         reply = _complete(config, "NO_ACTION: nothing for anyone here.")
-        reply.assert_not_called()
+        assert len(reply) == 0
         assert _assistant_rows(db_path, _room_token(config)) == []
 
     def test_an_answer_with_no_mail_leaves_no_row(self, config, db_path):
@@ -1061,7 +1055,7 @@ class TestTheThreadRecordsTheMail:
         the thread has nothing to record."""
         _start_thread(config)
         reply = _complete(config, "Thursday clashes with your first-aid course.")
-        reply.assert_not_called()
+        assert len(reply) == 0
         assert _assistant_rows(db_path, _room_token(config)) == []
 
     def test_control_the_private_email_room_keeps_the_answer(self, config, db_path):

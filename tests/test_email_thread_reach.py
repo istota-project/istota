@@ -21,6 +21,7 @@ from istota.memory.knowledge_graph import add_fact, ensure_table
 
 from .test_shared_room_restriction import HEALTH_DB, _binds, _capturing_brain, _user_dir
 from . import test_shared_room_restriction as _base
+from tests.support.mail_sends import capture_sends
 
 config = _base.config
 _bwrap_flag_cache = _base._bwrap_flag_cache
@@ -678,12 +679,11 @@ class TestTheOfficeTurn:
             {"subject": "", "body": "We open at ten.", "format": "plain"}))
 
         _drain_deferred_ops(config, task, "done")
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>") as reply:
+        with capture_sends(message_id="<out@test.com>") as sent:
             assert await post_result_to_email(config, task, "done") is True
 
-        assert reply.call_args.kwargs["to_addr"] == CORRESPONDENT
-        assert reply.call_args.kwargs["body"] == "We open at ten."
+        assert sent.mail.to == (CORRESPONDENT,)
+        assert sent.mail.body == "We open at ten."
         with db.get_db(config.db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 0
 

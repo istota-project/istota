@@ -23,6 +23,8 @@ from istota.transport.talk.inbound import _process_poll_results
 from .support.rooms import plain_talk_room
 from .test_draft_answers import NOTICE_TALK_ID, _held, _notice
 from .test_draft_notices import _talk_config
+from istota.mail import send as mail_send
+from istota.mail.send import Sent
 
 SENT_ID = "<sent@test.invalid>"
 
@@ -98,11 +100,12 @@ def classifier(monkeypatch, config):
 def smtp(monkeypatch, config):
     sent: list[dict] = []
 
-    def send_email(**kwargs):
-        sent.append({**kwargs, "lock_free": _lock_free(config.db_path)})
-        return SENT_ID
+    def smtp_backend(cfg, sender, mail):
+        sent.append({"to": ", ".join(mail.to), "lock_free": _lock_free(config.db_path)})
+        return Sent(SENT_ID, None, "saved")
 
-    monkeypatch.setattr("istota.skills.email.send_email", send_email)
+    # The send seam's SMTP backend: release, the gate above it, is real.
+    monkeypatch.setitem(mail_send._BACKENDS, "smtp", smtp_backend)
     return sent
 
 

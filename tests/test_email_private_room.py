@@ -33,6 +33,7 @@ from istota.transport.email.outbound import deliver_email_result
 
 from .test_email_thread_rooms import BOT, HOST, HOST_ADDR, _poll, _rows
 from . import test_email_thread_rooms as _base
+from tests.support.mail_sends import capture_sends
 
 config = _base.config
 db_path = _base.db_path
@@ -109,13 +110,12 @@ class TestThePrivateEmailRoom:
     @pytest.mark.asyncio
     async def test_the_answer_is_a_reply_to_the_user_alone(self, config, db_path):
         (task_id,) = _poll(config, sender=HOST_ADDR, to=(BOT,), message_id="<p1@test.com>")
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>") as reply:
+        with capture_sends(message_id="<out@test.com>") as sent:
             assert await deliver_email_result(config, _task(db_path, task_id), _structured())
-        kwargs = reply.call_args.kwargs
-        assert kwargs["to_addr"] == HOST_ADDR
-        assert not kwargs.get("cc")
-        assert kwargs["in_reply_to"] == "<p1@test.com>"
+        mail = sent.mail
+        assert mail.to == (HOST_ADDR,)
+        assert not mail.cc
+        assert mail.in_reply_to == "<p1@test.com>"
         # The reply to the user mints no thread room of its own.
         assert len(_rows(db_path, "SELECT token FROM rooms")) == 1
 
@@ -125,10 +125,9 @@ class TestThePrivateEmailRoom:
         private room's mail goes to the user alone."""
         config.email.thread_disclosure_footer = True
         (task_id,) = _poll(config, sender=HOST_ADDR, to=(BOT,), message_id="<p2@test.com>")
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out2@test.com>") as reply:
+        with capture_sends(message_id="<out2@test.com>") as sent:
             assert await deliver_email_result(config, _task(db_path, task_id), _structured())
-        assert "AI assistant" not in reply.call_args.kwargs["body"]
+        assert "AI assistant" not in sent.mail.body
 
     def test_the_scheduler_stores_the_answer_in_it(self, config, db_path):
         from istota.scheduler import process_one_task
@@ -273,10 +272,9 @@ class TestStrangerFirstContact:
         with db.get_db(db_path) as conn:
             confirmations.approve(conn, _task(db_path, task_id), config=config,
                                   trust_sender=True)
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>") as reply:
+        with capture_sends(message_id="<out@test.com>") as sent:
             assert await deliver_email_result(config, _task(db_path, task_id), _structured())
-        assert reply.call_args.kwargs["to_addr"] == STRANGER
+        assert sent.mail.to == (STRANGER,)
         assert _rows(db_path, "SELECT id FROM outbound_drafts") == []
 
     def test_a_declined_stranger_mints_nothing(self, config, db_path):
@@ -349,11 +347,10 @@ class TestTheOfficeRegression:
         _office(config)
         (task_id,) = _poll(config, sender=STRANGER, to=(PLUS,),
                            message_id="<s1@elsewhere.example>", body="Are you open Sunday?")
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out1@test.com>") as reply:
+        with capture_sends(message_id="<out1@test.com>") as sent:
             assert await deliver_email_result(
                 config, _task(db_path, task_id), _structured("Yes, from ten."))
-        assert reply.call_args.kwargs["to_addr"] == STRANGER
+        assert sent.mail.to == (STRANGER,)
         assert _private_items(db_path) == {
             "private_rows": [], "requests": [], "drafts": [], "notifications": []}
 

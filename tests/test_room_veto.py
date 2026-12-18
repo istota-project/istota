@@ -27,6 +27,7 @@ from istota.transport._types import ParticipantRef
 from istota.transport.ingest import classify_ahead, record_inbound
 
 from .support.rooms import plain_talk_room
+from tests.support.mail_sends import capture_sends
 
 
 def _config(tmp_path):
@@ -972,11 +973,10 @@ class TestTheAnnouncement:
             task = db.get_task(conn, task_ids[0])
         envelope = json.dumps({"subject": "", "body": "Thursday works.",
                                "format": "plain"})
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>") as reply:
+        with capture_sends(message_id="<out@test.com>") as sent:
             asyncio.run(deliver_email_result(config, task, envelope))
             asyncio.run(deliver_email_result(config, task, envelope))
-        assert [c.kwargs["body"] for c in reply.call_args_list] == [
+        assert [c.mail.body for c in sent.calls] == [
             "Thursday works.", "Thursday works.",
         ]
 

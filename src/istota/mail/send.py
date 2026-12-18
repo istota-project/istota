@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
     from istota.config import Config
     from istota.db import Task
+    from istota.notifications.store import RaiseResult
     from istota.skills.email import EmailConfig
 
 logger = logging.getLogger(__name__)
@@ -96,9 +97,17 @@ class Sent:
 
 @dataclass(frozen=True)
 class Held:
+    """The mail is an ``outbound_drafts`` row, with its bell row beside it.
+
+    ``notification`` is that bell row's raise, for a caller in the daemon to
+    deliver once its own connection is closed (`deliver_pending`); the skill
+    CLI leaves it, since it must not push from a proxy's child process.
+    """
+
     draft_id: int
     reason: str
     held_recipients: tuple[str, ...]
+    notification: "RaiseResult | None" = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -344,7 +353,7 @@ def _check_and_hold(
     try:
         # On the same connection, inside the transaction `hold` just wrote in:
         # a second connection would wait out the busy timeout on that lock.
-        draft_source.write(
+        notification = draft_source.write(
             conn, user_id, draft_id=draft_id,
             title=draft_source.title_for(mail.to[0] if mail.to else ""),
             body=draft_source.delivery_body_for(
@@ -358,7 +367,7 @@ def _check_and_hold(
     except BaseException:
         conn.rollback()
         raise
-    return Held(draft_id, reason, held)
+    return Held(draft_id, reason, held, notification)
 
 
 def _unholdable_attachments(config: "Config", user_id: str, paths: list[str]) -> list[str]:

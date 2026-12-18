@@ -4,10 +4,10 @@ Outbound. An event applied under ``invite`` delivery (`sharing.events`) is
 mailed to the first of the user's addresses as an iTIP ``REQUEST`` (RFC 5546),
 or ``CANCEL`` once cancelled, from ``[email] bot_email``, which is also the
 ``ORGANIZER``, so the user's answer comes back to the mailbox the poller reads.
-The send goes through `mail.outbound_policy.recipients_require_hold` and
-`skills.email.send_email(..., calendar=...)`, the one daemon send path, and
-runs after the apply has committed (`deliver_invitations`), never under a
-write lock. There is no retry: a failure records ``send_failed`` on the event
+The send goes through the send seam, `mail.send.deliver`, as the user's own
+mail with ``on_hold="refuse"`` (a held invitation is not sent and leaves no
+draft), and runs after the apply has committed (`deliver_invitations`), never
+under a write lock. There is no retry: a failure records ``send_failed`` on the event
 and raises a fixed-text ``task_alert``; the next change to the event sends
 again. A user with no address gets ``no_address`` and one alert.
 
@@ -443,11 +443,13 @@ def _message(config, event: events.IstotaEvent, method: str) -> tuple[str, str]:
 
 
 def send_invitation(config, conn: sqlite3.Connection, user_id: str,
-                    event: events.IstotaEvent, method: str) -> str:
+                    event: events.IstotaEvent, method: str, *, limited: bool) -> str:
     """Mail one invitation to the user; the ``invite_status`` to record.
 
     ``conn`` is for the outbound policy's read, which needs the runtime trust
     table; the caller holds no write transaction on it, since this sends.
+    ``limited`` is whether the task that applied the event may reach approved
+    hosts only (`mail.send.task_is_limited`).
     """
     user = config.users.get(user_id)
     addresses = [a.strip() for a in (getattr(user, "email_addresses", None) or []) if a and a.strip()]
@@ -458,31 +460,30 @@ def send_invitation(config, conn: sqlite3.Connection, user_id: str,
     if not config.email.enabled or not bot_email:
         return "send_failed"
 
-    from istota.mail.outbound_policy import recipients_require_hold
+    from istota.mail import send as mail_send
     from istota.mail.support import get_email_config
-    from istota.skills.email import send_email
 
-    try:
-        hold = recipients_require_hold(config, conn, user_id, [address])
-    except Exception:  # noqa: BLE001 - a gate that cannot run sends nothing
-        logger.warning("Invitation for user %s not sent: the outbound check failed", user_id)
-        return "send_failed"
-    if hold is not None:
-        logger.warning("Invitation for user %s not sent: held (%s)", user_id, hold)
-        return "send_failed"
     build = build_cancel if method == "CANCEL" else build_request
     ics = build(event, organizer=bot_email, attendee=address, organizer_name=config.bot_name or "")
     subject, body = _message(config, event, method)
+    mail = mail_send.OutboundMail(
+        to=(address,), subject=subject, body=body, calendar=(method, ics),
+    )
     try:
-        send_email(
-            to=address, subject=subject, body=body, config=get_email_config(config),
-            from_addr=bot_email, from_name=config.bot_name or "", calendar=(method, ics),
+        result = mail_send.deliver(
+            config, user_id=user_id,
+            sender=mail_send.bot_sender(get_email_config(config), from_name=config.bot_name or ""),
+            mail=mail, origin="user", limited=limited, on_hold="refuse", conn=conn,
         )
     except Exception as exc:  # noqa: BLE001 - recorded on the event; no retry
         logger.warning(
             "Invitation %s for user %s event %d failed to send (%s)",
             method, user_id, event.id, type(exc).__name__,
         )
+        return "send_failed"
+    if isinstance(result, mail_send.Refused):
+        # Held, or a gate that could not run: either way nothing was sent.
+        logger.warning("Invitation for user %s not sent: %s", user_id, result.reason)
         return "send_failed"
     logger.info("Sent invitation %s for user %s event %d", method, user_id, event.id)
     return "sent"
@@ -513,12 +514,12 @@ def _alert(conn, user_id: str, kind: str):
     )
 
 
-def deliver_invitations(config, user_id: str, uids: list[str]) -> None:
+def deliver_invitations(config, user_id: str, uids: list[str], *, limited: bool) -> None:
     """Send the invitations an apply left owed, after its transaction committed.
 
     One send per UID, with the event as it now stands: ``CANCEL`` when it is
     cancelled, else ``REQUEST``. Records ``invite_status`` and raises the
-    alerts. Never raises.
+    alerts. Never raises. ``limited`` is `send_invitation`'s.
     """
     from istota import db
     from istota.notifications.store import deliver_pending
@@ -531,7 +532,7 @@ def deliver_invitations(config, user_id: str, uids: list[str]) -> None:
                 if event is None:
                     continue
                 method = "CANCEL" if event.status == "cancelled" else "REQUEST"
-                status = send_invitation(config, conn, user_id, event, method)
+                status = send_invitation(config, conn, user_id, event, method, limited=limited)
             with db.get_db(config.db_path) as conn:
                 first_without_address = status == "no_address" and conn.execute(
                     "SELECT 1 FROM istota_events WHERE user_id = ? AND invite_status = 'no_address'",

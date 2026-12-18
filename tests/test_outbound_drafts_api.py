@@ -34,6 +34,7 @@ if _has_web_deps:
 from istota import db
 from istota.mail import drafts as outbound_drafts
 from istota.config import Config, EmailConfig, SiteConfig, UserConfig, WebConfig
+from tests.support.mail_sends import capture_sends
 
 ORIGIN = {"origin": "https://example.com"}
 
@@ -242,8 +243,7 @@ class TestListDrafts:
     async def test_a_sent_draft_leaves_the_list(self, client, app, db_path):
         draft_id = _hold(db_path)
         cookies = await _login(client)
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@example.com>"
+        with capture_sends(message_id="<sent@example.com>"):
             await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
@@ -420,15 +420,14 @@ class TestEdit:
             cookies=cookies, headers=ORIGIN,
         )
 
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@example.com>"
+        with capture_sends(message_id="<sent@example.com>") as sent:
             resp = await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
             )
 
         assert resp.status_code == 200
-        assert send.call_args.kwargs["body"] == "the version the user read"
+        assert sent.mail.body == "the version the user read"
 
     async def test_the_html_flag_moves_with_the_body(self, client, app, db_path):
         """`release` picks the content type off this flag, so a user retyping an
@@ -450,13 +449,12 @@ class TestEdit:
 
         assert resp.status_code == 200
         assert resp.json()["draft"]["html"] is False
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@example.com>"
+        with capture_sends(message_id="<sent@example.com>") as sent:
             await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
             )
-        assert send.call_args.kwargs["content_type"] == "plain"
+        assert sent.mail.html is False
 
     async def test_omitting_html_leaves_the_flag_alone(
         self, client, app, db_path,
@@ -511,8 +509,7 @@ class TestEdit:
     async def test_patch_on_a_sent_row_is_refused(self, client, app, db_path):
         draft_id = _hold(db_path)
         cookies = await _login(client)
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@example.com>"
+        with capture_sends(message_id="<sent@example.com>"):
             await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
@@ -569,8 +566,7 @@ class TestApprove:
         draft_id = _hold(db_path)
         cookies = await _login(client)
 
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@example.com>"
+        with capture_sends(message_id="<sent@example.com>"):
             resp = await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
@@ -584,8 +580,7 @@ class TestApprove:
         draft_id = _hold(db_path)
         cookies = await _login(client)
 
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@example.com>"
+        with capture_sends(message_id="<sent@example.com>") as sent:
             first = await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
@@ -595,7 +590,7 @@ class TestApprove:
                 cookies=cookies, headers=ORIGIN,
             )
 
-        assert send.call_count == 1
+        assert len(sent) == 1
         assert first.status_code == second.status_code == 200
         assert first.json()["message_id"] == second.json()["message_id"]
 
@@ -605,8 +600,7 @@ class TestApprove:
         draft_id = _hold(db_path)
         cookies = await _login(client)
 
-        with patch("istota.skills.email.send_email") as send:
-            send.side_effect = OSError("connection refused")
+        with capture_sends(side_effect=OSError("connection refused")):
             resp = await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
@@ -695,14 +689,14 @@ class TestApprove:
             conn.commit()
         cookies = await _login(client)
 
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             resp = await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,
             )
 
         assert resp.status_code == 409
-        send.assert_not_called()
+        assert len(sent) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -718,7 +712,7 @@ class TestDiscard:
         draft_id = _hold(db_path)
         cookies = await _login(client)
 
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             resp = await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/discard",
                 cookies=cookies, headers=ORIGIN,
@@ -726,7 +720,7 @@ class TestDiscard:
 
         assert resp.status_code == 200
         assert _status(db_path, draft_id) == "discarded"
-        send.assert_not_called()
+        assert len(sent) == 0
 
     async def test_discard_is_idempotent(self, client, app, db_path):
         draft_id = _hold(db_path)
@@ -747,8 +741,7 @@ class TestDiscard:
     async def test_discarding_a_sent_draft_is_409(self, client, app, db_path):
         draft_id = _hold(db_path)
         cookies = await _login(client)
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@example.com>"
+        with capture_sends(message_id="<sent@example.com>"):
             await client.post(
                 f"/istota/api/chat/drafts/{draft_id}/approve",
                 cookies=cookies, headers=ORIGIN,

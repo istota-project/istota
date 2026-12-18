@@ -1,9 +1,10 @@
 """Invitations for Istota's own calendar (`sharing/itip.py`), and what comes back.
 
 Outbound: an event applied under `invite` delivery is mailed to the user as an
-iMIP `REQUEST` (or `CANCEL`) through the one daemon send path,
-`skills/email.send_email(..., calendar=...)`, whose `text/calendar` part
-carries the same method in its Content-Type as in its body.
+iMIP `REQUEST` (or `CANCEL`) through the send seam, `mail.send.deliver`,
+whose message (`skills/email.build_message` with `calendar=`) has a
+`text/calendar` part carrying the same method in its Content-Type as in its
+body. A hold is refused there, not drafted.
 
 Inbound: `_msg_to_email` keeps every calendar part of a message, bounded. A
 `REPLY` for one of our UIDs is always consumed with no task, and applied only
@@ -324,6 +325,20 @@ class TestTheSendOnApply:
         assert "Tax review" not in title + body and "secret" not in title + body
         assert push.called
         assert all("Tax review" not in str(call) for call in push.call_args_list)
+
+    def test_a_held_invitation_is_not_sent_and_leaves_no_draft(self, config):
+        """The seam's ``on_hold="refuse"``: a hold is a failed send, not a draft."""
+        config.users[OWNER] = UserConfig(email_addresses=["not an address"])
+        sent, smtp = _sent_messages()
+        with smtp, patch("istota.notifications.delivery.send_notification", return_value=True):
+            _apply_file(config, [_create_op()])
+        assert sent == []
+        assert _event(config).invite_status == "send_failed"
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT COUNT(*) FROM notifications WHERE source = 'outbound_draft'",
+            ).fetchone()[0] == 0
 
     def test_no_address_stores_the_event_and_alerts_once(self, config):
         config.users[OWNER] = UserConfig(email_addresses=[])

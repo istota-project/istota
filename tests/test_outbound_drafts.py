@@ -18,6 +18,7 @@ from istota.mail.drafts import (
     DraftNotFound,
     DraftNotPending,
 )
+from tests.support.mail_sends import capture_sends
 
 
 @pytest.fixture
@@ -214,18 +215,16 @@ class TestDiscard:
 class TestRelease:
     def test_release_sends_the_stored_bytes_and_marks_sent(self, conn, config):
         draft_id = _hold(conn)
-        with patch(
-            "istota.skills.email.send_email", return_value="<new@test.invalid>",
-        ) as send:
+        with capture_sends(message_id="<new@test.invalid>") as sent:
             message_id = drafts.release(config, draft_id)
 
         assert message_id == "<new@test.invalid>"
-        kwargs = send.call_args.kwargs
-        assert kwargs["to"] == "stranger@example.invalid"
-        assert kwargs["subject"] == "Re: Invite"
-        assert kwargs["body"] == "Tuesday works."
-        assert kwargs["in_reply_to"] == "<parent@example.invalid>"
-        assert kwargs["references"] == (
+        mail = sent.mail
+        assert mail.to == ("stranger@example.invalid",)
+        assert mail.subject == "Re: Invite"
+        assert mail.body == "Tuesday works."
+        assert mail.in_reply_to == "<parent@example.invalid>"
+        assert mail.references == (
             "<root@example.invalid> <parent@example.invalid>"
         )
 
@@ -239,11 +238,9 @@ class TestRelease:
         draft_id = _hold(conn)
         drafts.edit_body(conn, draft_id, "Actually, Thursday.")
         conn.commit()
-        with patch(
-            "istota.skills.email.send_email", return_value="<x@test.invalid>",
-        ) as send:
+        with capture_sends(message_id="<x@test.invalid>") as sent:
             drafts.release(config, draft_id)
-        assert send.call_args.kwargs["body"] == "Actually, Thursday."
+        assert sent.mail.body == "Actually, Thursday."
 
     def test_release_writes_the_sent_emails_row_with_the_origin_target(
         self, conn, config,
@@ -251,9 +248,7 @@ class TestRelease:
         """So a reply to the released mail routes back to the room the
         originating task came from, rather than falling to the alerts ladder."""
         draft_id = _hold(conn)
-        with patch(
-            "istota.skills.email.send_email", return_value="<new@test.invalid>",
-        ):
+        with capture_sends(message_id="<new@test.invalid>"):
             drafts.release(config, draft_id)
 
         row = conn.execute(
@@ -267,22 +262,18 @@ class TestRelease:
     def test_release_is_idempotent_on_a_double_approve(self, conn, config):
         """Two clients, or a duplicate tap. The second call must not send."""
         draft_id = _hold(conn)
-        with patch(
-            "istota.skills.email.send_email", return_value="<once@test.invalid>",
-        ) as send:
+        with capture_sends(message_id="<once@test.invalid>") as sent:
             first = drafts.release(config, draft_id)
             second = drafts.release(config, draft_id)
 
-        assert send.call_count == 1
+        assert len(sent) == 1
         assert first == second == "<once@test.invalid>"
 
     def test_an_smtp_failure_leaves_the_row_pending(self, conn, config):
         """Never mark sent optimistically — a draft wrongly marked sent is a
         message the user believes went out and did not."""
         draft_id = _hold(conn)
-        with patch(
-            "istota.skills.email.send_email", side_effect=OSError("connection refused"),
-        ):
+        with capture_sends(side_effect=OSError("connection refused")):
             with pytest.raises(OSError):
                 drafts.release(config, draft_id)
 
@@ -293,12 +284,10 @@ class TestRelease:
 
     def test_a_failed_release_can_be_retried(self, conn, config):
         draft_id = _hold(conn)
-        with patch("istota.skills.email.send_email", side_effect=OSError("down")):
+        with capture_sends(side_effect=OSError("down")):
             with pytest.raises(OSError):
                 drafts.release(config, draft_id)
-        with patch(
-            "istota.skills.email.send_email", return_value="<retry@test.invalid>",
-        ):
+        with capture_sends(message_id="<retry@test.invalid>"):
             assert drafts.release(config, draft_id) == "<retry@test.invalid>"
         assert drafts.get(conn, draft_id).status == "sent"
 
@@ -306,10 +295,10 @@ class TestRelease:
         draft_id = _hold(conn)
         drafts.discard(conn, draft_id)
         conn.commit()
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftNotPending):
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
 
     def test_release_of_an_unknown_draft_raises(self, conn, config):
         with pytest.raises(DraftNotFound):
@@ -320,10 +309,10 @@ class TestRelease:
     ):
         missing = str(workspace / "gone.pdf")
         draft_id = _hold(conn, attachments=[missing])
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftError) as excinfo:
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
         assert missing in str(excinfo.value)
         assert drafts.get(conn, draft_id).status == "pending"
 
@@ -331,11 +320,9 @@ class TestRelease:
         present = workspace / "note.txt"
         present.write_text("hi")
         draft_id = _hold(conn, attachments=[str(present)])
-        with patch(
-            "istota.skills.email.send_email", return_value="<a@test.invalid>",
-        ) as send:
+        with capture_sends(message_id="<a@test.invalid>") as sent:
             drafts.release(config, draft_id)
-        assert send.call_args.kwargs["attachments"] == [str(present)]
+        assert [str(a) for a in sent.mail.attachments] == [str(present)]
 
     def test_an_attachment_swapped_for_a_symlink_is_refused(
         self, conn, config, workspace, tmp_path,
@@ -356,10 +343,10 @@ class TestRelease:
         attachment.unlink()
         attachment.symlink_to(secret)
 
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftError) as excinfo:
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
         assert "symlink" in str(excinfo.value)
         assert drafts.get(conn, draft_id).status == "pending"
 
@@ -369,10 +356,10 @@ class TestRelease:
         outside = tmp_path / "elsewhere.txt"
         outside.write_text("not yours")
         draft_id = _hold(conn, attachments=[str(outside)])
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftError) as excinfo:
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
         assert "outside" in str(excinfo.value)
 
     def test_another_users_workspace_is_not_reachable(
@@ -384,21 +371,19 @@ class TestRelease:
         theirs = bob / "private.txt"
         theirs.write_text("bob's")
         draft_id = _hold(conn, attachments=[str(theirs)])
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftError):
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
 
     def test_cc_and_bcc_reach_the_send(self, conn, config):
         draft_id = _hold(
             conn, cc_addrs=["cc@x.invalid"], bcc_addrs=["bcc@x.invalid"],
         )
-        with patch(
-            "istota.skills.email.send_email", return_value="<a@test.invalid>",
-        ) as send:
+        with capture_sends(message_id="<a@test.invalid>") as sent:
             drafts.release(config, draft_id)
-        assert send.call_args.kwargs["cc"] == ["cc@x.invalid"]
-        assert send.call_args.kwargs["bcc"] == ["bcc@x.invalid"]
+        assert sent.mail.cc == ("cc@x.invalid",)
+        assert sent.mail.bcc == ("bcc@x.invalid",)
 
     @pytest.mark.parametrize(
         "email_config",
@@ -422,10 +407,10 @@ class TestRelease:
             users={"alice": UserConfig()},
         )
         draft_id = _hold(conn)
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftError):
                 drafts.release(bare, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
         assert drafts.get(conn, draft_id).status == "pending"
 
 
@@ -517,9 +502,7 @@ class TestTaskIndependence:
         conn.commit()
 
         assert [d.id for d in drafts.pending_for_user(conn, "alice")] == [draft_id]
-        with patch(
-            "istota.skills.email.send_email", return_value="<x@test.invalid>",
-        ):
+        with capture_sends(message_id="<x@test.invalid>"):
             assert drafts.release(config, draft_id) == "<x@test.invalid>"
 
     def test_expire_stale_confirmations_does_not_touch_drafts(self, conn):
@@ -556,15 +539,14 @@ class TestConcurrency:
         in_smtp = threading.Event()
         release_second = threading.Event()
 
-        def slow_send(**kwargs):
-            sends.append(kwargs["body"])
+        def slow_send(sender, mail):
+            sends.append(mail.body)
             in_smtp.set()
             # Hold the SMTP window open so the second approval lands inside it.
             release_second.wait(timeout=5)
-            return f"<msg{len(sends)}@test.invalid>"
 
         def first():
-            with patch("istota.skills.email.send_email", side_effect=slow_send):
+            with capture_sends(side_effect=slow_send):
                 try:
                     drafts.release(config, draft_id)
                 except Exception:
@@ -574,7 +556,7 @@ class TestConcurrency:
         t.start()
         assert in_smtp.wait(timeout=5)
 
-        with patch("istota.skills.email.send_email", side_effect=slow_send):
+        with capture_sends(side_effect=slow_send):
             with pytest.raises(DraftNotPending):
                 drafts.release(config, draft_id)
 
@@ -595,14 +577,13 @@ class TestConcurrency:
         finish = threading.Event()
         sends: list[object] = []
 
-        def slow_send(**kwargs):
-            sends.append(kwargs)
+        def slow_send(sender, mail):
+            sends.append(mail)
             in_smtp.set()
             finish.wait(timeout=5)
-            return "<sent@test.invalid>"
 
         def releaser():
-            with patch("istota.skills.email.send_email", side_effect=slow_send):
+            with capture_sends(side_effect=slow_send):
                 drafts.release(config, draft_id)
 
         t = threading.Thread(target=releaser)
@@ -632,14 +613,13 @@ class TestConcurrency:
         finish = threading.Event()
         sent_bodies: list[str] = []
 
-        def slow_send(**kwargs):
-            sent_bodies.append(kwargs["body"])
+        def slow_send(sender, mail):
+            sent_bodies.append(mail.body)
             in_smtp.set()
             finish.wait(timeout=5)
-            return "<sent@test.invalid>"
 
         def releaser():
-            with patch("istota.skills.email.send_email", side_effect=slow_send):
+            with capture_sends(side_effect=slow_send):
                 drafts.release(config, draft_id)
 
         t = threading.Thread(target=releaser)
@@ -691,12 +671,11 @@ class TestConcurrency:
                     other.commit()
             return result
 
-        with patch("istota.skills.email.send_email") as send:
-            send.return_value = "<sent@test.invalid>"
+        with capture_sends(message_id="<sent@test.invalid>") as sent:
             with patch.object(drafts, "get", side_effect=edit_then_read):
                 drafts.release(config, draft_id)
 
-        assert send.call_args.kwargs["body"] == "Wednesday, actually."
+        assert sent.mail.body == "Wednesday, actually."
         with db.get_db(config.db_path) as c:
             d = drafts.get(c, draft_id)
         # The stored body and the sent body cannot diverge.
@@ -707,9 +686,7 @@ class TestConcurrency:
         """`release` owns its own transaction, so a caller who rolls back after
         it returns cannot resurrect the draft and send the mail twice."""
         draft_id = _hold(conn)
-        with patch(
-            "istota.skills.email.send_email", return_value="<once@test.invalid>",
-        ) as send:
+        with capture_sends(message_id="<once@test.invalid>") as sent:
             drafts.release(config, draft_id)
 
             # A caller doing more work on their own connection, then failing.
@@ -723,7 +700,7 @@ class TestConcurrency:
             # The draft is still sent, and a re-approve does not re-send.
             assert drafts.release(config, draft_id) == "<once@test.invalid>"
 
-        assert send.call_count == 1
+        assert len(sent) == 1
 
     def test_a_row_stuck_in_sending_is_not_silently_resent(self, conn, config):
         """The process died between the claim and the result. We cannot know
@@ -736,14 +713,14 @@ class TestConcurrency:
         )
         conn.commit()
 
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftNotPending):
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
 
 
 class TestTheRealSendPath:
-    """Patching `send_email` skips the layer that builds the actual message.
+    """Replacing the seam's backend skips the layer that builds the actual message.
 
     These patch `_send_smtp` instead and assert on the `EmailMessage` and the
     envelope recipient list, so the mapping from a stored draft to the wire is
@@ -831,10 +808,10 @@ class TestCorruptColumns:
         )
         conn.commit()
 
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(drafts.DraftCorrupt):
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
 
 
 class TestOpenListing:
@@ -989,7 +966,7 @@ class TestIdentityRead:
 class TestAddressNormalization:
     """Stored addresses, the card and the envelope are one list.
 
-    `send_email` re-parses with `getaddresses`, so a stored entry holding two
+    `build_message` re-parses with `getaddresses`, so a stored entry holding two
     addresses would become two envelope recipients while the row reported one.
     """
 
@@ -1008,7 +985,7 @@ class TestAddressNormalization:
         assert drafts.get(conn, draft_id).to_addrs == ["alice@x.invalid"]
 
     def test_a_newline_bearing_address_is_refused_at_hold(self, conn):
-        """`send_email` sets To/Cc without sanitizing, so this would raise deep
+        """`build_message` sets To/Cc without sanitizing, so this would raise deep
         inside the email package on the user's approval instead of here."""
         with pytest.raises(DraftError):
             _hold(conn, to_addrs=["a@x.invalid\nBcc: victim@x.invalid"])
@@ -1031,9 +1008,7 @@ class TestPolicyIndependence:
     ):
         draft_id = _hold(conn)
         config.email.outbound_approval_floor = "all"
-        with patch(
-            "istota.skills.email.send_email", return_value="<x@test.invalid>",
-        ):
+        with capture_sends(message_id="<x@test.invalid>"):
             assert drafts.release(config, draft_id) == "<x@test.invalid>"
 
     def test_turning_the_gate_off_does_not_auto_send_held_mail(
@@ -1059,9 +1034,7 @@ class TestTwoDraftsFromOneTask:
 
         drafts.discard(conn, first)
         conn.commit()
-        with patch(
-            "istota.skills.email.send_email", return_value="<b@test.invalid>",
-        ):
+        with capture_sends(message_id="<b@test.invalid>"):
             drafts.release(config, second)
 
         with db.get_db(config.db_path) as c:
@@ -1111,12 +1084,11 @@ class TestAccountDrafts:
         conn.commit()
         return row
 
-    def _release(self, config, draft_id, **send_kwargs):
-        with patch("istota.skills.email.send_email",
-                   return_value="<acct@home.example>", **send_kwargs) as send, \
+    def _release(self, config, draft_id):
+        with capture_sends(message_id="<acct@home.example>") as sent, \
              patch("istota.transport.email.threads.register_sent_thread") as thread:
             message_id = drafts.release(config, draft_id)
-        return message_id, send, thread
+        return message_id, sent, thread
 
     def test_hold_records_the_account(self, conn, account):
         draft_id = _hold(conn, account_id=account.id)
@@ -1147,17 +1119,18 @@ class TestAccountDrafts:
 
     def test_release_sends_through_the_account(self, conn, config, account):
         draft_id = _hold(conn, account_id=account.id)
-        message_id, send, thread = self._release(config, draft_id)
+        message_id, sent, thread = self._release(config, draft_id)
 
         assert message_id == "<acct@home.example>"
-        kwargs = send.call_args.kwargs
-        assert kwargs["config"].smtp_host == "smtp.home.example"
-        assert kwargs["config"].check_public is True
-        assert kwargs["config"].effective_smtp_password.reveal() == self.SECRET
-        assert self.SECRET not in repr(kwargs["config"])
-        assert kwargs["from_addr"] == "alice@home.example"
-        assert kwargs["from_name"] == "Alice Example"
-        assert kwargs["sent_folder"] == "Sent"
+        sender = sent.sender
+        assert sender.email_config.smtp_host == "smtp.home.example"
+        assert sender.email_config.check_public is True
+        assert sender.email_config.effective_smtp_password.reveal() == self.SECRET
+        assert self.SECRET not in repr(sender)
+        assert sender.from_addr == "alice@home.example"
+        assert sender.from_name == "Alice Example"
+        assert sender.sent_folder == "Sent"
+        assert sender.account_id == account.id
         thread.assert_not_called()
         assert conn.execute("SELECT count(*) FROM sent_emails").fetchone()[0] == 0
         assert drafts.get(conn, draft_id).status == "sent"
@@ -1179,20 +1152,20 @@ class TestAccountDrafts:
         draft_id = _hold(conn, account_id=account.id)
         accounts.update_account(conn, "alice", account.id, **change)
         conn.commit()
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftError, match=said):
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
         assert drafts.get(conn, draft_id).status == "pending"
 
     def test_sending_off_refuses(self, conn, config, account):
         from istota.config import MailAccountsConfig
         config.mail_accounts = MailAccountsConfig(allow_send=False)
         draft_id = _hold(conn, account_id=account.id)
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             with pytest.raises(DraftError, match="no longer allows sending"):
                 drafts.release(config, draft_id)
-        send.assert_not_called()
+        assert len(sent) == 0
         assert drafts.get(conn, draft_id).status == "pending"
 
     def test_the_feature_off_refuses(self, conn, config, account):
@@ -1232,8 +1205,9 @@ class TestAccountDrafts:
 
     def test_a_bot_box_draft_still_records_its_thread(self, conn, config, account):
         draft_id = _hold(conn)
-        _, send, thread = self._release(config, draft_id)
-        assert send.call_args.kwargs["from_addr"] == "bot@test.invalid"
-        assert "sent_folder" not in send.call_args.kwargs
+        _, sent, thread = self._release(config, draft_id)
+        assert sent.sender.kind == "bot"
+        assert sent.sender.from_addr == "bot@test.invalid"
+        assert sent.sender.account_id is None
         thread.assert_called_once()
         assert conn.execute("SELECT count(*) FROM sent_emails").fetchone()[0] == 1

@@ -36,6 +36,7 @@ from istota.config import (
 )
 from istota.llm.catalog import ModelInfo, set_discovered
 from istota.scheduler_deferred import _process_deferred_subtasks
+from tests.support.mail_sends import capture_sends
 
 
 @pytest.fixture
@@ -1354,7 +1355,6 @@ class TestACorrespondentsDrain:
 
     @pytest.mark.asyncio
     async def test_the_reply_is_sent_after_the_drain_with_no_draft(self, mail_config):
-        from unittest.mock import patch
 
         from istota.scheduler import post_result_to_email
 
@@ -1362,12 +1362,11 @@ class TestACorrespondentsDrain:
         directory = _one_file_of_every_kind(mail_config, task)
         _drain(mail_config, task)
 
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<out@test.com>") as reply:
+        with capture_sends(message_id="<out@test.com>") as sent:
             assert await post_result_to_email(mail_config, task, "the model's report") is True
 
-        assert reply.call_args.kwargs["to_addr"] == STRANGER
-        assert reply.call_args.kwargs["body"] == REPLY_BODY
+        assert sent.mail.to == (STRANGER,)
+        assert sent.mail.body == REPLY_BODY
         assert _left(directory, task) == set()
         with db.get_db(mail_config.db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 0

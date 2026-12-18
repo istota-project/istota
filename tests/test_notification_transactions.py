@@ -439,12 +439,14 @@ class TestOutboundGate:
             _lock_free_probe(config, record, "delivered"),
         )
 
-        may_send, draft_id = outbound._hold_if_unapproved(
-            config, task, to_addr=STRANGER, subject="Re: hello",
-            body="the reply", html=False,
+        from istota.mail.send import Held, OutboundMail
+
+        held = outbound._send_task_mail(
+            config, task, OutboundMail(to=(STRANGER,), subject="Re: hello", body="the reply"),
         )
 
-        assert may_send is False and draft_id is not None
+        assert isinstance(held, Held)
+        draft_id = held.draft_id
         assert len(probe.calls) == 1
         assert probe.calls[0]["in_transaction"]
         assert probe.calls[0]["opened_during"] == 0

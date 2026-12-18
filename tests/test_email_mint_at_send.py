@@ -20,6 +20,7 @@ from istota.scheduler_deferred import _process_deferred_sent_emails
 from istota.skills.email import Email, EmailEnvelope, cmd_send
 from istota.transport.email import threads
 from istota.transport.email.inbound import poll_emails
+from tests.support.mail_sends import capture_sends
 
 HOST = "carol"
 HOST_ADDR = "carol@test.com"
@@ -250,7 +251,7 @@ class TestEveryRecordingPoint:
                 in_reply_to=None, references=None, attachments=[],
                 origin_target=None, hold_reason="untrusted_recipient",
             )
-        with patch("istota.skills.email.send_email", return_value=SENT):
+        with capture_sends(message_id=SENT):
             drafts.release(config, draft_id)
 
         token = _room(config)
@@ -269,8 +270,7 @@ class TestEveryRecordingPoint:
                          message_id="<a0@ext.example>", subject="Question")
         with db.get_db(config.db_path) as conn:
             asked = db.get_task(conn, task_ids[0])
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<re-1@test.com>"):
+        with capture_sends(message_id="<re-1@test.com>"):
             assert await deliver_email_result(
                 config, asked, json.dumps({"subject": "", "body": "Yes.", "format": "text"}),
             )
@@ -358,7 +358,7 @@ class TestAnHtmlMailIsRecordedAsItsText:
                 in_reply_to=None, references=None, attachments=[],
                 origin_target=None, hold_reason="untrusted_recipient",
             )
-        with patch("istota.skills.email.send_email", return_value=SENT):
+        with capture_sends(message_id=SENT):
             drafts.release(config, draft_id)
 
         rows = _messages(config, _room(config))
@@ -387,7 +387,7 @@ class TestAnHtmlMailIsRecordedAsItsText:
                                  origin_surface="email", task_id=task_ids[0])
             db.set_outgoing_mail(conn, row, {"to": [ANA], "cc": [], "subject": "Re: Question",
                                              "state": "held", "draft_id": draft_id})
-        with patch("istota.skills.email.send_email", return_value="<re-8@test.com>"):
+        with capture_sends(message_id="<re-8@test.com>"):
             drafts.release(config, draft_id)
 
         card = [m for m in _messages(config, token) if m["role"] == "assistant"][0]
@@ -413,7 +413,7 @@ class TestAnHtmlMailIsRecordedAsItsText:
                                              "state": "held", "draft_id": draft_id,
                                              "markdown": True})
             drafts.edit_body(conn, draft_id, "Plain now.", html=False)
-        with patch("istota.skills.email.send_email", return_value="<re-11@test.com>"):
+        with capture_sends(message_id="<re-11@test.com>"):
             drafts.release(config, draft_id)
 
         card = [m for m in _messages(config, token) if m["role"] == "assistant"][0]
@@ -439,8 +439,7 @@ class TestAnHtmlMailIsRecordedAsItsText:
         with db.get_db(config.db_path) as conn:
             db.add_message(conn, token, role="assistant", body=stored,
                            origin_surface="email", task_id=asked.id)
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<re-9@test.com>"):
+        with capture_sends(message_id="<re-9@test.com>"):
             assert await deliver_email_result(config, asked, result)
 
         answer = [m for m in _messages(config, token) if m["role"] == "assistant"]
@@ -462,8 +461,7 @@ class TestAnHtmlMailIsRecordedAsItsText:
         with db.get_db(config.db_path) as conn:
             db.add_message(conn, token, role="assistant", body="Yes.",
                            origin_surface="email", task_id=asked.id)
-        with patch("istota.transport.email.outbound.reply_to_email",
-                   return_value="<re-10@test.com>"):
+        with capture_sends(message_id="<re-10@test.com>"):
             assert await deliver_email_result(
                 config, asked, json.dumps({"subject": "", "body": "Yes.", "format": "text"}),
             )

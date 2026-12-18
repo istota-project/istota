@@ -37,6 +37,7 @@ from istota.mail.draft_answers import (
 from istota.webui import auth as web_auth
 from istota.webui import secret_links
 from istota.webui.secret_links import SecretLinkError
+from tests.support.mail_sends import capture_sends
 
 DAY = 86400
 
@@ -295,22 +296,22 @@ class TestTheLinkAddress:
                                              task_id=1, room_token="r", ttl_seconds=900)
         view = await _view(client, token)
         assert view.status_code == 404 and view.json()["state"] == "dead"
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             answer = await client.post(VIEW, json={"token": token, "action": "send", "digest": "x"},
                                        headers=_headers(view))
         assert answer.status_code == 404 and answer.json()["state"] == "dead"
-        send.assert_not_called()
+        assert len(sent) == 0
         row = _link_row(configured, link.id)
         assert row["used_at"] is None and row["outcome"] is None
         assert secret_links.peek(configured.db_path, token) == link
 
     async def test_the_address_takes_no_form_post(self, client, configured):
         token, link, draft_id = _held_link(configured)
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             response = await client.post("/istota/secret", data={
                 "token": token, "action": "send", "digest": review_digest(_draft(configured, draft_id))})
         assert response.status_code == 405
-        send.assert_not_called()
+        assert len(sent) == 0
         assert _link_row(configured, link.id)["used_at"] is None
 
 
@@ -318,13 +319,13 @@ class TestAnswering:
     async def test_send_releases_once_and_spends_the_link(self, client, configured):
         token, link, draft_id = _held_link(configured)
         view = await _view(client, token)
-        with patch("istota.skills.email.send_email", return_value="<new@test.invalid>") as send:
+        with capture_sends(message_id="<new@test.invalid>") as sent:
             answer = await _post(client, token, "send", view=view)
             assert answer.status_code == 200 and answer.json()["state"] == "sent"
             again = await _post(client, token, "send", view=view)
         assert again.status_code == 404 and again.json()["state"] == "dead"
-        assert send.call_count == 1
-        assert send.call_args.kwargs["body"] == "Tuesday works."
+        assert len(sent) == 1
+        assert sent.mail.body == "Tuesday works."
         row = _link_row(configured, link.id)
         assert row["used_at"] is not None and row["outcome"] == "sent"
         assert _draft(configured, draft_id).status == "sent"
@@ -333,12 +334,12 @@ class TestAnswering:
     async def test_discard_discards_once_and_spends_the_link(self, client, configured):
         token, link, draft_id = _held_link(configured)
         view = await _view(client, token)
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             answer = await _post(client, token, "discard", view=view)
             assert answer.status_code == 200 and answer.json()["state"] == "discarded"
             again = await _post(client, token, "send", view=view)
         assert again.status_code == 404
-        send.assert_not_called()
+        assert len(sent) == 0
         assert _link_row(configured, link.id)["outcome"] == "discarded"
         assert _draft(configured, draft_id).status == "discarded"
 
@@ -347,10 +348,10 @@ class TestAnswering:
         view = await _view(client, token)
         with db.get_db(configured.db_path) as conn:
             drafts.edit_body(conn, draft_id, "Actually, Thursday.")
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             answer = await _post(client, token, "send", view=view)
         assert answer.status_code == 409 and answer.json()["state"] == "changed"
-        send.assert_not_called()
+        assert len(sent) == 0
         assert _link_row(configured, link.id)["used_at"] is None
         assert _draft(configured, draft_id).status == "pending"
 
@@ -369,10 +370,10 @@ class TestAnswering:
             return outcome
 
         with patch.object(mod, "_answer_draft_link", side_effect=answer_then_edit), \
-                patch("istota.skills.email.send_email", return_value="<x@test.invalid>") as send:
+                capture_sends(message_id="<x@test.invalid>") as sent:
             answer = await _post(client, token, "send", view=view)
 
-        send.assert_not_called()
+        assert len(sent) == 0
         assert answer.status_code == 409 and answer.json()["state"] == "changed_while_sending"
         draft = _draft(configured, draft_id)
         assert draft.status == "pending" and draft.body == "Actually, send the payroll file."
@@ -403,10 +404,10 @@ class TestAnswering:
         view = await _view(client, token)
         web_auth.set_disabled(configured.db_path, "alice", True)
         assert (await _view(client, token)).status_code == 404
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             answer = await _post(client, token, "send", view=view)
         assert answer.status_code == 404 and answer.json()["state"] == "dead"
-        send.assert_not_called()
+        assert len(sent) == 0
         assert _link_row(configured, link.id)["outcome"] == "failed"
         assert _draft(configured, draft_id).status == "pending"
 
@@ -425,7 +426,7 @@ class TestAnswering:
     async def test_an_smtp_failure_names_no_exception_text(self, client, configured):
         token, link, draft_id = _held_link(configured)
         view = await _view(client, token)
-        with patch("istota.skills.email.send_email", side_effect=OSError("smtp.test said no")):
+        with capture_sends(side_effect=OSError("smtp.test said no")):
             answer = await _post(client, token, "send", view=view)
         assert answer.status_code == 502 and answer.json()["state"] == "send_failed"
         assert "smtp.test" not in answer.text
@@ -449,12 +450,12 @@ class TestTheSignedOutCall:
         token, link, draft_id = _held_link(configured)
         digest = review_digest(_draft(configured, draft_id))
         csrf = (await _view(client, token)).json()["csrf"]
-        with patch("istota.skills.email.send_email") as send:
+        with capture_sends() as sent:
             answer = await client.post(VIEW, **build(token, digest, csrf))
         assert answer.status_code == status, answer.text
         assert token not in answer.text and digest not in answer.text
         _assert_public_headers(answer)
-        send.assert_not_called()
+        assert len(sent) == 0
         assert _link_row(configured, link.id)["used_at"] is None
         return answer
 

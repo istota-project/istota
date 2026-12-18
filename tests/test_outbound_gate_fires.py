@@ -1062,3 +1062,95 @@ class TestALimitedTask:
         assert held["status"] == "held"
         smtp.assert_not_called()
         assert _pending(skill_env)[0].account_id == 7
+
+
+class TestALimitedTaskOnTheDeliveryLeg:
+    """The daemon reads the task's own reach, which its environment does not carry.
+
+    `ISTOTA_EGRESS_LIMITED` is set only in a skill CLI's environment, so before
+    the delivery leg went through the seam a limited job's `email output` was
+    gated on the user's policy alone. `mail.send.task_is_limited` answers for
+    the task instead.
+    """
+
+    def _job(self, config):
+        from istota.rooms import egress
+
+        with db.get_db(config.db_path) as conn:
+            job_id = conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt) "
+                "VALUES ('alice', 'digest', '0 9 * * *', 'Read the news.')",
+            ).lastrowid
+            egress.add_grant(conn, "alice", "cron:digest", "news.example.com",
+                             decided_via="cli")
+            task_id = db.create_task(
+                conn, prompt="Read the news.", user_id="alice", source_type="scheduled",
+                scheduled_job_id=job_id,
+            )
+            conn.commit()
+            return db.get_task(conn, task_id)
+
+    @staticmethod
+    def _output():
+        import json
+
+        return json.dumps({"subject": "Digest", "body": "The news.", "format": "plain"})
+
+    @pytest.fixture
+    def bot_listed_first(self, config, tmp_path):
+        """The user lists the bot's plus address as their first own address."""
+        config.temp_dir = tmp_path / "tmp"
+        config.users["alice"].email_addresses = ["bot+alice@test.invalid", OWN]
+        return config
+
+    async def test_its_output_to_the_bots_address_is_refused(self, bot_listed_first):
+        from istota.transport.email.outbound import deliver_email_result
+
+        task = self._job(bot_listed_first)
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp:
+            ok = await deliver_email_result(bot_listed_first, task, self._output())
+        smtp.assert_not_called()
+        assert ok is False
+        assert _pending(bot_listed_first) == []
+
+    async def test_control_an_attended_task_sends_it(self, bot_listed_first):
+        from istota.transport.email.outbound import deliver_email_result
+
+        with db.get_db(bot_listed_first.db_path) as conn:
+            task_id = db.create_task(conn, prompt="Mail me the news.", user_id="alice",
+                                     source_type="web")
+            conn.commit()
+            task = db.get_task(conn, task_id)
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp:
+            ok = await deliver_email_result(bot_listed_first, task, self._output())
+        assert ok is True
+        smtp.assert_called_once()
+
+    @pytest.mark.parametrize("source", ["scheduled", "web"])
+    def test_mail_to_anyone_else_is_held_only_for_the_limited_task(self, config, tmp_path, source):
+        """The user has approval off; only the task's reach turns the gate on."""
+        from istota.mail.send import Held, OutboundMail, Sent
+        from istota.transport.email import outbound
+
+        config.temp_dir = tmp_path / "tmp"
+        config.email.outbound_approval_floor = "off"
+        config.users["alice"].outbound_approval = "off"
+        if source == "scheduled":
+            task = self._job(config)
+        else:
+            with db.get_db(config.db_path) as conn:
+                task = db.get_task(conn, db.create_task(
+                    conn, prompt="Mail them.", user_id="alice", source_type="web"))
+        mail = OutboundMail(to=(STRANGER,), subject="s", body="b")
+        with patch("istota.skills.email._send_smtp", return_value="saved") as smtp, \
+                patch.object(outbound, "deliver_pending") as push:
+            result = outbound._send_task_mail(config, task, mail)
+        if source == "scheduled":
+            smtp.assert_not_called()
+            assert isinstance(result, Held)
+            assert [d.id for d in _pending(config)] == [result.draft_id]
+            push.assert_called_once()
+        else:
+            assert isinstance(result, Sent)
+            smtp.assert_called_once()
+            assert _pending(config) == []

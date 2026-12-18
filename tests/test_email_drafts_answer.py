@@ -25,6 +25,7 @@ from istota.transport.email import inbound as _inbound
 from . import test_email_confirmation_answer as _answers
 from . import test_email_thread_rooms as _base
 from .test_email_thread_rooms import HOST, HOST_ADDR
+from tests.support.mail_sends import capture_sends
 
 config = _base.config
 db_path = _base.db_path
@@ -163,17 +164,17 @@ class TestTheReleaseThroughThePoll:
             authentication_results_all=PASS,
         )
         with (
+            capture_sends(message_id="<out@test.invalid>") as sent,
             patch("istota.transport.email.inbound.list_emails", return_value=[envelope]),
             patch("istota.transport.email.inbound.read_email", return_value=email),
             patch("istota.transport.email.inbound.download_attachments", return_value=[]),
             patch("istota.transport.email.inbound.deliver_pending"),
-            patch("istota.skills.email.send_email", return_value="<out@test.invalid>") as smtp,
             patch("istota.notifications.delivery.send_notification") as acked,
         ):
             created = _inbound.poll_emails(authenticated)
 
         assert created == []
-        smtp.assert_called_once()
+        assert len(sent) == 1
         with db.get_db(db_path) as conn:
             draft = drafts.get(conn, draft_id)
             sent = conn.execute(

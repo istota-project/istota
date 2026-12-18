@@ -3,11 +3,11 @@
 
 The scheduler-level suite mocks ``post_result_to_email`` wholesale, so the four
 real send branches — reply-to-thread, fresh-send, briefing legacy fallback, and
-the briefing markdown-strip safety net — were never exercised against the actual
-``send_email`` / ``reply_to_email`` calls. These tests drive
-``deliver_email_result`` directly with those two SMTP entry points mocked at the
-outbound module, asserting the call arguments, the True/False return contract,
-and the ``sent_emails`` recording side effect.
+the briefing markdown-strip safety net — were never exercised against an actual
+send. These tests drive ``deliver_email_result`` directly with the send seam's
+SMTP backend replaced (`tests.support.mail_sends`), so the gate is real and the
+mail checked is the one the seam was handed, asserting it, the True/False
+return contract, and the ``sent_emails`` recording side effect.
 
 ``_parse_email_output`` / ``_load_deferred_email_output`` / ``_record_sent_email``
 have their own unit coverage in ``test_scheduler.py``; this file is about the
@@ -22,6 +22,7 @@ import pytest
 from istota import db
 from istota.config import Config, EmailConfig, NextcloudConfig, UserConfig
 from tests.support.html_mail import TEMPLATE_STYLES, bare, style_values
+from tests.support.mail_sends import capture_sends
 from istota.transport.email.outbound import deliver_email_result
 
 
@@ -115,7 +116,7 @@ def _structured(subject="Re: Plan", body="Here is the plan.", fmt="plain"):
 
 class TestReplyBranch:
     @pytest.mark.asyncio
-    async def test_reply_uses_reply_to_email_with_thread_headers(self, db_path, tmp_path):
+    async def test_a_reply_carries_the_thread_headers(self, db_path, tmp_path):
         config = _config(db_path, tmp_path)
         task = _make_task(db_path)
         _link_inbound_email(
@@ -126,29 +127,22 @@ class TestReplyBranch:
             references="<root@example.com>",
         )
 
-        with (
-            patch(
-                "istota.transport.email.outbound.reply_to_email",
-                return_value="<reply-1@bot.example.com>",
-            ) as mock_reply,
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-        ):
+        with capture_sends(message_id="<reply-1@bot.example.com>") as sent:
             ok = await deliver_email_result(config, task, _structured(
                 subject="Re: Project X", body="Done.", fmt="plain",
             ))
 
         assert ok is True
-        mock_send.assert_not_called()
-        mock_reply.assert_called_once()
-        kwargs = mock_reply.call_args.kwargs
-        assert kwargs["to_addr"] == "contact@example.com"
-        assert kwargs["subject"] == "Re: Project X"
-        assert kwargs["body"] == "Done."
-        assert kwargs["in_reply_to"] == "<msg-1@example.com>"
+        assert len(sent) == 1
+        mail = sent.mail
+        assert mail.to == ("contact@example.com",)
+        assert mail.subject == "Re: Project X"
+        assert mail.body == "Done."
+        assert mail.in_reply_to == "<msg-1@example.com>"
         # References = parent.references + parent.message_id (RFC 5322 chain)
-        assert kwargs["references"] == "<root@example.com> <msg-1@example.com>"
-        assert kwargs["from_addr"] == "bot@example.com"
-        assert kwargs["content_type"] == "plain"
+        assert mail.references == "<root@example.com> <msg-1@example.com>"
+        assert sent.sender.from_addr == "bot@example.com"
+        assert mail.html is False
 
     @pytest.mark.asyncio
     async def test_an_email_task_with_no_room_is_not_answered(self, db_path, tmp_path):
@@ -161,15 +155,11 @@ class TestReplyBranch:
             conn.execute("UPDATE tasks SET conversation_token = NULL WHERE id = ?", (task.id,))
             task = db.get_task(conn, task.id)
 
-        with (
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is False
-        mock_reply.assert_not_called()
-        mock_send.assert_not_called()
+        assert len(sent) == 0
 
     @pytest.mark.asyncio
     async def test_reply_records_sent_email(self, db_path, tmp_path):
@@ -177,13 +167,7 @@ class TestReplyBranch:
         task = _make_task(db_path)
         _link_inbound_email(db_path, task.id, message_id="<msg-2@example.com>")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.reply_to_email",
-                return_value="<sent-99@bot.example.com>",
-            ),
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends(message_id="<sent-99@bot.example.com>"):
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is True
@@ -195,25 +179,19 @@ class TestReplyBranch:
         assert recorded.in_reply_to == "<msg-2@example.com>"
 
     @pytest.mark.asyncio
-    async def test_reply_falls_back_to_original_subject(self, db_path, tmp_path):
+    async def test_reply_falls_back_to_the_original_subject_as_a_reply(self, db_path, tmp_path):
         config = _config(db_path, tmp_path)
         task = _make_task(db_path)
         _link_inbound_email(db_path, task.id, subject="Kept subject", message_id="<m@x>")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.reply_to_email",
-                return_value="<r@bot>",
-            ) as mock_reply,
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends(message_id="<r@bot>") as sent:
             # parsed subject is None -> keep the original email subject
             ok = await deliver_email_result(config, task, json.dumps(
                 {"subject": None, "body": "b", "format": "plain"},
             ))
 
         assert ok is True
-        assert mock_reply.call_args.kwargs["subject"] == "Kept subject"
+        assert sent.mail.subject == "Re: Kept subject"
 
     @pytest.mark.asyncio
     async def test_reply_returns_false_on_send_error(self, db_path, tmp_path):
@@ -221,13 +199,7 @@ class TestReplyBranch:
         task = _make_task(db_path)
         _link_inbound_email(db_path, task.id)
 
-        with (
-            patch(
-                "istota.transport.email.outbound.reply_to_email",
-                side_effect=RuntimeError("smtp down"),
-            ),
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends(side_effect=RuntimeError("smtp down")):
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is False
@@ -247,24 +219,17 @@ class TestFreshSendBranch:
         )
         task = _make_task(db_path, source_type="scheduled")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email",
-                return_value="<fresh-1@bot.example.com>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-        ):
+        with capture_sends(message_id="<fresh-1@bot.example.com>") as sent:
             ok = await deliver_email_result(config, task, _structured(
                 subject="Your digest", body="content", fmt="plain",
             ))
 
         assert ok is True
-        mock_reply.assert_not_called()
-        kwargs = mock_send.call_args.kwargs
-        assert kwargs["to"] == "alice@example.com"
-        assert kwargs["subject"] == "Your digest"
-        assert kwargs["body"] == "content"
-        assert kwargs["from_addr"] == "bot@example.com"
+        mail = sent.mail
+        assert mail.to == ("alice@example.com",)
+        assert mail.subject == "Your digest"
+        assert mail.body == "content"
+        assert sent.sender.from_addr == "bot@example.com"
 
     @pytest.mark.asyncio
     async def test_fresh_send_subject_falls_back_to_prompt(self, db_path, tmp_path):
@@ -277,19 +242,13 @@ class TestFreshSendBranch:
             prompt="A rather long prompt that should be excerpted into the subject line nicely",
         )
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email",
-                return_value="<fresh-2@bot.example.com>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<fresh-2@bot.example.com>") as sent:
             ok = await deliver_email_result(config, task, json.dumps(
                 {"subject": None, "body": "b", "format": "plain"},
             ))
 
         assert ok is True
-        subject = mock_send.call_args.kwargs["subject"]
+        subject = sent.mail.subject
         assert subject == f"[Istota] {task.prompt[:80]}"
 
     @pytest.mark.asyncio
@@ -300,13 +259,7 @@ class TestFreshSendBranch:
         )
         task = _make_task(db_path, source_type="scheduled")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email",
-                return_value="<fresh-3@bot.example.com>",
-            ),
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<fresh-3@bot.example.com>"):
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is True
@@ -320,14 +273,11 @@ class TestFreshSendBranch:
         config = _config(db_path, tmp_path, users={"alice": UserConfig()})
         task = _make_task(db_path, source_type="scheduled")
 
-        with (
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is False
-        mock_send.assert_not_called()
+        assert len(sent) == 0
 
     @pytest.mark.asyncio
     async def test_fresh_send_returns_false_on_send_error(self, db_path, tmp_path):
@@ -337,13 +287,7 @@ class TestFreshSendBranch:
         )
         task = _make_task(db_path, source_type="scheduled")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email",
-                side_effect=RuntimeError("smtp down"),
-            ),
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(side_effect=RuntimeError("smtp down")):
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is False
@@ -368,24 +312,20 @@ class TestBriefingLegacyFallback:
 
         # Raw Talk-formatted text, no JSON -> legacy briefing path.
         message = "# Morning\n\n**Markets** are up. See [link](http://x)."
-        with (
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, message)
 
         assert ok is True
-        mock_reply.assert_not_called()
-        kwargs = mock_send.call_args.kwargs
-        assert kwargs["to"] == "alice@example.com"
+        mail = sent.mail
+        assert mail.to == ("alice@example.com",)
         # No caller-supplied title: fall back to deriving one from the prompt.
-        assert kwargs["subject"] == "Morning Briefing"
-        assert kwargs["content_type"] == "plain"
+        assert mail.subject == "Morning Briefing"
+        assert mail.html is False
         # Markdown emphasis / link syntax is flattened for plain-text email,
         # and the link keeps its URL (ISSUE-1220).
-        assert "**" not in kwargs["body"]
-        assert "[link]" not in kwargs["body"]
-        assert "Markets are up. See link (http://x)." in kwargs["body"]
+        assert "**" not in mail.body
+        assert "[link]" not in mail.body
+        assert "Markets are up. See link (http://x)." in mail.body
 
     @pytest.mark.asyncio
     async def test_supplied_subject_wins_over_the_prompt_derivation(
@@ -405,16 +345,13 @@ class TestBriefingLegacyFallback:
             prompt="Generate a morning briefing for the user",
         )
 
-        with (
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(
                 config, task, "body text", subject="Evening Wrap — Monday, 27 July",
             )
 
         assert ok is True
-        assert mock_send.call_args.kwargs["subject"] == "Evening Wrap — Monday, 27 July"
+        assert sent.mail.subject == "Evening Wrap — Monday, 27 July"
 
     @pytest.mark.asyncio
     async def test_briefing_unstructured_no_address_returns_false(self, db_path, tmp_path):
@@ -424,14 +361,11 @@ class TestBriefingLegacyFallback:
             prompt="Generate a daily briefing",
         )
 
-        with (
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, "raw text")
 
         assert ok is False
-        mock_send.assert_not_called()
+        assert len(sent) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -451,19 +385,13 @@ class TestBriefingMarkdownStripSafetyNet:
             prompt="Generate a weekly briefing",
         )
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email",
-                return_value="<b@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<b@bot>") as sent:
             ok = await deliver_email_result(config, task, _structured(
                 subject="Weekly", body="**Bold** and _italic_ text", fmt="plain",
             ))
 
         assert ok is True
-        body = mock_send.call_args.kwargs["body"]
+        body = sent.mail.body
         assert "**" not in body
         assert "Bold" in body
 
@@ -486,21 +414,15 @@ class TestBriefingMarkdownStripSafetyNet:
         )
 
         html = "<p><strong>Bold</strong></p>"
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email",
-                return_value="<b@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<b@bot>") as sent:
             ok = await deliver_email_result(config, task, _structured(
                 subject="Weekly", body=html, fmt="html",
             ))
 
         assert ok is True
         # html format -> safety-net strip does not run; body preserved verbatim.
-        assert mock_send.call_args.kwargs["body"] == html
-        assert mock_send.call_args.kwargs["content_type"] == "html"
+        assert sent.mail.body == html
+        assert sent.mail.html is True
 
 
 # ---------------------------------------------------------------------------
@@ -515,16 +437,12 @@ class TestNoStructuredOutputSkip:
         task = _make_task(db_path, source_type="email")
         _link_inbound_email(db_path, task.id)
 
-        with (
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-        ):
+        with capture_sends() as sent:
             # Plain prose, no JSON -> assume the agent already sent via `email send`.
             ok = await deliver_email_result(config, task, "I sent the email already.")
 
         assert ok is True
-        mock_send.assert_not_called()
-        mock_reply.assert_not_called()
+        assert len(sent) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -550,22 +468,16 @@ class TestDeferredOutputPrecedence:
             "format": "plain",
         }))
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email",
-                return_value="<d@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<d@bot>") as sent:
             # Inline message has different content; deferred file must win.
             ok = await deliver_email_result(config, task, _structured(
                 subject="From inline", body="inline body",
             ))
 
         assert ok is True
-        kwargs = mock_send.call_args.kwargs
-        assert kwargs["subject"] == "From deferred file"
-        assert kwargs["body"] == "deferred body"
+        mail = sent.mail
+        assert mail.subject == "From deferred file"
+        assert mail.body == "deferred body"
 
 
 # ---------------------------------------------------------------------------
@@ -595,22 +507,19 @@ class TestBriefingHtmlEmail:
             prompt="Generate a morning briefing for the user",
         )
 
-        with (
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, _BRIEFING_MD)
 
         assert ok is True
-        kwargs = mock_send.call_args.kwargs
+        mail = sent.mail
         # Plain part: markdown flattened, each link kept as text and URL.
-        assert "**" not in kwargs["body"]
-        assert "[Semafor (https://semafor.com/a/iran), NYT]" in kwargs["body"]
+        assert "**" not in mail.body
+        assert "[Semafor (https://semafor.com/a/iran), NYT]" in mail.body
         # HTML part: the article link is a real anchor.
-        assert '<a href="https://semafor.com/a/iran">Semafor</a>' in kwargs["html_body"]
-        assert "<strong>IRAN:</strong>" in kwargs["html_body"]
-        assert "<li><strong>10:00 Standup</strong> (30 min)</li>" in bare(kwargs["html_body"])
-        assert set(style_values(kwargs["html_body"])) <= TEMPLATE_STYLES
+        assert '<a href="https://semafor.com/a/iran">Semafor</a>' in mail.html_body
+        assert "<strong>IRAN:</strong>" in mail.html_body
+        assert "<li><strong>10:00 Standup</strong> (30 min)</li>" in bare(mail.html_body)
+        assert set(style_values(mail.html_body)) <= TEMPLATE_STYLES
 
     @pytest.mark.asyncio
     async def test_structured_plain_briefing_sends_multipart(self, db_path, tmp_path):
@@ -620,20 +529,15 @@ class TestBriefingHtmlEmail:
         )
         task = _make_task(db_path, source_type="briefing", prompt="Generate a briefing")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email", return_value="<b@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<b@bot>") as sent:
             ok = await deliver_email_result(config, task, _structured(
                 subject="Morning", body=_BRIEFING_MD, fmt="plain",
             ))
 
         assert ok is True
-        kwargs = mock_send.call_args.kwargs
-        assert "**" not in kwargs["body"]
-        assert '<a href="https://semafor.com/a/iran">' in kwargs["html_body"]
+        mail = sent.mail
+        assert "**" not in mail.body
+        assert '<a href="https://semafor.com/a/iran">' in mail.html_body
 
     @pytest.mark.asyncio
     async def test_preference_off_is_single_part_plain(self, db_path, tmp_path):
@@ -646,19 +550,14 @@ class TestBriefingHtmlEmail:
         )
         task = _make_task(db_path, source_type="briefing", prompt="Generate a briefing")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email", return_value="<b@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<b@bot>") as sent:
             ok = await deliver_email_result(config, task, _BRIEFING_MD)
 
         assert ok is True
-        kwargs = mock_send.call_args.kwargs
-        assert kwargs.get("html_body") is None
-        assert kwargs["content_type"] == "plain"
-        assert "**" not in kwargs["body"]
+        mail = sent.mail
+        assert mail.html_body is None
+        assert mail.html is False
+        assert "**" not in mail.body
 
     @pytest.mark.asyncio
     async def test_non_briefing_task_gets_no_html(self, db_path, tmp_path):
@@ -668,21 +567,16 @@ class TestBriefingHtmlEmail:
         )
         task = _make_task(db_path, source_type="scheduled", prompt="job")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email", return_value="<b@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<b@bot>") as sent:
             ok = await deliver_email_result(config, task, _structured(
                 subject="Job", body="**not** stripped", fmt="plain",
             ))
 
         assert ok is True
-        kwargs = mock_send.call_args.kwargs
-        assert kwargs.get("html_body") is None
+        mail = sent.mail
+        assert mail.html_body is None
         # Non-briefing bodies are not markdown-stripped either (unchanged).
-        assert kwargs["body"] == "**not** stripped"
+        assert mail.body == "**not** stripped"
 
     @pytest.mark.asyncio
     async def test_structured_html_format_passes_through_as_html_part(
@@ -696,23 +590,18 @@ class TestBriefingHtmlEmail:
         task = _make_task(db_path, source_type="briefing", prompt="Generate a briefing")
 
         html = "<p><strong>Bold</strong> and a <a href='http://x'>link</a></p>"
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email", return_value="<b@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<b@bot>") as sent:
             ok = await deliver_email_result(config, task, _structured(
                 subject="Weekly", body=html, fmt="html",
             ))
 
         assert ok is True
-        kwargs = mock_send.call_args.kwargs
-        assert kwargs["html_body"] == html
+        mail = sent.mail
+        assert mail.html_body == html
         # Plain fallback is a tag-stripped copy (the rare hand-authored path).
-        assert "<p>" not in kwargs["body"]
-        assert "Bold" in kwargs["body"]
-        assert kwargs["content_type"] == "plain"
+        assert "<p>" not in mail.body
+        assert "Bold" in mail.body
+        assert mail.html is False
 
     @pytest.mark.asyncio
     async def test_renderer_failure_degrades_to_plain(self, db_path, tmp_path):
@@ -724,10 +613,7 @@ class TestBriefingHtmlEmail:
         task = _make_task(db_path, source_type="briefing", prompt="Generate a briefing")
 
         with (
-            patch(
-                "istota.transport.email.outbound.send_email", return_value="<b@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
+            capture_sends(message_id="<b@bot>") as sent,
             patch(
                 "istota.skills.briefing.render_briefing_html", return_value="",
             ),
@@ -735,7 +621,7 @@ class TestBriefingHtmlEmail:
             ok = await deliver_email_result(config, task, _BRIEFING_MD)
 
         assert ok is True
-        assert mock_send.call_args.kwargs.get("html_body") is None
+        assert sent.mail.html_body is None
 
 
 # ---------------------------------------------------------------------------
@@ -787,15 +673,11 @@ class TestDeliveryLegApprovalGate:
         )
         _write_deferred_output(tmp_path, task, body="Here is the todo list.")
 
-        with (
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, "")
 
         # Nothing left the process.
-        mock_reply.assert_not_called()
-        mock_send.assert_not_called()
+        assert len(sent) == 0
         # A hold is not a task failure — the task already reported success.
         assert ok is True
 
@@ -824,10 +706,7 @@ class TestDeliveryLegApprovalGate:
         )
         _write_deferred_output(tmp_path, task, subject="Re: Plan")
 
-        with (
-            patch("istota.transport.email.outbound.reply_to_email"),
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends():
             await deliver_email_result(config, task, "")
 
         draft = _drafts(db_path)[0]
@@ -853,18 +732,12 @@ class TestDeliveryLegApprovalGate:
         )
         _write_deferred_output(tmp_path, task)
 
-        with (
-            patch(
-                "istota.transport.email.outbound.reply_to_email",
-                return_value="<sent@bot.example.com>",
-            ) as mock_reply,
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends(message_id="<sent@bot.example.com>") as sent:
             ok = await deliver_email_result(config, task, "")
 
         assert ok is True
-        mock_reply.assert_called_once()
-        assert mock_reply.call_args.kwargs["to_addr"] == "colleague@partner.test"
+        assert len(sent) == 1
+        assert sent.mail.to == ("colleague@partner.test",)
         assert _drafts(db_path) == []
 
     @pytest.mark.asyncio
@@ -894,14 +767,11 @@ class TestDeliveryLegApprovalGate:
         )
         _write_deferred_output(tmp_path, task)
 
-        with (
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, "")
 
         assert ok is True
-        mock_reply.assert_not_called()
+        assert len(sent) == 0
         assert _drafts(db_path)[0]["hold_reason"] == "all_mode"
 
     @pytest.mark.parametrize("floor", ["untrusted", "all"])
@@ -923,17 +793,11 @@ class TestDeliveryLegApprovalGate:
         )
         task = _make_task(db_path, source_type="briefing")
 
-        with (
-            patch(
-                "istota.transport.email.outbound.send_email",
-                return_value="<brief@bot>",
-            ) as mock_send,
-            patch("istota.transport.email.outbound.reply_to_email"),
-        ):
+        with capture_sends(message_id="<brief@bot>") as sent:
             ok = await deliver_email_result(config, task, _structured())
 
         assert ok is True
-        assert mock_send.call_args.kwargs["to"] == "alice@example.com"
+        assert sent.mail.to == ("alice@example.com",)
         assert _drafts(db_path) == []
 
     @pytest.mark.asyncio
@@ -953,17 +817,11 @@ class TestDeliveryLegApprovalGate:
         )
         _write_deferred_output(tmp_path, task)
 
-        with (
-            patch(
-                "istota.transport.email.outbound.reply_to_email",
-                return_value="<sent@bot>",
-            ) as mock_reply,
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends(message_id="<sent@bot>") as sent:
             ok = await deliver_email_result(config, task, "")
 
         assert ok is True
-        mock_reply.assert_called_once()
+        assert len(sent) == 1
         assert _drafts(db_path) == []
 
     @pytest.mark.asyncio
@@ -985,8 +843,7 @@ class TestDeliveryLegApprovalGate:
         _write_deferred_output(tmp_path, task)
 
         with (
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-            patch("istota.transport.email.outbound.send_email") as mock_send,
+            capture_sends() as sent,
             patch(
                 "istota.mail.outbound_policy.recipients_require_hold",
                 side_effect=RuntimeError("database is locked"),
@@ -995,8 +852,7 @@ class TestDeliveryLegApprovalGate:
             ok = await deliver_email_result(config, task, "")
 
         assert ok is False
-        mock_reply.assert_not_called()
-        mock_send.assert_not_called()
+        assert len(sent) == 0
 
     @pytest.mark.asyncio
     async def test_a_refused_send_keeps_the_composed_body_on_disk(self, db_path, tmp_path):
@@ -1020,8 +876,7 @@ class TestDeliveryLegApprovalGate:
         path = tmp_path / "alice" / f"task_{task.id}_email_output.json"
 
         with (
-            patch("istota.transport.email.outbound.reply_to_email"),
-            patch("istota.transport.email.outbound.send_email"),
+            capture_sends(),
             patch(
                 "istota.mail.outbound_policy.recipients_require_hold",
                 side_effect=RuntimeError("database is locked"),
@@ -1047,10 +902,7 @@ class TestDeliveryLegApprovalGate:
         _write_deferred_output(tmp_path, task)
         path = tmp_path / "alice" / f"task_{task.id}_email_output.json"
 
-        with (
-            patch("istota.transport.email.outbound.reply_to_email"),
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends():
             await deliver_email_result(config, task, "")
 
         assert not path.exists()
@@ -1079,8 +931,7 @@ class TestDeliveryLegApprovalGate:
         _write_deferred_output(tmp_path, task, subject="Re: Hey zorg")
 
         with (
-            patch("istota.transport.email.outbound.reply_to_email"),
-            patch("istota.transport.email.outbound.send_email"),
+            capture_sends(),
             patch("istota.notifications.delivery.send_notification") as mock_notify,
         ):
             await deliver_email_result(config, task, "")
@@ -1107,8 +958,7 @@ class TestDeliveryLegApprovalGate:
         _write_deferred_output(tmp_path, task)
 
         with (
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-            patch("istota.transport.email.outbound.send_email"),
+            capture_sends() as sent,
             patch(
                 "istota.notifications.delivery.send_notification",
                 side_effect=RuntimeError("talk is down"),
@@ -1117,12 +967,12 @@ class TestDeliveryLegApprovalGate:
             ok = await deliver_email_result(config, task, "")
 
         assert ok is True
-        mock_reply.assert_not_called()
+        assert len(sent) == 0
         assert len(_drafts(db_path)) == 1
 
     @pytest.mark.asyncio
     async def test_held_reply_subject_carries_the_re_prefix(self, db_path, tmp_path):
-        """`release` sends through `send_email`, which adds no `Re:` of its own."""
+        """`release` sends the row's subject as it stands, adding no `Re:`."""
         config = _config(
             db_path, tmp_path,
             users={"alice": UserConfig(email_addresses=["alice@example.com"])},
@@ -1140,10 +990,7 @@ class TestDeliveryLegApprovalGate:
             "subject": None, "body": "An answer.", "format": "plain",
         }))
 
-        with (
-            patch("istota.transport.email.outbound.reply_to_email"),
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends():
             await deliver_email_result(config, task, "")
 
         assert _drafts(db_path)[0]["subject"] == "Re: Question about X"
@@ -1163,15 +1010,11 @@ class TestDeliveryLegApprovalGate:
         )
         _write_deferred_output(tmp_path, task)
 
-        with (
-            patch("istota.transport.email.outbound.reply_to_email") as mock_reply,
-            patch("istota.transport.email.outbound.send_email") as mock_send,
-        ):
+        with capture_sends() as sent:
             ok = await deliver_email_result(config, task, "")
 
         assert ok is False
-        mock_reply.assert_not_called()
-        mock_send.assert_not_called()
+        assert len(sent) == 0
         assert _drafts(db_path) == []
 
     @pytest.mark.asyncio
@@ -1189,10 +1032,7 @@ class TestDeliveryLegApprovalGate:
         )
         _write_deferred_output(tmp_path, task)
 
-        with (
-            patch("istota.transport.email.outbound.reply_to_email"),
-            patch("istota.transport.email.outbound.send_email"),
-        ):
+        with capture_sends():
             await deliver_email_result(config, task, "")
 
         draft = _drafts(db_path)[0]

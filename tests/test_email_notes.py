@@ -31,6 +31,7 @@ from .test_email_thread_rooms import (
     _start_thread,
 )
 from . import test_email_thread_rooms as _base
+from tests.support.mail_sends import capture_sends
 
 config = _base.config
 db_path = _base.db_path
@@ -108,7 +109,7 @@ def _present_turn(config, db_path):
 def _complete(config, result, *, task_id, deferred_body=None, send_fails=False):
     """Run the scheduler with ``result`` as the answer and, when given,
     ``deferred_body`` as the `email output` file. Pushes are captured at
-    `send_notification`; mail stops at `reply_to_email`."""
+    `send_notification`; mail stops at the send seam's backend."""
     from istota.executor import task_deferred_dir
     from istota.scheduler import process_one_task
 
@@ -119,15 +120,14 @@ def _complete(config, result, *, task_id, deferred_body=None, send_fails=False):
         out.mkdir(parents=True, exist_ok=True)
         (out / f"task_{task_id}_email_output.json").write_text(json.dumps(
             {"subject": "", "body": deferred_body, "format": "plain"}))
-    reply_kwargs = ({"side_effect": RuntimeError("smtp down")} if send_fails
-                    else {"return_value": "<out@test.com>"})
     with (
+        capture_sends(message_id="<out@test.com>",
+                      side_effect=RuntimeError("smtp down") if send_fails else None) as sent,
         patch("istota.scheduler.execute_task", return_value=(True, result, None, None)),
-        patch("istota.transport.email.outbound.reply_to_email", **reply_kwargs) as reply,
         patch("istota.notifications.delivery.send_notification", return_value=True) as push,
     ):
         process_one_task(config)
-    return reply, push
+    return sent, push
 
 
 def _notes(db_path, private):
@@ -144,7 +144,7 @@ class TestTheNote:
         reply, _ = _complete(config, "They mean the weekend of your first-aid course.",
                              task_id=task_id, deferred_body="Friday works.")
 
-        reply.assert_called_once()
+        assert len(reply) == 1
         (note,) = _notes(db_path, private)
         assert note["role"] == "system"
         assert note["about_room_token"] == _room_token(config)
@@ -160,7 +160,7 @@ class TestTheNote:
         task_id, private = _present_turn(config, db_path)
         reply, push = _complete(config, "Told them Friday works.",
                                 task_id=task_id, deferred_body="Friday works.")
-        reply.assert_called_once()
+        assert len(reply) == 1
         assert _notes(db_path, private) == []
 
     def test_the_host_on_the_mail_and_a_held_reply_writes_a_note(self, config, db_path):
@@ -169,7 +169,7 @@ class TestTheNote:
         reply, _ = _complete(config, "Friday works.", task_id=task_id,
                              deferred_body="Friday works.")
 
-        reply.assert_not_called()
+        assert len(reply) == 0
         (note,) = _notes(db_path, private)
         assert note["body"] == (
             f"{HEADER_PRESENT}\n\n> Zorg, can we move dinner to Friday?\n\n"
@@ -179,14 +179,14 @@ class TestTheNote:
     def test_the_host_on_the_mail_answered_only_to_them_writes_a_note(self, config, db_path):
         task_id, private = _present_turn(config, db_path)
         reply, _ = _complete(config, "Friday clashes with your course.", task_id=task_id)
-        reply.assert_not_called()
+        assert len(reply) == 0
         (note,) = _notes(db_path, private)
         assert note["body"].endswith("\n\nNo reply sent.\n\nFriday clashes with your course.")
 
     def test_no_action_with_the_host_absent_is_the_quote_and_no_reply(self, config, db_path):
         task_id, private = _absent_turn(config, db_path)
         reply, _ = _complete(config, "NO_ACTION:", task_id=task_id)
-        reply.assert_not_called()
+        assert len(reply) == 0
         (note,) = _notes(db_path, private)
         assert note["body"] == (
             f"{HEADER_ABSENT}\n\n> Can we move dinner to Friday?\n\nNo reply sent."
@@ -230,7 +230,7 @@ class TestTheNote:
         question = "Shall I tell Alice Friday works? Please confirm."
         reply, _ = _complete(config, question, task_id=task_id)
 
-        reply.assert_not_called()
+        assert len(reply) == 0
         with db.get_db(db_path) as conn:
             assert db.get_task(conn, task_id).status == "pending_confirmation"
         (note,) = _notes(db_path, private)
