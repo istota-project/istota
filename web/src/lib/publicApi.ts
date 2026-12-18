@@ -91,6 +91,8 @@ export interface DraftReview {
   text: string | null;
   /** Every address an HTML draft loads or links to. */
   urls: DraftUrl[];
+  /** False when `urls` may be missing an address. */
+  urls_complete: boolean;
   attachments: string[];
   digest: string;
 }
@@ -134,6 +136,7 @@ export function draftCardShape(draft: DraftReview): OutboundDraft {
     body: draft.body,
     text: draft.text,
     urls: draft.urls,
+    urls_complete: draft.urls_complete,
     attachments: draft.attachments,
   };
 }

@@ -27,7 +27,13 @@ from istota import db, user_profiles
 from istota.config import Config, EmailConfig, SiteConfig, UserConfig, WebConfig, load_config
 from istota.config_mapper import collect_problems
 from istota.mail import drafts
-from istota.mail.draft_answers import LINKED_URL_CHARS, LINKED_URLS_MAX, linked_urls, review_digest
+from istota.mail.draft_answers import (
+    LINKED_URL_CHARS,
+    LINKED_URLS_MAX,
+    linked_urls,
+    review_digest,
+    scan_linked_urls,
+)
 from istota.webui import auth as web_auth
 from istota.webui import secret_links
 from istota.webui.secret_links import SecretLinkError
@@ -278,6 +284,25 @@ class TestTheLinkAddress:
         response = await client.get("/istota/secret", params={"token": "nope"})
         assert response.status_code == 400 and "expired or was already used" in response.text
 
+    @pytest.mark.parametrize("intent,params", [("credential", {"name": "site-login"}),
+                                                ("google_connect", {})])
+    async def test_another_intents_token_is_dead_here_and_left_live(self, client, configured,
+                                                                     intent, params):
+        with db.get_db(configured.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            token, link = secret_links.issue(conn, user_id="alice", intent=intent, params=params,
+                                             task_id=1, room_token="r", ttl_seconds=900)
+        view = await _view(client, token)
+        assert view.status_code == 404 and view.json()["state"] == "dead"
+        with patch("istota.skills.email.send_email") as send:
+            answer = await client.post(VIEW, json={"token": token, "action": "send", "digest": "x"},
+                                       headers=_headers(view))
+        assert answer.status_code == 404 and answer.json()["state"] == "dead"
+        send.assert_not_called()
+        row = _link_row(configured, link.id)
+        assert row["used_at"] is None and row["outcome"] is None
+        assert secret_links.peek(configured.db_path, token) == link
+
     async def test_the_old_form_post_no_longer_answers_a_draft(self, client, configured):
         token, link, draft_id = _held_link(configured)
         with patch("istota.skills.email.send_email") as send:
@@ -511,8 +536,8 @@ class TestLinkedUrls:
             {"url": "https://img.example/b.png", "kind": loaded},
             {"url": "https://img.example/div.png", "kind": loaded},
             {"url": "https://img.example/poster.jpg", "kind": loaded},
-            {"url": "https://example.org/agenda", "kind": "link"},
             {"url": "https://forms.example/post", "kind": "form"},
+            {"url": "https://example.org/agenda", "kind": "link"},
         ]
 
     def test_an_address_both_linked_and_loaded_is_listed_once_as_loaded(self):
@@ -535,10 +560,41 @@ class TestLinkedUrls:
         assert linked_urls(html) == [{"url": "https://r.example/go", "kind": "loaded"},
                                      {"url": "https://a.example/?x=1&y=2", "kind": "link"}]
 
-    def test_the_list_is_capped(self):
+    def test_the_list_is_capped_and_says_so(self):
         html = "".join(f'<a href="https://a.example/{n}">{n}</a>' for n in range(LINKED_URLS_MAX + 5))
-        urls = self._urls(html)
-        assert len(urls) == LINKED_URLS_MAX and urls[0] == "https://a.example/0"
+        urls, complete = scan_linked_urls(html)
+        assert len(urls) == LINKED_URLS_MAX and urls[0]["url"] == "https://a.example/0"
+        assert complete is False
+        assert scan_linked_urls('<a href="https://a.example/">a</a>')[1] is True
+
+    def test_links_ahead_of_an_image_cannot_push_it_off_the_list(self):
+        # A stranger's mail can pad itself with links to hide a tracking image.
+        html = ("".join(f'<a href="https://x.example/{n}">l</a>' for n in range(LINKED_URLS_MAX))
+                + '<img src="https://beacon.example/p.gif">')
+        urls, complete = scan_linked_urls(html)
+        assert urls[0] == {"url": "https://beacon.example/p.gif", "kind": "loaded"}
+        assert len(urls) == LINKED_URLS_MAX and complete is False
+
+    def test_svg_image_references_are_loads_and_ping_is_listed(self):
+        html = ('<svg><image href="https://b.example/1"/><use xlink:href="https://b.example/2"/>'
+                '<feImage href="https://b.example/3"/></svg>'
+                '<a ping="https://b.example/4" href="https://b.example/5">x</a>'
+                '<a xlink:href="https://b.example/6">y</a>')
+        assert linked_urls(html) == [
+            {"url": "https://b.example/1", "kind": "loaded"},
+            {"url": "https://b.example/2", "kind": "loaded"},
+            {"url": "https://b.example/3", "kind": "loaded"},
+            {"url": "https://b.example/4", "kind": "link"},
+            {"url": "https://b.example/5", "kind": "link"},
+            {"url": "https://b.example/6", "kind": "link"},
+        ]
+
+    @pytest.mark.parametrize("html", [
+        '<div style="background:\\75 rl(https://b.example/4)">x</div>',
+        "<style>p { background: u\\72l(https://b.example/5) }</style>",
+    ])
+    def test_escaped_css_marks_the_list_incomplete(self, html):
+        assert scan_linked_urls(html)[1] is False
 
     def test_a_long_address_is_cut(self):
         url = "https://a.example/" + "x" * 5000

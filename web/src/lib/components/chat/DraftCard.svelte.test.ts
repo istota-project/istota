@@ -593,6 +593,22 @@ describe('an HTML draft with its readable text', () => {
     expect(container.querySelector('.draft-urls')?.textContent).toContain('None.');
   });
 
+  it('says the list may be incomplete only when the server says so', () => {
+    const urls = [{ url: 'https://a.example/', kind: 'link' as const }];
+    const cut = mount(
+      draft({ html: true, body: '<p>Hi</p>', text: 'Hi', urls, urls_complete: false }),
+    );
+    expect(cut.container.querySelector('.draft-urls')?.textContent).toContain(
+      'This list may be incomplete',
+    );
+    const whole = mount(
+      draft({ html: true, body: '<p>Hi</p>', text: 'Hi', urls, urls_complete: true }),
+    );
+    expect(whole.container.querySelector('.draft-urls')?.textContent).not.toContain(
+      'may be incomplete',
+    );
+  });
+
   it('keeps the chat card as it was: an HTML draft without text shows its source', () => {
     const { container } = mount(draft({ html: true, body: html }));
     expect(container.querySelector('.draft-body')?.textContent).toBe(html);

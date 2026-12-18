@@ -1865,7 +1865,7 @@ def _draft_link_view(link) -> dict | None:
     """
     from istota import db
     from istota.mail import drafts as outbound_drafts
-    from istota.mail.draft_answers import linked_urls, review_digest
+    from istota.mail.draft_answers import review_digest, scan_linked_urls
     from istota.skills.email import plain_part
     from istota.webui import secret_links
 
@@ -1879,6 +1879,7 @@ def _draft_link_view(link) -> dict | None:
             return None
     if draft is None or draft.user_id != link.user_id:
         return None
+    urls, urls_complete = scan_linked_urls(draft.body) if draft.html else ([], True)
     if draft.from_line:
         sender = draft.from_line
     else:
@@ -1893,7 +1894,7 @@ def _draft_link_view(link) -> dict | None:
         # digest covers. The text and the addresses are reading aids beside it.
         "body": draft.body, "html": draft.html,
         "text": plain_part(draft.body, content_type="html") if draft.html else None,
-        "urls": linked_urls(draft.body) if draft.html else [],
+        "urls": urls, "urls_complete": urls_complete,
         "attachments": [PurePosixPath(path).name for path in draft.attachments],
         "digest": review_digest(draft),
         "expires": secret_links.local_clock(
@@ -2619,7 +2620,7 @@ def _draft_review_lookup(token: object) -> dict | None:
 def _draft_review_payload(view: dict) -> dict:
     """The held draft as the page shows it. Raw values: the page renders text nodes."""
     keys = ("from", "to", "cc", "bcc", "subject", "hold_reason", "html", "body", "text", "urls",
-            "attachments", "digest")
+            "urls_complete", "attachments", "digest")
     return {key: view[key] for key in keys}
 
 

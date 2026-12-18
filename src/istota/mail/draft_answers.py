@@ -69,7 +69,11 @@ URL_LOADED, URL_LINK, URL_FORM = "loaded", "link", "form"
 # Attributes whose value is one address, by what a mail client does with it.
 # `href` is a click everywhere but on `<link>`, which is fetched.
 _LOADED_ATTRIBUTES = frozenset({"src", "poster", "background", "data", "lowsrc", "dynsrc"})
-_LINK_ATTRIBUTES = frozenset({"href", "cite", "longdesc"})
+_LINK_ATTRIBUTES = frozenset({"href", "xlink:href", "cite", "longdesc", "ping"})
+# Tags whose `href` is fetched rather than clicked: `<link>`, and SVG's image
+# references (HTMLParser lowercases `feImage`).
+_LOADED_HREF_TAGS = frozenset({"link", "image", "use", "feimage"})
+_KIND_ORDER = {"loaded": 0, "form": 1, "link": 2}
 _FORM_ATTRIBUTES = frozenset({"action", "formaction"})
 _CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)""", re.I)
 _CSS_IMPORT = re.compile(r"""@import\s+(?:"([^"]*)"|'([^']*)')""", re.I)
@@ -87,6 +91,9 @@ class _UrlCollector(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.found: list[tuple[str, str]] = []
+        # CSS can spell `url(` with escapes (`\75 rl(`) the pattern below does
+        # not decode, so a backslash in CSS means the list may miss an address.
+        self.css_escaped = False
         self._in_style = False
 
     def handle_starttag(self, tag, attrs):
@@ -95,7 +102,7 @@ class _UrlCollector(HTMLParser):
         for name, value in attrs:
             if value is None:
                 continue
-            if name == "href" and tag == "link":
+            if name in ("href", "xlink:href") and tag in _LOADED_HREF_TAGS:
                 self.found.append((value, URL_LOADED))
             elif name in _LOADED_ATTRIBUTES:
                 self.found.append((value, URL_LOADED))
@@ -128,32 +135,45 @@ class _UrlCollector(HTMLParser):
             self._css(data)
 
     def _css(self, text: str) -> None:
+        if "\\" in text:
+            self.css_escaped = True
         for pattern in (_CSS_URL, _CSS_IMPORT):
             for groups in pattern.findall(text):
                 self.found.append((next((g for g in groups if g), ""), URL_LOADED))
 
 
-def linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> list[dict[str, str]]:
-    """Every address an HTML mail loads or links to, as ``{"url", "kind"}``, in order.
+def scan_linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> tuple[list[dict[str, str]], bool]:
+    """Every address an HTML mail loads or links to, and whether the list is complete.
 
     Attributes (``src``, ``srcset``, ``poster``, ``background`` and the rest
-    of `_LOADED_ATTRIBUTES`, ``href`` with ``<link>``'s fetched, a form's
-    ``action``), a meta refresh, and ``url()`` and ``@import`` in a ``style``
-    attribute or a ``<style>`` block. ``kind`` is `URL_LOADED`, `URL_LINK` or
-    `URL_FORM`; an address found as several kinds is listed once, where it was
-    first found, as loaded if it is ever loaded, since a load is what can tell
-    the sender the mail was opened. A value that is only a ``#fragment`` is
-    left out, and so are ``data:`` and ``cid:``, which are inside the mail
+    of `_LOADED_ATTRIBUTES`, ``href`` on ``<link>`` and SVG's ``<image>``,
+    ``<use>`` and ``<feImage>`` as loaded, a form's ``action``), a meta
+    refresh, and ``url()`` and ``@import`` in a ``style`` attribute or a
+    ``<style>`` block. Each entry is ``{"url", "kind"}``, ``kind`` being
+    `URL_LOADED`, `URL_FORM` or `URL_LINK`. An address found as several kinds
+    is listed once, as loaded if it is ever loaded, since a load is what can
+    tell the sender the mail was opened. A value that is only a ``#fragment``
+    is left out, and so are ``data:`` and ``cid:``, which are inside the mail
     rather than somewhere it reaches. Each address is kept as written, cut at
-    `LINKED_URL_CHARS`; at most ``limit`` are returned.
+    `LINKED_URL_CHARS`.
+
+    The list is ordered loaded, then form, then link, document order within
+    each, and cut at ``limit`` only after that, so links placed ahead of an
+    image cannot push the image off the list. It is incomplete when the cut
+    dropped anything, the HTML could not be read to the end, or the CSS holds
+    an escape the ``url(`` pattern does not decode.
     """
     collector = _UrlCollector()
+    complete = True
     try:
         collector.feed(html)
         collector.close()
     except Exception:
         # What was read before the failure is still listed.
         logger.warning("linked_urls: the HTML could not be read to the end")
+        complete = False
+    if collector.css_escaped:
+        complete = False
     found: dict[str, str] = {}
     for raw, kind in collector.found:
         url = raw.strip()
@@ -165,10 +185,16 @@ def linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> list[dict[str, st
             if kind == URL_LOADED:
                 found[url] = URL_LOADED
             continue
-        if len(found) >= limit:
-            continue
         found[url] = kind
-    return [{"url": url, "kind": kind} for url, kind in found.items()]
+    ordered = sorted(found.items(), key=lambda item: _KIND_ORDER[item[1]])
+    if len(ordered) > limit:
+        complete = False
+    return [{"url": url, "kind": kind} for url, kind in ordered[:limit]], complete
+
+
+def linked_urls(html: str, *, limit: int = LINKED_URLS_MAX) -> list[dict[str, str]]:
+    """`scan_linked_urls`'s list alone."""
+    return scan_linked_urls(html, limit=limit)[0]
 
 
 #: How much of a subject a notice line shows.

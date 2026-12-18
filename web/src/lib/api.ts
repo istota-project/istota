@@ -5211,6 +5211,8 @@ export interface OutboundDraft {
   text?: string | null;
   /** Every address an HTML draft loads or links to, beside `text`. */
   urls?: DraftUrl[];
+  /** False when `urls` may be missing an address: cut at its cap, or CSS it could not read. */
+  urls_complete?: boolean;
   to?: string[];
   cc?: string[];
   bcc?: string[];

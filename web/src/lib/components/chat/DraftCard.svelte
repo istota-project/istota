@@ -372,6 +372,12 @@
           {:else}
             <p class="caption">None.</p>
           {/if}
+          {#if draft.urls_complete === false}
+            <p class="caption">
+              This list may be incomplete. The HTML source below holds every address the email
+              reaches.
+            </p>
+          {/if}
         </div>
         <Disclosure summary="HTML source">
           <div class="draft-body draft-source mono">{body}</div>
