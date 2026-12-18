@@ -462,6 +462,36 @@ class TestMain:
         assert pointer in run.envelope.get("error", ""), run.envelope
 
     @pytest.mark.parametrize("argv", [
+        ["gmail", "users", "watch", "--params", '{"userId": "me"}',
+         "--json", '{"topicName": "projects/elsewhere/topics/inbox"}'],
+        ["gmail", "users", "stop", "--params", '{"userId": "me"}'],
+        ["gmail:v1", "users", "watch", "--params", '{"userId": "me"}'],
+        ["--dry-run", "gmail", "users", "watch"],
+        ["gmail", "users", "--dry-run", "stop"],
+        ["gmail", "users.watch", "--params", '{"userId": "me"}'],
+        ["gmail", "users.stop", "--params", '{"userId": "me"}'],
+    ])
+    def test_gmail_push_notifications_are_refused(self, mount, monkeypatch, argv):
+        """#1328: `users watch` sends the mailbox's change stream (the address
+        and a history id per change) to a Pub/Sub topic the caller names, and
+        `users stop` ends whichever watch is registered. Neither sends mail,
+        so the send refusal did not cover them."""
+        monkeypatch.setattr(os, "execvp", lambda *a: pytest.fail("gws must not run"))
+        monkeypatch.chdir(mount)
+
+        run = run_skill_main(main, argv)
+
+        assert run.exit_code == 1, run.stdout
+        assert run.envelope.get("reason") == "gws_argument_refused", run.envelope
+        error = run.envelope.get("error", "")
+        assert "push notifications" in error, run.envelope
+        assert "istota-skill email" not in error, run.envelope
+
+    @pytest.mark.parametrize("argv", [
+        ["gmail", "users", "history", "list", "--params", '{"userId": "me", "startHistoryId": "1"}'],
+        ["gmail", "users", "getProfile", "--params", '{"userId": "me"}'],
+        # `.watch` is a top-level domain, so the push refusal matches exact tokens.
+        ["gmail", "+triage", "--query", "from:news@brand.watch"],
         ["gmail", "users", "messages", "list", "--params", '{"userId": "me", "q": "is:unread"}'],
         ["gmail", "users.messages", "list", "--query", "is:unread"],
         ["gmail", "+triage"],

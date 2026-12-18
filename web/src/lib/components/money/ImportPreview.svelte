@@ -6,6 +6,7 @@
     EmptyState,
     SignedValue,
     StatTile,
+    Timestamp,
     ToggleGroup,
   } from '@minot/ui';
   import type { ImportPreview, PreviewRow } from '$lib/money/api';
@@ -88,19 +89,13 @@
     if (cls.tags.length > 0) parts.push(cls.tags.map((t) => `#${t}`).join(' '));
     return parts.join(' · ');
   }
-
-  function formatDate(iso: string): string {
-    const d = new Date(`${iso}T00:00:00`);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  }
 </script>
 
 <div class="vstack import-preview">
   {#if preview.previously_imported_at}
     <Alert appearance="inline" variant="info">
-      This file was imported on {formatDate(preview.previously_imported_at.slice(0, 10))}. Importing
-      it again stores nothing that is already stored.
+      This file was imported on <Timestamp value={preview.previously_imported_at} />. Importing it
+      again stores nothing that is already stored.
     </Alert>
   {/if}
 

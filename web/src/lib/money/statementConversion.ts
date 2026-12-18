@@ -1,3 +1,5 @@
+import { formatDate, type DateFormatOptions } from '@minot/ui/dateFormat';
+
 import type {
   Conversion,
   ConversionChecks,
@@ -49,24 +51,17 @@ export function methodLabel(conversion: Conversion): string {
   }
 }
 
-function shortDate(iso: string, withYear: boolean): string {
-  const d = new Date(`${iso}T00:00:00`);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    ...(withYear ? { year: 'numeric' } : {}),
-  });
-}
+const DAY: DateFormatOptions = { month: 'short', day: 'numeric' };
+const DAY_AND_YEAR: DateFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' };
 
 /** The rows' date range, the year once when both ends share it. */
 export function periodLabel(checks: ConversionChecks): string {
   const first = checks.first_date;
   const last = checks.last_date;
   if (!first || !last) return '—';
-  if (first === last) return shortDate(first, true);
+  if (first === last) return formatDate(first, DAY_AND_YEAR);
   const sameYear = first.slice(0, 4) === last.slice(0, 4);
-  return `${shortDate(first, !sameYear)} – ${shortDate(last, true)}`;
+  return `${formatDate(first, sameYear ? DAY : DAY_AND_YEAR)} – ${formatDate(last, DAY_AND_YEAR)}`;
 }
 
 /** The checks that came back clean, as lines; a failed one is an alert instead. */

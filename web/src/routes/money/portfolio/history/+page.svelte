@@ -42,6 +42,7 @@
     SignedValue,
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
+  import { formatDate, formatDateTime } from '@minot/ui/dateFormat';
   import { portfolioGroupBy, type PortfolioGroupBy } from '$lib/money/stores/portfolio';
 
   Chart.register(
@@ -178,7 +179,7 @@
     };
 
     if (symbol) {
-      const labels = symbolPoints.map((p) => p.exported_at.slice(0, 10));
+      const labels = symbolPoints.map((p) => formatDate(p.exported_at));
       const colors = seriesColors([symbol]);
       chart = new Chart(chartCanvas, {
         type: 'line',
@@ -205,7 +206,7 @@
       return;
     }
 
-    const labels = series.map((p) => p.exported_at.slice(0, 10));
+    const labels = series.map((p) => formatDate(p.exported_at));
     if (groupBy === 'total') {
       chart = new Chart(chartCanvas, {
         type: 'line',
@@ -324,10 +325,13 @@
     ];
   }
 
+  const exportedStamp = (iso: string) =>
+    formatDateTime(iso, { dateStyle: 'medium', timeStyle: 'short' });
+
   const confirmMessage = $derived.by(() => {
     const snap = snapshots.find((s) => s.id === confirmDeleteId.target);
     if (!snap) return '';
-    return `Are you sure you want to delete the snapshot from ${snap.exported_at.slice(0, 10)} (${snap.position_count} positions)? This permanently removes it and its positions.`;
+    return `Are you sure you want to delete the snapshot from ${formatDate(snap.exported_at)} (${snap.position_count} positions)? This permanently removes it and its positions.`;
   });
 
   const diffEmpty = $derived.by(() => {
@@ -341,7 +345,7 @@
     if (!diff) return '';
     const stamp = (id: number) => {
       const snap = snapshots.find((s) => s.id === id);
-      return snap ? snap.exported_at.slice(0, 16).replace('T', ' ') : `#${id}`;
+      return snap ? exportedStamp(snap.exported_at) : `#${id}`;
     };
     return `${stamp(diff.older_id)} → ${stamp(diff.newer_id)}`;
   });
@@ -386,7 +390,7 @@
       {#each snapshots as snapshot (snapshot.id)}
         <div class="record-row">
           <span class="col-date">
-            {snapshot.exported_at.slice(0, 16).replace('T', ' ')}
+            {exportedStamp(snapshot.exported_at)}
             {#if snapshot.exported_at_estimated}
               <Badge variant="warn">est.</Badge>
             {/if}
@@ -552,10 +556,13 @@
     padding: 0 var(--space-3) var(--space-1);
   }
 
+  /* "Dec 31, 2026, 11:59 PM" and the rare "est." badge, which wraps under the
+     stamp rather than overflowing onto the count beside it. */
   .col-date {
-    width: 12rem;
+    width: 13rem;
     flex-shrink: 0;
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: baseline;
     gap: var(--space-2);
   }
@@ -674,9 +681,6 @@
     .col-date {
       flex: 1;
       min-width: 0;
-      /* Date and time fit; the rare "est." badge wraps under them rather than
-         overflowing a fixed-width column onto the count beside it. */
-      flex-wrap: wrap;
     }
 
     .col-positions {

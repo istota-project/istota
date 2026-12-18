@@ -9,9 +9,11 @@
     KebabMenu,
     Select,
     SignedValue,
+    Timestamp,
     ToggleGroup,
     type KebabItem,
   } from '@minot/ui';
+  import type { DateFormatOptions } from '@minot/ui/dateFormat';
   import { MessageSquareText } from '@lucide/svelte';
   import type { DuplicateDecision, ImportedTransaction, Tag } from '$lib/money/api';
   import { tagColor } from '$lib/money/categories';
@@ -196,18 +198,13 @@
     return n > 0 ? String(n) : '';
   }
 
-  const thisYear = new Date().getFullYear();
+  const thisYear = String(new Date().getFullYear());
 
   /** `Nov 20`, with the year only when it is not this one, as Monarch writes a date. */
-  function shortDate(iso: string): string {
-    const [y, m, d] = iso.split('-').map(Number);
-    if (!y || !m || !d) return iso;
-    const date = new Date(y, m - 1, d);
-    return date.toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      ...(y === thisYear ? {} : { year: 'numeric' }),
-    });
+  function dateOptions(iso: string): DateFormatOptions {
+    return iso.slice(0, 4) === thisYear
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' };
   }
 
   /** The cleaned name when a rule or the classifier gave one, as Monarch shows a merchant. */
@@ -298,7 +295,9 @@
                     />
                   {/if}
                 </td>
-                <td class="col-date" title={row.date}>{shortDate(row.date)}</td>
+                <td class="col-date" title={row.date}
+                  ><Timestamp value={row.date} options={dateOptions(row.date)} title={false} /></td
+                >
                 <td class="col-merchant cell-wrap">
                   <span class="merchant-line">
                     <span class="merchant">{merchant(row)}</span>

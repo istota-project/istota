@@ -155,6 +155,8 @@ A user who connected Gmail also has a Gmail account in the [email skill](email.m
 
 `gws` does not send Gmail. `gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send` and `users drafts send` are refused before `gws` runs (`gws_argument_refused`), and the refusal names the email command to use instead. Mail sent through `gws` never met the approval gate, which is why the path was removed rather than kept beside the new one. Reading Gmail, labels and creating a draft the user sends from Gmail themselves still work through `gws`.
 
+`gmail users watch` and `users stop` are refused the same way. Watch sends the mailbox's address and a change id on every change to a Pub/Sub topic the caller names, which can be one in somebody else's Google Cloud project.
+
 Sending from Gmail needs Gmail at read and write, which is `gmail.modify` in `scopes`. The default ceiling holds `gmail.readonly` only, so the operator has to add it, as before.
 
 A scheduled job can answer mail that arrives in Gmail: its precheck runs `email watch --account gmail` and its prompt runs only when there is something new (see [watching a connected account](email.md#watching-a-connected-account)). Such a job usually runs as a correspondent, without the Google Workspace skill, and its Gmail token is asked of Google for Gmail alone.
@@ -169,7 +171,7 @@ A scheduled job can answer mail that arrives in Gmail: its precheck runs `email 
 - The access token is routed through the credential proxy (`GOOGLE_WORKSPACE_CLI_TOKEN` is stripped from the subprocess env and injected server-side)
 - Each call runs `gws` with a fresh, private config directory created outside the sandbox and removed after the call, so Google's API descriptions are fetched per call rather than cached where a task could plant one that sends the token elsewhere
 - `--sanitize` and the `modelarmor` service are refused (`gws_argument_refused`): Model Armor builds its host from an unvalidated location, which could send the token to another server
-- Every Gmail send verb is refused (`gws_argument_refused`), so all Gmail goes out through the email skill and its approval gate. Gmail settings verbs that could forward mail need scopes Istota never requests
+- Every Gmail send verb is refused (`gws_argument_refused`), so all Gmail goes out through the email skill and its approval gate. So are `users watch` and `users stop`, which would send the mailbox's change notices to a topic the caller names. Gmail settings verbs that could forward mail need scopes Istota never requests
 - Network isolation allowlists specific Google API hosts (googleapis.com subdomains) when the user's Google credentials are present (authorized via the credential set, decoupled from prompt-time skill selection)
 - Users can only access their own Google account data
 - The skill sends data to Google, so a scheduled job with limited network access needs a `skill:google_workspace` approval on its Network access card before it can use it (see [egress](../architecture/egress.md)). The same approval is needed before such a job can reach Gmail through the email skill

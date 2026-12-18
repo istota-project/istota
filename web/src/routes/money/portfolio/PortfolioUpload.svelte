@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import { Button, FileDropZone, Modal } from '@minot/ui';
   import { notifyError, notifyInfo, notifySuccess } from '@minot/ui/stores/notices';
+  import { formatDate } from '@minot/ui/dateFormat';
   import { ApiError, importPortfolioFile, type PortfolioImportResult } from '$lib/money/api';
 
   interface Props {
@@ -111,7 +112,7 @@
   {#if collision}
     <p class="collision-text">
       Snapshot #{collision.existing.id} was exported on
-      {collision.existing.exported_at.slice(0, 10)} with different content. Replace it with this file,
+      {formatDate(collision.existing.exported_at)} with different content. Replace it with this file,
       or keep both?
     </p>
   {/if}

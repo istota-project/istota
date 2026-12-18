@@ -12,6 +12,7 @@
     LoadState,
     Select,
   } from '@minot/ui';
+  import { localDateISO } from '@minot/ui/dateFormat';
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
     ApiError,
@@ -83,12 +84,6 @@
 
   onMount(load);
 
-  function localToday(): string {
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  }
-
   /** The server writes its messages lowercase-first, to be joined; shown alone, they start a sentence. */
   function sentence(message: string): string {
     return message.charAt(0).toUpperCase() + message.slice(1);
@@ -96,7 +91,7 @@
 
   // ----- the check (a dry run) -----
 
-  let cutover = $state(localToday());
+  let cutover = $state(localDateISO());
   let household = $state('');
   let checking = $state(false);
   let plan = $state<SwitchPlan | null>(null);
@@ -546,7 +541,7 @@
           <Input
             type="date"
             bind:value={cutover}
-            max={localToday()}
+            max={localDateISO()}
             invalid={!!cutoverError}
             onchange={check}
           />

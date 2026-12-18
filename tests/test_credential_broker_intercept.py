@@ -1,10 +1,13 @@
 """Real TLS through CONNECT, an independent upstream CA, and live grants."""
 import base64
+import logging
+import logging.handlers
 import os
 import socket
 import ssl
 import threading
 import tempfile
+import time
 from pathlib import Path
 from contextlib import contextmanager, nullcontext
 
@@ -137,6 +140,35 @@ def broker(tmp_path, monkeypatch, request, broker_responder, broker_scheme):
     socket_dir.cleanup()
 
 
+@pytest.fixture
+def broker_log(caplog, monkeypatch):
+    """The broker's log lines, read once the proxy has finished a tunnel.
+
+    The audit line is written on the proxy's thread after the last response
+    byte, so a client holding its response can be ahead of it (ISSUE-1330).
+    The handler sits on the broker's own logger, so propagation and an
+    ancestor's handlers do not decide what is counted.
+    """
+    finished = threading.Semaphore(0)
+    serve = intercept.intercept
+    def counted(*args, **kwargs):
+        try:
+            serve(*args, **kwargs)
+        finally:
+            finished.release()
+    monkeypatch.setattr(intercept, "intercept", counted)
+    caplog.set_level(logging.INFO, logger=intercept.logger.name)
+    monkeypatch.setattr(intercept.logger, "disabled", False)
+    handler = logging.handlers.BufferingHandler(capacity=10_000)
+    intercept.logger.addHandler(handler)
+    def lines(tunnels=1):
+        for _ in range(tunnels):
+            assert finished.acquire(timeout=5), "the proxy did not finish the tunnel"
+        return [record.getMessage() for record in handler.buffer]
+    yield lines
+    intercept.logger.removeHandler(handler)
+
+
 @contextmanager
 def connect(broker, *, sni="localhost"):
     _, _, authority, upstream_ca, proxy, host, _ = broker
@@ -179,8 +211,14 @@ def exchange(tls, host, *, method=b"GET", header=b"authorization", value=PLACEHO
             raise AssertionError("proxy closed before response")
 
 
-def test_substitution_scrub_and_keepalive(broker, caplog):
-    caplog.set_level("INFO", logger="istota.credentials.broker")
+@pytest.mark.parametrize("audit_delay", [0, 0.3])
+def test_substitution_scrub_and_keepalive(broker, broker_log, monkeypatch, audit_delay):
+    # The delay stands in for a proxy thread descheduled on a loaded worker.
+    audit = intercept._audit
+    def late_audit(*args):
+        time.sleep(audit_delay)
+        audit(*args)
+    monkeypatch.setattr(intercept, "_audit", late_audit)
     with connect(broker) as tls:
         for _ in range(2):
             response, body = exchange(tls, broker[5], value=b"Bearer " + PLACEHOLDER)
@@ -190,8 +228,9 @@ def test_substitution_scrub_and_keepalive(broker, caplog):
             assert PLACEHOLDER in body
     assert len(broker[6]) == 2
     assert dict(broker[6][0][0].headers)[b"authorization"] == b"Bearer " + VALUE
-    assert VALUE.decode() not in caplog.text
-    assert caplog.text.count("credential_substituted") == 2
+    lines = broker_log()
+    assert not any(VALUE.decode() in line for line in lines)
+    assert sum(line.startswith("credential_substituted") for line in lines) == 2
 
 
 def test_basic_decode_and_live_revocation(broker):
@@ -452,14 +491,14 @@ def test_expect_continue_does_not_deadlock_upload(broker):
     assert broker[6][0][1] == b"body"
 
 
-def test_substitution_is_audited_when_upstream_disconnects(broker, caplog):
-    caplog.set_level("INFO", logger="istota.credentials.broker")
+def test_substitution_is_audited_when_upstream_disconnects(broker, broker_log):
     with connect(broker) as tls:
         response, _ = exchange(tls, broker[5], target=b"/disconnect")
     assert response.status_code == 502
-    assert caplog.text.count("credential_substituted") == 1
-    assert "status=502" in caplog.text
-    assert VALUE.decode() not in caplog.text
+    audited = [line for line in broker_log() if line.startswith("credential_substituted")]
+    assert len(audited) == 1
+    assert "status=502" in audited[0]
+    assert not any(VALUE.decode() in line for line in broker_log(tunnels=0))
 
 
 @pytest.mark.parametrize("broker", ["127.0.0.1"], indirect=True)
