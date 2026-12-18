@@ -88,6 +88,9 @@ describe('the service worker router — what it leaves alone', () => {
       expect(route(`${base}${path}`, { mode: 'navigate' })).toBe('passthrough');
     }
     expect(route(`${base}/auth/reset`, { mode: 'navigate' })).toBe('passthrough');
+    // The emailed set-password link's address carries its token.
+    expect(route(`${base}/auth/set-password?token=abc`, { mode: 'navigate' })).toBe('passthrough');
+    expect(route(`${base}/public/api/set-password?token=abc`)).toBe('passthrough');
     expect(route(`${base}/public/api/sign-in`, { method: 'POST' })).toBe('passthrough');
   });
 });
@@ -131,6 +134,7 @@ describe('what the worker precaches', () => {
       `${base}/login`,
       `${base}/auth/sign-in-code`,
       `${base}/auth/reset`,
+      `${base}/auth/set-password`,
     ];
     for (const url of prerendered.filter((u) => !signedOut.includes(u))) {
       expect(PRECACHE_URLS).toContain(url);

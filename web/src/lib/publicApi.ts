@@ -110,7 +110,7 @@ export interface PublicContext {
 }
 
 /** The pages whose context hands out CSRF tokens. */
-export type SignInPage = 'login' | 'sign-in-code' | 'reset';
+export type SignInPage = 'login' | 'sign-in-code' | 'reset' | 'set-password';
 
 /** What a page heads with: `ok` with the bot's name and mark, and the context above. */
 export function getPublicContext(signInPage?: SignInPage): Promise<PublicAnswer & PublicContext> {
@@ -151,6 +151,45 @@ export function enterSignInCode(code: string, csrf: string): Promise<PublicAnswe
 /** Always `sent` for a form that reached the server: nothing says whether the address exists. */
 export function requestPasswordReset(email: string, csrf: string): Promise<PublicAnswer> {
   return publicPost<object>('/reset', { email }, csrf);
+}
+
+// ---- The emailed set-password link -------------------------------------------
+
+/**
+ * `pending` with the link's `purpose` (`enrol` for a new account, `reset`),
+ * else one `dead` for every link that cannot set a password, `method_off`,
+ * and the convention's own states. Writes nothing; the page's token comes
+ * from the context.
+ */
+export interface SetPasswordLink {
+  purpose?: 'enrol' | 'reset';
+}
+
+export function getSetPasswordLink(token: string): Promise<PublicAnswer & SetPasswordLink> {
+  return publicGet<SetPasswordLink>('/set-password', { token });
+}
+
+/**
+ * `redirect` with the server's landing, which the page navigates to;
+ * `mismatch`, and `weak` with the password policy's own `message`, both of
+ * which leave the link live; `dead`; `method_off`; the convention's own states.
+ */
+export interface SetPasswordResult {
+  redirect?: string;
+  message?: string;
+}
+
+export function setPassword(
+  token: string,
+  password: string,
+  confirmPassword: string,
+  csrf: string,
+): Promise<PublicAnswer & SetPasswordResult> {
+  return publicPost<SetPasswordResult>(
+    '/set-password',
+    { token, password, confirm_password: confirmPassword },
+    csrf,
+  );
 }
 
 // ---- A secret link's address -------------------------------------------------

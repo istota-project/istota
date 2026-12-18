@@ -40,9 +40,9 @@ describe('the signed-out pages', () => {
     expect(isPublicPage('/istota/auth/error', '/istota')).toBe(true);
     expect(isPublicPage('/istota/auth/reset', '/istota')).toBe(true);
     expect(isPublicPage('/istota/auth/sign-in-code', '/istota')).toBe(true);
+    expect(isPublicPage('/istota/auth/set-password', '/istota')).toBe(true);
     expect(isPublicPage('/istota/google/connect', '/istota')).toBe(false);
     expect(isPublicPage('/istota/google/callback', '/istota')).toBe(false);
-    expect(isPublicPage('/istota/auth/set-password', '/istota')).toBe(false);
     expect(isPublicPage('/istota/auth/local', '/istota')).toBe(false);
   });
 

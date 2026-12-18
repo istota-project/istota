@@ -7854,6 +7854,7 @@ const MOCK_SIGN_IN_PAGES: Record<string, Record<string, unknown>> = {
   login: { csrf: 'mock-csrf', code_csrf: 'mock-code-csrf', next: null },
   'sign-in-code': { csrf: 'mock-csrf' },
   reset: { csrf: 'mock-csrf' },
+  'set-password': { csrf: 'mock-csrf' },
 };
 
 const publicContextHandler: MockHandler = ({ url, method }) => {
@@ -7898,6 +7899,47 @@ const signInHandler: MockHandler = ({ url, method, body }) => {
   }
   if (url === '/istota/public/api/reset') return { state: 'sent', ...common };
   return undefined;
+};
+
+// The emailed set-password link (`/istota/auth/set-password?token=`):
+// `mock-enrol` sets a first password and `mock-reset` resets one; any other
+// token, or one already used, is dead. Two different passwords are a
+// mismatch and one under 8 characters is refused by the policy.
+const MOCK_SET_PASSWORD_LINKS: Record<string, 'enrol' | 'reset'> = {
+  'mock-enrol': 'enrol',
+  'mock-reset': 'reset',
+};
+const mockSetPasswordSpent = new Set<string>();
+
+const setPasswordHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/set-password')) return undefined;
+  const common = { bot_name: 'Istota' };
+  if (method === 'GET') {
+    const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+    const purpose = MOCK_SET_PASSWORD_LINKS[token];
+    if (!purpose || mockSetPasswordSpent.has(token)) {
+      return { __status: 400, state: 'dead', ...common };
+    }
+    return { state: 'pending', ...common, purpose };
+  }
+  if (method !== 'POST') return undefined;
+  const fields = (body ?? {}) as Record<string, string>;
+  if (!MOCK_SET_PASSWORD_LINKS[fields.token] || mockSetPasswordSpent.has(fields.token)) {
+    return { __status: 400, state: 'dead', ...common };
+  }
+  if (fields.password !== fields.confirm_password) {
+    return { __status: 400, state: 'mismatch', ...common };
+  }
+  if ((fields.password ?? '').length < 8) {
+    return {
+      __status: 400,
+      state: 'weak',
+      ...common,
+      message: 'Password must be at least 8 characters',
+    };
+  }
+  mockSetPasswordSpent.add(fields.token);
+  return { state: 'redirect', ...common, redirect: '/istota/' };
 };
 
 const credentialLinkHandler: MockHandler = ({ url, method, body }) => {
@@ -10411,6 +10453,7 @@ const handlers: MockHandler[] = [
   googleLinkHandler,
   publicContextHandler,
   signInHandler,
+  setPasswordHandler,
   workspaceHandler,
   searchHandler,
   ({ url, method, body }) => mockWalletRoutes(url, method, body),

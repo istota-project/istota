@@ -21,6 +21,7 @@ export const PUBLIC_PAGES = [
   '/login',
   '/auth/sign-in-code',
   '/auth/reset',
+  '/auth/set-password',
 ] as const;
 
 const SETUP_PAGE = '/setup';
