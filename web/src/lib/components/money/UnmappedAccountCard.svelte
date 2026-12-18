@@ -10,6 +10,7 @@
     Input,
     Select,
   } from '@minot/ui';
+  import { formatDate } from '@minot/ui/dateFormat';
   import { notifySuccess } from '@minot/ui/stores/notices';
   import { createImportAccount, type ImportAccount, type UnmappedAccount } from '$lib/money/api';
   import { fieldError } from '$lib/money/categories';
@@ -113,15 +114,11 @@
     await onMapped();
   }
 
-  function formatDate(iso: string): string {
-    const d = new Date(`${iso}T00:00:00`);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  }
+  const SPAN_DATE = { month: 'short', day: 'numeric' } as const;
 
   const title = $derived(name || account.source_account);
   const description = $derived(
-    `${account.rows} ${account.rows === 1 ? 'row' : 'rows'}, ${formatDate(account.first_date)} to ${formatDate(account.last_date)}`,
+    `${account.rows} ${account.rows === 1 ? 'row' : 'rows'}, ${formatDate(account.first_date, SPAN_DATE)} to ${formatDate(account.last_date, SPAN_DATE)}`,
   );
   const lookalikes = $derived(
     sameAccountElsewhere(account, source, importAccounts, household).slice(0, 2),

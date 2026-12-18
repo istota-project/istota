@@ -65,6 +65,8 @@ describe('ImportPreview', () => {
     render(ImportPreview, {
       preview: preview({ previously_imported_at: '2026-12-01T09:00:00Z' }),
     });
-    expect(screen.getByText(/This file was imported on/)).toBeTruthy();
+    const notice = screen.getByText(/This file was imported on/);
+    // The whole instant goes in, not its UTC date sliced off, so the day shown is the reader's.
+    expect(notice.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-01T09:00:00Z');
   });
 });

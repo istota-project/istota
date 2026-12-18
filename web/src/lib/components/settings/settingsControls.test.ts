@@ -38,19 +38,32 @@ const SURFACE_DIRS = [
 ];
 
 const SURFACE_FILES = [
+  'lib/components/money/BracketEditor.svelte',
   'lib/components/money/CategoriesCard.svelte',
+  'lib/components/money/CategoryConversionTable.svelte',
   'lib/components/money/CategoryForm.svelte',
   'lib/components/money/CategoryImportDialog.svelte',
-  'lib/components/money/MonarchProfilesCard.svelte',
+  'lib/components/money/ClientForm.svelte',
+  'lib/components/money/EntityForm.svelte',
+  'lib/components/money/ImportAccountsCard.svelte',
+  'lib/components/money/ImportLayoutsCard.svelte',
+  'lib/components/money/LedgerDetail.svelte',
+  'lib/components/money/LedgerRouteForm.svelte',
+  'lib/components/money/LedgersCard.svelte',
+  'lib/components/money/MonarchCard.svelte',
+  'lib/components/money/MonarchSwitch.svelte',
   'lib/components/money/PortfolioAccountsCard.svelte',
   'lib/components/money/PortfolioClassificationsCard.svelte',
   'lib/components/money/RuleChip.svelte',
   'lib/components/money/RuleSentence.svelte',
-  'lib/components/money/TransactionRuleEditor.svelte',
-  'lib/components/money/TransactionRulesCard.svelte',
-  'lib/components/money/TransactionRuleTestCard.svelte',
-  'lib/components/money/TransactionRuleCoverageCard.svelte',
+  'lib/components/money/ServiceForm.svelte',
+  'lib/components/money/TagPicker.svelte',
   'lib/components/money/TagsCard.svelte',
+  'lib/components/money/TaxRatesCard.svelte',
+  'lib/components/money/TransactionRuleCoverageCard.svelte',
+  'lib/components/money/TransactionRuleEditor.svelte',
+  'lib/components/money/TransactionRuleTestCard.svelte',
+  'lib/components/money/TransactionRulesCard.svelte',
 ];
 
 function svelteFiles(dir: string, out: string[] = []): string[] {

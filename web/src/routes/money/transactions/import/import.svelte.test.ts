@@ -495,6 +495,18 @@ describe('a statement that needs converting', () => {
     expect(screen.getByRole('button', { name: 'Import 5 transactions' })).toBeTruthy();
   });
 
+  it('says when the same statement was imported before', async () => {
+    answerWith(
+      conversion({ method: 'layout', layout_id: 4, previously_imported_at: COMMITTED_AT }),
+    );
+    render(Page);
+    await waitFor(() => expect(getImportAccounts).toHaveBeenCalled());
+    await dropFile();
+    const notice = await screen.findByText(/This file was imported on/);
+    // The whole instant goes in, not its UTC date sliced off, so the day shown is the reader's.
+    expect(notice.querySelector('time')?.getAttribute('datetime')).toBe(COMMITTED_AT);
+  });
+
   it('pre-ticks the flip for a reversed balance and turns the totals over', async () => {
     answerWith(
       conversion({ checks: { ...conversion().checks, balance_check: 'reversed', errors: [] } }),
