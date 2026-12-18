@@ -329,7 +329,7 @@ class TestASkillPrecheckExitingOne:
         assert _job_row(config, job_id).consecutive_failures == 0
 
     def test_a_shell_precheck_keeps_its_plain_exit_one(self, config):
-        job_id = _job(config, precheck="test -s /tmp/inbox || echo empty >&2")
+        _job(config, precheck="test -s /tmp/inbox || echo empty >&2")
         precheck_id = _tick(config)[0]
         _run(config, code=1, stderr="empty")
         assert _task(config, precheck_id).status == "completed"
