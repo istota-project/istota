@@ -1260,7 +1260,7 @@ class TestGmailDrafts:
         return sends, patch.dict("istota.mail.send._BACKENDS", {"gmail_api": sends})
 
     def test_release_sends_through_the_gmail_backend(self, conn, config, google):
-        draft_id = _hold(conn, account_backend="gmail_api")
+        draft_id = _hold(conn, account_backend="gmail_api", gmail_thread_id="18c0beef01")
         sends, backend = self._capture_gmail()
         with backend, capture_sends() as smtp, \
              patch("istota.transport.email.threads.register_sent_thread") as thread:
@@ -1273,6 +1273,7 @@ class TestGmailDrafts:
         assert "ya29.release-token" not in repr(sender)
         assert sender.account_id is None and sender.email_config is None
         assert sends.mail.in_reply_to == "<parent@example.invalid>"
+        assert sends.mail.gmail_thread_id == "18c0beef01"
         assert google["minted"] == ["alice"]
         d = drafts.get(conn, draft_id)
         assert d.status == "sent" and d.sent_message_id == "<CAGstored@mail.gmail.com>"
@@ -1346,10 +1347,33 @@ class TestGmailDrafts:
         with pytest.raises(DraftError):
             _hold(conn, account_backend="smtp")
 
+    def test_hold_records_the_gmail_thread(self, conn):
+        threaded = _hold(conn, account_backend="gmail_api", gmail_thread_id="18c0beef01")
+        assert drafts.get(conn, threaded).gmail_thread_id == "18c0beef01"
+        assert drafts.get(conn, _hold(conn, account_backend="gmail_api")).gmail_thread_id is None
+
+    @pytest.mark.parametrize("overrides", [
+        {"gmail_thread_id": "18c0beef01"},
+        {"account_backend": "gmail_api", "gmail_thread_id": "../labels"},
+    ])
+    def test_a_thread_only_a_gmail_draft_can_name_is_refused(self, conn, overrides):
+        with pytest.raises(DraftError):
+            _hold(conn, **overrides)
+
     def test_the_review_digest_tells_a_gmail_draft_from_the_bot_boxs(self, conn):
         gmail = drafts.get(conn, _hold(conn, account_backend="gmail_api"))
         bot = drafts.get(conn, _hold(conn))
         assert drafts.review_digest(gmail) != drafts.review_digest(bot)
+
+    def test_the_thread_is_in_the_digest_only_when_set(self, conn):
+        plain = drafts.get(conn, _hold(conn, account_backend="gmail_api"))
+        threaded = drafts.get(conn, _hold(conn, account_backend="gmail_api",
+                                          gmail_thread_id="18c0beef01"))
+        assert drafts.review_digest(plain) != drafts.review_digest(threaded)
+        # A draft with no thread digests as it did before the column existed.
+        plain.gmail_thread_id = None
+        assert drafts.review_digest(plain) == drafts.review_digest(
+            drafts.get(conn, _hold(conn, account_backend="gmail_api")))
 
     def test_a_gmail_draft_is_never_released_through_the_bot_box(self, conn, config):
         draft_id = _hold(conn, account_backend="gmail_api")

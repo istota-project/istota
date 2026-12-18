@@ -419,10 +419,12 @@ class TestTheGmailBackend:
         [row] = _drafts(config)
         assert row["account_backend"] == "gmail_api"
         assert row["account_id"] is None
+        assert row["gmail_thread_id"] == "18c0beef01"
 
     def test_control_an_smtp_hold_names_no_backend(self, config, smtp):
         assert isinstance(_deliver(config, STRANGER), Held)
         assert _drafts(config)[0]["account_backend"] is None
+        assert _drafts(config)[0]["gmail_thread_id"] is None
 
     def test_approved_mail_sends_under_all(self, tmp_path, gmail):
         db.init_db(tmp_path / "test.db")

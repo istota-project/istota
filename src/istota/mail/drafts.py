@@ -137,6 +137,8 @@ class OutboundDraft:
     account_address: str | None = None
     # 'gmail_api' for the Gmail account (no `account_id`); None otherwise.
     account_backend: str | None = None
+    # The Gmail thread a Gmail reply or forward goes out on; None otherwise.
+    gmail_thread_id: str | None = None
 
     @property
     def from_line(self) -> str | None:
@@ -283,6 +285,7 @@ def _row(row: sqlite3.Row) -> OutboundDraft:
         account_label=row["account_label"],
         account_address=row["account_address"],
         account_backend=row["account_backend"],
+        gmail_thread_id=row["gmail_thread_id"],
     )
 
 
@@ -306,12 +309,14 @@ def hold(
     reply_to: str | None = None,
     account_id: int | None = None,
     account_backend: str | None = None,
+    gmail_thread_id: str | None = None,
 ) -> int:
     """Record a held draft and return its id.
 
     ``account_id`` is the connected mail account the draft goes out through,
     ``None`` for the bot box. :func:`release` re-checks it. ``account_backend``
-    is ``"gmail_api"`` for the Gmail account, which has no ``account_id``.
+    is ``"gmail_api"`` for the Gmail account, which has no ``account_id``;
+    ``gmail_thread_id`` is the Gmail thread such a draft is released on.
 
     Everything needed to send later is stored now. See the module docstring for
     why the threading headers in particular are snapshotted rather than
@@ -331,6 +336,12 @@ def hold(
         raise DraftError(f"unknown account backend {account_backend!r}")
     if account_backend is not None and account_id is not None:
         raise DraftError("a Gmail draft names no connected account row")
+    if gmail_thread_id is not None:
+        from istota.mail.gmail_api import GMAIL_ID
+        if account_backend != GMAIL_BACKEND:
+            raise DraftError("only a Gmail draft names a Gmail thread")
+        if not isinstance(gmail_thread_id, str) or not GMAIL_ID.fullmatch(gmail_thread_id):
+            raise DraftError("the Gmail thread id is not one Gmail gives")
 
     cursor = conn.execute(
         """
@@ -338,8 +349,9 @@ def hold(
             user_id, task_id, room_token, status,
             to_addrs, cc_addrs, bcc_addrs,
             subject, body, html, in_reply_to, "references", reply_to,
-            attachments, origin_target, hold_reason, account_id, account_backend
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            attachments, origin_target, hold_reason, account_id, account_backend,
+            gmail_thread_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (
@@ -351,6 +363,7 @@ def hold(
             in_reply_to, references, reply_to,
             json.dumps(list(attachments or [])),
             origin_target, hold_reason or "", account_id, account_backend,
+            gmail_thread_id,
         ),
     )
     return cursor.fetchone()[0]
@@ -376,6 +389,8 @@ def review_digest(draft: OutboundDraft) -> str:
     # Only when set, so the digest of every other draft is what it was.
     if draft.account_backend is not None:
         shown["account_backend"] = draft.account_backend
+    if draft.gmail_thread_id is not None:
+        shown["gmail_thread_id"] = draft.gmail_thread_id
     encoded = json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -854,6 +869,7 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             reply_to=draft.reply_to,
             in_reply_to=draft.in_reply_to,
             references=draft.references,
+            gmail_thread_id=draft.gmail_thread_id,
         )
         sent = mail_send.deliver(
             config, user_id=draft.user_id, sender=sender, mail=mail,

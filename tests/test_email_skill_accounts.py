@@ -1226,6 +1226,8 @@ class TestGmailSends:
         assert text.startswith(f"Sent #{draft_id}"), text
         assert gmail["minted"] == minted_on_the_turn + ["alice"]
         meta, message = self._upload(gmail)
+        # Filed in the original's thread, as a direct reply would be.
+        assert meta == {"threadId": "18c0beef01"}
         assert message["In-Reply-To"] == "<18c0ffee01@mail.example.org>"
         assert message["From"] == "alice@gmail.example"
         assert smtp["calls"] == []

@@ -404,6 +404,7 @@ def _check_and_hold(
             hold_reason=reason,
             account_id=sender.account_id,
             account_backend=drafts.GMAIL_BACKEND if sender.backend == "gmail_api" else None,
+            gmail_thread_id=mail.gmail_thread_id if sender.backend == "gmail_api" else None,
         )
     except drafts.DraftError as e:
         conn.rollback()

@@ -928,6 +928,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # 'gmail_api' for a draft held for the Gmail account, which has no
     # `mail_accounts` row; NULL otherwise. Strict for `account_id`'s reason.
     sqlite_util.add_columns(conn, "outbound_drafts", {"account_backend": "TEXT"})
+    # The Gmail thread a held Gmail draft is sent on; NULL otherwise. Strict
+    # for the same reason: `hold` writes it on every draft.
+    sqlite_util.add_columns(conn, "outbound_drafts", {"gmail_thread_id": "TEXT"})
     _migrate_reserved_mail_slugs(conn)
 
     # Briefing configs: real `output` delivery column (retire-legacy-briefing-
