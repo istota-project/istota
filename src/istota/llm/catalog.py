@@ -68,6 +68,8 @@ class ModelInfo:
     ``id`` is the provider's own id; ``ref`` is ``provider/id``. ``effort_map``
     maps an effort level to the value sent on the wire; ``None`` marks the level
     unsupported and a missing key means the level name is sent as it is.
+    ``adaptive_thinking`` says whether the Messages API takes
+    ``thinking: {"type": "adaptive"}`` for the model.
     """
 
     id: str
@@ -89,6 +91,7 @@ class ModelInfo:
     effort_map: Mapping[str, str | None] = field(default_factory=dict, hash=False)
     price_source: str = "unknown"
     price_tiers: tuple[PriceTier, ...] = ()
+    adaptive_thinking: bool = False
 
     # Hand-written so ``supports_vision`` and ``supports_thinking`` keep working
     # as keywords: ``dataclasses.replace`` passes its changes through here, and
@@ -114,6 +117,7 @@ class ModelInfo:
         effort_map: Mapping[str, str | None] | None = None,
         price_source: str = "unknown",
         price_tiers: Iterable[PriceTier | Mapping] = (),
+        adaptive_thinking: bool = False,
         *,
         supports_vision: bool | None = None,
         supports_thinking: bool | None = None,
@@ -145,6 +149,7 @@ class ModelInfo:
             "effort_map": dict(effort_map or {}),
             "price_source": price_source,
             "price_tiers": tuple(_as_price_tier(t) for t in price_tiers),
+            "adaptive_thinking": bool(adaptive_thinking),
         }
         for key, value in values.items():
             object.__setattr__(self, key, value)

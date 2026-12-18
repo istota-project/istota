@@ -237,6 +237,8 @@ class TestTheCliEnv:
         assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
         # Else the CLI reads `.claude/scheduled_tasks.json` in its cwd.
         assert env["CLAUDE_CODE_DISABLE_CRON"] == "1"
+        # Else a model-planted `.git/HEAD`'s branch reaches the prompt.
+        assert env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] == "1"
         assert env["MCP_TOOL_TIMEOUT"] == str(630 * 1000)
         assert env["ISTOTA_CLI_AUTH"] == "subscription"
 
@@ -478,8 +480,9 @@ class TestTheCliConfigDir:
         assert str(handle.cwd) in seeded["projects"]
 
     def test_the_harness_holds_a_stub_git_that_exits_128(self, tmp_path):
-        """The unwrapped CLI runs `git` in its cwd at start-up; the stub it
-        finds first answers "not a repository" and reads nothing."""
+        """The unwrapped CLI runs `git` at start-up when its cwd is a
+        repository; the stub it finds first answers "not a repository" and
+        reads nothing."""
         import subprocess
 
         from istota.brain._tool_harness import tool_harness

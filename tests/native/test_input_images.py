@@ -263,7 +263,9 @@ class TestCompactionKeepsTheImages:
         from istota.llm.types import ToolCallContent
 
         # A tool call, so the loop runs prepare_next_turn and continues. The
-        # reported usage is what trips should_compact against the tiny window.
+        # reported usage is what trips should_compact against the window: on
+        # the output side, since a large input over a small prompt reads as a
+        # prefix no cut can free (ISSUE-1321).
         return AssistantMessage(
             content=[
                 # Bulky narration, so the walk back from the newest reaches the
@@ -275,7 +277,7 @@ class TestCompactionKeepsTheImages:
                     arguments={"file_path": "out.txt", "content": "hi"},
                 ),
             ],
-            usage=Usage(input_tokens=5000, output_tokens=10),
+            usage=Usage(input_tokens=20, output_tokens=10_000),
             stop_reason="tool_use",
         )
 
@@ -296,11 +298,12 @@ class TestCompactionKeepsTheImages:
 
     @staticmethod
     def _brain_with_a_tiny_window():
-        # A window small enough that any turn trips `should_compact`, and a
-        # recent budget the bulky assistant turn above clears on its own while
-        # still leaving room for the pin's own ~1200 tokens.
+        # A window the bulky turn trips (threshold 9000) and that still holds
+        # that turn and a summary below it, and a recent budget the bulky
+        # assistant turn above clears on its own while still leaving room for
+        # the pin's own ~1200 tokens.
         return NativeBrainConfig(
-            model=MODEL, context_window=100, compaction_keep_recent_tokens=3000
+            model=MODEL, context_window=12_000, compaction_keep_recent_tokens=3000
         )
 
     @staticmethod

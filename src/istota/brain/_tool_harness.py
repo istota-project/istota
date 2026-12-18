@@ -337,9 +337,11 @@ GIT_STUB = "#!/bin/sh\nexit 128\n"
 def write_git_stub(bin_dir: Path) -> Path:
     """Create ``bin_dir`` 0700 holding a ``git`` that exits 128, and return it.
 
-    The unwrapped CLI runs ``git`` in its cwd at start-up, outside the sandbox,
-    in a folder the model can write to; with this first on its PATH no real git
-    reads that folder's config. The tool server keeps its own PATH.
+    The unwrapped CLI runs ``git`` at start-up when its cwd is a repository,
+    outside the sandbox, in a folder the model can write to; with this first on
+    its PATH no real git runs there. It does not cover the CLI's own reads of
+    ``.git/``, which ``CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`` keeps out of the
+    prompt. The tool server keeps its own PATH.
     """
     bin_dir.mkdir(mode=0o700)
     stub = bin_dir / "git"

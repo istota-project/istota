@@ -55,6 +55,27 @@ class TestModelInfo:
         )
         assert model_info_from_dict(asdict(info)) == info
 
+    def test_adaptive_thinking_defaults_off(self):
+        assert _m("m", reasoning=True).adaptive_thinking is False
+
+    def test_adaptive_thinking_loads_and_survives_replace(self):
+        info = model_info_from_dict({
+            "id": "m", "context_window": 1, "max_output_tokens": 1,
+            "reasoning": True, "adaptive_thinking": True,
+        })
+        assert info.adaptive_thinking is True
+        assert replace(info, context_window=5).adaptive_thinking is True
+        assert replace(info, supports_thinking=False).adaptive_thinking is True
+        assert replace(info, adaptive_thinking=False).adaptive_thinking is False
+        assert model_info_from_dict(asdict(info)) == info
+
+    def test_an_override_sets_adaptive_thinking(self):
+        cat = build_catalogue(
+            shipped=[_m("claude-x", reasoning=True, adaptive_thinking=True)],
+            overrides={"anthropic/claude-x": {"adaptive_thinking": False}},
+        )
+        assert cat.get("anthropic/claude-x").adaptive_thinking is False
+
 
 class TestLayers:
     def test_layer_order(self):

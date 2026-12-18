@@ -2052,8 +2052,11 @@ class TestCacheAffinityKey:
                 provider="anthropic", model="claude-sonnet-4-6", session_log=self._no_log(),
             )
         )
+        # The default endpoint speaks the Messages API, which has no such field.
         assert brain._provider.prompt_cache_key is False
-        _, bodies = self._attempt(brain, tmp_path, [_TEXT_TURN])
+        text_turn = (200, _messages_frames([{"type": "text", "text": "done"}], "end_turn", {}))
+        result, bodies = self._attempt(brain, tmp_path, [text_turn])
+        assert result.success is True, result.result_text
         assert "prompt_cache_key" not in bodies[0]
 
     def test_the_session_log_header_records_the_resolved_settings(self, tmp_path):
@@ -2184,3 +2187,142 @@ class TestHomeProviderCatalogueRecord:
         set_model_overrides({"qwen-local": {"context_window": 7}})
         brain = self._brain(None, spec_id="local", kind="openai_compat", model="qwen-local")
         assert brain._model_info("qwen-local").context_window == 7
+
+
+def _messages_frames(blocks: list[dict], stop_reason: str, usage: dict) -> list[str]:
+    """One Messages API stream: `message_start` with ``usage``, the blocks as
+    whole content blocks (each opened, given one delta, closed), the stop."""
+    events: list[dict] = [{
+        "type": "message_start",
+        "message": {"id": "msg_1", "type": "message", "role": "assistant", "content": [], "usage": usage},
+    }]
+    for index, block in enumerate(blocks):
+        if block["type"] == "thinking":
+            start = {"type": "thinking", "thinking": "", "signature": ""}
+            deltas = [
+                {"type": "thinking_delta", "thinking": ""},
+                {"type": "signature_delta", "signature": block["signature"]},
+            ]
+        elif block["type"] == "text":
+            start = {"type": "text", "text": ""}
+            deltas = [{"type": "text_delta", "text": block["text"]}]
+        else:
+            start = {"type": "tool_use", "id": block["id"], "name": block["name"], "input": {}}
+            deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block["input"])}]
+        events.append({"type": "content_block_start", "index": index, "content_block": start})
+        for delta in deltas:
+            events.append({"type": "content_block_delta", "index": index, "delta": delta})
+        events.append({"type": "content_block_stop", "index": index})
+    events.append({"type": "message_delta", "delta": {"stop_reason": stop_reason}, "usage": {"output_tokens": 40}})
+    events.append({"type": "message_stop"})
+    lines: list[str] = []
+    for event in events:
+        lines += [f"event: {event['type']}", f"data: {json.dumps(event)}", ""]
+    return lines
+
+
+class TestAnthropicProviderThroughTheRealFactory:
+    """The anthropic provider end to end: `make_brain` on an `anthropic`
+    spec, `make_provider` left real, only the HTTP client replaced. One tool
+    call, so the second request has to carry the first turn back."""
+
+    _KEY = "sk-ant-integration-key"
+
+    def test_a_tool_turn_caches_thinks_and_replays(self, tmp_path, monkeypatch):
+        from istota.config import config_from_document
+        from istota.llm.anthropic_messages import AnthropicMessagesProvider
+        from istota.llm.catalog import get_model_info
+
+        from ._fake_http import FakeClient, FakeStreamResponse
+
+        server = TestArgumentsThatAreNotAnObject._RecordingServer()
+
+        async def _fake_start(self, req, abort):
+            return server
+
+        monkeypatch.setattr(NativeBrain, "_start_tool_server", _fake_start)
+        logs = tmp_path / "logs"
+        config = config_from_document({
+            "brain": {"kind": "native", "native": {
+                "provider": "anthropic",
+                "model": "claude-opus-5-5",
+                "effort": "high",
+                "session_log": {"enabled": True, "dir": str(logs)},
+            }},
+            "providers": {"anthropic": {"api_key": self._KEY}},
+        })
+        brain = make_brain(config.brain)
+        assert isinstance(brain._provider, AnthropicMessagesProvider)
+
+        signed = {"type": "thinking", "thinking": "", "signature": "sig-turn-1"}
+        call = {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "notes.txt"}}
+        http = FakeClient(responses=[
+            FakeStreamResponse(200, lines=_messages_frames(
+                [signed, {"type": "text", "text": "Reading it."}, call],
+                "tool_use",
+                {"input_tokens": 40, "cache_creation_input_tokens": 2500,
+                 "cache_read_input_tokens": 0, "output_tokens": 1},
+            )),
+            FakeStreamResponse(200, lines=_messages_frames(
+                [{"type": "text", "text": "done"}],
+                "end_turn",
+                {"input_tokens": 60, "cache_creation_input_tokens": 90,
+                 "cache_read_input_tokens": 2500, "output_tokens": 1},
+            )),
+        ])
+        brain._provider._client = http
+
+        req = _req("read the notes", tmp_path, tools=["Read"])
+        req.model = "claude-opus-5-5"
+        req.task_id = 77
+        req.user_id = "alice"
+        result = brain.execute(req)
+
+        assert result.success is True, result.result_text
+        assert result.result_text == "done"
+        assert [name for name, _args in server.calls] == ["Read"]
+        assert http.paths == ["/messages", "/messages"]
+        first, second = http.bodies
+
+        # Turn 1: the clamped effort, adaptive thinking, and the breakpoints on
+        # the tools, the system block and the one user message.
+        assert first["model"] == "claude-opus-5-5"
+        assert first["thinking"] == {"type": "adaptive"}
+        assert first["output_config"] == {"effort": "high"}
+        assert "cache_control" in first["system"][0]
+        assert "cache_control" in first["tools"][-1]
+        assert "cache_control" in first["messages"][0]["content"][-1]
+
+        # Turn 2: the assistant turn verbatim and in wire order, then the
+        # tool result opening the next user turn.
+        assistant = second["messages"][1]
+        assert assistant["role"] == "assistant"
+        assert assistant["content"] == [
+            signed,
+            {"type": "text", "text": "Reading it."},
+            {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "notes.txt"}},
+        ]
+        assert second["messages"][2]["content"][0]["type"] == "tool_result"
+        assert second["messages"][2]["content"][0]["tool_use_id"] == "toolu_1"
+        assert "cache_control" in second["messages"][-1]["content"][-1]
+
+        # Billed input is Anthropic's own input_tokens, which leaves reads and
+        # writes out, so each is priced once at its own rate.
+        assert result.usage.cache_read_tokens == 2500
+        assert result.usage.cache_write_tokens == 2590
+        assert result.usage.billed_input_tokens == 40 + 60
+        assert result.usage.output_tokens == 80
+        shipped = get_model_info("anthropic/claude-opus-5-5")
+        assert result.usage.cost_usd == pytest.approx((
+            100 * shipped.input_price_per_mtok
+            + 2500 * shipped.cache_read_price_per_mtok
+            + 2590 * shipped.cache_write_price_per_mtok
+            + 80 * shipped.output_price_per_mtok
+        ) / 1_000_000)
+
+        log_file = next((logs / "alice").glob("*.jsonl"))
+        header = json.loads(log_file.read_text().splitlines()[0])
+        assert header["api"] == "messages"
+        assert header["thinking"] == "adaptive"
+        assert header["prompt_caching"] is True
+        assert self._KEY not in log_file.read_text()

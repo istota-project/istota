@@ -4219,6 +4219,9 @@ HARNESS_CLI_SWITCHES = {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     # Else the CLI reads `.claude/scheduled_tasks.json` in its cwd (Stage 7).
     "CLAUDE_CODE_DISABLE_CRON": "1",
+    # Else the branch named by a model-writable `.git/HEAD`, read outside the
+    # sandbox through any link there, goes into the prompt (ISSUE-1322).
+    "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS": "1",
 }
 
 #: Added to the task timeout for `MCP_TOOL_TIMEOUT`, so the tool server's own

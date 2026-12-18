@@ -250,10 +250,12 @@ class ProviderSpec:
 
     @property
     def openai_base_url(self) -> str:
-        """The base URL native's OpenAI-compatible client uses.
+        """The versioned root native's HTTP client hangs its requests off.
 
         An `anthropic` provider's `base_url` is the API root, so `/v1` is added;
-        the other kinds' base URLs carry their version path already.
+        the other kinds' base URLs carry their version path already. The name
+        predates the Messages provider, which posts `/messages` under the same
+        root for the `anthropic` kind.
         """
         base = (self.base_url or "").rstrip("/")
         if self.kind == "anthropic":

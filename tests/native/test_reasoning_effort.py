@@ -226,6 +226,99 @@ class TestCapabilityGate:
         assert provider.calls[0]["reasoning_effort"] == "medium"
 
 
+def _ok_turn():
+    return AssistantMessage(content=[TextContent(text="ok")], stop_reason="end_turn")
+
+
+class TestAdaptiveThinking:
+    """The brain decides `thinking` from the model's catalogue record
+    (`ModelInfo.adaptive_thinking`) and passes it beside the effort. The
+    provider never looks the model up itself."""
+
+    def teardown_method(self):
+        from istota.llm.catalog import set_model_overrides
+
+        set_model_overrides({})
+
+    def _run(self, model, effort, tmp_path, *, spec_id="anthropic", kind="anthropic"):
+        from istota.llm.providers import ProviderSpec
+
+        provider = MockProvider([_ok_turn()])
+        spec = ProviderSpec(id=spec_id, kind=kind, base_url="https://api.anthropic.com")
+        brain = NativeBrain(
+            NativeBrainConfig(model=model, effort=effort), provider=provider, spec=spec
+        )
+        result = brain.execute(_req("hi", tmp_path, model=model, effort=effort))
+        return provider.calls[0], result
+
+    def test_an_adaptive_model_gets_thinking_and_its_effort(self, tmp_path):
+        from istota.brain.claude_code import OPUS
+
+        call, result = self._run(OPUS, "high", tmp_path)
+        assert call["thinking"] == "adaptive"
+        assert call["reasoning_effort"] == "high"
+        assert result.effort_used == "high"
+
+    def test_thinking_does_not_wait_on_an_effort(self, tmp_path):
+        # The CLI turns adaptive thinking on whatever the effort, and the
+        # harness compares the two brains.
+        from istota.brain.claude_code import OPUS
+
+        call, _ = self._run(OPUS, "", tmp_path)
+        assert call["thinking"] == "adaptive"
+        assert call["reasoning_effort"] is None
+
+    def test_a_4_5_model_gets_its_effort_and_no_thinking(self, tmp_path):
+        # Opus 4.5 thinks only with a budget and refuses adaptive with a 400.
+        call, _ = self._run("claude-opus-4-5", "high", tmp_path)
+        assert call["thinking"] is None
+        assert call["reasoning_effort"] == "high"
+
+    def test_haiku_4_5_gets_neither(self, tmp_path):
+        call, result = self._run("claude-haiku-4-5", "high", tmp_path)
+        assert call["thinking"] is None
+        assert call["reasoning_effort"] is None
+        assert result.effort_used == ""
+
+    def test_a_model_the_catalogue_lacks_gets_no_thinking(self, tmp_path):
+        call, _ = self._run("qwen-local", "high", tmp_path, spec_id="local", kind="openai_compat")
+        assert call["thinking"] is None
+        assert call["reasoning_effort"] is None
+
+    def test_a_bare_claude_id_on_another_provider_gets_no_thinking(self, tmp_path):
+        # Not the shipped record: `_DEFAULT`, as for the effort.
+        from istota.brain.claude_code import OPUS
+
+        call, _ = self._run(OPUS, "high", tmp_path, spec_id="gateway", kind="anthropic")
+        assert call["thinking"] is None
+
+
+class TestRetryingProviderForwardsThinking:
+    """`_RetryingProvider` forwards `thinking` only when it is set, as it does
+    `prompt_caching`, so a provider double that takes no such keyword works."""
+
+    async def _drain(self, inner, **kw):
+        from istota.brain.native import _RetryingProvider
+
+        return [e async for e in _RetryingProvider(inner, None).stream("", [], [], **kw)]
+
+    async def test_set_is_forwarded(self):
+        inner = MockProvider([_ok_turn()])
+        await self._drain(inner, thinking="adaptive")
+        assert inner.calls[0]["thinking"] == "adaptive"
+
+    async def test_unset_reaches_a_double_without_the_keyword(self):
+        class _NoThinking:
+            async def stream(
+                self, system_prompt, messages, tools, *, model="", max_tokens=16384,
+                reasoning_effort=None, render_tool_images=False,
+            ):
+                yield StreamDone(message=_ok_turn())
+
+        events = await self._drain(_NoThinking(), thinking=None)
+        assert isinstance(events[-1], StreamDone)
+
+
 class TestThinkingExcludedFromResult:
     def test_result_text_excludes_thinking_end_to_end(self, tmp_path):
         # An assistant turn carrying both a ThinkingContent and TextContent must

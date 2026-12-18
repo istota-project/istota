@@ -38,12 +38,15 @@ from istota.session.compaction import derive_background_tokens
 from .test_session_compaction import (
     REQUEST_SENTINEL,
     _final_turn,
+    _kept_tool_calls,
     _no_tool_server,  # noqa: F401 — the fixture, used by name below
     _read_session_log,
+    _thinking_blocks,
+    _thinking_tool_turn,
 )
 
 
-def _tool_turn(n: int, input_tokens: int) -> AssistantMessage:
+def _tool_turn(n: int, input_tokens: int, output_tokens: int = 10) -> AssistantMessage:
     # Bulky enough that `find_cut_point` cuts after the initial user message
     # against a 3,000-token recent budget, and a distinct call per turn so
     # loop detection stays out of it.
@@ -56,9 +59,16 @@ def _tool_turn(n: int, input_tokens: int) -> AssistantMessage:
                 arguments={"file_path": f"out{n}.txt", "content": "hi"},
             ),
         ],
-        usage=Usage(input_tokens=input_tokens, output_tokens=10),
+        usage=Usage(input_tokens=input_tokens, output_tokens=output_tokens),
         stop_reason="tool_use",
     )
+
+
+def _first_turn_usage() -> Usage:
+    # The first turn's size is on the output side. Its request carried only
+    # the prompt, so a large input there reads as a fixed prefix no cut can
+    # free, and the cut is refused (ISSUE-1321).
+    return Usage(input_tokens=20, output_tokens=3990)
 
 
 def _summary(text: str = "## Goal\nwrite files", input_tokens: int = 700):
@@ -307,7 +317,7 @@ class TestConfig:
 class TestStartAndPlace:
     def test_the_next_turn_goes_out_while_the_summary_runs(self, tmp_path):
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _tool_turn(2, 4000), _final_turn()],
+            [_tool_turn(1, 20, output_tokens=3990), _tool_turn(2, 4000), _final_turn()],
             [(_summary(), True)],
             on_main={1: _release},
         )
@@ -333,14 +343,14 @@ class TestStartAndPlace:
         assert record["summary"] == "## Goal\nwrite files"
         assert record["usage"]["input_tokens"] == 700
         # The summary's spend is in the task usage, but not a turn (ISSUE-845).
-        assert result.usage.output_tokens == 10 + 10 + 5 + 40
+        assert result.usage.output_tokens == 3990 + 10 + 5 + 40
         assert result.usage.turns == 3
         (final,) = [r for r in records if r["type"] == "result"]
         assert final["turns"] == result.usage.turns
 
     def test_off_means_no_summary_below_the_blocking_threshold(self, tmp_path):
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _tool_turn(2, 4000), _final_turn()], []
+            [_tool_turn(1, 20, output_tokens=3990), _tool_turn(2, 4000), _final_turn()], []
         )
         result, records = _run(tmp_path, provider, compaction_background=False)
         assert result.success is True, result.result_text
@@ -353,7 +363,7 @@ class TestStartAndPlace:
         # Each failed summary is retried at the next boundary; after the second
         # failure no third is started.
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _tool_turn(2, 4000), _tool_turn(3, 4000),
+            [_tool_turn(1, 20, output_tokens=3990), _tool_turn(2, 4000), _tool_turn(3, 4000),
              _final_turn()],
             [(_failed_summary(), False), (_failed_summary(), False)],
             on_main={1: _settle, 2: _settle},
@@ -376,7 +386,7 @@ class TestTheBlockingThreshold:
         self, tmp_path, caplog
     ):
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _tool_turn(2, 8000), _final_turn()],
+            [_tool_turn(1, 20, output_tokens=3990), _tool_turn(2, 8000), _final_turn()],
             [(_summary(), True)],
             on_main={1: _release_later},
         )
@@ -391,6 +401,41 @@ class TestTheBlockingThreshold:
         assert record["placed"] is True
         assert _has_summary(_main_calls(provider)[-1])
 
+    def test_a_second_failure_awaited_at_the_threshold_stops_the_blocking_summary(
+        self, tmp_path, caplog
+    ):
+        # The first background summary fails at once and the second is
+        # restarted at the boundary that took it, held until turn 3 crosses
+        # the blocking threshold. Awaited there, it is the second failure and
+        # the proactive path is off, so no blocking summary is paid for.
+        async def _settle_then_hold(provider):
+            await _settle(provider)
+            provider.gate.clear()
+
+        provider = _GatedProvider(
+            [
+                _tool_turn(1, 20, output_tokens=3990),
+                _tool_turn(2, 4000),
+                _tool_turn(3, 8000),
+                _final_turn(),
+            ],
+            [
+                (_failed_summary(), False),
+                (_failed_summary(), True),
+                (_summary("## Goal\nthird"), False),
+            ],
+            on_main={1: _settle_then_hold, 2: _release_later},
+        )
+        with caplog.at_level(logging.INFO, logger="istota.brain.native"):
+            result, records = _run(tmp_path, provider)
+        assert result.success is True, result.result_text
+        assert "background summary in flight; awaiting it" in caplog.text
+        assert len(_summary_calls(provider)) == 2
+        assert [(c["trigger"], c["ok"]) for c in _compactions(records)] == [
+            ("background", False),
+            ("background", False),
+        ]
+
     def test_a_summary_outliving_the_wait_is_discarded_as_stale(
         self, tmp_path, monkeypatch
     ):
@@ -401,8 +446,14 @@ class TestTheBlockingThreshold:
         import istota.brain.native as native
 
         monkeypatch.setattr(native, "_background_await_budget", lambda _d: 0.05)
+        # Turn 2's input is what turn 1 added, so the blocking cut lands
+        # below the threshold (ISSUE-1321).
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _tool_turn(2, 8000), _final_turn()],
+            [
+                _tool_turn(1, 20, output_tokens=3990),
+                _tool_turn(2, 5041, output_tokens=3000),
+                _final_turn(),
+            ],
             [
                 (_summary("## Goal\nstale", input_tokens=600), True),
                 (_summary("## Goal\nblocking", input_tokens=900), False),
@@ -422,7 +473,7 @@ class TestTheBlockingThreshold:
         assert stale["messages_dropped"] == 0
         assert stale["usage"]["input_tokens"] == 600
         # Both summaries are paid for, the discarded one included.
-        assert result.usage.billed_input_tokens == 4000 + 8000 + 20 + 600 + 900
+        assert result.usage.billed_input_tokens == 20 + 5041 + 20 + 600 + 900
         # The final turn runs on the blocking summary, not the stale one.
         final = str(_main_calls(provider)[-1]["messages"])
         assert final.count(_SUMMARY_MARKER) == 1
@@ -434,18 +485,18 @@ class TestTheBlockingThreshold:
 class TestCancellation:
     def test_a_run_that_completes_leaves_no_summary_running(self, tmp_path):
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _final_turn()], [(_summary(), True)]
+            [_tool_turn(1, 20, output_tokens=3990), _final_turn()], [(_summary(), True)]
         )
         result, pending = _run_direct(tmp_path, provider)
         assert result.success is True, result.result_text
         assert pending == []
         assert "summary0:cancelled" in provider.events
         # A cancelled summary reported nothing, so it adds nothing.
-        assert result.usage.output_tokens == 10 + 5
+        assert result.usage.output_tokens == 3990 + 5
 
     def test_a_completed_run_records_no_background_compaction(self, tmp_path):
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _final_turn()], [(_summary(), True)]
+            [_tool_turn(1, 20, output_tokens=3990), _final_turn()], [(_summary(), True)]
         )
         result, records = _run(tmp_path, provider)
         assert result.success is True, result.result_text
@@ -453,7 +504,7 @@ class TestCancellation:
 
     def test_an_abort_cancels_the_summary_in_flight(self, tmp_path):
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _final_turn()],
+            [_tool_turn(1, 20, output_tokens=3990), _final_turn()],
             [(_summary(), True)],
             on_main={1: _hold},
         )
@@ -466,7 +517,7 @@ class TestCancellation:
 
     def test_overflow_recovery_cancels_it_before_summarizing(self, tmp_path):
         provider = _GatedProvider(
-            [_tool_turn(1, 4000), _OVERFLOW, _final_turn()],
+            [_tool_turn(1, 20, output_tokens=3990), _OVERFLOW, _final_turn()],
             [(_summary(), True), (_summary("## Goal\nrecovered"), False)],
         )
         result, records = _run(tmp_path, provider)
@@ -476,3 +527,43 @@ class TestCancellation:
         )
         cuts = _compactions(records)
         assert [(c["trigger"], c["placed"]) for c in cuts] == [("overflow", True)]
+
+
+@pytest.mark.usefixtures("_no_tool_server")
+class TestThinkingAcrossAPlacedSummary:
+    """The placed summary's kept tail loses its thinking blocks when the
+    provider binds them to the prefix, and keeps them when it does not."""
+
+    def _placed(self, tmp_path, bound):
+        provider = _GatedProvider(
+            [
+                _thinking_tool_turn(1, _first_turn_usage()),
+                _thinking_tool_turn(2, Usage(input_tokens=4000, output_tokens=10)),
+                _final_turn(),
+            ],
+            [(_summary(), True)],
+            on_main={1: _release},
+        )
+        provider.reasoning_bound_to_prefix = bound
+        result, records = _run(tmp_path, provider)
+        assert result.success is True, result.result_text
+        (record,) = _compactions(records)
+        assert (record["trigger"], record["placed"], record["cut_index"]) == (
+            "background", True, 1,
+        )
+        first, second, third = _main_calls(provider)
+        # Before the placement the tail still replays; that is within one prefix.
+        assert len(_thinking_blocks(second["messages"])) == 1
+        assert _has_summary(third)
+        return third
+
+    def test_a_bound_provider_gets_the_tail_without_thinking(self, tmp_path):
+        third = self._placed(tmp_path, True)
+        assert _kept_tool_calls(third["messages"]) == ["c1", "c2"]
+        assert _thinking_blocks(third["messages"]) == []
+
+    def test_an_unbound_provider_keeps_the_tail_as_it_was(self, tmp_path):
+        third = self._placed(tmp_path, False)
+        assert [b.details[0]["signature"] for b in _thinking_blocks(third["messages"])] == [
+            "sig-1", "sig-2",
+        ]

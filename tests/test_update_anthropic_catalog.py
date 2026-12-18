@@ -66,6 +66,23 @@ class TestBuild:
         assert models["claude-opus-5-5"]["effort_map"] == {"xhigh": "xhigh", "max": "max"}
         assert models["claude-haiku-5-5"]["price_tiers"][0]["input_tokens_above"] == 100_000
         assert models["claude-haiku-5-5"]["input"] == ["text", "image"]
+        # adaptive thinking follows reasoning unless an override says otherwise
+        assert models["claude-opus-5-5"]["adaptive_thinking"] is True
+        assert models["claude-opus-6"]["adaptive_thinking"] is True
+        assert models["claude-haiku-4-5"]["adaptive_thinking"] is False
+
+    def test_adaptive_thinking_follows_the_final_reasoning(self, script, tmp_path):
+        overrides = _write_overrides(tmp_path, {
+            "claude-sonnet-5-5": {"reasoning": False},
+            "claude-opus-5-5": {"adaptive_thinking": False},
+        })
+        out = tmp_path / "anthropic.json"
+        assert script.main(_args(out, overrides=overrides)) == 0
+        models = {m["id"]: m for m in json.loads(out.read_text())["models"]}
+        assert models["claude-sonnet-5-5"]["adaptive_thinking"] is False
+        assert models["claude-opus-5-5"]["reasoning"] is True
+        assert models["claude-opus-5-5"]["adaptive_thinking"] is False
+        assert models["claude-haiku-5-5"]["adaptive_thinking"] is True
 
     def test_unknown_override_field_fails_and_writes_nothing(self, script, tmp_path, capsys):
         overrides = _write_overrides(tmp_path, {"claude-opus-5-5": {"colour": "blue"}})
@@ -152,6 +169,9 @@ class TestTheListingKey:
         assert sonnet["family"] == "sonnet"
         assert sonnet["input_price_per_mtok"] == 0.0
         assert sonnet["reasoning"] is True
+        # a model only the API lists starts at no reasoning, then takes the API's
+        assert sonnet["adaptive_thinking"] is True
+        assert opus["adaptive_thinking"] is True
 
     def test_the_recorded_pages(self, script, tmp_path):
         pages = tmp_path / "pages.json"

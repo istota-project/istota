@@ -36,6 +36,8 @@ from istota.llm.types import (
     UserMessage,
 )
 
+from ._fake_http import FakeClient, FakeStreamResponse
+
 
 async def _aiter(lines):
     for line in lines:
@@ -564,37 +566,6 @@ class TestWireIntegrity:
         assert calls[0].id  # non-empty synthesized id
 
 
-class FakeStreamResponse:
-    def __init__(self, status_code, body=b"", lines=None):
-        self.status_code = status_code
-        self._body = body
-        self._lines = lines or []
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *a):
-        return False
-
-    async def aread(self):
-        return self._body
-
-    async def aiter_lines(self):
-        for line in self._lines:
-            yield line
-
-
-class FakeClient:
-    def __init__(self, response=None, raise_exc=None):
-        self._response = response
-        self._raise = raise_exc
-
-    def stream(self, *a, **k):
-        if self._raise:
-            raise self._raise
-        return self._response
-
-
 class TestErrorEncoding:
     async def test_non_200_yields_single_stream_error(self):
         p = OpenAICompatibleProvider(api_key="k", base_url="https://x/v1")
@@ -903,14 +874,20 @@ class TestReasoningReplayWire:
         assert replays_reasoning(msgs, "on") is True
         assert replays_reasoning(msgs, "off") is False
 
-    def test_the_default_endpoint_body_is_byte_identical_to_before(self):
-        """The body api.anthropic.com was sent before reasoning replay existed.
+    def test_the_anthropic_compat_endpoint_body_is_byte_identical_to_before(self):
+        """The body api.anthropic.com's compat endpoint was sent before
+        reasoning replay existed.
 
-        The golden was written by the pre-stage-4 request builder. That
-        endpoint streams `reasoning_content` and no `reasoning_details`, so
-        under the default `auto` nothing about its wire may change.
+        The golden was written by the pre-stage-4 request builder, when the
+        `anthropic` kind still reached that endpoint with caching on. The kind
+        now speaks the Messages API; an `openai_compat` provider with caching
+        on is how an operator reaches the endpoint, and it streams
+        `reasoning_content` and no `reasoning_details`, so under the default
+        `auto` nothing about its wire may change.
         """
-        provider = make_provider(_spec("anthropic", "https://api.anthropic.com"))
+        provider = make_provider(
+            _spec("openai_compat", "https://api.anthropic.com/v1", prompt_caching=True)
+        )
         assert provider.reasoning_replay == "auto"
         messages = [
             UserMessage(content=[TextContent(text="Fix the failing test.")]),
@@ -980,3 +957,43 @@ class TestReasoningRejection:
         assert build("sometimes").reasoning_replay == "auto"
         assert build("off").reasoning_replay == "off"
         assert build("on").reasoning_replay == "on"
+
+
+class TestThinkingKeyword:
+    """The `thinking` keyword reaches every provider. This endpoint answers
+    `thinking: adaptive` with a 400, so it takes the keyword and sends nothing."""
+
+    def test_the_request_builder_takes_it_and_puts_nothing_on_the_wire(self):
+        msgs = [UserMessage(content=[TextContent(text="hi")])]
+        plain = _provider()._build_chat_completion_request(
+            "sys", msgs, [], "m", 100, reasoning_effort="high"
+        )
+        with_thinking = _provider()._build_chat_completion_request(
+            "sys", msgs, [], "m", 100, reasoning_effort="high", thinking="adaptive"
+        )
+        assert with_thinking == plain
+        assert "thinking" not in json.dumps(with_thinking)
+
+    async def test_stream_takes_it_and_sends_the_same_body(self):
+        lines = [
+            'data: {"choices":[{"delta":{"content":"hi"}}]}',
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+            "data: [DONE]",
+        ]
+        msgs = [UserMessage(content=[TextContent(text="hi")])]
+        bodies = []
+        for thinking in (None, "adaptive"):
+            p = OpenAICompatibleProvider(api_key="k", base_url="https://x/v1")
+            p._client = FakeClient(response=FakeStreamResponse(200, lines=lines))
+            events = [e async for e in p.stream("sys", msgs, [], model="m", thinking=thinking)]
+            assert isinstance(events[-1], StreamDone)
+            bodies.append(p._client.bodies[0])
+        assert bodies[0] == bodies[1]
+        assert "thinking" not in bodies[1]
+
+    def test_the_wire_api_is_chat_completions(self):
+        assert _provider().wire_api == "chat_completions"
+
+    def test_reasoning_is_not_bound_to_the_prefix(self):
+        # OpenRouter's reasoning replay keeps its behaviour across compaction.
+        assert _provider().reasoning_bound_to_prefix is False

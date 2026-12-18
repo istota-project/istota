@@ -17,13 +17,16 @@ API key", so no tool call runs and these are read:
   `mcp__istota_web__WebFetch` with WebFetch), and the servers the harness
   wrote, each connected; the brain's own init check passed; the launcher's
   pid was reported and its reap after it;
-- under `strace`, the unwrapped CLI runs no real `git`: every exec is the
-  CLI, the launcher and the tool server it execs, the WebFetch server, the
-  harness's stub `git` or the bundled rg; and in its cwd, which is the tool
-  server's cwd and so the user's workspace, the CLI and every child but the
-  tool server only stat, list (rg), and watch (inotify), with nothing opened
-  under `.claude/`. The tool server is the sandboxed side, whose cwd that is
-  by design;
+- under `strace`, with the cwd made a git repository, the unwrapped CLI runs
+  no real `git`: every exec is the CLI, the launcher and the tool server it
+  execs, the WebFetch server or the harness's stub `git`, which must have
+  run; and in its cwd, which is the tool server's cwd and so the user's
+  workspace, the CLI and every child but the tool server only stat, list,
+  watch (inotify) and read the repository's metadata under `.git/`, with
+  nothing opened under `.claude/`. The tool server is the sandboxed side,
+  whose cwd that is by design;
+- with `.git/HEAD` a link to a file outside the cwd naming a sentinel branch,
+  no request the CLI sends to the model (a local capture server) carries it;
 - nothing appears under `/tmp`: the CLI's `claude-<uid>/` and `cc-socks/`
   follow the per-harness `TMPDIR`;
 - under the run contract's seccomp grant, a direct caller's shape: the tool
@@ -50,12 +53,15 @@ suite's env scrub keeps):
   `CLAUDE_CODE_DISABLE_CLAUDE_MDS` dropped. The driver supports it; the script
   does not run it.
 - `tmp-unset`: no `TMPDIR` on the CLI's env; the `/tmp` case goes red.
+- `git-status-on`: `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` dropped; the CLI
+  puts the planted branch in its prompt and the request case goes red.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 from pathlib import Path
 
@@ -89,6 +95,7 @@ CREATING = frozenset({
 
 _CALL = re.compile(r"^\d+\s+(\w+)\((.*)$")
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_DIRFD = re.compile(r"^(?:AT_FDCWD|\d+)<([^>]*)>,\s*\"")
 
 
 @pytest.fixture(scope="session")
@@ -116,10 +123,10 @@ _RUNS: dict[tuple, dict] = {}
 
 def _run(
     image: BuiltImage, builtins: tuple[str, ...], *,
-    web_fetch: bool = False, wrap: str = "", strace: bool = True,
+    web_fetch: bool = False, wrap: str = "", strace: bool = True, capture: bool = False,
 ) -> dict:
     control = os.environ.get(CONTROL_ENV, "")
-    key = (",".join(builtins), web_fetch, wrap, strace, control)
+    key = (",".join(builtins), web_fetch, wrap, strace, capture, control)
     if key in _RUNS:
         return _RUNS[key]
     script = (
@@ -135,6 +142,7 @@ def _run(
             "HARNESS_WEB_FETCH": "1" if web_fetch else "",
             "HARNESS_WRAP": wrap,
             "HARNESS_STRACE": "1" if strace else "0",
+            "HARNESS_CAPTURE": "1" if capture else "",
             "HARNESS_CONTROL": control,
         },
         volumes=[(HERE, MOUNT, "ro")],
@@ -154,14 +162,21 @@ def _expected_tools(builtins: tuple[str, ...], *, web_fetch: bool = False) -> li
 
 
 def _calls(report: dict):
-    """`(syscall, first path, line)` for each strace line the driver kept."""
+    """`(syscall, first path, line)` for each strace line the driver kept. A
+    relative path is joined to the directory its dirfd names (strace `-y`), so
+    an open through a descriptor on the cwd is seen as under it."""
     for line in report["strace"]:
         match = _CALL.match(line)
         if match is None:
             continue  # a `<... resumed>` tail; its path was on the first half
         paths = _QUOTED.findall(match.group(2))
-        if paths:
-            yield match.group(1), paths[0], line
+        if not paths:
+            continue
+        path = paths[0]
+        dirfd = _DIRFD.match(match.group(2))
+        if dirfd and not path.startswith("/"):
+            path = posixpath.normpath(posixpath.join(dirfd.group(1), path))
+        yield match.group(1), path, line
 
 
 def _pid(line: str) -> int | None:
@@ -181,41 +196,13 @@ def _execs(report: dict) -> list[tuple[int | None, str, bool, str]]:
     return found
 
 
-CLAUDE_PACKAGE = "/node_modules/@anthropic-ai/claude-code/"
-
-
-def _is_bundled_rg(path: str, line: str) -> bool:
-    """The CLI's own ripgrep, never one from PATH. 2.1.296 execs its own
-    `claude.exe` from the package with `rg` as argv[0]."""
-    if CLAUDE_PACKAGE not in path:
-        return False
-    argv0 = re.search(r'execve\("[^"]*",\s*\["([^"]*)"', line)
-    return bool(argv0) and argv0.group(1) == "rg"
-
-
 _CLONED = re.compile(r"^(\d+)\s+.*\b(?:clone3?|v?fork)\b.*=\s+(\d+)\s*$")
 
+_WRITING_FLAGS = ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND")
 
-def _rg_family(report: dict) -> set[int]:
-    """The pids of the bundled rg and of every thread or child it cloned after
-    its exec, in log order. rg walks the cwd from worker threads, which strace
-    names by their own tids."""
-    family: set[int] = set()
-    for line in report["strace"]:
-        pid = _pid(line)
-        if pid is None:
-            continue
-        exec_call = _CALL.match(line)
-        if exec_call and exec_call.group(1) == "execve":
-            paths = _QUOTED.findall(exec_call.group(2))
-            failed = re.search(r"\)\s+=\s+-1\s", line) is not None
-            if paths and not failed and _is_bundled_rg(paths[0], line):
-                family.add(pid)
-            continue
-        cloned = _CLONED.match(line)
-        if cloned and pid in family:
-            family.add(int(cloned.group(2)))
-    return family
+
+def _opens_read_only(line: str) -> bool:
+    return "O_RDONLY" in line and not any(flag in line for flag in _WRITING_FLAGS)
 
 
 def _succeeded(line: str) -> bool:
@@ -287,16 +274,20 @@ class TestTheInitFrameListsOnlyWhatTheHarnessAskedFor:
 
 
 class TestWhatTheUnwrappedCliTouches:
-    # On 2.1.296 the unwrapped CLI runs `git` three times in its cwd at
-    # start-up, lists the cwd with its bundled `rg --files --hidden`, puts an
-    # inotify watch on it, and with cron on reads `.claude/scheduled_tasks.json`.
     # The cwd is the tool server's, a tree the model can write, so the harness
     # puts a stub `git` (exit 128) first on the CLI's PATH and sets
-    # CLAUDE_CODE_DISABLE_CRON=1. This case holds the CLI to that: every exec
-    # is the CLI, the launcher, the tool server it execs, the WebFetch server,
-    # the stub or the bundled rg, and in the cwd everything but the tool server
-    # only stats, lists (rg) and watches. The run grants WebFetch, so the
-    # unwrapped WebFetch server is held to the CLI's rule too.
+    # CLAUDE_CODE_DISABLE_CRON=1 against a `.claude/scheduled_tasks.json` read.
+    # 2.1.347 stats `{cwd}/.git` and runs git only when it is there (2.1.296
+    # ran it regardless), so the driver makes the cwd a repository, as the
+    # model can. There the CLI runs git about ten times, by name and by the
+    # absolute path it resolved from PATH, and reads `.git/HEAD`, `config` and
+    # refs itself; it lists the cwd and watches it with inotify. This case
+    # holds it to that: every exec is the CLI, the launcher, the tool server it
+    # execs, the WebFetch server or the stub, and in the cwd everything but
+    # the tool server only stats, lists, watches and reads `.git/`. Those reads
+    # follow a link the model planted, so the next case holds what they find
+    # out of the request. The run grants WebFetch, so the unwrapped WebFetch
+    # server is held to the CLI's rule too.
     def test_it_runs_no_real_git_and_only_looks_at_its_cwd(self, strace_image):
         report = _run(strace_image, ("WebSearch",), web_fetch=True)
         assert report["strace_lines"] > 0, "strace recorded nothing; the check would pass on no data"
@@ -312,8 +303,6 @@ class TestWhatTheUnwrappedCliTouches:
         )
         ran = [e for e in execs if e[2]]
         assert any(path == stub for _, path, _, _ in ran), "the stub was never run:\n" + shown
-        rg_pids = _rg_family(report)
-        assert rg_pids, "the bundled rg was never run; the allowlist below would be vacuous:\n" + shown
         server_pids = _server_family(report)
         assert server_pids, "the tool server's exec was not seen:\n" + shown
         for module in ("istota.sandbox.tool_launcher", "istota.brain._web_fetch_mcp"):
@@ -324,7 +313,6 @@ class TestWhatTheUnwrappedCliTouches:
             line for pid, path, _, line in ran
             if not (
                 path == stub
-                or _is_bundled_rg(path, line)
                 or path == report["real_claude"]
                 or (path in pythons and (
                     "istota.sandbox.tool_launcher" in line
@@ -360,13 +348,34 @@ class TestWhatTheUnwrappedCliTouches:
                 stats += 1
             elif syscall == "inotify_add_watch":
                 continue
-            elif _pid(line) in rg_pids and "O_DIRECTORY" in line:
-                continue
+            elif not _opens_read_only(line):
+                opened.append(line)
+            elif "O_DIRECTORY" in line:
+                continue  # a listing
+            elif path.startswith(f"{cwd}/.git/"):
+                continue  # read as data; any git it runs is the stub
             else:
                 opened.append(line)
         assert opened == [], "\n".join(opened)
         # The CLI does look at its cwd; the check is that it only looks.
         assert stats > 0, "no stat under the cwd either: is the strace filter seeing the CLI?"
+
+    def test_what_it_reads_under_git_never_reaches_the_request(self, istota_image):
+        """The CLI reads `.git/HEAD` itself, as the daemon's uid and outside
+        the sandbox, and follows a link there out of the cwd. With git status
+        in its prompt it sent the branch that file named to the model, so a
+        model could read a file it cannot reach (ISSUE-1322).
+        `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS` keeps that block out."""
+        report = _run(istota_image, ("WebSearch",), strace=False, capture=True)
+        assert report["requests"], "the CLI sent nothing to the capture server: " + report["result_text"]
+        sentinel = report["sentinel"]
+        leaked = [body for body in report["requests"] if sentinel in body]
+        if leaked:
+            at = leaked[0].index(sentinel)
+            pytest.fail(
+                f"{len(leaked)} of {len(report['requests'])} requests carry the planted branch: "
+                + leaked[0][max(0, at - 300):at + 100]
+            )
 
     def test_nothing_appears_under_tmp(self, strace_image):
         report = _run(strace_image, ("WebSearch",))
