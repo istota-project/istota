@@ -244,11 +244,16 @@ def message_id_header(
     return None
 
 
-def b64url_decode(data: str) -> str:
+def b64url_bytes(data: str) -> bytes:
+    """Gmail's unpadded URL-safe base64, decoded; ``b""`` when it is not that."""
     try:
-        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", errors="replace")
+        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
     except (ValueError, TypeError):
-        return ""
+        return b""
+
+
+def b64url_decode(data: str) -> str:
+    return b64url_bytes(data).decode("utf-8", errors="replace")
 
 
 def message_bodies(part: dict) -> tuple[str, str]:
