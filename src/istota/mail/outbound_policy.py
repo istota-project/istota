@@ -95,6 +95,12 @@ def effective_policy(config: "Config", user_id: str) -> str:
     """
     if egress_limited():
         return "all"
+    user = config.users.get(user_id)
+    chosen = getattr(user, "outbound_approval", "") if user else ""
+    return resolve_policy(config, chosen, user_id)
+
+
+def _floor(config: "Config") -> str:
     floor = getattr(config.email, "outbound_approval_floor", "untrusted")
     if floor not in _ORDER:
         # Config load validates and rejects this, so reaching it means the
@@ -103,6 +109,10 @@ def effective_policy(config: "Config", user_id: str) -> str:
             "Invalid outbound_approval_floor %r; treating as 'untrusted'", floor,
         )
         floor = "untrusted"
+    return floor
+
+
+def _default(config: "Config", floor: str) -> str:
     default = getattr(config.email, "outbound_approval_default", "") or floor
     if default not in _ORDER:
         # Rejected at load too; a hand-built Config falls to the floor.
@@ -111,9 +121,25 @@ def effective_policy(config: "Config", user_id: str) -> str:
             default, floor,
         )
         default = floor
+    return default
 
-    user = config.users.get(user_id)
-    chosen = (getattr(user, "outbound_approval", "") or "").strip() if user else ""
+
+def install_default(config: "Config") -> str:
+    """What an unset user value resolves to: ``[email] outbound_approval_default``,
+    or the floor when that is unset."""
+    return _default(config, _floor(config))
+
+
+def resolve_policy(config: "Config", chosen: str, user_id: str = "") -> str:
+    """:func:`effective_policy` for a stored value the caller already holds,
+    without the egress-limited override.
+
+    The settings page reads the profile row rather than the ``config.users``
+    snapshot, which can trail a save by a second, so it resolves through here.
+    """
+    floor = _floor(config)
+    default = _default(config, floor)
+    chosen = (chosen or "").strip()
     if chosen and chosen not in _ORDER:
         logger.warning(
             "Unknown outbound_approval %r for user %s; treating as unset "
