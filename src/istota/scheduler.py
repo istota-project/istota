@@ -2925,13 +2925,15 @@ class SkillRun:
     Unpacks as ``(ok, output)``, the pair every caller took before the exit code
     was needed. Only a precheck reads the code: exit 1 there is "nothing new",
     where for any other task it is a failure like any non-zero exit. ``stdout`` is
-    the process's own, unstripped, which a failed run's ``output`` does not carry.
+    the process's own, unstripped, which a failed run's ``output`` does not carry;
+    ``stderr`` likewise.
     """
 
     ok: bool
     output: str
     returncode: int | None = None
     stdout: str = ""
+    stderr: str = ""
 
     def __iter__(self):
         return iter((self.ok, self.output))
@@ -3271,7 +3273,7 @@ def _execute_command_task(
         # reads it; a precheck's `email watch` error is one.
         if not proc.stderr:
             error = _skill_error_envelope(stdout) or error
-        return SkillRun(False, error, proc.returncode, stdout)
+        return SkillRun(False, error, proc.returncode, stdout, proc.stderr or "")
 
 
 #: What a precheck hands its prompt task, at most (`tasks.precheck_output`).
@@ -3335,13 +3337,18 @@ def _watch_position(envelope: dict) -> tuple[str, str] | None:
 def _precheck_outcome(task: db.Task, run) -> "PrecheckOutcome | str":
     """What a precheck's run decides, or the failure to record for it.
 
-    Exit 0 runs the prompt and exit 1 skips it. For the `email watch` form both
-    need its envelope: `istota-skill` also exits 1 when it cannot reach the proxy,
-    and reading that as "nothing new" would hide a broken job for ever.
+    Exit 0 runs the prompt and exit 1 skips it. Every skill CLI exits 1 on an
+    error too, and so does `istota-skill` when the proxy refuses it or cannot be
+    reached, and reading that as "nothing new" would hide a broken job for ever. So
+    a skill-form exit 1 skips only with no error envelope on stdout and nothing on
+    stderr, and `email watch` needs its own `none` envelope.
     """
+    from .cron_loader import precheck_skill_argv
+
     ok, output = run
     code = getattr(run, "returncode", None)
     stdout = getattr(run, "stdout", "") or ""
+    stderr = getattr(run, "stderr", "") or ""
     watch = _is_email_watch(task.command)
     if code == 0 and ok:
         if not watch:
@@ -3361,6 +3368,10 @@ def _precheck_outcome(task: db.Task, run) -> "PrecheckOutcome | str":
         )
     if code == 1:
         if not watch:
+            if precheck_skill_argv(task.command or "") is not None and (
+                _skill_error_envelope(stdout) is not None or stderr.strip()
+            ):
+                return output
             return PrecheckOutcome(False)
         envelope = _watch_envelope(stdout)
         if envelope is None or envelope.get("status") != "none":

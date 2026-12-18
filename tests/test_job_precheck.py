@@ -268,6 +268,73 @@ class TestExitOneSkips:
         assert _cursor(config, job_id) is None
 
 
+class TestASkillPrecheckExitingOne:
+    """Every skill CLI exits 1 on an error (`skills/_cli.fail`), and so does
+    `istota-skill` when the proxy refuses or cannot be reached. Only a clean exit 1
+    is "nothing new"; the rest is a broken job and must count as one."""
+
+    SKILL = "istota-skill feeds has-new"
+
+    def _failed(self, config, job_id, precheck_id, *, consecutive=2):
+        assert _task(config, precheck_id).status == "failed"
+        assert len(_tasks(config, job_id)) == 1
+        row = _job_row(config, job_id)
+        assert row.consecutive_failures == consecutive + 1
+        return row
+
+    def _with_failures(self, config, consecutive=2):
+        job_id = _job(config, precheck=self.SKILL)
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "UPDATE scheduled_jobs SET consecutive_failures = ? WHERE id = ?",
+                (consecutive, job_id),
+            )
+        precheck_id = _tick(config)[0]
+        _last_attempt(config, precheck_id)
+        return job_id, precheck_id
+
+    def test_an_error_envelope_is_a_failure_and_resolves_nothing(self, config):
+        from istota.notifications.resolvers import cron_job as cron_job_source
+
+        job_id, precheck_id = self._with_failures(config)
+        with patch.object(cron_job_source, "resolve_for_job") as resolve:
+            _run(config, code=1, stdout=json.dumps({"status": "error", "error": "db_locked"}))
+        row = self._failed(config, job_id, precheck_id)
+        assert "db_locked" in (row.last_error or "")
+        assert not any(call.args[2] == job_id for call in resolve.call_args_list)
+
+    def test_a_withheld_skill_on_a_limited_job_is_a_failure(self, config):
+        """What the proxy answers a limited job whose precheck names a skill the
+        job has no `skill:` grant for (`SkillProxy`, `egress_not_approved`)."""
+        job_id, precheck_id = self._with_failures(config)
+        message = "egress_not_approved: the feeds skill is not approved for this task"
+        _run(
+            config, code=1, stderr=message,
+            stdout=json.dumps({"status": "error", "reason": "egress_not_approved",
+                               "skill": "feeds", "error": message}) + "\n",
+        )
+        row = self._failed(config, job_id, precheck_id)
+        assert "egress_not_approved" in (row.last_error or "")
+
+    def test_a_proxy_it_cannot_reach_is_a_failure(self, config):
+        job_id, precheck_id = self._with_failures(config)
+        _run(config, code=1, stderr="Skill proxy socket not found: /x")
+        self._failed(config, job_id, precheck_id)
+
+    def test_a_clean_exit_one_still_skips(self, config):
+        job_id, precheck_id = self._with_failures(config)
+        _run(config, code=1, stdout=json.dumps({"status": "ok", "new": 0}))
+        assert _task(config, precheck_id).status == "completed"
+        assert _task(config, precheck_id).result == "nothing new"
+        assert _job_row(config, job_id).consecutive_failures == 0
+
+    def test_a_shell_precheck_keeps_its_plain_exit_one(self, config):
+        job_id = _job(config, precheck="test -s /tmp/inbox || echo empty >&2")
+        precheck_id = _tick(config)[0]
+        _run(config, code=1, stderr="empty")
+        assert _task(config, precheck_id).status == "completed"
+
+
 class TestAnythingElseFails:
     def test_exit_two_is_a_failed_occurrence(self, config):
         job_id = _job(config)

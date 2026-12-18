@@ -177,7 +177,7 @@ Consume the published value with a `shared_block` source on a briefing block. Se
 A prompt job that polls something every few minutes pays for a model run each time, whether anything changed or not. A `precheck` is a command the scheduler runs first, and its exit status decides whether the prompt runs:
 
 - **Exit 0**: the prompt runs, with what the precheck printed added after the request and marked as untrusted input. Up to 64 KiB of it is kept.
-- **Exit 1**: nothing new. No prompt runs, nothing is delivered, and the failure count resets as on any successful run.
+- **Exit 1**: nothing new. No prompt runs, nothing is delivered, and the failure count resets as on any successful run. A plain `istota-skill` precheck counts as nothing new only when it printed no error: every skill exits 1 on an error too, so an exit 1 with an error on its output, or anything on stderr, is a failed run.
 - **Anything else**: a failed run, retried and counted like any other. Five in a row suspend the job.
 
 ```toml
