@@ -71,3 +71,12 @@ def test_hostile_input_is_bounded_in_time(text):
     started = time.monotonic()
     addresses_in_text(text)
     assert time.monotonic() - started < 1.0
+
+
+@pytest.mark.parametrize("text", [
+    "write to bob@mail.example.рф today",
+    "write to bob@corp.example.2nd today",
+])
+def test_a_domain_is_never_cut_short_at_a_dot(text):
+    # The shorter domain is somebody else's mailbox.
+    assert addresses_in_text(text) == []
