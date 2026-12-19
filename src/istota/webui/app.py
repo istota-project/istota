@@ -1325,7 +1325,7 @@ def _translated_answer(lang: str, strings: dict[str, str]) -> dict:
     """``{lang, strings}``, or English alone for another language with nothing translated.
 
     A language chosen before its rows exist would otherwise label English text
-    as that language (`<html lang>`), and a hint would echo a listed language
+    as that language (the document's ``lang``), and a hint would echo a listed language
     over English.
     """
     from istota.i18n import languages, registry
