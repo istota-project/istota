@@ -453,3 +453,91 @@ describe('the link user’s language', () => {
     expect(document.documentElement.lang).toBe('en');
   });
 });
+
+describe('the route’s own states in the link’s language', () => {
+  const ROUTE_POLISH = {
+    'page.secret_route.dead_heading': 'Ten link wygasł lub został już użyty',
+    'page.secret_route.dead_body': 'Poproś {bot_name} o nowy.',
+    'page.secret_route.error_heading': 'Coś poszło nie tak',
+    'page.secret_route.error_body': 'Spróbuj ponownie za chwilę.',
+    'page.secret_route.try_again': 'Spróbuj ponownie',
+    'page.public.dark_mode': 'Przełącz na tryb ciemny',
+    'page.public.light_mode': 'Przełącz na tryb jasny',
+  };
+
+  /** The server: every lookup answers `answer`, recorded in `lookups`. */
+  function lookupAnswers(status: number, answer: unknown) {
+    lookups = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        lookups.push({ url, init });
+        return json(status, answer);
+      }),
+    );
+  }
+
+  it('forwards the address’s hint and words a dead link in the strings it got back', async () => {
+    page.url = new URL(`http://localhost/secret?token=${TOKEN}&lang=pl`);
+    lookupAnswers(404, { state: 'dead', bot_name: 'Ada', lang: 'pl', strings: ROUTE_POLISH });
+    const { container } = render(Page);
+    await waitFor(() => expect(heading()).toBe('Ten link wygasł lub został już użyty'));
+    expect(lookups.map((c) => c.url)).toEqual([`${LOOKUP}?token=${TOKEN}&lang=pl`]);
+    expect(container.textContent).toContain('Poproś Ada o nowy.');
+    expect(screen.getByRole('button', { name: /Przełącz na tryb/ })).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('pl');
+    expect(document.title).toBe('Ten link wygasł lub został już użyty · Ada');
+  });
+
+  it('words an error and its button in the strings, and tries again', async () => {
+    page.url = new URL(`http://localhost/secret?token=${TOKEN}&lang=pl`);
+    lookupAnswers(400, {
+      state: 'invalid_request',
+      bot_name: 'Ada',
+      lang: 'pl',
+      strings: ROUTE_POLISH,
+    });
+    render(Page);
+    await waitFor(() => expect(heading()).toBe('Coś poszło nie tak'));
+    expect(screen.getByText('Spróbuj ponownie za chwilę.')).toBeInTheDocument();
+    await fireEvent.click(button('Spróbuj ponownie'));
+    await waitFor(() => expect(lookups.length).toBe(2));
+  });
+
+  it('stays English, and leaves the document English, when the server cannot be reached', async () => {
+    page.url = new URL(`http://localhost/secret?token=${TOKEN}&lang=pl`);
+    lookups = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        lookups.push({ url, init: {} });
+        throw new TypeError('offline');
+      }),
+    );
+    render(Page);
+    await waitFor(() => expect(heading()).toBe('Couldn’t reach Istota'));
+    expect(lookups.map((c) => c.url)).toEqual([`${LOOKUP}?token=${TOKEN}&lang=pl`]);
+    expect(screen.getByText('Check the connection and try again.')).toBeInTheDocument();
+    expect(button('Try again')).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('en');
+  });
+
+  it('stays English with no strings, and sends no hint the address did not carry', async () => {
+    lookupAnswers(404, { state: 'dead', bot_name: 'Ada', lang: 'en' });
+    const { container } = render(Page);
+    await waitFor(() => expect(heading()).toBe('This link has expired or was already used'));
+    expect(lookups.map((c) => c.url)).toEqual([`${LOOKUP}?token=${TOKEN}`]);
+    expect(container.textContent).toContain('Ask Ada for a new one.');
+    expect(document.documentElement.lang).toBe('en');
+  });
+
+  it('leaves a live link’s strings to its own page', async () => {
+    page.url = new URL(`http://localhost/secret?token=${TOKEN}&lang=de`);
+    serve(pending(PLAIN));
+    render(Page);
+    await screen.findByText('Re: Thursday');
+    expect(lookups.map((c) => c.url)).toEqual([`${LOOKUP}?token=${TOKEN}&lang=de`]);
+    expect(heading()).toBe('An email waiting for your approval');
+    expect(document.documentElement.lang).toBe('en');
+  });
+});

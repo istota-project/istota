@@ -18,24 +18,27 @@ import pytest
 
 from istota.i18n import registry
 
-WEB = Path(__file__).resolve().parents[1] / "web" / "src" / "lib"
+WEB = Path(__file__).resolve().parents[1] / "web" / "src"
 
 # Each converted file, and the id prefix it owns.
 PAGES = {
-    "components/public/DraftReviewLink.svelte": "page.draft_review.",
-    "components/chat/DraftCard.svelte": "page.draft_card.",
-    "components/chat/holdReason.ts": "page.hold_reason.",
-    "components/public/PublicPage.svelte": "page.public.",
-    "components/public/CredentialLink.svelte": "page.secret.",
-    "components/public/GoogleLink.svelte": "page.google.",
+    "lib/components/public/DraftReviewLink.svelte": "page.draft_review.",
+    "lib/components/chat/DraftCard.svelte": "page.draft_card.",
+    "lib/components/chat/holdReason.ts": "page.hold_reason.",
+    "lib/components/public/PublicPage.svelte": "page.public.",
+    "lib/components/public/CredentialLink.svelte": "page.secret.",
+    "lib/components/public/GoogleLink.svelte": "page.google.",
+    "routes/(public)/secret/+page.svelte": "page.secret_route.",
 }
 
-# The files each secret link's page draws with, by the link's intent.
+# The files each secret link's page draws with, by the link's intent, and the
+# `/secret` route's own states, drawn before any intent is known.
 INTENT_PAGES = {
-    "draft_review": ("components/public/DraftReviewLink.svelte", "components/chat/DraftCard.svelte",
-                     "components/chat/holdReason.ts", "components/public/PublicPage.svelte"),
-    "credential": ("components/public/CredentialLink.svelte", "components/public/PublicPage.svelte"),
-    "google_connect": ("components/public/GoogleLink.svelte", "components/public/PublicPage.svelte"),
+    "draft_review": ("lib/components/public/DraftReviewLink.svelte", "lib/components/chat/DraftCard.svelte",
+                     "lib/components/chat/holdReason.ts", "lib/components/public/PublicPage.svelte"),
+    "credential": ("lib/components/public/CredentialLink.svelte", "lib/components/public/PublicPage.svelte"),
+    "google_connect": ("lib/components/public/GoogleLink.svelte", "lib/components/public/PublicPage.svelte"),
+    "secret_route": ("routes/(public)/secret/+page.svelte", "lib/components/public/PublicPage.svelte"),
 }
 
 # A call with a literal id and a literal English, the English in single quotes

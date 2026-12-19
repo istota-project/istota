@@ -26,7 +26,8 @@ export interface PublicAnswer {
   csrf?: string;
   /**
    * A secret link's answers: the link user's language when the answer knows
-   * the user and the page is translated, else `en`.
+   * the user and the page is translated; with no user known, the language the
+   * link's address hinted at when the server lists it; else `en`.
    */
   lang?: string;
   /** With `lang`: the page's templates by registry id, for `$lib/i18n/strings`. */
@@ -283,8 +284,14 @@ export interface SecretLinkAnswer {
   intent?: SecretLinkIntent;
 }
 
-export function getSecretLink(token: string): Promise<PublicAnswer & SecretLinkAnswer> {
-  return publicGet<SecretLinkAnswer>('/secret-link', { token });
+/**
+ * Which link `token` is. `lang` is the hint the link's own address carries for
+ * a reader who is not English: a `dead` answer, which knows no user, words
+ * itself in it when the server lists it; a `live` one reads the user's own
+ * setting whatever the hint says.
+ */
+export function getSecretLink(token: string, lang = ''): Promise<PublicAnswer & SecretLinkAnswer> {
+  return publicGet<SecretLinkAnswer>('/secret-link', lang ? { token, lang } : { token });
 }
 
 // ---- The credential link -----------------------------------------------------
