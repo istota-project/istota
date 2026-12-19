@@ -1287,6 +1287,74 @@ class TestGmailSends:
             draft = drafts.get(conn, draft_id)
         assert draft.status == "sent" and draft.sent_message_id == SENT_MESSAGE_ID
 
+    @pytest.fixture
+    def report(self, store, tmp_path, monkeypatch):
+        """A binary file in alice's workspace, the one root `--attach` and release admit."""
+        mount = tmp_path / "mount"
+        workspace = mount / "Users" / "alice"
+        workspace.mkdir(parents=True)
+        monkeypatch.setenv("ISTOTA_WORKSPACE_PATH", str(mount))
+        store["config"].workspace_path = mount
+        path = workspace / "q3-report.pdf"
+        path.write_bytes(REPORT_BYTES)
+        return path
+
+    def _assert_carries_the_report(self, message, body):
+        assert message.get_content_type() == "multipart/mixed"
+        text, attachment = message.get_payload()
+        assert text.get_payload(decode=True).decode().strip() == body
+        assert attachment.get_filename() == "q3-report.pdf"
+        assert attachment.get_content_type() == "application/pdf"
+        assert attachment.get_payload(decode=True) == REPORT_BYTES
+
+    def test_send_with_an_attachment_goes_out_through_gmail(
+        self, store, channel, gmail, smtp, task_env, report, capsys,
+    ):
+        _policy(store, "off")
+        code, out = self._run(capsys, gmail, "send", "--to", "dana@example.org",
+                              "--subject", "Numbers", "--body", "Attached.",
+                              "--attach", str(report))
+        assert code == 0, out
+        assert out["status"] == "ok" and out["message_id"] == SENT_MESSAGE_ID
+        _, message = self._upload(gmail)
+        self._assert_carries_the_report(message, "Attached.")
+        assert smtp["calls"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_held_reply_with_an_attachment_is_released_through_gmail(
+        self, store, channel, gmail, smtp, task_env, report, capsys,
+    ):
+        from istota.commands import CommandContext, cmd_drafts
+        from istota.mail import drafts
+
+        _policy(store, "all")
+        code, out = self._run(capsys, gmail, "reply", "18c0ffee01", "--body", "Attached.",
+                              "--attach", str(report))
+        assert out["status"] == "held", out
+        draft_id = out["draft_id"]
+        [row] = _drafts(store)
+        assert row["gmail_thread_id"] == "18c0beef01"
+        assert json.loads(row["attachments"]) == [str(report.resolve())]
+        assert [c for c in gmail["calls"] if c.url.path.startswith("/upload/")] == []
+
+        with db.get_db(store["path"]) as conn:
+            text = await cmd_drafts(CommandContext(
+                config=store["config"], conn=conn, user_id="alice",
+                conversation_token="room-1", args=f"send {draft_id}", surface="talk",
+            ))
+        assert text.startswith(f"Sent #{draft_id}"), text
+        meta, message = self._upload(gmail)
+        assert meta == {"threadId": "18c0beef01"}
+        assert message["In-Reply-To"] == "<18c0ffee01@mail.example.org>"
+        self._assert_carries_the_report(message, "Attached.")
+        assert smtp["calls"] == []
+        with db.get_db(store["path"]) as conn:
+            assert drafts.get(conn, draft_id).status == "sent"
+
+
+# Every byte value, so a transfer encoding that mangles binary shows.
+REPORT_BYTES = b"%PDF-1.7\n" + bytes(range(256)) * 4
+
 
 class TestForward:
     """`forward` on the bot box and a connected account: a new message, held

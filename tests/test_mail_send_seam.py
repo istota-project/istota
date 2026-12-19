@@ -494,6 +494,20 @@ class TestHeldAttachments:
         result = _deliver(config, mail=OutboundMail(to=(STRANGER,), body="x", attachments=(elsewhere,)))
         assert isinstance(result, Held)
 
+    def test_a_gmail_hold_outside_the_workspace_is_refused_before_gmail(
+        self, config, gmail, workspace, tmp_path,
+    ):
+        outside = tmp_path / "temp" / "report.pdf"
+        outside.parent.mkdir()
+        outside.write_bytes(b"%PDF")
+        mail = OutboundMail(to=(STRANGER,), body="x", attachments=(outside,),
+                            gmail_thread_id="18c0beef01")
+        result = deliver(config, user_id=USER, sender=_gmail_sender(), mail=mail,
+                         origin="user", limited=False)
+        assert isinstance(result, Refused)
+        assert result.reason == "attachment_not_holdable"
+        assert gmail["calls"] == [] and _drafts(config) == []
+
 
 class TestTheSmtpBackend:
     def test_bcc_is_in_the_envelope_and_not_the_message(self, config, smtp):
@@ -530,6 +544,8 @@ class TestTheSmtpBackend:
 GMAIL_TOKEN = "ya29.seam-token"
 GMAIL_ADDRESS = "alice@gmail.example"
 GMAIL_STORED_ID = "<CAGstored01@mail.gmail.com>"
+# Every byte value, so a transfer encoding that mangles binary shows.
+ATTACHMENT_BYTES = b"%PDF-1.7\n" + bytes(range(256)) * 4
 
 
 @pytest.fixture
@@ -656,6 +672,41 @@ class TestTheGmailBackend:
         result = self._deliver(config, OutboundMail(to=(STRANGER,), body="x"), origin="approved")
         assert isinstance(result, Sent)
         assert _drafts(config) == []
+
+    def test_an_attachment_is_uploaded_as_its_own_part(self, tmp_path, gmail):
+        config = _config(tmp_path, floor="off")
+        workspace = tmp_path / "mount" / "Users" / USER
+        workspace.mkdir(parents=True)
+        report = workspace / "q3-report.pdf"
+        report.write_bytes(ATTACHMENT_BYTES)
+        mail = OutboundMail(to=(STRANGER,), subject="Numbers", body="Attached.\nSee page 2.",
+                            attachments=(report,))
+        assert isinstance(self._deliver(config, mail), Sent)
+        _, message = _uploaded(gmail["calls"][0])
+        assert message.get_content_type() == "multipart/mixed"
+        text, attachment = message.get_payload()
+        assert text.get_content_type() == "text/plain"
+        assert text.get_payload(decode=True).decode().splitlines() == ["Attached.", "See page 2."]
+        assert attachment.get_filename() == "q3-report.pdf"
+        assert attachment.get_content_type() == "application/pdf"
+        assert attachment.get_payload(decode=True) == ATTACHMENT_BYTES
+
+    def test_an_attachment_past_gmails_limit_is_refused_before_the_upload(
+        self, tmp_path, gmail, monkeypatch,
+    ):
+        from istota.mail import gmail_api
+        from istota.mail.gmail_api import GmailError
+
+        config = _config(tmp_path, floor="off")
+        monkeypatch.setattr(gmail_api, "MAX_MESSAGE_BYTES", 16 * 1024)
+        big = tmp_path / "scan.pdf"
+        big.write_bytes(b"\x00" * (16 * 1024))
+        with pytest.raises(GmailError) as raised:
+            self._deliver(config, OutboundMail(to=(OWN,), body="x", attachments=(big,)))
+        assert raised.value.reason == "message_too_large"
+        assert gmail["calls"] == []
+        # Control: the same mail without the attachment fits.
+        assert isinstance(self._deliver(config, OutboundMail(to=(OWN,), body="x")), Sent)
 
     def test_a_limited_task_may_not_mail_the_bot_from_gmail(self, config, gmail):
         result = deliver(config, user_id=USER, sender=_gmail_sender(),
