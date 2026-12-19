@@ -58,6 +58,40 @@ PAGE = {
 }
 
 
+# The credential and Google link messages, their caution and the Google levels.
+LINK = {
+    "link.credential.password": (
+        "Wpisz hasło do `{name}` ({hosts}) tutaj: {address}\n"
+        "Działa raz i wygasa o {expires}. Wysyłam je tylko wtedy, gdy o nie poprosisz."
+    ),
+    "link.credential.username_password": (
+        "Wpisz nazwę użytkownika i hasło do `{name}` ({hosts}) tutaj: {address}\n"
+        "Działa raz i wygasa o {expires}. Wysyłam je tylko wtedy, gdy o nie poprosisz."
+    ),
+    "link.google.connect": (
+        "Połącz swoje konto Google ({services}) tutaj: {address}\n"
+        "Działa raz i wygasa o {expires}. Wysyłam je tylko wtedy, gdy o nie poprosisz."
+    ),
+    "link.caution.lead": "Ten link został wysłany w trakcie innej pracy.",
+    "link.caution.credential": "Kontynuuj tylko wtedy, gdy prosiłeś o podanie mi hasła.",
+    "link.caution.google_connect": "Kontynuuj tylko wtedy, gdy chcesz połączyć własne konto Google.",
+    "link.google.level.off": "Brak dostępu",
+    "link.google.level.readonly": "Tylko do odczytu",
+    "link.google.level.full": "Odczyt i zapis",
+    "link.google.other_service": "Inny dostęp Google",
+    "link.google.other_level": "Ustawiony przez ten serwer",
+}
+
+# Some of the credential and Google pages' strings.
+LINK_PAGES = {
+    "page.secret.enter_heading": "Wpisz hasło",
+    "page.secret.save": "Zapisz",
+    "page.google.heading": "Połącz z Google",
+    "page.google.continue": "Przejdź do Google",
+    "page.public.dark_mode": "Przełącz na tryb ciemny",
+}
+
+
 def seed(conn, translations: dict[str, str] = DRAFT) -> None:
     """Store each translation as a current ``ok`` row for ``pl``."""
     for template_id, text in translations.items():

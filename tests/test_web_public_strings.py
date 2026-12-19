@@ -1,4 +1,4 @@
-"""The review page's language: `lang`, `strings` and the localized expiry on its answers.
+"""The secret link pages' language: `lang`, `strings`, the localized expiry, caution and levels.
 
 Every answer that knows the link's user carries ``lang`` (`language_for`) and
 ``strings`` (the page's templates, translated where a current row exists and
@@ -243,8 +243,130 @@ class TestTheLookup:
         assert answer.json()["state"] == "dead"
         _assert_no_language(answer)
 
-    async def test_an_intent_whose_page_is_untranslated_reads_english(self, client, configured):
-        token, _link, _ = _held_link(configured, intent="credential")
-        answer = await client.get(LOOKUP, params={"token": token})
-        assert answer.json()["intent"] == "credential"
+    @pytest.mark.parametrize("intent", ["credential", "google_connect"])
+    async def test_a_credential_or_google_link_names_the_users_language(
+            self, client, configured, intent):
+        token, _link, _ = _held_link(configured, intent=intent)
+        body = (await client.get(LOOKUP, params={"token": token})).json()
+        assert body["intent"] == intent and body["lang"] == "pl"
+        assert set(body["strings"]) == set(registry.page_ids(intent))
+
+
+CREDENTIAL = "/istota/public/api/credential-link"
+GOOGLE = "/istota/public/api/google-link"
+DRIVE_RO = "https://www.googleapis.com/auth/drive.readonly"
+GMAIL_FULL = "https://www.googleapis.com/auth/gmail.modify"
+
+
+def _link_strings(intent):
+    expected = {template_id: registry.get(template_id).english for template_id in registry.page_ids(intent)}
+    expected.update({k: v for k, v in i18n_polish.LINK_PAGES.items() if k in expected})
+    return expected
+
+
+@pytest.fixture
+def link_pages(configured, monkeypatch):
+    """The credential and Google pages' Polish rows, and a Google client that is set up."""
+    from istota.webui import app as mod
+
+    configured.security.allow_unsandboxed_multi_user_vaults = True
+    monkeypatch.setattr(mod, "_google_oauth_ready", lambda: True)
+    monkeypatch.setattr(mod, "_google_requested_scopes", lambda user: [DRIVE_RO, GMAIL_FULL])
+    with db.get_db(configured.db_path) as conn:
+        i18n_polish.seed(conn, i18n_polish.LINK)
+        i18n_polish.seed(conn, i18n_polish.LINK_PAGES)
+    return configured
+
+
+class TestTheCredentialPage:
+    async def test_a_polish_user_gets_polish_strings_and_a_polish_caution(
+            self, client, link_pages):
+        token, _link, _ = _held_link(link_pages, intent="credential")
+        body = (await client.get(CREDENTIAL, params={"token": token})).json()
+        assert body["state"] == "pending" and body["lang"] == "pl"
+        assert body["strings"] == _link_strings("credential")
+        assert body["caution"] == ("Ten link został wysłany w trakcie innej pracy. "
+                                   "Kontynuuj tylko wtedy, gdy prosiłeś o podanie mi hasła.")
+        assert body["credential"]["name"] == "site-login", "the credential's name is never translated"
+
+    async def test_an_english_user_gets_the_english_caution(self, client, link_pages):
+        token, _link, _ = _held_link(link_pages, user_id="bob", intent="credential")
+        body = (await client.get(CREDENTIAL, params={"token": token})).json()
+        assert body["lang"] == "en"
+        assert body["strings"] == {i: registry.get(i).english for i in registry.page_ids("credential")}
+        assert body["caution"] == ("This link was requested partway through other work. "
+                                   "Only continue if you asked to give me a password.")
+
+    async def test_a_dead_token_learns_no_language(self, client, link_pages):
+        answer = await client.get(CREDENTIAL, params={"token": "nope"})
+        assert answer.json()["state"] == "dead"
         _assert_no_language(answer)
+
+    async def test_a_cancel_answers_in_the_users_language_and_a_second_learns_none(
+            self, client, link_pages):
+        token, _link, _ = _held_link(link_pages, intent="credential")
+        view = await client.get(CREDENTIAL, params={"token": token})
+        headers = {**ORIGIN, "X-CSRF-Token": view.json()["csrf"]}
+        body = {"token": token, "action": "cancel", "value": "", "username": ""}
+        first = (await client.post(CREDENTIAL, headers=headers, json=body)).json()
+        assert first["state"] == "cancelled" and first["lang"] == "pl"
+        assert first["strings"]["page.secret.save"] == "Zapisz"
+        again = await client.post(CREDENTIAL, headers=headers, json=body)
+        assert again.json()["state"] == "dead"
+        _assert_no_language(again)
+
+    async def test_a_refused_request_learns_no_language(self, client, link_pages):
+        token, _link, _ = _held_link(link_pages, intent="credential")
+        answer = await client.post(CREDENTIAL, headers={**ORIGIN, "X-CSRF-Token": "forged"},
+                                   json={"token": token, "action": "cancel", "value": "", "username": ""})
+        assert answer.status_code == 403
+        _assert_no_language(answer)
+
+
+class TestTheGooglePage:
+    async def test_a_polish_user_gets_polish_levels_strings_and_caution(self, client, link_pages):
+        token, _link, _ = _held_link(link_pages, intent="google_connect")
+        body = (await client.get(GOOGLE, params={"token": token})).json()
+        assert body["state"] == "pending" and body["lang"] == "pl"
+        assert body["strings"] == _link_strings("google_connect")
+        assert body["google"]["services"] == [
+            {"label": "Drive", "level": "Tylko do odczytu"},
+            {"label": "Gmail", "level": "Odczyt i zapis"},
+        ]
+        assert body["caution"] == ("Ten link został wysłany w trakcie innej pracy. "
+                                   "Kontynuuj tylko wtedy, gdy chcesz połączyć własne konto Google.")
+
+    async def test_an_english_user_gets_the_english_levels(self, client, link_pages):
+        token, _link, _ = _held_link(link_pages, user_id="bob", intent="google_connect")
+        body = (await client.get(GOOGLE, params={"token": token})).json()
+        assert body["lang"] == "en"
+        assert body["google"]["services"] == [
+            {"label": "Drive", "level": "Read-only"}, {"label": "Gmail", "level": "Read and write"},
+        ]
+        assert body["caution"].startswith("This link was requested partway through other work.")
+
+    async def test_unavailable_is_said_in_the_users_language(self, client, link_pages, monkeypatch):
+        from istota.webui import app as mod
+
+        monkeypatch.setattr(mod, "_google_oauth_ready", lambda: False)
+        token, _link, _ = _held_link(link_pages, intent="google_connect")
+        body = (await client.get(GOOGLE, params={"token": token})).json()
+        assert body["state"] == "unavailable" and body["lang"] == "pl"
+
+    async def test_a_dead_token_learns_no_language(self, client, link_pages):
+        answer = await client.get(GOOGLE, params={"token": "nope"})
+        assert answer.json()["state"] == "dead"
+        _assert_no_language(answer)
+
+    async def test_a_cancel_answers_in_the_users_language_and_a_second_learns_none(
+            self, client, link_pages):
+        token, _link, _ = _held_link(link_pages, intent="google_connect")
+        view = await client.get(GOOGLE, params={"token": token})
+        headers = {**ORIGIN, "X-CSRF-Token": view.json()["csrf"]}
+        first = (await client.post(GOOGLE, headers=headers,
+                                   json={"token": token, "action": "cancel"})).json()
+        assert first["state"] == "cancelled" and first["lang"] == "pl"
+        assert first["strings"]["page.google.heading"] == "Połącz z Google"
+        again = await client.post(GOOGLE, headers=headers, json={"token": token, "action": "cancel"})
+        assert again.json()["state"] == "dead"
+        _assert_no_language(again)

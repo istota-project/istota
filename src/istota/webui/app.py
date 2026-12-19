@@ -16,6 +16,7 @@ import ipaddress
 import secrets
 from collections import OrderedDict, deque
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -1362,11 +1363,14 @@ def _secret_link_view(token: object) -> dict | None:
     For a credential name that already exists, the hosts are the ones the
     stored credential is bound to, which the save keeps, not the URL the link
     carried. A ``google_connect`` link's view is `_google_link_view`'s, and a
-    ``draft_review`` link's `_draft_link_view`'s.
+    ``draft_review`` link's `_draft_link_view`'s. ``page`` is the link user's
+    language and the page's strings (`_page_language`); the caution is in that
+    language, as the link's message said it.
     """
     from istota import db
     from istota.credentials import local
     from istota.credentials.broker import bindings
+    from istota.i18n import render
     from istota.webui import secret_links
 
     link = secret_links.peek(_config.db_path, token)
@@ -1385,34 +1389,46 @@ def _secret_link_view(token: object) -> dict | None:
             host = secret_links.link_host(link.params.get("url"))
             hosts = [host] if host else []
             username_set = False
-    expires = secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at))
+        page = _page_language(conn, link.user_id, "credential")
+        caution = secret_links.caution(link, r=functools.partial(render.render, conn, page["lang"]))
+    expires = secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at),
+                                       language=page["lang"])
     return {
         "intent": "credential",
         "link": link, "name": name, "hosts": hosts, "existing": existing,
         "asks_username": link.params.get("username") is True, "username_set": username_set,
         "display_name": (profile.display_name if profile else "") or link.user_id,
-        "expires": expires, "caution": secret_links.caution(link),
+        "expires": expires, "caution": caution, "page": page,
     }
 
 
 def _google_link_view(link) -> dict | None:
     """What a live ``google_connect`` link's page shows: the account, and the
-    services the consent would ask for now, in the settings card's words."""
+    services the consent would ask for now, in the settings card's words.
+
+    ``page`` is the link user's language and the page's strings
+    (`_page_language`); the levels and the caution are in that language.
+    """
     from istota import db
     from istota.credentials import google_scopes
+    from istota.i18n import render
     from istota.webui import secret_links
 
+    scopes = _google_requested_scopes(link.user_id)
     with db.get_db(_config.db_path) as conn:
         if _secret_link_account_refusal(conn, link.user_id, vault=False):
             return None
         profile = user_profiles.get_profile(_config.db_path, link.user_id, conn=conn)
-    scopes = _google_requested_scopes(link.user_id)
+        page = _page_language(conn, link.user_id, "google_connect")
+        r = functools.partial(render.render, conn, page["lang"])
+        services = google_scopes.requested_services(scopes, r=r)
+        caution = secret_links.caution(link, r=r)
     return {
         "intent": "google_connect", "link": link,
         "display_name": (profile.display_name if profile else "") or link.user_id,
-        "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at)),
-        "scopes": scopes, "services": google_scopes.requested_services(scopes),
-        "caution": secret_links.caution(link),
+        "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at),
+                                            language=page["lang"]),
+        "scopes": scopes, "services": services, "caution": caution, "page": page,
     }
 
 
@@ -1686,42 +1702,47 @@ async def _google_authorize(request: Request, scopes: list[str]):
     )
 
 
-async def _google_link_release(request: Request, token: str, action: str, link) -> JSONResponse:
+async def _google_link_release(request: Request, token: str, action: str, link,
+                               page: dict) -> JSONResponse:
     """Cancel a ``google_connect`` link, or spend it and answer Google's consent address.
 
     The consent address is built before the link is spent, so a failure
     reaching Google leaves the link usable. The spend binds the link's user to
     this browser session for `google_callback`; authlib's own state goes into
-    the same session, so the page must navigate in this browser.
+    the same session, so the page must navigate in this browser. Every answer
+    but ``dead`` carries ``page`` (`_page_language`).
     """
+    def _answer(state: str, status: int = 200) -> JSONResponse:
+        return _public_answer(state, status, **page)
+
     if action == "cancel":
         result, spent = await asyncio.to_thread(_spend_google_link, token, "cancelled")
         if result != "spent":
-            return _public_answer("dead", 400)
+            return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
         logger.info("secret_link id=%s google_connect: cancelled", spent.id)
         await asyncio.to_thread(_secret_link_notice, spent, "cancelled")
-        return _public_answer("cancelled")
+        return _answer("cancelled")
     if not _google_oauth_ready():
-        return _public_answer("unavailable", 503)
+        return _answer("unavailable", 503)
     scopes = await asyncio.to_thread(_google_requested_scopes, link.user_id)
     if not scopes:
-        return _public_answer("no_services", 400)
+        return _answer("no_services", 400)
     try:
         redirect = await _google_authorize(request, scopes)
         target = redirect.headers["location"]
     except Exception as exc:
         logger.error("secret_link id=%s google_connect: consent could not start: %s", link.id, type(exc).__name__)
-        return _public_answer("google_unreachable", 502)
+        return _answer("google_unreachable", 502)
     result, spent = await asyncio.to_thread(_spend_google_link, token, "consent_started")
     if result != "spent":
         if result == "refused":
             logger.info("secret_link id=%s google_connect: refused, the account changed since issue", spent.id)
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
     request.session[_GOOGLE_LINK_USER_KEY] = spent.user_id
     request.session[_GOOGLE_LINK_ID_KEY] = spent.id
     request.session[_GOOGLE_LINK_UNTIL_KEY] = int(time.time()) + _config.secret_links.ttl_seconds
     logger.info("secret_link id=%s google_connect: consent started", spent.id)
-    return _public_answer("redirect", redirect=target)
+    return _public_answer("redirect", redirect=target, **page)
 
 
 def _pop_google_link_binding(request: Request) -> dict | None:
@@ -2122,6 +2143,9 @@ async def credential_link_view(request: Request):
     ``other_account`` (403) for a session of another user; else ``pending``
     with the credential, the expiry in the user's zone and the link's caution,
     the fixed line a link not asked for cleanly carries in its message too.
+    Every answer but ``dead`` carries the link user's ``lang`` and the page's
+    ``strings`` (`_page_language`), the caution in that language; ``dead``
+    carries ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:
@@ -2130,12 +2154,13 @@ async def credential_link_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 400)
+        return await _public_view_answer(request, "dead", 400, **_NO_PAGE_LANGUAGE)
+    page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
-        return await _public_view_answer(request, "other_account", 403)
+        return await _public_view_answer(request, "other_account", 403, **page)
     return await _public_view_answer(
         request, "pending", credential=_credential_link_payload(view), expires=view["expires"],
-        caution=view["caution"])
+        caution=view["caution"], **page)
 
 
 @public_router.post("/credential-link")
@@ -2146,7 +2171,9 @@ async def credential_link_answer(request: Request):
     `_SECRET_FORM_BODY_LIMIT`, since the body carries a credential value. The
     store is `_store_secret_link`. A refused value answers ``retry`` with the
     field it concerns, the store's fixed sentence for it (which never holds the
-    value) and the tries left; every other answer is a state alone.
+    value) and the tries left; every other answer is a state alone. Language as
+    the GET's: ``lang`` and ``strings`` where the link names a live user,
+    ``lang: "en"`` alone otherwise. The store's sentence stays English.
     """
     from istota.credentials import names as secrets_vault
     from istota.webui import secret_links
@@ -2154,47 +2181,52 @@ async def credential_link_answer(request: Request):
     try:
         body = await _read_public_json(request, _CREDENTIAL_LINK_FIELDS, limit=_SECRET_FORM_BODY_LIMIT)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status)
+        return _public_answer(refusal.state, refusal.status, **_NO_PAGE_LANGUAGE)
     token, action = body["token"], body["action"]
     if action not in ("save", "cancel"):
-        return _public_answer("invalid_request", 400)
+        return _public_answer("invalid_request", 400, **_NO_PAGE_LANGUAGE)
     link = await asyncio.to_thread(_peek_secret_link, token)
     if link is None or link.intent != "credential":
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
+    page = await asyncio.to_thread(_page_language_for, link.user_id, "credential")
+
+    def _answer(state: str, status: int = 200, **fields) -> JSONResponse:
+        return _public_answer(state, status, **fields, **page)
+
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return _public_answer("other_account", 403)
+        return _answer("other_account", 403)
     try:
         outcome = await asyncio.to_thread(_store_secret_link, token, action, body["value"], body["username"])
     except _SecretLinkRace:
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
     except Exception as exc:
         # The type only: an exception's text could carry what was being stored.
         logger.error("secret_link id=%s: store failed: %s", link.id, type(exc).__name__)
-        return _public_answer("error", 500)
+        return _answer("error", 500)
     result = outcome["result"]
     label = secrets_vault._label(link.params["name"])
     if result in ("invalid", "refused"):
         if result == "refused":
             logger.info("secret_link id=%s name=%s: refused, the account changed since issue", link.id, label)
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
     if result == "cancelled":
         logger.info("secret_link id=%s name=%s: cancelled", link.id, label)
         await asyncio.to_thread(_secret_link_notice, link, "cancelled")
-        return _public_answer("cancelled")
+        return _answer("cancelled")
     if result == "closed":
         logger.info("secret_link id=%s name=%s: closed after %s failures", link.id, label, outcome["failures"])
         await asyncio.to_thread(_secret_link_notice, link, "closed")
-        return _public_answer("closed", 400)
+        return _answer("closed", 400)
     if result == "retry":
         logger.info("secret_link id=%s name=%s: refused field=%s", link.id, label, outcome["field"] or "-")
         field = outcome["field"] if outcome["field"] in _SECRET_FIELD_LABELS else None
-        return _public_answer(
+        return _answer(
             "retry", 400, field=field, message=_secret_link_error_text(outcome["field"], outcome["message"]),
             tries_left=secret_links.MAX_FAILURES - outcome["failures"])
     logger.info("secret_link id=%s name=%s: stored (%s)", link.id, label,
                 "created" if outcome["created"] else "updated")
     await asyncio.to_thread(_secret_link_notice, link, "stored")
-    return _public_answer("stored")
+    return _answer("stored")
 
 
 def _google_link_lookup(token: object) -> dict | None:
@@ -2216,7 +2248,10 @@ async def google_link_view(request: Request):
     session of another user; ``unavailable`` (503) when Google is not set up
     here and ``no_services`` when the user has none selected, both leaving the
     link live; else ``pending`` with the account, the services the consent
-    would ask for, the expiry and the link's caution.
+    would ask for, the expiry and the link's caution. Every answer but
+    ``dead`` carries the link user's ``lang`` and the page's ``strings``
+    (`_page_language`), the levels and the caution in that language; ``dead``
+    carries ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:
@@ -2225,19 +2260,20 @@ async def google_link_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 400)
+        return await _public_view_answer(request, "dead", 400, **_NO_PAGE_LANGUAGE)
+    page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
-        return await _public_view_answer(request, "other_account", 403)
+        return await _public_view_answer(request, "other_account", 403, **page)
     if not _google_oauth_ready():
-        return await _public_view_answer(request, "unavailable", 503)
+        return await _public_view_answer(request, "unavailable", 503, **page)
     if not view["scopes"]:
-        return await _public_view_answer(request, "no_services")
+        return await _public_view_answer(request, "no_services", **page)
     google = {
         "account": view["display_name"],
         "services": [{"label": label, "level": level} for label, level in view["services"]],
     }
     return await _public_view_answer(
-        request, "pending", google=google, expires=view["expires"], caution=view["caution"])
+        request, "pending", google=google, expires=view["expires"], caution=view["caution"], **page)
 
 
 @public_router.post("/google-link")
@@ -2247,20 +2283,23 @@ async def google_link_answer(request: Request):
     The origin, the CSRF token and the JSON body are `_read_public_json`'s. A
     continue answers ``redirect`` with Google's consent address, which the page
     navigates to; the spend and the session binding are `_google_link_release`'s.
+    Language as the GET's: ``lang`` and ``strings`` where the link names a live
+    user, ``lang: "en"`` alone otherwise.
     """
     try:
         body = await _read_public_json(request, _GOOGLE_LINK_FIELDS)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status)
+        return _public_answer(refusal.state, refusal.status, **_NO_PAGE_LANGUAGE)
     token, action = body["token"], body["action"]
     if action not in ("connect", "cancel"):
-        return _public_answer("invalid_request", 400)
+        return _public_answer("invalid_request", 400, **_NO_PAGE_LANGUAGE)
     link = await asyncio.to_thread(_peek_secret_link, token)
     if link is None or link.intent != "google_connect":
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
+    page = await asyncio.to_thread(_page_language_for, link.user_id, "google_connect")
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return _public_answer("other_account", 403)
-    return await _google_link_release(request, token, action, link)
+        return _public_answer("other_account", 403, **page)
+    return await _google_link_release(request, token, action, link, page)
 
 
 # Email sign-in by code (ISSUE-574). The browser that asks holds a secret in its

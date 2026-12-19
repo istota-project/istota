@@ -1650,11 +1650,10 @@ class SkillProxy:
                 if stored:
                     shown["hosts"] = ", ".join(stored)
 
-        what = "username and password" if username else "password"
+        message = "link.credential.username_password" if username else "link.credential.password"
 
-        def compose(address: str, expires: str) -> str:
-            return (f"Enter the {what} for `{name}` ({shown['hosts']}) here: {address}\n"
-                    f"It works once and expires at {expires}. I only send these when you ask for one.")
+        def compose(address: str, expires: str, r) -> str:
+            return r(message, name=name, hosts=shown["hosts"], address=address, expires=expires)
 
         try:
             link, delivered_to = secret_links.issue_and_queue(

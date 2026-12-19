@@ -119,6 +119,16 @@ class TestLines:
         assert validate.check(TEMPLATE, _with(".\nAlbo", ". Albo")) == "lines"
 
 
+class TestThePolishFixtures:
+    def test_every_row_the_tests_seed_is_one_the_job_could_store(self):
+        from istota.i18n import registry
+        from tests.support import i18n_polish
+
+        for rows in (i18n_polish.DRAFT, i18n_polish.PAGE, i18n_polish.LINK, i18n_polish.LINK_PAGES):
+            for template_id, text in rows.items():
+                assert validate.check(registry.get(template_id), text) is None, template_id
+
+
 class TestLength:
     def test_a_translation_far_longer_than_the_english(self):
         limit = 3 * len(TEMPLATE.english) + 40

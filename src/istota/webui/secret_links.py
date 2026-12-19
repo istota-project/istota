@@ -24,6 +24,7 @@ since a user can hold more drafts than the cap and no task asked for it.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import secrets
@@ -46,13 +47,13 @@ _CAPPED_INTENTS = ("credential", "google_connect")
 MAX_LIVE_PER_USER = 5
 MAX_FAILURES = 5
 PRUNE_AFTER_DAYS = 7
-CAUTION_LEAD = "This link was requested partway through other work."
+# The caution's second sentence by intent, as registry templates. The Google one
+# is usually shown: connect-link mostly follows a Google command that failed for
+# want of a token, so the user asked for something else and this is the
+# question that matters.
 _CAUTION_ASK = {
-    "credential": "Only continue if you asked to give me a password.",
-    # Usually shown: connect-link mostly follows a Google command that failed for
-    # want of a token, so the user asked for something else and this is the
-    # question that matters.
-    "google_connect": "Only continue if you want to connect your own Google account.",
+    "credential": "link.caution.credential",
+    "google_connect": "link.caution.google_connect",
 }
 
 
@@ -387,14 +388,19 @@ def issue_and_queue(config, *, user_id: str, task_id: int, intent: str, params: 
     """Gates 8 and 9, then the link and its message, in one ``BEGIN IMMEDIATE``.
 
     ``check(conn)`` runs first inside the transaction and refuses by raising
-    ``LinkRefused``. ``compose(address, expires)`` writes the message from the
-    link's address and its expiry in the user's clock; the address goes into
-    the queued message and nowhere else. Whether the link was asked for
-    cleanly is stored in its ``params`` as ``clean`` and, when it was not, the
-    message ends with `caution`'s line. Returns ``(link, delivered_to)``. A
-    refusal or any other error rolls back, leaving neither a link nor a message.
+    ``LinkRefused``. ``compose(address, expires, r)`` writes the message from
+    the link's address and its expiry in the user's clock; the address goes
+    into the queued message and nowhere else. ``r`` renders a registry
+    template in the user's language, ``(template_id, **values) -> str``, on
+    this transaction's connection (`i18n.render.render`, which never writes).
+    Whether the link was asked for cleanly is stored in its ``params`` as
+    ``clean`` and, when it was not, the message ends with `caution`'s line in
+    the same language. Returns ``(link, delivered_to)``. A refusal or any
+    other error rolls back, leaving neither a link nor a message.
     """
     from istota import db
+    from istota.i18n import render
+    from istota.i18n.languages import language_for
     from istota.relay.requests import RequestError
     from istota.rooms import private_replies
     from istota.webui.origin import external_origin
@@ -420,9 +426,11 @@ def issue_and_queue(config, *, user_id: str, task_id: int, intent: str, params: 
             if exc.reason == "too_many_links":
                 raise LinkRefused("too_many_links", "Too many unused links; use or let one expire") from None
             raise
+        language = language_for(conn, config, user_id)
+        r = functools.partial(render.render, conn, language)
         text = compose(f"{scheme}://{origin_host}/istota/secret?token={token}",
-                       local_clock(config, user_id, expiry(link.expires_at)))
-        notice = caution(link)
+                       local_clock(config, user_id, expiry(link.expires_at), language=language), r)
+        notice = caution(link, r=r)
         if notice:
             text = f"{text}\n{notice}"
         try:
@@ -455,15 +463,21 @@ def asked_cleanly(conn: sqlite3.Connection, task) -> bool:
     return calls == 1 and first_is_link
 
 
-def caution(link: SecretLink) -> str | None:
+def caution(link: SecretLink, *, r=None) -> str | None:
     """The line a link not asked for cleanly carries in its message and on its page.
 
     A link with no record says it too, since nothing vouches for it. A
-    ``draft_review`` link has none: no task asked for it.
+    ``draft_review`` link has none: no task asked for it. ``r`` renders a
+    registry template in the reader's language, ``(template_id, **values) ->
+    str``; None is English.
     """
     if link.intent not in _CAUTION_ASK or link.params.get("clean") is True:
         return None
-    return f"{CAUTION_LEAD} {_CAUTION_ASK[link.intent]}"
+    if r is None:
+        from istota.i18n import render
+
+        r = functools.partial(render.render, None, "en")
+    return f"{r('link.caution.lead')} {r(_CAUTION_ASK[link.intent])}"
 
 
 def iso_expiry(link: SecretLink) -> str:

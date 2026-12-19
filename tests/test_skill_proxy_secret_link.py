@@ -340,3 +340,59 @@ class TestTheShim:
     def test_the_verb_is_documented(self):
         assert "request-link NAME --url URL [--username]" in credential_shim.USAGE
         assert "Ten verbs" in credential_shim.__doc__
+
+
+class TestTheUsersLanguage:
+    """The link message and its caution in the user's language, the values filled in by code."""
+
+    def _message(self, config):
+        (link,) = _rows(config, "SELECT * FROM secret_links")
+        (request,) = _rows(config, "SELECT text FROM whatsapp_skill_requests")
+        expires = secret_links.local_clock(config, "alice", secret_links.expiry(link["expires_at"]))
+        (address,) = LINK_RE.finditer(request["text"])
+        return request["text"], address.group(0), expires
+
+    @pytest.mark.parametrize("username, what", [(False, "password"), (True, "username and password")])
+    def test_an_english_users_message_is_unchanged(self, config, sock, username, what):
+        task_id, _ = _running(config)
+        _ask(config, sock, task_id, username=username)
+        text, address, expires = self._message(config)
+        assert text == (
+            f"Enter the {what} for `acme` (acme.example) here: {address}\n"
+            f"It works once and expires at {expires}. I only send these when you ask for one.\n"
+            "This link was requested partway through other work. "
+            "Only continue if you asked to give me a password.")
+
+    @pytest.mark.parametrize("username, opening", [
+        (False, "Wpisz hasło"), (True, "Wpisz nazwę użytkownika i hasło")])
+    def test_a_polish_users_message_is_polish(self, config, sock, username, opening):
+        from tests.support import i18n_polish
+
+        with db.get_db(config.db_path) as conn:
+            i18n_polish.reads_polish(conn)
+            i18n_polish.seed(conn, i18n_polish.LINK)
+        task_id, _ = _running(config)
+        _ask(config, sock, task_id, username=username)
+        text, address, expires = self._message(config)
+        assert text == (
+            f"{opening} do `acme` (acme.example) tutaj: {address}\n"
+            f"Działa raz i wygasa o {expires}. Wysyłam je tylko wtedy, gdy o nie poprosisz.\n"
+            "Ten link został wysłany w trakcie innej pracy. "
+            "Kontynuuj tylko wtedy, gdy prosiłeś o podanie mi hasła.")
+
+    def test_the_delivered_row_is_polish_and_the_reply_stays_english(self, config, sock):
+        from istota.relay import requests
+        from tests.support import i18n_polish
+
+        with db.get_db(config.db_path) as conn:
+            i18n_polish.reads_polish(conn)
+            i18n_polish.seed(conn, i18n_polish.LINK)
+        task_id, room = _running(config)
+        reply = _ask(config, sock, task_id)
+        assert set(reply) == {"name", "host", "expires_at", "delivered_to"}
+        asyncio.run(requests.drain_requests(config))
+        (row,) = _rows(config, "SELECT * FROM messages WHERE body LIKE '%/istota/secret?token=%'")
+        assert row["room_token"] == room
+        assert row["body"].startswith(
+            "Wpisz nazwę użytkownika i hasło do `acme` (acme.example) tutaj: https://zorg.example/")
+        assert row["body"].endswith("Kontynuuj tylko wtedy, gdy prosiłeś o podanie mi hasła.")

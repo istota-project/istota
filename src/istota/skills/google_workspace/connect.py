@@ -34,6 +34,16 @@ def _refusal(exc) -> dict:
     return error_envelope(exc.message, reason=exc.reason)
 
 
+def _service_phrases(rows: list[tuple[str, str]]) -> list[str]:
+    """``Drive (read-only)``: each service with its level, which sits mid-sentence.
+
+    Only the level's first letter is lowered, which is the whole of English's
+    ``Read-only`` and keeps a translated level's other capitals, such as a
+    German noun's.
+    """
+    return [f"{label} ({level[:1].lower()}{level[1:]})" for label, level in rows]
+
+
 def _one_link_per_task(task_id: int):
     """The ``check`` for ``issue_and_queue``: a task sends at most one Google link (#999).
 
@@ -96,12 +106,12 @@ def connect_link(argv: list[str]) -> dict:
             "then asks for the link again", reason="no_scopes",
             settings_url=f"{scheme}://{host}/istota/settings/connections",
         )
-    services = [f"{label} ({level.lower()})"
-                for label, level in google_scopes.requested_services(scopes)]
+    # The reply is the model's and stays English; the message is the user's.
+    services = _service_phrases(google_scopes.requested_services(scopes))
 
-    def compose(address: str, expires: str) -> str:
-        return (f"Connect your Google account ({', '.join(services)}) here: {address}\n"
-                f"It works once and expires at {expires}. I only send these when you ask for one.")
+    def compose(address: str, expires: str, r) -> str:
+        shown = _service_phrases(google_scopes.requested_services(scopes, r=r))
+        return r("link.google.connect", services=", ".join(shown), address=address, expires=expires)
 
     try:
         with db.get_db(config.db_path) as conn:
