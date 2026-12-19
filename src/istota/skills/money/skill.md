@@ -114,7 +114,7 @@ istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b
 
 # Imports already committed: list, retry a refused booking, undo a file import
 istota-skill money import-batch list [--limit 20]
-istota-skill money import-batch show BATCH
+istota-skill money import-batch show BATCH [--rows [--limit 50] [--offset 0]]
 istota-skill money import-batch retry BATCH
 istota-skill money import-batch undo BATCH [--yes]
 
@@ -239,7 +239,11 @@ Saving an import account books the rows that waited on it. `rebook` in the answe
 
 `--tag NAME` (repeatable) tags every row of the account, through a rule on the account that shows in `transaction-rules list`; on `update` the list replaces the account's tags, and `--no-tags` removes them. A ledger whose route takes a tag books the rows carrying it, so tags decide which other ledgers the account's rows reach. `tag_routing` in the answer names them: `books`, the ledgers the tags send rows into, and `unrouted`, the tags no ledger takes. Tell the user about any tag in `unrouted`, since it routes nowhere. Saving also classifies the rows already waiting on the account again, so its tags and any rule on the ledger account reach them; a row the user classified or skipped keeps that.
 
-`import-batch list` shows recent imports, Monarch syncs and backfill months with their state and counts. `import-batch undo BATCH` without `--yes` shows the batch and changes nothing; with `--yes` it removes the batch's ledger entries and rows, keeping rows the user classified or edited by hand (listed under `kept`). Show the user the batch and ask before `--yes`. Only a file import can be undone; a Monarch batch would be stored again by the next sync.
+`import-batch list` shows recent imports, Monarch syncs and backfill months with their state and counts. `import-batch show BATCH --rows` adds the batch's rows, flagged or not, newest first, a page at a time (`total`, `limit`, `offset`), each with its id, date, payee, amount, account, tags, review flags and, per ledger, its booking state and posting account. `review list --batch BATCH` lists only the rows still flagged.
+
+A Monarch sync's answer (`sync-monarch`, and `monarch` in `run-scheduled`) lists the rows it stored or rebooked under `booked`, in the same shape, at most 50, with `booked_total` and `booked_omitted`. When `booked_omitted` is above 0, `booked_omitted_batches` names the batches holding the rest: page through `import-batch show BATCH --rows` for each. Usually that is the sync's own batch (`ingest.batch_id`); an earlier batch there holds rows the sync rebooked, alongside rows it left alone. The answer has no `imported` list; `booked` is where a sync's entries are listed. `booked_error` means the sync ran but its rows could not be read back. A dry run lists none, and the old per-profile sync does not report `booked`.
+
+`import-batch undo BATCH` without `--yes` shows the batch and changes nothing; with `--yes` it removes the batch's ledger entries and rows, keeping rows the user classified or edited by hand (listed under `kept`). Show the user the batch and ask before `--yes`. Only a file import can be undone; a Monarch batch would be stored again by the next sync.
 
 ### The standard CSV
 

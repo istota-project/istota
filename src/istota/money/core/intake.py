@@ -221,13 +221,17 @@ class BookingResult:
     # `date`, `amount` (float, ledger sign), `payee`, `account` (contra),
     # `income_account` (posting), `ledger_txn_id` and `source_id`.
     appended_entries: list[dict] = field(default_factory=list)
+    # The rows whose entry this pass appended, rewrote or removed in a ledger,
+    # for a sync's `booked` list.
+    written_rows: list[int] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        """The counts, without `appended_entries`: this is what a batch's
-        `counts_json` and every surface's answer carry, and a record per row
-        has no place in either."""
+        """The counts, without `appended_entries` or `written_rows`: this is
+        what a batch's `counts_json` and every surface's answer carry, and a
+        record per row has no place in either."""
         out = asdict(self)
         out.pop("appended_entries")
+        out.pop("written_rows")
         return out
 
 
@@ -1811,7 +1815,12 @@ def _entry_header(
         or row["src_category"]
         or "Imported transaction"
     )
-    return cls.payee or row["src_payee"] or row["description"], narration
+    return _entry_payee(cls.payee, row["src_payee"], row["description"]), narration
+
+
+def _entry_payee(payee: str | None, src_payee: str | None, description: str) -> str:
+    """The payee an entry is written with: the classified one, else the source's."""
+    return payee or src_payee or description
 
 
 def _build_entry(
@@ -2013,6 +2022,7 @@ def _record_outcome(
         if entry.ref in appended:
             entry_id = entry.entry_id
             result.appended += 1
+            result.written_rows.append(entry.txn_id)
             result.appended_entries.append({
                 "ledger": ledger, "date": entry.txn_date, "amount": entry.amount,
                 "payee": entry.payee, "account": entry.contra,
@@ -2039,6 +2049,7 @@ def _record_outcome(
         if status in ("replaced", "unchanged"):
             if status == "replaced":
                 result.replaced += 1
+                result.written_rows.append(entry.txn_id)
             else:
                 result.unchanged += 1
             _upsert_booking(
@@ -2058,6 +2069,7 @@ def _record_outcome(
         # booking row was never recorded comes back `missing`, untouched by anyone.
         if statuses.get(entry_id) in ("removed", "missing"):
             result.removed += 1
+            result.written_rows.append(txn_id)
             _set_booking_state(conn, txn_id, ledger, "removed", now)
         else:
             result.diverged += 1
@@ -3541,6 +3553,31 @@ def get_imported_rows(
     ]
 
 
+def booked_row(view: Mapping) -> dict:
+    """A `_row_view` cut to what a report of where rows landed needs: the
+    shape of a sync's `booked` list and of a batch's rows."""
+    return {
+        "id": view["id"],
+        "batch_id": view["batch_id"],
+        "date": view["date"],
+        "payee": _entry_payee(view["payee"], view["src_payee"], view["description"]),
+        "description": view["description"],
+        "amount": view["amount"],
+        "account": view["account_label"] or view["source_account_name"] or view["source_account"],
+        "tags": view["tags"],
+        "review_flags": view["review_flags"],
+        "bookings": [
+            {
+                "ledger": booking["ledger"],
+                "state": booking["state"],
+                "posting_account": booking["posting_account"],
+                "reason": booking["reason"],
+            }
+            for booking in view["bookings"]
+        ],
+    }
+
+
 def imported_summary(conn: sqlite3.Connection) -> dict:
     """How many stored rows carry each review flag; `total` counts rows with any."""
     counts = {flag: 0 for flag in REVIEW_FLAGS}
@@ -3774,6 +3811,7 @@ def merge_booking(into: BookingResult, other: BookingResult) -> BookingResult:
         into.failed.setdefault(ledger, []).extend(errors)
     into.warnings.extend(other.warnings)
     into.appended_entries.extend(other.appended_entries)
+    into.written_rows.extend(other.written_rows)
     return into
 
 

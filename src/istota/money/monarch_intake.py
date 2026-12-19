@@ -17,6 +17,7 @@ Nothing here logs a description, payee, amount or account string.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import date, timedelta
 
@@ -28,6 +29,8 @@ from istota.money.db import get_db, init_db
 logger = logging.getLogger(__name__)
 
 SOURCE = intake.MONARCH_SOURCE
+# Rows in a sync's `booked` list; a first sync stores hundreds.
+BOOKED_LIMIT = 50
 BACKFILL_SINCE = "monarch_backfill_since"
 BACKFILL_THROUGH = "monarch_backfill_through"
 
@@ -146,6 +149,44 @@ def _per_ledger(ctx, booking: intake.BookingResult) -> list[dict]:
     return out
 
 
+def _booked(ctx, config: dict, batch_id: int | None, booking: intake.BookingResult) -> dict:
+    """The rows this sync stored or whose entries it wrote, at most
+    `BOOKED_LIMIT` of them, with `booked_total`, `booked_omitted` and
+    `booked_omitted_batches`, the batches holding the rows the cap left out,
+    for `intake_ops.batch_rows`.
+
+    Rows from earlier batches come first, so in the usual case what the cap
+    leaves out is this sync's own batch. Never raises: the sync has already
+    committed, so a failed read is reported under `booked_error` with the
+    counts null.
+    """
+    try:
+        with get_db(ctx.db_path) as conn:
+            found = conn.execute(
+                "SELECT id, batch_id FROM money_transactions"
+                " WHERE batch_id = ? OR id IN (SELECT value FROM json_each(?))"
+                " ORDER BY batch_id = ?, txn_date DESC, id DESC",
+                (batch_id, json.dumps(booking.written_rows), batch_id),
+            ).fetchall()
+            views = intake.get_imported_rows(
+                conn, [row[0] for row in found[:BOOKED_LIMIT]],
+                **intake_ops._booking_config(config),
+            )
+    except Exception as exc:  # noqa: BLE001 - the sync's own answer still goes back
+        logger.warning("money_monarch_store_booked_failed error=%s", type(exc).__name__,
+                       exc_info=True)
+        return {"booked": [], "booked_total": None, "booked_omitted": None,
+                "booked_omitted_batches": None,
+                "booked_error": f"{type(exc).__name__}: {exc}"}
+    booked = [intake.booked_row(view) for view in views]
+    return {
+        "booked": booked,
+        "booked_total": len(found),
+        "booked_omitted": len(found) - len(booked),
+        "booked_omitted_batches": sorted({row[1] for row in found[BOOKED_LIMIT:]}),
+    }
+
+
 def _queue_classifier(ctx, batch_ids: list[int]) -> bool:
     return intake_ops.queue_classifier(
         getattr(ctx, "framework_config", None), getattr(ctx, "active_user", None), batch_ids,
@@ -176,9 +217,11 @@ def sync_to_store(ctx, *, dry_run: bool = False) -> dict:
     stored ones follow Monarch's changes (`intake.apply_source_changes`),
     and the classifier is queued when rows went `pending`.
 
-    The answer carries counts, the overlap notices, and under `profiles` one
-    element per ledger with the entries appended to it as `imported`, the
-    invoice matcher's input. A ledger that refused its entries is an element
+    The answer carries counts, the overlap notices, `booked` (the rows this
+    sync stored or wrote an entry for, capped, see `_booked`), and under
+    `profiles` one element per ledger with the entries appended to it as
+    `imported`, the invoice matcher's input, which `cli._run_monarch_sync`
+    drops from the printed answer. A ledger that refused its entries is an element
     with `status: error`; its rows stay stored and the next sync books them.
     A failed fetch, or any other failure, is `status: error` and never
     raised. A dry run plans and writes nothing, takes no lock, and counts
@@ -282,6 +325,7 @@ def _sync(ctx, *, dry_run: bool) -> dict:
         "overlaps": ingested.overlaps,
         "out_of_range": ingested.out_of_range,
         "classifier_queued": queued,
+        **_booked(ctx, config, ingested.batch_id, booking),
         "profiles": _per_ledger(ctx, booking),
     }
     if switch_resync is not None:
