@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The sign-in page and the other pages you see before signing in are the centred card again, as they were before 0.56.0.
+
 ### Fixed
 
 - The sign-in page is the centred card again, with the glow, the large mark, full-width fields and Password and Email code as tabs. Since 0.56.0 it was a plain left-aligned column with half-width fields. Every other page you see before signing in, the held-email review and the iOS app's pages included, uses the same card.
