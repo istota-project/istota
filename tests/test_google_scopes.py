@@ -424,3 +424,35 @@ class TestWithinCeiling:
         assert gs.within_ceiling([CONTACTS_FULL, CONTACTS_OTHER_RO], [CONTACTS_FULL]) == [
             CONTACTS_FULL,
         ]
+
+
+class TestRequestedServices:
+    """The rows a secret link shows for what the consent asks, in the reader's language."""
+
+    OTHER = "https://www.googleapis.com/auth/drive.file"
+
+    def test_english_by_default(self):
+        assert gs.requested_services([DRIVE_RO, GMAIL_FULL, self.OTHER]) == [
+            ("Drive", "Read-only"), ("Gmail", "Read and write"),
+            ("Other Google access", "Set by this server"),
+        ]
+
+    def test_levels_and_the_other_row_go_through_r_and_service_names_do_not(self):
+        polish = {
+            "link.google.level.readonly": "Tylko do odczytu",
+            "link.google.level.full": "Odczyt i zapis",
+            "link.google.other_service": "Inny dostęp Google",
+            "link.google.other_level": "Ustawiony przez ten serwer",
+        }
+        rows = gs.requested_services([DRIVE_RO, GMAIL_FULL, self.OTHER], r=lambda i, **_: polish[i])
+        assert rows == [
+            ("Drive", "Tylko do odczytu"), ("Gmail", "Odczyt i zapis"),
+            ("Inny dostęp Google", "Ustawiony przez ten serwer"),
+        ]
+
+    def test_every_level_has_a_template(self):
+        from istota.i18n import registry
+
+        assert set(gs.LEVEL_TEMPLATES) == {gs.LEVEL_OFF, gs.LEVEL_READONLY, gs.LEVEL_FULL}
+        assert [registry.get(i).english for i in gs.LEVEL_TEMPLATES.values()] == [
+            "No access", "Read-only", "Read and write"]

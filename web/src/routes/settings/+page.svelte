@@ -15,6 +15,18 @@
 
   const zoneOptions = timezoneOptions();
 
+  /* The server's list, English first. A stored language the operator has since
+     removed stays visible and selected, since the row still holds it, and says
+     that English is used meanwhile. No options means the feature is off. */
+  const languageOptions = $derived.by(() => {
+    const offered = profile?.language_options ?? [];
+    const options = offered.map((o) => ({ value: o.code, label: o.name }));
+    const stored = profile?.language ?? '';
+    if (options.length > 0 && stored && !offered.some((o) => o.code === stored))
+      options.push({ value: stored, label: `${stored} (no longer offered, English is used)` });
+    return options;
+  });
+
   /* The profile picture is deliberately outside `profile` and outside the
      profile's dirty check. It commits on pick through its own multipart call,
      so letting it into the JSON patch would light the header Save button for a
@@ -195,6 +207,24 @@
           disabled={isManaged(profile, 'timezone_follow_location')}
         />
       </Field>
+      {#if languageOptions.length > 0}
+        <Field
+          label="Language"
+          badge={managedBadge(profile, 'language')}
+          hint="System messages and the review pages use this language. Replies from the assistant follow the language you write in."
+        >
+          <Select
+            value={profile.language || 'en'}
+            options={languageOptions}
+            ariaLabel="Language"
+            fullWidth
+            disabled={isManaged(profile, 'language')}
+            onValueChange={(v) => {
+              if (profile) profile.language = v;
+            }}
+          />
+        </Field>
+      {/if}
     </Card>
   {/if}
 

@@ -9,6 +9,13 @@
    * and that link's own component reads its view and answers. A link that died
    * between the address and the lookup gets the server's words for it, so a
    * guess learns nothing about what it was.
+   *
+   * The address may carry `lang`, the link user's language when it is not
+   * English, and the lookup forwards it. The page's own states (a dead link,
+   * an unreachable server, an error) are drawn from the strings an answer
+   * carried, else in English; with no answer there are no strings, so an
+   * unreachable server stays English and `<html lang>` is not set from the
+   * address alone.
    */
   import { onMount } from 'svelte';
   import { page } from '$app/state';
@@ -17,15 +24,20 @@
   import CredentialLink from '$lib/components/public/CredentialLink.svelte';
   import DraftReviewLink from '$lib/components/public/DraftReviewLink.svelte';
   import GoogleLink from '$lib/components/public/GoogleLink.svelte';
+  import { translator, type Strings } from '$lib/i18n/strings';
   import { getSecretLink, type SecretLinkIntent } from '$lib/publicApi';
 
   const token = page.url.searchParams.get('token') ?? '';
+  const hint = page.url.searchParams.get('lang') ?? '';
 
   let loading = $state(true);
   let intent = $state<SecretLinkIntent | null>(null);
   let outcome = $state('');
   let botName = $state('Istota');
   let mark = $state<string | null>(null);
+  let lang = $state<string | undefined>(undefined);
+  let strings = $state<Strings | undefined>(undefined);
+  const t = $derived(translator(strings));
 
   async function load() {
     loading = true;
@@ -34,9 +46,14 @@
       loading = false;
       return;
     }
-    const answer = await getSecretLink(token);
+    const answer = await getSecretLink(token, hint);
     botName = answer.bot_name ?? botName;
     mark = answer.mark ?? null;
+    // A live answer's strings are its intent page's, which words itself.
+    if (answer.state !== 'live' && answer.strings) {
+      strings = answer.strings;
+      lang = answer.lang;
+    }
     intent = answer.state === 'live' && answer.intent ? answer.intent : null;
     outcome = intent ? 'live' : answer.state === 'live' ? 'error' : answer.state;
     loading = false;
@@ -49,22 +66,26 @@
   const shown = $derived(
     outcome === 'dead'
       ? {
-          heading: 'This link has expired or was already used',
+          heading: t('page.secret_route.dead_heading', 'This link has expired or was already used'),
           variant: 'warn' as const,
-          body: `Ask ${botName} for a new one.`,
+          body: t('page.secret_route.dead_body', 'Ask {bot_name} for a new one.', {
+            bot_name: botName,
+          }),
           retry: false,
         }
       : outcome === 'unreachable'
         ? {
-            heading: `Couldn’t reach ${botName}`,
+            heading: t('page.secret_route.unreachable_heading', 'Couldn’t reach {bot_name}', {
+              bot_name: botName,
+            }),
             variant: 'danger' as const,
-            body: 'Check the connection and try again.',
+            body: t('page.secret_route.unreachable_body', 'Check the connection and try again.'),
             retry: true,
           }
         : {
-            heading: 'Something went wrong',
+            heading: t('page.secret_route.error_heading', 'Something went wrong'),
             variant: 'danger' as const,
-            body: 'Try again in a moment.',
+            body: t('page.secret_route.error_body', 'Try again in a moment.'),
             retry: true,
           },
   );
@@ -79,7 +100,7 @@
 {:else if intent === 'google_connect'}
   <GoogleLink {token} />
 {:else}
-  <PublicPage {botName} {mark} title={shown.heading}>
+  <PublicPage {botName} {mark} title={shown.heading} {t} {lang}>
     <Alert variant={shown.variant} role="note">
       {#snippet children()}
         <p class="notice-body">{shown.body}</p>
@@ -87,7 +108,9 @@
     </Alert>
     {#if shown.retry}
       <div class="notice-actions control-row">
-        <Button variant="primary" size="md" onclick={load}>Try again</Button>
+        <Button variant="primary" size="md" onclick={load}
+          >{t('page.secret_route.try_again', 'Try again')}</Button
+        >
       </div>
     {/if}
   </PublicPage>

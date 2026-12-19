@@ -128,6 +128,10 @@ class UserProfile:
     # Istota's own calendar: invite | feed. `sharing.events.effective_delivery`
     # reads it as feed whenever [email] is off.
     calendar_delivery: str = "invite"
+    # The language istota's own messages use: a normalized BCP 47 tag, '' when
+    # never chosen. Read through `i18n.languages.language_for`, which answers
+    # English for a tag the operator no longer lists.
+    language: str = ""
     # Legacy migration input; new delivery preferences belong to the group.
     default_briefings: bool = True
     # Deliver briefing email as multipart/alternative (HTML + plain) — default on.
@@ -168,7 +172,7 @@ _PROFILE_COLUMNS = (
     "routing", "default_destination", "default_room",
     "outbound_approval", "answer_unknown_senders", "correspondent_user_md",
     "external_turn_display", "relay_delivery",
-    "calendar_delivery", "default_briefings", "briefing_email_html",
+    "calendar_delivery", "language", "default_briefings", "briefing_email_html",
     "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "push_chat_alerts", "push_preview", "push_inbox_categories",
     "google_scopes", "quick_notes_folder", "correspondent_scopes",
@@ -220,7 +224,7 @@ SELF_EDITABLE_FIELDS = (
     "default_destination", "default_room", "routing",
     "briefing_email_html", "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "external_turn_display", "relay_delivery", "push_chat_alerts", "push_preview", "push_inbox_categories",
-    "quick_notes_folder", "calendar_delivery", "weak_turn_scopes",
+    "quick_notes_folder", "calendar_delivery", "weak_turn_scopes", "language",
 )
 ADMIN_EDITABLE_FIELDS = (
     "display_name", "timezone", "email_addresses",
@@ -228,7 +232,7 @@ ADMIN_EDITABLE_FIELDS = (
     "answer_unknown_senders", "correspondent_user_md",
     "disabled_skills", "disabled_modules",
     "max_foreground_workers", "max_background_workers", "sms_phone_number",
-    "correspondent_scopes", "weak_turn_scopes",
+    "correspondent_scopes", "weak_turn_scopes", "language",
 )
 
 
@@ -625,6 +629,7 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
         ),
         relay_delivery=str(_row_get(row, "relay_delivery") or ""),
         calendar_delivery=str(_row_get(row, "calendar_delivery") or "invite"),
+        language=str(_row_get(row, "language") or ""),
         default_briefings=_coerce_bool(_row_get(row, "default_briefings"), True),
         briefing_email_html=_coerce_bool(
             _row_get(row, "briefing_email_html"), True,
@@ -925,7 +930,7 @@ def _same_value(col: str, current: object, value: object) -> bool:
         return (current or "invite") == (value or "invite")
     if col in {"max_foreground_workers", "max_background_workers"}:
         return int(current or 0) == int(value or 0)
-    if col == "quick_notes_folder":
+    if col in {"quick_notes_folder", "language"}:
         return _normalized_profile_value(col, current) == _normalized_profile_value(col, value)
     return (current or "") == (value or "")
 
@@ -1339,6 +1344,7 @@ def insert_profile(conn: sqlite3.Connection, profile: UserProfile, *, replace: b
         profile.external_turn_display or "collapsed",
         profile.relay_delivery or "",
         profile.calendar_delivery or "invite",
+        _normalized_profile_value("language", profile.language),
         1 if profile.default_briefings else 0,
         1 if profile.briefing_email_html else 0,
         1 if profile.timezone_follow_location else 0,
@@ -1632,6 +1638,11 @@ def _normalized_profile_value(col: str, value: object) -> object:
         return str(value) if value else "talk"
     if col == "external_turn_display":
         return str(value) if value else "collapsed"
+    if col == "language":
+        # Shape only: whether the operator lists the tag is the web PUT's check,
+        # and a tag no longer listed reads as English rather than being refused.
+        from istota.i18n.languages import normalize
+        return normalize(value)
     if col == "quick_notes_folder":
         # Stored without empty parts; '' clears to NULL. Callers that take the
         # value from a user validate it first, against the workspace.

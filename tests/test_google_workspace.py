@@ -678,6 +678,45 @@ class TestConnectLink:
             assert leaked not in json.dumps(reply)
             assert leaked not in caplog.text
 
+    def _message(self, c):
+        import re
+
+        from istota.webui import secret_links
+
+        (link,) = self._rows(c, "SELECT * FROM secret_links")
+        (request,) = self._rows(c, "SELECT text FROM whatsapp_skill_requests")
+        expires = secret_links.local_clock(c, "alice", secret_links.expiry(link["expires_at"]))
+        (address,) = re.finditer(CONNECT_LINK_RE, request["text"])
+        return request["text"], address.group(0), expires
+
+    def test_an_english_users_message_is_unchanged(self, cfg, monkeypatch, capsys):
+        self._running(cfg, monkeypatch=monkeypatch)
+        self._run(monkeypatch, capsys)
+        text, address, expires = self._message(cfg)
+        assert text == (
+            f"Connect your Google account (Drive (read-only), Gmail (read and write)) here: {address}\n"
+            f"It works once and expires at {expires}. I only send these when you ask for one.\n"
+            "This link was requested partway through other work. "
+            "Only continue if you want to connect your own Google account.")
+
+    def test_a_polish_users_message_is_polish_and_the_reply_english(self, cfg, monkeypatch, capsys):
+        from tests.support import i18n_polish
+
+        with db.get_db(cfg.db_path) as conn:
+            i18n_polish.reads_polish(conn)
+            i18n_polish.seed(conn, i18n_polish.LINK)
+        self._running(cfg, monkeypatch=monkeypatch)
+        reply, code = self._run(monkeypatch, capsys)
+        assert code == 0
+        assert reply["services"] == ["Drive (read-only)", "Gmail (read and write)"]
+        text, address, expires = self._message(cfg)
+        assert text == (
+            "Połącz swoje konto Google (Drive (tylko do odczytu), Gmail (odczyt i zapis)) "
+            f"tutaj: {address}&lang=pl\n"
+            f"Działa raz i wygasa o {expires}. Wysyłam je tylko wtedy, gdy o nie poprosisz.\n"
+            "Ten link został wysłany w trakcie innej pracy. "
+            "Kontynuuj tylko wtedy, gdy chcesz połączyć własne konto Google.")
+
     def test_it_says_when_google_is_already_connected(self, cfg, monkeypatch, capsys, secret_key):
         self._running(cfg, monkeypatch=monkeypatch)
         with db.get_db(cfg.db_path) as conn:

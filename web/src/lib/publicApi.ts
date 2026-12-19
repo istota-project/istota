@@ -12,6 +12,7 @@
  */
 import { base } from '$app/paths';
 import type { DraftUrl, OutboundDraft } from '$lib/api';
+import type { Strings } from '$lib/i18n/strings';
 
 /** What every signed-out answer carries beside its own fields. */
 export interface PublicAnswer {
@@ -23,6 +24,14 @@ export interface PublicAnswer {
   mark?: string | null;
   /** A GET's: what the page's POST sends back. */
   csrf?: string;
+  /**
+   * A secret link's answers: the link user's language when the answer knows
+   * the user and the page is translated; with no user known, the language the
+   * link's address hinted at when the server lists it; else `en`.
+   */
+  lang?: string;
+  /** With `lang`: the page's templates by registry id, for `$lib/i18n/strings`. */
+  strings?: Strings;
 }
 
 async function call<T extends object>(path: string, init: RequestInit): Promise<PublicAnswer & T> {
@@ -275,8 +284,14 @@ export interface SecretLinkAnswer {
   intent?: SecretLinkIntent;
 }
 
-export function getSecretLink(token: string): Promise<PublicAnswer & SecretLinkAnswer> {
-  return publicGet<SecretLinkAnswer>('/secret-link', { token });
+/**
+ * Which link `token` is. `lang` is the hint the link's own address carries for
+ * a reader who is not English: a `dead` answer, which knows no user, words
+ * itself in it when the server lists it; a `live` one reads the user's own
+ * setting whatever the hint says.
+ */
+export function getSecretLink(token: string, lang = ''): Promise<PublicAnswer & SecretLinkAnswer> {
+  return publicGet<SecretLinkAnswer>('/secret-link', lang ? { token, lang } : { token });
 }
 
 // ---- The credential link -----------------------------------------------------
@@ -297,7 +312,8 @@ export interface CredentialLink {
 /**
  * `pending` (with `credential`, `expires` and `caution`), `dead`,
  * `other_account`, and the convention's own states. `caution` is the fixed
- * line a link not asked for cleanly carries in its chat message too.
+ * line a link not asked for cleanly carries in its chat message too, in the
+ * answer's `lang`.
  */
 export interface CredentialLinkAnswer {
   credential?: CredentialLink;
@@ -351,7 +367,7 @@ export function cancelCredentialLink(
 export interface GoogleLink {
   /** The display name of the account the Google account is connected to. */
   account: string;
-  /** Each service the consent asks for, with its access level, in the server's words. */
+  /** Each service the consent asks for, with its access level in the answer's `lang`. */
   services: { label: string; level: string }[];
 }
 
@@ -411,7 +427,8 @@ export interface DraftReview {
 }
 
 /**
- * `pending` (with `draft` and `expires`), `resolved`, `dead`, `other_account`;
+ * `pending` (with `draft` and `expires`, the expiry in the answer's `lang`),
+ * `resolved`, `dead`, `other_account`;
  * after an answer also `sent`, `discarded`, `changed`, `changed_while_sending`,
  * `send_failed`, `sent_unrecorded`; and the convention's own `forbidden`,
  * `expired`, `invalid_request`, `error` and `unreachable`.

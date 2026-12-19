@@ -11397,6 +11397,58 @@ def check_sharing_ics_feeds(config: "Config", probe: bool) -> CheckResult:
     return CheckResult(name, OK, detail)
 
 
+def check_i18n_catalog(config: "Config", probe: bool) -> CheckResult:
+    """How far the string catalog is translated into each language in use.
+
+    A survey, no repair: counts per language from `i18n.store.summary`, never a
+    translation, since this reaches the boot log and the admin Health pane.
+    Strings not yet tried, or failed and still to be retried, are the job's
+    work in progress and stay OK. WARN only for strings the job gave up on
+    (`MAX_ATTEMPTS` reached), which go out in English until the English
+    changes or an admin acts; an admin's own rejection is counted, not warned.
+    """
+    from istota.i18n import languages, store
+
+    name = "i18n.catalog"
+    if not config.i18n.enabled:
+        return CheckResult(name, SKIP, "[i18n] enabled is false; everyone reads English")
+    db_path = Path(config.db_path)
+    if not db_path.exists():
+        return CheckResult(name, SKIP, f"no framework database at {db_path}")
+    try:
+        conn = sqlite_util.connect_read_only(db_path)
+        try:
+            in_use = languages.in_use(conn, config)
+            summaries = {tag: store.summary(conn, tag) for tag in in_use}
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return CheckResult(
+            name, WARN, f"could not read the string catalog ({type(exc).__name__})",
+            remedy=("Check `runtime.framework_db`; a missing table means the "
+                    "database has not been migrated, which `istota init` does."),
+        )
+    if not summaries:
+        return CheckResult(name, SKIP, "no user has chosen a language other than English")
+    parts = []
+    stuck = 0
+    for tag, counts in summaries.items():
+        stuck += counts["stuck"]
+        parts.append(
+            f"{tag}: {counts['ok']} ok, {counts['rejected']} rejected, "
+            f"{counts['failed']} failed, {counts['pending']} not yet tried"
+        )
+    detail = "; ".join(parts)
+    if stuck:
+        return CheckResult(
+            name, WARN,
+            f"{stuck} string(s) will not be translated again and go out in English ({detail})",
+            remedy=("Open Admin, Languages to write those translations by hand, or ask for "
+                    "them to be translated again."),
+        )
+    return CheckResult(name, OK, detail)
+
+
 def check_egress_open_jobs(config: "Config", probe: bool) -> CheckResult:
     """How many scheduled jobs still run with full access.
 
@@ -12201,6 +12253,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("security.credential_isolation", check_credential_isolation),
     ("security.wallet", check_wallet),
     ("security.egress_open_jobs", check_egress_open_jobs),
+    ("i18n.catalog", check_i18n_catalog),
     ("security.room_scope_confinement", check_room_scope_confinement),
     ("browser.api_token", check_browser_api_token),
     ("browser.chrome_version", check_browser_chrome_version),
@@ -12368,6 +12421,8 @@ CHECK_SCOPES: dict[str, str] = {
     "security.wallet": DEPLOYMENT,
     # Reads the framework database: a count over this install's users.
     "security.egress_open_jobs": DEPLOYMENT,
+    # Deployment: it reads the install's profiles and `i18n_strings`.
+    "i18n.catalog": DEPLOYMENT,
     # Deployment: a room policy and a sandbox are properties of an install.
     "security.room_scope_confinement": DEPLOYMENT,
     "browser.api_token": DEPLOYMENT,

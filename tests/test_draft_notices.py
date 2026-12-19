@@ -27,6 +27,7 @@ from istota.mail import draft_answers, drafts
 from istota.rooms import private_replies
 from istota.scheduler import _write_draft_notices, process_one_task
 
+from .support import i18n_polish
 from .support.rooms import plain_talk_room
 from .test_private_replies import (
     _config as _whatsapp_config, _phone_room, _shared_talk, _whatsapp_group, sent as _sent_fixture,
@@ -150,6 +151,8 @@ class TestAfterTheAnswer:
             'Held for your approval: email to stranger@example.invalid (+1 bcc), "Re: Invite". '
             "Reply here to send or discard it, or review it first: "
             "https://istota.example.test/istota/secret?token=")
+        (token,) = TOKEN_RE.findall(row["body"])
+        assert f"?token={token} (works once" in row["body"], "an English link carries no hint"
         (link,) = _links(config)
         assert link["room_token"] == shape.canonical and link["task_id"] == task_id
         assert _get_task(config, task_id).status == "completed"
@@ -315,7 +318,7 @@ class TestShape:
         (row,) = _notices(wa_config)
         assert row["delivery_reference"] == f"private-draft_review:{task_id}:multi"
         lines = row["body"].split("\n")
-        assert lines[0] == "2 emails are held for your approval. Review each one to send or discard it:"
+        assert lines[0] == "Emails held for your approval: 2. Review each one to send or discard it:"
         assert lines[1].startswith(f'#{first} to stranger@example.invalid (+1 bcc), "One": https://')
         assert lines[2].startswith(f'#{second} to other@example.invalid (+1 bcc), "Two": https://')
         assert lines[3].startswith("Links work once, until ")
@@ -334,6 +337,39 @@ class TestShape:
         (row,) = _notices(wa_config)
         subject = row["body"].split('"')[1]
         assert "\n" not in subject and len(subject) == draft_answers.NOTICE_SUBJECT_CHARS
+
+    def test_a_polish_reader_gets_the_notice_in_polish(self, wa_config, sent, monkeypatch):
+        from istota.webui import secret_links
+
+        clocks = []
+        real_clock = secret_links.local_clock
+
+        def clock(*args, **kwargs):
+            clocks.append(kwargs.get("language"))
+            return real_clock(*args, **kwargs)
+
+        monkeypatch.setattr(secret_links, "local_clock", clock)
+        with db.get_db(wa_config.db_path) as conn:
+            room = _phone_room(conn)
+            i18n_polish.reads_polish(conn)
+            i18n_polish.seed(conn)
+        task_id = _task(wa_config, room)
+        with db.get_db(wa_config.db_path) as conn:
+            _hold(conn, task_id, room)
+
+        _notify(wa_config, task_id)
+
+        (row,) = _notices(wa_config)
+        assert row["body"].startswith(
+            'Czeka na Twoją zgodę: e-mail do stranger@example.invalid (+1 UDW), "Re: Invite". '
+            "Odpowiedz tutaj, aby go wysłać lub odrzucić, albo najpierw go przejrzyj: "
+            "https://istota.example.test/istota/secret?token=")
+        assert re.search(r" \(działa raz, do \d\d:\d\d( UTC)?\)\.$", row["body"])
+        assert len(TOKEN_RE.findall(row["body"])) == 1
+        (token,) = TOKEN_RE.findall(row["body"])
+        assert f"?token={token}&lang=pl (działa raz" in row["body"], "the link carries the hint"
+        assert [request.text for request in sent] == [row["body"]]
+        assert clocks == ["pl"], "the expiry is formatted in the reader's language"
 
     def test_running_the_step_again_issues_no_second_link(self, wa_config, sent):
         with db.get_db(wa_config.db_path) as conn:

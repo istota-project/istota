@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import type { OutboundDraft } from '$lib/api';
 import DraftCard from './DraftCard.svelte';
+import { translator } from '$lib/i18n/strings';
 
 afterEach(cleanup);
 
@@ -613,5 +614,45 @@ describe('an HTML draft with its readable text', () => {
     const { container } = mount(draft({ html: true, body: html }));
     expect(container.querySelector('.draft-body')?.textContent).toBe(html);
     expect(container.querySelector('.draft-urls')).toBeNull();
+  });
+});
+
+describe('the review page words the card through its translator', () => {
+  const t = translator({
+    'page.draft_card.subject': 'Temat',
+    'page.draft_card.send': 'Wyślij',
+    'page.draft_card.discard': 'Odrzuć',
+    'page.draft_card.no_subject': '(bez tematu)',
+    'page.hold_reason.untrusted_recipient': 'odbiorcy nie ma na liście zaufanych',
+  });
+
+  it('uses the translated labels and buttons, and leaves the draft as written', () => {
+    const { container } = render(DraftCard, {
+      draft: draft({ subject: 'Re: Invite' }),
+      onApprove: () => true,
+      onDiscard: () => true,
+      t,
+    });
+    const fields = container.querySelector('.draft-fields')!.textContent ?? '';
+    expect(fields).toContain('Temat');
+    expect(fields).toContain('Re: Invite');
+    expect(fields).not.toContain('Subject');
+    expect(buttonNamed(container, 'Wyślij')).toBeTruthy();
+    expect(buttonNamed(container, 'Odrzuć')).toBeTruthy();
+    expect(buttonNamed(container, 'Send')).toBeUndefined();
+    expect(container.textContent).toContain('odbiorcy nie ma na liście zaufanych');
+    expect(container.querySelector('.draft-body')!.textContent).toBe('Wednesday at two works.');
+  });
+
+  it('keeps the English for a label the strings do not hold', () => {
+    const { container } = render(DraftCard, {
+      draft: draft({ subject: '' }),
+      onApprove: () => true,
+      onDiscard: () => true,
+      t,
+    });
+    const fields = container.querySelector('.draft-fields')!.textContent ?? '';
+    expect(fields).toContain('To');
+    expect(fields).toContain('(bez tematu)');
   });
 });

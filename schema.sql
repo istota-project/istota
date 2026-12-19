@@ -1124,6 +1124,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     email_addresses TEXT NOT NULL DEFAULT '[]',          -- JSON array
     sms_phone_number TEXT NOT NULL DEFAULT '',            -- unique operator-bound E.164 identity; empty means unbound
     timezone TEXT NOT NULL DEFAULT 'UTC',
+    language TEXT NOT NULL DEFAULT '',                   -- BCP 47 tag istota's own messages use, normalized by i18n.languages; '' = never chosen (English)
     log_channel TEXT NOT NULL DEFAULT '',                -- Talk room token
     alerts_channel TEXT NOT NULL DEFAULT '',             -- Talk room token
     max_foreground_workers INTEGER NOT NULL DEFAULT 0,   -- 0 = use global default
@@ -3388,3 +3389,26 @@ CREATE TABLE IF NOT EXISTS assignment_events (           -- append-only audit
     payload TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
+
+-- Translations of istota's own message templates (i18n-catalog spec). One row
+-- per language and template id of `istota.i18n.registry`; `source_sha256` is the
+-- template's hash when the row was written, so a row whose English has since
+-- changed is stale and renders as English until it is translated again. Written
+-- by the translator job and the admin page, read by `istota.i18n.render`.
+CREATE TABLE IF NOT EXISTS i18n_strings (
+    language        TEXT NOT NULL,     -- normalized BCP 47 tag, never 'en'
+    template_id     TEXT NOT NULL,
+    source_sha256   TEXT NOT NULL,     -- registry.source_sha256 when the row was written
+    text            TEXT,              -- the translated template; NULL unless status = 'ok'
+    status          TEXT NOT NULL CHECK (status IN ('ok', 'rejected', 'failed')),
+    origin          TEXT NOT NULL CHECK (origin IN ('model', 'admin')),
+    failure         TEXT,              -- a fixed code from validate.FAILURES, NULL when ok
+    model           TEXT,              -- the model ref that produced it, NULL for admin
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,              -- UTC; NULL means due
+    reviewed_at     TEXT,
+    reviewed_by     TEXT,              -- the admin's user id
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (language, template_id)
+);
+CREATE INDEX IF NOT EXISTS idx_i18n_strings_updated ON i18n_strings(origin, updated_at);

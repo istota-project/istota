@@ -1,6 +1,7 @@
 """!command dispatch system — synchronous commands intercepted before task queue."""
 
 import dataclasses
+import functools
 import json
 import logging
 import os
@@ -4450,19 +4451,25 @@ async def cmd_trust(ctx: CommandContext):
     return f"`{email}` is already trusted, for both incoming and outgoing mail."
 
 
-def _visible_recipients(draft) -> str:
+def _visible_recipients(draft, *, t: Callable[..., str] | None = None) -> str:
     """To + Cc by address, Bcc by count.
 
     `!drafts` is refused in a shared room (ISSUE-609), but a private room's
     transcript can still be forwarded or exported, and printing the blind-carbon
     list would defeat the one property Bcc has. The count is enough for the
     user to recognise their own message.
+
+    ``t`` renders a registry template, ``(template_id, **values) -> str``, in
+    the reader's language; None is English, which `!drafts` keeps.
     """
+    if t is None:
+        from istota.i18n import render
+
+        t = functools.partial(render.render, None, "en")
     shown = [*draft.to_addrs, *draft.cc_addrs]
-    text = ", ".join(shown) or "(no recipients)"
+    text = ", ".join(shown) or t("draft.recipients.none")
     if draft.bcc_addrs:
-        n = len(draft.bcc_addrs)
-        text += f" (+{n} bcc)"
+        text += " " + t("draft.recipients.bcc", count=len(draft.bcc_addrs))
     return text
 
 
@@ -4659,11 +4666,13 @@ def parse_drafts_words(args: str) -> tuple[str, int | None] | str:
     return verb, target_id
 
 
-def release_draft_reply(config, draft_id: int, recipients: str, *, by: str) -> str:
-    """Send a held draft and say what happened. Blocks on SMTP; never raises.
+def release_draft_reply(config, draft_id: int, recipients: str, *, by: str,
+                        language: str = "en") -> str:
+    """Send a held draft and say what happened, in ``language``. Blocks on SMTP; never raises.
 
     Must run with no write transaction open on the caller's side, since
     `drafts.release` opens its own connection and commits a claim.
+    ``recipients`` comes already rendered in ``language``.
     """
     from istota.mail import drafts
 
@@ -4673,20 +4682,39 @@ def release_draft_reply(config, draft_id: int, recipients: str, *, by: str) -> s
         # Checked before the DraftError branch it belongs to. The mail is gone;
         # calling this "failed, try again" would be the one wrong thing to say.
         logger.error("!drafts send: draft %s sent but unrecorded: %s", draft_id, e)
-        return (
-            f"#{draft_id} **was sent** to {recipients} (`{e.message_id}`), but "
-            f"recording it failed: {e.cause}. Do not resend it. A reply on this "
-            "thread may not route back to this conversation."
+        return _render_after_release(
+            config, language, "draft.ack.sent_unrecorded", id=draft_id,
+            recipients=recipients, message_id=e.message_id, error=e.cause,
         )
     except drafts.DraftError as e:
-        return f"Couldn't send #{draft_id}: {e}"
+        return _render_after_release(config, language, "draft.ack.send_refused",
+                                     id=draft_id, error=e)
     except Exception as e:  # noqa: BLE001 — SMTP failure; the row stays pending
         logger.warning("!drafts send failed for draft %s: %s", draft_id, e)
-        return (
-            f"Sending #{draft_id} failed: {e}. The draft is still waiting — "
-            f"try `!drafts send {draft_id}` again."
-        )
-    return f"Sent #{draft_id} to {recipients} (`{message_id}`)."
+        return _render_after_release(config, language, "draft.ack.send_failed",
+                                     id=draft_id, error=e)
+    return _render_after_release(config, language, "draft.ack.sent", id=draft_id,
+                                 recipients=recipients, message_id=message_id)
+
+
+def _render_after_release(config, language: str, template_id: str, **values) -> str:
+    """A release report in ``language``, read on a connection of its own.
+
+    The release holds no connection the caller could lend, and this one only
+    reads. A database that cannot be opened renders English, as `render` does
+    for one it cannot read.
+    """
+    from istota.i18n import render
+
+    if language == "en":
+        return render.render(None, language, template_id, **values)
+    try:
+        with db.get_db(config.db_path) as conn:
+            return render.render(conn, language, template_id, **values)
+    except sqlite3.Error as exc:
+        logger.warning("Could not open the database for a %s release report; using English: %s",
+                       language, type(exc).__name__)
+        return render.render(None, "en", template_id, **values)
 
 
 @command("untrust", "Remove a trusted email sender: `!untrust sender@example.com`", weak="allowed")

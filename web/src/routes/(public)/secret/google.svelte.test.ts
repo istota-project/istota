@@ -212,6 +212,69 @@ describe('continuing', () => {
   });
 });
 
+describe('the link user’s language', () => {
+  const POLISH = {
+    'page.google.heading': 'Połącz z Google',
+    'page.google.account': 'Konto',
+    'page.google.continue': 'Przejdź do Google',
+    'page.google.help':
+      'Google poprosi o zalogowanie i zgodę. Zatwierdzone konto Google zostanie połączone z {account} w {bot_name}.',
+    'page.google.cancelled_heading': 'Link anulowany',
+    'page.public.dark_mode': 'Przełącz na tryb ciemny',
+    'page.public.light_mode': 'Przełącz na tryb jasny',
+  };
+
+  function polish(): Reply {
+    const [status, body] = pending('Ten link został wysłany w trakcie innej pracy.');
+    return [
+      status,
+      {
+        ...(body as object),
+        lang: 'pl',
+        strings: POLISH,
+        google: {
+          account: 'Alice',
+          services: [{ label: 'Drive', level: 'Tylko do odczytu' }],
+        },
+      },
+    ];
+  }
+
+  it('draws the page in the strings the answer carried, filling in the account', async () => {
+    serve(polish());
+    render(Page);
+    await waitFor(() => expect(heading()).toBe('Połącz z Google'));
+    const summary = document.querySelector('dl')!.textContent ?? '';
+    expect(summary).toContain('Konto');
+    expect(summary).toContain('Tylko do odczytu');
+    expect(
+      screen.getByText(
+        'Google poprosi o zalogowanie i zgodę. Zatwierdzone konto Google zostanie połączone z Alice w Ada.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Przejdź do Google/ })).toBeTruthy();
+    expect(screen.getByText('Ten link został wysłany w trakcie innej pracy.')).toBeTruthy();
+    expect(document.documentElement.lang).toBe('pl');
+  });
+
+  it('words a cancel with the strings', async () => {
+    serve(polish(), [[200, { state: 'cancelled', lang: 'pl', strings: POLISH }]]);
+    render(Page);
+    await waitFor(() => expect(heading()).toBe('Połącz z Google'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel this link' }));
+    await waitFor(() => expect(heading()).toBe('Link anulowany'));
+  });
+
+  it('stays English without strings', async () => {
+    document.documentElement.lang = 'en';
+    serve(pending());
+    render(Page);
+    await waitFor(() => expect(heading()).toBe('Connect Google'));
+    expect(continueButton()).toBeTruthy();
+    expect(document.documentElement.lang).toBe('en');
+  });
+});
+
 describe('cancelling', () => {
   it('posts a cancel and says nothing was connected', async () => {
     serve(pending(), [[200, { state: 'cancelled' }]]);

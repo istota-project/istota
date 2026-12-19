@@ -2439,7 +2439,11 @@ async def handle_offer_reply(
     this one holds the lock, and the user's decision is durable before the
     mail. The release then runs in a thread, off the loop that carries Talk.
     """
+    import functools
+
     from istota.commands import _visible_recipients, release_draft_reply
+    from istota.i18n import render
+    from istota.i18n.languages import language_for
     from istota.mail import draft_answers, drafts
     from istota.rooms import offers as reply_offers
 
@@ -2478,16 +2482,19 @@ async def handle_offer_reply(
         )
         return True
     draft = drafts.get(conn, current.draft.draft_id)
+    language = language_for(conn, config, actor_id)
     if verdict.answer == reply_offers.DECLINE:
         try:
             drafts.discard(conn, draft.id, by="talk")
-            ack = draft_answers.discard_ack(draft)
+            ack = draft_answers.discard_ack(draft, conn=conn, language=language)
         except drafts.DraftError:
-            ack = f"Draft #{draft.id} isn't waiting any more."
+            ack = draft_answers.not_waiting_ack(draft, conn=conn, language=language)
     else:
+        recipients = _visible_recipients(
+            draft, t=functools.partial(render.render, conn, language))
         conn.commit()
         ack = await asyncio.to_thread(
-            release_draft_reply, config, draft.id, _visible_recipients(draft), by="talk",
+            release_draft_reply, config, draft.id, recipients, by="talk", language=language,
         )
     await _post_ack(config, conversation_token, ack)
     confirmations.record_exchange(

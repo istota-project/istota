@@ -40,6 +40,7 @@ Subsystems:
 - `search.md` — unified web search: source scope, query matching, deadlines, result links and the search dialog
 - `notifications.md` — the notifications table, the resolver seam, and the shipped sources
 - `push.md` — native APNs registration, delayed chat alerts, inbox dispatch and app badges
+- `i18n.md` — per-user language and the translated string catalog: the template registry, the `i18n_strings` store, render, the translator job and its checks, the translated surfaces (held-draft notices and acks, the `/secret` pages and link messages, the `&lang=` hint), Admin › Languages
 - `briefings.md` — personal/group briefings, source grants, common editions and delivery, All users/default/publisher migration, shared blocks and HTML email
 - `health.md` — health module schema, documents store, OCR/explainer, serialisers, surfaces
 - `location.md` — GPS pings, place detection, visits, Overland/Garmin ingest
@@ -182,6 +183,7 @@ src/istota/
 ├── workspace/            # Places, task reach, safe listing/writes and personal pins → web-ui.md
 ├── google/               # drive.py: the read-only Google Drive listing for the workspace page → web-ui.md
 ├── search/               # Federated web search: core, provider registry, framework sources and links → search.md
+├── i18n/                 # Per-user language and the string catalog: languages (the setting, `language_for`), registry (the English templates), validate (the checks every translation passes), store (`i18n_strings`), render, dates (Babel), translate (the `i18n-translate` job) → i18n.md
 ├── notifications/        # Delivery, the inbox behind the bell, and its sources → notifications.md
 │   ├── delivery.py       # Talk / Email / ntfy dispatcher, distinct from the inbox below
 │   ├── store.py          # The `notifications` table: the durable open set behind the bell → notifications.md
@@ -206,6 +208,7 @@ src/istota/
 │   ├── map_basemap.py    # Where the map's background tiles come from → leaf-modules.md
 │   ├── admin_logs.py     # Read-only log sources for the admin UI: the rotating app log (+ rotation chain, paged reader, live tail) and `task_logs`
 │   ├── admin_config_view.py  # Redacted, sectioned rendering of the loaded Config for the admin UI (credentials never leave the process)
+│   ├── i18n_routes.py    # Admin › Languages: each language's translations, with edit, review, reject and translate again → i18n.md
 │   ├── egress_routes.py  # A subject's network access for the job and assignment pages: a user's own approvals and refusals → sandbox.md
 │   ├── job_routes.py     # Settings, Scheduled jobs: a user's own jobs, the file merged with the table, and the writes → sandbox.md
 │   ├── assignment_routes.py  # Settings, Assignments: a user's own assignments, read and steered → assignments.md

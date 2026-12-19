@@ -10881,6 +10881,12 @@ const handlers: MockHandler[] = [
       user_id: user.username,
       display_name: user.display_name,
       timezone: 'UTC',
+      language: '',
+      language_options: [
+        { code: 'en', name: 'English' },
+        { code: 'de', name: 'Deutsch' },
+        { code: 'pl', name: 'polski' },
+      ],
       email_addresses: ['user@example.com'],
       trusted_email_senders: [],
       quiet_email_senders: [],

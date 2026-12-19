@@ -11835,6 +11835,11 @@ def build_interval_gates(
     def _phone_room_backfill(now: float) -> None:
         backfill_phone_rooms(config)
 
+    def _i18n_translate(now: float) -> None:
+        from istota.i18n import translate
+
+        translate.run_due(config)
+
     def _whatsapp_pairing(now: float) -> None:
         # Inline on the dispatch thread, deliberately: the poll's own cheap
         # read is what makes an every-tick gate affordable, and
@@ -12287,6 +12292,19 @@ def build_interval_gates(
             run=_phone_room_backfill,
             fixed_interval=60,
             background=True,
+        ),
+        # The string catalog's translator (i18n-catalog spec). Background, since
+        # a batch holds a model call for up to `[i18n] timeout_seconds`. A
+        # language chosen in Settings is picked up on the next tick; until its
+        # rows exist that user reads English. `run_due` never raises.
+        IntervalGate(
+            name="i18n-translate",
+            run=_i18n_translate,
+            fixed_interval=60,
+            enabled=lambda c: c.i18n.enabled,
+            background=True,
+            overlap_expected=True,
+            on_error="Error translating the string catalog: %s",
         ),
         IntervalGate(
             name="whatsapp-pairing",

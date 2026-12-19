@@ -239,6 +239,9 @@ class WhatsAppEventResult:
     # `transport/email/answers.AnswerAck.release_draft_id` is.
     release_draft_id: int | None = None
     release_recipients: str = ""
+    # The user's language, which the release report is rendered in; the
+    # recipients above are already rendered in it.
+    release_language: str = "en"
 
 
 # ---------------------------------------------------------------------------
@@ -1370,7 +1373,11 @@ def _offer_reply(
     transaction on ``release_draft_id``, since `drafts.release` commits a
     claim on a connection of its own.
     """
+    import functools
+
     from istota.commands import _visible_recipients
+    from istota.i18n import render
+    from istota.i18n.languages import language_for
     from istota.mail import draft_answers, drafts
     from istota.rooms import offers as reply_offers
 
@@ -1419,12 +1426,13 @@ def _offer_reply(
             response_logical_key=f"confirmation-answer:{event.message_id}",
         )
     draft = drafts.get(conn, current.draft.draft_id)
+    language = language_for(conn, config, user_id)
     if verdict.answer == reply_offers.DECLINE:
         try:
             drafts.discard(conn, draft.id, by="whatsapp")
-            ack = draft_answers.discard_ack(draft)
+            ack = draft_answers.discard_ack(draft, conn=conn, language=language)
         except drafts.DraftError:
-            ack = f"Draft #{draft.id} isn't waiting any more."
+            ack = draft_answers.not_waiting_ack(draft, conn=conn, language=language)
         _ack_in_private_room(conn, user_id, turn.room_token, ack)
         return WhatsAppEventResult(
             "draft_discarded", user_id=user_id, response_text=ack,
@@ -1433,7 +1441,10 @@ def _offer_reply(
     return WhatsAppEventResult(
         "draft_approved", user_id=user_id, response_logical_key=reply_key,
         conversation_token=turn.room_token,
-        release_draft_id=draft.id, release_recipients=_visible_recipients(draft),
+        release_draft_id=draft.id,
+        release_recipients=_visible_recipients(
+            draft, t=functools.partial(render.render, conn, language)),
+        release_language=language,
     )
 
 
@@ -1688,7 +1699,7 @@ async def resolve_event_response(
 
         return await asyncio.to_thread(
             release_draft_reply, config, result.release_draft_id,
-            result.release_recipients, by="whatsapp",
+            result.release_recipients, by="whatsapp", language=result.release_language,
         )
     return result.response_text
 

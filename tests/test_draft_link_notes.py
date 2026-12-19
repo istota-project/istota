@@ -18,6 +18,7 @@ from istota import db, scheduler
 from istota.mail import draft_answers, drafts
 from istota.transport.email import outbound
 
+from .support import i18n_polish
 from .support.rooms import plain_talk_room
 from .test_draft_notices import (
     TOKEN_RE, _get_task, _hold, _links, _notices, _talk_config, _task,
@@ -115,8 +116,29 @@ class TestTheNag:
             "Review it to send or discard it: https://")
         assert "Reply here" not in row["body"]
         assert len(TOKEN_RE.findall(row["body"])) == 1
+        (token,) = TOKEN_RE.findall(row["body"])
+        assert f"?token={token} (works once" in row["body"], "an English link carries no hint"
         assert message.endswith("A review link was sent to your WhatsApp chat.")
         assert "token=" not in message
+
+    def test_a_polish_readers_link_only_note_is_polish(self, wa_config, sent):
+        with db.get_db(wa_config.db_path) as conn:
+            _phone_room(conn)
+            i18n_polish.reads_polish(conn)
+            i18n_polish.seed(conn)
+        _route_alerts(wa_config, "whatsapp")
+        _roomless(wa_config)
+
+        _nag(wa_config)
+
+        (row,) = _notices(wa_config)
+        assert row["body"].startswith(
+            'Czeka na Twoją zgodę: e-mail do stranger@example.invalid, "Weekly report". '
+            "Przejrzyj go, aby wysłać lub odrzucić: https://istota.example.test/istota/secret?token=")
+        assert len(TOKEN_RE.findall(row["body"])) == 1
+        (token,) = TOKEN_RE.findall(row["body"])
+        assert f"?token={token}&lang=pl (działa raz" in row["body"]
+        assert [request.text for request in sent] == [row["body"]]
 
     def test_a_private_talk_alert_route_gets_the_link(
             self, db_path, tmp_path, fake_talk, talk_participants):

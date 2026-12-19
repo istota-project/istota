@@ -16,6 +16,7 @@ import ipaddress
 import secrets
 from collections import OrderedDict, deque
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -1315,17 +1316,115 @@ def _secret_link_account_refusal(conn, user_id: str, *, vault: bool = True) -> b
     return vault and bool(_web_vault_refusal(user_id))
 
 
+# What a signed-out answer carries when it knows no live user behind the link
+# and the link's language hint names none (`_hinted_language`).
+_NO_PAGE_LANGUAGE = {"lang": "en"}
+
+
+def _translated_answer(lang: str, strings: dict[str, str]) -> dict:
+    """``{lang, strings}``, or English alone for another language with nothing translated.
+
+    A language chosen before its rows exist would otherwise label English text
+    as that language (the document's ``lang``), and a hint would echo a listed language
+    over English.
+    """
+    from istota.i18n import languages, registry
+
+    if lang == languages.ENGLISH or any(text != registry.get(tid).english for tid, text in strings.items()):
+        return {"lang": lang, "strings": strings}
+    return dict(_NO_PAGE_LANGUAGE)
+
+
+def _page_language(conn, user_id: str, intent: str) -> dict:
+    """``lang`` and ``strings`` for a signed-out answer about ``user_id``'s ``intent`` link.
+
+    ``strings`` are the page's templates (`registry.page_ids`), translated where
+    a current row exists, unformatted: the page fills its own values. English
+    with no strings when the account can no longer use the link or the page is
+    not translated yet, so ``lang`` never names a language the page is not in.
+    Never raises.
+    """
+    from istota.i18n import registry, render
+    from istota.i18n.languages import language_for
+
+    ids = registry.page_ids(intent)
+    if not ids:
+        return dict(_NO_PAGE_LANGUAGE)
+    try:
+        if _secret_link_account_refusal(conn, user_id, vault=False):
+            return dict(_NO_PAGE_LANGUAGE)
+        lang = language_for(conn, _config, user_id)
+        return _translated_answer(lang, render.strings_for(conn, lang, ids))
+    except Exception as exc:
+        logger.warning("secret link page language could not be read: %s", type(exc).__name__)
+        return dict(_NO_PAGE_LANGUAGE)
+
+
+def _page_language_for(user_id: str, intent: str) -> dict:
+    """`_page_language` on a connection of its own."""
+    from istota import db
+
+    try:
+        with db.get_db(_config.db_path) as conn:
+            return _page_language(conn, user_id, intent)
+    except Exception as exc:
+        logger.warning("secret link page language could not be read: %s", type(exc).__name__)
+        return dict(_NO_PAGE_LANGUAGE)
+
+
+def _hinted_language(hint: object) -> dict:
+    """``lang`` and the `/secret` route's ``strings`` for an answer that knows no user.
+
+    ``hint`` is the link's own ``lang`` (`secret_links.address`), chosen by
+    whoever holds the address, so echoing it says nothing about any user. It
+    counts only when it normalizes to a listed language other than English
+    with `[i18n]` on; anything else, a malformed value included, gives
+    ``lang: "en"`` alone and never a refusal, so the hint cannot change the
+    token's answer. An answer that knows the link's user reads that user's
+    setting (`_page_language`) and never this. Never raises.
+    """
+    from istota import db
+    from istota.i18n import languages, registry, render
+
+    if not _config.i18n.enabled:
+        return dict(_NO_PAGE_LANGUAGE)
+    try:
+        lang = languages.normalize(hint)
+    except ValueError:
+        return dict(_NO_PAGE_LANGUAGE)
+    if lang in ("", languages.ENGLISH) or lang not in languages.allowed(_config):
+        return dict(_NO_PAGE_LANGUAGE)
+    try:
+        with db.get_db(_config.db_path) as conn:
+            strings = render.strings_for(conn, lang, registry.page_ids(registry.SECRET_ROUTE))
+    except Exception as exc:
+        logger.warning("secret link route strings could not be read: %s", type(exc).__name__)
+        return dict(_NO_PAGE_LANGUAGE)
+    return _translated_answer(lang, strings)
+
+
+async def _hinted_page_language(request: Request) -> dict:
+    """`_hinted_language` for the request's ``lang`` query parameter, off the event loop."""
+    hint = request.query_params.get("lang")
+    if not hint:
+        return dict(_NO_PAGE_LANGUAGE)
+    return await asyncio.to_thread(_hinted_language, hint)
+
+
 def _secret_link_view(token: object) -> dict | None:
     """What the page shows for a live ``credential`` link, or None. Writes nothing.
 
     For a credential name that already exists, the hosts are the ones the
     stored credential is bound to, which the save keeps, not the URL the link
     carried. A ``google_connect`` link's view is `_google_link_view`'s, and a
-    ``draft_review`` link's `_draft_link_view`'s.
+    ``draft_review`` link's `_draft_link_view`'s. ``page`` is the link user's
+    language and the page's strings (`_page_language`); the caution is in that
+    language, as the link's message said it.
     """
     from istota import db
     from istota.credentials import local
     from istota.credentials.broker import bindings
+    from istota.i18n import render
     from istota.webui import secret_links
 
     link = secret_links.peek(_config.db_path, token)
@@ -1344,34 +1443,46 @@ def _secret_link_view(token: object) -> dict | None:
             host = secret_links.link_host(link.params.get("url"))
             hosts = [host] if host else []
             username_set = False
-    expires = secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at))
+        page = _page_language(conn, link.user_id, "credential")
+        caution = secret_links.caution(link, r=functools.partial(render.render, conn, page["lang"]))
+    expires = secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at),
+                                       language=page["lang"])
     return {
         "intent": "credential",
         "link": link, "name": name, "hosts": hosts, "existing": existing,
         "asks_username": link.params.get("username") is True, "username_set": username_set,
         "display_name": (profile.display_name if profile else "") or link.user_id,
-        "expires": expires, "caution": secret_links.caution(link),
+        "expires": expires, "caution": caution, "page": page,
     }
 
 
 def _google_link_view(link) -> dict | None:
     """What a live ``google_connect`` link's page shows: the account, and the
-    services the consent would ask for now, in the settings card's words."""
+    services the consent would ask for now, in the settings card's words.
+
+    ``page`` is the link user's language and the page's strings
+    (`_page_language`); the levels and the caution are in that language.
+    """
     from istota import db
     from istota.credentials import google_scopes
+    from istota.i18n import render
     from istota.webui import secret_links
 
+    scopes = _google_requested_scopes(link.user_id)
     with db.get_db(_config.db_path) as conn:
         if _secret_link_account_refusal(conn, link.user_id, vault=False):
             return None
         profile = user_profiles.get_profile(_config.db_path, link.user_id, conn=conn)
-    scopes = _google_requested_scopes(link.user_id)
+        page = _page_language(conn, link.user_id, "google_connect")
+        r = functools.partial(render.render, conn, page["lang"])
+        services = google_scopes.requested_services(scopes, r=r)
+        caution = secret_links.caution(link, r=r)
     return {
         "intent": "google_connect", "link": link,
         "display_name": (profile.display_name if profile else "") or link.user_id,
-        "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at)),
-        "scopes": scopes, "services": google_scopes.requested_services(scopes),
-        "caution": secret_links.caution(link),
+        "expires": secret_links.local_clock(_config, link.user_id, secret_links.expiry(link.expires_at),
+                                            language=page["lang"]),
+        "scopes": scopes, "services": services, "caution": caution, "page": page,
     }
 
 
@@ -1382,7 +1493,9 @@ def _draft_link_view(link) -> dict | None:
     or the draft is gone, unreadable or another user's. A draft no longer
     pending is a view with ``pending`` False, so the page can say so. An HTML
     draft also carries its readable text (the text part it would be sent
-    with) and every address its HTML loads or links to.
+    with) and every address its HTML loads or links to. ``page`` is the link
+    user's language and the page's strings (`_page_language`), and
+    ``expires`` is said in that language.
     """
     from istota import db
     from istota.mail import drafts as outbound_drafts
@@ -1398,6 +1511,7 @@ def _draft_link_view(link) -> dict | None:
         except outbound_drafts.DraftCorrupt:
             logger.warning("secret_link id=%s draft_review: the draft could not be read", link.id)
             return None
+        page = _page_language(conn, link.user_id, "draft_review")
     if draft is None or draft.user_id != link.user_id:
         return None
     urls, urls_complete = scan_linked_urls(draft.body) if draft.html else ([], True)
@@ -1419,7 +1533,9 @@ def _draft_link_view(link) -> dict | None:
         "attachments": [PurePosixPath(path).name for path in draft.attachments],
         "digest": review_digest(draft),
         "expires": secret_links.local_clock(
-            _config, link.user_id, secret_links.expiry(link.expires_at), with_date=True),
+            _config, link.user_id, secret_links.expiry(link.expires_at), with_date=True,
+            language=page["lang"]),
+        "page": page,
     }
 
 
@@ -1640,42 +1756,47 @@ async def _google_authorize(request: Request, scopes: list[str]):
     )
 
 
-async def _google_link_release(request: Request, token: str, action: str, link) -> JSONResponse:
+async def _google_link_release(request: Request, token: str, action: str, link,
+                               page: dict) -> JSONResponse:
     """Cancel a ``google_connect`` link, or spend it and answer Google's consent address.
 
     The consent address is built before the link is spent, so a failure
     reaching Google leaves the link usable. The spend binds the link's user to
     this browser session for `google_callback`; authlib's own state goes into
-    the same session, so the page must navigate in this browser.
+    the same session, so the page must navigate in this browser. Every answer
+    but ``dead`` carries ``page`` (`_page_language`).
     """
+    def _answer(state: str, status: int = 200) -> JSONResponse:
+        return _public_answer(state, status, **page)
+
     if action == "cancel":
         result, spent = await asyncio.to_thread(_spend_google_link, token, "cancelled")
         if result != "spent":
-            return _public_answer("dead", 400)
+            return _public_answer("dead", 400, **(await _hinted_page_language(request)))
         logger.info("secret_link id=%s google_connect: cancelled", spent.id)
         await asyncio.to_thread(_secret_link_notice, spent, "cancelled")
-        return _public_answer("cancelled")
+        return _answer("cancelled")
     if not _google_oauth_ready():
-        return _public_answer("unavailable", 503)
+        return _answer("unavailable", 503)
     scopes = await asyncio.to_thread(_google_requested_scopes, link.user_id)
     if not scopes:
-        return _public_answer("no_services", 400)
+        return _answer("no_services", 400)
     try:
         redirect = await _google_authorize(request, scopes)
         target = redirect.headers["location"]
     except Exception as exc:
         logger.error("secret_link id=%s google_connect: consent could not start: %s", link.id, type(exc).__name__)
-        return _public_answer("google_unreachable", 502)
+        return _answer("google_unreachable", 502)
     result, spent = await asyncio.to_thread(_spend_google_link, token, "consent_started")
     if result != "spent":
         if result == "refused":
             logger.info("secret_link id=%s google_connect: refused, the account changed since issue", spent.id)
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     request.session[_GOOGLE_LINK_USER_KEY] = spent.user_id
     request.session[_GOOGLE_LINK_ID_KEY] = spent.id
     request.session[_GOOGLE_LINK_UNTIL_KEY] = int(time.time()) + _config.secret_links.ttl_seconds
     logger.info("secret_link id=%s google_connect: consent started", spent.id)
-    return _public_answer("redirect", redirect=target)
+    return _public_answer("redirect", redirect=target, **page)
 
 
 def _pop_google_link_binding(request: Request) -> dict | None:
@@ -1769,15 +1890,20 @@ def _draft_link_unsent(link_id: int, draft_id: int) -> None:
                        link_id, type(exc).__name__)
 
 
-async def _draft_review_release(link, token: str, action: str, digest: str) -> JSONResponse:
+async def _draft_review_release(request: Request, link, token: str, action: str, digest: str,
+                                page: dict) -> JSONResponse:
     """Discard the draft, or spend the link and release it; the answer as a state.
 
     The release runs after the spend has committed and outside its
     transaction, since `drafts.release` commits a claim of its own before
     SMTP. The link stays spent whatever the release does, so the page never
-    retries a send whose outcome is unknown. Every answer is a fixed state.
+    retries a send whose outcome is unknown. Every answer is a fixed state,
+    with ``page`` (`_page_language`) on all but ``dead``.
     """
     from istota.mail import drafts as outbound_drafts
+
+    def _answer(state: str, status: int = 200) -> JSONResponse:
+        return _public_answer(state, status, **page)
 
     link_id, draft_id = link.id, link.params["draft_id"]
     try:
@@ -1786,39 +1912,39 @@ async def _draft_review_release(link, token: str, action: str, digest: str) -> J
         outcome = {"result": "resolved", "link": link}
     except Exception as exc:
         logger.error("secret_link id=%s draft_review: answer failed: %s", link_id, type(exc).__name__)
-        return _public_answer("error", 500)
+        return _answer("error", 500)
     result = outcome["result"]
     if result in ("invalid", "refused"):
         if result == "refused":
             logger.info("secret_link id=%s draft_review: refused, the account changed since issue", link_id)
-        return _public_answer("dead", 404)
+        return _public_answer("dead", 404, **(await _hinted_page_language(request)))
     if result == "resolved":
-        return _public_answer("resolved", 409)
+        return _answer("resolved", 409)
     if result == "changed":
-        return _public_answer("changed", 409)
+        return _answer("changed", 409)
     if result == "discarded":
         logger.info("secret_link id=%s draft_review draft=%s: discarded", link_id, draft_id)
-        return _public_answer("discarded")
+        return _answer("discarded")
     try:
         await asyncio.to_thread(outbound_drafts.release, _config, draft_id, by="link", expect_digest=digest)
     except outbound_drafts.DraftChanged:
         # Edited between the spend and the release's claim.
         await asyncio.to_thread(_draft_link_unsent, link_id, draft_id)
         logger.info("secret_link id=%s draft_review draft=%s: changed before the send", link_id, draft_id)
-        return _public_answer("changed_while_sending", 409)
+        return _answer("changed_while_sending", 409)
     except outbound_drafts.DraftSentButUnrecorded:
         # Before DraftError, which it subclasses: the mail went out.
         logger.error("secret_link id=%s draft_review draft=%s: sent but unrecorded", link_id, draft_id)
-        return _public_answer("sent_unrecorded", 500)
+        return _answer("sent_unrecorded", 500)
     except (outbound_drafts.DraftNotPending, outbound_drafts.DraftNotFound):
-        return _public_answer("resolved", 409)
+        return _answer("resolved", 409)
     except Exception as exc:
         logger.warning("secret_link id=%s draft_review draft=%s: release failed: %s",
                        link_id, draft_id, type(exc).__name__)
         await asyncio.to_thread(_draft_link_unsent, link_id, draft_id)
-        return _public_answer("send_failed", 409 if isinstance(exc, outbound_drafts.DraftError) else 502)
+        return _answer("send_failed", 409 if isinstance(exc, outbound_drafts.DraftError) else 502)
     logger.info("secret_link id=%s draft_review draft=%s: sent", link_id, draft_id)
-    return _public_answer("sent")
+    return _answer("sent")
 
 
 def _peek_secret_link(token: object):
@@ -1987,7 +2113,12 @@ async def draft_review_view(request: Request):
     ``dead`` (404) for an unknown, expired, used or superseded link, an account
     changed since issue, or a draft gone, unreadable or another user's, so a
     guess learns nothing; ``other_account`` (403) for a session of another
-    user; ``resolved`` for a draft no longer pending; else ``pending``.
+    user; ``resolved`` for a draft no longer pending; else ``pending``. Every
+    answer but ``dead`` carries the link user's ``lang`` and the page's
+    ``strings`` (`_page_language`), and ``expires`` is in that language;
+    ``dead`` carries the link's ``lang`` hint and the route's own strings
+    (`_hinted_language`) when the hint names a listed language, else
+    ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:
@@ -1996,13 +2127,14 @@ async def draft_review_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 404)
+        return await _public_view_answer(request, "dead", 404, **(await _hinted_page_language(request)))
+    page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
-        return await _public_view_answer(request, "other_account", 403)
+        return await _public_view_answer(request, "other_account", 403, **page)
     if not view["pending"]:
-        return await _public_view_answer(request, "resolved")
+        return await _public_view_answer(request, "resolved", **page)
     return await _public_view_answer(
-        request, "pending", draft=_draft_review_payload(view), expires=view["expires"])
+        request, "pending", draft=_draft_review_payload(view), expires=view["expires"], **page)
 
 
 @public_router.post("/draft-review")
@@ -2012,26 +2144,29 @@ async def draft_review_answer(request: Request):
     The origin, the CSRF token and the JSON body are `_read_public_json`'s.
     The spend, the checks before it and the release are `_answer_draft_link`
     and `_draft_review_release`, so an answer is one state, never exception text.
+    Language as the GET's: ``lang`` and ``strings`` where the link names a live
+    user, ``lang: "en"`` alone otherwise.
     """
     from istota.webui import secret_links
 
     try:
         body = await _read_public_json(request, _DRAFT_REVIEW_FIELDS)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status)
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
     token, action, digest = body["token"], body["action"], body["digest"]
     if action not in ("send", "discard"):
-        return _public_answer("invalid_request", 400)
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
     try:
         link = await asyncio.to_thread(secret_links.peek, _config.db_path, token)
     except Exception as exc:
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         link = None
     if link is None or link.intent != "draft_review":
-        return _public_answer("dead", 404)
+        return _public_answer("dead", 404, **(await _hinted_page_language(request)))
+    page = await asyncio.to_thread(_page_language_for, link.user_id, "draft_review")
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return _public_answer("other_account", 403)
-    return await _draft_review_release(link, token, action, digest)
+        return _public_answer("other_account", 403, **page)
+    return await _draft_review_release(request, link, token, action, digest, page)
 
 
 @public_router.get("/secret-link")
@@ -2039,12 +2174,18 @@ async def secret_link_lookup(request: Request):
     """Which page a secret link's address shows: ``live`` with its ``intent``, else ``dead`` (404).
 
     Writes nothing. Only the intents the signed-out page renders are named;
-    each has its own view, which makes every other check.
+    each has its own view, which makes every other check. ``live`` carries the
+    link user's ``lang`` and the intent page's ``strings`` where that page is
+    translated (`_page_language`). ``dead`` carries ``lang: "en"`` alone, or,
+    when the link's ``lang`` hint names a listed language, that language and
+    the route's own strings (`_hinted_language`), as every answer here that
+    knows no user does.
     """
     link = await asyncio.to_thread(_peek_secret_link, request.query_params.get("token", ""))
     if link is None or link.intent not in _SECRET_LINK_PAGE_INTENTS:
-        return await _public_view_answer(request, "dead", 404)
-    return await _public_view_answer(request, "live", intent=link.intent)
+        return await _public_view_answer(request, "dead", 404, **(await _hinted_page_language(request)))
+    page = await asyncio.to_thread(_page_language_for, link.user_id, link.intent)
+    return await _public_view_answer(request, "live", intent=link.intent, **page)
 
 
 def _credential_link_payload(view: dict) -> dict:
@@ -2061,6 +2202,11 @@ async def credential_link_view(request: Request):
     ``other_account`` (403) for a session of another user; else ``pending``
     with the credential, the expiry in the user's zone and the link's caution,
     the fixed line a link not asked for cleanly carries in its message too.
+    Every answer but ``dead`` carries the link user's ``lang`` and the page's
+    ``strings`` (`_page_language`), the caution in that language; ``dead``
+    carries the link's ``lang`` hint and the route's own strings
+    (`_hinted_language`) when the hint names a listed language, else
+    ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:
@@ -2069,12 +2215,13 @@ async def credential_link_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 400)
+        return await _public_view_answer(request, "dead", 400, **(await _hinted_page_language(request)))
+    page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
-        return await _public_view_answer(request, "other_account", 403)
+        return await _public_view_answer(request, "other_account", 403, **page)
     return await _public_view_answer(
         request, "pending", credential=_credential_link_payload(view), expires=view["expires"],
-        caution=view["caution"])
+        caution=view["caution"], **page)
 
 
 @public_router.post("/credential-link")
@@ -2085,7 +2232,9 @@ async def credential_link_answer(request: Request):
     `_SECRET_FORM_BODY_LIMIT`, since the body carries a credential value. The
     store is `_store_secret_link`. A refused value answers ``retry`` with the
     field it concerns, the store's fixed sentence for it (which never holds the
-    value) and the tries left; every other answer is a state alone.
+    value) and the tries left; every other answer is a state alone. Language as
+    the GET's: ``lang`` and ``strings`` where the link names a live user,
+    ``lang: "en"`` alone otherwise. The store's sentence stays English.
     """
     from istota.credentials import names as secrets_vault
     from istota.webui import secret_links
@@ -2093,47 +2242,52 @@ async def credential_link_answer(request: Request):
     try:
         body = await _read_public_json(request, _CREDENTIAL_LINK_FIELDS, limit=_SECRET_FORM_BODY_LIMIT)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status)
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
     token, action = body["token"], body["action"]
     if action not in ("save", "cancel"):
-        return _public_answer("invalid_request", 400)
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
     link = await asyncio.to_thread(_peek_secret_link, token)
     if link is None or link.intent != "credential":
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
+    page = await asyncio.to_thread(_page_language_for, link.user_id, "credential")
+
+    def _answer(state: str, status: int = 200, **fields) -> JSONResponse:
+        return _public_answer(state, status, **fields, **page)
+
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return _public_answer("other_account", 403)
+        return _answer("other_account", 403)
     try:
         outcome = await asyncio.to_thread(_store_secret_link, token, action, body["value"], body["username"])
     except _SecretLinkRace:
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     except Exception as exc:
         # The type only: an exception's text could carry what was being stored.
         logger.error("secret_link id=%s: store failed: %s", link.id, type(exc).__name__)
-        return _public_answer("error", 500)
+        return _answer("error", 500)
     result = outcome["result"]
     label = secrets_vault._label(link.params["name"])
     if result in ("invalid", "refused"):
         if result == "refused":
             logger.info("secret_link id=%s name=%s: refused, the account changed since issue", link.id, label)
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     if result == "cancelled":
         logger.info("secret_link id=%s name=%s: cancelled", link.id, label)
         await asyncio.to_thread(_secret_link_notice, link, "cancelled")
-        return _public_answer("cancelled")
+        return _answer("cancelled")
     if result == "closed":
         logger.info("secret_link id=%s name=%s: closed after %s failures", link.id, label, outcome["failures"])
         await asyncio.to_thread(_secret_link_notice, link, "closed")
-        return _public_answer("closed", 400)
+        return _answer("closed", 400)
     if result == "retry":
         logger.info("secret_link id=%s name=%s: refused field=%s", link.id, label, outcome["field"] or "-")
         field = outcome["field"] if outcome["field"] in _SECRET_FIELD_LABELS else None
-        return _public_answer(
+        return _answer(
             "retry", 400, field=field, message=_secret_link_error_text(outcome["field"], outcome["message"]),
             tries_left=secret_links.MAX_FAILURES - outcome["failures"])
     logger.info("secret_link id=%s name=%s: stored (%s)", link.id, label,
                 "created" if outcome["created"] else "updated")
     await asyncio.to_thread(_secret_link_notice, link, "stored")
-    return _public_answer("stored")
+    return _answer("stored")
 
 
 def _google_link_lookup(token: object) -> dict | None:
@@ -2155,7 +2309,12 @@ async def google_link_view(request: Request):
     session of another user; ``unavailable`` (503) when Google is not set up
     here and ``no_services`` when the user has none selected, both leaving the
     link live; else ``pending`` with the account, the services the consent
-    would ask for, the expiry and the link's caution.
+    would ask for, the expiry and the link's caution. Every answer but
+    ``dead`` carries the link user's ``lang`` and the page's ``strings``
+    (`_page_language`), the levels and the caution in that language; ``dead``
+    carries the link's ``lang`` hint and the route's own strings
+    (`_hinted_language`) when the hint names a listed language, else
+    ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:
@@ -2164,19 +2323,20 @@ async def google_link_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 400)
+        return await _public_view_answer(request, "dead", 400, **(await _hinted_page_language(request)))
+    page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
-        return await _public_view_answer(request, "other_account", 403)
+        return await _public_view_answer(request, "other_account", 403, **page)
     if not _google_oauth_ready():
-        return await _public_view_answer(request, "unavailable", 503)
+        return await _public_view_answer(request, "unavailable", 503, **page)
     if not view["scopes"]:
-        return await _public_view_answer(request, "no_services")
+        return await _public_view_answer(request, "no_services", **page)
     google = {
         "account": view["display_name"],
         "services": [{"label": label, "level": level} for label, level in view["services"]],
     }
     return await _public_view_answer(
-        request, "pending", google=google, expires=view["expires"], caution=view["caution"])
+        request, "pending", google=google, expires=view["expires"], caution=view["caution"], **page)
 
 
 @public_router.post("/google-link")
@@ -2186,20 +2346,23 @@ async def google_link_answer(request: Request):
     The origin, the CSRF token and the JSON body are `_read_public_json`'s. A
     continue answers ``redirect`` with Google's consent address, which the page
     navigates to; the spend and the session binding are `_google_link_release`'s.
+    Language as the GET's: ``lang`` and ``strings`` where the link names a live
+    user, ``lang: "en"`` alone otherwise.
     """
     try:
         body = await _read_public_json(request, _GOOGLE_LINK_FIELDS)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status)
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
     token, action = body["token"], body["action"]
     if action not in ("connect", "cancel"):
-        return _public_answer("invalid_request", 400)
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
     link = await asyncio.to_thread(_peek_secret_link, token)
     if link is None or link.intent != "google_connect":
-        return _public_answer("dead", 400)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
+    page = await asyncio.to_thread(_page_language_for, link.user_id, "google_connect")
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return _public_answer("other_account", 403)
-    return await _google_link_release(request, token, action, link)
+        return _public_answer("other_account", 403, **page)
+    return await _google_link_release(request, token, action, link, page)
 
 
 # Email sign-in by code (ISSUE-574). The browser that asks holds a secret in its
@@ -19470,6 +19633,8 @@ async def settings_delete_secret(
 _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "display_name":           {"type": "str"},
     "timezone":               {"type": "str"},
+    # A tag the operator lists under `[i18n] languages`, or '' for English.
+    "language":               {"type": "language"},
     # `talk_channel`, not `str`: both are delivery targets the runtime config
     # reads straight out of the row, so an unchecked write here is a standing
     # post into any conversation whose token the caller has seen (ISSUE-475).
@@ -20094,6 +20259,19 @@ def coerce_profile_field(
         if isinstance(value, str) and not spec.get("strict", False):
             return value.lower() in ("1", "true", "yes", "on")
         raise ValueError(f"{field} must be boolean")
+    if t == "language":
+        from istota.i18n import languages
+        offered = languages.allowed(_config) if _config else (languages.ENGLISH,)
+        refusal = f"{field} must be one of: {', '.join(offered)}"
+        try:
+            tag = languages.normalize(value)
+        except ValueError:
+            raise ValueError(refusal) from None
+        # A tag the operator stopped listing stays in the row and reads as
+        # English; resubmitting it unchanged is not a new choice.
+        if tag and tag not in offered and tag != (stored or ""):
+            raise ValueError(refusal)
+        return tag
     if t == "enum":
         # Rejected rather than folded onto the default: a value the code does
         # not recognize is stored as-is and read back as the default, so the
@@ -20198,6 +20376,7 @@ def _relay_delivery_options(user_id: str) -> list[dict]:
 async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
     """Return the current user's profile fields (no plaintext secrets)."""
     from istota import user_profiles
+    from istota.i18n import languages as i18n_languages
     from istota.mail.outbound_policy import (
         VALID_POLICIES, below_floor, install_default, resolve_policy,
     )
@@ -20226,6 +20405,9 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "user_id": profile.user_id,
         "display_name": profile.display_name,
         "timezone": profile.timezone,
+        "language": profile.language,
+        # Empty when `[i18n]` is off, which hides the field.
+        "language_options": i18n_languages.options(_config),
         "email_addresses": profile.email_addresses,
         "trusted_email_senders": profile.trusted_email_senders,
         "quiet_email_senders": profile.quiet_email_senders,
@@ -21559,6 +21741,12 @@ app.include_router(_groups_router, prefix="/istota/api", tags=["groups"])
 app.dependency_overrides[_groups_require_admin] = _require_admin
 app.dependency_overrides[_groups_require_auth] = _require_api_auth
 app.dependency_overrides[_groups_verify_origin] = _verify_origin
+
+# Admin › Languages: the string catalog's translations, on the groups router's
+# admin stub, which is overridden above.
+from istota.webui.i18n_routes import router as _i18n_router
+
+app.include_router(_i18n_router, prefix="/istota/api", tags=["i18n"])
 
 # Admin › Briefings spans the personal and group stores, so it is its own router.
 from istota.briefings.admin_routes import router as _admin_briefings_router

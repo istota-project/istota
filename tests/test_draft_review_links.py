@@ -417,7 +417,9 @@ class TestAnswering:
         configured.email.enabled = False
         answer = await _post(client, token, "send", view=view)
         assert answer.status_code == 409
-        assert answer.json() == {"state": "send_failed", "bot_name": "Ada"}
+        # A fixed state, plus the page's language and strings, and nothing else.
+        assert answer.json()["state"] == "send_failed"
+        assert set(answer.json()) == {"state", "bot_name", "lang", "strings"}
         row = _link_row(configured, link.id)
         assert row["used_at"] is not None and row["outcome"] == "failed", \
             "spent, and the record says nothing was sent"

@@ -125,6 +125,9 @@ def _validate_profile(conn, config, user, fields, existing):
                 raise ValueError("invalid relay preference")
             elif name == "calendar_delivery" and value not in user_profiles.CALENDAR_DELIVERY_VALUES:
                 raise ValueError("invalid calendar delivery")
+            elif name == "language":
+                from istota.i18n.languages import normalize
+                normalize(value)
             elif name == "quick_notes_folder" and value and (
                 existing is None or value != existing.quick_notes_folder
             ):

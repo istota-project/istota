@@ -1,0 +1,843 @@
+"""The English templates every translated string comes from, one per id.
+
+A template is the text code renders, with ``{name}`` placeholders that code
+fills in after any translation, so a value somebody else wrote (a subject, a
+recipient) never reaches the translator. English is the only source anyone
+edits; `store` keeps each language's translation keyed by ``(language, id)``
+with the `source_sha256` it was made from, so an edited template translates
+again without anyone tracking it.
+
+Each converted surface adds its templates to `_TEMPLATES`. `_check_registry`
+holds the rules below at import, and `tests/test_i18n_registry.py` holds them
+in the suite.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from istota.i18n import validate
+
+
+@dataclass(frozen=True)
+class Template:
+    id: str
+    english: str
+    # One line for the translator: where the text appears, what a placeholder holds.
+    note: str = ""
+    # States what happened to an email or what an answer will do; such a
+    # translation also passes the back-translation check before it is stored.
+    safety: bool = False
+    # Substrings a translation keeps verbatim, such as "!drafts send".
+    protected: tuple[str, ...] = ()
+
+
+_ID = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+
+_TEMPLATES: tuple[Template, ...] = (
+    # Held mail answered away from its card: the notices and link notes
+    # (`mail.draft_answers`), the recipients shown in them (`commands._visible_recipients`),
+    # and the acks a reply on Talk or WhatsApp gets (`commands.release_draft_reply`).
+    Template(
+        id="draft.notice.single",
+        english=('Held for your approval: email to {recipients}, "{subject}". '
+                 "Reply here to send or discard it, or review it first: {link} "
+                 "(works once, until {until})."),
+        note=("Chat notice about one outgoing email waiting for approval; a reply sends or "
+              "discards it. {recipients} are addresses, {subject} the email's subject, "
+              "{link} a review page, {until} a time."),
+        safety=True,
+    ),
+    Template(
+        id="draft.notice.link_only",
+        english=('Held for your approval: email to {recipients}, "{subject}". '
+                 "Review it to send or discard it: {link} (works once, until {until})."),
+        note=("Chat note about one outgoing email waiting for approval, posted where a reply "
+              "does not answer it. {link} is a review page, {until} a time."),
+        safety=True,
+    ),
+    Template(
+        id="draft.notice.multi_header",
+        english="Emails held for your approval: {count}. Review each one to send or discard it:",
+        note=("First line of a chat notice listing several outgoing emails waiting for approval, "
+              "one link each below. {count} is a number; keep the number after the colon."),
+        safety=True,
+    ),
+    Template(
+        id="draft.notice.multi_line",
+        english='#{id} to {recipients}, "{subject}": {link}',
+        note=("One email in that list: #{id} is the draft's number, {recipients} its addresses, "
+              "{subject} its subject, {link} its review page."),
+        safety=True,
+    ),
+    Template(
+        id="draft.notice.multi_footer",
+        english="Links work once, until {until}.",
+        note="Last line of that list. {until} is a time.",
+    ),
+    Template(
+        id="draft.subject.none",
+        english="(no subject)",
+        note="Shown in place of the subject of an email that has none.",
+    ),
+    Template(
+        id="draft.recipients.none",
+        english="(no recipients)",
+        note="Shown in place of the address list of an email that has no visible recipients.",
+    ),
+    Template(
+        id="draft.recipients.bcc",
+        english="(+{count} bcc)",
+        note="After an email's address list: how many blind-copy recipients it also has. {count} is a number.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.discarded",
+        english="Discarded #{id}. Nothing was sent to {recipients}.",
+        note="Reply after the user declined a held email. #{id} is the draft's number, {recipients} its addresses.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.not_waiting",
+        english="Draft #{id} isn't waiting any more.",
+        note="Reply when the held email the user answered was already sent or discarded elsewhere.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.sent",
+        english="Sent #{id} to {recipients} (`{message_id}`).",
+        note="Reply after a held email was sent. {message_id} is the email's technical id.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.sent_unrecorded",
+        english=("#{id} **was sent** to {recipients} (`{message_id}`), but recording it "
+                 "failed: {error}. Do not resend it. A reply on this thread may not route "
+                 "back to this conversation."),
+        note=("Reply when a held email went out but could not be recorded. {error} is an "
+              "untranslated error text. The email must not be sent again."),
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.send_refused",
+        english="Couldn't send #{id}: {error}",
+        note="Reply when a held email could not be sent. {error} is an untranslated reason.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.send_failed",
+        english=("Sending #{id} failed: {error}. The draft is still waiting — "
+                 "try `!drafts send {id}` again."),
+        note=("Reply when sending a held email failed and it can be tried again with the "
+              "command shown. {error} is an untranslated error text."),
+        safety=True,
+        protected=("!drafts send",),
+    ),
+    # The signed-out review page a held-draft link opens (`DraftReviewLink.svelte`),
+    # the card it draws the draft with (`DraftCard.svelte`), the hold reason
+    # (`holdReason.ts`) and the page frame (`PublicPage.svelte`). The page keeps
+    # each English as a literal beside its id; `tests/test_i18n_page_strings.py`
+    # holds the two equal.
+    Template(
+        id="page.draft_review.pending_heading",
+        english="An email waiting for your approval",
+        note="Heading of a web page showing one outgoing email that waits for the reader to send or discard it.",
+    ),
+    Template(
+        id="page.draft_review.held_because",
+        english="Held because {reason}.",
+        note="Line under that heading. {reason} is the end of the sentence, such as 'a recipient is not on your trusted list'.",
+    ),
+    Template(
+        id="page.draft_review.expires",
+        english="This link works once, until {expires}.",
+        note="Under the email on that page. {expires} is a day and time.",
+    ),
+    Template(
+        id="page.draft_review.still_waiting",
+        english="It is still waiting for your approval in !drafts and the notification bell.",
+        note="Tells the reader where the email can still be answered: the !drafts command and the notification bell.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.resolved_heading",
+        english="This email isn’t waiting any more",
+        note="Page heading when the email was already sent or discarded.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.resolved_answered",
+        english="It is being sent, or was answered somewhere else. Nothing more was done here.",
+        note="Under that heading, after the reader pressed Send or Discard.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.resolved_body",
+        english="It was already sent or discarded. There is nothing more to do here.",
+        note="Under that heading, when the page was opened.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.dead_heading",
+        english="This link can’t be used",
+        note="Page heading when the review link was already used or has expired.",
+    ),
+    Template(
+        id="page.draft_review.dead_body",
+        english="It was already used, or it has expired.",
+        note="Under that heading.",
+    ),
+    Template(
+        id="page.draft_review.dead_after",
+        english=("If the email is still waiting, answer it from the notification bell, "
+                 "its card in web chat, or with !drafts."),
+        note="Second line under that heading: the other places the email can be answered.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.other_account_heading",
+        english="This link belongs to another account",
+        note="Page heading when the reader is signed in as a different user than the link was made for.",
+    ),
+    Template(
+        id="page.draft_review.other_account_body",
+        english="Sign out first, or open the link where you are not signed in.",
+        note="Under that heading.",
+    ),
+    Template(
+        id="page.draft_review.changed_heading",
+        english="This email changed",
+        note="Page heading when the email was edited after the page showed it.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.changed_body",
+        english="It was edited after this page loaded, so nothing was sent or discarded.",
+        note="Under that heading.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.changed_while_sending_body",
+        english="It was edited while it was being sent, so nothing was sent. This link is used up.",
+        note="Under that heading, when the edit landed during the send.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.sent_heading",
+        english="Email sent",
+        note="Page heading after the reader sent the email.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.sent_body",
+        english="Sent {email} to {recipients}.",
+        note=("Under that heading. {email} is the email's subject in quotes, or the words "
+              "'the email'; {recipients} are addresses, or the words 'no one'."),
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.discarded_heading",
+        english="Email discarded",
+        note="Page heading after the reader discarded the email.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.discarded_body",
+        english="Discarded {email}. Nothing was sent to {recipients}.",
+        note=("Under that heading. {email} is the email's subject in quotes, or the words "
+              "'the email'; {recipients} are addresses, or the words 'no one'."),
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.email_named",
+        english="“{subject}”",
+        note="An email named by its subject, in quotation marks; use this language's quotation marks.",
+    ),
+    Template(
+        id="page.draft_review.email_unnamed",
+        english="the email",
+        note="An email that has no subject, as the object of 'Sent … to …' and 'Discarded …'.",
+    ),
+    Template(
+        id="page.draft_review.no_one",
+        english="no one",
+        note="In place of the addresses of an email that has none, after 'to'.",
+    ),
+    Template(
+        id="page.draft_review.close_page",
+        english="You can close this page.",
+        note="Last line after the email was sent or discarded.",
+    ),
+    Template(
+        id="page.draft_review.send_failed_heading",
+        english="This email couldn’t be sent",
+        note="Page heading when sending failed.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.send_failed_body",
+        english="Nothing was sent, and this link is used up.",
+        note="Under that heading.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.sent_unrecorded_heading",
+        english="Sent, but not recorded",
+        note="Page heading when the email went out but could not be recorded.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.sent_unrecorded_body",
+        english="The email went out, but recording it failed. Do not send it again.",
+        note="Under that heading. The email must not be sent a second time.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.interrupted_heading",
+        english="This page was interrupted",
+        note="Page heading when the page's session lapsed or the request was refused before anything happened.",
+    ),
+    Template(
+        id="page.draft_review.interrupted_body",
+        english="Nothing was sent or discarded. Read the email again and answer from there.",
+        note="Under that heading.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.unreachable_heading",
+        english="Couldn’t reach {bot_name}",
+        note="Page heading when the server did not answer. {bot_name} is the assistant's name.",
+    ),
+    Template(
+        id="page.draft_review.unreachable_answered",
+        english="The answer may not have arrived. Read the email again to see whether it is still waiting.",
+        note="Under that heading, after the reader pressed Send or Discard.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.unreachable_body",
+        english="Check the connection and try again.",
+        note="Under that heading, when the page was opened.",
+    ),
+    Template(
+        id="page.draft_review.error_heading",
+        english="Something went wrong",
+        note="Page heading for an unexpected failure.",
+    ),
+    Template(
+        id="page.draft_review.error_answered",
+        english="Read the email again to see whether it is still waiting.",
+        note="Under that heading, after the reader pressed Send or Discard.",
+    ),
+    Template(
+        id="page.draft_review.error_body",
+        english="Try again in a moment.",
+        note="Under that heading, when the page was opened.",
+    ),
+    Template(
+        id="page.draft_review.read_again",
+        english="Read it again",
+        note="Button that loads the email again.",
+    ),
+    Template(
+        id="page.draft_review.try_again",
+        english="Try again",
+        note="Button that loads the page again.",
+    ),
+    Template(
+        id="page.draft_card.held_for_approval",
+        english="Held for approval",
+        note="Short label at the top of a card showing an outgoing email that waits for approval.",
+    ),
+    Template(
+        id="page.draft_card.from",
+        english="From",
+        note="Field label on that card: the sender's address.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_card.to",
+        english="To",
+        note="Field label on that card: the recipients' addresses.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_card.cc",
+        english="Cc",
+        note="Field label on that card: the copy recipients' addresses.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_card.bcc",
+        english="Bcc",
+        note="Field label on that card: the blind-copy recipients' addresses.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_card.subject",
+        english="Subject",
+        note="Field label on that card: the email's subject.",
+    ),
+    Template(
+        id="page.draft_card.attached",
+        english="Attached",
+        note="Field label on that card: the names of attached files.",
+    ),
+    Template(
+        id="page.draft_card.no_recipients",
+        english="(none)",
+        note="In place of the recipients' addresses when there are none.",
+    ),
+    Template(
+        id="page.draft_card.no_subject",
+        english="(no subject)",
+        note="In place of the subject of an email that has none.",
+    ),
+    Template(
+        id="page.draft_card.message_body",
+        english="Message body",
+        note="Accessible name of the text box where the email's body is edited.",
+    ),
+    Template(
+        id="page.draft_card.html_caption",
+        english="The email is HTML. Its text is below, then the source.",
+        note="Caption above the readable text of an email written in HTML.",
+    ),
+    Template(
+        id="page.draft_card.addresses_heading",
+        english="Addresses this email loads or links to",
+        note="Heading over the list of web addresses the email's HTML fetches or links to.",
+    ),
+    Template(
+        id="page.draft_card.loaded_caution",
+        english=("One marked “Loaded when opened” is fetched as soon as the email is opened, "
+                 "which can tell its sender it was read. A link is opened only if the reader clicks it."),
+        note="Caption under that heading. Translate the quoted label exactly as page.draft_card.kind_loaded.",
+    ),
+    Template(
+        id="page.draft_card.no_addresses",
+        english="None.",
+        note="In place of that list when the email loads and links to nothing.",
+    ),
+    Template(
+        id="page.draft_card.addresses_incomplete",
+        english="This list may be incomplete. The HTML source below holds every address the email reaches.",
+        note="Caption under that list when it may be missing an address.",
+    ),
+    Template(
+        id="page.draft_card.kind_loaded",
+        english="Loaded when opened",
+        note="Label beside a web address the email fetches as soon as it is opened, such as an image.",
+    ),
+    Template(
+        id="page.draft_card.kind_form",
+        english="Form sends to",
+        note="Label beside a web address a form in the email submits to.",
+    ),
+    Template(
+        id="page.draft_card.kind_link",
+        english="Link",
+        note="Label beside a web address the email links to.",
+    ),
+    Template(
+        id="page.draft_card.html_source",
+        english="HTML source",
+        note="Label of a section that expands to show the email's HTML code.",
+    ),
+    Template(
+        id="page.draft_card.task_also",
+        english="This task also",
+        note="Heading over a list of other things the task that wrote the email did, such as creating a calendar event.",
+    ),
+    Template(
+        id="page.draft_card.show_whole",
+        english="Show the whole message",
+        note="Button that expands a shortened email body.",
+    ),
+    Template(
+        id="page.draft_card.show_less",
+        english="Show less",
+        note="Button that shortens the email body again.",
+    ),
+    Template(
+        id="page.draft_card.send",
+        english="Send",
+        note="Button that sends the email now.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_card.edit",
+        english="Edit",
+        note="Button that opens the email's body for editing.",
+    ),
+    Template(
+        id="page.draft_card.discard",
+        english="Discard",
+        note="Button that throws the email away without sending it.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_card.save",
+        english="Save",
+        note="Button that saves the edited body.",
+    ),
+    Template(
+        id="page.draft_card.cancel",
+        english="Cancel",
+        note="Button that leaves editing without saving.",
+    ),
+    Template(
+        id="page.hold_reason.all_mode",
+        english="every outbound message needs approval",
+        note="End of the sentence 'Held because …': the user's setting holds every outgoing email.",
+    ),
+    Template(
+        id="page.hold_reason.untrusted_recipient",
+        english="a recipient is not on your trusted list",
+        note="End of the sentence 'Held because …': an address is not one the user trusts.",
+    ),
+    Template(
+        id="page.public.light_mode",
+        english="Switch to light mode",
+        note="Accessible name of a button that switches the page to its light colours.",
+    ),
+    Template(
+        id="page.public.dark_mode",
+        english="Switch to dark mode",
+        note="Accessible name of a button that switches the page to its dark colours.",
+    ),
+    # The chat messages carrying a credential or Google link
+    # (`SkillProxy._serve_vault_link_request`, `google_workspace connect-link`, both
+    # through `secret_links.issue_and_queue`), the caution a link not asked for
+    # cleanly adds to its message and page (`secret_links.caution`), and the
+    # Google access levels both show (`google_scopes.requested_services`).
+    Template(
+        id="link.credential.password",
+        english=("Enter the password for `{name}` ({hosts}) here: {address}\n"
+                 "It works once and expires at {expires}. I only send these when you ask for one."),
+        note=("Chat message with a one-use link to a page where the user types a password. "
+              "{name} is the credential's name, {hosts} the sites it is used on, {address} the link, "
+              "{expires} a time."),
+        safety=True,
+    ),
+    Template(
+        id="link.credential.username_password",
+        english=("Enter the username and password for `{name}` ({hosts}) here: {address}\n"
+                 "It works once and expires at {expires}. I only send these when you ask for one."),
+        note=("Chat message with a one-use link to a page where the user types a username and a "
+              "password. {name} is the credential's name, {hosts} the sites it is used on, "
+              "{address} the link, {expires} a time."),
+        safety=True,
+    ),
+    Template(
+        id="link.google.connect",
+        english=("Connect your Google account ({services}) here: {address}\n"
+                 "It works once and expires at {expires}. I only send these when you ask for one."),
+        note=("Chat message with a one-use link that connects the user's Google account. "
+              "{services} lists services with their access, {address} is the link, {expires} a time."),
+        safety=True,
+    ),
+    Template(
+        id="link.caution.lead",
+        english="This link was requested partway through other work.",
+        note="Warning before a one-use link that was not the first thing asked for in a turn.",
+        safety=True,
+    ),
+    Template(
+        id="link.caution.credential",
+        english="Only continue if you asked to give me a password.",
+        note="Second sentence of that warning, on a link to a page where the user types a password.",
+        safety=True,
+    ),
+    Template(
+        id="link.caution.google_connect",
+        english="Only continue if you want to connect your own Google account.",
+        note="Second sentence of that warning, on a link that connects a Google account.",
+        safety=True,
+    ),
+    Template(
+        id="link.google.level.off",
+        english="No access",
+        note="Access level of a Google service such as Drive or Gmail.",
+    ),
+    Template(
+        id="link.google.level.readonly",
+        english="Read-only",
+        note="Access level of a Google service such as Drive or Gmail.",
+    ),
+    Template(
+        id="link.google.level.full",
+        english="Read and write",
+        note="Access level of a Google service such as Drive or Gmail.",
+    ),
+    Template(
+        id="link.google.other_service",
+        english="Other Google access",
+        note="Row name in a list of Google services, for access that is none of the named services.",
+    ),
+    Template(
+        id="link.google.other_level",
+        english="Set by this server",
+        note="Access level of that row: chosen by whoever runs the server.",
+    ),
+    # The credential link's page (`CredentialLink.svelte`).
+    Template(id="page.secret.enter_heading", english="Enter a password",
+             note="Heading of a page where the user types a password for a new credential."),
+    Template(id="page.secret.update_heading", english="Update a password",
+             note="Heading of a page where the user types a new password for a stored credential."),
+    Template(id="page.secret.stored_heading", english="Saved",
+             note="Heading once the password is stored."),
+    Template(id="page.secret.stored_body",
+             english="The password for {name} is stored. You can close this page and go back to the chat.",
+             note="{name} is the credential's name, or the words 'this credential'.", safety=True),
+    Template(id="page.secret.this_credential", english="this credential",
+             note="Stands in for a credential's name in 'The password for … is stored.'"),
+    Template(id="page.secret.cancelled_heading", english="Link cancelled",
+             note="Heading once the user cancelled the one-use link."),
+    Template(id="page.secret.cancelled_body", english="Nothing was stored. You can close this page.",
+             note="Body once the user cancelled the one-use link.", safety=True),
+    Template(id="page.secret.closed_heading", english="This link is closed",
+             note="Heading once the link failed too many times."),
+    Template(id="page.secret.closed_body",
+             english="It failed too many times, so nothing was stored. Ask {bot_name} for a new one.",
+             note="{bot_name} is the assistant's name.", safety=True),
+    Template(id="page.secret.dead_heading", english="This link has expired or was already used",
+             note="Heading for a one-use link that can no longer be used."),
+    Template(id="page.secret.dead_body", english="Ask {bot_name} for a new one.",
+             note="{bot_name} is the assistant's name; 'one' is a new link."),
+    Template(id="page.secret.other_account_heading", english="This link belongs to another account",
+             note="Heading when the reader is signed in as somebody else."),
+    Template(id="page.secret.other_account_body",
+             english="Sign out first, or open the link where you are not signed in.",
+             note="What to do when the reader is signed in as somebody else."),
+    Template(id="page.secret.expired_heading", english="This form expired",
+             note="Heading when the form's security token ran out."),
+    Template(id="page.secret.interrupted_heading", english="This form was interrupted",
+             note="Heading when the form's request was refused before it was read."),
+    Template(id="page.secret.open_form_again_body",
+             english="Nothing was stored. Open the form again and try again.",
+             note="Body under either of those headings.", safety=True),
+    Template(id="page.secret.open_form_again", english="Open the form again",
+             note="Button that loads the form again."),
+    Template(id="page.secret.unreachable_heading", english="Couldn’t reach {bot_name}",
+             note="Heading when the page could not reach the server. {bot_name} is the assistant's name."),
+    Template(id="page.secret.unreachable_answered",
+             english="The password may not have been saved. Open the link again to see whether it still works.",
+             note="Body when the answer to a save was lost on the way.", safety=True),
+    Template(id="page.secret.unreachable_body", english="Check the connection and try again.",
+             note="Body when the page could not load."),
+    Template(id="page.secret.open_link_again", english="Open the link again",
+             note="Button that loads the page again."),
+    Template(id="page.secret.try_again", english="Try again",
+             note="Button that loads the page again."),
+    Template(id="page.secret.error_heading", english="Something went wrong",
+             note="Heading for an unexpected failure."),
+    Template(id="page.secret.error_answered",
+             english="Nothing was stored. Open the link again and try again.",
+             note="Body for an unexpected failure after a save.", safety=True),
+    Template(id="page.secret.error_body", english="Try again in a moment.",
+             note="Body for an unexpected failure while loading."),
+    Template(id="page.secret.refused", english="That was refused.",
+             note="Shown when the password was refused and the server gave no reason."),
+    Template(id="page.secret.tries_left_one", english="{count} try left.",
+             note="After a refused password: {count} is 1, the attempts left before the link closes."),
+    Template(id="page.secret.tries_left_other", english="{count} tries left.",
+             note=("After a refused password: {count} is 2 or more, the attempts left. Phrase it so "
+                   "no word agrees with the number, such as 'Attempts left: {count}.'")),
+    Template(id="page.secret.credential", english="Credential",
+             note="Label beside the credential's name."),
+    Template(id="page.secret.used_on", english="Used on",
+             note="Label beside the sites the credential is used on."),
+    Template(id="page.secret.no_site", english="No site yet",
+             note="Shown in place of the sites when there are none."),
+    Template(id="page.secret.account", english="Account",
+             note="Label beside the name of the user the credential is stored for."),
+    Template(id="page.secret.expires", english="Link expires",
+             note="Label beside the time the one-use link stops working."),
+    Template(id="page.secret.username", english="Username", note="Label of the username field."),
+    Template(id="page.secret.username_keep", english="Leave it empty to keep the stored one.",
+             note="Hint under the username field when a username is already stored."),
+    Template(id="page.secret.password", english="Password", note="Label of the password field."),
+    Template(id="page.secret.password_help",
+             english="This goes straight to {bot_name}’s credential store, not into the chat.",
+             note="Hint under the password field. {bot_name} is the assistant's name.", safety=True),
+    Template(id="page.secret.save", english="Save",
+             note="Button that stores the password.", safety=True),
+    Template(id="page.secret.cancel_link", english="Cancel this link",
+             note="Button that cancels the one-use link without storing anything.", safety=True),
+    # The Google connect link's page (`GoogleLink.svelte`).
+    Template(id="page.google.heading", english="Connect Google",
+             note="Heading of a page that connects the user's Google account."),
+    Template(id="page.google.cancelled_heading", english="Link cancelled",
+             note="Heading once the user cancelled the one-use link."),
+    Template(id="page.google.cancelled_body", english="Nothing was connected. You can close this page.",
+             note="Body once the user cancelled the one-use link.", safety=True),
+    Template(id="page.google.unavailable_heading", english="Google isn’t set up here",
+             note="Heading when the server has no Google sign-in configured."),
+    Template(id="page.google.unavailable_body",
+             english=("Ask whoever runs {bot_name} to set up Google Workspace. "
+                      "This link still works until it expires."),
+             note="{bot_name} is the assistant's name. Google Workspace is a product name.",
+             protected=("Google Workspace",)),
+    Template(id="page.google.no_services_heading", english="Choose Google services first",
+             note="Heading when the user has chosen no Google services to connect."),
+    Template(id="page.google.no_services_body",
+             english=("No Google services are selected for this account. "
+                      "Choose them in Settings, Connections, then open this link again."),
+             note="'Settings, Connections' names a page of the app, which is in English; keep it.",
+             protected=("Settings, Connections",)),
+    Template(id="page.google.google_unreachable_heading", english="Google couldn’t be reached",
+             note="Heading when the server could not reach Google."),
+    Template(id="page.google.google_unreachable_body",
+             english="Nothing was connected. Try this link again in a minute.",
+             note="Body when the server could not reach Google.", safety=True),
+    Template(id="page.google.open_link_again", english="Open the link again",
+             note="Button that loads the page again."),
+    Template(id="page.google.dead_heading", english="This link has expired or was already used",
+             note="Heading for a one-use link that can no longer be used."),
+    Template(id="page.google.dead_body", english="Ask {bot_name} for a new one.",
+             note="{bot_name} is the assistant's name; 'one' is a new link."),
+    Template(id="page.google.other_account_heading", english="This link belongs to another account",
+             note="Heading when the reader is signed in as somebody else."),
+    Template(id="page.google.other_account_body",
+             english="Sign out first, or open the link where you are not signed in.",
+             note="What to do when the reader is signed in as somebody else."),
+    Template(id="page.google.expired_heading", english="This form expired",
+             note="Heading when the page's security token ran out."),
+    Template(id="page.google.interrupted_heading", english="This form was interrupted",
+             note="Heading when the page's request was refused before it was read."),
+    Template(id="page.google.connect_again",
+             english="Nothing was connected. Open the link again and try again.",
+             note="Body under those headings, and for an unexpected failure after Continue.",
+             safety=True),
+    Template(id="page.google.unreachable_heading", english="Couldn’t reach {bot_name}",
+             note="Heading when the page could not reach the server. {bot_name} is the assistant's name."),
+    Template(id="page.google.unreachable_answered",
+             english="The link may already be used. Open it again to see whether it still works.",
+             note="Body when the answer to Continue or Cancel was lost on the way.", safety=True),
+    Template(id="page.google.unreachable_body", english="Check the connection and try again.",
+             note="Body when the page could not load."),
+    Template(id="page.google.try_again", english="Try again",
+             note="Button that loads the page again."),
+    Template(id="page.google.error_heading", english="Something went wrong",
+             note="Heading for an unexpected failure."),
+    Template(id="page.google.error_body", english="Try again in a moment.",
+             note="Body for an unexpected failure while loading."),
+    Template(id="page.google.account", english="Account",
+             note="Label beside the name of the user the Google account is connected to."),
+    Template(id="page.google.expires", english="Link expires",
+             note="Label beside the time the one-use link stops working."),
+    Template(id="page.google.help",
+             english=("Google asks you to sign in and approve this access. "
+                      "The Google account you approve is connected to {account} in {bot_name}."),
+             note="{account} is the user's name in the assistant, {bot_name} the assistant's name.",
+             safety=True),
+    Template(id="page.google.continue", english="Continue to Google",
+             note="Button that opens Google's sign-in and approval page.", safety=True),
+    Template(id="page.google.opening", english="Opening Google…",
+             note="Button text while the browser leaves for Google."),
+    Template(id="page.google.continuing", english="Continuing…",
+             note="Button text while the server prepares Google's page."),
+    Template(id="page.google.cancelling", english="Cancelling…",
+             note="Button text while the link is being cancelled."),
+    Template(id="page.google.cancel_link", english="Cancel this link",
+             note="Button that cancels the one-use link without connecting anything.", safety=True),
+    # The `/secret` route's own states (`routes/(public)/secret/+page.svelte`),
+    # shown before anyone knows which link it is or whose.
+    Template(id="page.secret_route.dead_heading", english="This link has expired or was already used",
+             note="Heading for a one-use link that can no longer be used."),
+    Template(id="page.secret_route.dead_body", english="Ask {bot_name} for a new one.",
+             note="{bot_name} is the assistant's name; 'one' is a new link."),
+    Template(id="page.secret_route.unreachable_heading", english="Couldn’t reach {bot_name}",
+             note="Heading when the page could not reach the server. {bot_name} is the assistant's name."),
+    Template(id="page.secret_route.unreachable_body", english="Check the connection and try again.",
+             note="Body when the page could not load."),
+    Template(id="page.secret_route.error_heading", english="Something went wrong",
+             note="Heading for an unexpected failure."),
+    Template(id="page.secret_route.error_body", english="Try again in a moment.",
+             note="Body for an unexpected failure while loading."),
+    Template(id="page.secret_route.try_again", english="Try again",
+             note="Button that loads the page again."),
+)
+
+# The `_PAGE_PREFIXES` key for the `/secret` route's own states: what an answer
+# that knows no user carries when the link's language hint names a listed one.
+SECRET_ROUTE = "secret_route"
+
+# The templates a signed-out page's answers carry, by the secret link's intent
+# (and `SECRET_ROUTE`): each id with one of these prefixes, in registry order.
+_PAGE_PREFIXES: dict[str, tuple[str, ...]] = {
+    "draft_review": ("page.draft_review.", "page.draft_card.", "page.hold_reason.", "page.public."),
+    "credential": ("page.secret.", "page.public."),
+    "google_connect": ("page.google.", "page.public."),
+    SECRET_ROUTE: ("page.secret_route.", "page.public."),
+}
+
+
+def _check_registry(templates: Iterable[Template]) -> dict[str, Template]:
+    """``templates`` keyed by id, or ValueError naming the first broken one.
+
+    The rules: an id matching `_ID`, unique; placeholders only in the
+    ``{name}`` form `validate.placeholders` reads, with no other brace; every
+    protected substring present in the English; no control character but
+    ``\\n``; and no surrounding whitespace, since a stored translation is
+    stripped and must be able to match the English line for line.
+    """
+    checked: dict[str, Template] = {}
+    for template in templates:
+        if not isinstance(template.id, str) or not _ID.fullmatch(template.id):
+            raise ValueError(f"template id {template.id!r} is not a dotted lowercase id")
+        if template.id in checked:
+            raise ValueError(f"template id {template.id!r} is declared twice")
+        english = template.english
+        if not isinstance(english, str) or not english.strip():
+            raise ValueError(f"template {template.id!r} has no English")
+        if english != english.strip():
+            raise ValueError(f"template {template.id!r} starts or ends with whitespace")
+        if validate.has_control(english):
+            raise ValueError(f"template {template.id!r} holds a control character")
+        if validate.has_stray_brace(english):
+            raise ValueError(f"template {template.id!r} has a brace outside a {{name}} placeholder")
+        note = template.note
+        if not isinstance(note, str) or "\n" in note or validate.has_control(note):
+            raise ValueError(f"template {template.id!r} has a note that is not one plain line")
+        if not isinstance(template.protected, tuple):
+            raise ValueError(f"template {template.id!r} must list protected strings as a tuple")
+        for kept in template.protected:
+            if not isinstance(kept, str) or not kept or kept not in english:
+                raise ValueError(f"template {template.id!r} protects {kept!r}, which its English lacks")
+        checked[template.id] = template
+    return checked
+
+
+TEMPLATES: dict[str, Template] = _check_registry(_TEMPLATES)
+
+
+def page_ids(intent: str) -> tuple[str, ...]:
+    """The template ids the signed-out page for a secret link of ``intent`` words itself with.
+
+    Empty for an intent whose page is not translated yet, which then reads as English.
+    """
+    prefixes = _PAGE_PREFIXES.get(intent, ())
+    return tuple(template_id for template_id in TEMPLATES if template_id.startswith(prefixes)) if prefixes else ()
+
+
+def get(template_id: str) -> Template:
+    """The template for ``template_id``. KeyError for an unknown id: a programming error."""
+    return TEMPLATES[template_id]
+
+
+def source_sha256(template: Template) -> str:
+    """What a stored translation was made from: the English, the note and the flags.
+
+    The note and the flags are in it because both change what the translator
+    is asked, so editing either makes every language translate the template again.
+    """
+    flags = json.dumps({"protected": list(template.protected), "safety": bool(template.safety)},
+                       sort_keys=True)
+    material = "\0".join((template.english, template.note, flags))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()

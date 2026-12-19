@@ -16,7 +16,9 @@ per draft. Its row is a ``draft_review`` private reply, keyed
 ``private-draft_review:<task id>:<draft id>`` for one draft and
 ``private-draft_review:<task id>:multi`` for several. The body carries live
 links, so nothing here logs or returns a token, and the reference keeps the
-row out of history, quote snapshots and push previews.
+row out of history, quote snapshots and push previews. Every notice, note and
+ack here is a `draft.*` registry template rendered in the user's language
+(`i18n.render`), with recipients, subject, link and time filled in by code.
 
 The stale-draft nag and the email task's hold alert each queue a fresh link as
 a note of their own (`post_link_note`), never inside the notification body,
@@ -42,6 +44,7 @@ nothing here sends or discards.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import sqlite3
@@ -50,6 +53,7 @@ from datetime import datetime
 from html.parser import HTMLParser
 
 from istota import db
+from istota.i18n.languages import language_for
 from istota.mail.drafts import review_digest  # noqa: F401 - re-exported; the page imports it here
 
 logger = logging.getLogger(__name__)
@@ -201,34 +205,45 @@ LINK_REFERENCE = "link"
 LINK_ORIGINS = ("nag", "alert")
 
 
-def _recipients(draft) -> str:
+def _renderer(conn, language: str):
+    """``(template_id, **values) -> str`` in ``language``, reading through ``conn``.
+
+    English reads nothing, so ``conn`` may be None for it. Rendering never
+    writes: the notices are rendered inside the caller's write transaction.
+    """
+    from istota.i18n import render
+
+    return functools.partial(render.render, conn, language)
+
+
+def _recipients(draft, r) -> str:
     from istota.commands import _visible_recipients
 
-    return _visible_recipients(draft)
+    return _visible_recipients(draft, t=r)
 
 
-def _subject(draft) -> str:
+def _subject(draft, r) -> str:
     from istota.confirmations import flatten
 
-    return flatten(draft.subject or "")[:NOTICE_SUBJECT_CHARS] or "(no subject)"
+    return flatten(draft.subject or "")[:NOTICE_SUBJECT_CHARS] or r("draft.subject.none")
 
 
-def single_notice_body(draft, link: str, until: str) -> str:
+def single_notice_body(draft, link: str, until: str, *, conn=None, language: str = "en") -> str:
     """The notice for a task that held one draft, which a reply can answer."""
-    return (
-        f'Held for your approval: email to {_recipients(draft)}, "{_subject(draft)}". '
-        f"Reply here to send or discard it, or review it first: {link} "
-        f"(works once, until {until})."
-    )
+    r = _renderer(conn, language)
+    return r("draft.notice.single", recipients=_recipients(draft, r),
+             subject=_subject(draft, r), link=link, until=until)
 
 
-def multi_notice_body(linked: list[tuple[object, str]], until: str) -> str:
+def multi_notice_body(linked: list[tuple[object, str]], until: str, *, conn=None,
+                      language: str = "en") -> str:
     """The notice for a task that held several drafts: a link each, no reply path."""
-    lines = [f"{len(linked)} emails are held for your approval. "
-             "Review each one to send or discard it:"]
+    r = _renderer(conn, language)
+    lines = [r("draft.notice.multi_header", count=len(linked))]
     for draft, link in linked:
-        lines.append(f'#{draft.id} to {_recipients(draft)}, "{_subject(draft)}": {link}')
-    lines.append(f"Links work once, until {until}.")
+        lines.append(r("draft.notice.multi_line", id=draft.id, recipients=_recipients(draft, r),
+                       subject=_subject(draft, r), link=link))
+    lines.append(r("draft.notice.multi_footer", until=until))
     return "\n".join(lines)
 
 
@@ -272,10 +287,12 @@ def review_base_url(config) -> str | None:
     return f"{scheme}://{host}"
 
 
-def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url: str):
+def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url: str,
+                language: str):
     """Issue one `draft_review` link for ``draft`` under a savepoint, and
     return ``(url, expires, link id)``, or None with a WARNING when it cannot
-    be issued. The token is in the URL alone and goes into no log line."""
+    be issued. The token is in the URL alone and goes into no log line; the
+    URL carries ``language`` as its hint (`secret_links.address`)."""
     from istota.webui import secret_links
 
     conn.execute("SAVEPOINT draft_review_link")
@@ -292,7 +309,7 @@ def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url:
                        task_id, draft.id, type(exc).__name__)
         return None
     conn.execute("RELEASE draft_review_link")
-    return (f"{base_url}/istota/secret?token={token}", secret_links.expiry(link.expires_at),
+    return (secret_links.address(base_url, token, language), secret_links.expiry(link.expires_at),
             link.id)
 
 
@@ -330,9 +347,10 @@ def record_notice(conn, config, task, *, base_url: str):
     linked: list[tuple[object, str]] = []
     link_ids: list[int] = []
     earliest = None
+    language = language_for(conn, config, task.user_id)
     for draft in held:
         issued = _issue_link(conn, config, draft, task_id=task.id,
-                             room_token=dest.room_token, base_url=base_url)
+                             room_token=dest.room_token, base_url=base_url, language=language)
         if issued is None:
             continue
         url, expires, link_id = issued
@@ -341,11 +359,11 @@ def record_notice(conn, config, task, *, base_url: str):
         earliest = expires if earliest is None or expires < earliest else earliest
     if not linked:
         return None
-    until = secret_links.local_clock(config, task.user_id, earliest)
+    until = secret_links.local_clock(config, task.user_id, earliest, language=language)
     if len(held) == 1:
-        body = single_notice_body(linked[0][0], linked[0][1], until)
+        body = single_notice_body(linked[0][0], linked[0][1], until, conn=conn, language=language)
     else:
-        body = multi_notice_body(linked, until)
+        body = multi_notice_body(linked, until, conn=conn, language=language)
     delivery = private_replies.deliver_private(
         conn, config, user_id=task.user_id, about_token=dest.room_token,
         kind="draft_review", reference=reference, body=body,
@@ -357,12 +375,11 @@ def record_notice(conn, config, task, *, base_url: str):
     return delivery, body, tuple(link_ids)
 
 
-def link_only_body(draft, link: str, until: str) -> str:
+def link_only_body(draft, link: str, until: str, *, conn=None, language: str = "en") -> str:
     """A link note posted away from the draft's room, which no reply answers."""
-    return (
-        f'Held for your approval: email to {_recipients(draft)}, "{_subject(draft)}". '
-        f"Review it to send or discard it: {link} (works once, until {until})."
-    )
+    r = _renderer(conn, language)
+    return r("draft.notice.link_only", recipients=_recipients(draft, r),
+             subject=_subject(draft, r), link=link, until=until)
 
 
 def link_note_reference(draft, *, origin: str, answerable: bool) -> str:
@@ -455,16 +472,17 @@ def record_link_note(conn, config, draft, *, origin: str, base_url: str) -> Link
     if conn.execute("SELECT 1 FROM messages WHERE delivery_reference = ?",
                     (f"{private_replies.DRAFT_REVIEW_REFERENCE_PREFIX}{reference}",)).fetchone():
         return LinkNote(dest.surface)
+    language = language_for(conn, config, draft.user_id)
     issued = _issue_link(conn, config, draft, task_id=draft.task_id,
-                         room_token=dest.room_token, base_url=base_url)
+                         room_token=dest.room_token, base_url=base_url, language=language)
     if issued is None:
         return None
     url, expires, link_id = issued
-    until = secret_links.local_clock(config, draft.user_id, expires)
+    until = secret_links.local_clock(config, draft.user_id, expires, language=language)
     if answerable:
-        body = single_notice_body(draft, url, until)
+        body = single_notice_body(draft, url, until, conn=conn, language=language)
     else:
-        body = link_only_body(draft, url, until)
+        body = link_only_body(draft, url, until, conn=conn, language=language)
     delivery = private_replies.deliver_private(
         conn, config, user_id=draft.user_id, about_token=dest.room_token,
         kind="draft_review", reference=reference, body=body,
@@ -699,6 +717,12 @@ def offer_for_reply(conn, *, user_id: str, room_ref: str, surface: str,
                       reply_talk_id=reply_ref if surface == "talk" else None)
 
 
-def discard_ack(draft) -> str:
+def discard_ack(draft, *, conn=None, language: str = "en") -> str:
     """The acknowledgement for a draft discarded by reply."""
-    return f"Discarded #{draft.id}. Nothing was sent to {_recipients(draft)}."
+    r = _renderer(conn, language)
+    return r("draft.ack.discarded", id=draft.id, recipients=_recipients(draft, r))
+
+
+def not_waiting_ack(draft, *, conn=None, language: str = "en") -> str:
+    """The answer to a reply whose draft was sent or discarded meanwhile."""
+    return _renderer(conn, language)("draft.ack.not_waiting", id=draft.id)

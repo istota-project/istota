@@ -157,5 +157,6 @@ These skip when the developer skill has no forge token configured.
 | `skills.plugin_imports` | With `--deep` only: each loaded plugin's package imports in a child process, one result per plugin (`skills.plugin_imports.<skill>`) |
 | `config.operator_persona` | Which persona is in force, and whether a shipped update is waiting to be merged |
 | `users.email_address_uniqueness` | No email address is held by more than one user |
+| `i18n.catalog` | How far system messages are translated into each language users chose, in counts; warns for strings the translator gave up on, which go out in English |
 
 Checks report names and counts, never credential values. The detail for each check, and the reasoning behind its severities, is in the source, `src/istota/doctor.py`.

@@ -397,3 +397,33 @@ class TestTheTtlSetting:
         config, problems = self._load(tmp_path, f"[secret_links]\nttl_seconds = {raw}\n")
         assert config.secret_links.ttl_seconds == expected
         assert [p["kind"] for p in problems if p["path"] == ("secret_links", "ttl_seconds")] == ["discarded"]
+
+
+class TestTheCaution:
+    def _link(self, intent, clean=False):
+        return secret_links.SecretLink(id=1, user_id="alice", intent=intent, params={"clean": clean},
+                                       task_id=7, room_token="room-abc", expires_at="")
+
+    @pytest.mark.parametrize("intent, ask", [
+        ("credential", "Only continue if you asked to give me a password."),
+        ("google_connect", "Only continue if you want to connect your own Google account."),
+    ])
+    def test_english_with_no_renderer(self, intent, ask):
+        assert secret_links.caution(self._link(intent)) == (
+            f"This link was requested partway through other work. {ask}")
+
+    def test_both_sentences_go_through_the_renderer(self):
+        seen = []
+
+        def r(template_id, **values):
+            seen.append(template_id)
+            return f"<{template_id}>"
+
+        assert secret_links.caution(self._link("credential"), r=r) == (
+            "<link.caution.lead> <link.caution.credential>")
+        assert seen == ["link.caution.lead", "link.caution.credential"]
+
+    def test_a_clean_link_and_a_draft_link_have_none_in_any_language(self):
+        r = lambda *a, **k: pytest.fail("rendered")  # noqa: E731
+        assert secret_links.caution(self._link("credential", clean=True), r=r) is None
+        assert secret_links.caution(self._link("draft_review"), r=r) is None

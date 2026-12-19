@@ -62,6 +62,7 @@ const sidebars: SidebarsConfig = {
         'features/search',
         'features/notifications',
         'features/relay',
+        'features/languages',
         'features/usage',
       ],
     },

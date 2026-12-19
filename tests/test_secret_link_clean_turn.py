@@ -200,7 +200,7 @@ class TestTheGoogleLink:
     def _issue(self, config, task_id):
         return secret_links.issue_and_queue(
             config, user_id="alice", task_id=task_id, intent="google_connect", params={},
-            compose=lambda address, expires: f"Connect your Google account here: {address}")
+            compose=lambda address, expires, r: f"Connect your Google account here: {address}")
 
     def test_a_first_call_link_carries_no_caution(self, config):
         task_id, _ = _running(config)

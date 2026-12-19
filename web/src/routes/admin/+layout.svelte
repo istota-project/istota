@@ -16,6 +16,7 @@
   import {
     Activity,
     CalendarClock,
+    Languages,
     Monitor,
     Newspaper,
     Plug,
@@ -42,6 +43,7 @@
     { href: '/health', label: 'Health', icon: Stethoscope },
     { href: '/config', label: 'Configuration', icon: SlidersHorizontal },
     { href: '/connections', label: 'Connections', icon: Plug },
+    { href: '/languages', label: 'Languages', icon: Languages },
     { href: '/browsers', label: 'Browsers', icon: Monitor },
     { href: '/logs', label: 'Logs', icon: ScrollText },
   ];

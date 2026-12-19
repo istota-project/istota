@@ -431,6 +431,37 @@ DRAFT_LINK_TTL_RANGE = (300, 172800)
 DRAFT_REPLY_TIMEOUT_MIN = 1.0
 
 
+#: `[i18n] languages` when the config names none: common European languages.
+#: Every language Babel knows would be some 700 entries in one dropdown.
+DEFAULT_I18N_LANGUAGES = ("en", "cs", "de", "es", "fr", "it", "nl", "pl", "pt", "sv", "uk")
+
+#: `[i18n] batch_size`: strings per translator call.
+I18N_BATCH_SIZE_RANGE = (1, 50)
+
+#: `[i18n] timeout_seconds`: below this no model answers a batch.
+I18N_TIMEOUT_MIN = 5.0
+
+
+@dataclass
+class I18nConfig:
+    """The per-user language and the translated string catalog (`[i18n]`).
+
+    ``languages`` are the tags a user may choose in Settings, normalized at load
+    by `i18n.languages.normalize`; English is always offered and is the source
+    every translation is made from. ``model`` translates the catalog in the
+    background and ``check_model`` judges the back-translation of safety
+    strings; both are role aliases or model refs. ``max_strings_per_hour`` caps
+    translator work (0 stops new translation). Off, everyone reads English.
+    """
+    enabled: bool = True
+    languages: list[str] = field(default_factory=lambda: list(DEFAULT_I18N_LANGUAGES))
+    model: str = "general"
+    check_model: str = "classifier"
+    timeout_seconds: float = 120.0
+    batch_size: int = 20
+    max_strings_per_hour: int = 500
+
+
 # What a host in `[private_hosts]` may look like: a host name (with an optional
 # trailing dot) or an IP literal. The consumers match by exact name, so a URL, a
 # port or a wildcard matches nothing. `mail/accounts.py` validates with this
@@ -2899,6 +2930,7 @@ class Config:
     mail_accounts: MailAccountsConfig = field(default_factory=MailAccountsConfig)
     sharing: SharingConfig = field(default_factory=SharingConfig)
     secret_links: SecretLinksConfig = field(default_factory=SecretLinksConfig)
+    i18n: I18nConfig = field(default_factory=I18nConfig)
     servarr: ServarrConfig = field(default_factory=ServarrConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     briefings: BriefingsModuleConfig = field(default_factory=BriefingsModuleConfig)
@@ -5236,6 +5268,35 @@ def _thread_grant_idle_days(raw: object, key: str) -> object:
     return value
 
 
+def _i18n_languages(raw: object, key: str) -> object:
+    """``[i18n] languages``, each entry normalized; one Babel cannot parse fails the load.
+
+    Failing rather than dropping the entry, as `_thread_grant_idle_days` does:
+    a dropped language reads as English for every user who chose it, with
+    nothing to say why. The error names the entry's position so it can be found.
+    """
+    from istota.i18n.languages import normalize
+
+    if not isinstance(raw, list):
+        report_problem(
+            "discarded", key_path(key),
+            "[config] %s must be a list of language tags; keeping the default", key,
+        )
+        return _KEEP
+    tags: list[str] = []
+    for position, entry in enumerate(raw, start=1):
+        try:
+            tag = normalize(entry)
+        except ValueError:
+            raise ValueError(
+                f"[i18n] languages entry {position} ({entry!r}) is not a language tag. "
+                'Use a BCP 47 tag such as "pl" or "pt-BR".'
+            ) from None
+        if tag and tag not in tags:
+            tags.append(tag)
+    return tags
+
+
 def _positive_float(raw: object, key: str) -> object:
     """A number that must be greater than zero to mean anything.
 
@@ -6144,6 +6205,11 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,
     "email.thread_grant_idle_days": _thread_grant_idle_days,
+    "i18n.languages": _i18n_languages,
+    "i18n.batch_size": _between(*I18N_BATCH_SIZE_RANGE),
+    "i18n.timeout_seconds": _float_at_least(I18N_TIMEOUT_MIN),
+    # 0 is the off switch for new translation, so only a negative count is refused.
+    "i18n.max_strings_per_hour": _non_negative_int,
     "brain.claude_code.advisor_model": _advisor_model,
     # 0 means unlimited here, so a negative value cannot be clamped to 0 -- that
     # reads as the opposite of what someone typing one meant.

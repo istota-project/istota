@@ -277,6 +277,16 @@ const TABLES: Table[] = [
     ],
     floor: 12,
   },
+  {
+    // The Languages page. Translation holds the translated template or the
+    // reason the English is used; fourteen rem keeps a short notice on a few
+    // lines beside the sized English column.
+    page: 'src/routes/admin/languages/+page.svelte',
+    grid: '.strings-grid',
+    unsized: '.col-text',
+    sized: ['.col-english', '.col-state', '.col-reviewed', '.col-actions'],
+    floor: 14,
+  },
 ];
 
 for (const table of TABLES) {
