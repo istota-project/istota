@@ -21722,6 +21722,12 @@ app.dependency_overrides[_groups_require_admin] = _require_admin
 app.dependency_overrides[_groups_require_auth] = _require_api_auth
 app.dependency_overrides[_groups_verify_origin] = _verify_origin
 
+# Admin › Languages: the string catalog's translations, on the groups router's
+# admin stub, which is overridden above.
+from istota.webui.i18n_routes import router as _i18n_router
+
+app.include_router(_i18n_router, prefix="/istota/api", tags=["i18n"])
+
 # Admin › Briefings spans the personal and group stores, so it is its own router.
 from istota.briefings.admin_routes import router as _admin_briefings_router
 from istota.briefings.admin_routes import step_up_gate as _admin_briefings_step_up
