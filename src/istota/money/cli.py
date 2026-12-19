@@ -809,9 +809,9 @@ def _run_monarch_sync(
     if match_invoices and not dry_run:
         _apply_invoice_matching(ctx, result, tolerance, deliver_reviews=deliver_reviews)
     # ``imported`` is plumbing for the matcher, not output. Every other
-    # row-level detail in this result is a count, and this one would put a
-    # record per booked transaction into a skill response that goes straight
-    # into a prompt — hundreds of rows on a first 30-day sync.
+    # row-level detail in this result is a count or the capped `booked` list,
+    # and this one would put a record per booked transaction into a skill
+    # response that goes straight into a prompt — hundreds on a first sync.
     for sync_result in _sync_results(result):
         sync_result.pop("imported", None)
     return result

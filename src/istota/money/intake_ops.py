@@ -189,6 +189,25 @@ def recent_batches(ctx, *, limit: int = 20) -> dict:
         return {"batches": intake.recent_batches(conn, limit=limit)}
 
 
+def batch_rows(ctx, batch_id: int, *, limit: int = 50, offset: int = 0) -> dict:
+    """Every stored row of a batch, flagged or not, newest first, in the shape
+    of a sync's `booked` list: `{"total", "limit", "offset", "rows"}`.
+
+    Raises `intake.BatchNotFound`.
+    """
+    limit, offset = intake.page_bounds(limit, offset)
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        intake.batch_status(conn, batch_id)
+        listing = intake.list_imported(
+            conn, batch_id=batch_id, limit=limit, offset=offset, **_booking_config(config),
+        )
+    return {
+        "total": listing["total"], "limit": limit, "offset": offset,
+        "rows": [intake.booked_row(view) for view in listing["transactions"]],
+    }
+
+
 def _known_tags(db_path) -> set[str]:
     return {tag["name"] for tag in config_store.list_tags(db_path)}
 

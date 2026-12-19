@@ -375,6 +375,109 @@ class TestSyncToStore:
         assert [r["account"] for r in household["imported"]] == [HOUSEHOLD_CONTRA]
         assert [r["account"] for r in studio["imported"]] == [BUSINESS_CONTRA]
         assert household["imported"][0]["ledger_txn_id"] != studio["imported"][0]["ledger_txn_id"]
+        # The booked list names both ledgers the row landed in, with each posting account.
+        (row,) = result["booked"]
+        assert {b["ledger"]: b["state"] for b in row["bookings"]} == {
+            "household": "booked", "studio": "booked",
+        }
+        assert row["tags"] == ["business"]
+
+
+class TestBookedList:
+    """The sync's answer lists the rows it stored or rebooked (ISSUE-1334)."""
+
+    def test_lists_each_row_inserted_with_where_it_was_booked(self, db_path):
+        map_card(db_path)
+        ctx = make_ctx(db_path)
+        result = sync(ctx, [
+            payload("m-1", when=days_ago(5)),
+            payload("m-2", amount=1200.0, merchant="Example Client", statement="EXAMPLE CLIENT",
+                    category="Paychecks", when=days_ago(3)),
+        ])
+        assert result["status"] == "ok", result
+        assert (result["booked_total"], result["booked_omitted"]) == (2, 0)
+        newest, older = result["booked"]
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        assert (newest["id"], older["id"]) == (ids["m-2"], ids["m-1"])
+        assert set(newest) == {
+            "id", "batch_id", "date", "payee", "description", "amount", "account",
+            "tags", "review_flags", "bookings",
+        }
+        assert newest["batch_id"] == result["ingest"]["batch_id"]
+        assert newest["date"] == days_ago(3)
+        assert newest["payee"] == "Example Client"
+        assert newest["account"] == "Everyday Card"
+        (booking,) = newest["bookings"]
+        assert booking["ledger"] == "household"
+        assert booking["state"] == "booked"
+        postings = {
+            p.account for e in ledger_entries(ctx.ledgers[0]["path"])
+            if e.payee == "Example Client" for p in e.postings
+        }
+        assert booking["posting_account"] in postings
+        assert booking["posting_account"] != HOUSEHOLD_CONTRA
+
+    def test_the_list_is_capped_and_says_how_many_it_left_out(self, db_path):
+        map_card(db_path)
+        payloads = [payload(f"m-{n}", amount=-1.0 - n, when=days_ago(n)) for n in range(1, 4)]
+        with patch.object(monarch_intake, "BOOKED_LIMIT", 2):
+            result = sync(make_ctx(db_path), payloads)
+        assert len(result["booked"]) == 2
+        assert (result["booked_total"], result["booked_omitted"]) == (3, 1)
+        assert result["booked_omitted_batches"] == [result["ingest"]["batch_id"]]
+
+    def test_rows_left_out_of_an_earlier_batch_name_that_batch(self, db_path):
+        # A sync that stores nothing new has no batch of its own, so the rows
+        # the cap leaves out can only be reached through the batch they are in.
+        map_card(db_path)
+        ctx = make_ctx(db_path)
+        first = sync(ctx, [payload("m-1"), payload("m-2", amount=-7.0)])
+        with patch.object(monarch_intake, "BOOKED_LIMIT", 1):
+            result = sync(ctx, [payload("m-1", amount=-6.0), payload("m-2", amount=-8.0)])
+        assert result["ingest"]["batch_id"] is None
+        assert (result["booked_total"], result["booked_omitted"]) == (2, 1)
+        assert result["booked_omitted_batches"] == [first["ingest"]["batch_id"]]
+
+    def test_a_row_rebooked_by_a_later_sync_is_listed_and_an_unchanged_one_is_not(self, db_path):
+        map_card(db_path)
+        ctx = make_ctx(db_path)
+        first = sync(ctx, [payload("m-1"), payload("m-2", amount=-7.0)])
+        result = sync(ctx, [payload("m-1", amount=-6.0), payload("m-2", amount=-7.0)])
+        assert result["ingest"]["batch_id"] is None
+        (row,) = result["booked"]
+        assert row["amount"] == "-6.00"
+        assert row["batch_id"] == first["ingest"]["batch_id"]
+        assert result["booked_total"] == 1
+        quiet = sync(ctx, [payload("m-1", amount=-6.0), payload("m-2", amount=-7.0)])
+        assert (quiet["booked"], quiet["booked_total"], quiet["booked_omitted"]) == ([], 0, 0)
+        assert quiet["booked_omitted_batches"] == []
+
+    def test_a_row_stored_but_booked_nowhere_is_listed_with_its_flag(self, db_path):
+        map_card(db_path)
+        result = sync(make_ctx(db_path), [payload("m-1", account_id=OTHER_CARD_ID)])
+        (row,) = result["booked"]
+        assert "unmapped_account" in row["review_flags"]
+        assert row["bookings"] == []
+
+
+class TestBatchRows:
+    def test_pages_through_every_row_of_a_batch_in_the_booked_shape(self, db_path):
+        map_card(db_path)
+        ctx = make_ctx(db_path)
+        result = sync(ctx, [payload(f"m-{n}", amount=-1.0 - n, when=days_ago(n))
+                            for n in range(1, 4)])
+        batch_id = result["ingest"]["batch_id"]
+        page = intake_ops.batch_rows(ctx, batch_id, limit=2, offset=0)
+        assert (page["total"], page["limit"], page["offset"]) == (3, 2, 0)
+        assert page["rows"] == result["booked"][:2]
+        rest = intake_ops.batch_rows(ctx, batch_id, limit=2, offset=2)
+        assert rest["rows"] == result["booked"][2:]
+
+    def test_an_unknown_batch_is_refused(self, db_path):
+        from istota.money.core import intake
+
+        with pytest.raises(intake.BatchNotFound):
+            intake_ops.batch_rows(make_ctx(db_path), 999, limit=10, offset=0)
 
 
 # -----------------------------------------------------------------------------
@@ -465,6 +568,12 @@ class TestScheduledRunOnIntakeMode:
         (profile,) = out["monarch"]["profiles"]
         assert profile["ledger"] == "Default"
         assert "imported" not in profile
+        (booked,) = out["monarch"]["booked"]
+        assert booked["payee"] == "Acme Corp"
+        assert [(b["ledger"], b["posting_account"]) for b in booked["bookings"]] == [
+            ("default", "Income:Consulting"),
+        ]
+        assert (out["monarch"]["booked_total"], out["monarch"]["booked_omitted"]) == (1, 0)
         assert [m["invoice_number"] for m in profile["invoice_matching"]["matched"]] == [
             "INV-000001",
         ]

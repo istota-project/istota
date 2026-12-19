@@ -162,7 +162,16 @@ class TestAccept:
         (row,) = body["transactions"]
         assert row["review_flags"] == []
         assert {"raw_json", "model", "review_detail", "duplicate_of"}.isdisjoint(row)
-        assert row["bookings"] == [{"ledger": "household", "state": "booked", "reason": ""}]
+        (booking,) = row["bookings"]
+        assert set(booking) == {"ledger", "state", "posting_account", "reason"}
+        assert (booking["ledger"], booking["state"], booking["reason"]) == (
+            "household", "booked", "",
+        )
+        # The same shape a sync's `booked` list uses, plus the category.
+        assert set(row) == {
+            "id", "batch_id", "date", "payee", "description", "amount", "account",
+            "tags", "review_flags", "bookings", "category_label",
+        }
 
     def test_an_unknown_id_changes_no_row(self, ctx, commit, run):
         map_everyday(ctx)
@@ -358,6 +367,32 @@ class TestImportBatches:
         body, code = run("import-batch", "show", str(batch_id))
         assert code == 0, body
         assert body["batch"]["state"] == "committed"
+
+    def test_show_rows_lists_every_row_flagged_or_not_and_pages(self, ctx, commit, run):
+        map_everyday(ctx)
+        batch_id = commit([mystery(), mystery("Dec-05-2026"), mystery("Dec-06-2026")])
+        newest = stored(ctx)[-1]["id"]
+        body, code = run("review", "accept", str(newest))
+        assert code == 0, body
+        # Review lists only the rows still flagged; the batch's rows are all of them.
+        body, _ = run("review", "list", "--batch", str(batch_id))
+        assert newest not in [r["id"] for r in body["transactions"]]
+        body, code = run("import-batch", "show", str(batch_id), "--rows", "--limit", "2")
+        assert code == 0, body
+        assert body["batch"]["id"] == batch_id
+        assert (body["total"], body["limit"], body["offset"]) == (3, 2, 0)
+        first = body["rows"][0]
+        assert first["id"] == newest
+        assert first["review_flags"] == []
+        assert [b["ledger"] for b in first["bookings"]] == ["household"]
+        body, _ = run("import-batch", "show", str(batch_id), "--rows", "--offset", "2")
+        assert len(body["rows"]) == 1
+
+    def test_show_without_rows_lists_none(self, ctx, commit, run):
+        map_everyday(ctx)
+        batch_id = commit([mystery()])
+        body, _ = run("import-batch", "show", str(batch_id))
+        assert "rows" not in body
 
     def test_undo_without_yes_changes_nothing(self, ctx, commit, run):
         map_everyday(ctx)

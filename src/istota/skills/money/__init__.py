@@ -1017,21 +1017,11 @@ def _intake(fn, *args, **kwargs) -> dict | None:
 
 
 def _compact_row(row: dict) -> dict:
-    """An imported row as a bulk answer carries it: what changed, not the page's full view."""
-    return {
-        "id": row["id"],
-        "date": row["date"],
-        "description": row["description"],
-        "payee": row["payee"],
-        "amount": row["amount"],
-        "category_label": row["category_label"],
-        "tags": row["tags"],
-        "review_flags": row["review_flags"],
-        "bookings": [
-            {"ledger": b["ledger"], "state": b["state"], "reason": b["reason"]}
-            for b in row["bookings"]
-        ],
-    }
+    """An imported row as a bulk answer carries it: a sync's `booked` shape
+    plus the category, not the page's full view."""
+    from istota.money.core import intake
+
+    return {**intake.booked_row(row), "category_label": row["category_label"]}
 
 
 def _bulk_answer(answer: dict) -> dict:
@@ -1321,8 +1311,18 @@ def cmd_import_batch_show(args):
         _output(err)
         return
     batch = _batch_status(ctx, args.batch_id)
-    if batch is not None:
+    if batch is None:
+        return
+    if not args.rows:
         _output({"status": "ok", "batch": batch})
+        return
+    from istota.money import intake_ops
+
+    rows = _intake(
+        intake_ops.batch_rows, ctx, args.batch_id, limit=args.limit, offset=args.offset,
+    )
+    if rows is not None:
+        _output({"status": "ok", "batch": batch, **rows})
 
 
 def cmd_import_batch_retry(args):
@@ -2232,6 +2232,10 @@ def build_parser():
     p_batch_list.add_argument("--limit", type=int, default=20, help="At most 100")
     p_batch_show = batch_sub.add_parser("show", help="One batch's state and counts")
     p_batch_show.add_argument("batch_id", type=int)
+    p_batch_show.add_argument("--rows", action="store_true",
+                              help="Also list the batch's rows and where each was booked")
+    p_batch_show.add_argument("--limit", type=int, default=50, help="Rows per page, at most 500")
+    p_batch_show.add_argument("--offset", type=int, default=0)
     p_batch_retry = batch_sub.add_parser(
         "retry", help="Book a batch's rows again after a ledger refused them",
     )
