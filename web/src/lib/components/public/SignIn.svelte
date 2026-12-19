@@ -182,8 +182,8 @@
       {/if}
 
       {#if hasNextcloud}
-        <div class="sign-in-actions control-row">
-          <Button variant="secondary" size="md" icon={Cloud} href={nextcloudHref} reload
+        <div class="sign-in-actions control-row nextcloud">
+          <Button variant="pill" size="md" icon={Cloud} href={nextcloudHref} reload
             >Log in with Nextcloud</Button
           >
         </div>
@@ -191,10 +191,11 @@
 
       {#if hasEmail}
         {#if hasNextcloud}
-          <p class="divider caption" aria-hidden="true">or</p>
+          <p class="divider micro-label" aria-hidden="true">or</p>
         {/if}
         <ToggleGroup
           label="Sign in with email"
+          variant="tabs"
           options={[
             { value: 'password', label: 'Password' },
             { value: 'code', label: 'Email code' },
@@ -202,6 +203,7 @@
           value={mode}
           onValueChange={switchMode}
         />
+
         {#if mode === 'password'}
           <FormStack as="form" onsubmit={submitPassword}>
             <Field label="Email" required>
@@ -216,6 +218,11 @@
               />
             </Field>
             <Field label="Password" required>
+              {#snippet description()}
+                <a class="recovery" href="{base}/auth/reset" data-sveltekit-reload
+                  >Forgot password?</a
+                >
+              {/snippet}
               <Input
                 type="password"
                 revealable
@@ -230,7 +237,6 @@
                 >Log in</Button
               >
             </div>
-            <a class="caption" href="{base}/auth/reset" data-sveltekit-reload>Forgot password?</a>
           </FormStack>
         {:else}
           <FormStack as="form" onsubmit={submitCode}>
@@ -281,6 +287,7 @@
   .sign-in-actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--space-2);
   }
   /* The thumb height of the other signed-out pages' buttons. */
   .sign-in-actions :global(a),
@@ -288,8 +295,34 @@
     flex: 1 1 10rem;
     min-height: var(--touch-comfort);
   }
+  /* A rule either side of the word, the way the card drew it before it was a
+     web app route. */
   .divider {
-    margin: 0;
-    text-align: center;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin: var(--space-2) 0;
+  }
+  .divider::before,
+  .divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border-default);
+  }
+  /* Nextcloud's blue on its cloud, as the card has always drawn it. */
+  .nextcloud :global(svg) {
+    color: var(--accent-blue);
+  }
+  /* Shrink-wrapped and pushed right, so only the words take the tap. */
+  .recovery {
+    display: table;
+    margin-left: auto;
+    color: var(--text-muted);
+    text-decoration: none;
+  }
+  .recovery:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
   }
 </style>

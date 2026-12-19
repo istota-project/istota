@@ -70,9 +70,18 @@
      a screen, and a form should widen with its text. */
   --setup-max: 36rem;
 
-  /* A signed-out page's column (`PublicPage.svelte`): wide enough to read an
-     email at a comfortable measure, in `rem` for the same reason. */
+  /* The wide signed-out card (`PublicPage.svelte`'s `wide`): wide enough to
+     read an email at a comfortable measure, in `rem` for the same reason. */
   --public-max: 48rem;
+
+  /* The sign-in card most signed-out pages sit in, and the warm glow behind
+     it. The card is narrower than a field's 24rem cap, so its fields fill it. */
+  --public-card-max: 20rem;
+  --public-card-radius: 1rem;
+  --public-control-height: 2.4rem;
+  --public-control-radius: 0.6rem;
+  --public-field-radius: 0.4rem;
+  --public-glow: rgba(245, 166, 35, 0.09);
 
   /* Chat row metrics: the message row's horizontal padding, the avatar column
 	   it opens with, the avatar inside that column, and the gap from that column to
@@ -155,4 +164,5 @@
   --scrim-pill-bg: rgba(255, 255, 255, 0.82);
   --scrim-pill-fg: var(--text-secondary);
   --sigil-filter: invert(1);
+  --public-glow: rgba(185, 116, 10, 0.07);
 }

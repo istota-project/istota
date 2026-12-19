@@ -243,6 +243,7 @@
   .password-actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--space-2);
   }
   .password-actions :global(a),
   .password-actions :global(button) {

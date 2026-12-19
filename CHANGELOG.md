@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The sign-in page is the centred card again, with the glow, the large mark, full-width fields and Password and Email code as tabs. Since 0.56.0 it was a plain left-aligned column with half-width fields. Every other page you see before signing in, the held-email review and the iOS app's pages included, uses the same card.
+- Buttons on those pages, such as Save and Cancel this link, no longer touch when they wrap onto two rows.
+
 ## [0.56.0] - 2026-12-19 (Mimic octopus)
 
 You can answer a held email or a waiting question in your own words, in any language, from Talk, WhatsApp or SMS, and Istota's system messages can be in your language too. Money has one transaction store: Fidelity, Monarch and any bank's statement go through the same rules and Review and book into every ledger that takes them, with categories, tags and rules the assistant can manage for you. Each user picks their own mail approval level, including one that lets Istota reply on threads you are part of. Gmail is an email account, and a scheduled job can check for new mail before it pays for a model run, then answer a stranger without your memory or files.

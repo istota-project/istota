@@ -37,5 +37,7 @@
 <style>
   .complete-text {
     margin: 0;
+    text-align: center;
+    color: var(--text-secondary);
   }
 </style>

@@ -299,6 +299,7 @@
   .link-actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--space-2);
   }
   /* The thumb height of the other link pages' buttons, at one weight per row. */
   .notice-actions :global(button),

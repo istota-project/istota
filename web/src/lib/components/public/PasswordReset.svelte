@@ -126,6 +126,7 @@
   .reset-actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--space-2);
   }
   .reset-actions :global(a),
   .reset-actions :global(button) {

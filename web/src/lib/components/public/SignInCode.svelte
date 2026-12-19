@@ -204,6 +204,7 @@
   .code-actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--space-2);
   }
   .code-actions :global(a),
   .code-actions :global(button) {

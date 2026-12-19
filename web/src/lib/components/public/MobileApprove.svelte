@@ -221,6 +221,7 @@
   .approve-actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--space-2);
   }
   .approve-actions :global(a),
   .approve-actions :global(button) {

@@ -202,6 +202,7 @@
   .local-actions {
     display: flex;
     flex-wrap: wrap;
+    gap: var(--space-2);
   }
   .local-actions :global(a),
   .local-actions :global(button) {

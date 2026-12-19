@@ -272,7 +272,7 @@
       ? shown.heading
       : t('page.draft_review.pending_heading', 'An email waiting for your approval'),
   );
-  const lead = $derived(
+  const tagline = $derived(
     !shown && draft
       ? t('page.draft_review.held_because', 'Held because {reason}.', {
           reason: holdReasonLabel(draft.hold_reason, t),
@@ -284,7 +284,7 @@
 {#if loading}
   <PageLoading />
 {:else}
-  <PublicPage {botName} {mark} title={heading} {lead} {t} {lang}>
+  <PublicPage {botName} {mark} title={heading} {tagline} {t} {lang} wide>
     {#if shown}
       <!-- No title and no actions: the page heading names the state, and an
            Alert given either draws a head row that would sit empty here. -->
