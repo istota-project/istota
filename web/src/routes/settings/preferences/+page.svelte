@@ -365,14 +365,14 @@
     {#if profile.answer_unknown_senders_default !== undefined}
       <Card
         title="Mail from other people"
-        description="How Istota handles mail someone else sends to your Istota address."
+        description="How Istota handles mail other people write to you: to your Istota address, and in accounts a scheduled job answers."
       >
         {#snippet status()}
           {#if othersManaged}<Badge size="sm">{MANAGED_BADGE}</Badge>{/if}
         {/snippet}
         <Field
           label="Mail from people you don't know"
-          description="Applies to the first mail someone sends to your Istota address. Mail that claims to be from you, mail from flagged senders and mail over your volume limit is still held. People added to an existing thread are still asked about. Replies follow your Sending mail setting."
+          description="Applies to the first mail someone sends to your Istota address. Mail that claims to be from you and mail from flagged senders is still held; mail over your volume limit or from quiet senders is filed without an answer. People added to an existing thread are still asked about. Replies follow your Sending mail setting, and a thread started this way is never treated as one you're part of."
         >
           <Select
             value={choiceValue(profile.answer_unknown_senders)}
@@ -386,7 +386,7 @@
         </Field>
         <Field
           label="Your profile on correspondents' turns"
-          description="When Istota answers someone else's mail, it can read your USER.md and skill notes. Leave them out if people you don't know can reach it."
+          description="When Istota answers someone else's mail, here or in a scheduled job, it can read your USER.md and skill notes. Threads Istota started by answering someone you don't know always leave them out unless you choose Include."
         >
           <Select
             value={choiceValue(profile.correspondent_user_md)}

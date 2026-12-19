@@ -5418,8 +5418,9 @@ def add_user_ensure_arguments(user_ensure_parser):
         help=(
             "Whether the first mail a sender with no trust and no thread sends "
             "to this user's plus address is answered without asking them. Mail "
-            "claiming to be from the user, from a flagged sender or over the "
-            "volume limit is still held. Pass '' to follow "
+            "claiming to be from the user or from a flagged sender is still "
+            "held; mail over the volume limit or from a quiet sender is filed "
+            "without an answer. Pass '' to follow "
             "[email] answer_unknown_senders_default."
         ),
     )

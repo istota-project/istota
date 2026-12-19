@@ -554,7 +554,7 @@
               badge={badge('answer_unknown_senders')}
               hint={hint(
                 'answer_unknown_senders',
-                'A first mail to their Istota address from someone with no trust and no thread. Self-claims, flagged senders and mail over the volume limit are still held.',
+                'A first mail to their Istota address from someone with no trust and no thread. Self-claims and flagged senders are still held; mail over the volume limit or from quiet senders is filed without an answer.',
               )}
               error={errors.answer_unknown_senders}
             >
@@ -574,7 +574,7 @@
               badge={badge('correspondent_user_md')}
               hint={hint(
                 'correspondent_user_md',
-                'Whether USER.md and skill notes load when Istota answers mail someone else wrote.',
+                'Whether USER.md and skill notes load when Istota answers mail someone else wrote, in their mailbox or in a scheduled job.',
               )}
               error={errors.correspondent_user_md}
             >
