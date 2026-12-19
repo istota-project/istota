@@ -712,7 +712,7 @@ class TestConnectLink:
         text, address, expires = self._message(cfg)
         assert text == (
             "Połącz swoje konto Google (Drive (tylko do odczytu), Gmail (odczyt i zapis)) "
-            f"tutaj: {address}\n"
+            f"tutaj: {address}&lang=pl\n"
             f"Działa raz i wygasa o {expires}. Wysyłam je tylko wtedy, gdy o nie poprosisz.\n"
             "Ten link został wysłany w trakcie innej pracy. "
             "Kontynuuj tylko wtedy, gdy chcesz połączyć własne konto Google.")

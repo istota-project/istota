@@ -116,6 +116,8 @@ class TestTheNag:
             "Review it to send or discard it: https://")
         assert "Reply here" not in row["body"]
         assert len(TOKEN_RE.findall(row["body"])) == 1
+        (token,) = TOKEN_RE.findall(row["body"])
+        assert f"?token={token} (works once" in row["body"], "an English link carries no hint"
         assert message.endswith("A review link was sent to your WhatsApp chat.")
         assert "token=" not in message
 
@@ -134,6 +136,8 @@ class TestTheNag:
             'Czeka na Twoją zgodę: e-mail do stranger@example.invalid, "Weekly report". '
             "Przejrzyj go, aby wysłać lub odrzucić: https://istota.example.test/istota/secret?token=")
         assert len(TOKEN_RE.findall(row["body"])) == 1
+        (token,) = TOKEN_RE.findall(row["body"])
+        assert f"?token={token}&lang=pl (działa raz" in row["body"]
         assert [request.text for request in sent] == [row["body"]]
 
     def test_a_private_talk_alert_route_gets_the_link(

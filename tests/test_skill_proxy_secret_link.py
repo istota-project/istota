@@ -375,7 +375,7 @@ class TestTheUsersLanguage:
         _ask(config, sock, task_id, username=username)
         text, address, expires = self._message(config)
         assert text == (
-            f"{opening} do `acme` (acme.example) tutaj: {address}\n"
+            f"{opening} do `acme` (acme.example) tutaj: {address}&lang=pl\n"
             f"Działa raz i wygasa o {expires}. Wysyłam je tylko wtedy, gdy o nie poprosisz.\n"
             "Ten link został wysłany w trakcie innej pracy. "
             "Kontynuuj tylko wtedy, gdy prosiłeś o podanie mi hasła.")

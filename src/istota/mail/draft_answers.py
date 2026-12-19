@@ -287,10 +287,12 @@ def review_base_url(config) -> str | None:
     return f"{scheme}://{host}"
 
 
-def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url: str):
+def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url: str,
+                language: str):
     """Issue one `draft_review` link for ``draft`` under a savepoint, and
     return ``(url, expires, link id)``, or None with a WARNING when it cannot
-    be issued. The token is in the URL alone and goes into no log line."""
+    be issued. The token is in the URL alone and goes into no log line; the
+    URL carries ``language`` as its hint (`secret_links.address`)."""
     from istota.webui import secret_links
 
     conn.execute("SAVEPOINT draft_review_link")
@@ -307,7 +309,7 @@ def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url:
                        task_id, draft.id, type(exc).__name__)
         return None
     conn.execute("RELEASE draft_review_link")
-    return (f"{base_url}/istota/secret?token={token}", secret_links.expiry(link.expires_at),
+    return (secret_links.address(base_url, token, language), secret_links.expiry(link.expires_at),
             link.id)
 
 
@@ -345,9 +347,10 @@ def record_notice(conn, config, task, *, base_url: str):
     linked: list[tuple[object, str]] = []
     link_ids: list[int] = []
     earliest = None
+    language = language_for(conn, config, task.user_id)
     for draft in held:
         issued = _issue_link(conn, config, draft, task_id=task.id,
-                             room_token=dest.room_token, base_url=base_url)
+                             room_token=dest.room_token, base_url=base_url, language=language)
         if issued is None:
             continue
         url, expires, link_id = issued
@@ -356,7 +359,6 @@ def record_notice(conn, config, task, *, base_url: str):
         earliest = expires if earliest is None or expires < earliest else earliest
     if not linked:
         return None
-    language = language_for(conn, config, task.user_id)
     until = secret_links.local_clock(config, task.user_id, earliest, language=language)
     if len(held) == 1:
         body = single_notice_body(linked[0][0], linked[0][1], until, conn=conn, language=language)
@@ -470,12 +472,12 @@ def record_link_note(conn, config, draft, *, origin: str, base_url: str) -> Link
     if conn.execute("SELECT 1 FROM messages WHERE delivery_reference = ?",
                     (f"{private_replies.DRAFT_REVIEW_REFERENCE_PREFIX}{reference}",)).fetchone():
         return LinkNote(dest.surface)
+    language = language_for(conn, config, draft.user_id)
     issued = _issue_link(conn, config, draft, task_id=draft.task_id,
-                         room_token=dest.room_token, base_url=base_url)
+                         room_token=dest.room_token, base_url=base_url, language=language)
     if issued is None:
         return None
     url, expires, link_id = issued
-    language = language_for(conn, config, draft.user_id)
     until = secret_links.local_clock(config, draft.user_id, expires, language=language)
     if answerable:
         body = single_notice_body(draft, url, until, conn=conn, language=language)

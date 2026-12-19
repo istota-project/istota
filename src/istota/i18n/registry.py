@@ -740,14 +740,35 @@ _TEMPLATES: tuple[Template, ...] = (
              note="Button text while the link is being cancelled."),
     Template(id="page.google.cancel_link", english="Cancel this link",
              note="Button that cancels the one-use link without connecting anything.", safety=True),
+    # The `/secret` route's own states (`routes/(public)/secret/+page.svelte`),
+    # shown before anyone knows which link it is or whose.
+    Template(id="page.secret_route.dead_heading", english="This link has expired or was already used",
+             note="Heading for a one-use link that can no longer be used."),
+    Template(id="page.secret_route.dead_body", english="Ask {bot_name} for a new one.",
+             note="{bot_name} is the assistant's name; 'one' is a new link."),
+    Template(id="page.secret_route.unreachable_heading", english="Couldn’t reach {bot_name}",
+             note="Heading when the page could not reach the server. {bot_name} is the assistant's name."),
+    Template(id="page.secret_route.unreachable_body", english="Check the connection and try again.",
+             note="Body when the page could not load."),
+    Template(id="page.secret_route.error_heading", english="Something went wrong",
+             note="Heading for an unexpected failure."),
+    Template(id="page.secret_route.error_body", english="Try again in a moment.",
+             note="Body for an unexpected failure while loading."),
+    Template(id="page.secret_route.try_again", english="Try again",
+             note="Button that loads the page again."),
 )
 
-# The templates a signed-out page's answers carry, by the secret link's intent:
-# each id with one of these prefixes, in registry order.
+# The `_PAGE_PREFIXES` key for the `/secret` route's own states: what an answer
+# that knows no user carries when the link's language hint names a listed one.
+SECRET_ROUTE = "secret_route"
+
+# The templates a signed-out page's answers carry, by the secret link's intent
+# (and `SECRET_ROUTE`): each id with one of these prefixes, in registry order.
 _PAGE_PREFIXES: dict[str, tuple[str, ...]] = {
     "draft_review": ("page.draft_review.", "page.draft_card.", "page.hold_reason.", "page.public."),
     "credential": ("page.secret.", "page.public."),
     "google_connect": ("page.google.", "page.public."),
+    SECRET_ROUTE: ("page.secret_route.", "page.public."),
 }
 
 

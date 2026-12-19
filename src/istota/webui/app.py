@@ -1316,7 +1316,8 @@ def _secret_link_account_refusal(conn, user_id: str, *, vault: bool = True) -> b
     return vault and bool(_web_vault_refusal(user_id))
 
 
-# What a signed-out answer carries when it knows no live user behind the link.
+# What a signed-out answer carries when it knows no live user behind the link
+# and the link's language hint names none (`_hinted_language`).
 _NO_PAGE_LANGUAGE = {"lang": "en"}
 
 
@@ -1355,6 +1356,45 @@ def _page_language_for(user_id: str, intent: str) -> dict:
     except Exception as exc:
         logger.warning("secret link page language could not be read: %s", type(exc).__name__)
         return dict(_NO_PAGE_LANGUAGE)
+
+
+def _hinted_language(hint: object) -> dict:
+    """``lang`` and the `/secret` route's ``strings`` for an answer that knows no user.
+
+    ``hint`` is the link's own ``lang`` (`secret_links.address`), chosen by
+    whoever holds the address, so echoing it says nothing about any user. It
+    counts only when it normalizes to a listed language other than English
+    with `[i18n]` on; anything else, a malformed value included, gives
+    ``lang: "en"`` alone and never a refusal, so the hint cannot change the
+    token's answer. An answer that knows the link's user reads that user's
+    setting (`_page_language`) and never this. Never raises.
+    """
+    from istota import db
+    from istota.i18n import languages, registry, render
+
+    if not _config.i18n.enabled:
+        return dict(_NO_PAGE_LANGUAGE)
+    try:
+        lang = languages.normalize(hint)
+    except ValueError:
+        return dict(_NO_PAGE_LANGUAGE)
+    if lang in ("", languages.ENGLISH) or lang not in languages.allowed(_config):
+        return dict(_NO_PAGE_LANGUAGE)
+    try:
+        with db.get_db(_config.db_path) as conn:
+            strings = render.strings_for(conn, lang, registry.page_ids(registry.SECRET_ROUTE))
+    except Exception as exc:
+        logger.warning("secret link route strings could not be read: %s", type(exc).__name__)
+        return dict(_NO_PAGE_LANGUAGE)
+    return {"lang": lang, "strings": strings}
+
+
+async def _hinted_page_language(request: Request) -> dict:
+    """`_hinted_language` for the request's ``lang`` query parameter, off the event loop."""
+    hint = request.query_params.get("lang")
+    if not hint:
+        return dict(_NO_PAGE_LANGUAGE)
+    return await asyncio.to_thread(_hinted_language, hint)
 
 
 def _secret_link_view(token: object) -> dict | None:
@@ -1718,7 +1758,7 @@ async def _google_link_release(request: Request, token: str, action: str, link,
     if action == "cancel":
         result, spent = await asyncio.to_thread(_spend_google_link, token, "cancelled")
         if result != "spent":
-            return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
+            return _public_answer("dead", 400, **(await _hinted_page_language(request)))
         logger.info("secret_link id=%s google_connect: cancelled", spent.id)
         await asyncio.to_thread(_secret_link_notice, spent, "cancelled")
         return _answer("cancelled")
@@ -1737,7 +1777,7 @@ async def _google_link_release(request: Request, token: str, action: str, link,
     if result != "spent":
         if result == "refused":
             logger.info("secret_link id=%s google_connect: refused, the account changed since issue", spent.id)
-        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     request.session[_GOOGLE_LINK_USER_KEY] = spent.user_id
     request.session[_GOOGLE_LINK_ID_KEY] = spent.id
     request.session[_GOOGLE_LINK_UNTIL_KEY] = int(time.time()) + _config.secret_links.ttl_seconds
@@ -1836,7 +1876,7 @@ def _draft_link_unsent(link_id: int, draft_id: int) -> None:
                        link_id, type(exc).__name__)
 
 
-async def _draft_review_release(link, token: str, action: str, digest: str,
+async def _draft_review_release(request: Request, link, token: str, action: str, digest: str,
                                 page: dict) -> JSONResponse:
     """Discard the draft, or spend the link and release it; the answer as a state.
 
@@ -1863,7 +1903,7 @@ async def _draft_review_release(link, token: str, action: str, digest: str,
     if result in ("invalid", "refused"):
         if result == "refused":
             logger.info("secret_link id=%s draft_review: refused, the account changed since issue", link_id)
-        return _public_answer("dead", 404, **_NO_PAGE_LANGUAGE)
+        return _public_answer("dead", 404, **(await _hinted_page_language(request)))
     if result == "resolved":
         return _answer("resolved", 409)
     if result == "changed":
@@ -2071,7 +2111,7 @@ async def draft_review_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 404, **_NO_PAGE_LANGUAGE)
+        return await _public_view_answer(request, "dead", 404, **(await _hinted_page_language(request)))
     page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
         return await _public_view_answer(request, "other_account", 403, **page)
@@ -2096,21 +2136,21 @@ async def draft_review_answer(request: Request):
     try:
         body = await _read_public_json(request, _DRAFT_REVIEW_FIELDS)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status, **_NO_PAGE_LANGUAGE)
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
     token, action, digest = body["token"], body["action"], body["digest"]
     if action not in ("send", "discard"):
-        return _public_answer("invalid_request", 400, **_NO_PAGE_LANGUAGE)
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
     try:
         link = await asyncio.to_thread(secret_links.peek, _config.db_path, token)
     except Exception as exc:
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         link = None
     if link is None or link.intent != "draft_review":
-        return _public_answer("dead", 404, **_NO_PAGE_LANGUAGE)
+        return _public_answer("dead", 404, **(await _hinted_page_language(request)))
     page = await asyncio.to_thread(_page_language_for, link.user_id, "draft_review")
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
         return _public_answer("other_account", 403, **page)
-    return await _draft_review_release(link, token, action, digest, page)
+    return await _draft_review_release(request, link, token, action, digest, page)
 
 
 @public_router.get("/secret-link")
@@ -2120,11 +2160,14 @@ async def secret_link_lookup(request: Request):
     Writes nothing. Only the intents the signed-out page renders are named;
     each has its own view, which makes every other check. ``live`` carries the
     link user's ``lang`` and the intent page's ``strings`` where that page is
-    translated (`_page_language`); anything else carries ``lang: "en"`` alone.
+    translated (`_page_language`). ``dead`` carries ``lang: "en"`` alone, or,
+    when the link's ``lang`` hint names a listed language, that language and
+    the route's own strings (`_hinted_language`), as every answer here that
+    knows no user does.
     """
     link = await asyncio.to_thread(_peek_secret_link, request.query_params.get("token", ""))
     if link is None or link.intent not in _SECRET_LINK_PAGE_INTENTS:
-        return await _public_view_answer(request, "dead", 404, **_NO_PAGE_LANGUAGE)
+        return await _public_view_answer(request, "dead", 404, **(await _hinted_page_language(request)))
     page = await asyncio.to_thread(_page_language_for, link.user_id, link.intent)
     return await _public_view_answer(request, "live", intent=link.intent, **page)
 
@@ -2154,7 +2197,7 @@ async def credential_link_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 400, **_NO_PAGE_LANGUAGE)
+        return await _public_view_answer(request, "dead", 400, **(await _hinted_page_language(request)))
     page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
         return await _public_view_answer(request, "other_account", 403, **page)
@@ -2181,13 +2224,13 @@ async def credential_link_answer(request: Request):
     try:
         body = await _read_public_json(request, _CREDENTIAL_LINK_FIELDS, limit=_SECRET_FORM_BODY_LIMIT)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status, **_NO_PAGE_LANGUAGE)
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
     token, action = body["token"], body["action"]
     if action not in ("save", "cancel"):
-        return _public_answer("invalid_request", 400, **_NO_PAGE_LANGUAGE)
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
     link = await asyncio.to_thread(_peek_secret_link, token)
     if link is None or link.intent != "credential":
-        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     page = await asyncio.to_thread(_page_language_for, link.user_id, "credential")
 
     def _answer(state: str, status: int = 200, **fields) -> JSONResponse:
@@ -2198,7 +2241,7 @@ async def credential_link_answer(request: Request):
     try:
         outcome = await asyncio.to_thread(_store_secret_link, token, action, body["value"], body["username"])
     except _SecretLinkRace:
-        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     except Exception as exc:
         # The type only: an exception's text could carry what was being stored.
         logger.error("secret_link id=%s: store failed: %s", link.id, type(exc).__name__)
@@ -2208,7 +2251,7 @@ async def credential_link_answer(request: Request):
     if result in ("invalid", "refused"):
         if result == "refused":
             logger.info("secret_link id=%s name=%s: refused, the account changed since issue", link.id, label)
-        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     if result == "cancelled":
         logger.info("secret_link id=%s name=%s: cancelled", link.id, label)
         await asyncio.to_thread(_secret_link_notice, link, "cancelled")
@@ -2260,7 +2303,7 @@ async def google_link_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 400, **_NO_PAGE_LANGUAGE)
+        return await _public_view_answer(request, "dead", 400, **(await _hinted_page_language(request)))
     page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
         return await _public_view_answer(request, "other_account", 403, **page)
@@ -2289,13 +2332,13 @@ async def google_link_answer(request: Request):
     try:
         body = await _read_public_json(request, _GOOGLE_LINK_FIELDS)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status, **_NO_PAGE_LANGUAGE)
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
     token, action = body["token"], body["action"]
     if action not in ("connect", "cancel"):
-        return _public_answer("invalid_request", 400, **_NO_PAGE_LANGUAGE)
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
     link = await asyncio.to_thread(_peek_secret_link, token)
     if link is None or link.intent != "google_connect":
-        return _public_answer("dead", 400, **_NO_PAGE_LANGUAGE)
+        return _public_answer("dead", 400, **(await _hinted_page_language(request)))
     page = await asyncio.to_thread(_page_language_for, link.user_id, "google_connect")
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
         return _public_answer("other_account", 403, **page)

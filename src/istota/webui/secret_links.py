@@ -91,6 +91,21 @@ def link_host(url) -> str | None:
     return hosts[0] if len(hosts) == 1 else None
 
 
+def address(origin: str, token: str, language: str = "en") -> str:
+    """A secret link's address under ``origin``, the one place either kind is built.
+
+    A language other than English rides as ``lang``, the hint the signed-out
+    page words its own states in before any user is known; an English link is
+    the bare address it always was, so every English message stays the same.
+    """
+    from urllib.parse import quote
+
+    url = f"{origin}/istota/secret?token={token}"
+    if language and language != "en":
+        url += f"&lang={quote(language, safe='-')}"
+    return url
+
+
 def expiry(stored: str) -> datetime:
     """A link's ``expires_at``, which is UTC, as an aware datetime."""
     return datetime.strptime(stored, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=timezone.utc)
@@ -428,7 +443,7 @@ def issue_and_queue(config, *, user_id: str, task_id: int, intent: str, params: 
             raise
         language = language_for(conn, config, user_id)
         r = functools.partial(render.render, conn, language)
-        text = compose(f"{scheme}://{origin_host}/istota/secret?token={token}",
+        text = compose(address(f"{scheme}://{origin_host}", token, language),
                        local_clock(config, user_id, expiry(link.expires_at), language=language), r)
         notice = caution(link, r=r)
         if notice:

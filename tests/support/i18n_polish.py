@@ -91,6 +91,13 @@ LINK_PAGES = {
     "page.public.dark_mode": "Przełącz na tryb ciemny",
 }
 
+# The `/secret` route's own states, drawn before any user is known.
+ROUTE = {
+    "page.secret_route.dead_heading": "Ten link wygasł lub został już użyty",
+    "page.secret_route.dead_body": "Poproś {bot_name} o nowy.",
+    "page.secret_route.try_again": "Spróbuj ponownie",
+}
+
 
 def seed(conn, translations: dict[str, str] = DRAFT) -> None:
     """Store each translation as a current ``ok`` row for ``pl``."""

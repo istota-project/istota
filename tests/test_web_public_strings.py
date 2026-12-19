@@ -370,3 +370,100 @@ class TestTheGooglePage:
         again = await client.post(GOOGLE, headers=headers, json={"token": token, "action": "cancel"})
         assert again.json()["state"] == "dead"
         _assert_no_language(again)
+
+
+ROUTE_IDS = registry.page_ids("secret_route")
+
+
+def _route_strings():
+    expected = {template_id: registry.get(template_id).english for template_id in ROUTE_IDS}
+    polish = {**i18n_polish.ROUTE, **i18n_polish.PAGE}
+    expected.update({k: v for k, v in polish.items() if k in expected})
+    return expected
+
+
+class TestTheHint:
+    """The link's ``lang``: used only where no user is known, and only for a listed language."""
+
+    @pytest.fixture(autouse=True)
+    def _route_rows(self, configured):
+        with db.get_db(configured.db_path) as conn:
+            i18n_polish.seed(conn, i18n_polish.ROUTE)
+
+    def test_the_route_strings_are_the_routes_and_the_frames(self):
+        assert ROUTE_IDS
+        assert all(i.startswith(("page.secret_route.", "page.public.")) for i in ROUTE_IDS)
+        assert any(i.startswith("page.public.") for i in ROUTE_IDS)
+
+    async def test_a_dead_token_with_a_polish_hint_gets_the_routes_polish_strings(self, client):
+        answer = await client.get(LOOKUP, params={"token": "nope", "lang": "pl"})
+        body = answer.json()
+        assert answer.status_code == 404 and body["state"] == "dead"
+        assert body["lang"] == "pl"
+        assert body["strings"] == _route_strings()
+        assert body["strings"]["page.secret_route.dead_body"] == "Poproś {bot_name} o nowy."
+
+    async def test_the_hint_is_normalized(self, client):
+        body = (await client.get(LOOKUP, params={"token": "nope", "lang": "PL"})).json()
+        assert body["lang"] == "pl" and body["strings"] == _route_strings()
+
+    @pytest.mark.parametrize("hint", [None, "", "en", "EN", "ja", "not a tag!", "p" * 200, "pl-x-private"])
+    async def test_no_unlisted_or_malformed_hint_reads_english(self, client, hint):
+        params = {"token": "nope"} if hint is None else {"token": "nope", "lang": hint}
+        answer = await client.get(LOOKUP, params=params)
+        assert answer.status_code == 404 and answer.json()["state"] == "dead"
+        _assert_no_language(answer)
+
+    async def test_the_hint_does_not_change_the_tokens_answer(self, client):
+        plain = await client.get(LOOKUP, params={"token": "nope"})
+        hinted = await client.get(LOOKUP, params={"token": "nope", "lang": "pl"})
+        assert hinted.status_code == plain.status_code
+        drop = {"lang", "strings", "csrf"}
+        assert ({k: v for k, v in hinted.json().items() if k not in drop}
+                == {k: v for k, v in plain.json().items() if k not in drop})
+
+    async def test_i18n_off_ignores_the_hint(self, client, configured, monkeypatch):
+        from istota.webui import app as mod
+
+        _install(mod, monkeypatch, replace(configured, i18n=I18nConfig(enabled=False)))
+        _assert_no_language(await client.get(LOOKUP, params={"token": "nope", "lang": "pl"}))
+
+    async def test_a_known_users_setting_beats_a_conflicting_hint(self, client, configured):
+        token, _link, _ = _held_link(configured)
+        body = (await client.get(LOOKUP, params={"token": token, "lang": "de"})).json()
+        assert body["state"] == "live" and body["lang"] == "pl"
+        assert body["strings"] == _polish_strings(), "the intent page's strings, not the route's"
+
+    async def test_an_english_users_link_stays_english_whatever_the_hint(self, client, configured):
+        token, _link, _ = _held_link(configured, user_id="bob")
+        body = (await client.get(LOOKUP, params={"token": token, "lang": "pl"})).json()
+        assert body["state"] == "live" and body["lang"] == "en"
+        assert set(body["strings"]) == set(PAGE_IDS)
+
+    @pytest.mark.parametrize("path, status", [(VIEW, 404), (CREDENTIAL, 400), (GOOGLE, 400)])
+    async def test_each_views_dead_answer_takes_the_hint(self, client, path, status):
+        answer = await client.get(path, params={"token": "nope", "lang": "pl"})
+        body = answer.json()
+        assert answer.status_code == status and body["state"] == "dead"
+        assert body["lang"] == "pl" and body["strings"] == _route_strings()
+        _assert_no_language(await client.get(path, params={"token": "nope"}))
+
+    async def test_a_dead_answer_to_a_post_takes_the_hint(self, client, configured):
+        token, _link, draft_id = _held_link(configured)
+        view = await client.get(VIEW, params={"token": token})
+        headers = {**ORIGIN, "X-CSRF-Token": view.json()["csrf"]}
+        with db.get_db(configured.db_path) as conn:
+            digest = review_digest(drafts.get(conn, draft_id))
+        body = {"token": token, "action": "discard", "digest": digest}
+        await client.post(VIEW, headers=headers, json=body)
+        again = (await client.post(VIEW, params={"lang": "pl"}, headers=headers, json=body)).json()
+        assert again["state"] == "dead"
+        assert again["lang"] == "pl" and again["strings"] == _route_strings()
+
+    async def test_a_live_links_post_answer_ignores_the_hint(self, client, configured):
+        token, _link, _ = _held_link(configured, user_id="bob")
+        view = await client.get(VIEW, params={"token": token})
+        headers = {**ORIGIN, "X-CSRF-Token": view.json()["csrf"]}
+        answer = await client.post(VIEW, params={"lang": "pl"}, headers=headers,
+                                   json={"token": token, "action": "send", "digest": "0" * 64})
+        assert answer.json()["state"] == "changed" and answer.json()["lang"] == "en"

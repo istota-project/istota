@@ -151,6 +151,8 @@ class TestAfterTheAnswer:
             'Held for your approval: email to stranger@example.invalid (+1 bcc), "Re: Invite". '
             "Reply here to send or discard it, or review it first: "
             "https://istota.example.test/istota/secret?token=")
+        (token,) = TOKEN_RE.findall(row["body"])
+        assert f"?token={token} (works once" in row["body"], "an English link carries no hint"
         (link,) = _links(config)
         assert link["room_token"] == shape.canonical and link["task_id"] == task_id
         assert _get_task(config, task_id).status == "completed"
@@ -364,6 +366,8 @@ class TestShape:
             "https://istota.example.test/istota/secret?token=")
         assert re.search(r" \(działa raz, do \d\d:\d\d( UTC)?\)\.$", row["body"])
         assert len(TOKEN_RE.findall(row["body"])) == 1
+        (token,) = TOKEN_RE.findall(row["body"])
+        assert f"?token={token}&lang=pl (działa raz" in row["body"], "the link carries the hint"
         assert [request.text for request in sent] == [row["body"]]
         assert clocks == ["pl"], "the expiry is formatted in the reader's language"
 
