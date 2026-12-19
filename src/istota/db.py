@@ -6174,7 +6174,8 @@ def list_member_rooms(
     sql = (
         "SELECT r.*, COALESCE(("
         "  SELECT msg.created_at FROM messages msg "
-        "  WHERE msg.room_token = r.token ORDER BY msg.id DESC LIMIT 1"
+        f"  WHERE msg.room_token = r.token AND {web_shows_row_sql('msg')} "
+        "  ORDER BY msg.id DESC LIMIT 1"
         "), r.created_at) AS last_activity "
         "FROM rooms r "
         "JOIN room_members m ON m.room_token = r.token "
@@ -7282,6 +7283,7 @@ def list_system_messages(
     cursor_sql = "AND (created_at, id) < (?, ?) " if before is not None else ""
     rows = conn.execute(
         "SELECT * FROM messages WHERE room_token = ? AND role = 'system' "
+        f"AND {web_shows_row_sql('messages')} "
         + cursor_sql + "ORDER BY created_at DESC, id DESC LIMIT ?",
         (room_token, *(before or ()), limit),
     ).fetchall()
@@ -7309,6 +7311,7 @@ def list_system_messages_in_band(
         params = (lo_ts,)
     rows = conn.execute(
         "SELECT * FROM messages WHERE room_token = ? AND role = 'system' "
+        f"AND {web_shows_row_sql('messages')} "
         f"AND {band} ORDER BY created_at DESC, id DESC",
         (room_token, *params),
     ).fetchall()
@@ -7672,7 +7675,8 @@ def count_unread_messages(
     cursor = get_room_read_state(conn, room_token, surface, user_id)
     row = conn.execute(
         "SELECT COUNT(*) AS n FROM messages "
-        "WHERE room_token = ? AND id > ? AND role != 'user'",
+        "WHERE room_token = ? AND id > ? AND role != 'user' "
+        f"AND {web_shows_row_sql('messages')}",
         (room_token, cursor),
     ).fetchone()
     return int(row["n"])
@@ -7716,6 +7720,7 @@ def total_unread_messages(
         LEFT JOIN room_read_state rs ON rs.room_token = r.token
             AND rs.user_id = rm.user_id AND rs.surface = ?
         WHERE r.archived = 0 AND m.role != 'user'
+          AND """ + web_shows_row_sql('m') + """
           AND """ + group_room_admits_sql('r', 'rm.user_id') + """
           AND m.id > COALESCE(rs.last_read_message_id, 0)
           AND NOT EXISTS (SELECT 1 FROM room_dismissals d
@@ -7746,6 +7751,7 @@ def unread_rooms_since(
         LEFT JOIN room_read_state rs ON rs.room_token = r.token
             AND rs.user_id = rm.user_id AND rs.surface = ?
         WHERE r.archived = 0 AND m.role != 'user'
+          AND """ + web_shows_row_sql('m') + """
           AND """ + group_room_admits_sql('r', 'rm.user_id') + """
           AND m.id > ? AND m.id <= ?
           AND m.id > COALESCE(rs.last_read_message_id, 0)
@@ -7823,6 +7829,39 @@ TRANSCRIPT_SURFACE_FILTER = (
     + ", ".join(f"'{s}'" for s in TRANSCRIPT_SURFACES)
     + ") AND m.role = 'user'))"
 )
+
+#: The delivery reference of a held mail notice (`mail.draft_answers`).
+DRAFT_REVIEW_REFERENCE_PREFIX = "private-draft_review:"
+#: What a reply to or quote of a held mail notice reads as.
+DRAFT_REVIEW_SNAPSHOT = "the held mail notice"
+#: The delivery reference of a secret-link row (`private_replies.enqueue_secret_link`).
+SECRET_LINK_REFERENCE_PREFIX = "private-secret_link:"
+#: What a reply to or quote of a secret-link row reads as.
+SECRET_LINK_SNAPSHOT = "the secret link message"
+
+
+def reply_excerpt_sql(parent: str) -> str:
+    """A cited parent's excerpt, fixed text for a row whose body is a live link.
+
+    The prompt's snapshot (`private_replies.reply_snapshot`) follows the same rule.
+    The 200 must track `webui.app._REPLY_EXCERPT_CHARS`.
+    """
+    return (f"CASE WHEN {parent}.delivery_reference GLOB '{SECRET_LINK_REFERENCE_PREFIX}*' "
+            f"THEN '{SECRET_LINK_SNAPSHOT}' "
+            f"WHEN {parent}.delivery_reference GLOB '{DRAFT_REVIEW_REFERENCE_PREFIX}*' "
+            f"THEN '{DRAFT_REVIEW_SNAPSHOT}' "
+            f"ELSE substr({parent}.body, 1, 200) END")
+
+
+def web_shows_row_sql(alias: str) -> str:
+    """Whether web reads a `messages` row: every row but a held mail notice (#1332).
+
+    The notice's one-use link is for a surface with no draft card, and web draws
+    the card under the answer or in the bell. A row web never shows must not
+    count as unread either, or read-on-view could never pass it.
+    """
+    return (f"({alias}.delivery_reference IS NULL "
+            f"OR {alias}.delivery_reference NOT GLOB '{DRAFT_REVIEW_REFERENCE_PREFIX}*')")
 
 
 def set_message_starred(
@@ -8075,7 +8114,7 @@ _CROSS_ROOM_COLUMNS = (
     # a long answer would otherwise carry that whole answer a second time.
     # The literal must track `web_app._REPLY_EXCERPT_CHARS`, which the dict
     # builder still slices at — shorten this and that slice quietly no-ops.
-    "  p.role AS reply_role, substr(p.body, 1, 200) AS reply_body, "
+    f"  p.role AS reply_role, {reply_excerpt_sql('p')} AS reply_body, "
     # Who wrote the parent, for the citation's author label (#764).
     "  p.author_user_id AS reply_author_user_id, "
     "  p.author_label AS reply_author_label "
@@ -8105,6 +8144,7 @@ _CROSS_ROOM_WHERE = (
     "WHERE NOT EXISTS (SELECT 1 FROM room_dismissals d "
     "  WHERE d.room_token = m.room_token AND d.user_id = :user) "
     f"AND ({TRANSCRIPT_SURFACE_FILTER} OR m.role = 'system') "
+    f"AND {web_shows_row_sql('m')} "
     f"AND {group_room_admits_sql('r', ':user')} "
 )
 
@@ -8284,6 +8324,7 @@ def advance_read_cursors_for_seen(
             int(r["id"]) for r in conn.execute(
                 "SELECT id FROM messages "
                 "WHERE room_token = ? AND id > ? AND id <= ? AND role != 'user' "
+                f"AND {web_shows_row_sql('messages')} "
                 "ORDER BY id",
                 (token, cursor, max_id),
             ).fetchall()

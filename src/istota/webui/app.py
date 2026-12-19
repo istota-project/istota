@@ -10924,7 +10924,7 @@ _SPINE_COLUMNS = (
     # Truncated here rather than in the dict builder, matching the cross-room
     # fragment: no read path needs more of the parent than the excerpt cap.
     # The literal must track `_REPLY_EXCERPT_CHARS` below.
-    "  p.role AS reply_role, substr(p.body, 1, 200) AS reply_body, "
+    f"  p.role AS reply_role, {_db.reply_excerpt_sql('p')} AS reply_body, "
     "  p.author_user_id AS reply_author_user_id, "
     "  p.author_label AS reply_author_label "
     "FROM messages m LEFT JOIN tasks t ON t.id = m.task_id "
@@ -11432,6 +11432,7 @@ def _chat_room_messages(
         if until is not None:
             msg_rows = conn.execute(
                 _SPINE_COLUMNS + f"WHERE m.room_token = ? AND ({_SPINE_SURFACE} OR m.role = 'system') "
+                f"AND {db.web_shows_row_sql('m')} "
                 "AND (m.created_at, m.id) >= (?, ?) AND (m.created_at, m.id) < (?, ?) "
                 "ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
                 (username, token, *until, *before, JUMP_MAX_ROWS + 1),
@@ -11639,6 +11640,7 @@ def _chat_room_messages(
         if oldest_cursor is not None:
             has_more = has_more or conn.execute(
                 "SELECT 1 FROM messages WHERE room_token=? AND role='system' "
+                f"AND {db.web_shows_row_sql('messages')} "
                 "AND (created_at, id) < (?, ?) LIMIT 1",
                 (token, oldest_cursor["ts"], oldest_cursor["id"]),
             ).fetchone() is not None
