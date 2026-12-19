@@ -308,7 +308,8 @@ def draft_review_destination(conn, token: str | None, user_id: str) -> PrivateDe
 
     `own_room_destination`, kept to a private Talk room and the user's own
     WhatsApp chat: web has its card beside the answer, and the notice's live
-    links must never go to SMS.
+    links must never go to SMS. Both rooms are also read in web, which reads
+    no notice row (`db.web_shows_row_sql`, #1332).
     """
     dest = own_room_destination(conn, token, user_id)
     if dest is None or dest.surface not in DRAFT_REVIEW_SURFACES:
@@ -325,16 +326,16 @@ REPLY_SNAPSHOT_CHARS = 1000
 
 #: The delivery reference of a secret-link row (`enqueue_secret_link`). Its body
 #: is a live capability, so no reply snapshot or push preview may copy it.
-SECRET_LINK_REFERENCE_PREFIX = "private-secret_link:"
+SECRET_LINK_REFERENCE_PREFIX = db.SECRET_LINK_REFERENCE_PREFIX
 #: What a reply to or quote of a secret-link row reads as in the next prompt.
-SECRET_LINK_SNAPSHOT = "the secret link message"
+SECRET_LINK_SNAPSHOT = db.SECRET_LINK_SNAPSHOT
 
 
 #: The delivery reference of a held mail notice (`mail.draft_answers`). Its body
 #: carries live review links, kept out of snapshots and previews like a secret link's.
-DRAFT_REVIEW_REFERENCE_PREFIX = "private-draft_review:"
+DRAFT_REVIEW_REFERENCE_PREFIX = db.DRAFT_REVIEW_REFERENCE_PREFIX
 #: What a reply to or quote of a held mail notice reads as in the next prompt.
-DRAFT_REVIEW_SNAPSHOT = "the held mail notice"
+DRAFT_REVIEW_SNAPSHOT = db.DRAFT_REVIEW_SNAPSHOT
 
 
 #: The delivery reference of an assignment notice posted to its home room.

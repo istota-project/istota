@@ -57,6 +57,7 @@ def _chat_pushes(rows: list[dict], badge: int, preview: bool, oldest: float):
             body = SECRET_LINK_PUSH_BODY
         elif is_draft_review_reference(newest.get("delivery_reference")):
             # A held mail notice carries live review links, for the same reason.
+            # `unread_rooms_since` already leaves it out (#1332); kept as a backstop.
             body = DRAFT_REVIEW_PUSH_BODY
         else:
             # Stripped before _sanitize truncates, so markup cannot spend the budget.
