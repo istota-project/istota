@@ -2059,10 +2059,10 @@ CREATE INDEX IF NOT EXISTS idx_speech_gate_created ON speech_gate_decisions (cre
 -- The room card's reply-kind lookup goes from a task's message to its decision.
 CREATE INDEX IF NOT EXISTS idx_speech_gate_message ON speech_gate_decisions (message_id);
 
--- One row per reply the held mail classifier read (`mail.draft_answers`): the
--- user's first message after a single-draft notice on Talk or WhatsApp.
--- `message_ref` is the Talk message id or the WhatsApp message fingerprint,
--- never text. Pruned by age on the scheduler's cleanup tick
+-- One row per reply the reply classifier read (`rooms.offers`): an answer to a
+-- held draft's notice on Talk or WhatsApp, or to a parked question on Talk,
+-- WhatsApp or SMS (#1333). `message_ref` is the surface's message id, never
+-- text. Pruned by age on the scheduler's cleanup tick
 -- (`[email] draft_reply_decision_retention_days`).
 CREATE TABLE IF NOT EXISTS draft_answer_decisions (
     id INTEGER PRIMARY KEY,
@@ -2071,13 +2071,17 @@ CREATE TABLE IF NOT EXISTS draft_answer_decisions (
     room_token TEXT NOT NULL,
     surface TEXT NOT NULL,
     message_ref TEXT,
-    -- 'classifier'|'failed'|'collision'|'stale'
+    -- 'exact'|'classifier'|'failed'|'ambiguous'|'stale' ('collision' before #1333)
     rung TEXT NOT NULL,
-    -- 'approve'|'discard'|'other'
+    -- 'approve'|'decline'|'other' ('discard' before #1333)
     answer TEXT NOT NULL,
     draft_id INTEGER,
     model TEXT,
-    latency_ms INTEGER
+    latency_ms INTEGER,
+    -- 'draft'|'confirmation'|'both'; NULL when the offer closed first
+    offer_kind TEXT DEFAULT 'draft',
+    -- The parked question answered, when there was one
+    task_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_draft_answer_decisions_created ON draft_answer_decisions(created_at);
 

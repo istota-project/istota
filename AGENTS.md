@@ -123,6 +123,7 @@ src/istota/
 │   ├── scopes.py         # The withheld-scope set every reach seam reads, the ambient-memory rule, and a task's resolved group set → sandbox.md
 │   ├── policy.py         # Per-room host, guest_reply, audience class and readers; who may change a shared room → transport.md
 │   ├── veto.py           # `!<bot> off|on`, the one-time announcement, and the room-notices queue → transport.md
+│   ├── offers.py         # What a reply may answer (a held draft's notice, a parked question) and the one classifier that reads it; the ambiguity listing and the decision rows → transport.md
 │   ├── private_replies.py  # What a shared room has for one member, in their own private room: resolver, delivery, linking, whispers, held posts, guest proposals, My notes → transport.md
 │   ├── lookup.py         # Finding a room a person named, among their own rooms → transport.md
 │   ├── account_removal.py  # A removed account taken out of every room: rosters, handles, host seats; no room or message deleted → transport.md

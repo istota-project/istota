@@ -9828,12 +9828,12 @@ def run_cleanup_checks(config: Config) -> None:
         )
         if gate_rows > 0:
             logger.info(f"Pruned {gate_rows} speech-gate decision row(s)")
-        from istota.mail import draft_answers
-        answer_rows = draft_answers.prune_decisions(
+        from istota.rooms import offers as reply_offers
+        answer_rows = reply_offers.prune_decisions(
             conn, config.email.draft_reply_decision_retention_days,
         )
         if answer_rows > 0:
-            logger.info(f"Pruned {answer_rows} held mail reply decision row(s)")
+            logger.info(f"Pruned {answer_rows} reply decision row(s)")
 
     # 4c. Prune token/cost rows, in a transaction of its own. The block above is
     # one long write transaction and this retention window is 180 days against

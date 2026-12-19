@@ -158,7 +158,6 @@ class TestAnApprove:
     async def test_it_sends_after_the_commit_and_creates_no_task(
         self, config, room, offer, classifier, smtp, sent,
     ):
-        parked = _park(config, room)
         stub = classifier('{"answer": "approve"}')
         before = _task_count(config)
 
@@ -186,7 +185,6 @@ class TestAnApprove:
             {"role": "system", "body": ack,
              "delivery_reference": "whatsapp-draft-answer:alice:draft-answer:M1"},
         ]
-        assert _task_status(config, parked) == "pending_confirmation"
         assert _decisions(config) == [{
             "user_id": "alice", "room_token": room, "surface": "whatsapp",
             "message_ref": "M1", "rung": "classifier", "answer": "approve",
@@ -211,8 +209,7 @@ class TestADiscard:
     async def test_it_discards_in_the_transaction_and_creates_no_task(
         self, config, room, offer, classifier, smtp, sent,
     ):
-        parked = _park(config, room)
-        classifier('{"answer": "discard"}')
+        classifier('{"answer": "decline"}')
         before = _task_count(config)
 
         (result,) = _apply(config, _text("no, don't send it"))
@@ -222,7 +219,6 @@ class TestADiscard:
         assert (result.response_text, result.response_logical_key) == (ack, "draft-answer:M1")
         assert _status(config, offer) == drafts.STATUS_DISCARDED
         assert _task_count(config) == before
-        assert _task_status(config, parked) == "pending_confirmation"
         assert [(r["role"], r["body"]) for r in _room_rows(config, room)[-2:]] == [
             ("user", "no, don't send it"), ("system", ack)]
 
@@ -367,7 +363,7 @@ class TestACollisionWithAParkedQuestion:
 
         (result,) = _apply(config, _text("yes"))
 
-        assert result.disposition == "draft_answer_collision"
+        assert result.disposition == "answer_ambiguous"
         assert result.release_draft_id is None and _task_count(config) == before
         listing = result.response_text
         assert listing.startswith("2 things are waiting for your answer")
@@ -377,4 +373,4 @@ class TestACollisionWithAParkedQuestion:
         await deliver_event_responses(config, [result])
         assert smtp == [] and _status(config, offer) == drafts.STATUS_PENDING
         (decision,) = _decisions(config)
-        assert (decision["rung"], decision["answer"]) == ("collision", "approve")
+        assert (decision["rung"], decision["answer"]) == ("ambiguous", "approve")

@@ -514,6 +514,10 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "web_auth_step_ups", {"method": "TEXT NOT NULL DEFAULT 'email'"})
     # No backfill: NULL is what a row from before the disposition existed is.
     _add_columns(conn, "speech_gate_decisions", {"disposition": "TEXT", "kind": "TEXT"})
+    # #1333: the reply classifier reads parked questions too. Every older row
+    # answered a held draft, which the constant default says.
+    _add_columns(conn, "draft_answer_decisions",
+                 {"offer_kind": "TEXT DEFAULT 'draft'", "task_id": "INTEGER"})
     # ISSUE-655: whether an ack was answered with a reaction. NULL on every
     # older row, which is what "no reaction was tried" is.
     _add_columns(conn, "speech_gate_decisions", {"reacted": "INTEGER"})

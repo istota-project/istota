@@ -299,9 +299,9 @@ class EmailConfig:
     # After a task holds mail in a private Talk room or the private WhatsApp
     # chat, post a notice there with a review link per draft. Off: no notice.
     draft_links: bool = True
-    # The user's first message after a single-draft notice is read by a small
-    # classifier that sees only that message (`mail.draft_answers`). Off:
-    # notices and links stay, and no reply is classified.
+    # A reply to a single-draft notice or a parked question is read by a small
+    # classifier that sees only that message (`rooms.offers`). Off: notices
+    # and links stay, and only exact words answer.
     draft_reply_answers: bool = True
     # A role alias resolved per brain namespace, like `[speech_gate] model`.
     draft_reply_model: str = "classifier"
