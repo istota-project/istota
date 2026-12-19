@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The light and dark switch on the pages before sign-in sits inside the card again on a phone.
+
 ### Fixed
 
 - On a phone, the light and dark switch on the pages before sign-in no longer sits on the corner of the card. It is inside the card's top corner at every width.
