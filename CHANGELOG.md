@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.1] - 2026-12-19
+
 The sign-in page and the other pages you see before signing in are the centred card again, as they were before 0.56.0.
 
 ### Fixed
@@ -3830,7 +3832,8 @@ Breaking changes this release:
 - Hybrid context selection: recent N messages always included, older messages triaged by Haiku/Sonnet.
 - Native `imap-tools` + `smtplib` email backend with RFC 5322 References-header threading (replacing the pre-fork himalaya CLI).
 
-[Unreleased]: https://github.com/istota-project/istota/compare/v0.56.0...main
+[Unreleased]: https://github.com/istota-project/istota/compare/v0.56.1...main
+[0.56.1]: https://github.com/istota-project/istota/releases/tag/v0.56.1
 [0.56.0]: https://github.com/istota-project/istota/releases/tag/v0.56.0
 [0.55.0]: https://github.com/istota-project/istota/releases/tag/v0.55.0
 [0.54.0]: https://github.com/istota-project/istota/releases/tag/v0.54.0
