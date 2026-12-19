@@ -105,9 +105,8 @@
 {/snippet}
 
 <div class="public-stage" class:sheet>
-  <div class="public-theme">{@render themeSwitch()}</div>
-
   <main class="public-card" class:wide>
+    <div class="public-theme">{@render themeSwitch()}</div>
     <header class="public-card-head">
       {@render markImage(72)}
       <p class="public-card-name">{botName}</p>
@@ -153,7 +152,6 @@
      justify-content, so a card taller than the window starts at the top and
      scrolls instead of being cut off above it. */
   .public-stage {
-    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -170,10 +168,12 @@
     );
   }
 
+  /* In the card's own corner rather than the window's: on a phone the card
+     is nearly the window's width and its corner is where the window's is. */
   .public-theme {
     position: absolute;
-    top: max(var(--space-3), var(--safe-top));
-    right: max(var(--space-3), var(--safe-right));
+    top: var(--space-2);
+    right: var(--space-2);
   }
 
   .public-stage > * {
@@ -188,6 +188,7 @@
   }
 
   .public-card {
+    position: relative;
     box-sizing: border-box;
     width: 100%;
     max-width: var(--public-card-max);
