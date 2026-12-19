@@ -1124,6 +1124,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     email_addresses TEXT NOT NULL DEFAULT '[]',          -- JSON array
     sms_phone_number TEXT NOT NULL DEFAULT '',            -- unique operator-bound E.164 identity; empty means unbound
     timezone TEXT NOT NULL DEFAULT 'UTC',
+    language TEXT NOT NULL DEFAULT '',                   -- BCP 47 tag istota's own messages use, normalized by i18n.languages; '' = never chosen (English)
     log_channel TEXT NOT NULL DEFAULT '',                -- Talk room token
     alerts_channel TEXT NOT NULL DEFAULT '',             -- Talk room token
     max_foreground_workers INTEGER NOT NULL DEFAULT 0,   -- 0 = use global default

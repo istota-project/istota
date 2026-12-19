@@ -20,7 +20,7 @@ from istota.sandbox.user_scope import is_scopable_user_id
 
 
 PROFILE_FIELDS = {
-    "display_name": str, "timezone": str, "log_channel": str, "alerts_channel": str,
+    "display_name": str, "timezone": str, "language": str, "log_channel": str, "alerts_channel": str,
     "email_addresses": list, "trusted_email_senders": list, "quiet_email_senders": list,
     "disabled_skills": list, "disabled_modules": list, "routing": dict,
     "default_destination": str, "default_room": str, "outbound_approval": str,

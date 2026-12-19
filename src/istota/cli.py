@@ -2063,6 +2063,9 @@ def user_ensure_updates(args):
         updates["display_name"] = args.display_name
     if args.tz is not None:
         updates["timezone"] = args.tz
+    language = getattr(args, "language", None)
+    if language is not None:
+        updates["language"] = language
     if args.email is not None:
         updates["email_addresses"] = list(args.email)
     sms_number = getattr(args, "sms_number", None)
@@ -5285,6 +5288,10 @@ def add_user_ensure_arguments(user_ensure_parser):
     )
     user_ensure_parser.add_argument("--display-name", help="Display name shown in prompts")
     user_ensure_parser.add_argument("--tz", "--timezone", dest="tz", help="IANA timezone (e.g. America/Los_Angeles)")
+    user_ensure_parser.add_argument(
+        "--language",
+        help="Language of istota's own messages, a BCP 47 tag (e.g. pl, pt-BR); '' for English",
+    )
     user_ensure_parser.add_argument(
         "--email", action="append", help="User email address (repeatable; replaces existing list when passed)"
     )

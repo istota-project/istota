@@ -19470,6 +19470,8 @@ async def settings_delete_secret(
 _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "display_name":           {"type": "str"},
     "timezone":               {"type": "str"},
+    # A tag the operator lists under `[i18n] languages`, or '' for English.
+    "language":               {"type": "language"},
     # `talk_channel`, not `str`: both are delivery targets the runtime config
     # reads straight out of the row, so an unchecked write here is a standing
     # post into any conversation whose token the caller has seen (ISSUE-475).
@@ -20094,6 +20096,19 @@ def coerce_profile_field(
         if isinstance(value, str) and not spec.get("strict", False):
             return value.lower() in ("1", "true", "yes", "on")
         raise ValueError(f"{field} must be boolean")
+    if t == "language":
+        from istota.i18n import languages
+        offered = languages.allowed(_config) if _config else (languages.ENGLISH,)
+        refusal = f"{field} must be one of: {', '.join(offered)}"
+        try:
+            tag = languages.normalize(value)
+        except ValueError:
+            raise ValueError(refusal) from None
+        # A tag the operator stopped listing stays in the row and reads as
+        # English; resubmitting it unchanged is not a new choice.
+        if tag and tag not in offered and tag != (stored or ""):
+            raise ValueError(refusal)
+        return tag
     if t == "enum":
         # Rejected rather than folded onto the default: a value the code does
         # not recognize is stored as-is and read back as the default, so the
@@ -20198,6 +20213,7 @@ def _relay_delivery_options(user_id: str) -> list[dict]:
 async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
     """Return the current user's profile fields (no plaintext secrets)."""
     from istota import user_profiles
+    from istota.i18n import languages as i18n_languages
     from istota.mail.outbound_policy import (
         VALID_POLICIES, below_floor, install_default, resolve_policy,
     )
@@ -20226,6 +20242,9 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "user_id": profile.user_id,
         "display_name": profile.display_name,
         "timezone": profile.timezone,
+        "language": profile.language,
+        # Empty when `[i18n]` is off, which hides the field.
+        "language_options": i18n_languages.options(_config),
         "email_addresses": profile.email_addresses,
         "trusted_email_senders": profile.trusted_email_senders,
         "quiet_email_senders": profile.quiet_email_senders,

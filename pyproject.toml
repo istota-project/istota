@@ -40,6 +40,10 @@ dependencies = [
     # layout path (`money/core/conversion/xlsx.py`) in the web process and the
     # daemon alike. Pure Python, one pure-Python dependency.
     "openpyxl>=3.1",
+    # A user's language: tag parsing, language names in their own language,
+    # and the dates on translated messages (`istota.i18n`). Pure Python with
+    # its CLDR data inside, no dependencies.
+    "babel>=2.14",
 ]
 
 [project.optional-dependencies]

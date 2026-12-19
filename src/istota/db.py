@@ -901,6 +901,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         "relay_delivery": "TEXT NOT NULL DEFAULT ''",
         # How events on Istota's own calendar reach this user: invite | feed.
         "calendar_delivery": "TEXT NOT NULL DEFAULT 'invite'",
+        # The language istota's own messages use, a normalized BCP 47 tag. ''
+        # for existing rows: English, as every user had before.
+        "language": "TEXT NOT NULL DEFAULT ''",
         # Folder below My files that quick notes are written to. NULL is unset,
         # and a create then answers `notes_folder_unset`.
         "quick_notes_folder": "TEXT",

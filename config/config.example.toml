@@ -1535,6 +1535,24 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # ttl_seconds = 900               # how long a link works (60 to 3600)
 
 # ============================================================================
+# Languages
+# ============================================================================
+# A user picks the language of istota's own messages in Settings (held-mail
+# notices, the review pages). Replies from the model follow the language the
+# user writes in. A model translates the English messages in the background,
+# once per language some user has chosen; until a translation is stored the
+# message goes out in English.
+# [i18n]
+# enabled = true
+# languages = ["en", "cs", "de", "es", "fr", "it", "nl", "pl", "pt", "sv", "uk"]
+#                                 # what a user may choose; "en" is always offered
+# model = "general"               # translates the messages; role alias or model ref
+# check_model = "classifier"      # checks safety messages by translating them back
+# timeout_seconds = 120
+# batch_size = 20                 # messages per call, 1 to 50
+# max_strings_per_hour = 500      # 0 stops new translation
+
+# ============================================================================
 # Servarr skill: Sonarr, Radarr, Lidarr and Prowlarr (docs/features/servarr.md)
 # ============================================================================
 # One install-wide connection per app. Admins get every verb; users listed in

@@ -80,6 +80,7 @@ _PLAN_NAMED = 5
 PLAN_FIELDS = {
     "display_name": "display name",
     "timezone": "timezone",
+    "language": "language",
     "timezone_follow_location": "travel timezone setting",
     "email_addresses": "email addresses",
     "sms_phone_number": "SMS number",
