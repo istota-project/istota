@@ -36,7 +36,7 @@ For a cloud VM, `host/cloud-init.yaml` does the same as user data, as it is: it 
 
 ### Checking the release key
 
-The key's fingerprint is `SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88`. To compare it with the key the machine verifies against:
+The key's fingerprint is `SHA256:BPosfrLKE7yrPzeoXFauxldJI2RaPWHYM174UzOBPng`. To compare it with the key the machine verifies against:
 
 ```bash
 awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -

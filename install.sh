@@ -80,11 +80,11 @@ RELEASE_TAG="${ISTOTA_RELEASE_TAG:-}"
 SIGNING_KEY="${RELEASE_SIGNING_KEY:-}"
 # host/release-signing-key.pub, which is authoritative; tests/test_host_units.py
 # holds this copy equal to it.
-DEFAULT_SIGNING_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8wnX7YSjgMETMV8EOf/hQ6J5HpZsw9WfY/r0Glfq4z istota-releases'
+DEFAULT_SIGNING_KEY='ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCgNzGBKCwSlLWoIOzcbt9Dt3gg4O2Gz1YJVfSgMBsCzDY/jNqgo96qDoucG1wDLBscCFtrARcUijCHFVfuemQHBylQqcrQBrp8vm5mqVsjAMMzx8iw5W00pQgE/9+AfSyw9xmo6pud5AAGAIBSf6yukc4I8TQk97OezAf4OD+//dOa3U5b0J2NpGz1ouQmYm4rEV9onT3hswiS46H66OyJ45EXtQv8DjTE1uFWq1PDHVxQvea+teauQoEaeSZJTQIk2XRbvpkLYQo/R+TDZAUzj7zMsJKpV+4QIV7MtoyahBqC9hUSsxyyEgMB9jeXy8bjE2AyBK9BhZhTklmBaXtWA9PH7HWCLu4SAw11kGT/xTyDaXz9R/IOrFokSz3W7qb8C7TT7fl9pZDSPtf89hOxayNWDffrYWnfbHTcpjZs3YOvAoujciYaMjeVgP+91AlvKVduXGqeIY2UofwPUQoRoyaPF1xmVAwM642lt4oGsEEecz+Jc0RSTPsFTazkTlYpY5eapCsH3POAXeEj3ia+/lrWsM23KHhFR2IjL5YlZrnqJxBJRWgbCHtJYkLgtYF4lH0E+x8/grFJanky8mhPqFP0wkG9CVrGNh4ZaYqi2owafyqpll3R8l5PH6khPOw1Md4TvpePsCsCcOWujfXuG39Oza0Tkxld9fTbmp1q3w== istota-releases'
 # The fingerprints of the keys host/release-keys/ rotated away from, in
 # sequence order, space-separated: a host recording one of them reaches
 # DEFAULT_SIGNING_KEY by following the records.
-SUPERSEDED_SIGNING_KEYS=''
+SUPERSEDED_SIGNING_KEYS='SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88'
 
 STACK=/srv/app/istota
 SRC="${STACK}/src"

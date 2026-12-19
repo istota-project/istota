@@ -2992,8 +2992,8 @@ class TestTheFirstBootFollowsARotation:
 
 
 RELEASE_KEY_FILE = HOST / "release-signing-key.pub"
-RELEASE_KEY_FINGERPRINT = "SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88"
-# The key v0.44.0 to v0.54.0 were signed with: host/release-keys/ starts here.
+RELEASE_KEY_FINGERPRINT = "SHA256:BPosfrLKE7yrPzeoXFauxldJI2RaPWHYM174UzOBPng"
+# The key v0.44.0 to v0.55.0 were signed with: host/release-keys/ starts here.
 FIRST_RELEASE_KEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8wnX7YSjgMETMV8EOf/hQ6J5HpZsw9WfY/r0Glfq4z istota-releases"
 )
@@ -3031,7 +3031,7 @@ class TestTheProjectReleaseKey:
         text = RELEASE_KEY_FILE.read_text()
         assert text.endswith("\n") and text.count("\n") == 1
         kind, blob, comment = _release_key().split(" ")
-        # ed25519 signed v0.44.0 to v0.54.0; RSA-4096 is the interim key after.
+        # ed25519 signed v0.44.0 to v0.55.0; RSA-4096 is the interim key after.
         assert kind in ("ssh-ed25519", "ssh-rsa")
         # Not the key file's own comment, an address the private-data scan reads.
         assert comment == "istota-releases"
