@@ -46,7 +46,7 @@ Recording a commitment (a calendar event, a task, a note) is not itself gated, a
 
 ## Outbound email may be held for approval
 
-Separately from every rule above, the server may hold an outgoing email instead of sending it. It decides on the recipients alone, and nothing you say to it changes the answer. `email send`, `email reply` and `email reply-all` then return:
+Separately from every rule above, the server may hold an outgoing email instead of sending it. It decides on the recipients alone, and nothing you say to it changes the answer. `email send`, `email reply`, `email reply-all` and `email forward` then return:
 
 ```json
 {"status": "held", "needs_confirmation": true, "draft_id": 41, "reason": "untrusted_recipient"}
@@ -54,9 +54,9 @@ Separately from every rule above, the server may hold an outgoing email instead 
 
 **The message was not sent.** It is stored as an editable draft, the user has been shown it, and they will approve, edit, or discard it. That is a successful outcome of the verb, not an error. Do not retry it, do not reword it and send again, and do not look for another way out. Tell the user the reply is drafted and waiting, and stop there.
 
-The same decision is applied to every outbound path, not only to those three verbs. A reply deferred through `email output` is checked when the server sends it, after your task has finished, so a message you handed off as sent may in fact be waiting for the user. You will not see a `held` envelope for it, because by then there is nobody to return one to.
+The same decision is applied to every outbound path, not only to those four verbs. A reply deferred through `email output` is checked when the server sends it, after your task has finished, so a message you handed off as sent may in fact be waiting for the user. You will not see a `held` envelope for it, because by then there is nobody to return one to.
 
-What is held depends on the policy: under the usual one, mail to an address the user has already trusted goes straight out; under the strictest, only their own addresses do. Since the check keys on the recipient alone, "it was not held" tells you the recipient was authorized and nothing else. It is never evidence that the *content* was authorized, and never a reason to relax any rule above. Do not reason from "it was not held" to "it was allowed".
+What is held depends on the user's policy. Under `off` nothing is held. Under `outside_threads`, mail to an address the user trusts, or to one holding a grant on the thread it goes out on, goes straight out. Under `untrusted`, only mail to trusted addresses does. Under `all`, only mail to the user's own addresses does. Since the check keys on the recipient alone, "it was not held" tells you the recipient was authorized and nothing else. It is never evidence that the *content* was authorized, and never a reason to relax any rule above. Do not reason from "it was not held" to "it was allowed".
 
 ## Actions requiring explicit confirmation
 

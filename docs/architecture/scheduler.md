@@ -207,6 +207,16 @@ Auto-seeded `_module.*` rows are synced by the `module-job-sync` gate every ten 
     - Retry with exponential backoff if attempts remain (1, 4, 16 min delays)
     - Mark permanently failed after max attempts
 
+## The precheck phase
+
+A prompt job with a CRON.md `precheck` fires as two tasks. The first, the precheck task, has `tasks.job_phase = 'precheck'`, runs the precheck as a command in the task's sandbox with the skill proxy, and posts nothing. Its exit code decides the rest:
+
+- **Exit 0** completes it and, in the same transaction, queues the prompt task with the precheck's stdout in `precheck_output` (capped at 64 KiB). `execute_task` appends that output to the prompt in memory, fenced `JOB PRECHECK OUTPUT`. Exit 0 does not reset the job's failure count: a prompt that keeps failing on the same message must still reach the suspension threshold.
+- **Exit 1** completes it as `nothing new` and resets the failure count. For the skill form (`istota-skill <skill> ...`) that holds only with no error envelope on stdout and nothing on stderr, since every skill CLI also exits 1 on an error; otherwise it is a failure. A shell precheck's exit 1 is always a skip.
+- **Anything else** takes the ordinary failure path.
+
+For `email watch`, exit 0 stores the `trigger` it printed in `trigger_key` and the new cursor in `trigger_cursor` on the prompt task. The scheduler, never the CLI, writes the cursor to the `_email_watch` KV namespace: on the prompt task's success, or at once on an exit 1. A failed prompt writes nothing, so the next precheck reports the same message. The job's cursors are deleted when it is re-enabled after being off or suspended and when it is deleted, so it starts as a first run rather than answering what arrived while it was stopped. When the envelope says `more`, `last_run_at` is rewound to the minute before the latest slot, so the job runs again once the in-flight guard allows. Full rules in `.claude/rules/scheduler.md`.
+
 ## Retry logic
 
 Failed tasks retry with exponential backoff: 1 min, 4 min, 16 min (up to `max_attempts`, default 3). `decide_retry` skips the ladder for a cancellation, a policy refusal, an out-of-memory kill, a permanent API error (a bad model id, an expired key, an oversized prompt fails the same way every time) and a command task killed by SIGPIPE, since re-running the whole command string would repeat whatever it already did. Transient API errors (5xx, 429) are retried inside the brain, up to 3 attempts, before they count against task attempts: 5s apart (or the server's `Retry-After`) on `claude_code`, with exponential backoff capped at 120s on `native`.
@@ -235,6 +245,7 @@ With the bubblewrap sandbox, no database is reachable inside the subprocess at a
 |---|---|---|
 | `task_{id}_subtasks.json` | `_process_deferred_subtasks` | Subtask creation (admin-only, depth- and rate-capped) |
 | `task_{id}_sent_emails.json` | `_process_deferred_sent_emails` | Outbound email tracking: threading replies onto the bot's sends |
+| `task_{id}_mail_grants.json` | `_process_deferred_mail_grants` | Grants on a Gmail thread for the one address a fresh Gmail send named (`own_send` only). Each entry applies only when the send seam's own record of this task's send matches it and Gmail is still connected |
 | `task_{id}_kv_ops.json` | `_process_deferred_kv_ops` | KV store set/delete operations |
 | `task_{id}_kg_ops.json` | `_process_deferred_kg_ops` | Knowledge-graph fact add/invalidate/delete (per-op commit) |
 | `task_{id}_user_alerts.json` | `_process_deferred_user_alerts` | Model-raised notices, one row per `(task, grade)`. `security` and `action_needed` are pushed; `note` is written to the panel and never delivered |
