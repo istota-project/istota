@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-19 (Mimic octopus)
+
 You can answer a held email or a waiting question in your own words, in any language, from Talk, WhatsApp or SMS, and Istota's system messages can be in your language too. Money has one transaction store: Fidelity, Monarch and any bank's statement go through the same rules and Review and book into every ledger that takes them, with categories, tags and rules the assistant can manage for you. Each user picks their own mail approval level, including one that lets Istota reply on threads you are part of. Gmail is an email account, and a scheduled job can check for new mail before it pays for a model run, then answer a stranger without your memory or files.
 
 The native brain on Anthropic now uses the Messages API, so prompts are cached and your effort setting is used, and a new `classifier` model role moves every cheap classifier call with one setting. Assignments are harder to finish by accident, every page before sign-in is part of the web app, and the markets briefing follows the NYSE session wherever you read it. This release is signed by a new RSA-4096 release key. It has 319 commits, against 269 in 0.55.0 and 183 in 0.54.0; most of the rest fix the ledger pages, Monarch's move into the store and the phone layout, and close three ways the Google Workspace skill could reach Gmail around the approval check.
@@ -3821,7 +3823,8 @@ Breaking changes this release:
 - Hybrid context selection: recent N messages always included, older messages triaged by Haiku/Sonnet.
 - Native `imap-tools` + `smtplib` email backend with RFC 5322 References-header threading (replacing the pre-fork himalaya CLI).
 
-[Unreleased]: https://github.com/istota-project/istota/compare/v0.55.0...main
+[Unreleased]: https://github.com/istota-project/istota/compare/v0.56.0...main
+[0.56.0]: https://github.com/istota-project/istota/releases/tag/v0.56.0
 [0.55.0]: https://github.com/istota-project/istota/releases/tag/v0.55.0
 [0.54.0]: https://github.com/istota-project/istota/releases/tag/v0.54.0
 [0.53.0]: https://github.com/istota-project/istota/releases/tag/v0.53.0
