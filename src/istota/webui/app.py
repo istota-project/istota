@@ -1315,6 +1315,47 @@ def _secret_link_account_refusal(conn, user_id: str, *, vault: bool = True) -> b
     return vault and bool(_web_vault_refusal(user_id))
 
 
+# What a signed-out answer carries when it knows no live user behind the link.
+_NO_PAGE_LANGUAGE = {"lang": "en"}
+
+
+def _page_language(conn, user_id: str, intent: str) -> dict:
+    """``lang`` and ``strings`` for a signed-out answer about ``user_id``'s ``intent`` link.
+
+    ``strings`` are the page's templates (`registry.page_ids`), translated where
+    a current row exists, unformatted: the page fills its own values. English
+    with no strings when the account can no longer use the link or the page is
+    not translated yet, so ``lang`` never names a language the page is not in.
+    Never raises.
+    """
+    from istota.i18n import registry, render
+    from istota.i18n.languages import language_for
+
+    ids = registry.page_ids(intent)
+    if not ids:
+        return dict(_NO_PAGE_LANGUAGE)
+    try:
+        if _secret_link_account_refusal(conn, user_id, vault=False):
+            return dict(_NO_PAGE_LANGUAGE)
+        lang = language_for(conn, _config, user_id)
+        return {"lang": lang, "strings": render.strings_for(conn, lang, ids)}
+    except Exception as exc:
+        logger.warning("secret link page language could not be read: %s", type(exc).__name__)
+        return dict(_NO_PAGE_LANGUAGE)
+
+
+def _page_language_for(user_id: str, intent: str) -> dict:
+    """`_page_language` on a connection of its own."""
+    from istota import db
+
+    try:
+        with db.get_db(_config.db_path) as conn:
+            return _page_language(conn, user_id, intent)
+    except Exception as exc:
+        logger.warning("secret link page language could not be read: %s", type(exc).__name__)
+        return dict(_NO_PAGE_LANGUAGE)
+
+
 def _secret_link_view(token: object) -> dict | None:
     """What the page shows for a live ``credential`` link, or None. Writes nothing.
 
@@ -1382,7 +1423,9 @@ def _draft_link_view(link) -> dict | None:
     or the draft is gone, unreadable or another user's. A draft no longer
     pending is a view with ``pending`` False, so the page can say so. An HTML
     draft also carries its readable text (the text part it would be sent
-    with) and every address its HTML loads or links to.
+    with) and every address its HTML loads or links to. ``page`` is the link
+    user's language and the page's strings (`_page_language`), and
+    ``expires`` is said in that language.
     """
     from istota import db
     from istota.mail import drafts as outbound_drafts
@@ -1398,6 +1441,7 @@ def _draft_link_view(link) -> dict | None:
         except outbound_drafts.DraftCorrupt:
             logger.warning("secret_link id=%s draft_review: the draft could not be read", link.id)
             return None
+        page = _page_language(conn, link.user_id, "draft_review")
     if draft is None or draft.user_id != link.user_id:
         return None
     urls, urls_complete = scan_linked_urls(draft.body) if draft.html else ([], True)
@@ -1419,7 +1463,9 @@ def _draft_link_view(link) -> dict | None:
         "attachments": [PurePosixPath(path).name for path in draft.attachments],
         "digest": review_digest(draft),
         "expires": secret_links.local_clock(
-            _config, link.user_id, secret_links.expiry(link.expires_at), with_date=True),
+            _config, link.user_id, secret_links.expiry(link.expires_at), with_date=True,
+            language=page["lang"]),
+        "page": page,
     }
 
 
@@ -1769,15 +1815,20 @@ def _draft_link_unsent(link_id: int, draft_id: int) -> None:
                        link_id, type(exc).__name__)
 
 
-async def _draft_review_release(link, token: str, action: str, digest: str) -> JSONResponse:
+async def _draft_review_release(link, token: str, action: str, digest: str,
+                                page: dict) -> JSONResponse:
     """Discard the draft, or spend the link and release it; the answer as a state.
 
     The release runs after the spend has committed and outside its
     transaction, since `drafts.release` commits a claim of its own before
     SMTP. The link stays spent whatever the release does, so the page never
-    retries a send whose outcome is unknown. Every answer is a fixed state.
+    retries a send whose outcome is unknown. Every answer is a fixed state,
+    with ``page`` (`_page_language`) on all but ``dead``.
     """
     from istota.mail import drafts as outbound_drafts
+
+    def _answer(state: str, status: int = 200) -> JSONResponse:
+        return _public_answer(state, status, **page)
 
     link_id, draft_id = link.id, link.params["draft_id"]
     try:
@@ -1786,39 +1837,39 @@ async def _draft_review_release(link, token: str, action: str, digest: str) -> J
         outcome = {"result": "resolved", "link": link}
     except Exception as exc:
         logger.error("secret_link id=%s draft_review: answer failed: %s", link_id, type(exc).__name__)
-        return _public_answer("error", 500)
+        return _answer("error", 500)
     result = outcome["result"]
     if result in ("invalid", "refused"):
         if result == "refused":
             logger.info("secret_link id=%s draft_review: refused, the account changed since issue", link_id)
-        return _public_answer("dead", 404)
+        return _public_answer("dead", 404, **_NO_PAGE_LANGUAGE)
     if result == "resolved":
-        return _public_answer("resolved", 409)
+        return _answer("resolved", 409)
     if result == "changed":
-        return _public_answer("changed", 409)
+        return _answer("changed", 409)
     if result == "discarded":
         logger.info("secret_link id=%s draft_review draft=%s: discarded", link_id, draft_id)
-        return _public_answer("discarded")
+        return _answer("discarded")
     try:
         await asyncio.to_thread(outbound_drafts.release, _config, draft_id, by="link", expect_digest=digest)
     except outbound_drafts.DraftChanged:
         # Edited between the spend and the release's claim.
         await asyncio.to_thread(_draft_link_unsent, link_id, draft_id)
         logger.info("secret_link id=%s draft_review draft=%s: changed before the send", link_id, draft_id)
-        return _public_answer("changed_while_sending", 409)
+        return _answer("changed_while_sending", 409)
     except outbound_drafts.DraftSentButUnrecorded:
         # Before DraftError, which it subclasses: the mail went out.
         logger.error("secret_link id=%s draft_review draft=%s: sent but unrecorded", link_id, draft_id)
-        return _public_answer("sent_unrecorded", 500)
+        return _answer("sent_unrecorded", 500)
     except (outbound_drafts.DraftNotPending, outbound_drafts.DraftNotFound):
-        return _public_answer("resolved", 409)
+        return _answer("resolved", 409)
     except Exception as exc:
         logger.warning("secret_link id=%s draft_review draft=%s: release failed: %s",
                        link_id, draft_id, type(exc).__name__)
         await asyncio.to_thread(_draft_link_unsent, link_id, draft_id)
-        return _public_answer("send_failed", 409 if isinstance(exc, outbound_drafts.DraftError) else 502)
+        return _answer("send_failed", 409 if isinstance(exc, outbound_drafts.DraftError) else 502)
     logger.info("secret_link id=%s draft_review draft=%s: sent", link_id, draft_id)
-    return _public_answer("sent")
+    return _answer("sent")
 
 
 def _peek_secret_link(token: object):
@@ -1987,7 +2038,10 @@ async def draft_review_view(request: Request):
     ``dead`` (404) for an unknown, expired, used or superseded link, an account
     changed since issue, or a draft gone, unreadable or another user's, so a
     guess learns nothing; ``other_account`` (403) for a session of another
-    user; ``resolved`` for a draft no longer pending; else ``pending``.
+    user; ``resolved`` for a draft no longer pending; else ``pending``. Every
+    answer but ``dead`` carries the link user's ``lang`` and the page's
+    ``strings`` (`_page_language`), and ``expires`` is in that language;
+    ``dead`` carries ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:
@@ -1996,13 +2050,14 @@ async def draft_review_view(request: Request):
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         view = None
     if view is None:
-        return await _public_view_answer(request, "dead", 404)
+        return await _public_view_answer(request, "dead", 404, **_NO_PAGE_LANGUAGE)
+    page = view["page"]
     if (await _secret_link_signed_in_as(request)) not in (None, view["link"].user_id):
-        return await _public_view_answer(request, "other_account", 403)
+        return await _public_view_answer(request, "other_account", 403, **page)
     if not view["pending"]:
-        return await _public_view_answer(request, "resolved")
+        return await _public_view_answer(request, "resolved", **page)
     return await _public_view_answer(
-        request, "pending", draft=_draft_review_payload(view), expires=view["expires"])
+        request, "pending", draft=_draft_review_payload(view), expires=view["expires"], **page)
 
 
 @public_router.post("/draft-review")
@@ -2012,26 +2067,29 @@ async def draft_review_answer(request: Request):
     The origin, the CSRF token and the JSON body are `_read_public_json`'s.
     The spend, the checks before it and the release are `_answer_draft_link`
     and `_draft_review_release`, so an answer is one state, never exception text.
+    Language as the GET's: ``lang`` and ``strings`` where the link names a live
+    user, ``lang: "en"`` alone otherwise.
     """
     from istota.webui import secret_links
 
     try:
         body = await _read_public_json(request, _DRAFT_REVIEW_FIELDS)
     except public_api.Refusal as refusal:
-        return _public_answer(refusal.state, refusal.status)
+        return _public_answer(refusal.state, refusal.status, **_NO_PAGE_LANGUAGE)
     token, action, digest = body["token"], body["action"], body["digest"]
     if action not in ("send", "discard"):
-        return _public_answer("invalid_request", 400)
+        return _public_answer("invalid_request", 400, **_NO_PAGE_LANGUAGE)
     try:
         link = await asyncio.to_thread(secret_links.peek, _config.db_path, token)
     except Exception as exc:
         logger.warning("secret_link lookup failed: %s", type(exc).__name__)
         link = None
     if link is None or link.intent != "draft_review":
-        return _public_answer("dead", 404)
+        return _public_answer("dead", 404, **_NO_PAGE_LANGUAGE)
+    page = await asyncio.to_thread(_page_language_for, link.user_id, "draft_review")
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
-        return _public_answer("other_account", 403)
-    return await _draft_review_release(link, token, action, digest)
+        return _public_answer("other_account", 403, **page)
+    return await _draft_review_release(link, token, action, digest, page)
 
 
 @public_router.get("/secret-link")
@@ -2039,12 +2097,15 @@ async def secret_link_lookup(request: Request):
     """Which page a secret link's address shows: ``live`` with its ``intent``, else ``dead`` (404).
 
     Writes nothing. Only the intents the signed-out page renders are named;
-    each has its own view, which makes every other check.
+    each has its own view, which makes every other check. ``live`` carries the
+    link user's ``lang`` and the intent page's ``strings`` where that page is
+    translated (`_page_language`); anything else carries ``lang: "en"`` alone.
     """
     link = await asyncio.to_thread(_peek_secret_link, request.query_params.get("token", ""))
     if link is None or link.intent not in _SECRET_LINK_PAGE_INTENTS:
-        return await _public_view_answer(request, "dead", 404)
-    return await _public_view_answer(request, "live", intent=link.intent)
+        return await _public_view_answer(request, "dead", 404, **_NO_PAGE_LANGUAGE)
+    page = await asyncio.to_thread(_page_language_for, link.user_id, link.intent)
+    return await _public_view_answer(request, "live", intent=link.intent, **page)
 
 
 def _credential_link_payload(view: dict) -> dict:

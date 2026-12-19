@@ -43,6 +43,21 @@ DRAFT = {
 }
 
 
+
+# Some of the review page's strings: enough to tell a translated page from an
+# English one, while the rest read as English as an untranslated row would.
+PAGE = {
+    "page.draft_review.pending_heading": "E-mail czekający na Twoją zgodę",
+    "page.draft_review.held_because": "Wstrzymany, ponieważ {reason}.",
+    "page.draft_review.expires": "Ten link działa raz, do {expires}.",
+    "page.draft_card.subject": "Temat",
+    "page.draft_card.send": "Wyślij",
+    "page.draft_card.discard": "Odrzuć",
+    "page.hold_reason.untrusted_recipient": "odbiorcy nie ma na Twojej liście zaufanych",
+    "page.public.dark_mode": "Przełącz na tryb ciemny",
+}
+
+
 def seed(conn, translations: dict[str, str] = DRAFT) -> None:
     """Store each translation as a current ``ok`` row for ``pl``."""
     for template_id, text in translations.items():

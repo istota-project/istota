@@ -135,7 +135,382 @@ _TEMPLATES: tuple[Template, ...] = (
         safety=True,
         protected=("!drafts send",),
     ),
+    # The signed-out review page a held-draft link opens (`DraftReviewLink.svelte`),
+    # the card it draws the draft with (`DraftCard.svelte`), the hold reason
+    # (`holdReason.ts`) and the page frame (`PublicPage.svelte`). The page keeps
+    # each English as a literal beside its id; `tests/test_i18n_page_strings.py`
+    # holds the two equal.
+    Template(
+        id="page.draft_review.pending_heading",
+        english="An email waiting for your approval",
+        note="Heading of a web page showing one outgoing email that waits for the reader to send or discard it.",
+    ),
+    Template(
+        id="page.draft_review.held_because",
+        english="Held because {reason}.",
+        note="Line under that heading. {reason} is the end of the sentence, such as 'a recipient is not on your trusted list'.",
+    ),
+    Template(
+        id="page.draft_review.expires",
+        english="This link works once, until {expires}.",
+        note="Under the email on that page. {expires} is a day and time.",
+    ),
+    Template(
+        id="page.draft_review.still_waiting",
+        english="It is still waiting for your approval in !drafts and the notification bell.",
+        note="Tells the reader where the email can still be answered: the !drafts command and the notification bell.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.resolved_heading",
+        english="This email isn’t waiting any more",
+        note="Page heading when the email was already sent or discarded.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.resolved_answered",
+        english="It is being sent, or was answered somewhere else. Nothing more was done here.",
+        note="Under that heading, after the reader pressed Send or Discard.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.resolved_body",
+        english="It was already sent or discarded. There is nothing more to do here.",
+        note="Under that heading, when the page was opened.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.dead_heading",
+        english="This link can’t be used",
+        note="Page heading when the review link was already used or has expired.",
+    ),
+    Template(
+        id="page.draft_review.dead_body",
+        english="It was already used, or it has expired.",
+        note="Under that heading.",
+    ),
+    Template(
+        id="page.draft_review.dead_after",
+        english=("If the email is still waiting, answer it from the notification bell, "
+                 "its card in web chat, or with !drafts."),
+        note="Second line under that heading: the other places the email can be answered.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.other_account_heading",
+        english="This link belongs to another account",
+        note="Page heading when the reader is signed in as a different user than the link was made for.",
+    ),
+    Template(
+        id="page.draft_review.other_account_body",
+        english="Sign out first, or open the link where you are not signed in.",
+        note="Under that heading.",
+    ),
+    Template(
+        id="page.draft_review.changed_heading",
+        english="This email changed",
+        note="Page heading when the email was edited after the page showed it.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.changed_body",
+        english="It was edited after this page loaded, so nothing was sent or discarded.",
+        note="Under that heading.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.changed_while_sending_body",
+        english="It was edited while it was being sent, so nothing was sent. This link is used up.",
+        note="Under that heading, when the edit landed during the send.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.sent_heading",
+        english="Email sent",
+        note="Page heading after the reader sent the email.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.sent_body",
+        english="Sent {email} to {recipients}.",
+        note=("Under that heading. {email} is the email's subject in quotes, or the words "
+              "'the email'; {recipients} are addresses, or the words 'no one'."),
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.discarded_heading",
+        english="Email discarded",
+        note="Page heading after the reader discarded the email.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.discarded_body",
+        english="Discarded {email}. Nothing was sent to {recipients}.",
+        note=("Under that heading. {email} is the email's subject in quotes, or the words "
+              "'the email'; {recipients} are addresses, or the words 'no one'."),
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.email_named",
+        english="“{subject}”",
+        note="An email named by its subject, in quotation marks; use this language's quotation marks.",
+    ),
+    Template(
+        id="page.draft_review.email_unnamed",
+        english="the email",
+        note="An email that has no subject, as the object of 'Sent … to …' and 'Discarded …'.",
+    ),
+    Template(
+        id="page.draft_review.no_one",
+        english="no one",
+        note="In place of the addresses of an email that has none, after 'to'.",
+    ),
+    Template(
+        id="page.draft_review.close_page",
+        english="You can close this page.",
+        note="Last line after the email was sent or discarded.",
+    ),
+    Template(
+        id="page.draft_review.send_failed_heading",
+        english="This email couldn’t be sent",
+        note="Page heading when sending failed.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.send_failed_body",
+        english="Nothing was sent, and this link is used up.",
+        note="Under that heading.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.sent_unrecorded_heading",
+        english="Sent, but not recorded",
+        note="Page heading when the email went out but could not be recorded.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.sent_unrecorded_body",
+        english="The email went out, but recording it failed. Do not send it again.",
+        note="Under that heading. The email must not be sent a second time.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.interrupted_heading",
+        english="This page was interrupted",
+        note="Page heading when the page's session lapsed or the request was refused before anything happened.",
+    ),
+    Template(
+        id="page.draft_review.interrupted_body",
+        english="Nothing was sent or discarded. Read the email again and answer from there.",
+        note="Under that heading.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.unreachable_heading",
+        english="Couldn’t reach {bot_name}",
+        note="Page heading when the server did not answer. {bot_name} is the assistant's name.",
+    ),
+    Template(
+        id="page.draft_review.unreachable_answered",
+        english="The answer may not have arrived. Read the email again to see whether it is still waiting.",
+        note="Under that heading, after the reader pressed Send or Discard.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_review.unreachable_body",
+        english="Check the connection and try again.",
+        note="Under that heading, when the page was opened.",
+    ),
+    Template(
+        id="page.draft_review.error_heading",
+        english="Something went wrong",
+        note="Page heading for an unexpected failure.",
+    ),
+    Template(
+        id="page.draft_review.error_answered",
+        english="Read the email again to see whether it is still waiting.",
+        note="Under that heading, after the reader pressed Send or Discard.",
+    ),
+    Template(
+        id="page.draft_review.error_body",
+        english="Try again in a moment.",
+        note="Under that heading, when the page was opened.",
+    ),
+    Template(
+        id="page.draft_review.read_again",
+        english="Read it again",
+        note="Button that loads the email again.",
+    ),
+    Template(
+        id="page.draft_review.try_again",
+        english="Try again",
+        note="Button that loads the page again.",
+    ),
+    Template(
+        id="page.draft_card.held_for_approval",
+        english="Held for approval",
+        note="Short label at the top of a card showing an outgoing email that waits for approval.",
+    ),
+    Template(
+        id="page.draft_card.from",
+        english="From",
+        note="Field label on that card: the sender's address.",
+    ),
+    Template(
+        id="page.draft_card.to",
+        english="To",
+        note="Field label on that card: the recipients' addresses.",
+    ),
+    Template(
+        id="page.draft_card.cc",
+        english="Cc",
+        note="Field label on that card: the copy recipients' addresses.",
+    ),
+    Template(
+        id="page.draft_card.bcc",
+        english="Bcc",
+        note="Field label on that card: the blind-copy recipients' addresses.",
+    ),
+    Template(
+        id="page.draft_card.subject",
+        english="Subject",
+        note="Field label on that card: the email's subject.",
+    ),
+    Template(
+        id="page.draft_card.attached",
+        english="Attached",
+        note="Field label on that card: the names of attached files.",
+    ),
+    Template(
+        id="page.draft_card.no_recipients",
+        english="(none)",
+        note="In place of the recipients' addresses when there are none.",
+    ),
+    Template(
+        id="page.draft_card.no_subject",
+        english="(no subject)",
+        note="In place of the subject of an email that has none.",
+    ),
+    Template(
+        id="page.draft_card.message_body",
+        english="Message body",
+        note="Accessible name of the text box where the email's body is edited.",
+    ),
+    Template(
+        id="page.draft_card.html_caption",
+        english="The email is HTML. Its text is below, then the source.",
+        note="Caption above the readable text of an email written in HTML.",
+    ),
+    Template(
+        id="page.draft_card.addresses_heading",
+        english="Addresses this email loads or links to",
+        note="Heading over the list of web addresses the email's HTML fetches or links to.",
+    ),
+    Template(
+        id="page.draft_card.loaded_caution",
+        english=("One marked “Loaded when opened” is fetched as soon as the email is opened, "
+                 "which can tell its sender it was read. A link is opened only if the reader clicks it."),
+        note="Caption under that heading. Translate the quoted label exactly as page.draft_card.kind_loaded.",
+    ),
+    Template(
+        id="page.draft_card.no_addresses",
+        english="None.",
+        note="In place of that list when the email loads and links to nothing.",
+    ),
+    Template(
+        id="page.draft_card.addresses_incomplete",
+        english="This list may be incomplete. The HTML source below holds every address the email reaches.",
+        note="Caption under that list when it may be missing an address.",
+    ),
+    Template(
+        id="page.draft_card.kind_loaded",
+        english="Loaded when opened",
+        note="Label beside a web address the email fetches as soon as it is opened, such as an image.",
+    ),
+    Template(
+        id="page.draft_card.kind_form",
+        english="Form sends to",
+        note="Label beside a web address a form in the email submits to.",
+    ),
+    Template(
+        id="page.draft_card.kind_link",
+        english="Link",
+        note="Label beside a web address the email links to.",
+    ),
+    Template(
+        id="page.draft_card.html_source",
+        english="HTML source",
+        note="Label of a section that expands to show the email's HTML code.",
+    ),
+    Template(
+        id="page.draft_card.task_also",
+        english="This task also",
+        note="Heading over a list of other things the task that wrote the email did, such as creating a calendar event.",
+    ),
+    Template(
+        id="page.draft_card.show_whole",
+        english="Show the whole message",
+        note="Button that expands a shortened email body.",
+    ),
+    Template(
+        id="page.draft_card.show_less",
+        english="Show less",
+        note="Button that shortens the email body again.",
+    ),
+    Template(
+        id="page.draft_card.send",
+        english="Send",
+        note="Button that sends the email now.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_card.edit",
+        english="Edit",
+        note="Button that opens the email's body for editing.",
+    ),
+    Template(
+        id="page.draft_card.discard",
+        english="Discard",
+        note="Button that throws the email away without sending it.",
+        safety=True,
+    ),
+    Template(
+        id="page.draft_card.save",
+        english="Save",
+        note="Button that saves the edited body.",
+    ),
+    Template(
+        id="page.draft_card.cancel",
+        english="Cancel",
+        note="Button that leaves editing without saving.",
+    ),
+    Template(
+        id="page.hold_reason.all_mode",
+        english="every outbound message needs approval",
+        note="End of the sentence 'Held because …': the user's setting holds every outgoing email.",
+    ),
+    Template(
+        id="page.hold_reason.untrusted_recipient",
+        english="a recipient is not on your trusted list",
+        note="End of the sentence 'Held because …': an address is not one the user trusts.",
+    ),
+    Template(
+        id="page.public.light_mode",
+        english="Switch to light mode",
+        note="Accessible name of a button that switches the page to its light colours.",
+    ),
+    Template(
+        id="page.public.dark_mode",
+        english="Switch to dark mode",
+        note="Accessible name of a button that switches the page to its dark colours.",
+    ),
 )
+
+# The templates a signed-out page's answers carry, by the secret link's intent:
+# each id with one of these prefixes, in registry order.
+_PAGE_PREFIXES: dict[str, tuple[str, ...]] = {
+    "draft_review": ("page.draft_review.", "page.draft_card.", "page.hold_reason.", "page.public."),
+}
 
 
 def _check_registry(templates: Iterable[Template]) -> dict[str, Template]:
@@ -175,6 +550,15 @@ def _check_registry(templates: Iterable[Template]) -> dict[str, Template]:
 
 
 TEMPLATES: dict[str, Template] = _check_registry(_TEMPLATES)
+
+
+def page_ids(intent: str) -> tuple[str, ...]:
+    """The template ids the signed-out page for a secret link of ``intent`` words itself with.
+
+    Empty for an intent whose page is not translated yet, which then reads as English.
+    """
+    prefixes = _PAGE_PREFIXES.get(intent, ())
+    return tuple(template_id for template_id in TEMPLATES if template_id.startswith(prefixes)) if prefixes else ()
 
 
 def get(template_id: str) -> Template:
