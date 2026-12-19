@@ -23,7 +23,7 @@ from istota.executor import (
     build_narrow_completer,
     build_speech_gate_completer,
 )
-from istota.mail.draft_answers import classify_reply
+from istota.rooms.offers import classify_reply
 
 
 @pytest.fixture(autouse=True)

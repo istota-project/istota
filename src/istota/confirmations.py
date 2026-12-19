@@ -587,10 +587,11 @@ def decline(conn, task: db.Task, *, by: str = "system") -> None:
     _close_notification(conn, task, by)
 
 
-# The words a bare answer may be spelled with. Fixed lists rather than a
-# classifier: this runs on every inbound message on every surface, and the cost
-# of a false positive is an unrelated message being swallowed as an
-# authorization decision.
+# The words a bare answer may be spelled with. Fixed lists: this runs on every
+# inbound message on every surface, and the cost of a false positive is an
+# unrelated message being swallowed as an authorization decision. Anything else
+# is read by the reply classifier only while a question is offered here
+# (`rooms.offers`, #1333).
 _TRUST = ("yes trust", "yes, trust", "y trust")
 _YES = ("yes", "y", "ok", "okay", "proceed", "confirm", "do it", "go ahead")
 _NO = ("no", "n", "cancel", "abort", "stop", "don't", "nevermind")
@@ -714,8 +715,12 @@ def resolve(
     *,
     conversation_token: str | None = None,
     talk_response_id: int | None = None,
+    any_room: bool = True,
 ) -> Resolution:
     """The three-path lookup a bare answer is matched through.
+
+    ``any_room=False`` leaves Path C out, for the reply classifier
+    (`rooms.offers`): a free-text answer reaches only a question asked here.
 
     A: an explicit reply to the prompt message, addressed by the Talk id the
     prompt was posted under. B: a question parked in this same conversation.
@@ -762,7 +767,7 @@ def resolve(
         here_only = db.room_is_incognito(conn, conversation_token) or (
             here is not None and db.is_group_owned_room(db.get_room(conn, here))
         )
-    if task is None and not here_only:
+    if task is None and not here_only and any_room:
         open_for_user = pending_for_user(conn, user_id)
         if len(open_for_user) > 1:
             return Resolution(ambiguous=tuple(open_for_user))

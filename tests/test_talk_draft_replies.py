@@ -1,12 +1,12 @@
 """Answering a held mail notice by reply on Talk (#1316, stage 5).
 
 The poll classifies the first reply after an open offer before it opens its
-transaction (`_classify_draft_replies_ahead`), and `handle_draft_reply`
+transaction (`_classify_replies_ahead`), and `handle_offer_reply`
 re-checks the offer inside it. Driven through the real seam,
 `_process_poll_results` with its own connection: no model call and no SMTP
 send runs while the poll holds the write lock, an approve or discard creates
-no task and leaves the room's parked questions alone, and a reply that also
-answers a parked question lists both and acts on neither.
+no task, and a reply while a question is also parked in the room lists
+both and acts on neither.
 """
 
 from __future__ import annotations
@@ -172,7 +172,6 @@ class TestAnApprove:
     async def test_it_sends_after_the_poll_commits_and_creates_no_task(
         self, config, room, offer, classifier, smtp, acks,
     ):
-        parked = _park(config, room)
         stub = classifier('{"answer": "approve"}')
         before = _task_count(config)
 
@@ -187,7 +186,6 @@ class TestAnApprove:
         assert _status(config, offer) == drafts.STATUS_SENT
         (ack,) = [c.args[1] for c in acks.await_args_list]
         assert ack == f"Sent #{offer} to stranger@example.invalid (+1 bcc) (`{SENT_ID}`)."
-        assert _task_status(config, parked) == "pending_confirmation"
         assert _decisions(config) == [{
             "user_id": "alice", "room_token": room.canonical, "surface": "talk",
             "message_ref": "901", "rung": "classifier", "answer": "approve",
@@ -204,8 +202,7 @@ class TestADiscard:
     async def test_it_discards_in_the_transaction_and_creates_no_task(
         self, config, room, offer, classifier, smtp, acks,
     ):
-        parked = _park(config, room)
-        classifier('{"answer": "discard"}')
+        classifier('{"answer": "decline"}')
         before = _task_count(config)
 
         created = await _poll(config, room, "no, don't send it")
@@ -216,8 +213,7 @@ class TestADiscard:
         (ack,) = [c.args[1] for c in acks.await_args_list]
         assert ack == (f"Discarded #{offer}. Nothing was sent to "
                        "stranger@example.invalid (+1 bcc).")
-        assert _task_status(config, parked) == "pending_confirmation"
-        assert [d["answer"] for d in _decisions(config)] == ["discard"]
+        assert [d["answer"] for d in _decisions(config)] == ["decline"]
 
 
 class TestAReplyThatIsATask:
@@ -334,4 +330,4 @@ class TestACollisionWithAParkedQuestion:
         assert f"`#{parked}` Shall I book the table?" in listing
         assert f"`#{offer}` → stranger@example.invalid" in listing
         (decision,) = _decisions(config)
-        assert (decision["rung"], decision["answer"]) == ("collision", "approve")
+        assert (decision["rung"], decision["answer"]) == ("ambiguous", "approve")

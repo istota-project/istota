@@ -542,8 +542,9 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 # draft_links = true
 #
 # Read the user's first reply after a notice for one held email ("send it",
-# "no, don't") with a small model that sees only that reply, and send or
-# discard the email. Off: the notice and its link stay, replies become tasks.
+# "no, don't"), or a free answer to a question waiting in the chat ("tak",
+# "go for it"), with a small model that sees only that reply, and act on it.
+# Off: the notice and its link stay, and only an exact yes or no answers.
 # draft_reply_answers = true
 # draft_reply_model = "classifier"  # role alias, resolved per brain
 # draft_reply_timeout_seconds = 8.0  # at least 1

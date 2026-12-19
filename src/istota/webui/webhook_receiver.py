@@ -517,14 +517,21 @@ async def _receive_sms(provider: str, request: Request, background: BackgroundTa
     # The sender is matched against `config.users`, a snapshot; pick up an
     # SMS number saved since load. At most one check a second.
     refresh_user_profiles_if_changed(config, min_interval=1.0)
-    try:
+
+    def apply_event():
         with db.get_db(config.db_path) as conn:
-            result = handle_provider_event(
+            return handle_provider_event(
                 conn,
                 config,
                 parsed.event,
                 active_provider_ready=providers.active() is not None,
             )
+
+    try:
+        # In a thread, with its connection: the event may ask the reply
+        # classifier before its lock (#1333), which would otherwise stall the
+        # loop this router shares with the web app for up to its timeout.
+        result = await asyncio.to_thread(apply_event)
     except sqlite3.Error:
         logger.warning(
             "sms.inbound.database_unavailable provider=%s", provider, exc_info=True,

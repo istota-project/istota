@@ -163,6 +163,18 @@ def handle_provider_event(
         )
         return SmsEventResult("unknown_sender")
     token = sms_conversation_token(user_id)
+    # Before the lock: the reply classifier's model call would hold it.
+    offer_reply = None
+    redelivered = conn.execute(
+        "SELECT 1 FROM processed_sms WHERE provider = ? AND provider_message_id = ?",
+        (event.provider, event.provider_message_id),
+    ).fetchone() is not None
+    if not event.opt_out_action and event.media_count == 0 and not redelivered:
+        from istota.rooms import offers as reply_offers
+
+        offer_reply = reply_offers.classify_ahead(
+            config, user_id=user_id, surface="sms", room_ref=token, text=event.text,
+        )
     conn.execute("BEGIN IMMEDIATE")
     if not _claim_inbound(conn, event, user_id):
         return SmsEventResult("duplicate")
@@ -219,6 +231,9 @@ def handle_provider_event(
             response_logical_key=f"relay-reply:{event.provider}:{event.provider_message_id}",
             preferred_from_number=event.to_number,
         )
+    offered = _offer_reply(conn, config, event, user_id, token, text, ahead=offer_reply)
+    if offered is not None:
+        return offered
     answer = confirmations.parse_answer(event.text)
     if answer is not None:
         # No ambiguity arm: this conversation holds at most one parked
@@ -271,6 +286,51 @@ def handle_provider_event(
     task_id = turn.task_id
     _set_disposition(conn, event, "task", task_id)
     return SmsEventResult("task", user_id=user_id, task_id=task_id)
+
+
+def _offer_reply(conn, config, event, user_id, token, text, *, ahead) -> SmsEventResult | None:
+    """Act on the reply classifier's verdict on the chat's own question,
+    inside the webhook's transaction (#1333).
+
+    None, and the text goes on to the exact-match answer and task creation,
+    when it was not classified, the verdict is ``other``, or the question is
+    no longer the one classified. SMS keeps its gates: a decline declines, and
+    an approve the question may not take from SMS
+    (`confirmations.weak_surface_may_approve`) is refused and leaves it
+    parked, as a typed YES is.
+    """
+    from istota.rooms import offers as reply_offers
+
+    if ahead is None:
+        return None
+    _offered, verdict = ahead
+    current = reply_offers.recheck(conn, ahead, user_id=user_id, surface="sms", room_ref=token)
+    reply_offers.record_decision(
+        conn, user_id=user_id, room_token=token, surface="sms",
+        message_ref=f"{event.provider}:{event.provider_message_id}", verdict=verdict,
+        offers=current,
+    )
+    if current is None or not verdict.acts or len(current.task_ids) != 1:
+        return None
+    parked = db.get_task(conn, current.task_ids[0])
+    turn = record_sms_turn(conn, config, user_id, text, record_only=True)
+    if verdict.answer == reply_offers.APPROVE and not confirmations.weak_surface_may_approve(
+        conn, parked, "sms",
+    ):
+        response = confirmations.WEAK_APPROVAL_REFUSAL
+        disposition = "confirmation_refused"
+    else:
+        response = confirmations.apply_answer(
+            conn, parked, reply_offers.answer_for(verdict), config, by="sms",
+        )
+        disposition = "confirmation_answer"
+    _ack_in_private_room(conn, user_id, turn.room_token, response)
+    _set_disposition(conn, event, disposition)
+    return SmsEventResult(
+        disposition, user_id=user_id, response_text=response,
+        response_logical_key=f"confirmation-answer:{event.provider}:{event.provider_message_id}",
+        preferred_from_number=event.to_number,
+    )
 
 
 def _ack_in_private_room(conn, user_id, room_token, ack):
