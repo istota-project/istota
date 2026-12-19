@@ -155,7 +155,7 @@ A user who connected Gmail also has a Gmail account in the [email skill](email.m
 
 `gws` does not send Gmail. `gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send` and `users drafts send` are refused before `gws` runs (`gws_argument_refused`), and the refusal names the email command to use instead. Mail sent through `gws` never met the approval gate, which is why the path was removed rather than kept beside the new one. Reading Gmail, labels and creating a draft the user sends from Gmail themselves still work through `gws`.
 
-`gmail users watch` and `users stop` are refused the same way. Watch sends the mailbox's address and a change id on every change to a Pub/Sub topic the caller names, which can be one in somebody else's Google Cloud project.
+`gmail users watch` and `users stop` are refused before `gws` runs too, with the same reason, but the refusal names no email command, since none does this. Watch sends the mailbox's address and a change id on every change to a Pub/Sub topic the caller names, which can be one in somebody else's Google Cloud project.
 
 Sending from Gmail needs Gmail at read and write, which is `gmail.modify` in `scopes`. The default ceiling holds `gmail.readonly` only, so the operator has to add it, as before.
 

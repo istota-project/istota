@@ -528,8 +528,9 @@ bot_email = "istota@example.com"  # bot's email address (to skip own messages)
 #
 # Answer the first mail a stranger (no trust, no thread) sends to a user's plus
 # address without asking the user first, for every user who has not chosen in
-# Settings. Mail claiming to be from the user, from a flagged sender or over the
-# volume limit is still held, and replies still follow the outbound policy.
+# Settings. Mail claiming to be from the user or from a flagged sender is still
+# held, mail over the volume limit or from a quiet sender is filed without an
+# answer, and replies still follow the outbound policy.
 # answer_unknown_senders_default = false
 #
 # How long the one-use link to review a held email, and send or discard it,
@@ -1762,8 +1763,8 @@ timezone = "America/New_York"  # IANA timezone for briefing scheduling
                                # skips the inbound confirmation gate, and mail to them
                                # is sent without waiting for approval
 # outbound_approval = "all"    # this user's outbound approval policy: off |
-                               # untrusted | all. Omit to follow the [email] default,
-                               # never below the floor.
+                               # outside_threads | untrusted | all. Omit to follow
+                               # the [email] default, never below the floor.
                                # Read only before the user has a profile row.
 # answer_unknown_senders = "on"  # answer a stranger's first mail without asking:
                                # on | off. Omit to follow the [email] default.

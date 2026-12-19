@@ -125,7 +125,7 @@ Background work the daemon starts on its own, such as the sleep cycle, is not co
 
 After the DB transaction closes:
 
-1. **Deferred operations**: `_drain_deferred_ops` processes JSON files from the sandbox temp dir — a sweep for retired file types, then ten handlers (subtasks, sent emails, KV ops, KG ops, health ops, Garmin import, Istota calendar events, sender flags, user alerts, email output), each guarded so one that raises costs only its own files. A guest's turn and a briefing research task have their deferred files purged instead, and a correspondent's turn keeps only an allowlist of them
+1. **Deferred operations**: `_drain_deferred_ops` processes JSON files from the sandbox temp dir — a sweep for retired file types, then eleven handlers (subtasks, sent emails, mail grants, KV ops, KG ops, health ops, Garmin import, Istota calendar events, sender flags, user alerts, email output), each guarded so one that raises costs only its own files. A guest's turn and a briefing research task have their deferred files purged instead, and a correspondent's turn keeps only an allowlist of them. A scheduled job answering connected-account mail as a correspondent keeps its own list (`JOB_POSTURE_KEPT_SUFFIXES`: user alerts, sender flags, mail grants, and calendar events when `calendar` is allowed)
 2. **Briefing digest**: save for next-run deduplication
 3. **Talk progress finalize**: edit ack message with final summary
 4. **Log channel finalize**: edit/post completion message with skills and tool summary
