@@ -111,6 +111,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("whatsapp-requests", None),
     ("room-notices", None),
     ("phone-room-backfill", None),
+    # The string catalog's translator (i18n-catalog spec, Stage 3).
+    ("i18n-translate", None),
     ("whatsapp-pairing", None),
     ("skill-overlay-reindex", "skill_overlay_reindex_interval"),
     # Memory retention, out of the sleep cycle's write path (ISSUE-1079): a
@@ -151,6 +153,7 @@ EXPECTED_BACKGROUND = {
     "whatsapp-requests",
     "room-notices",
     "phone-room-backfill",
+    "i18n-translate",
     "assignments",
     "sleep-cycles",
     "travel-timezone",

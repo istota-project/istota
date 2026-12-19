@@ -101,6 +101,30 @@ def language_for(conn: sqlite3.Connection, config: Config, user_id: str) -> str:
     return tag if tag in allowed(config) else ENGLISH
 
 
+def in_use(conn: sqlite3.Connection, config: Config) -> dict[str, list[str]]:
+    """``tag -> sorted user ids`` for each non-English language some user chose.
+
+    Only tags the operator still lists count, the rule `language_for` applies,
+    so a user whose language was removed neither reads it nor causes its
+    translation. A stored value that does not parse is left out. Empty when
+    `[i18n]` is off. A read error propagates: callers decide what it means.
+    """
+    if not config.i18n.enabled:
+        return {}
+    listed = allowed(config)
+    found: dict[str, list[str]] = {}
+    for user_id, stored in conn.execute(
+        "SELECT user_id, language FROM user_profiles WHERE language != ''",
+    ):
+        try:
+            tag = normalize(stored)
+        except ValueError:
+            continue
+        if tag and tag != ENGLISH and tag in listed:
+            found.setdefault(tag, []).append(user_id)
+    return {tag: sorted(users) for tag, users in sorted(found.items())}
+
+
 def options(config: Config) -> list[dict]:
     """``[{"code", "name"}]`` for the settings page, each name in its own language.
 

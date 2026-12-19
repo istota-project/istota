@@ -150,6 +150,33 @@ def due(conn: sqlite3.Connection, language: str, now: datetime) -> list[Template
     return out
 
 
+def summary(conn: sqlite3.Connection, language: str) -> dict[str, int]:
+    """How far ``language`` is translated: a count per state over the registry.
+
+    ``ok``, ``rejected`` and ``failed`` count current rows by status; ``pending``
+    counts templates with no row or a stale one. ``stuck`` counts the current
+    model rows `due` will not try again (`MAX_ATTEMPTS` reached), which only a
+    changed English or an admin moves on; an admin's own rejection is not stuck.
+    """
+    cursor = conn.execute(
+        "SELECT template_id, source_sha256, status, origin, attempts"
+        " FROM i18n_strings WHERE language = ?",
+        (language,),
+    )
+    cursor.row_factory = sqlite3.Row
+    existing = {row["template_id"]: row for row in cursor.fetchall()}
+    counts = {"ok": 0, "rejected": 0, "failed": 0, "pending": 0, "stuck": 0}
+    for template in registry.TEMPLATES.values():
+        row = existing.get(template.id)
+        if row is None or row["source_sha256"] != registry.source_sha256(template):
+            counts["pending"] += 1
+            continue
+        counts[row["status"]] += 1
+        if row["status"] != "ok" and row["origin"] == "model" and row["attempts"] >= MAX_ATTEMPTS:
+            counts["stuck"] += 1
+    return counts
+
+
 def store_ok(conn: sqlite3.Connection, language: str, template: Template, text: str, *,
              origin: str, model: str | None, by: str | None = None,
              now: datetime | None = None) -> bool:
