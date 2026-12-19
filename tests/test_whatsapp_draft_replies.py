@@ -21,6 +21,7 @@ from istota.mail import drafts
 from istota.transport.whatsapp import baileys_protocol as proto, identity
 from istota.transport.whatsapp.webhook import deliver_event_responses, handle_whatsapp_batch
 
+from .support import i18n_polish
 from .test_draft_answers import _held, _notice
 from .test_draft_notices import wa_config as _wa_config_fixture
 from .test_private_replies import ALICE_JID, _phone_room, sent as _sent_fixture
@@ -226,6 +227,48 @@ class TestADiscard:
 
         assert smtp == [] and [request.text for request in sent] == [ack]
         assert len([r for r in _room_rows(config, room) if r["body"] == ack]) == 1
+
+
+@pytest.fixture
+def polish(config):
+    with db.get_db(config.db_path) as conn:
+        i18n_polish.reads_polish(conn)
+        i18n_polish.seed(conn)
+
+
+class TestAPolishReader:
+    async def test_the_discard_ack_and_its_room_row_are_polish(
+        self, config, room, offer, classifier, smtp, sent, polish,
+    ):
+        classifier('{"answer": "decline"}')
+
+        (result,) = _apply(config, _text("nie, nie wysyłaj"))
+
+        ack = f"Odrzucono #{offer}. Nic nie zostało wysłane do stranger@example.invalid (+1 UDW)."
+        assert result.disposition == "draft_discarded" and result.response_text == ack
+        assert _status(config, offer) == drafts.STATUS_DISCARDED
+        assert [(r["role"], r["body"]) for r in _room_rows(config, room)[-2:]] == [
+            ("user", "nie, nie wysyłaj"), ("system", ack)]
+
+        await deliver_event_responses(config, [result])
+
+        assert [request.text for request in sent] == [ack]
+
+    async def test_the_send_report_is_polish(
+        self, config, room, offer, classifier, smtp, sent, polish,
+    ):
+        classifier('{"answer": "approve"}')
+
+        (result,) = _apply(config, _text("tak, wyślij"))
+
+        assert (result.release_recipients, result.release_language) == (
+            "stranger@example.invalid (+1 UDW)", "pl")
+
+        await deliver_event_responses(config, [result])
+
+        ack = f"Wysłano #{offer} do stranger@example.invalid (+1 UDW) (`{SENT_ID}`)."
+        assert [request.text for request in sent] == [ack.replace("`", "")]
+        assert _room_rows(config, room)[-1]["body"] == ack
 
 
 class TestAReplyThatIsATask:

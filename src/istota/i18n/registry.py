@@ -38,7 +38,104 @@ class Template:
 
 _ID = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
 
-_TEMPLATES: tuple[Template, ...] = ()
+_TEMPLATES: tuple[Template, ...] = (
+    # Held mail answered away from its card: the notices and link notes
+    # (`mail.draft_answers`), the recipients shown in them (`commands._visible_recipients`),
+    # and the acks a reply on Talk or WhatsApp gets (`commands.release_draft_reply`).
+    Template(
+        id="draft.notice.single",
+        english=('Held for your approval: email to {recipients}, "{subject}". '
+                 "Reply here to send or discard it, or review it first: {link} "
+                 "(works once, until {until})."),
+        note=("Chat notice about one outgoing email waiting for approval; a reply sends or "
+              "discards it. {recipients} are addresses, {subject} the email's subject, "
+              "{link} a review page, {until} a time."),
+        safety=True,
+    ),
+    Template(
+        id="draft.notice.link_only",
+        english=('Held for your approval: email to {recipients}, "{subject}". '
+                 "Review it to send or discard it: {link} (works once, until {until})."),
+        note=("Chat note about one outgoing email waiting for approval, posted where a reply "
+              "does not answer it. {link} is a review page, {until} a time."),
+        safety=True,
+    ),
+    Template(
+        id="draft.notice.multi_header",
+        english="Emails held for your approval: {count}. Review each one to send or discard it:",
+        note=("First line of a chat notice listing several outgoing emails waiting for approval, "
+              "one link each below. {count} is a number; keep the number after the colon."),
+        safety=True,
+    ),
+    Template(
+        id="draft.notice.multi_line",
+        english='#{id} to {recipients}, "{subject}": {link}',
+        note=("One email in that list: #{id} is the draft's number, {recipients} its addresses, "
+              "{subject} its subject, {link} its review page."),
+    ),
+    Template(
+        id="draft.notice.multi_footer",
+        english="Links work once, until {until}.",
+        note="Last line of that list. {until} is a time.",
+    ),
+    Template(
+        id="draft.subject.none",
+        english="(no subject)",
+        note="Shown in place of the subject of an email that has none.",
+    ),
+    Template(
+        id="draft.recipients.none",
+        english="(no recipients)",
+        note="Shown in place of the address list of an email that has no visible recipients.",
+    ),
+    Template(
+        id="draft.recipients.bcc",
+        english="(+{count} bcc)",
+        note="After an email's address list: how many blind-copy recipients it also has. {count} is a number.",
+    ),
+    Template(
+        id="draft.ack.discarded",
+        english="Discarded #{id}. Nothing was sent to {recipients}.",
+        note="Reply after the user declined a held email. #{id} is the draft's number, {recipients} its addresses.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.not_waiting",
+        english="Draft #{id} isn't waiting any more.",
+        note="Reply when the held email the user answered was already sent or discarded elsewhere.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.sent",
+        english="Sent #{id} to {recipients} (`{message_id}`).",
+        note="Reply after a held email was sent. {message_id} is the email's technical id.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.sent_unrecorded",
+        english=("#{id} **was sent** to {recipients} (`{message_id}`), but recording it "
+                 "failed: {error}. Do not resend it. A reply on this thread may not route "
+                 "back to this conversation."),
+        note=("Reply when a held email went out but could not be recorded. {error} is an "
+              "untranslated error text. The email must not be sent again."),
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.send_refused",
+        english="Couldn't send #{id}: {error}",
+        note="Reply when a held email could not be sent. {error} is an untranslated reason.",
+        safety=True,
+    ),
+    Template(
+        id="draft.ack.send_failed",
+        english=("Sending #{id} failed: {error}. The draft is still waiting — "
+                 "try `!drafts send {id}` again."),
+        note=("Reply when sending a held email failed and it can be tried again with the "
+              "command shown. {error} is an untranslated error text."),
+        safety=True,
+        protected=("!drafts send",),
+    ),
+)
 
 
 def _check_registry(templates: Iterable[Template]) -> dict[str, Template]:

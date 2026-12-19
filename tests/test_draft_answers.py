@@ -22,6 +22,7 @@ from istota.mail.draft_answers import Offer
 from istota.rooms import private_replies
 from istota.webui import secret_links
 
+from .support import i18n_polish
 from .support.rooms import plain_talk_room
 from .test_draft_link_notes import _roomless, _route_alerts
 from .test_draft_notices import _hold, _talk_config, _task, wa_config as _wa_config_fixture
@@ -369,6 +370,130 @@ class TestListings:
     def test_the_discard_ack(self):
         assert draft_answers.discard_ack(_draft()) == (
             "Discarded #41. Nothing was sent to bob@example.com, carol@example.com (+1 bcc).")
+
+
+# ---------------------------------------------------------------------------
+# The draft text in the user's language (i18n-catalog spec, Stage 4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def polish(db_path):
+    """A database holding Polish rows for every `draft.*` template."""
+    with db.get_db(db_path) as conn:
+        i18n_polish.seed(conn)
+    return db_path
+
+
+def _in_polish(db_path, render):
+    with db.get_db(db_path) as conn:
+        return render(conn)
+
+
+class TestTheBodiesInPolish:
+    def test_the_single_notice_keeps_the_code_filled_values(self, polish):
+        # A subject holding a placeholder's name is inserted as written, never filled.
+        draft = _draft(subject="Dinner {link}")
+        body = _in_polish(polish, lambda conn: draft_answers.single_notice_body(
+            draft, f"{BASE}/istota/secret?token=abc", "10:59", conn=conn, language="pl"))
+        assert body == (
+            'Czeka na Twoją zgodę: e-mail do bob@example.com, carol@example.com (+1 UDW), '
+            '"Dinner {link}". Odpowiedz tutaj, aby go wysłać lub odrzucić, albo najpierw go '
+            f"przejrzyj: {BASE}/istota/secret?token=abc (działa raz, do 10:59).")
+
+    def test_the_link_note(self, polish):
+        body = _in_polish(polish, lambda conn: draft_answers.link_only_body(
+            _draft(cc_addrs=[], bcc_addrs=[]), "https://r.example/x", "08:00",
+            conn=conn, language="pl"))
+        assert body == ('Czeka na Twoją zgodę: e-mail do bob@example.com, "Dinner". '
+                        "Przejrzyj go, aby wysłać lub odrzucić: https://r.example/x "
+                        "(działa raz, do 08:00).")
+
+    def test_the_multi_notice(self, polish):
+        linked = [(_draft(id=41), "https://r.example/41"),
+                  (_draft(id=42, subject="", to_addrs=[], cc_addrs=[], bcc_addrs=[]),
+                   "https://r.example/42")]
+        body = _in_polish(polish, lambda conn: draft_answers.multi_notice_body(
+            linked, "09:15", conn=conn, language="pl"))
+        assert body.split("\n") == [
+            "E-maile czekające na Twoją zgodę: 2. Przejrzyj każdy, aby go wysłać lub odrzucić:",
+            '#41 do bob@example.com, carol@example.com (+1 UDW), "Dinner": https://r.example/41',
+            '#42 do (brak odbiorców), "(bez tematu)": https://r.example/42',
+            "Linki działają raz, do 09:15.",
+        ]
+
+    def test_the_discard_and_not_waiting_acks(self, polish):
+        assert _in_polish(polish, lambda conn: draft_answers.discard_ack(
+            _draft(), conn=conn, language="pl")) == (
+            "Odrzucono #41. Nic nie zostało wysłane do bob@example.com, carol@example.com (+1 UDW).")
+        assert _in_polish(polish, lambda conn: draft_answers.not_waiting_ack(
+            _draft(), conn=conn, language="pl")) == "Szkic #41 już nie czeka."
+
+    def test_english_reads_no_database(self):
+        assert draft_answers.not_waiting_ack(_draft()) == "Draft #41 isn't waiting any more."
+        assert draft_answers.multi_notice_body([(_draft(), "L")], "09:15").split("\n") == [
+            "Emails held for your approval: 1. Review each one to send or discard it:",
+            '#41 to bob@example.com, carol@example.com (+1 bcc), "Dinner": L',
+            "Links work once, until 09:15.",
+        ]
+
+    def test_drafts_listings_keep_english_recipients(self, polish):
+        from istota.commands import _visible_recipients
+
+        assert _visible_recipients(_draft()) == "bob@example.com, carol@example.com (+1 bcc)"
+        assert _visible_recipients(_draft(to_addrs=[], cc_addrs=[], bcc_addrs=[])) == (
+            "(no recipients)")
+
+
+_OUTCOMES = {
+    "sent": (lambda *a, **k: "<m@x.invalid>",
+             "Sent #41 to bob@example.com (`<m@x.invalid>`).",
+             "Wysłano #41 do bob@example.com (`<m@x.invalid>`)."),
+    "unrecorded": (drafts.DraftSentButUnrecorded("<m@x.invalid>", OSError("disk full")),
+                   "#41 **was sent** to bob@example.com (`<m@x.invalid>`), but recording it "
+                   "failed: disk full. Do not resend it. A reply on this thread may not route "
+                   "back to this conversation.",
+                   "#41 **został wysłany** do bob@example.com (`<m@x.invalid>`), ale nie udało "
+                   "się tego zapisać: disk full. Nie wysyłaj go ponownie. Odpowiedź w tym "
+                   "wątku może nie wrócić do tej rozmowy."),
+    "refused": (drafts.DraftError("draft 41 is not pending"),
+                "Couldn't send #41: draft 41 is not pending",
+                "Nie udało się wysłać #41: draft 41 is not pending"),
+    "failed": (OSError("connection refused"),
+               "Sending #41 failed: connection refused. The draft is still waiting — "
+               "try `!drafts send 41` again.",
+               "Wysyłanie #41 nie powiodło się: connection refused. Szkic nadal czeka — "
+               "spróbuj ponownie `!drafts send 41`."),
+}
+
+
+class TestTheReleaseReport:
+    @pytest.mark.parametrize("outcome", list(_OUTCOMES))
+    @pytest.mark.parametrize("language", ["en", "pl"])
+    def test_each_outcome(self, polish, monkeypatch, outcome, language):
+        from istota.commands import release_draft_reply
+        from istota.config import Config
+
+        release, english, polish_text = _OUTCOMES[outcome]
+        if isinstance(release, BaseException):
+            def release(*args, _exc=release, **kwargs):
+                raise _exc
+        monkeypatch.setattr(drafts, "release", release)
+
+        report = release_draft_reply(Config(db_path=polish), 41, "bob@example.com",
+                                     by="talk", language=language)
+
+        assert report == (english if language == "en" else polish_text)
+
+    def test_an_unopenable_database_reports_in_english(self, tmp_path, monkeypatch):
+        from istota.commands import release_draft_reply
+        from istota.config import Config
+
+        monkeypatch.setattr(drafts, "release", lambda *a, **k: "<m@x.invalid>")
+        config = Config(db_path=tmp_path / "missing" / "istota.db")
+
+        assert release_draft_reply(config, 41, "bob@example.com", by="talk", language="pl") == (
+            "Sent #41 to bob@example.com (`<m@x.invalid>`).")
 
 
 # ---------------------------------------------------------------------------

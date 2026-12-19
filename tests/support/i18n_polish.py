@@ -1,0 +1,58 @@
+"""Polish rows for the registry's templates, and a user who reads Polish.
+
+Each translation passes `validate.check`, and `seed` stores it through
+`store.store_ok`, the write the translator job and the admin page use, so a
+test renders what a real Polish row would give.
+"""
+
+from __future__ import annotations
+
+from istota.i18n import registry, store
+
+DRAFT = {
+    "draft.notice.single": (
+        'Czeka na Twoją zgodę: e-mail do {recipients}, "{subject}". '
+        "Odpowiedz tutaj, aby go wysłać lub odrzucić, albo najpierw go przejrzyj: {link} "
+        "(działa raz, do {until})."
+    ),
+    "draft.notice.link_only": (
+        'Czeka na Twoją zgodę: e-mail do {recipients}, "{subject}". '
+        "Przejrzyj go, aby wysłać lub odrzucić: {link} (działa raz, do {until})."
+    ),
+    "draft.notice.multi_header": (
+        "E-maile czekające na Twoją zgodę: {count}. Przejrzyj każdy, aby go wysłać lub odrzucić:"
+    ),
+    "draft.notice.multi_line": '#{id} do {recipients}, "{subject}": {link}',
+    "draft.notice.multi_footer": "Linki działają raz, do {until}.",
+    "draft.subject.none": "(bez tematu)",
+    "draft.recipients.none": "(brak odbiorców)",
+    "draft.recipients.bcc": "(+{count} UDW)",
+    "draft.ack.discarded": "Odrzucono #{id}. Nic nie zostało wysłane do {recipients}.",
+    "draft.ack.not_waiting": "Szkic #{id} już nie czeka.",
+    "draft.ack.sent": "Wysłano #{id} do {recipients} (`{message_id}`).",
+    "draft.ack.sent_unrecorded": (
+        "#{id} **został wysłany** do {recipients} (`{message_id}`), ale nie udało się "
+        "tego zapisać: {error}. Nie wysyłaj go ponownie. Odpowiedź w tym wątku może "
+        "nie wrócić do tej rozmowy."
+    ),
+    "draft.ack.send_refused": "Nie udało się wysłać #{id}: {error}",
+    "draft.ack.send_failed": (
+        "Wysyłanie #{id} nie powiodło się: {error}. Szkic nadal czeka — "
+        "spróbuj ponownie `!drafts send {id}`."
+    ),
+}
+
+
+def seed(conn, translations: dict[str, str] = DRAFT) -> None:
+    """Store each translation as a current ``ok`` row for ``pl``."""
+    for template_id, text in translations.items():
+        store.store_ok(conn, "pl", registry.get(template_id), text, origin="model", model="general")
+
+
+def reads_polish(conn, user_id: str = "alice") -> None:
+    """Give ``user_id`` a profile whose language is Polish."""
+    conn.execute(
+        "INSERT INTO user_profiles (user_id, language) VALUES (?, 'pl') "
+        "ON CONFLICT (user_id) DO UPDATE SET language = 'pl'",
+        (user_id,),
+    )

@@ -1,7 +1,7 @@
 """The template registry's rules and source hash (i18n-catalog spec, Stage 2).
 
-The registry ships with no surface templates yet, so the refusals are checked
-by handing synthetic `Template`s to the same `_check_registry` the import runs.
+The refusals are checked by handing synthetic `Template`s to the same
+`_check_registry` the import runs; the shipped templates are checked as they stand.
 """
 
 from __future__ import annotations
@@ -23,6 +23,20 @@ class TestTheShippedRegistry:
     def test_ids_are_unique(self):
         ids = [template.id for template in registry._TEMPLATES]
         assert len(ids) == len(set(ids))
+
+    def test_every_english_template_passes_as_its_own_translation(self):
+        # A template the validator would refuse as a translation could never be stored.
+        from istota.i18n import validate
+
+        refused = {t.id: validate.check(t, t.english) for t in registry._TEMPLATES}
+        assert {tid: code for tid, code in refused.items() if code is not None} == {}
+
+    def test_the_draft_templates_are_registered(self):
+        assert {t.id for t in registry._TEMPLATES if t.id.startswith("draft.")} >= {
+            "draft.notice.single", "draft.notice.link_only", "draft.notice.multi_header",
+            "draft.ack.discarded", "draft.ack.not_waiting", "draft.ack.sent",
+            "draft.ack.sent_unrecorded", "draft.ack.send_refused", "draft.ack.send_failed",
+        }
 
     def test_an_unknown_id_is_a_key_error(self):
         with pytest.raises(KeyError):

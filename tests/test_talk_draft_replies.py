@@ -20,6 +20,7 @@ from istota import db
 from istota.mail import drafts
 from istota.transport.talk.inbound import _process_poll_results
 
+from .support import i18n_polish
 from .support.rooms import plain_talk_room
 from .test_draft_answers import NOTICE_TALK_ID, _held, _notice
 from .test_draft_notices import _talk_config
@@ -214,6 +215,54 @@ class TestADiscard:
         assert ack == (f"Discarded #{offer}. Nothing was sent to "
                        "stranger@example.invalid (+1 bcc).")
         assert [d["answer"] for d in _decisions(config)] == ["decline"]
+
+
+@pytest.fixture
+def polish(config):
+    with db.get_db(config.db_path) as conn:
+        i18n_polish.reads_polish(conn)
+        i18n_polish.seed(conn)
+
+
+class TestAPolishReader:
+    async def test_the_send_report_is_polish(
+        self, config, room, offer, classifier, smtp, acks, polish,
+    ):
+        classifier('{"answer": "approve"}')
+
+        await _poll(config, room, "tak, wyślij")
+
+        assert _status(config, offer) == drafts.STATUS_SENT
+        (ack,) = [c.args[1] for c in acks.await_args_list]
+        assert ack == f"Wysłano #{offer} do stranger@example.invalid (+1 UDW) (`{SENT_ID}`)."
+
+    async def test_the_discard_ack_is_polish(
+        self, config, room, offer, classifier, smtp, acks, polish,
+    ):
+        classifier('{"answer": "decline"}')
+
+        await _poll(config, room, "nie")
+
+        assert _status(config, offer) == drafts.STATUS_DISCARDED
+        (ack,) = [c.args[1] for c in acks.await_args_list]
+        assert ack == (f"Odrzucono #{offer}. Nic nie zostało wysłane do "
+                       "stranger@example.invalid (+1 UDW).")
+
+    async def test_the_not_waiting_ack_is_polish(
+        self, config, room, offer, classifier, smtp, acks, polish, monkeypatch,
+    ):
+        # The discard refused inside the transaction, as when the draft left
+        # pending between the re-check and the write.
+        def refuse(conn, draft_id, *, by):
+            raise drafts.DraftError("not pending")
+
+        monkeypatch.setattr(drafts, "discard", refuse)
+        classifier('{"answer": "decline"}')
+
+        await _poll(config, room, "nie")
+
+        (ack,) = [c.args[1] for c in acks.await_args_list]
+        assert ack == f"Szkic #{offer} już nie czeka."
 
 
 class TestAReplyThatIsATask:
