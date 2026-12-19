@@ -72,6 +72,7 @@ _TEMPLATES: tuple[Template, ...] = (
         english='#{id} to {recipients}, "{subject}": {link}',
         note=("One email in that list: #{id} is the draft's number, {recipients} its addresses, "
               "{subject} its subject, {link} its review page."),
+        safety=True,
     ),
     Template(
         id="draft.notice.multi_footer",
@@ -92,6 +93,7 @@ _TEMPLATES: tuple[Template, ...] = (
         id="draft.recipients.bcc",
         english="(+{count} bcc)",
         note="After an email's address list: how many blind-copy recipients it also has. {count} is a number.",
+        safety=True,
     ),
     Template(
         id="draft.ack.discarded",
@@ -355,21 +357,25 @@ _TEMPLATES: tuple[Template, ...] = (
         id="page.draft_card.from",
         english="From",
         note="Field label on that card: the sender's address.",
+        safety=True,
     ),
     Template(
         id="page.draft_card.to",
         english="To",
         note="Field label on that card: the recipients' addresses.",
+        safety=True,
     ),
     Template(
         id="page.draft_card.cc",
         english="Cc",
         note="Field label on that card: the copy recipients' addresses.",
+        safety=True,
     ),
     Template(
         id="page.draft_card.bcc",
         english="Bcc",
         note="Field label on that card: the blind-copy recipients' addresses.",
+        safety=True,
     ),
     Template(
         id="page.draft_card.subject",

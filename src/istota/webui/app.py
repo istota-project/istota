@@ -1321,6 +1321,20 @@ def _secret_link_account_refusal(conn, user_id: str, *, vault: bool = True) -> b
 _NO_PAGE_LANGUAGE = {"lang": "en"}
 
 
+def _translated_answer(lang: str, strings: dict[str, str]) -> dict:
+    """``{lang, strings}``, or English alone for another language with nothing translated.
+
+    A language chosen before its rows exist would otherwise label English text
+    as that language (`<html lang>`), and a hint would echo a listed language
+    over English.
+    """
+    from istota.i18n import languages, registry
+
+    if lang == languages.ENGLISH or any(text != registry.get(tid).english for tid, text in strings.items()):
+        return {"lang": lang, "strings": strings}
+    return dict(_NO_PAGE_LANGUAGE)
+
+
 def _page_language(conn, user_id: str, intent: str) -> dict:
     """``lang`` and ``strings`` for a signed-out answer about ``user_id``'s ``intent`` link.
 
@@ -1340,7 +1354,7 @@ def _page_language(conn, user_id: str, intent: str) -> dict:
         if _secret_link_account_refusal(conn, user_id, vault=False):
             return dict(_NO_PAGE_LANGUAGE)
         lang = language_for(conn, _config, user_id)
-        return {"lang": lang, "strings": render.strings_for(conn, lang, ids)}
+        return _translated_answer(lang, render.strings_for(conn, lang, ids))
     except Exception as exc:
         logger.warning("secret link page language could not be read: %s", type(exc).__name__)
         return dict(_NO_PAGE_LANGUAGE)
@@ -1386,7 +1400,7 @@ def _hinted_language(hint: object) -> dict:
     except Exception as exc:
         logger.warning("secret link route strings could not be read: %s", type(exc).__name__)
         return dict(_NO_PAGE_LANGUAGE)
-    return {"lang": lang, "strings": strings}
+    return _translated_answer(lang, strings)
 
 
 async def _hinted_page_language(request: Request) -> dict:
@@ -2102,7 +2116,9 @@ async def draft_review_view(request: Request):
     user; ``resolved`` for a draft no longer pending; else ``pending``. Every
     answer but ``dead`` carries the link user's ``lang`` and the page's
     ``strings`` (`_page_language`), and ``expires`` is in that language;
-    ``dead`` carries ``lang: "en"`` alone.
+    ``dead`` carries the link's ``lang`` hint and the route's own strings
+    (`_hinted_language`) when the hint names a listed language, else
+    ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:
@@ -2188,7 +2204,9 @@ async def credential_link_view(request: Request):
     the fixed line a link not asked for cleanly carries in its message too.
     Every answer but ``dead`` carries the link user's ``lang`` and the page's
     ``strings`` (`_page_language`), the caution in that language; ``dead``
-    carries ``lang: "en"`` alone.
+    carries the link's ``lang`` hint and the route's own strings
+    (`_hinted_language`) when the hint names a listed language, else
+    ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:
@@ -2294,7 +2312,9 @@ async def google_link_view(request: Request):
     would ask for, the expiry and the link's caution. Every answer but
     ``dead`` carries the link user's ``lang`` and the page's ``strings``
     (`_page_language`), the levels and the caution in that language; ``dead``
-    carries ``lang: "en"`` alone.
+    carries the link's ``lang`` hint and the route's own strings
+    (`_hinted_language`) when the hint names a listed language, else
+    ``lang: "en"`` alone.
     """
     token = request.query_params.get("token", "")
     try:

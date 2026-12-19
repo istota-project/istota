@@ -24,7 +24,7 @@ def test_it_runs_every_minute_in_the_background():
     gate = _gate(Config())
     assert gate.interval(Config()) == 60
     assert gate.background
-    assert not gate.overlap_expected
+    assert gate.overlap_expected, "a first pass outlives a tick; that is not a warning"
     assert not gate.one_shot
     assert gate.on_error
 

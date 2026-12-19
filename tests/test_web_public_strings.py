@@ -127,6 +127,15 @@ class TestTheView:
         assert body["expires"] == polish and polish != english
         assert body["draft"]["subject"] == "Re: {link}", "the draft's own fields are never translated"
 
+    async def test_a_polish_user_with_no_rows_yet_reads_english_unlabelled(self, client, configured):
+        with db.get_db(configured.db_path) as conn:
+            conn.execute("DELETE FROM i18n_strings")
+            conn.commit()
+        token, _link, _ = _held_link(configured)
+        answer = await client.get(VIEW, params={"token": token})
+        assert answer.json()["state"] == "pending"
+        _assert_no_language(answer)
+
     async def test_strings_are_templates_left_unformatted(self, client, configured):
         token, _link, _ = _held_link(configured)
         strings = (await client.get(VIEW, params={"token": token})).json()["strings"]
@@ -402,6 +411,14 @@ class TestTheHint:
         assert body["lang"] == "pl"
         assert body["strings"] == _route_strings()
         assert body["strings"]["page.secret_route.dead_body"] == "Poproś {bot_name} o nowy."
+
+    async def test_a_listed_hint_with_no_translated_rows_reads_english(self, client, configured):
+        with db.get_db(configured.db_path) as conn:
+            conn.execute("DELETE FROM i18n_strings")
+            conn.commit()
+        answer = await client.get(LOOKUP, params={"token": "nope", "lang": "pl"})
+        assert answer.status_code == 404 and answer.json()["state"] == "dead"
+        _assert_no_language(answer)
 
     async def test_the_hint_is_normalized(self, client):
         body = (await client.get(LOOKUP, params={"token": "nope", "lang": "PL"})).json()

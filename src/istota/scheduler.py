@@ -12303,7 +12303,7 @@ def build_interval_gates(
             fixed_interval=60,
             enabled=lambda c: c.i18n.enabled,
             background=True,
-            overlap_expected=False,
+            overlap_expected=True,
             on_error="Error translating the string catalog: %s",
         ),
         IntervalGate(

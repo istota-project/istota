@@ -182,6 +182,8 @@ EXPECTED_OVERLAP_EXPECTED = {
     "email-poll",
     "sharing-ics-poll",
     "heartbeats",
+    # A language's first pass runs minutes of model calls; a tick finding it alive is normal.
+    "i18n-translate",
 }
 
 # What `run_scheduler` ran inline before the change, in its own source order.

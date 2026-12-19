@@ -56,7 +56,7 @@ A held-email, credential or Google link page knows the link's user, and uses the
 
 The hint only fills that gap. Once the link's user is known, their current setting is used, whatever the link says. A hint the operator does not offer, or one that does not parse, is ignored, and the page answers as it would without one. A page that cannot reach the server stays English, since it has no translated text to show.
 
-The hint reveals only the language the link asks for. Anyone holding a guessed link can learn whether the operator offers that language, which is configuration rather than anything about a user.
+The hint reveals little, but not nothing. The catalog is translated only into languages some user has chosen, so a guessed link with a hint answers in that language only if someone on the server has chosen it at some point; otherwise it answers in English. On a single-user server that tells a stranger the user's language. It never reveals which user, and a known link always answers in its user's current setting.
 
 ## Reviewing translations
 
