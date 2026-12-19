@@ -12,11 +12,17 @@
    * this link post back. Continue answers Google's address, chosen by the
    * server alone; the page only navigates to it. Every other outcome is a
    * fixed heading and sentence keyed on the server's state.
+   *
+   * Every fixed string goes through `t` with its English beside its id. An
+   * answer that knows the link's user carries `lang` and the page's `strings`,
+   * and the access levels and the caution come already in that language; the
+   * page keeps the last strings it got. Service names are Google's and stay.
    */
   import { onMount } from 'svelte';
   import { ExternalLink } from '@lucide/svelte';
   import { Alert, Button, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
+  import { translator, type Strings } from '$lib/i18n/strings';
   import { answerGoogleLink, getGoogleLink, webAddress, type GoogleLink } from '$lib/publicApi';
 
   interface Props {
@@ -58,78 +64,111 @@
   let busy = $state<'connect' | 'cancel' | null>(null);
   /** Set once Continue has an address: the page is on its way to Google. */
   let leaving = $state(false);
+  let lang = $state<string | undefined>(undefined);
+  let strings = $state<Strings | undefined>(undefined);
+  const t = $derived(translator(strings));
+
+  /** Take an answer's language, when it carries one; keep the last otherwise. */
+  function adopt(answer: { lang?: string; strings?: Strings }) {
+    if (answer.strings) {
+      strings = answer.strings;
+      lang = answer.lang;
+    }
+  }
 
   function notice(state: string): Notice {
+    const connectAgain = t(
+      'page.google.connect_again',
+      'Nothing was connected. Open the link again and try again.',
+    );
+    const openLinkAgain = t('page.google.open_link_again', 'Open the link again');
+    const tryAgain = t('page.google.try_again', 'Try again');
     switch (state) {
       case 'cancelled':
         return {
-          heading: 'Link cancelled',
+          heading: t('page.google.cancelled_heading', 'Link cancelled'),
           variant: 'info',
-          body: 'Nothing was connected. You can close this page.',
+          body: t('page.google.cancelled_body', 'Nothing was connected. You can close this page.'),
         };
       case 'unavailable':
         return {
-          heading: 'Google isn’t set up here',
+          heading: t('page.google.unavailable_heading', 'Google isn’t set up here'),
           variant: 'warn',
-          body: `Ask whoever runs ${botName} to set up Google Workspace. This link still works until it expires.`,
+          body: t(
+            'page.google.unavailable_body',
+            'Ask whoever runs {bot_name} to set up Google Workspace. This link still works until it expires.',
+            { bot_name: botName },
+          ),
         };
       case 'no_services':
         return {
-          heading: 'Choose Google services first',
+          heading: t('page.google.no_services_heading', 'Choose Google services first'),
           variant: 'warn',
-          body: 'No Google services are selected for this account. Choose them in Settings, Connections, then open this link again.',
+          body: t(
+            'page.google.no_services_body',
+            'No Google services are selected for this account. Choose them in Settings, Connections, then open this link again.',
+          ),
         };
       case 'google_unreachable':
         return {
-          heading: 'Google couldn’t be reached',
+          heading: t('page.google.google_unreachable_heading', 'Google couldn’t be reached'),
           variant: 'danger',
-          body: 'Nothing was connected. Try this link again in a minute.',
-          reload: 'Open the link again',
+          body: t(
+            'page.google.google_unreachable_body',
+            'Nothing was connected. Try this link again in a minute.',
+          ),
+          reload: openLinkAgain,
         };
       case 'dead':
         return {
-          heading: 'This link has expired or was already used',
+          heading: t('page.google.dead_heading', 'This link has expired or was already used'),
           variant: 'warn',
-          body: `Ask ${botName} for a new one.`,
+          body: t('page.google.dead_body', 'Ask {bot_name} for a new one.', { bot_name: botName }),
         };
       case 'other_account':
         return {
-          heading: 'This link belongs to another account',
+          heading: t('page.google.other_account_heading', 'This link belongs to another account'),
           variant: 'warn',
-          body: 'Sign out first, or open the link where you are not signed in.',
+          body: t(
+            'page.google.other_account_body',
+            'Sign out first, or open the link where you are not signed in.',
+          ),
         };
       case 'expired':
         return {
-          heading: 'This form expired',
+          heading: t('page.google.expired_heading', 'This form expired'),
           variant: 'warn',
-          body: 'Nothing was connected. Open the link again and try again.',
-          reload: 'Open the link again',
+          body: connectAgain,
+          reload: openLinkAgain,
         };
       case 'forbidden':
       case 'invalid_request':
         return {
-          heading: 'This form was interrupted',
+          heading: t('page.google.interrupted_heading', 'This form was interrupted'),
           variant: 'warn',
-          body: 'Nothing was connected. Open the link again and try again.',
-          reload: 'Open the link again',
+          body: connectAgain,
+          reload: openLinkAgain,
         };
       case 'unreachable':
         return {
-          heading: `Couldn’t reach ${botName}`,
+          heading: t('page.google.unreachable_heading', 'Couldn’t reach {bot_name}', {
+            bot_name: botName,
+          }),
           variant: 'danger',
           body: answered
-            ? 'The link may already be used. Open it again to see whether it still works.'
-            : 'Check the connection and try again.',
-          reload: answered ? 'Open the link again' : 'Try again',
+            ? t(
+                'page.google.unreachable_answered',
+                'The link may already be used. Open it again to see whether it still works.',
+              )
+            : t('page.google.unreachable_body', 'Check the connection and try again.'),
+          reload: answered ? openLinkAgain : tryAgain,
         };
       default:
         return {
-          heading: 'Something went wrong',
+          heading: t('page.google.error_heading', 'Something went wrong'),
           variant: 'danger',
-          body: answered
-            ? 'Nothing was connected. Open the link again and try again.'
-            : 'Try again in a moment.',
-          reload: answered ? 'Open the link again' : 'Try again',
+          body: answered ? connectAgain : t('page.google.error_body', 'Try again in a moment.'),
+          reload: answered ? openLinkAgain : tryAgain,
         };
     }
   }
@@ -138,6 +177,7 @@
     loading = true;
     answered = false;
     const view = await getGoogleLink(token);
+    adopt(view);
     botName = view.bot_name ?? botName;
     mark = view.mark ?? null;
     csrf = view.csrf ?? '';
@@ -152,6 +192,7 @@
     if (!google || busy) return;
     busy = 'connect';
     const result = await answerGoogleLink(token, 'connect', csrf);
+    adopt(result);
     const address = result.state === 'redirect' ? webAddress(result.redirect) : null;
     if (address) {
       // The link is spent and this session bound to it, so the button stays
@@ -170,6 +211,7 @@
     busy = 'cancel';
     const result = await answerGoogleLink(token, 'cancel', csrf);
     busy = null;
+    adopt(result);
     answered = true;
     outcome = result.state;
   }
@@ -179,13 +221,13 @@
   });
 
   const shown = $derived(outcome && outcome !== 'pending' ? notice(outcome) : null);
-  const heading = $derived(shown ? shown.heading : 'Connect Google');
+  const heading = $derived(shown ? shown.heading : t('page.google.heading', 'Connect Google'));
 </script>
 
 {#if loading}
   <PageLoading />
 {:else}
-  <PublicPage {botName} {mark} title={heading}>
+  <PublicPage {botName} {mark} title={heading} {t} {lang}>
     {#if shown}
       <Alert variant={shown.variant} role={answered ? 'status' : 'note'}>
         {#snippet children()}
@@ -199,13 +241,13 @@
       {/if}
     {:else if google}
       <dl class="kv link-summary">
-        <dt>Account</dt>
+        <dt>{t('page.google.account', 'Account')}</dt>
         <dd>{google.account}</dd>
         {#each google.services as service (service.label)}
           <dt>{service.label}</dt>
           <dd>{service.level}</dd>
         {/each}
-        <dt>Link expires</dt>
+        <dt>{t('page.google.expires', 'Link expires')}</dt>
         <dd>{expires}</dd>
       </dl>
       {#if caution}
@@ -216,8 +258,11 @@
         </Alert>
       {/if}
       <p class="link-help">
-        Google asks you to sign in and approve this access. The Google account you approve is
-        connected to {google.account} in {botName}.
+        {t(
+          'page.google.help',
+          'Google asks you to sign in and approve this access. The Google account you approve is connected to {account} in {bot_name}.',
+          { account: google.account, bot_name: botName },
+        )}
       </p>
       <div class="link-actions control-row">
         <Button
@@ -225,17 +270,19 @@
           size="md"
           icon={ExternalLink}
           loading={busy === 'connect'}
-          loadingLabel={leaving ? 'Opening Google…' : 'Continuing…'}
+          loadingLabel={leaving
+            ? t('page.google.opening', 'Opening Google…')
+            : t('page.google.continuing', 'Continuing…')}
           disabled={busy === 'cancel'}
-          onclick={connect}>Continue to Google</Button
+          onclick={connect}>{t('page.google.continue', 'Continue to Google')}</Button
         >
         <Button
           variant="secondary"
           size="md"
           onclick={cancel}
           loading={busy === 'cancel'}
-          loadingLabel="Cancelling…"
-          disabled={busy === 'connect'}>Cancel this link</Button
+          loadingLabel={t('page.google.cancelling', 'Cancelling…')}
+          disabled={busy === 'connect'}>{t('page.google.cancel_link', 'Cancel this link')}</Button
         >
       </div>
     {/if}

@@ -15,11 +15,18 @@
    *
    * A dead link says nothing about what was behind it: an unknown token, a
    * used one and an expired one get the same words.
+   *
+   * Every fixed string goes through `t` with its English beside its id. An
+   * answer that knows the link's user carries `lang` and the page's `strings`,
+   * and the caution comes already in that language; the page keeps the last
+   * strings it got, so a dead answer after a translated page stays translated.
+   * The store's refusal sentence is the server's and stays English.
    */
   import { onMount } from 'svelte';
   import { Lock } from '@lucide/svelte';
   import { Alert, Button, Field, FormStack, Input, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
+  import { translator, type Strings } from '$lib/i18n/strings';
   import {
     cancelCredentialLink,
     getCredentialLink,
@@ -53,6 +60,9 @@
   let credential = $state<CredentialLink | null>(null);
   let expires = $state('');
   let caution = $state<string | null>(null);
+  let lang = $state<string | undefined>(undefined);
+  let strings = $state<Strings | undefined>(undefined);
+  const t = $derived(translator(strings));
 
   let username = $state('');
   let value = $state('');
@@ -60,70 +70,104 @@
   /** A refused value: the field it concerns, or null to show it above the form. */
   let refused = $state<{ field: 'value' | 'username' | null; text: string } | null>(null);
 
+  /** Take an answer's language, when it carries one; keep the last otherwise. */
+  function adopt(answer: { lang?: string; strings?: Strings }) {
+    if (answer.strings) {
+      strings = answer.strings;
+      lang = answer.lang;
+    }
+  }
+
   function notice(state: string): Notice {
+    const formAgain = t(
+      'page.secret.open_form_again_body',
+      'Nothing was stored. Open the form again and try again.',
+    );
+    const openFormAgain = t('page.secret.open_form_again', 'Open the form again');
+    const openLinkAgain = t('page.secret.open_link_again', 'Open the link again');
+    const tryAgain = t('page.secret.try_again', 'Try again');
     switch (state) {
       case 'stored':
         return {
-          heading: 'Saved',
+          heading: t('page.secret.stored_heading', 'Saved'),
           variant: 'success',
-          body: `The password for ${credential?.name ?? 'this credential'} is stored. You can close this page and go back to the chat.`,
+          body: t(
+            'page.secret.stored_body',
+            'The password for {name} is stored. You can close this page and go back to the chat.',
+            { name: credential?.name ?? t('page.secret.this_credential', 'this credential') },
+          ),
         };
       case 'cancelled':
         return {
-          heading: 'Link cancelled',
+          heading: t('page.secret.cancelled_heading', 'Link cancelled'),
           variant: 'info',
-          body: 'Nothing was stored. You can close this page.',
+          body: t('page.secret.cancelled_body', 'Nothing was stored. You can close this page.'),
         };
       case 'closed':
         return {
-          heading: 'This link is closed',
+          heading: t('page.secret.closed_heading', 'This link is closed'),
           variant: 'danger',
-          body: `It failed too many times, so nothing was stored. Ask ${botName} for a new one.`,
+          body: t(
+            'page.secret.closed_body',
+            'It failed too many times, so nothing was stored. Ask {bot_name} for a new one.',
+            { bot_name: botName },
+          ),
         };
       case 'dead':
         return {
-          heading: 'This link has expired or was already used',
+          heading: t('page.secret.dead_heading', 'This link has expired or was already used'),
           variant: 'warn',
-          body: `Ask ${botName} for a new one.`,
+          body: t('page.secret.dead_body', 'Ask {bot_name} for a new one.', { bot_name: botName }),
         };
       case 'other_account':
         return {
-          heading: 'This link belongs to another account',
+          heading: t('page.secret.other_account_heading', 'This link belongs to another account'),
           variant: 'warn',
-          body: 'Sign out first, or open the link where you are not signed in.',
+          body: t(
+            'page.secret.other_account_body',
+            'Sign out first, or open the link where you are not signed in.',
+          ),
         };
       case 'expired':
         return {
-          heading: 'This form expired',
+          heading: t('page.secret.expired_heading', 'This form expired'),
           variant: 'warn',
-          body: 'Nothing was stored. Open the form again and try again.',
-          reload: 'Open the form again',
+          body: formAgain,
+          reload: openFormAgain,
         };
       case 'forbidden':
       case 'invalid_request':
         return {
-          heading: 'This form was interrupted',
+          heading: t('page.secret.interrupted_heading', 'This form was interrupted'),
           variant: 'warn',
-          body: 'Nothing was stored. Open the form again and try again.',
-          reload: 'Open the form again',
+          body: formAgain,
+          reload: openFormAgain,
         };
       case 'unreachable':
         return {
-          heading: `Couldn’t reach ${botName}`,
+          heading: t('page.secret.unreachable_heading', 'Couldn’t reach {bot_name}', {
+            bot_name: botName,
+          }),
           variant: 'danger',
           body: answered
-            ? 'The password may not have been saved. Open the link again to see whether it still works.'
-            : 'Check the connection and try again.',
-          reload: answered ? 'Open the link again' : 'Try again',
+            ? t(
+                'page.secret.unreachable_answered',
+                'The password may not have been saved. Open the link again to see whether it still works.',
+              )
+            : t('page.secret.unreachable_body', 'Check the connection and try again.'),
+          reload: answered ? openLinkAgain : tryAgain,
         };
       default:
         return {
-          heading: 'Something went wrong',
+          heading: t('page.secret.error_heading', 'Something went wrong'),
           variant: 'danger',
           body: answered
-            ? 'Nothing was stored. Open the link again and try again.'
-            : 'Try again in a moment.',
-          reload: answered ? 'Open the link again' : 'Try again',
+            ? t(
+                'page.secret.error_answered',
+                'Nothing was stored. Open the link again and try again.',
+              )
+            : t('page.secret.error_body', 'Try again in a moment.'),
+          reload: answered ? openLinkAgain : tryAgain,
         };
     }
   }
@@ -133,6 +177,7 @@
     answered = false;
     refused = null;
     const view = await getCredentialLink(token);
+    adopt(view);
     botName = view.bot_name ?? botName;
     mark = view.mark ?? null;
     csrf = view.csrf ?? '';
@@ -155,15 +200,20 @@
       csrf,
     );
     busy = null;
+    adopt(result);
     if (result.state === 'retry') {
       const left = result.tries_left ?? 0;
       const field =
         result.field === 'value' || (result.field === 'username' && credential.asks_username)
           ? result.field
           : null;
+      const tries =
+        left === 1
+          ? t('page.secret.tries_left_one', '{count} try left.', { count: left })
+          : t('page.secret.tries_left_other', '{count} tries left.', { count: left });
       refused = {
         field,
-        text: `${result.message ?? 'That was refused.'} ${left} ${left === 1 ? 'try' : 'tries'} left.`,
+        text: `${result.message ?? t('page.secret.refused', 'That was refused.')} ${tries}`,
       };
       value = '';
       return;
@@ -177,6 +227,7 @@
     busy = 'cancel';
     const result = await cancelCredentialLink(token, csrf);
     busy = null;
+    adopt(result);
     answered = true;
     outcome = result.state;
   }
@@ -189,14 +240,18 @@
   /** A refusal about neither field, shown above the form. */
   const aboveForm = $derived(refused && !refused.field ? refused.text : '');
   const heading = $derived(
-    shown ? shown.heading : credential?.existing ? 'Update a password' : 'Enter a password',
+    shown
+      ? shown.heading
+      : credential?.existing
+        ? t('page.secret.update_heading', 'Update a password')
+        : t('page.secret.enter_heading', 'Enter a password'),
   );
 </script>
 
 {#if loading}
   <PageLoading />
 {:else}
-  <PublicPage {botName} {mark} title={heading}>
+  <PublicPage {botName} {mark} title={heading} {t} {lang}>
     {#if shown}
       <Alert variant={shown.variant} role={answered ? 'status' : 'note'}>
         {#snippet children()}
@@ -210,13 +265,17 @@
       {/if}
     {:else if credential}
       <dl class="kv link-summary">
-        <dt>Credential</dt>
+        <dt>{t('page.secret.credential', 'Credential')}</dt>
         <dd><code>{credential.name}</code></dd>
-        <dt>Used on</dt>
-        <dd>{credential.hosts.length ? credential.hosts.join(', ') : 'No site yet'}</dd>
-        <dt>Account</dt>
+        <dt>{t('page.secret.used_on', 'Used on')}</dt>
+        <dd>
+          {credential.hosts.length
+            ? credential.hosts.join(', ')
+            : t('page.secret.no_site', 'No site yet')}
+        </dd>
+        <dt>{t('page.secret.account', 'Account')}</dt>
         <dd>{credential.display_name}</dd>
-        <dt>Link expires</dt>
+        <dt>{t('page.secret.expires', 'Link expires')}</dt>
         <dd>{expires}</dd>
       </dl>
       {#if caution}
@@ -236,9 +295,9 @@
       <FormStack as="form" onsubmit={save}>
         {#if credential.asks_username}
           <Field
-            label="Username"
+            label={t('page.secret.username', 'Username')}
             description={credential.username_set
-              ? 'Leave it empty to keep the stored one.'
+              ? t('page.secret.username_keep', 'Leave it empty to keep the stored one.')
               : undefined}
             error={refused?.field === 'username' ? refused.text : undefined}
           >
@@ -254,8 +313,12 @@
           </Field>
         {/if}
         <Field
-          label="Password"
-          description={`This goes straight to ${botName}’s credential store, not into the chat.`}
+          label={t('page.secret.password', 'Password')}
+          description={t(
+            'page.secret.password_help',
+            'This goes straight to {bot_name}’s credential store, not into the chat.',
+            { bot_name: botName },
+          )}
           error={refused?.field === 'value' ? refused.text : undefined}
           required
         >
@@ -279,14 +342,14 @@
             size="md"
             icon={Lock}
             loading={busy === 'save'}
-            disabled={busy === 'cancel'}>Save</Button
+            disabled={busy === 'cancel'}>{t('page.secret.save', 'Save')}</Button
           >
           <Button
             variant="secondary"
             size="md"
             onclick={cancel}
             loading={busy === 'cancel'}
-            disabled={busy === 'save'}>Cancel this link</Button
+            disabled={busy === 'save'}>{t('page.secret.cancel_link', 'Cancel this link')}</Button
           >
         </div>
       </FormStack>

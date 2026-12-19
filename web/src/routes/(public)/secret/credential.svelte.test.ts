@@ -332,3 +332,75 @@ describe('every state has its own heading and words', () => {
     expect(calls.map((c) => c.url)).toEqual([`${LOOKUP}?token=${TOKEN}`]);
   });
 });
+
+describe('the link user’s language', () => {
+  const POLISH = {
+    'page.secret.enter_heading': 'Wpisz hasło',
+    'page.secret.credential': 'Dane logowania',
+    'page.secret.password': 'Hasło',
+    'page.secret.save': 'Zapisz',
+    'page.secret.cancelled_heading': 'Link anulowany',
+    'page.secret.tries_left_other': 'Pozostało prób: {count}.',
+    'page.public.dark_mode': 'Przełącz na tryb ciemny',
+    'page.public.light_mode': 'Przełącz na tryb jasny',
+  };
+  const CAUTION = 'Ten link został wysłany w trakcie innej pracy.';
+
+  function polish(): Reply {
+    const [status, body] = pending(CREDENTIAL, CAUTION);
+    return [status, { ...(body as object), lang: 'pl', strings: POLISH }];
+  }
+
+  it('draws the page in the strings the answer carried and marks the document', async () => {
+    serve(polish());
+    const { container } = render(Page);
+    await waitFor(() => expect(heading()).toBe('Wpisz hasło'));
+    expect(container.querySelector('dl')!.textContent).toContain('Dane logowania');
+    expect(screen.getByRole('button', { name: 'Zapisz' })).toBeInTheDocument();
+    expect(screen.getByText(CAUTION)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Przełącz na tryb/ })).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('pl');
+    // A string with no row reads as its English.
+    expect(screen.getByRole('button', { name: 'Cancel this link' })).toBeInTheDocument();
+  });
+
+  it('counts the tries left in the strings, beside the server’s own sentence', async () => {
+    serve(polish(), [
+      [
+        400,
+        {
+          state: 'retry',
+          field: 'value',
+          message: 'The password cannot be empty.',
+          tries_left: 3,
+          lang: 'pl',
+          strings: POLISH,
+        },
+      ],
+    ]);
+    render(Page);
+    await waitFor(() => expect(heading()).toBe('Wpisz hasło'));
+    await fill('x', 'u');
+    await fireEvent.click(screen.getByRole('button', { name: 'Zapisz' }));
+    await screen.findByText('The password cannot be empty. Pozostało prób: 3.');
+  });
+
+  it('keeps the page’s language when a later answer carries none', async () => {
+    serve(polish(), [[400, { state: 'dead', bot_name: 'Ada', lang: 'en' }]]);
+    render(Page);
+    await waitFor(() => expect(heading()).toBe('Wpisz hasło'));
+    await fill('x', 'u');
+    await fireEvent.click(screen.getByRole('button', { name: 'Zapisz' }));
+    await waitFor(() => expect(heading()).toBe('This link has expired or was already used'));
+    expect(document.documentElement.lang).toBe('pl');
+  });
+
+  it('stays English without strings', async () => {
+    document.documentElement.lang = 'en';
+    serve(pending());
+    render(Page);
+    await waitFor(() => expect(heading()).toBe('Enter a password'));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('en');
+  });
+});

@@ -305,7 +305,8 @@ export interface CredentialLink {
 /**
  * `pending` (with `credential`, `expires` and `caution`), `dead`,
  * `other_account`, and the convention's own states. `caution` is the fixed
- * line a link not asked for cleanly carries in its chat message too.
+ * line a link not asked for cleanly carries in its chat message too, in the
+ * answer's `lang`.
  */
 export interface CredentialLinkAnswer {
   credential?: CredentialLink;
@@ -359,7 +360,7 @@ export function cancelCredentialLink(
 export interface GoogleLink {
   /** The display name of the account the Google account is connected to. */
   account: string;
-  /** Each service the consent asks for, with its access level, in the server's words. */
+  /** Each service the consent asks for, with its access level in the answer's `lang`. */
   services: { label: string; level: string }[];
 }
 

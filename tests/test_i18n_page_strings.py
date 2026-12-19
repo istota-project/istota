@@ -26,6 +26,16 @@ PAGES = {
     "components/chat/DraftCard.svelte": "page.draft_card.",
     "components/chat/holdReason.ts": "page.hold_reason.",
     "components/public/PublicPage.svelte": "page.public.",
+    "components/public/CredentialLink.svelte": "page.secret.",
+    "components/public/GoogleLink.svelte": "page.google.",
+}
+
+# The files each secret link's page draws with, by the link's intent.
+INTENT_PAGES = {
+    "draft_review": ("components/public/DraftReviewLink.svelte", "components/chat/DraftCard.svelte",
+                     "components/chat/holdReason.ts", "components/public/PublicPage.svelte"),
+    "credential": ("components/public/CredentialLink.svelte", "components/public/PublicPage.svelte"),
+    "google_connect": ("components/public/GoogleLink.svelte", "components/public/PublicPage.svelte"),
 }
 
 # A call with a literal id and a literal English, the English in single quotes
@@ -62,9 +72,11 @@ def test_every_registry_id_of_the_page_is_called(relative):
         f"{relative} calls ids another file owns")
 
 
-def test_the_review_page_answers_carry_every_prefix_it_draws():
-    ids = registry.page_ids("draft_review")
-    for prefix in PAGES.values():
+@pytest.mark.parametrize("intent", sorted(INTENT_PAGES))
+def test_each_pages_answers_carry_exactly_the_prefixes_it_draws(intent):
+    prefixes = tuple(PAGES[relative] for relative in INTENT_PAGES[intent])
+    ids = registry.page_ids(intent)
+    for prefix in prefixes:
         assert any(i.startswith(prefix) for i in ids), prefix
-    assert set(ids) == {i for i in registry.TEMPLATES if i.startswith(tuple(PAGES.values()))}
+    assert set(ids) == {i for i in registry.TEMPLATES if i.startswith(prefixes)}
 
