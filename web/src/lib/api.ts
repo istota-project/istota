@@ -1541,6 +1541,97 @@ export async function getAdminBrowsers(): Promise<AdminBrowsers> {
   return apiFetch<AdminBrowsers>('/admin/browsers', undefined, 8_000);
 }
 
+// ---- Admin languages (the i18n catalog) ----
+
+export interface AdminI18nLanguage {
+  code: string;
+  name: string;
+  native_name: string;
+  users: number;
+  ok: number;
+  rejected: number;
+  failed: number;
+  pending: number;
+  /** Model rows the translator will not try again until the English changes. */
+  stuck: number;
+}
+
+export interface AdminI18nRow {
+  id: string;
+  english: string;
+  note: string;
+  safety: boolean;
+  protected: string[];
+  /** The translation; null while the string renders as English. */
+  text: string | null;
+  status: 'ok' | 'rejected' | 'failed' | 'pending';
+  origin: 'model' | 'admin' | null;
+  failure: string | null;
+  failure_message: string | null;
+  attempts: number;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  updated_at: string | null;
+  /** Made from English that has changed since; renders as English until replaced. */
+  stale: boolean;
+}
+
+/** A translation the server refused: `code` is the validation rule, the message its sentence. */
+export class AdminI18nEditError extends Error {
+  readonly code: string;
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'AdminI18nEditError';
+    this.code = code;
+  }
+}
+
+export function getAdminI18nLanguages(): Promise<{
+  enabled: boolean;
+  languages: AdminI18nLanguage[];
+}> {
+  return apiFetch('/admin/i18n');
+}
+
+export function getAdminI18nRows(language: string): Promise<{
+  language: { code: string; name: string; native_name: string };
+  rows: AdminI18nRow[];
+}> {
+  return apiFetch(`/admin/i18n/${encodeURIComponent(language)}`);
+}
+
+function i18nRowPath(language: string, templateId: string): string {
+  return `/admin/i18n/${encodeURIComponent(language)}/${encodeURIComponent(templateId)}`;
+}
+
+export async function saveAdminI18nText(
+  language: string,
+  templateId: string,
+  text: string,
+): Promise<{ row: AdminI18nRow }> {
+  try {
+    return await apiFetch(i18nRowPath(language, templateId), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+  } catch (e) {
+    const status = (e as { status?: number }).status;
+    const body = (e as { body?: { code?: unknown; error?: unknown } }).body;
+    if (status === 400 && typeof body?.code === 'string' && typeof body.error === 'string')
+      throw new AdminI18nEditError(body.error, body.code);
+    throw e;
+  }
+}
+
+export function actOnAdminI18nRow(
+  language: string,
+  templateId: string,
+  action: 'review' | 'reject' | 'retranslate',
+): Promise<{ row: AdminI18nRow }> {
+  return apiFetch(`${i18nRowPath(language, templateId)}/${action}`, { method: 'POST' });
+}
+
 /** A single-use ticket for the browser console relay, valid for `expires_in`
  *  seconds. Through `groupRequest`, like the other admin step-up routes, so a
  *  refusal arrives as a `GroupApiError` carrying its `code` (`console_limit`,
