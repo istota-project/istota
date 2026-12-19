@@ -107,6 +107,7 @@ function heading() {
 beforeEach(() => {
   page.url = new URL(`http://localhost/secret?token=${TOKEN}`);
   document.title = '';
+  document.documentElement.lang = 'en';
 });
 
 afterEach(() => {
@@ -373,5 +374,82 @@ describe('every state has its own heading and words', () => {
     await waitFor(() => expect(heading()).toBe('This link has expired or was already used'));
     expect(calls).toEqual([]);
     expect(lookups).toEqual([]);
+  });
+});
+
+describe('the link user’s language', () => {
+  const POLISH = {
+    'page.draft_review.pending_heading': 'E-mail czekający na Twoją zgodę',
+    'page.draft_review.held_because': 'Wstrzymany, ponieważ {reason}.',
+    'page.draft_review.expires': 'Ten link działa raz, do {expires}.',
+    'page.draft_review.dead_heading': 'Tego linku nie można użyć',
+    'page.draft_review.discarded_heading': 'E-mail odrzucony',
+    'page.draft_review.discarded_body': 'Odrzucono {email}. Nic nie wysłano do {recipients}.',
+    'page.draft_review.email_named': '„{subject}”',
+    'page.draft_card.subject': 'Temat',
+    'page.draft_card.send': 'Wyślij',
+    'page.draft_card.discard': 'Odrzuć',
+    'page.hold_reason.untrusted_recipient': 'odbiorcy nie ma na Twojej liście zaufanych',
+    'page.public.dark_mode': 'Przełącz na tryb ciemny',
+    'page.public.light_mode': 'Przełącz na tryb jasny',
+  };
+
+  const polish = (draft: unknown) => {
+    const [status, body] = pending(draft);
+    return [
+      status,
+      { ...(body as object), lang: 'pl', strings: POLISH, expires: 'sob. 19 gru, 11:59' },
+    ] as [number, unknown];
+  };
+
+  it('draws the page in the strings the answer carried and marks the document', async () => {
+    serve(polish(PLAIN));
+    const { container } = render(Page);
+    await screen.findByText('Re: Thursday');
+    expect(heading()).toBe('E-mail czekający na Twoją zgodę');
+    expect(
+      screen.getByText('Wstrzymany, ponieważ odbiorcy nie ma na Twojej liście zaufanych.'),
+    ).toBeVisible();
+    expect(container.textContent).toContain('Ten link działa raz, do sob. 19 gru, 11:59.');
+    expect(container.querySelector('.draft-fields')!.textContent).toContain('Temat');
+    expect(button('Wyślij')).toBeInTheDocument();
+    expect(button('Odrzuć')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Przełącz na tryb/ })).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('pl');
+    expect(document.title).toBe('E-mail czekający na Twoją zgodę · Ada');
+    // The draft's own words are never translated.
+    expect(container.querySelector('.draft-body')?.textContent).toBe('Thursday works.\n\nAlex');
+  });
+
+  it('words the result with the strings, filling in the draft', async () => {
+    serve(polish(PLAIN), [
+      200,
+      { state: 'discarded', bot_name: 'Ada', lang: 'pl', strings: POLISH },
+    ]);
+    render(Page);
+    await screen.findByText('Re: Thursday');
+    await fireEvent.click(button('Odrzuć'));
+    await screen.findByText(
+      'Odrzucono „Re: Thursday”. Nic nie wysłano do dana@example.org, sam@example.org.',
+    );
+    expect(heading()).toBe('E-mail odrzucony');
+  });
+
+  it('keeps the page’s language when a later answer carries none', async () => {
+    serve(polish(PLAIN), [404, { state: 'dead', bot_name: 'Ada', lang: 'en' }]);
+    render(Page);
+    await screen.findByText('Re: Thursday');
+    await fireEvent.click(button('Wyślij'));
+    await waitFor(() => expect(heading()).toBe('Tego linku nie można użyć'));
+    expect(document.documentElement.lang).toBe('pl');
+  });
+
+  it('stays English, and leaves the document English, without strings', async () => {
+    serve(pending(PLAIN));
+    render(Page);
+    await screen.findByText('Re: Thursday');
+    expect(heading()).toBe('An email waiting for your approval');
+    expect(button('Send')).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('en');
   });
 });

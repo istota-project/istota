@@ -13,12 +13,19 @@
    *
    * A dead link says nothing about the draft behind it: an unknown token, a
    * used one and an expired one get the same words, so a guess learns nothing.
+   *
+   * Every fixed string goes through `t` with its English beside its id. An
+   * answer that knows the link's user carries `lang` and the page's `strings`
+   * (translated templates); the page keeps the last ones it got, so a dead
+   * answer after a translated page, which carries none, does not turn it back
+   * to English, and sets `<html lang>` through `PublicPage`.
    */
   import { onMount } from 'svelte';
   import { Alert, Button, PageLoading } from '@minot/ui';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
   import DraftCard from '$lib/components/chat/DraftCard.svelte';
   import { holdReasonLabel } from '$lib/components/chat/holdReason';
+  import { translator, type Strings } from '$lib/i18n/strings';
   import {
     answerDraftReview,
     draftCardShape,
@@ -45,8 +52,6 @@
 
   let { token }: Props = $props();
 
-  const PENDING_HEADING = 'An email waiting for your approval';
-
   let loading = $state(true);
   let outcome = $state('');
   /** Whether the outcome answers a Send or Discard rather than the page load. */
@@ -58,110 +63,172 @@
   /** The draft an answer was about, kept for the result's words. */
   let answeredDraft = $state<DraftReview | null>(null);
   let expires = $state('');
+  let lang = $state<string | undefined>(undefined);
+  let strings = $state<Strings | undefined>(undefined);
+  const t = $derived(translator(strings));
 
-  const held = 'It is still waiting for your approval in !drafts and the notification bell.';
+  /** Take an answer's language, when it carries one; keep the last otherwise. */
+  function adopt(answer: { lang?: string; strings?: Strings }) {
+    if (answer.strings) {
+      strings = answer.strings;
+      lang = answer.lang;
+    }
+  }
 
   /** The subject in quotes, or "the email" without one. */
   function named(d: DraftReview | null): string {
-    return d?.subject ? `“${d.subject}”` : 'the email';
+    return d?.subject
+      ? t('page.draft_review.email_named', '“{subject}”', { subject: d.subject })
+      : t('page.draft_review.email_unnamed', 'the email');
   }
 
   /** Who it was for, as the card names them: To and Cc, never Bcc. */
   function recipients(d: DraftReview | null): string {
-    return d ? [...d.to, ...d.cc].join(', ') || 'no one' : 'no one';
+    const shown = d ? [...d.to, ...d.cc].join(', ') : '';
+    return shown || t('page.draft_review.no_one', 'no one');
   }
 
   function notice(state: string): Notice {
+    const held = t(
+      'page.draft_review.still_waiting',
+      'It is still waiting for your approval in !drafts and the notification bell.',
+    );
+    const readAgain = t('page.draft_review.read_again', 'Read it again');
+    const tryAgain = t('page.draft_review.try_again', 'Try again');
     switch (state) {
       case 'resolved':
         return {
-          heading: 'This email isn’t waiting any more',
+          heading: t('page.draft_review.resolved_heading', 'This email isn’t waiting any more'),
           variant: 'info',
           body: answered
-            ? 'It is being sent, or was answered somewhere else. Nothing more was done here.'
-            : 'It was already sent or discarded. There is nothing more to do here.',
+            ? t(
+                'page.draft_review.resolved_answered',
+                'It is being sent, or was answered somewhere else. Nothing more was done here.',
+              )
+            : t(
+                'page.draft_review.resolved_body',
+                'It was already sent or discarded. There is nothing more to do here.',
+              ),
         };
       case 'dead':
         return {
-          heading: 'This link can’t be used',
+          heading: t('page.draft_review.dead_heading', 'This link can’t be used'),
           variant: 'warn',
-          body: 'It was already used, or it has expired.',
-          after:
+          body: t('page.draft_review.dead_body', 'It was already used, or it has expired.'),
+          after: t(
+            'page.draft_review.dead_after',
             'If the email is still waiting, answer it from the notification bell, its card in web chat, or with !drafts.',
+          ),
         };
       case 'other_account':
         return {
-          heading: 'This link belongs to another account',
+          heading: t(
+            'page.draft_review.other_account_heading',
+            'This link belongs to another account',
+          ),
           variant: 'warn',
-          body: 'Sign out first, or open the link where you are not signed in.',
+          body: t(
+            'page.draft_review.other_account_body',
+            'Sign out first, or open the link where you are not signed in.',
+          ),
         };
       case 'changed':
         return {
-          heading: 'This email changed',
+          heading: t('page.draft_review.changed_heading', 'This email changed'),
           variant: 'warn',
-          body: 'It was edited after this page loaded, so nothing was sent or discarded.',
-          reload: 'Read it again',
+          body: t(
+            'page.draft_review.changed_body',
+            'It was edited after this page loaded, so nothing was sent or discarded.',
+          ),
+          reload: readAgain,
         };
       case 'changed_while_sending':
         return {
-          heading: 'This email changed',
+          heading: t('page.draft_review.changed_heading', 'This email changed'),
           variant: 'warn',
-          body: 'It was edited while it was being sent, so nothing was sent. This link is used up.',
+          body: t(
+            'page.draft_review.changed_while_sending_body',
+            'It was edited while it was being sent, so nothing was sent. This link is used up.',
+          ),
           after: held,
         };
       case 'sent':
         return {
-          heading: 'Email sent',
+          heading: t('page.draft_review.sent_heading', 'Email sent'),
           variant: 'success',
-          body: `Sent ${named(answeredDraft)} to ${recipients(answeredDraft)}.`,
-          after: 'You can close this page.',
+          body: t('page.draft_review.sent_body', 'Sent {email} to {recipients}.', {
+            email: named(answeredDraft),
+            recipients: recipients(answeredDraft),
+          }),
+          after: t('page.draft_review.close_page', 'You can close this page.'),
         };
       case 'discarded':
         return {
-          heading: 'Email discarded',
+          heading: t('page.draft_review.discarded_heading', 'Email discarded'),
           variant: 'success',
-          body: `Discarded ${named(answeredDraft)}. Nothing was sent to ${recipients(answeredDraft)}.`,
-          after: 'You can close this page.',
+          body: t(
+            'page.draft_review.discarded_body',
+            'Discarded {email}. Nothing was sent to {recipients}.',
+            { email: named(answeredDraft), recipients: recipients(answeredDraft) },
+          ),
+          after: t('page.draft_review.close_page', 'You can close this page.'),
         };
       case 'send_failed':
         return {
-          heading: 'This email couldn’t be sent',
+          heading: t('page.draft_review.send_failed_heading', 'This email couldn’t be sent'),
           variant: 'danger',
-          body: 'Nothing was sent, and this link is used up.',
+          body: t(
+            'page.draft_review.send_failed_body',
+            'Nothing was sent, and this link is used up.',
+          ),
           after: held,
         };
       case 'sent_unrecorded':
         return {
-          heading: 'Sent, but not recorded',
+          heading: t('page.draft_review.sent_unrecorded_heading', 'Sent, but not recorded'),
           variant: 'danger',
-          body: 'The email went out, but recording it failed. Do not send it again.',
+          body: t(
+            'page.draft_review.sent_unrecorded_body',
+            'The email went out, but recording it failed. Do not send it again.',
+          ),
         };
       case 'expired':
       case 'forbidden':
       case 'invalid_request':
         return {
-          heading: 'This page was interrupted',
+          heading: t('page.draft_review.interrupted_heading', 'This page was interrupted'),
           variant: 'warn',
-          body: 'Nothing was sent or discarded. Read the email again and answer from there.',
-          reload: 'Read it again',
+          body: t(
+            'page.draft_review.interrupted_body',
+            'Nothing was sent or discarded. Read the email again and answer from there.',
+          ),
+          reload: readAgain,
         };
       case 'unreachable':
         return {
-          heading: `Couldn’t reach ${botName}`,
+          heading: t('page.draft_review.unreachable_heading', 'Couldn’t reach {bot_name}', {
+            bot_name: botName,
+          }),
           variant: 'danger',
           body: answered
-            ? 'The answer may not have arrived. Read the email again to see whether it is still waiting.'
-            : 'Check the connection and try again.',
-          reload: answered ? 'Read it again' : 'Try again',
+            ? t(
+                'page.draft_review.unreachable_answered',
+                'The answer may not have arrived. Read the email again to see whether it is still waiting.',
+              )
+            : t('page.draft_review.unreachable_body', 'Check the connection and try again.'),
+          reload: answered ? readAgain : tryAgain,
         };
       default:
         return {
-          heading: 'Something went wrong',
+          heading: t('page.draft_review.error_heading', 'Something went wrong'),
           variant: 'danger',
           body: answered
-            ? 'Read the email again to see whether it is still waiting.'
-            : 'Try again in a moment.',
-          reload: answered ? 'Read it again' : 'Try again',
+            ? t(
+                'page.draft_review.error_answered',
+                'Read the email again to see whether it is still waiting.',
+              )
+            : t('page.draft_review.error_body', 'Try again in a moment.'),
+          reload: answered ? readAgain : tryAgain,
         };
     }
   }
@@ -175,6 +242,7 @@
       return;
     }
     const view = await getDraftReview(token);
+    adopt(view);
     botName = view.bot_name ?? botName;
     mark = view.mark ?? null;
     csrf = view.csrf ?? '';
@@ -187,6 +255,7 @@
   async function answer(action: 'send' | 'discard'): Promise<boolean> {
     if (!draft) return false;
     const result = await answerDraftReview(token, action, draft.digest, csrf);
+    adopt(result);
     answeredDraft = draft;
     answered = true;
     outcome = result.state;
@@ -198,16 +267,24 @@
   });
 
   const shown = $derived(outcome && outcome !== 'pending' ? notice(outcome) : null);
-  const heading = $derived(shown ? shown.heading : PENDING_HEADING);
+  const heading = $derived(
+    shown
+      ? shown.heading
+      : t('page.draft_review.pending_heading', 'An email waiting for your approval'),
+  );
   const lead = $derived(
-    !shown && draft ? `Held because ${holdReasonLabel(draft.hold_reason)}.` : undefined,
+    !shown && draft
+      ? t('page.draft_review.held_because', 'Held because {reason}.', {
+          reason: holdReasonLabel(draft.hold_reason, t),
+        })
+      : undefined,
   );
 </script>
 
 {#if loading}
   <PageLoading />
 {:else}
-  <PublicPage {botName} {mark} title={heading} {lead}>
+  <PublicPage {botName} {mark} title={heading} {lead} {t} {lang}>
     {#if shown}
       <!-- No title and no actions: the page heading names the state, and an
            Alert given either draws a head row that would sit empty here. -->
@@ -226,11 +303,14 @@
       <DraftCard
         draft={draftCardShape(draft)}
         placement="page"
+        {t}
         onApprove={() => answer('send')}
         onDiscard={() => answer('discard')}
       />
       {#if expires}
-        <p class="caption">This link works once, until {expires}.</p>
+        <p class="caption">
+          {t('page.draft_review.expires', 'This link works once, until {expires}.', { expires })}
+        </p>
       {/if}
     {/if}
   </PublicPage>

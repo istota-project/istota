@@ -14,6 +14,11 @@
    * `sheet` is the iOS app's sign-in sheet, which the server knows and the page
    * cannot (the context's `sheet`): the sheet has chrome of its own showing the
    * host, so the page drops its footer and locks the viewport.
+   *
+   * `t` words the frame's own controls in the reader's language, from the
+   * strings a link's answer carried (`$lib/i18n/strings`); `lang` is that
+   * answer's language, set on `<html>` so a screen reader and the browser
+   * read the page in it. A page with neither stays English.
    */
   import type { Snippet } from 'svelte';
   import { base } from '$app/paths';
@@ -21,6 +26,7 @@
   import { IconButton, PageHeader } from '@minot/ui';
   import { theme, toggleTheme } from '$lib/stores/theme';
   import { lockViewportZoom } from '$lib/zoomPin';
+  import { english, type T } from '$lib/i18n/strings';
 
   interface Props {
     botName: string;
@@ -31,6 +37,8 @@
     children: Snippet;
     footer?: Snippet;
     sheet?: boolean;
+    t?: T;
+    lang?: string;
   }
 
   let {
@@ -42,7 +50,13 @@
     children,
     footer,
     sheet = false,
+    t = english,
+    lang,
   }: Props = $props();
+
+  $effect(() => {
+    if (lang) document.documentElement.lang = lang;
+  });
 
   $effect(() => {
     if (sheet) return lockViewportZoom();
@@ -70,7 +84,9 @@
       <span class="public-name">{botName}</span>
     </span>
     <IconButton
-      label={$theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+      label={$theme === 'dark'
+        ? t('page.public.light_mode', 'Switch to light mode')
+        : t('page.public.dark_mode', 'Switch to dark mode')}
       icon={$theme === 'dark' ? Sun : Moon}
       tone="muted"
       onclick={toggleTheme}

@@ -12,6 +12,7 @@
  */
 import { base } from '$app/paths';
 import type { DraftUrl, OutboundDraft } from '$lib/api';
+import type { Strings } from '$lib/i18n/strings';
 
 /** What every signed-out answer carries beside its own fields. */
 export interface PublicAnswer {
@@ -23,6 +24,13 @@ export interface PublicAnswer {
   mark?: string | null;
   /** A GET's: what the page's POST sends back. */
   csrf?: string;
+  /**
+   * A secret link's answers: the link user's language when the answer knows
+   * the user and the page is translated, else `en`.
+   */
+  lang?: string;
+  /** With `lang`: the page's templates by registry id, for `$lib/i18n/strings`. */
+  strings?: Strings;
 }
 
 async function call<T extends object>(path: string, init: RequestInit): Promise<PublicAnswer & T> {
@@ -411,7 +419,8 @@ export interface DraftReview {
 }
 
 /**
- * `pending` (with `draft` and `expires`), `resolved`, `dead`, `other_account`;
+ * `pending` (with `draft` and `expires`, the expiry in the answer's `lang`),
+ * `resolved`, `dead`, `other_account`;
  * after an answer also `sent`, `discarded`, `changed`, `changed_while_sending`,
  * `send_failed`, `sent_unrecorded`; and the convention's own `forbidden`,
  * `expired`, `invalid_request`, `error` and `unreachable`.

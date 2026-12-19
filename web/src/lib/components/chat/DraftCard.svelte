@@ -53,12 +53,17 @@
    * model-composed from a thread with a stranger, and the recipients are
    * addresses off that thread. Rendering any of it as markup is the injection
    * this whole feature exists to make harder, not easier.
+   *
+   * `t` is the review page's translator (`$lib/i18n/strings`), for the card's
+   * own labels and buttons; the draft's fields are never translated. Chat
+   * passes none, so its card reads the English literals beside each id.
    */
   import { Icon, Button, Disclosure, Badge } from '@minot/ui';
   import { Mail } from '@lucide/svelte';
   import type { OutboundDraft, DraftUrl } from '$lib/api';
   import { renderUntrustedMarkdown } from '$lib/markdown';
   import { holdReasonLabel } from './holdReason';
+  import { english, type T } from '$lib/i18n/strings';
 
   let {
     draft,
@@ -67,6 +72,7 @@
     onEdit,
     onNeedsFullRow,
     placement = 'turn',
+    t = english,
   }: {
     draft: OutboundDraft;
     onApprove: (id: number) => Promise<boolean> | boolean;
@@ -77,6 +83,8 @@
     onNeedsFullRow?: () => void;
     /** Which slot this card is in. See the module comment. */
     placement?: 'turn' | 'banner' | 'page';
+    /** The page's words for the card's labels. Absent: English. */
+    t?: T;
   } = $props();
 
   let busy = $state(false);
@@ -97,11 +105,11 @@
   // What the mail client fetches on opening first, since that is what can
   // report the opening to the sender.
   const KIND_ORDER: Record<DraftUrl['kind'], number> = { loaded: 0, form: 1, link: 2 };
-  const KIND_LABEL: Record<DraftUrl['kind'], string> = {
-    loaded: 'Loaded when opened',
-    form: 'Form sends to',
-    link: 'Link',
-  };
+  const KIND_LABEL: Record<DraftUrl['kind'], string> = $derived({
+    loaded: t('page.draft_card.kind_loaded', 'Loaded when opened'),
+    form: t('page.draft_card.kind_form', 'Form sends to'),
+    link: t('page.draft_card.kind_link', 'Link'),
+  });
   const urls = $derived(
     [...(draft.urls ?? [])].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]),
   );
@@ -177,7 +185,8 @@
     }
   });
 
-  const reasonLabel = $derived(holdReasonLabel(draft.hold_reason));
+  const reasonLabel = $derived(holdReasonLabel(draft.hold_reason, t));
+  const noSubject = $derived(t('page.draft_card.no_subject', '(no subject)'));
 
   async function run(fn: () => Promise<boolean> | boolean) {
     if (busy) return;
@@ -249,7 +258,10 @@
          nothing is withheld from what gets sent: `Send` and `Edit` read the
          full stored body, exactly as they do on the expanded card. -->
     <div class="draft-head">
-      <span class="micro-label"><Icon icon={Mail} size="xs" /> Held for approval</span>
+      <span class="micro-label"
+        ><Icon icon={Mail} size="xs" />
+        {t('page.draft_card.held_for_approval', 'Held for approval')}</span
+      >
       <span class="caption">{reasonLabel}</span>
     </div>
     <p class="draft-summary">{summaryLine}</p>
@@ -259,31 +271,37 @@
         variant="primary"
         size="sm"
         disabled={busy}
-        onclick={() => run(() => onApprove(draft.id))}>Send</Button
+        onclick={() => run(() => onApprove(draft.id))}>{t('page.draft_card.send', 'Send')}</Button
       >
       {#if onEdit}
-        <Button variant="secondary" size="sm" disabled={busy} onclick={startEdit}>Edit</Button>
+        <Button variant="secondary" size="sm" disabled={busy} onclick={startEdit}
+          >{t('page.draft_card.edit', 'Edit')}</Button
+        >
       {/if}
       <Button
         variant="secondary"
         size="sm"
         disabled={busy}
-        onclick={() => run(() => onDiscard(draft.id))}>Discard</Button
+        onclick={() => run(() => onDiscard(draft.id))}
+        >{t('page.draft_card.discard', 'Discard')}</Button
       >
       <!-- In the actions row rather than under the body: it saves the card a
            whole row, and it is where the hand already is. -->
       <button class="draft-more link-action" type="button" onclick={() => (expanded = true)}>
-        Show the whole message
+        {t('page.draft_card.show_whole', 'Show the whole message')}
       </button>
     </div>
   {:else}
     {#if !page}
       <div class="draft-head">
-        <span class="micro-label"><Icon icon={Mail} size="xs" /> Held for approval</span>
+        <span class="micro-label"
+          ><Icon icon={Mail} size="xs" />
+          {t('page.draft_card.held_for_approval', 'Held for approval')}</span
+        >
         <span class="caption">{reasonLabel}</span>
         {#if placement === 'banner'}
           <button class="draft-more link-action" type="button" onclick={() => (expanded = false)}>
-            Show less
+            {t('page.draft_card.show_less', 'Show less')}
           </button>
         {/if}
       </div>
@@ -291,23 +309,23 @@
 
     <dl class="draft-fields kv">
       {#if draft.from_line}
-        <dt>From</dt>
+        <dt>{t('page.draft_card.from', 'From')}</dt>
         <dd>{draft.from_line}</dd>
       {/if}
-      <dt>To</dt>
-      <dd>{(draft.to ?? []).join(', ') || '(none)'}</dd>
+      <dt>{t('page.draft_card.to', 'To')}</dt>
+      <dd>{(draft.to ?? []).join(', ') || t('page.draft_card.no_recipients', '(none)')}</dd>
       {#if draft.cc?.length}
-        <dt>Cc</dt>
+        <dt>{t('page.draft_card.cc', 'Cc')}</dt>
         <dd>{draft.cc.join(', ')}</dd>
       {/if}
       {#if draft.bcc?.length}
-        <dt>Bcc</dt>
+        <dt>{t('page.draft_card.bcc', 'Bcc')}</dt>
         <dd>{draft.bcc.join(', ')}</dd>
       {/if}
-      <dt>Subject</dt>
-      <dd>{draft.subject || '(no subject)'}</dd>
+      <dt>{t('page.draft_card.subject', 'Subject')}</dt>
+      <dd>{draft.subject || noSubject}</dd>
       {#if draft.attachments?.length}
-        <dt>Attached</dt>
+        <dt>{t('page.draft_card.attached', 'Attached')}</dt>
         <dd>{draft.attachments.join(', ')}</dd>
       {/if}
     </dl>
@@ -320,18 +338,25 @@
         class="draft-edit"
         bind:value={editBody}
         rows="10"
-        aria-label="Message body"
+        aria-label={t('page.draft_card.message_body', 'Message body')}
         disabled={busy}
       ></textarea>
       <div class="draft-actions">
-        <Button variant="primary" size="sm" disabled={busy} onclick={saveEdit}>Save</Button>
+        <Button variant="primary" size="sm" disabled={busy} onclick={saveEdit}
+          >{t('page.draft_card.save', 'Save')}</Button
+        >
         <Button variant="secondary" size="sm" disabled={busy} onclick={() => (editing = false)}
-          >Cancel</Button
+          >{t('page.draft_card.cancel', 'Cancel')}</Button
         >
       </div>
     {:else}
       {#if readable}
-        <p class="caption">The email is HTML. Its text is below, then the source.</p>
+        <p class="caption">
+          {t(
+            'page.draft_card.html_caption',
+            'The email is HTML. Its text is below, then the source.',
+          )}
+        </p>
         <!-- The untrusted-mail renderer, as MailCard renders a converted text
              part (#831): no image is drawn, a labelled link names its host. -->
         <div class="draft-body draft-text markdown">{@html textHtml}</div>
@@ -340,7 +365,9 @@
       {/if}
       {#if longBody}
         <button class="draft-more link-action" type="button" onclick={() => (expanded = !expanded)}>
-          {expanded ? 'Show less' : 'Show the whole message'}
+          {expanded
+            ? t('page.draft_card.show_less', 'Show less')
+            : t('page.draft_card.show_whole', 'Show the whole message')}
         </button>
       {/if}
 
@@ -348,12 +375,19 @@
         <!-- Text nodes, never links: opening one is what a tracking address
              is waiting for. -->
         <div class="draft-urls">
-          <span class="micro-label">Addresses this email loads or links to</span>
+          <span class="micro-label"
+            >{t(
+              'page.draft_card.addresses_heading',
+              'Addresses this email loads or links to',
+            )}</span
+          >
           {#if urls.length}
             {#if loadsSomething}
               <p class="caption">
-                One marked “Loaded when opened” is fetched as soon as the email is opened, which can
-                tell its sender it was read. A link is opened only if the reader clicks it.
+                {t(
+                  'page.draft_card.loaded_caution',
+                  'One marked “Loaded when opened” is fetched as soon as the email is opened, which can tell its sender it was read. A link is opened only if the reader clicks it.',
+                )}
               </p>
             {/if}
             <ul class="list-reset">
@@ -370,16 +404,18 @@
               {/each}
             </ul>
           {:else}
-            <p class="caption">None.</p>
+            <p class="caption">{t('page.draft_card.no_addresses', 'None.')}</p>
           {/if}
           {#if draft.urls_complete === false}
             <p class="caption">
-              This list may be incomplete. The HTML source below holds every address the email
-              reaches.
+              {t(
+                'page.draft_card.addresses_incomplete',
+                'This list may be incomplete. The HTML source below holds every address the email reaches.',
+              )}
             </p>
           {/if}
         </div>
-        <Disclosure summary="HTML source">
+        <Disclosure summary={t('page.draft_card.html_source', 'HTML source')}>
           <div class="draft-body draft-source mono">{body}</div>
         </Disclosure>
       {/if}
@@ -391,7 +427,7 @@
              would need a per-task ledger of reversible operations, which is its
              own feature (see the spec's Stage 5 carry-out). -->
         <div class="draft-also">
-          <span class="micro-label">This task also</span>
+          <span class="micro-label">{t('page.draft_card.task_also', 'This task also')}</span>
           <ul>
             {#each actions as action, i (i)}
               <li>{action}</li>
@@ -408,7 +444,7 @@
           size={buttonSize}
           class="draft-action"
           disabled={busy}
-          onclick={() => run(() => onApprove(draft.id))}>Send</Button
+          onclick={() => run(() => onApprove(draft.id))}>{t('page.draft_card.send', 'Send')}</Button
         >
         {#if onEdit}
           <Button
@@ -416,7 +452,7 @@
             size={buttonSize}
             class="draft-action"
             disabled={busy}
-            onclick={startEdit}>Edit</Button
+            onclick={startEdit}>{t('page.draft_card.edit', 'Edit')}</Button
           >
         {/if}
         <!-- `pill` on the page: the secondary's filled shape with the label at
@@ -426,7 +462,8 @@
           size={buttonSize}
           class="draft-action"
           disabled={busy}
-          onclick={() => run(() => onDiscard(draft.id))}>Discard</Button
+          onclick={() => run(() => onDiscard(draft.id))}
+          >{t('page.draft_card.discard', 'Discard')}</Button
         >
       </div>
     {/if}
