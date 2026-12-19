@@ -2643,6 +2643,12 @@ export interface UserProfile {
   user_id: string;
   display_name: string;
   timezone: string;
+  // The language of istota's own messages: a BCP 47 tag, '' when never chosen
+  // (English). Absent on a server that predates it.
+  language?: string;
+  // Read-only: the languages the server offers, English first, each named in
+  // its own language. Empty when the feature is off, which hides the field.
+  language_options?: LanguageOption[];
   email_addresses: string[];
   trusted_email_senders: string[];
   quiet_email_senders: string[];
@@ -2793,6 +2799,11 @@ export type RelayDelivery = '' | 'room' | 'whatsapp' | 'sms';
 export interface RelayDeliveryOption {
   value: RelayDelivery;
   available: boolean;
+}
+
+export interface LanguageOption {
+  code: string;
+  name: string;
 }
 
 export async function getProfile(): Promise<{ profile: UserProfile | null }> {

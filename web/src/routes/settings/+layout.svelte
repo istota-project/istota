@@ -87,6 +87,7 @@
         next.outbound_approval = next.outbound_approval ?? '';
         next.answer_unknown_senders = next.answer_unknown_senders ?? '';
         next.correspondent_user_md = next.correspondent_user_md ?? '';
+        next.language = next.language ?? '';
       }
       profileDraft.reset(next);
       allModules = modResp.modules;
@@ -107,6 +108,7 @@
       const edited: Partial<UserProfile> = {
         display_name: profile.display_name,
         timezone: profile.timezone,
+        language: profile.language ?? '',
         email_addresses: profile.email_addresses,
         trusted_email_senders: profile.trusted_email_senders,
         quiet_email_senders: profile.quiet_email_senders,
