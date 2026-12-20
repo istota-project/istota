@@ -905,6 +905,20 @@ Single-use links to a form on `[site] hostname`, which Istota sends to a user's 
 |---|---|---|
 | `ttl_seconds` | `900` | Seconds a link works after it is made. Values outside 60 to 3600 are moved to the nearer bound |
 
+## `[i18n]`
+
+The language of Istota's own fixed messages (held-mail notices and their replies, the `/secret` pages and link messages), chosen per user in Settings. A model translates the English catalog in the background; until a translation passes its checks, the message goes out in English. See [Languages](../features/languages.md).
+
+| Setting | Default | Description |
+|---|---|---|
+| `enabled` | `true` | Off: everyone reads English, the Settings field is hidden and the translator does not run. Stored translations are kept |
+| `languages` | `["en", "cs", "de", "es", "fr", "it", "nl", "pl", "pt", "sv", "uk"]` | The tags a user may choose. `en` is always offered. A tag Babel cannot parse fails the config load |
+| `model` | `"general"` | Role alias or model that translates the catalog |
+| `check_model` | `"classifier"` | Role alias or model that judges the back-translation of safety strings |
+| `timeout_seconds` | `120` | Seconds per translator call; at least 5 |
+| `batch_size` | `20` | Strings per translator call. Values outside 1 to 50 are moved to the nearer bound |
+| `max_strings_per_hour` | `500` | Cap on strings translated per hour. `0` stops new translation; a negative value is refused |
+
 ## `[push]`
 
 Native iOS push through APNs. Install the `push` extra and put the APNs signing key on the server, readable only by the service user. `istota doctor --only push.credentials` checks the key's metadata; `istota push test --user U` sends one. `istota doctor --only push.signing_key` checks the private push key: mode 0600, owned by the service user, parses, and matches its `.pub` file. Under `delivery = "relay"` no APNs key is needed here, and `istota doctor --only push.relay` checks the relay URL and asks the relay's `/healthz`.

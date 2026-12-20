@@ -46,7 +46,7 @@ So the places that matter are where Istota encrypts to a classical public key an
 |---|---|---|---|
 | APNs provider token | `push/apns.py` | ES256 JWT | Apple's requirement |
 | Session cookie | Starlette's `SessionMiddleware` | itsdangerous `TimestampSigner`, HMAC-SHA1. Signed, not encrypted | Unchanged. HMAC-SHA1 is not broken, and changing it means replacing Starlette's middleware and signing every user out. Revisit if the middleware is replaced for another reason |
-| Release tags and the image manifest | `host/istota-stack`, `scripts/sign-images-manifest.sh` | SSH signatures with Ed25519 (`host/release-signing-key.pub`). Git objects are SHA-1 | Unchanged until OpenSSH ships ML-DSA keys. Moving git to SHA-256 object names is a separate change with its own cost |
+| Release tags and the image manifest | `host/istota-stack`, `scripts/sign-images-manifest.sh` | SSH signatures with RSA-4096 (`host/release-signing-key.pub`) since v0.56.0; v0.44.0 to v0.55.0 were signed with Ed25519, and rotation record 0001 in `host/release-keys/` moves an install from one key to the other. Git objects are SHA-1 | Unchanged until OpenSSH ships ML-DSA keys. Moving git to SHA-256 object names is a separate change with its own cost |
 | Open Cloud Mesh requests | `sharing/ocm.py` | RSA PKCS#1 v1.5 HTTP signatures with SHA-256 or SHA-512, as the peer chooses | Set by the peer |
 | Webhooks | the SMS and WhatsApp providers | Twilio HMAC-SHA1, Telnyx Ed25519, Meta HMAC-SHA256 | Set by each provider |
 | TOTP | `lib/totp.py` | RFC 6238 HMAC with SHA-1, SHA-256 or SHA-512, as the entry says | Unchanged |
@@ -56,7 +56,7 @@ Randomness: every security value comes from `secrets` or `os.urandom`. Python's 
 ## Decisions
 
 - **Fernet stays.** Migrating the sealed columns to AES-256-GCM was rejected. The gain against a quantum attacker is theoretical, and the migration touches every stored secret.
-- **No post-quantum signatures yet.** Ed25519 release signing, push signing, ECDSA certificates and the broker CA are authentication, and a later forgery does not reach a signature already checked. Revisit when OpenSSH ships ML-DSA keys and Let's Encrypt issues ML-DSA certificates.
+- **No post-quantum signatures yet.** RSA-4096 release signing, Ed25519 push signing, ECDSA certificates and the broker CA are authentication, and a later forgery does not reach a signature already checked. Revisit when OpenSSH ships ML-DSA keys and Let's Encrypt issues ML-DSA certificates.
 - **Algorithms a third party sets are not changed here**: Twilio, Telnyx and Meta webhooks, OCM peers' RSA, APNs ES256, WhatsApp's Noise protocol.
 - **No TLS between containers on one host.**
 - **Backups use a key derived from the master key**, not a separate backup key. A separate key is one more secret that must survive a lost VM, and every restore path already needs the master key. Backup encryption has no off switch: it follows the master key.
