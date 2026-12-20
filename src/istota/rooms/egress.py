@@ -90,6 +90,10 @@ ACCESS_REQUESTS = ("open", "public")
 #: from access, which a choice of access leaves alone: a job with open egress already
 #: follows the setting, and one taken back to limited keeps what was approved.
 MAIL_REQUEST = "mail"
+#: Who filed a refusal row first: the CRON.md sync, from what the file declares, or a
+#: seam that refused the job while it ran, where a page may have chosen the name.
+ORIGIN_DECLARED = "declared"
+ORIGIN_RUNTIME = "runtime"
 #: Refusal entries that ask for a decision about a job's exact text, rather than name
 #: a host: every one is a `<kind>:<digest>` grant that an edit of the text drops.
 JOB_REQUESTS = (*ACCESS_REQUESTS, MAIL_REQUEST)
@@ -138,6 +142,10 @@ class EntryRefused(ValueError):
 
 class StaleJob(EntryRefused):
     """The job's text is not the text the person was shown."""
+
+
+class RequestsChanged(EntryRefused):
+    """The job's declared requests are not the set the person was shown."""
 
 
 @dataclass(frozen=True)
@@ -674,7 +682,7 @@ def sync_declared(
     present = {row["entry"] for row in list_refused(conn, user_id, subject)}
     missing = [entry for entry in entries if entry not in grants and entry not in present]
     for entry in missing:
-        note_refused(conn, user_id, subject, entry)
+        note_refused(conn, user_id, subject, entry, origin=ORIGIN_DECLARED)
     return bool(missing)
 
 
@@ -980,6 +988,7 @@ def note_refused(
     entry: str,
     *,
     reopen: bool = False,
+    origin: str = ORIGIN_RUNTIME,
 ) -> None:
     """Record what a subject tried, on the caller's transaction. It grants nothing.
 
@@ -987,23 +996,30 @@ def note_refused(
     not ask again. `reopen` is for a new fact about the job (its approval was just
     dropped, its text changed), which the owner has not dismissed.
 
+    `origin` is kept from the first write: a name a page made the job ask for stays
+    `runtime` after the file declares it too, and a declared host the run then hit
+    stays `declared`. `request_origin` reads it.
+
     Past `MAX_REFUSED_PER_SUBJECT` the oldest goes. A host goes before a request
-    for a decision about the job, or a flood of hosts could hide that request.
+    for a decision about the job, or a flood of hosts could hide that request, and
+    a declared host before a runtime one, since the sync files it again from the file
+    while a runtime row's origin is held nowhere else.
     """
     if len(entry) > _MAX_HOST_CHARS:
         logger.debug("egress_refused_too_long: not stored")
         return
     conn.execute(
-        "INSERT INTO egress_refused (user_id, subject, entry) VALUES (?, ?, ?) "
+        "INSERT INTO egress_refused (user_id, subject, entry, origin) VALUES (?, ?, ?, ?) "
         "ON CONFLICT (user_id, subject, entry) DO UPDATE SET "
         "hits = hits + 1, last_seen = datetime('now'), "
         "dismissed = CASE WHEN ? THEN 0 ELSE dismissed END",
-        (user_id, subject, entry, 1 if reopen else 0),
+        (user_id, subject, entry, origin, 1 if reopen else 0),
     )
     conn.execute(
         "DELETE FROM egress_refused WHERE rowid IN ("
         "  SELECT rowid FROM egress_refused WHERE user_id = ? AND subject = ?"
-        "  ORDER BY entry IN ('open', 'public', 'mail') DESC, last_seen DESC, rowid DESC"
+        "  ORDER BY entry IN ('open', 'public', 'mail') DESC, origin IS 'runtime' DESC,"
+        "  last_seen DESC, rowid DESC"
         "  LIMIT -1 OFFSET ?"
         ")",
         (user_id, subject, MAX_REFUSED_PER_SUBJECT),
@@ -1066,7 +1082,7 @@ def clear_refused(conn: sqlite3.Connection, user_id: str, subject: str, entry: s
 def list_refused(conn: sqlite3.Connection, user_id: str, subject: str) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT entry, hits, last_seen, dismissed, approved_text, approved_at, approved_via, "
-        "text_changed_at FROM egress_refused WHERE user_id = ? AND subject = ? "
+        "text_changed_at, origin FROM egress_refused WHERE user_id = ? AND subject = ? "
         "ORDER BY last_seen DESC, rowid DESC",
         (user_id, subject),
     ).fetchall()
@@ -1081,6 +1097,95 @@ def dismiss_refused(conn: sqlite3.Connection, user_id: str, subject: str, entry:
         "WHERE user_id = ? AND subject = ? AND entry = ?",
         (user_id, subject, entry),
     )
+
+
+def request_origin(entry: str, stored: str | None, row: "Mapping | sqlite3.Row | None") -> str:
+    """Whether a refusal row is a request the job's file makes now, or something it was
+    refused while running.
+
+    Declared only while the file still asks for it. A host or skill also needs the row's
+    first writer to have been the sync, so a name a page chose stays runtime. A row from
+    before the column has no writer and reads from the file. `open`, `public` and `mail`
+    are approved through a dialog that shows the whole text, so the file alone decides.
+
+    The marker lasts as long as its row: more than `MAX_REFUSED_PER_SUBJECT` runtime
+    hosts evict the oldest, and a name the file declares after that reads declared.
+    That gives a page nothing it lacks already, since a task a page steers can write a
+    name into CRON.md before the job ever connects. Declared means the file names it,
+    and the owner sees every name before Approve all.
+    """
+    if row is None:
+        return ORIGIN_RUNTIME
+    if entry in JOB_REQUESTS:
+        asked = REACH_REQUESTS.get(row["reach"]) == entry or (
+            entry == MAIL_REQUEST and row["send_mail"] == SEND_MAIL_POLICY
+        )
+        return ORIGIN_DECLARED if asked else ORIGIN_RUNTIME
+    if entry not in declared_entries(row["egress_request"]):
+        return ORIGIN_RUNTIME
+    return ORIGIN_RUNTIME if stored == ORIGIN_RUNTIME else ORIGIN_DECLARED
+
+
+def open_declared(conn: sqlite3.Connection, user_id: str, subject: str) -> list[str]:
+    """The declared requests still waiting on the owner, which Approve all and Deny all
+    decide: hosts, `skill:` entries and a raised reach. `mail` has its own approval."""
+    row = job_row_by_subject(conn, user_id, subject)
+    return sorted(
+        item["entry"]
+        for item in list_refused(conn, user_id, subject)
+        if not item["dismissed"]
+        and item["entry"] != MAIL_REQUEST
+        and request_origin(item["entry"], item["origin"], row) == ORIGIN_DECLARED
+    )
+
+
+def decide_declared(
+    conn: sqlite3.Connection,
+    user_id: str,
+    subject: str,
+    approve: bool,
+    entries: "Iterable[str]",
+    digest: str,
+    *,
+    ceiling: str,
+    decided_via: str,
+    skill_index: "Mapping[str, object] | None" = None,
+    operator: OperatorEndpoints | None = None,
+) -> None:
+    """Approve or deny every declared request at once, on the caller's transaction.
+
+    A writer, held to the same short list as `add_grant`. `entries` is the set the page
+    showed and must equal `open_declared` now, or `RequestsChanged`, so nothing is
+    decided that the owner did not see and a runtime refusal is never covered. A raised
+    reach needs `digest`, the text the page showed, checked before anything is written.
+    Any refusal raises, and the caller's rollback leaves every entry as it was.
+    """
+    shown = sorted(set(entries))
+    if not shown or shown != open_declared(conn, user_id, subject):
+        raise RequestsChanged("This job's requests have changed. Reload the page and read them again.")
+    access = [entry for entry in shown if entry in ACCESS_REQUESTS]
+    if not approve:
+        for entry in shown:
+            dismiss_refused(conn, user_id, subject, entry)
+        return
+    if access:
+        row = job_row_by_subject(conn, user_id, subject)
+        if row is None:
+            raise EntryRefused("There is no such job.")
+        check_job_text(row, digest)
+    for entry in shown:
+        if entry in ACCESS_REQUESTS:
+            continue
+        parsed = add_grant(
+            conn, user_id, subject, entry,
+            decided_via=decided_via, skill_index=skill_index, operator=operator,
+        )
+        clear_refused(conn, user_id, subject, parsed.text)
+    for kind in access:
+        set_job_access(
+            conn, user_id, subject, kind, digest,
+            reach=None, ceiling=ceiling, decided_via=decided_via,
+        )
 
 
 def has_open_refusal(conn: sqlite3.Connection, user_id: str, subject: str) -> bool:
@@ -1207,6 +1312,17 @@ def describe_subject(
     """
     grants = grants_for(conn, user_id, subject)
     row = job_row_by_subject(conn, user_id, subject)
+    refused = [
+        {
+            "entry": item["entry"],
+            "hits": item["hits"],
+            "last_seen": item["last_seen"],
+            "origin": request_origin(item["entry"], item["origin"], row),
+            "dropped_approval": _dropped_approval(item, row),
+        }
+        for item in list_refused(conn, user_id, subject)
+        if not item["dismissed"]
+    ]
     job = None
     waiting_on: list[str] = []
     by_default = None
@@ -1255,16 +1371,8 @@ def describe_subject(
         ),
         "job": job,
         "waiting_on": waiting_on,
-        "refused": [
-            {
-                "entry": item["entry"],
-                "hits": item["hits"],
-                "last_seen": item["last_seen"],
-                "dropped_approval": _dropped_approval(item, row),
-            }
-            for item in list_refused(conn, user_id, subject)
-            if not item["dismissed"]
-        ],
+        "needs_decision": bool(refused),
+        "refused": refused,
     }
 
 

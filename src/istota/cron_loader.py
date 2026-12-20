@@ -2223,7 +2223,9 @@ def _sync_job_approvals(
         if text_changed or mail not in rows:
             ask.append(mail)
     for entry in ask:
-        egress.note_refused(conn, user_id, subject, entry, reopen=True)
+        egress.note_refused(
+            conn, user_id, subject, entry, reopen=True, origin=egress.ORIGIN_DECLARED,
+        )
         if entry in approved_old_text:
             egress.record_dropped_approval(
                 conn, user_id, subject, entry, old, approved_old_text[entry],
@@ -2738,6 +2740,56 @@ def job_text_digest(job: CronJob, *, is_admin: bool) -> str:
         job, cmd_val, skill_val, skill_args_val,
         fj_brain_or_none(job, is_admin), fj_provider_or_none(job, is_admin),
     ))
+
+
+def pending_decisions(conn, user_id: str, job: CronJob, *, ceiling: str, is_admin: bool) -> dict:
+    """What this job, as the file states it now, waits on its owner for (#1336).
+
+    Read from the file rather than the row, so the answer holds the moment a task has
+    written CRON.md, before the next sync. It asks what `_sync_job_approvals` would
+    ask: a `reach` past `ceiling` with no approval of this text, the declared hosts and
+    skills while the job runs limited by default, and `mail` while it runs limited.
+    A request the owner dismissed is `declined`. What the job was refused while running
+    is only counted, since a page may have chosen those names.
+    """
+    subject = egress.cron_subject(job.name)
+    grants = egress.grants_for(conn, user_id, subject)
+    digest = job_text_digest(job, is_admin=is_admin)
+    by_default = egress.unapproved_reach(job.reach, ceiling)
+    approved = None
+    if job.reach == egress.POSTURE_PUBLIC and f"public:{digest}" in grants:
+        approved = egress.POSTURE_PUBLIC
+    elif f"open:{digest}" in grants:
+        approved = egress.REACH_FULL
+    runs_as = approved or by_default
+    asks: list[tuple[str, str]] = []
+    request = egress.REACH_REQUESTS.get(job.reach)
+    if request and runs_as != job.reach:
+        asks.append((request, f"reach:{job.reach}"))
+    if by_default == egress.REACH_LIMITED:
+        asks.extend((entry, entry) for entry in job.egress if entry not in grants)
+    if (
+        job.send_mail == egress.SEND_MAIL_POLICY
+        and runs_as == egress.REACH_LIMITED
+        and f"{egress.MAIL_REQUEST}:{digest}" not in grants
+    ):
+        asks.append((egress.MAIL_REQUEST, egress.MAIL_REQUEST))
+    refused = egress.list_refused(conn, user_id, subject)
+    dismissed = {item["entry"] for item in refused if item["dismissed"]}
+    row = egress.job_row_by_subject(conn, user_id, subject)
+    return {
+        "name": job.name,
+        "in_table": row is not None,
+        "runs_as": runs_as,
+        "approved": approved is not None,
+        "waiting": [label for entry, label in asks if entry not in dismissed],
+        "declined": [label for entry, label in asks if entry in dismissed],
+        "refused_while_running": sum(
+            1 for item in refused
+            if not item["dismissed"]
+            and egress.request_origin(item["entry"], item["origin"], row) == egress.ORIGIN_RUNTIME
+        ),
+    }
 
 
 def _form_text(payload: dict, key: str, default: str) -> str:
