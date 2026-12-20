@@ -25,6 +25,7 @@ If the operator later stops offering a language, its users read English again. T
 - **Held email.** The notice in your private Talk room or WhatsApp chat that holds an email for approval, the link note posted where a reply does not answer it, and the list notice when several are held. Recipients, subject, link and expiry time are filled in after translation.
 - **The replies to your answer.** "Discarded #7", "Sent #7", the failure replies, and "isn't waiting any more", on Talk and WhatsApp.
 - **The review page** a held-email link opens: headings, labels, buttons, the reason the email was held and the expiry date. The email itself is shown as written.
+- **Scheduled job approvals.** The notice in your private Talk room or WhatsApp chat that carries a link to approve a job's network requests, and the page it opens. The job's name, its text, host names and skill names are shown as written.
 - **Credential and Google links.** The chat message that carries an `istota-credential request-link` or a Google connect link, its caution line, and the page the link opens, including the Google access levels. Credential names, hosts and Google product names (Drive, Gmail, Calendar) are not translated.
 - **The link page's own states**: a dead, used or expired link, an error, a server that cannot be reached (see "The language in a link").
 
