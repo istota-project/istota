@@ -38,6 +38,8 @@ vi.mock('$lib/stores/chat', async () => {
     sendSettled: writable({ n: 0, token: null }),
     sendReturned: writable({ n: 0, token: null, text: '', attachments: [] }),
     outboundDrafts: writable([]),
+    networkRequests: writable([]),
+    settledNetworkRequests: writable([]),
     externalTurnDisplay: writable('full'),
     readOnView: writable(false),
     offlineTranscript: writable(false),

@@ -212,9 +212,12 @@ def save(
         if dir_fd is None:
             return False
         try:
-            return storage.write_regular_file(Path(file.leaf), text, dir_fd=dir_fd)
+            written = storage.write_regular_file(Path(file.leaf), text, dir_fd=dir_fd)
         finally:
             os.close(dir_fd)
+        if written and file.name == "CRON.md":
+            storage.note_cron_md_write(config, user_id)
+        return written
 
     return text_files.save(
         config, user_id, path, content, expected_revision,

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A scheduled job waiting on your approval is marked "Needs your decision" in Settings, Scheduled jobs, and listed first. On its page, what the job declared in CRON.md is listed apart from hosts it was refused while running, with Approve, Deny, and Approve all or Deny all for the declared entries in one step.
 - `istota-skill schedules access` tells Istota what each job still waits on you for, so it no longer asks you to approve a job the deployment's default already covers.
+- When Istota writes a scheduled job in your own web chat room that asks for hosts, skills or wider access, a card under its reply lets you approve or deny those requests in place. Approve all shows the same confirmation as Settings, with every name and the job's text when it asks for more access. The card is not shown in shared rooms, and it goes away once the requests are decided anywhere.
 
 ## [0.56.3] - 2026-12-20
 

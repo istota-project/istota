@@ -598,6 +598,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # `rooms.egress.record_unapproved`. No backfill: an older occurrence was
         # created needing approval.
         "egress_unapproved": "TEXT",
+        # `record_task_cron_md_digest` (#1336). No backfill: an older task has no
+        # card under its reply.
+        "cron_md_digest": "TEXT",
         # A job's precheck phase and what it hands its prompt task. No backfill:
         # no task before this column was either.
         "job_phase": "TEXT NOT NULL DEFAULT ''",
@@ -682,6 +685,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         "text_changed_at": "TEXT",
         # Who filed the request first (#1336). No backfill: NULL reads from the job's file.
         "origin": "TEXT",
+        # The CRON.md text a declared row was filed from (#1336). No backfill: an older
+        # row joins no task.
+        "file_digest": "TEXT",
     })
 
     # Places table: drop source column (moved to config)
@@ -12326,6 +12332,72 @@ def set_task_model_used(conn: sqlite3.Connection, task_id: int, model: str) -> N
     model. Surfaces (web-chat meta) read ``model_used``.
     """
     conn.execute("UPDATE tasks SET model_used = ? WHERE id = ?", (model, task_id))
+    conn.commit()
+
+
+CONFIG_WRITES_NAMESPACE = "_config_writes"
+#: Milliseconds, so a write just before a task starts is not read as during it.
+CLOCK_MS_SQL = "strftime('%Y-%m-%d %H:%M:%f', 'now')"
+
+
+def now_ms(conn: sqlite3.Connection) -> str:
+    """The database's UTC clock to the millisecond, the `note_config_write` format."""
+    return conn.execute(f"SELECT {CLOCK_MS_SQL}").fetchone()[0]
+
+
+def note_config_write(conn: sqlite3.Connection, user_id: str, filename: str) -> None:
+    """Stamp that Istota itself wrote one of a user's config files, now (#1336).
+
+    The two writers inside Istota (`storage.write_user_config_file` and the Files
+    page's editor) stamp CRON.md, so a task that changed the file can tell whether
+    anybody else wrote it while it ran. The value is the time to the millisecond.
+    The namespace is reserved, so no task can write or clear it.
+    """
+    conn.execute(
+        "INSERT INTO shared_kv (namespace, key, value, written_by, updated_at) "
+        f"VALUES (?, ?, {CLOCK_MS_SQL}, 'istota', datetime('now')) "
+        "ON CONFLICT(namespace, key) DO UPDATE SET value = excluded.value, "
+        "written_by = excluded.written_by, updated_at = excluded.updated_at",
+        (CONFIG_WRITES_NAMESPACE, f"{user_id}/{filename}"),
+    )
+
+
+def config_written_since(
+    conn: sqlite3.Connection, user_id: str, filename: str, since: str,
+) -> bool:
+    """Whether Istota wrote this config file at or after ``since`` (`now_ms` text)."""
+    row = shared_kv_get(conn, CONFIG_WRITES_NAMESPACE, f"{user_id}/{filename}")
+    return row is not None and row["value"] >= since
+
+
+def other_task_overlapped(
+    conn: sqlite3.Connection, user_id: str, task_id: int, since: str,
+) -> bool:
+    """Whether another task of this user ran at any time from ``since`` (`now_ms`
+    text) until now.
+
+    Running or locked now, or finished since: a task parked for a confirmation or a
+    retry has a start and no end, and runs nothing meanwhile. Inclusive, to the
+    second the task columns hold, so a task that ended in the same second
+    counts: the question is whether anything else could have written the user's
+    files, and a false yes only costs a card.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM tasks WHERE user_id = ? AND id != ? AND started_at IS NOT NULL "
+        "AND (status IN ('running', 'locked') "
+        "     OR (completed_at IS NOT NULL AND completed_at >= substr(?, 1, 19))) LIMIT 1",
+        (user_id, task_id, since),
+    ).fetchone()
+    return row is not None
+
+
+def record_task_cron_md_digest(conn: sqlite3.Connection, task_id: int, digest: str) -> None:
+    """Record the digest of CRON.md as the task left it (`cron_loader.content_digest`).
+
+    The executor calls it only for a web task in its owner's private room that changed
+    the file; the chat card joins it to `egress_refused.file_digest` on read (#1336).
+    """
+    conn.execute("UPDATE tasks SET cron_md_digest = ? WHERE id = ?", (digest, task_id))
     conn.commit()
 
 

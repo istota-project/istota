@@ -26,7 +26,6 @@ from fastapi.responses import JSONResponse
 
 from istota import cron_loader, db
 from istota.lib.date_parse import iso_utc
-from istota.lib.timezones import is_valid_timezone
 from istota.notifications.resolvers import cron_job as cron_job_source
 from istota.notifications.resolvers import egress_refused
 from istota.mail.job_posture import MAIL_POSTURE_VALUES
@@ -163,17 +162,6 @@ def _row_state(row: db.ScheduledJob) -> str:
     return egress.job_run_state({"enabled": row.enabled, "auto_disabled_at": row.auto_disabled_at})
 
 
-def _next_run(row, state: str, user_tz: str) -> str | None:
-    if row is None or state != egress.JOB_RUNNING:
-        return None
-    # The scheduler reads the row, so the next run pairs the row's cron with the row's
-    # zone; a save the sync has not reached yet is not mixed into it.
-    if row.timezone is not None and not is_valid_timezone(row.timezone):
-        # The scheduler skips a job whose own zone does not load; `next_fire` would read it as UTC.
-        return None
-    return cron_loader.next_fire(row.cron_expression, cron_loader.job_timezone_name(row.timezone, user_tz))
-
-
 def _job_view(
     config, conn, user_id: str, row, file_job, *, readable: bool, ceiling: str, user_tz: str,
 ) -> dict:
@@ -203,7 +191,10 @@ def _job_view(
         "state": state,
         "last_run_at": iso_utc(row.last_run_at) if row is not None else None,
         "last_success_at": iso_utc(row.last_success_at) if row is not None else None,
-        "next_run_at": _next_run(row, state, user_tz),
+        "next_run_at": (
+            cron_loader.job_next_run(row.cron_expression, row.timezone, state, user_tz)
+            if row is not None else None
+        ),
         "consecutive_failures": row.consecutive_failures if row is not None else 0,
         "last_error": row.last_error if row is not None else None,
         "definition": _definition_from_file(file_job) if in_file else _definition_from_row(row),

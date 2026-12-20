@@ -78,6 +78,7 @@ from .storage import (
     read_dated_memories,
     read_group_memory,
     read_room_notes,
+    read_user_config_file,
     read_user_memory_v2,
     validate_conversation_token,
 )
@@ -4397,6 +4398,86 @@ def file_egress_refusals(
         logger.warning(
             "egress_log_record_failed task=%s: %s", task.id, type(exc).__name__,
         )
+
+
+def _records_cron_md_digest(
+    conn: sqlite3.Connection, task: "db.Task", withheld: "frozenset[str]",
+) -> bool:
+    """Whether this task records the CRON.md it leaves (`tasks.cron_md_digest`, #1336).
+
+    A web task in its owner's private room, with `files` in reach. The chat card
+    for a job's declared requests joins on that digest and shows only in such a
+    room; a turn without `files` cannot write the file.
+    """
+    if task.source_type != "web" or "files" in withheld:
+        return False
+    return db.is_private_room_of(conn, task.conversation_token, task.user_id)
+
+
+def _cron_md_digest_for(config: Config, task: "db.Task") -> str | None:
+    """`cron_loader.content_digest` of the task user's CRON.md as it reads now.
+
+    None when it cannot be read, is missing or is empty, the texts the sync
+    parses nothing from, so no declared request can carry their digest.
+    """
+    from .cron_loader import content_digest  # noqa: PLC0415 - import cycle
+
+    text = read_user_config_file(config, task.user_id, "CRON.md")
+    if not text:
+        return None
+    return content_digest(text)
+
+
+def cron_md_digest_at_start(
+    config: Config,
+    conn: "sqlite3.Connection | None",
+    task: "db.Task",
+    withheld: "frozenset[str]",
+) -> tuple[str, str] | None:
+    """CRON.md's digest before the brain runs, and the database's clock then, for a
+    task that records one.
+
+    Never raises. Names no path or job in a log line: a job name is model-writable.
+    """
+    try:
+        with db.get_db_if_present(config.db_path, conn) as c:
+            if c is None or not _records_cron_md_digest(c, task, withheld):
+                return None
+            started = db.now_ms(c)
+        digest = _cron_md_digest_for(config, task)
+        return (digest, started) if digest is not None else None
+    except Exception as exc:  # noqa: BLE001 — provenance never decides the task
+        logger.warning("cron_md_digest_failed task=%s: %s", task.id, type(exc).__name__)
+        return None
+
+
+def record_cron_md_digest(
+    config: Config, task: "db.Task", before: tuple[str, str] | None,
+) -> None:
+    """Task end: record CRON.md's digest when this task, and nobody else, changed it.
+
+    ``before`` is `cron_md_digest_at_start`'s answer; None records nothing. A change
+    is this task's only when no other task of the user ran meanwhile and Istota's
+    own writers (the scheduler, Settings, the Files page, `istota apply`) stamped no
+    CRON.md write since the start. Anything else records nothing, and the owner
+    decides in Settings or from the bell. On a connection of its own, committed,
+    like `record_egress_refusals`. Never raises.
+    """
+    if before is None:
+        return
+    digest_before, started = before
+    try:
+        after = _cron_md_digest_for(config, task)
+        if after is None or after == digest_before:
+            return
+        with db.get_db(config.db_path) as c:
+            if db.config_written_since(c, task.user_id, "CRON.md", started):
+                return
+            if db.other_task_overlapped(c, task.user_id, task.id, started):
+                return
+            db.record_task_cron_md_digest(c, task.id, after)
+    except Exception as exc:  # noqa: BLE001 — provenance never decides the task
+        logger.warning("cron_md_digest_failed task=%s: %s", task.id, type(exc).__name__)
 
 
 # Defense-in-depth: instance-wide credentials that must never be returned
@@ -10508,6 +10589,9 @@ def execute_task(
                 "task %d: model=%s advisor=%s", task.id, req.model, req.advisor,
             )
 
+        # Read last before the brain, so only the task's own edits move it (#1336).
+        _cron_md_before = cron_md_digest_at_start(config, conn, task, _withheld)
+
         # Availability failover (brain-fallback spec) — see
         # `run_with_failover`. The ExitStack stays here: the proxies must be
         # live across the primary call, the reroute and the fallback call.
@@ -10543,6 +10627,7 @@ def execute_task(
         finally:
             # After the ExitStack, so the proxies have stopped writing to it.
             record_egress_refusals(config, task, _egress_log)
+            record_cron_md_digest(config, task, _cron_md_before)
             # Final flush: emit any buffered streamed thinking + text before the
             # scheduler emits the terminal event. Thinking first so its rows keep
             # a lower seq than any trailing answer text. On success this precedes

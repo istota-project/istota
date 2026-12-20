@@ -42,7 +42,7 @@ rows are written by the daemon, by the host-side `memory` skill CLI, by the
 Both KV tables, not only the per-user one: `skills/kv` applies this in `main`
 before it dispatches a verb, so `--shared` — which reads and writes the
 deployment-wide `shared_kv` — is covered by the same line. `_avatar_import`,
-`_session_log_sweep`, `_mail_account_test`, `_money_classify`, `_money_convert`, `_notification_delivery` and `_operator_persona` are `shared_kv` namespaces and
+`_session_log_sweep`, `_mail_account_test`, `_money_classify`, `_money_convert`, `_notification_delivery`, `_operator_persona` and `_config_writes` are `shared_kv` namespaces and
 would otherwise be reachable; `_credential_backup` and `_credential_migration` are per-user namespaces.
 
 The rule is a name prefix rather than a list, so a further reserved namespace

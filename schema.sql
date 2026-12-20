@@ -187,6 +187,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- (`rooms.egress.record_unapproved`). The occurrence's, so a config change moves
     -- nothing already queued.
     egress_unapproved TEXT,
+    -- The digest of CRON.md as this task left it (`cron_loader.content_digest`), set
+    -- only for a web task in its owner's private room that changed the file. NULL on
+    -- every other task. Joined to `egress_refused.file_digest` for the chat card.
+    cron_md_digest TEXT,
     -- 1 for a task in an incognito room (ISSUE-892), frozen at creation by
     -- db.create_task from the room or the parent task.
     incognito INTEGER NOT NULL DEFAULT 0,
@@ -218,6 +222,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_queue_started ON tasks(queue, status, start
 CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_user_created ON tasks(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignment ON tasks(assignment_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_cron_md_digest ON tasks(user_id, cron_md_digest)
+    WHERE cron_md_digest IS NOT NULL;
 
 -- User resource permissions
 CREATE TABLE IF NOT EXISTS user_resources (
@@ -505,6 +511,9 @@ CREATE TABLE IF NOT EXISTS egress_refused (
     -- Who filed it first: 'declared' (the CRON.md sync) or 'runtime' (refused while
     -- running). NULL on a row from before #1336, read from the job's file.
     origin TEXT,
+    -- The digest of the CRON.md text the sync filed a declared row from, kept from the
+    -- first write like `origin`. NULL on a runtime row and on a row from before it.
+    file_digest TEXT,
     PRIMARY KEY (user_id, subject, entry)
 );
 
