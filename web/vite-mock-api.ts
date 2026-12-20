@@ -8050,15 +8050,18 @@ const MOCK_JOB_TEXT = {
   mail_posture_effective: 'owner',
   mail_posture_default: 'owner',
 };
+function nextWeekday(day: number, hours: number, minutes: number): string {
+  const when = new Date();
+  when.setDate(when.getDate() + ((day + 7 - when.getDay()) % 7 || 7));
+  when.setHours(hours, minutes, 0, 0);
+  return when.toISOString();
+}
 function mockJobApproval(fields: Record<string, unknown> = {}) {
-  const nextMonday = new Date();
-  nextMonday.setDate(nextMonday.getDate() + ((8 - nextMonday.getDay()) % 7 || 7));
-  nextMonday.setHours(9, 0, 0, 0);
   return {
     job_id: 34,
     name: 'release-watch',
     cron: '0 9 * * 1',
-    next_run_at: nextMonday.toISOString(),
+    next_run_at: nextWeekday(1, 9, 0),
     entries: ['api.github.com', 'github.com', 'open', 'pypi.org', 'skill:browse'],
     job: MOCK_JOB_TEXT,
     unbounded: ['browse'],
@@ -8076,6 +8079,7 @@ const MOCK_JOB_APPROVALS: Record<string, Record<string, unknown>> = {
       job_id: 35,
       name: 'weekly-reading',
       cron: '30 7 * * 6',
+      next_run_at: nextWeekday(6, 7, 30),
       entries: ['public'],
       unbounded: [],
       reach: 'public',
@@ -8105,7 +8109,6 @@ const MOCK_JOB_APPROVALS: Record<string, Record<string, unknown>> = {
   'mock-job-other': { other_account: true },
 };
 const mockJobAnswers = new Map<string, string>();
-const mockJobChanged = new Set<string>();
 
 const jobApprovalHandler: MockHandler = ({ url, method, body }) => {
   if (!url.startsWith('/istota/public/api/job-approval')) return undefined;
@@ -8117,11 +8120,12 @@ const jobApprovalHandler: MockHandler = ({ url, method, body }) => {
     if (!link || mockJobAnswers.has(token)) return { __status: 404, state: 'dead', ...view };
     if (link.other_account) return { __status: 403, state: 'other_account', ...view };
     if (link.decided) return { state: 'decided', ...view };
-    // A changed job reads back as its new set, which then answers as any other.
-    const shown = mockJobChanged.has(token)
-      ? mockJobApproval({ ...MOCK_JOB_HOSTS, set_digest: 'b'.repeat(64) })
-      : link.job_approval;
-    return { state: 'pending', ...view, job_approval: shown, expires: 'Mon 21 Dec, 08:00 CET' };
+    return {
+      state: 'pending',
+      ...view,
+      job_approval: link.job_approval,
+      expires: 'Mon 21 Dec, 08:00 CET',
+    };
   }
   if (method !== 'POST') return undefined;
   const { token, action } = (body ?? {}) as Record<string, string>;
@@ -8130,9 +8134,11 @@ const jobApprovalHandler: MockHandler = ({ url, method, body }) => {
   if (link.other_account) return { __status: 403, state: 'other_account', ...common };
   if (link.decided) return { __status: 409, state: 'decided', ...common };
   const answer = link.answer as [number, string] | undefined;
-  if (answer && !mockJobChanged.has(token)) {
+  if (answer) {
     const [status, state] = answer;
-    if (state === 'changed') mockJobChanged.add(token);
+    // The server shows a set only under the link's own digest, so after a change
+    // the link reads dead.
+    if (state === 'changed') mockJobAnswers.set(token, state);
     if (state === 'refused')
       return {
         __status: status,
