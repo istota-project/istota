@@ -332,6 +332,86 @@ class TestTheDraftReviewMigration:
                 upgraded.execute("UPDATE secret_links SET outcome='anything' WHERE id=4")
 
 
+# The table as it stood before #1336's link, with no `job_approval` intent and no
+# `approved` or `denied` outcome.
+_PRE_JOB_APPROVAL = _PRE_DRAFT_REVIEW.replace(
+    "'google_connect')", "'google_connect', 'draft_review')").replace(
+    "'connected')", "'connected', 'sent', 'discarded')")
+
+
+def _older_table(tmp_path, ddl, name):
+    old = tmp_path / f"{name}.db"
+    db.init_db(old)
+    conn = sqlite3.connect(old)
+    try:
+        conn.execute("DROP TABLE secret_links")
+        conn.execute(ddl)
+        conn.execute("CREATE INDEX idx_secret_links_user ON secret_links(user_id, used_at, expires_at)")
+        conn.executemany(
+            "INSERT INTO secret_links (id, token_hash, user_id, intent, params, task_id, room_token, "
+            "expires_at, used_at, outcome, failures) VALUES (?, ?, 'alice', ?, ?, 7, 'room-abc', "
+            "'2026-12-18 00:15:00.000000', ?, ?, ?)",
+            [(4, "credential-digest", "credential", '{"name": "acme"}', None, None, 2),
+             (5, "google-digest", "google_connect", "{}", "2026-12-18 00:01:00.000000",
+              "connected", 0)])
+        conn.commit()
+    finally:
+        conn.close()
+    return old
+
+
+class TestTheJobApprovalMigration:
+    """One pass, from every shape the rebuild has handled, to the table that admits
+    `job_approval` and its `approved` and `denied` outcomes."""
+
+    @pytest.mark.parametrize("ddl", [_PRE_CONSENT_STARTED, _PRE_DRAFT_REVIEW, _PRE_JOB_APPROVAL],
+                             ids=["pre-1000", "pre-1316", "pre-1336"])
+    def test_every_older_shape_upgrades_to_a_fresh_table_and_keeps_its_rows(self, tmp_path, db_path, ddl):
+        old = _older_table(tmp_path, ddl, "older")
+        with db.get_db(old) as conn:
+            before = [tuple(r) for r in conn.execute("SELECT * FROM secret_links ORDER BY id")]
+        db.init_db(old)
+        with db.get_db(old) as conn:
+            first = conn.execute("SELECT sql FROM sqlite_master WHERE name='secret_links'").fetchone()[0]
+        db.init_db(old)
+        with db.get_db(db_path) as fresh, db.get_db(old) as upgraded:
+            assert upgraded.execute(
+                "SELECT sql FROM sqlite_master WHERE name='secret_links'").fetchone()[0] == first
+            assert _table_shape(upgraded) == _table_shape(fresh)
+            assert [tuple(r) for r in upgraded.execute("SELECT * FROM secret_links ORDER BY id")] == before
+            upgraded.execute(
+                "INSERT INTO secret_links (token_hash, user_id, intent, params, task_id, room_token, "
+                "expires_at) VALUES ('job-digest', 'alice', 'job_approval', "
+                "'{\"subject\": \"cron:probe\"}', 7, 'room-abc', '2099-01-01 00:00:00.000000')")
+            upgraded.execute("UPDATE secret_links SET outcome='approved' WHERE id=4")
+            upgraded.execute("UPDATE secret_links SET outcome='denied' WHERE id=5")
+            with pytest.raises(sqlite3.IntegrityError):
+                upgraded.execute("UPDATE secret_links SET outcome='anything' WHERE id=4")
+            with pytest.raises(sqlite3.IntegrityError):
+                upgraded.execute("UPDATE secret_links SET intent='anything' WHERE id=4")
+
+    def test_a_failed_rebuild_leaves_the_old_table_whole(self, tmp_path, monkeypatch):
+        old = _older_table(tmp_path, _PRE_JOB_APPROVAL, "pre-1336")
+        with db.get_db(old) as conn:
+            before_sql = conn.execute("SELECT sql FROM sqlite_master WHERE name='secret_links'").fetchone()[0]
+            before = [tuple(r) for r in conn.execute("SELECT * FROM secret_links ORDER BY id")]
+        # A rebuilt table missing a column the copy names fails after the create.
+        broken = db._SECRET_LINKS_DDL.replace("failures INTEGER", "spare INTEGER")
+        assert broken != db._SECRET_LINKS_DDL
+        monkeypatch.setattr(db, "_SECRET_LINKS_DDL", broken)
+        conn = sqlite3.connect(old)
+        try:
+            db._migrate_secret_links_checks(conn)
+        finally:
+            conn.close()
+        with db.get_db(old) as conn:
+            assert conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='secret_links'").fetchone()[0] == before_sql
+            assert [tuple(r) for r in conn.execute("SELECT * FROM secret_links ORDER BY id")] == before
+            assert conn.execute(
+                "SELECT count(*) FROM sqlite_master WHERE name='secret_links_rebuild'").fetchone()[0] == 0
+
+
 class TestRecordFailure:
     def test_failures_count_and_the_fifth_spends(self, db_path):
         token, link = _issued(db_path)
@@ -423,7 +503,114 @@ class TestTheCaution:
             "<link.caution.lead> <link.caution.credential>")
         assert seen == ["link.caution.lead", "link.caution.credential"]
 
-    def test_a_clean_link_and_a_draft_link_have_none_in_any_language(self):
+    def test_a_clean_link_and_a_daemon_link_have_none_in_any_language(self):
         r = lambda *a, **k: pytest.fail("rendered")  # noqa: E731
         assert secret_links.caution(self._link("credential", clean=True), r=r) is None
         assert secret_links.caution(self._link("draft_review"), r=r) is None
+        assert secret_links.caution(self._link("job_approval"), r=r) is None
+
+
+SET_DIGEST = "a" * 64
+
+
+def _job_link(db_path, *, user="alice", subject="cron:release-watch", set_digest=SET_DIGEST):
+    return _issued(db_path, user=user, intent="job_approval",
+                   params={"subject": subject, "set_digest": set_digest})
+
+
+class TestTheJobApprovalIntent:
+    """A scheduled job's declared requests, approved once from a link (#1336). The
+    daemon's own link, like `draft_review`: one live link per job, outside the cap."""
+
+    def test_it_issues_and_peeks(self, db_path):
+        token, link = _job_link(db_path)
+        assert link.intent == "job_approval"
+        assert link.params == {"subject": "cron:release-watch", "set_digest": SET_DIGEST}
+        assert secret_links.peek(db_path, token) == link
+
+    @pytest.mark.parametrize("params", [
+        {"set_digest": SET_DIGEST},
+        {"subject": "cron:release-watch"},
+        {"subject": "assignment:4", "set_digest": SET_DIGEST},
+        {"subject": "cron:", "set_digest": SET_DIGEST},
+        {"subject": "release-watch", "set_digest": SET_DIGEST},
+        {"subject": 5, "set_digest": SET_DIGEST},
+        {"subject": "cron:release-watch", "set_digest": "a" * 63},
+        {"subject": "cron:release-watch", "set_digest": "A" * 64},
+        {"subject": "cron:release-watch", "set_digest": "g" * 64},
+        {"subject": "cron:release-watch", "set_digest": None},
+    ])
+    def test_bad_params_are_invalid_and_write_nothing(self, db_path, params):
+        with pytest.raises(SecretLinkError) as raised:
+            _issued(db_path, intent="job_approval", params=params)
+        assert raised.value.reason == "invalid"
+        with db.get_db(db_path) as conn:
+            assert conn.execute("SELECT count(*) FROM secret_links").fetchone()[0] == 0
+
+    def test_a_new_link_for_the_same_job_supersedes_the_live_one(self, db_path):
+        old_token, old = _job_link(db_path)
+        new_token, new = _job_link(db_path, set_digest="b" * 64)
+        assert secret_links.peek(db_path, old_token) is None
+        assert secret_links.peek(db_path, new_token) == new
+        with db.get_db(db_path) as conn:
+            assert secret_links.spent_link(conn, old.id)[1] == "superseded"
+
+    def test_another_job_user_or_intent_is_left_alone(self, db_path):
+        kept, _ = _job_link(db_path)
+        bobs, _ = _job_link(db_path, user="bob")
+        credential, _ = _issued(db_path)
+        draft, _ = _issued(db_path, intent="draft_review", params={"draft_id": 1})
+        _job_link(db_path, subject="cron:other")
+        for token in (kept, bobs, credential, draft):
+            assert secret_links.peek(db_path, token) is not None
+
+    def test_it_neither_counts_toward_nor_is_limited_by_the_cap(self, db_path):
+        for n in range(secret_links.MAX_LIVE_PER_USER):
+            _job_link(db_path, subject=f"cron:job-{n}")
+        _issued(db_path, name="still-allowed")
+        for n in range(secret_links.MAX_LIVE_PER_USER - 1):
+            _issued(db_path, name=f"name-{n}")
+        _job_link(db_path, subject="cron:past-the-cap")
+
+    @pytest.mark.parametrize("outcome", ["approved", "denied"])
+    def test_it_is_spent_approved_or_denied(self, db_path, outcome):
+        token, link = _job_link(db_path)
+        with db.get_db(db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            assert secret_links.live_for_update(conn, token) == link
+            assert secret_links.spend(conn, link.id, outcome) is True
+        with db.get_db(db_path) as conn:
+            assert secret_links.spent_link(conn, link.id)[1] == outcome
+
+
+class TestLiveJobApproval:
+    def _live(self, db_path, *, user="alice", subject="cron:release-watch"):
+        with db.get_db(db_path) as conn:
+            return secret_links.live_job_approval(conn, user_id=user, subject=subject)
+
+    def test_it_finds_the_live_link_for_the_job(self, db_path):
+        _token, link = _job_link(db_path)
+        assert self._live(db_path) == link
+
+    def test_the_newest_after_a_supersede(self, db_path):
+        _job_link(db_path)
+        _token, newer = _job_link(db_path, set_digest="c" * 64)
+        assert self._live(db_path) == newer
+
+    def test_none_for_another_job_or_user(self, db_path):
+        _job_link(db_path)
+        assert self._live(db_path, subject="cron:other") is None
+        assert self._live(db_path, user="bob") is None
+
+    def test_none_once_spent_or_expired(self, db_path):
+        _token, link = _job_link(db_path)
+        with db.get_db(db_path) as conn:
+            secret_links.spend(conn, link.id, "approved")
+        assert self._live(db_path) is None
+        _token, link = _job_link(db_path)
+        _age(db_path, link.id, seconds=1)
+        assert self._live(db_path) is None
+
+    def test_a_like_named_draft_link_is_not_one(self, db_path):
+        _issued(db_path, intent="draft_review", params={"draft_id": 1})
+        assert self._live(db_path) is None

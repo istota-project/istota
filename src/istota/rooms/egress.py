@@ -74,7 +74,8 @@ _JOB_ROW_COLUMNS = (
 JOB_RUNNING = "running"
 JOB_DISABLED = "disabled"
 JOB_SUSPENDED = "suspended"
-DECIDERS = frozenset({"web", "cli", "migration"})
+#: `link` is the one-use page a job's declared requests are approved from (#1336).
+DECIDERS = frozenset({"web", "cli", "migration", "link"})
 POSTURE_PUBLIC = "public"
 REACH_LIMITED = "limited"
 REACH_FULL = "full"
@@ -1150,6 +1151,23 @@ def open_declared(conn: sqlite3.Connection, user_id: str, subject: str) -> list[
         and item["entry"] != MAIL_REQUEST
         and request_origin(item["entry"], item["origin"], row) == ORIGIN_DECLARED
     )
+
+
+def job_approval_digest(conn: sqlite3.Connection, user_id: str, subject: str) -> str | None:
+    """The digest a one-use approval link is issued for and its page's POST is checked
+    against (#1336): the open declared set and the job's text, so a later edit or a
+    decision elsewhere moves it and a runtime refusal does not. None when the user has
+    no such job. An empty set still has a digest; whoever reads it checks the set."""
+    row = job_row_by_subject(conn, user_id, subject)
+    if row is None:
+        return None
+    shown = {
+        "subject": subject,
+        "entries": open_declared(conn, user_id, subject),
+        "job_digest": job_digest(row),
+    }
+    encoded = json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 #: Whose tasks a declared request's card may go under: a web chat reply (#1336).
