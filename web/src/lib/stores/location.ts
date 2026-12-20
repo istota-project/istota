@@ -1,6 +1,7 @@
 import { derived, writable, type Readable } from 'svelte/store';
 import { getLocationPlaces, type DiscoveredCluster, type Place, type PlacesAnchor } from '$lib/api';
 import { LOCAL_RADIUS_KM } from '$lib/location-constants';
+import type { MapPoi } from '$lib/location/mapPois';
 import { parsePlaceQuery, searchPlaces } from '$lib/location-search';
 import { persistedWritable } from './persistedWritable';
 
@@ -68,10 +69,12 @@ export const pickingPlace = writable<boolean>(false);
 
 /**
  * Layout-provided handler invoked when the active map is clicked while
- * `pickingPlace` is true, or when a discovered cluster is clicked.
+ * `pickingPlace` is true, when a discovered cluster is clicked, or when a
+ * named place in the basemap is clicked (`poi`, which prefills the form).
  */
 export const requestNewPlace = writable<
-  ((args: { lat: number; lon: number; cluster?: DiscoveredCluster }) => void) | undefined
+  | ((args: { lat: number; lon: number; cluster?: DiscoveredCluster; poi?: MapPoi }) => void)
+  | undefined
 >(undefined);
 
 /**

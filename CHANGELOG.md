@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `istota-skill schedules access` tells Istota what each job still waits on you for, so it no longer asks you to approve a job the deployment's default already covers.
 - When Istota writes a scheduled job in your own web chat room that asks for hosts, skills or wider access, a card under its reply lets you approve or deny those requests in place. Approve all shows the same confirmation as Settings, with every name and the job's text when it asks for more access. The card is not shown in shared rooms, and it goes away once the requests are decided anywhere.
 - In your private Talk room or your own WhatsApp chat, the same requests come as a notice with a one-use link that works for a day by default. The page it opens needs no sign-in: it shows the job, what it asks for and its whole text, and approves or denies all of it at once.
+- The location maps show the names of shops, cafes and other places once you zoom in to street level, in both themes, so a stop on the map can be matched to where it was. Clicking one opens the new place form with its name, position and a category filled in.
+
+### Changed
+
+- A new place starts with a 25 m radius rather than 100 m, so it covers one building rather than a block. A place made from a discovered cluster still takes the cluster's own radius.
 
 ## [0.56.3] - 2026-12-20
 

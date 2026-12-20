@@ -21,6 +21,32 @@ function mount() {
   return onSave;
 }
 
+describe('PlaceForm from a basemap place', () => {
+  it('starts from the clicked place and saves it at its position', async () => {
+    const onSave = vi.fn();
+    render(PlaceForm, {
+      initialLat: 51.77,
+      initialLon: 19.45,
+      initialName: 'Lantern Cafe',
+      initialCategory: 'food',
+      onSave,
+      onCancel: vi.fn(),
+    });
+    const nameInput = screen.getByPlaceholderText('e.g. Office, Gym...') as HTMLInputElement;
+    expect(nameInput.value).toBe('Lantern Cafe');
+    await pressEnter(nameInput);
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Lantern Cafe',
+        category: 'food',
+        lat: 51.77,
+        lon: 19.45,
+        radius_meters: 25,
+      }),
+    );
+  });
+});
+
 describe('PlaceForm Enter to save', () => {
   it('saves on Enter in a single-line text input', async () => {
     const onSave = mount();
