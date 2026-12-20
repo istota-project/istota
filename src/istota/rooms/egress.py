@@ -663,9 +663,11 @@ def sync_declared(
     previous: str | None,
     *,
     ask: bool,
+    file_digest: str | None = None,
 ) -> bool:
     """File a job's declared requests as rows the owner answers, on the caller's
-    transaction. True if a row is new. It grants nothing.
+    transaction. True if a row is new. It grants nothing. `file_digest` is the CRON.md
+    text's, written on a new row (`note_refused`).
 
     Decided from the rows rather than from an edit, so a request is asked again when
     a flood evicted its row or the deployment went back to requiring approval. A
@@ -682,7 +684,9 @@ def sync_declared(
     present = {row["entry"] for row in list_refused(conn, user_id, subject)}
     missing = [entry for entry in entries if entry not in grants and entry not in present]
     for entry in missing:
-        note_refused(conn, user_id, subject, entry, origin=ORIGIN_DECLARED)
+        note_refused(
+            conn, user_id, subject, entry, origin=ORIGIN_DECLARED, file_digest=file_digest,
+        )
     return bool(missing)
 
 
@@ -989,6 +993,7 @@ def note_refused(
     *,
     reopen: bool = False,
     origin: str = ORIGIN_RUNTIME,
+    file_digest: str | None = None,
 ) -> None:
     """Record what a subject tried, on the caller's transaction. It grants nothing.
 
@@ -998,7 +1003,9 @@ def note_refused(
 
     `origin` is kept from the first write: a name a page made the job ask for stays
     `runtime` after the file declares it too, and a declared host the run then hit
-    stays `declared`. `request_origin` reads it.
+    stays `declared`. `request_origin` reads it. `file_digest`, the digest of the
+    CRON.md text the sync filed a declared row from, is kept from the first write the
+    same way, and the chat card joins it to the task that left that text (#1336).
 
     Past `MAX_REFUSED_PER_SUBJECT` the oldest goes. A host goes before a request
     for a decision about the job, or a flood of hosts could hide that request, and
@@ -1009,11 +1016,12 @@ def note_refused(
         logger.debug("egress_refused_too_long: not stored")
         return
     conn.execute(
-        "INSERT INTO egress_refused (user_id, subject, entry, origin) VALUES (?, ?, ?, ?) "
+        "INSERT INTO egress_refused (user_id, subject, entry, origin, file_digest) "
+        "VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT (user_id, subject, entry) DO UPDATE SET "
         "hits = hits + 1, last_seen = datetime('now'), "
         "dismissed = CASE WHEN ? THEN 0 ELSE dismissed END",
-        (user_id, subject, entry, origin, 1 if reopen else 0),
+        (user_id, subject, entry, origin, file_digest, 1 if reopen else 0),
     )
     conn.execute(
         "DELETE FROM egress_refused WHERE rowid IN ("
@@ -1082,7 +1090,8 @@ def clear_refused(conn: sqlite3.Connection, user_id: str, subject: str, entry: s
 def list_refused(conn: sqlite3.Connection, user_id: str, subject: str) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT entry, hits, last_seen, dismissed, approved_text, approved_at, approved_via, "
-        "text_changed_at, origin FROM egress_refused WHERE user_id = ? AND subject = ? "
+        "text_changed_at, origin, file_digest FROM egress_refused "
+        "WHERE user_id = ? AND subject = ? "
         "ORDER BY last_seen DESC, rowid DESC",
         (user_id, subject),
     ).fetchall()

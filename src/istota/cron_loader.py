@@ -874,6 +874,13 @@ def load_cron_document(config, user_id: str) -> "CronDocument | None":
     return parse_cron_document(content, config, user_id)
 
 
+def content_digest(text: str) -> str:
+    """The digest that ties a declared request to the task whose CRON.md text the sync
+    read: the sync's `egress_refused.file_digest` and a task's `tasks.cron_md_digest`
+    both come from here, over the text `read_user_config_file` returned (#1336)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def parse_cron_document(content: str, config, user_id: str) -> "CronDocument | None":
     """Parse already-read bytes with the same hold guard as the scheduler."""
     return _parse_cron_document(content, config, user_id)[0]
@@ -1806,6 +1813,7 @@ def sync_cron_jobs_to_db(
     unread_names: frozenset[str] = frozenset(),
     ceiling: str = "limited",
     config=None,
+    file_digest: str | None = None,
 ) -> list[str]:
     """
     Sync CRON.md job definitions into the scheduled_jobs DB table.
@@ -1833,6 +1841,9 @@ def sync_cron_jobs_to_db(
       current member of is dropped like a disallowed command, row and all
       (`route_checks.refuse_unjoined_rooms`, #979); ``config`` supplies the
       user's provisioned Talk channels to that check
+    - ``file_digest`` is `content_digest` of the text ``file_jobs`` were parsed
+      from, written on each declared request this call files first, so a web
+      chat task that left the same text can show the card for it (#1336)
 
     Both write paths name exactly ``FILE_OWNED_COLUMNS``, so the daemon's
     state columns are left alone rather than surviving by omission.
@@ -1897,7 +1908,9 @@ def sync_cron_jobs_to_db(
         if publisher_retired(conn, user_id, fj.name):
             file_values["enabled"] = 0
         existing = db_by_name.get(fj.name)
-        if _sync_job_approvals(conn, user_id, fj, existing, file_values, ceiling):
+        if _sync_job_approvals(
+            conn, user_id, fj, existing, file_values, ceiling, file_digest=file_digest,
+        ):
             refused_subjects.append(egress.cron_subject(fj.name))
         if existing:
             # Update definition fields, preserve state
@@ -2149,7 +2162,7 @@ def next_fire(cron: str, timezone_name: str) -> str | None:
 
 def _sync_job_approvals(
     conn, user_id: str, fj: "CronJob", existing, file_values: dict[str, object],
-    ceiling: str = "limited",
+    ceiling: str = "limited", *, file_digest: str | None = None,
 ) -> bool:
     """What this tick's edit does to a job's egress grants. True if it asked the
     owner something new.
@@ -2225,6 +2238,7 @@ def _sync_job_approvals(
     for entry in ask:
         egress.note_refused(
             conn, user_id, subject, entry, reopen=True, origin=egress.ORIGIN_DECLARED,
+            file_digest=file_digest,
         )
         if entry in approved_old_text:
             egress.record_dropped_approval(
@@ -2234,6 +2248,7 @@ def _sync_job_approvals(
         conn, user_id, subject, file_values["egress_request"],
         existing.egress_request if existing is not None else None,
         ask=runs_as == egress.REACH_LIMITED,
+        file_digest=file_digest,
     )
     egress_refused.resolve_if_settled(conn, user_id, subject, by="system")
     return bool(ask) or declared_new

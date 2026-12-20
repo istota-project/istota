@@ -598,6 +598,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # `rooms.egress.record_unapproved`. No backfill: an older occurrence was
         # created needing approval.
         "egress_unapproved": "TEXT",
+        # `record_task_cron_md_digest` (#1336). No backfill: an older task has no
+        # card under its reply.
+        "cron_md_digest": "TEXT",
         # A job's precheck phase and what it hands its prompt task. No backfill:
         # no task before this column was either.
         "job_phase": "TEXT NOT NULL DEFAULT ''",
@@ -682,6 +685,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         "text_changed_at": "TEXT",
         # Who filed the request first (#1336). No backfill: NULL reads from the job's file.
         "origin": "TEXT",
+        # The CRON.md text a declared row was filed from (#1336). No backfill: an older
+        # row joins no task.
+        "file_digest": "TEXT",
     })
 
     # Places table: drop source column (moved to config)
@@ -12326,6 +12332,16 @@ def set_task_model_used(conn: sqlite3.Connection, task_id: int, model: str) -> N
     model. Surfaces (web-chat meta) read ``model_used``.
     """
     conn.execute("UPDATE tasks SET model_used = ? WHERE id = ?", (model, task_id))
+    conn.commit()
+
+
+def record_task_cron_md_digest(conn: sqlite3.Connection, task_id: int, digest: str) -> None:
+    """Record the digest of CRON.md as the task left it (`cron_loader.content_digest`).
+
+    The executor calls it only for a web task in its owner's private room that changed
+    the file; the chat card joins it to `egress_refused.file_digest` on read (#1336).
+    """
+    conn.execute("UPDATE tasks SET cron_md_digest = ? WHERE id = ?", (digest, task_id))
     conn.commit()
 
 

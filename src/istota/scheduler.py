@@ -10312,6 +10312,7 @@ def _sync_cron_files(conn, app_config: Config) -> None:
     from .rooms import egress
     from .cron_loader import (
         _MODULE_JOB_PREFIX,
+        content_digest,
         load_cron_document,
         migrate_db_jobs_to_file,
         sync_cron_jobs_to_db,
@@ -10400,6 +10401,7 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                         unread_names=doc.unread_names,
                         ceiling=app_config.security.scheduled_job_max_unapproved,
                         config=app_config,
+                        file_digest=content_digest(doc.content),
                     )
                     if refused_subjects:
                         egress.raise_refused_bell(app_config, conn, user_id, refused_subjects)
