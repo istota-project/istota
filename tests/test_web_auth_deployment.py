@@ -203,6 +203,7 @@ def test_nginx_caps_every_sign_in_form_just_above_the_app():
     assert handoff == {"/istota/auth/mobile/requests", "/istota/auth/mobile/pair",
                        "/istota/auth/mobile/exchange"}
     assert "/istota/public/api/draft-review" in posts
+    assert "/istota/public/api/job-approval" in posts
     assert "/istota/public/api/credential-link" in posts and "/istota/public/api/google-link" in posts
     # A secret link's address is a document only; every link posts JSON.
     assert "/istota/secret" not in posts

@@ -36,6 +36,16 @@ it('says both when the decisions were mixed', () => {
     props: { settled: settled(['github.com'], ['skill:browse']) },
   });
   expect(screen.getByRole('status').textContent).toMatch(
-    /approved github\.com; denied skill:browse\./,
+    /approved github\.com; denied the browse skill\./,
   );
+});
+
+it('lists a reach first, then skills, then hosts, a host in the code face', () => {
+  render(NetworkRequestSettled, {
+    props: { settled: settled(['github.com', 'skill:browse', 'open'], []) },
+  });
+  const line = screen.getByRole('status');
+  expect(line.textContent).toMatch(/approved Full access, the browse skill, github\.com\./);
+  expect(screen.getByText('github.com').classList.contains('mono')).toBe(true);
+  expect(screen.getByText('the browse skill').getAttribute('title')).toBe('skill:browse');
 });

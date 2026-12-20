@@ -109,6 +109,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "sharing.ocm.pending_days": 0,
     "sharing.ocm.max_discovery_fetches_per_minute": 0,
     "secret_links.ttl_seconds": 5,
+    "secret_links.job_link_ttl_seconds": 5,
     "email.draft_link_ttl_seconds": 5,
     "email.draft_reply_timeout_seconds": 0.2,
     "email.draft_reply_decision_retention_days": -1,

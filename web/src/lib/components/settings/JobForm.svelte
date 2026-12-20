@@ -57,6 +57,7 @@
   import { X } from '@lucide/svelte';
   import { onDestroy } from 'svelte';
   import DeliveryFields from './DeliveryFields.svelte';
+  import RequestEntry from './RequestEntry.svelte';
 
   type Reach = 'limited' | 'public' | 'full';
   type Kept = 'open' | 'public';
@@ -793,7 +794,7 @@
         <ul class="list-reset divided-list">
           {#each form.egress as entry (entry)}
             <li class="hstack job-row">
-              <code>{entry}</code>
+              <RequestEntry {entry} />
               <IconButton
                 label={`Remove ${entry}`}
                 icon={X}
@@ -804,7 +805,7 @@
           {/each}
           {#each keptAsks as entry (entry)}
             <li class="hstack wrap job-row">
-              <code>{entry}</code>
+              <RequestEntry {entry} />
               <span class="caption">
                 This asks for nothing: it is not a skill that needs approval and that you can use.
               </span>

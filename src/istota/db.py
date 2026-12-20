@@ -7849,6 +7849,10 @@ TRANSCRIPT_SURFACE_FILTER = (
 DRAFT_REVIEW_REFERENCE_PREFIX = "private-draft_review:"
 #: What a reply to or quote of a held mail notice reads as.
 DRAFT_REVIEW_SNAPSHOT = "the held mail notice"
+#: The delivery reference of a scheduled job's approval notice (`rooms.job_approval_links`).
+JOB_APPROVAL_REFERENCE_PREFIX = "private-job_approval:"
+#: What a reply to or quote of a job's approval notice reads as.
+JOB_APPROVAL_SNAPSHOT = "the job approval notice"
 #: The delivery reference of a secret-link row (`private_replies.enqueue_secret_link`).
 SECRET_LINK_REFERENCE_PREFIX = "private-secret_link:"
 #: What a reply to or quote of a secret-link row reads as.
@@ -7865,18 +7869,22 @@ def reply_excerpt_sql(parent: str) -> str:
             f"THEN '{SECRET_LINK_SNAPSHOT}' "
             f"WHEN {parent}.delivery_reference GLOB '{DRAFT_REVIEW_REFERENCE_PREFIX}*' "
             f"THEN '{DRAFT_REVIEW_SNAPSHOT}' "
+            f"WHEN {parent}.delivery_reference GLOB '{JOB_APPROVAL_REFERENCE_PREFIX}*' "
+            f"THEN '{JOB_APPROVAL_SNAPSHOT}' "
             f"ELSE substr({parent}.body, 1, 200) END")
 
 
 def web_shows_row_sql(alias: str) -> str:
-    """Whether web reads a `messages` row: every row but a held mail notice (#1332).
+    """Whether web reads a `messages` row: every row but a held mail notice (#1332)
+    and a job's approval notice (#1336).
 
-    The notice's one-use link is for a surface with no draft card, and web draws
-    the card under the answer or in the bell. A row web never shows must not
-    count as unread either, or read-on-view could never pass it.
+    Each notice's one-use link is for a surface with no card, and web draws the
+    card under the answer or in the bell. A row web never shows must not count
+    as unread either, or read-on-view could never pass it.
     """
     return (f"({alias}.delivery_reference IS NULL "
-            f"OR {alias}.delivery_reference NOT GLOB '{DRAFT_REVIEW_REFERENCE_PREFIX}*')")
+            f"OR ({alias}.delivery_reference NOT GLOB '{DRAFT_REVIEW_REFERENCE_PREFIX}*' "
+            f"AND {alias}.delivery_reference NOT GLOB '{JOB_APPROVAL_REFERENCE_PREFIX}*'))")
 
 
 def set_message_starred(
@@ -9099,14 +9107,14 @@ _SECRET_LINKS_DDL = """CREATE TABLE secret_links_rebuild (
     id INTEGER PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     user_id TEXT NOT NULL,
-    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review')),
+    intent TEXT NOT NULL CHECK (intent IN ('credential', 'google_connect', 'draft_review', 'job_approval')),
     params TEXT NOT NULL DEFAULT '{}',
     task_id INTEGER NOT NULL,
     room_token TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL,
     used_at TEXT,
-    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded')),
+    outcome TEXT CHECK (outcome IN ('stored', 'cancelled', 'failed', 'superseded', 'consent_started', 'connected', 'sent', 'discarded', 'approved', 'denied')),
     failures INTEGER NOT NULL DEFAULT 0
 )"""
 
@@ -9115,8 +9123,9 @@ def _migrate_secret_links_checks(conn: sqlite3.Connection) -> None:
     """Bring the `secret_links` CHECKs up to schema.sql's.
 
     Admits the `consent_started` outcome a Google link is spent with (#1000),
-    and the `draft_review` intent with its `sent` and `discarded` outcomes
-    (#1316). A table from before either is rebuilt once, to both.
+    the `draft_review` intent with its `sent` and `discarded` outcomes
+    (#1316), and the `job_approval` intent with its `approved` and `denied`
+    outcomes (#1336). A table from before any of them is rebuilt once, to all.
 
     A CHECK cannot be altered, so the table is rebuilt: create, copy, drop,
     rename, indexes back, in one transaction. Nothing references the table
@@ -9129,7 +9138,7 @@ def _migrate_secret_links_checks(conn: sqlite3.Connection) -> None:
         row = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='secret_links'"
         ).fetchone()
-        if row is None or "'draft_review'" in (row[0] or ""):
+        if row is None or "'job_approval'" in (row[0] or ""):
             return
         cols = ",".join(r[1] for r in conn.execute("PRAGMA table_info(secret_links)"))
         indexes = [r[0] for r in conn.execute(

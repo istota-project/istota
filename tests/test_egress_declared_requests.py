@@ -142,6 +142,79 @@ class TestNeedsDecision:
         assert egress.describe_subject(conn, USER, SUBJECT, ceiling="full")["needs_decision"] is False
 
 
+class TestJobApprovalDigest:
+    """What a one-use link and its page's POST are bound to (#1336): the open declared
+    set and the job's text, so a later edit or decision moves it and a runtime refusal
+    does not."""
+
+    def test_it_is_the_digest_of_the_set_and_the_text(self, conn):
+        import hashlib
+        import json
+
+        _sync(conn, _job(egress=(OTHER, HOST)))
+        row = egress.job_row_by_subject(conn, USER, SUBJECT)
+        shown = {"subject": SUBJECT, "entries": sorted([HOST, OTHER]), "job_digest": egress.job_digest(row)}
+        encoded = json.dumps(shown, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+        assert egress.job_approval_digest(conn, USER, SUBJECT) == hashlib.sha256(encoded.encode()).hexdigest()
+
+    def test_none_for_a_job_that_is_not_there(self, conn):
+        _sync(conn, _job(egress=(HOST,)))
+        assert egress.job_approval_digest(conn, USER, "cron:missing") is None
+        assert egress.job_approval_digest(conn, "bob", SUBJECT) is None
+        assert egress.job_approval_digest(conn, USER, "assignment:1") is None
+
+    def test_it_is_stable_while_nothing_moves(self, conn):
+        _sync(conn, _job(egress=(HOST,)))
+        first = egress.job_approval_digest(conn, USER, SUBJECT)
+        _sync(conn, _job(egress=(HOST,)))
+        assert egress.job_approval_digest(conn, USER, SUBJECT) == first
+
+    def test_a_runtime_refusal_does_not_move_it(self, conn):
+        _sync(conn, _job(egress=(HOST,)))
+        first = egress.job_approval_digest(conn, USER, SUBJECT)
+        egress.record_log(conn, USER, SUBJECT, [("connect", PAGE_HOST)])
+        assert egress.job_approval_digest(conn, USER, SUBJECT) == first
+
+    def test_a_new_declared_entry_moves_it(self, conn):
+        _sync(conn, _job(egress=(HOST,)))
+        first = egress.job_approval_digest(conn, USER, SUBJECT)
+        _sync(conn, _job(egress=(HOST, OTHER)))
+        assert egress.job_approval_digest(conn, USER, SUBJECT) != first
+
+    def test_an_edit_to_the_job_text_moves_it(self, conn):
+        _sync(conn, _job(egress=(HOST,)))
+        first = egress.job_approval_digest(conn, USER, SUBJECT)
+        _sync(conn, _job(egress=(HOST,), prompt="check the news, and the weather"))
+        assert egress.job_approval_digest(conn, USER, SUBJECT) != first
+
+    def test_a_decision_elsewhere_moves_it(self, conn):
+        _sync(conn, _job(egress=(HOST, OTHER)))
+        first = egress.job_approval_digest(conn, USER, SUBJECT)
+        egress.dismiss_refused(conn, USER, SUBJECT, OTHER)
+        assert egress.job_approval_digest(conn, USER, SUBJECT) != first
+
+
+class TestDecidedByLink:
+    def test_a_link_is_a_decider(self, conn):
+        _sync(conn, _job(egress=(HOST, OTHER)))
+        row = egress.job_row_by_subject(conn, USER, SUBJECT)
+        egress.decide_declared(
+            conn, USER, SUBJECT, True, [HOST, OTHER], egress.job_digest(row),
+            ceiling="limited", decided_via="link",
+        )
+        decided = {r["entry"]: r["decided_via"] for r in conn.execute(
+            "SELECT entry, decided_via FROM egress_grants WHERE user_id = ? AND subject = ?",
+            (USER, SUBJECT),
+        )}
+        assert decided == {HOST: "link", OTHER: "link"}
+        assert egress.open_declared(conn, USER, SUBJECT) == []
+
+    def test_an_unknown_decider_is_still_refused(self, conn):
+        _sync(conn, _job(egress=(HOST,)))
+        with pytest.raises(egress.EntryRefused):
+            egress.add_grant(conn, USER, SUBJECT, HOST, decided_via="page")
+
+
 # The route, over the real store and the real app.
 
 

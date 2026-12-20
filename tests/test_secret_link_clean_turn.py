@@ -185,6 +185,21 @@ class TestTheCredentialLink:
         links = _rows(config, "SELECT params FROM secret_links ORDER BY id")
         assert [json.loads(row["params"])["clean"] for row in links] == [True, False]
 
+    @pytest.mark.parametrize("intent, params", [
+        ("draft_review", {"draft_id": 1}),
+        ("job_approval", {"subject": "cron:probe", "set_digest": "a" * 64}),
+    ])
+    def test_a_daemon_link_in_the_task_does_not_spoil_it(self, config, sock, intent, params):
+        # The daemon issues these itself; no tool call of the task asked for one.
+        task_id, _ = _running(config)
+        with db.get_db(config.db_path) as conn:
+            secret_links.issue(conn, user_id="alice", intent=intent, params=params,
+                               task_id=task_id, room_token="room-abc", ttl_seconds=900)
+        count(config, task_id, bash_call(LINK))
+        assert "error" not in _ask(config, sock, task_id)
+        (row,) = _rows(config, "SELECT params FROM secret_links WHERE intent = 'credential'")
+        assert json.loads(row["params"])["clean"] is True
+
     def test_a_confirmed_rerun_is_not_clean(self, config, sock):
         task_id, _ = _running(config)
         with db.get_db(config.db_path) as conn:

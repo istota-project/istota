@@ -904,6 +904,7 @@ Single-use links to a form on `[site] hostname`, which Istota sends to a user's 
 | Setting | Default | Description |
 |---|---|---|
 | `ttl_seconds` | `900` | Seconds a link works after it is made. Values outside 60 to 3600 are moved to the nearer bound |
+| `job_link_ttl_seconds` | `86400` | Seconds the link posted with a scheduled job's network requests works, in a private Talk room or the user's WhatsApp chat. Values outside 300 to 172800 are moved to the nearer bound |
 
 ## `[i18n]`
 

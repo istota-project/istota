@@ -276,15 +276,11 @@ def _task_room(conn, task) -> str | None:
 def review_base_url(config) -> str | None:
     """The origin a review link points at, or None when no link may be issued:
     `[email] draft_links` off, the web UI off, or no external origin."""
-    from istota.webui.origin import external_origin
+    from istota.webui import secret_links
 
-    if not config.email.draft_links or not config.web.enabled:
+    if not config.email.draft_links:
         return None
-    try:
-        host, scheme = external_origin(config)
-    except ValueError:
-        return None
-    return f"{scheme}://{host}"
+    return secret_links.link_origin(config)
 
 
 def _issue_link(conn, config, draft, *, task_id: int, room_token: str, base_url: str,

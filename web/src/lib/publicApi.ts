@@ -277,7 +277,7 @@ export function setPassword(
 // ---- A secret link's address -------------------------------------------------
 
 /** The secret links the page at `/istota/secret` renders. */
-export type SecretLinkIntent = 'credential' | 'draft_review' | 'google_connect';
+export type SecretLinkIntent = 'credential' | 'draft_review' | 'google_connect' | 'job_approval';
 
 /** `live` with the link's `intent`, else `dead` and the convention's own states. */
 export interface SecretLinkAnswer {
@@ -469,4 +469,82 @@ export function draftCardShape(draft: DraftReview): OutboundDraft {
     urls_complete: draft.urls_complete,
     attachments: draft.attachments,
   };
+}
+
+// ---- A scheduled job's approval link ----------------------------------------
+
+/**
+ * A job's text as the approval page shows it: `egress.SHOWN_COLUMNS`, with what a
+ * browser would not draw spelled out as `\u{…}` and `hidden_characters` saying so.
+ */
+export interface JobApprovalText {
+  prompt: string;
+  command: string;
+  skill: string;
+  skill_args: string;
+  publish_shared_kv: string;
+  send_mail: '' | 'held' | 'policy';
+  precheck: string;
+  mail_posture: '' | 'correspondent' | 'owner';
+  hidden_characters: boolean;
+  publish_shared_kv_trusted: boolean;
+  mail_posture_effective: 'correspondent' | 'owner';
+  mail_posture_default: 'correspondent' | 'owner';
+}
+
+/** One scheduled job and its open declared requests, as the approval page shows them. */
+export interface JobApproval {
+  job_id: number;
+  name: string;
+  cron: string;
+  /** ISO 8601, or null when the scheduler is not firing the job. */
+  next_run_at: string | null;
+  /** The open declared set: hosts, `skill:` entries and a raised reach, sorted. */
+  entries: string[];
+  job: JobApprovalText;
+  /** The declared skills that reach past any host list. */
+  unbounded: string[];
+  /** `open` or `public` when the set raises the job's reach. */
+  reach: 'open' | 'public' | null;
+  /** What the POST sends back, so a set or text that moved since refuses. */
+  set_digest: string;
+  /** The reader's session is the link user's, so the page may link to Settings. */
+  signed_in: boolean;
+}
+
+/**
+ * `pending` (with `job_approval` and `expires`, the expiry in the answer's
+ * `lang`), `decided` (nothing left to decide; the link is not spent), `dead`,
+ * `other_account`, and the convention's own states.
+ */
+export interface JobApprovalAnswer {
+  job_approval?: JobApproval;
+  expires?: string;
+}
+
+/**
+ * `approved` or `denied`; `changed` (409) when the set or text moved since the
+ * page loaded, `decided` (409) when nothing is left, `refused` (400) with the
+ * fixed `message` of an entry the deployment does not allow, none of which spends
+ * the link; `dead`, `other_account`, and the convention's own states.
+ */
+export interface JobApprovalResult {
+  message?: string;
+}
+
+export function getJobApproval(token: string): Promise<PublicAnswer & JobApprovalAnswer> {
+  return publicGet<JobApprovalAnswer>('/job-approval', { token });
+}
+
+export function answerJobApproval(
+  token: string,
+  action: 'approve' | 'deny',
+  setDigest: string,
+  csrf: string,
+): Promise<PublicAnswer & JobApprovalResult> {
+  return publicPost<JobApprovalResult>(
+    '/job-approval',
+    { token, action, set_digest: setDigest },
+    csrf,
+  );
 }

@@ -3,7 +3,8 @@
    * A one-use secret link, signed out. The web server answers
    * `/istota/secret?token=` with this document whatever the token: a
    * credential link, a held-mail review link (`draft_review`), a Google
-   * connect link (`google_connect`), or a dead one.
+   * connect link (`google_connect`), a scheduled job's approval link
+   * (`job_approval`), or a dead one.
    *
    * The token comes from the address. `getSecretLink` says which link it is,
    * and that link's own component reads its view and answers. A link that died
@@ -24,6 +25,7 @@
   import CredentialLink from '$lib/components/public/CredentialLink.svelte';
   import DraftReviewLink from '$lib/components/public/DraftReviewLink.svelte';
   import GoogleLink from '$lib/components/public/GoogleLink.svelte';
+  import JobApprovalLink from '$lib/components/public/JobApprovalLink.svelte';
   import { translator, type Strings } from '$lib/i18n/strings';
   import { getSecretLink, type SecretLinkIntent } from '$lib/publicApi';
 
@@ -99,6 +101,8 @@
   <DraftReviewLink {token} />
 {:else if intent === 'google_connect'}
   <GoogleLink {token} />
+{:else if intent === 'job_approval'}
+  <JobApprovalLink {token} />
 {:else}
   <PublicPage {botName} {mark} title={shown.heading} {t} {lang}>
     <Alert variant={shown.variant} role="note">

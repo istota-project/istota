@@ -1707,7 +1707,7 @@ def cmd_egress(args):
     text are printed here for that operator.
     """
     from .notifications.resolvers import egress_refused
-    from .rooms import egress
+    from .rooms import egress, job_approval_links
 
     config = load_config(Path(args.config) if args.config else None)
     if not config.db_path.exists():
@@ -1808,6 +1808,7 @@ def cmd_egress(args):
         except egress.EntryRefused as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
+        job_approval_links.revoke_for_subject(config, conn, args.user, args.subject)
         egress_refused.resolve_if_settled(conn, args.user, args.subject, by="cli")
         conn.commit()
     print("state=changed")

@@ -10309,7 +10309,7 @@ def _sync_cron_files(conn, app_config: Config) -> None:
     has passed; every time where the watcher cannot answer.
     """
     from .nextcloud import tree_watch
-    from .rooms import egress
+    from .rooms import egress, job_approval_links
     from .cron_loader import (
         _MODULE_JOB_PREFIX,
         content_digest,
@@ -10405,6 +10405,8 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                     )
                     if refused_subjects:
                         egress.raise_refused_bell(app_config, conn, user_id, refused_subjects)
+                        # The task that wrote the file may have ended first (#1336).
+                        job_approval_links.post_pending(app_config, conn, user_id)
             else:
                 # No CRON.md — try one-time migration from DB. False here is
                 # the ordinary case (nothing to migrate, or the file already

@@ -5,21 +5,30 @@
    */
   import { base } from '$app/paths';
   import type { SettledNetworkRequest } from '$lib/api';
-  import { entryLabel } from '$lib/settings/jobState';
+  import { entryKind, entryWords, orderEntries } from '$lib/settings/jobState';
 
   let { settled }: { settled: SettledNetworkRequest } = $props();
 
-  const summary = $derived.by(() => {
-    const approved = settled.approved.map(entryLabel);
-    const denied = settled.denied.map(entryLabel);
-    if (denied.length === 0) return `approved ${approved.join(', ')}`;
-    if (approved.length === 0) return `denied ${denied.join(', ')}`;
-    return `approved ${approved.join(', ')}; denied ${denied.join(', ')}`;
-  });
+  const groups = $derived(
+    [
+      { verb: 'approved', entries: orderEntries(settled.approved, (entry) => entry) },
+      { verb: 'denied', entries: orderEntries(settled.denied, (entry) => entry) },
+    ].filter((group) => group.entries.length > 0),
+  );
 </script>
 
+{#snippet entries(list: string[])}
+  {#each list as entry, index (entry)}{index > 0 ? ', ' : ''}<span
+      class:mono={entryKind(entry) === 'host'}
+      class:settled-access={entryKind(entry) === 'access'}
+      title={entry}>{entryWords(entry)}</span
+    >{/each}
+{/snippet}
+
 <p class="caption network-request-settled" role="status">
-  Network access for <span class="settled-job">{settled.name}</span>: {summary}.
+  Network access for <span class="settled-job">{settled.name}</span>:
+  {#each groups as group, index (group.verb)}{index > 0 ? '; ' : ''}{group.verb}
+    {@render entries(group.entries)}{/each}.
   <a href="{base}/settings/jobs?job={settled.job_id}">Open in Settings</a>
 </p>
 
@@ -28,7 +37,8 @@
     margin: 0;
     overflow-wrap: anywhere;
   }
-  .settled-job {
+  .settled-job,
+  .settled-access {
     font-weight: var(--weight-semibold);
   }
 </style>

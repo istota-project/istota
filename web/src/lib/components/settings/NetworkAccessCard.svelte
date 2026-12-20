@@ -15,6 +15,9 @@
     ACCESS_REQUESTS,
     UNBOUNDED_SKILLS,
     accessBadge,
+    entryKind,
+    entryWords,
+    orderEntries,
     skillOf,
   } from '$lib/settings/jobState';
   import { getCurrentUser } from '$lib/userContext';
@@ -37,6 +40,7 @@
   import HiddenCharactersNotice from './HiddenCharactersNotice.svelte';
   import JobAccessDialog from './JobAccessDialog.svelte';
   import JobText from './JobText.svelte';
+  import RequestEntry from './RequestEntry.svelte';
 
   let {
     title,
@@ -87,7 +91,10 @@
   // refused. A row from an older backend has no origin and reads as refused.
   const isDeclared = (row: { origin?: string }) => row.origin === 'declared';
   const hostRefusals = $derived(
-    subject.refused.filter((row) => !JOB_REQUESTS.has(row.entry) && !isDeclared(row)),
+    orderEntries(
+      subject.refused.filter((row) => !JOB_REQUESTS.has(row.entry) && !isDeclared(row)),
+      (row) => row.entry,
+    ),
   );
   const accessRefusals = $derived(
     subject.refused.filter((row) => ACCESS_REQUESTS.has(row.entry) && !isDeclared(row)),
@@ -245,7 +252,9 @@
     <Alert appearance="inline" variant="warn">
       This one-time job will not run until you approve
       {#if subject.waiting_on.length > 0}
-        <span class="mono">{subject.waiting_on.join(', ')}</span>.
+        {#each orderEntries(subject.waiting_on, (entry) => entry) as entry, index (entry)}{index > 0
+            ? ', '
+            : ''}<span class:mono={entryKind(entry) === 'host'}>{entryWords(entry)}</span>{/each}.
       {:else if job.reach === 'full'}
         full access.
       {:else}
@@ -387,7 +396,7 @@
     <ul class="divided-list">
       {#each hostRefusals as row (row.entry)}
         <li class="entry-row">
-          <span class="entry-name mono">{row.entry}</span>
+          <RequestEntry entry={row.entry} />
           <span class="hstack">
             <Button
               size="sm"
@@ -413,21 +422,9 @@
   {#if subject.hosts.length > 0 || subject.skills.length > 0}
     <h3>Approved</h3>
     <ul class="divided-list">
-      {#each subject.hosts as entry (entry)}
-        <li class="entry-row">
-          <span class="entry-name mono">{entry}</span>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            ariaLabel="Remove {entry}"
-            onclick={() => run(() => removeNetworkGrant(subject.subject, entry))}>Remove</Button
-          >
-        </li>
-      {/each}
       {#each subject.skills as name (name)}
         <li class="entry-row">
-          <span class="entry-name mono">{name}</span>
+          <RequestEntry entry="skill:{name}" />
           <Button
             size="sm"
             variant="secondary"
@@ -435,6 +432,18 @@
             ariaLabel="Remove skill {name}"
             onclick={() => run(() => removeNetworkGrant(subject.subject, `skill:${name}`))}
             >Remove</Button
+          >
+        </li>
+      {/each}
+      {#each subject.hosts as entry (entry)}
+        <li class="entry-row">
+          <RequestEntry {entry} />
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            ariaLabel="Remove {entry}"
+            onclick={() => run(() => removeNetworkGrant(subject.subject, entry))}>Remove</Button
           >
         </li>
       {/each}
@@ -511,10 +520,5 @@
 
   .mail {
     --vstack-gap: var(--space-2);
-  }
-
-  .entry-name {
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 </style>

@@ -19,7 +19,10 @@ reach the user by the same private-room delivery.
 A ``draft_review`` link is the daemon's own: it shows one held outbound draft
 and sends or discards it once. It is issued with ``issue`` directly, never
 through ``issue_and_queue``, carries no caution, and is outside the live cap,
-since a user can hold more drafts than the cap and no task asked for it.
+since a user can hold more drafts than the cap and no task asked for it. A
+``job_approval`` link is the same kind: it shows one scheduled job's declared
+requests and approves or denies them all once, bound to the set it was issued
+for by ``set_digest`` (`rooms.egress.job_approval_digest`).
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 from dataclasses import dataclass
@@ -36,15 +40,19 @@ from pathlib import Path
 from istota.db import get_db
 from istota.webui.auth import _timestamp
 
-INTENTS = ("credential", "google_connect", "draft_review")
+INTENTS = ("credential", "google_connect", "draft_review", "job_approval")
 # A Google link is spent `consent_started` when the browser leaves for Google,
 # and becomes `connected` only once the callback has stored the token. A
-# `draft_review` link is spent `sent` or `discarded`.
+# `draft_review` link is spent `sent` or `discarded`, a `job_approval` link
+# `approved` or `denied`.
 OUTCOMES = ("stored", "cancelled", "failed", "superseded", "consent_started", "connected",
-            "sent", "discarded")
+            "sent", "discarded", "approved", "denied")
 # Intents counted toward, and limited by, `MAX_LIVE_PER_USER`.
 _CAPPED_INTENTS = ("credential", "google_connect")
+# Intents the daemon issues on its own, which no tool call of a task asked for.
+_DAEMON_INTENTS = ("draft_review", "job_approval")
 MAX_LIVE_PER_USER = 5
+_SET_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 MAX_FAILURES = 5
 PRUNE_AFTER_DAYS = 7
 # The caution's second sentence by intent, as registry templates. The Google one
@@ -168,6 +176,13 @@ def _check_request(user_id, intent, params, task_id, room_token, ttl_seconds) ->
         draft_id = params.get("draft_id")
         if type(draft_id) is not int or draft_id <= 0:
             raise SecretLinkError("invalid")
+    if intent == "job_approval":
+        subject = params.get("subject")
+        set_digest = params.get("set_digest")
+        if not isinstance(subject, str) or not subject.startswith("cron:") or subject == "cron:":
+            raise SecretLinkError("invalid")
+        if not isinstance(set_digest, str) or not _SET_DIGEST_RE.fullmatch(set_digest):
+            raise SecretLinkError("invalid")
     if type(task_id) is not int or not isinstance(room_token, str):
         raise SecretLinkError("invalid")
     if type(ttl_seconds) is not int or ttl_seconds <= 0:
@@ -187,11 +202,12 @@ def issue(
     """Store a new link and return its raw token, which is never stored.
 
     A ``credential`` link supersedes the user's live link for the same name,
-    a ``google_connect`` link the user's live ``google_connect`` link, and a
-    ``draft_review`` link the user's live link for the same draft.
+    a ``google_connect`` link the user's live ``google_connect`` link, a
+    ``draft_review`` link the user's live link for the same draft, and a
+    ``job_approval`` link the user's live link for the same job.
     The cap of ``MAX_LIVE_PER_USER`` is counted without the link being
     superseded, and checked before anything is written. It neither counts nor
-    limits ``draft_review`` links.
+    limits ``draft_review`` or ``job_approval`` links.
     """
     _check_request(user_id, intent, params, task_id, room_token, ttl_seconds)
     try:
@@ -217,6 +233,12 @@ def issue(
             "SELECT id FROM secret_links WHERE user_id = ? AND intent = 'draft_review' "
             "AND json_extract(params, '$.draft_id') = ? AND used_at IS NULL AND expires_at > ?",
             (user_id, params["draft_id"], now),
+        )]
+    elif intent == "job_approval":
+        superseded = [r[0] for r in conn.execute(
+            "SELECT id FROM secret_links WHERE user_id = ? AND intent = 'job_approval' "
+            "AND json_extract(params, '$.subject') = ? AND used_at IS NULL AND expires_at > ?",
+            (user_id, params["subject"], now),
         )]
     if intent in _CAPPED_INTENTS:
         placeholders = ", ".join("?" for _ in _CAPPED_INTENTS)
@@ -281,6 +303,35 @@ def live_draft_review(conn: sqlite3.Connection, *, user_id: str, draft_id: int,
         (user_id, draft_id, room_token, _timestamp()),
     ).fetchone()
     return _link(row) if row is not None else None
+
+
+def live_job_approval(conn: sqlite3.Connection, *, user_id: str, subject: str) -> SecretLink | None:
+    """``user_id``'s live ``job_approval`` link for the job ``subject`` names, or
+    None. One live link per job, so this is the newest."""
+    row = conn.execute(
+        "SELECT * FROM secret_links WHERE user_id = ? AND intent = 'job_approval' "
+        "AND json_extract(params, '$.subject') = ? "
+        "AND used_at IS NULL AND expires_at > ? ORDER BY id DESC LIMIT 1",
+        (user_id, subject, _timestamp()),
+    ).fetchone()
+    return _link(row) if row is not None else None
+
+
+def job_approval_sent(conn: sqlite3.Connection, *, user_id: str, subject: str,
+                      set_digest: str) -> bool:
+    """Whether a ``job_approval`` link for exactly this set already reached the user:
+    one that expired, was answered or was revoked. A link spent ``failed`` (a push that
+    reached nobody, an account refused) does not count, so the next call tries again.
+    One notice per set and text, so a request the owner leaves waiting is not posted
+    again on every later sync or task."""
+    row = conn.execute(
+        "SELECT 1 FROM secret_links WHERE user_id = ? AND intent = 'job_approval' "
+        "AND json_extract(params, '$.subject') = ? "
+        "AND json_extract(params, '$.set_digest') = ? "
+        "AND (outcome IS NULL OR outcome != 'failed') LIMIT 1",
+        (user_id, subject, set_digest),
+    ).fetchone()
+    return row is not None
 
 
 def spent_link(conn: sqlite3.Connection, link_id: object) -> tuple[SecretLink | None, str | None]:
@@ -387,6 +438,20 @@ def turn_refusal(config, user_id: str, task_id: int) -> LinkRefused | None:
     return None
 
 
+def link_origin(config) -> str | None:
+    """The origin a daemon-issued link points at, or None when none may be issued:
+    the web UI off, or no external origin. `draft_review` and `job_approval` links."""
+    from istota.webui.origin import external_origin
+
+    if not config.web.enabled:
+        return None
+    try:
+        host, scheme = external_origin(config)
+    except ValueError:
+        return None
+    return f"{scheme}://{host}"
+
+
 def origin_refusal(config) -> LinkRefused | None:
     """Gate 6: the deployment has a web address of its own to link to."""
     from istota.webui.origin import external_origin
@@ -465,14 +530,16 @@ def asked_cleanly(conn: sqlite3.Connection, task) -> bool:
     not clean, which only adds the caution. A confirmed re-run is never clean:
     its prompt carries the previous attempt's output. Nor is a task's second
     link, whose own count and those before it may not have landed yet, which
-    would leave the row reading the first link's ``(1, True)``.
+    would leave the row reading the first link's ``(1, True)``. A link the
+    daemon issued itself (``_DAEMON_INTENTS``) is not the task's.
     """
     from istota import db
 
     if task is None or task.confirmed_at or (task.confirmation_prompt or "").strip():
         return False
-    if conn.execute("SELECT 1 FROM secret_links WHERE task_id = ? AND intent != 'draft_review' LIMIT 1",
-                    (task.id,)).fetchone():
+    placeholders = ", ".join("?" for _ in _DAEMON_INTENTS)
+    if conn.execute(f"SELECT 1 FROM secret_links WHERE task_id = ? AND intent NOT IN ({placeholders}) LIMIT 1",
+                    (task.id, *_DAEMON_INTENTS)).fetchone():
         return False
     calls, first_is_link = db.get_attempt_first_tool_link(conn, task.id)
     return calls == 1 and first_is_link
@@ -482,7 +549,7 @@ def caution(link: SecretLink, *, r=None) -> str | None:
     """The line a link not asked for cleanly carries in its message and on its page.
 
     A link with no record says it too, since nothing vouches for it. A
-    ``draft_review`` link has none: no task asked for it. ``r`` renders a
+    ``draft_review`` or ``job_approval`` link has none: no task asked for it. ``r`` renders a
     registry template in the reader's language, ``(template_id, **values) ->
     str``; None is English.
     """

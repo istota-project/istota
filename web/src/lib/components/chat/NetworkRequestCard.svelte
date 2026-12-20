@@ -12,7 +12,7 @@
    */
   import { base } from '$app/paths';
   import type { NetworkRequest } from '$lib/api';
-  import { DeclaredRequests } from '$lib/components/settings';
+  import { CronSchedule, DeclaredRequests } from '$lib/components/settings';
   import { Button, Icon, Timestamp } from '@minot/ui';
   import type { DateFormatOptions } from '@minot/ui/dateFormat';
   import { Globe } from '@lucide/svelte';
@@ -52,7 +52,7 @@
       <span class="micro-label"><Icon icon={Globe} size="xs" /> Network access</span>
       <span class="request-job">{request.name}</span>
       <span class="caption">
-        <code>{request.cron}</code>
+        <CronSchedule cron={request.cron} />
         {#if request.next_run_at}
           · next run <Timestamp value={request.next_run_at} format="datetime" options={NEXT_RUN} />
         {/if}

@@ -269,11 +269,13 @@ class TestGrants:
 
 
 class TestTheWriterHasOneSetOfCallers:
-    """Only an authenticated person can approve anything: the web route, the operator
-    CLI and the one-time seed. A skill CLI or a deferred handler never."""
+    """Only a person can approve anything: the web route, the one-use approval link's
+    page (whose decision `rooms/job_approval_links.py` makes), the operator CLI and the
+    one-time seed. A skill CLI or a deferred handler never."""
 
     ALLOWED = {
         "rooms/egress.py", "db.py", "webui/egress_routes.py", "webui/job_routes.py", "cli.py",
+        "rooms/job_approval_links.py",
     }
     WRITERS = re.compile(
         r"\badd_grant\b|\bapprove_job\b|\bapprove_saved_text\b|\bset_job_access\b"
@@ -290,6 +292,8 @@ class TestTheWriterHasOneSetOfCallers:
         }
         assert found <= self.ALLOWED, f"unexpected writers of egress_grants: {found - self.ALLOWED}"
         assert "db.py" in found
+        # The link page's one decision, found by its `decide_declared` call.
+        assert "rooms/job_approval_links.py" in found
 
     def test_no_skill_and_no_deferred_handler_imports_the_module(self):
         offenders = [

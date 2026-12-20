@@ -108,7 +108,8 @@ describe('NetworkRequestCard', () => {
     expect(card.getByText(/0 9 \* \* 1/)).toBeInTheDocument();
     expect(card.getByText('Full access')).toBeInTheDocument();
     expect(card.getByText('github.com')).toBeInTheDocument();
-    expect(card.getByText('skill:browse')).toBeInTheDocument();
+    // A skill reads as a skill by name, the raw entry kept as its title.
+    expect(card.getByTitle('skill:browse')).toHaveTextContent(/Skill\s*browse/);
     // A runtime refusal is a name a page may have chosen: never on the card.
     expect(card.queryByText('cdn.example.net')).toBeNull();
   });

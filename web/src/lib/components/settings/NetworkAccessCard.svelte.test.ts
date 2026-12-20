@@ -569,7 +569,8 @@ it('says an edit dropped the approval, and shows what changed', async () => {
   showReasked();
   const view = await card();
   expect(view.getByText(/for an earlier version of this job's/)).toBeInTheDocument();
-  expect(view.getByText('Prompt')).toBeInTheDocument();
+  // The diff's field label, not the job text's own panel label.
+  expect(view.getByText('Prompt', { selector: '.caption' })).toBeInTheDocument();
   // An added line starting `++` is still an added line.
   expect(view.getByText('+++ post it').classList.contains('add')).toBe(true);
   expect(view.queryByText('This job asked for full access.')).toBeNull();

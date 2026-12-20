@@ -280,9 +280,9 @@ A **Browsers** page lists each live browser instance (user, slot, idle time). It
 | `/istota/auth/set-password` | The enrolment or reset page for an emailed link (GET) |
 | `/istota/auth/local` | The Mac app's sign-in page, which reads the one-use code from the URL fragment (GET; `local_code` only) |
 | `/istota/auth/error` | Where a failed Nextcloud or Google sign-in ends, with a fixed `reason` code the page words (GET) |
-| `/istota/secret` | A [secret link](../configuration/credentials.md#secret-links)'s page: a credential to enter, a Google account to connect or a held mail to review; the token in the query is the authority, with no login (GET) |
+| `/istota/secret` | A [secret link](../configuration/credentials.md#secret-links)'s page: a credential to enter, a Google account to connect, a held mail to review or a scheduled job's network requests to approve; the token in the query is the authority, with no login (GET) |
 | `/istota/google/connected` | Where a Google connection started from a link ends (GET) |
-| `/istota/public/api/` | The JSON calls of the pages above, with no login and no access log: `context`, `sign-in`, `sign-in-code/request`, `sign-in-code`, `reset`, `set-password`, `local-sign-in`, `mobile-approve`, `secret-link`, `credential-link`, `google-link`, `draft-review`. A POST needs a matching Origin and the page's CSRF token |
+| `/istota/public/api/` | The JSON calls of the pages above, with no login and no access log: `context`, `sign-in`, `sign-in-code/request`, `sign-in-code`, `reset`, `set-password`, `local-sign-in`, `mobile-approve`, `secret-link`, `credential-link`, `google-link`, `draft-review`, `job-approval`. A POST needs a matching Origin and the page's CSRF token |
 | `/istota/api/account/password` | Change password and end every session (POST) |
 | `/istota/api/admin/users` | List or create profiles and email identities |
 | `/istota/api/admin/users/{user_id}` | One user's settings (GET, PATCH); remove an email identity (DELETE); action suffixes: invite, reset, disable, logout-all (POST) |

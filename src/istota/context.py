@@ -16,6 +16,7 @@ from istota.nextcloud.talk import clean_message_content
 from istota.rooms.private_replies import (
     ASSIGNMENT_NOTICE_REFERENCE_PREFIX,
     DRAFT_REVIEW_REFERENCE_PREFIX,
+    JOB_APPROVAL_REFERENCE_PREFIX,
     SECRET_LINK_REFERENCE_PREFIX,
 )
 
@@ -536,14 +537,15 @@ _REFERENCE_ID_PATTERN = re.compile(r"^istota:task:(\d+):(\w+)$")
 # what a shared room sends a member privately (ISSUE-608): a guest proposal
 # quotes the guest, a whisper and a question were written by a task reading the
 # room. A reply to one reaches its task framed, as the linked room's context.
-# A pass-on quotes an email correspondent's mail. A secret link, and a held
-# mail notice's review links, are live capabilities the model must never read.
+# A pass-on quotes an email correspondent's mail. A secret link, a held mail
+# notice's review links and a job's approval link are live capabilities the
+# model must never read.
 # An assignment notice carries a wake's words, and a wake reads the web.
 _RELAY_REFERENCE_PREFIXES = (
     "relay-question:", "relay-return:",
     "private-whisper:", "private-confirmation:", "private-proposal:",
     "private-pass_on:", SECRET_LINK_REFERENCE_PREFIX, ASSIGNMENT_NOTICE_REFERENCE_PREFIX,
-    DRAFT_REVIEW_REFERENCE_PREFIX,
+    DRAFT_REVIEW_REFERENCE_PREFIX, JOB_APPROVAL_REFERENCE_PREFIX,
 )
 
 
