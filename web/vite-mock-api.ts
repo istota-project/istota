@@ -8018,6 +8018,132 @@ const draftReviewHandler: MockHandler = ({ url, method, body }) => {
   return { state, ...common };
 };
 
+// ---- A scheduled job's approval link (`routes/(public)/secret`, #1336) -----
+// Open `/istota/secret?token=` with one of these:
+//   `mock-job-approve`  hosts, a skill past any host list and full access;
+//                       Approve all and Deny all land
+//   `mock-job-public`   public access, with characters a browser does not draw,
+//                       a precheck and a publish target, for a signed-in reader
+//                       (the Settings link shows)
+//   `mock-job-hosts`    two hosts and nothing else
+//   `mock-job-changed`  answers `changed` (409): Read it again shows two hosts
+//   `mock-job-refused`  an endpoint the deployment does not allow: `refused` (400)
+//   `mock-job-stale`    decided elsewhere before the answer: `decided` (409)
+//   `mock-job-decided`  nothing left to decide
+//   `mock-job-other`    another account's (403)
+//   `mock-job-gone`     the dead link, as is any unknown token
+// An answer that lands spends the link for the life of the dev server.
+const MOCK_JOB_TEXT = {
+  prompt:
+    'Check the release pages of the projects I follow on GitHub and PyPI and tell me about ' +
+    'new versions since last week. Open a release page in the browser when its notes are ' +
+    'only on the page.',
+  command: '',
+  skill: '',
+  skill_args: '',
+  publish_shared_kv: '',
+  send_mail: '',
+  precheck: '',
+  mail_posture: '',
+  hidden_characters: false,
+};
+function mockJobApproval(fields: Record<string, unknown> = {}) {
+  const nextMonday = new Date();
+  nextMonday.setDate(nextMonday.getDate() + ((8 - nextMonday.getDay()) % 7 || 7));
+  nextMonday.setHours(9, 0, 0, 0);
+  return {
+    job_id: 34,
+    name: 'release-watch',
+    cron: '0 9 * * 1',
+    next_run_at: nextMonday.toISOString(),
+    entries: ['api.github.com', 'github.com', 'open', 'pypi.org', 'skill:browse'],
+    job: MOCK_JOB_TEXT,
+    unbounded: ['browse'],
+    reach: 'open',
+    set_digest: 'a'.repeat(64),
+    signed_in: false,
+    ...fields,
+  };
+}
+const MOCK_JOB_HOSTS = { entries: ['github.com', 'pypi.org'], unbounded: [], reach: null };
+const MOCK_JOB_APPROVALS: Record<string, Record<string, unknown>> = {
+  'mock-job-approve': { job_approval: mockJobApproval() },
+  'mock-job-public': {
+    job_approval: mockJobApproval({
+      job_id: 35,
+      name: 'weekly-reading',
+      cron: '30 7 * * 6',
+      entries: ['public'],
+      unbounded: [],
+      reach: 'public',
+      signed_in: true,
+      job: {
+        ...MOCK_JOB_TEXT,
+        prompt: 'Summarise\\u{200b} the long reads of the week from my saved feeds.',
+        precheck: 'feeds unread --since 7d',
+        publish_shared_kv: 'weekly-reading',
+        hidden_characters: true,
+      },
+    }),
+  },
+  'mock-job-hosts': { job_approval: mockJobApproval(MOCK_JOB_HOSTS) },
+  'mock-job-changed': { job_approval: mockJobApproval(), answer: [409, 'changed'] },
+  'mock-job-refused': {
+    job_approval: mockJobApproval({
+      entries: ['github.com', 'zz.example.com:8443'],
+      unbounded: [],
+      reach: null,
+    }),
+    answer: [400, 'refused'],
+  },
+  'mock-job-stale': { job_approval: mockJobApproval(), answer: [409, 'decided'] },
+  'mock-job-decided': { decided: true },
+  'mock-job-other': { other_account: true },
+};
+const mockJobAnswers = new Map<string, string>();
+const mockJobChanged = new Set<string>();
+
+const jobApprovalHandler: MockHandler = ({ url, method, body }) => {
+  if (!url.startsWith('/istota/public/api/job-approval')) return undefined;
+  const common = { bot_name: 'Istota' };
+  if (method === 'GET') {
+    const token = new URL(url, 'http://mock').searchParams.get('token') ?? '';
+    const link = MOCK_JOB_APPROVALS[token];
+    const view = { ...common, mark: null, csrf: 'mock-csrf' };
+    if (!link || mockJobAnswers.has(token)) return { __status: 404, state: 'dead', ...view };
+    if (link.other_account) return { __status: 403, state: 'other_account', ...view };
+    if (link.decided) return { state: 'decided', ...view };
+    // A changed job reads back as its new set, which then answers as any other.
+    const shown = mockJobChanged.has(token)
+      ? mockJobApproval({ ...MOCK_JOB_HOSTS, set_digest: 'b'.repeat(64) })
+      : link.job_approval;
+    return { state: 'pending', ...view, job_approval: shown, expires: 'Mon 21 Dec, 08:00 CET' };
+  }
+  if (method !== 'POST') return undefined;
+  const { token, action } = (body ?? {}) as Record<string, string>;
+  const link = MOCK_JOB_APPROVALS[token];
+  if (!link || mockJobAnswers.has(token)) return { __status: 404, state: 'dead', ...common };
+  if (link.other_account) return { __status: 403, state: 'other_account', ...common };
+  if (link.decided) return { __status: 409, state: 'decided', ...common };
+  const answer = link.answer as [number, string] | undefined;
+  if (answer && !mockJobChanged.has(token)) {
+    const [status, state] = answer;
+    if (state === 'changed') mockJobChanged.add(token);
+    if (state === 'refused')
+      return {
+        __status: status,
+        state,
+        ...common,
+        message:
+          'That address is not one this deployment allows: zz.example.com:8443 is not on its port list.',
+      };
+    return { __status: status, state, ...common };
+  }
+  const state = action === 'deny' ? 'denied' : 'approved';
+  mockJobAnswers.set(token, state);
+  return { state, ...common };
+};
+
 // ---- The credential link (`routes/(public)/secret`) -----------------------
 // Open `/istota/secret?token=mock-cred-new` (asks for a username, with the
 // caution a link not asked for cleanly carries), `mock-cred-existing` (an
@@ -8065,6 +8191,8 @@ const secretLinkHandler: MockHandler = ({ url, method }) => {
     return { state: 'live', intent: 'draft_review', ...common };
   if (MOCK_GOOGLE_LINKS[token] && !mockGoogleSpent.has(token))
     return { state: 'live', intent: 'google_connect', ...common };
+  if (MOCK_JOB_APPROVALS[token] && !mockJobAnswers.has(token))
+    return { state: 'live', intent: 'job_approval', ...common };
   return { __status: 404, state: 'dead', ...common };
 };
 
@@ -10776,6 +10904,7 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
 const handlers: MockHandler[] = [
   setupHandler,
   draftReviewHandler,
+  jobApprovalHandler,
   secretLinkHandler,
   credentialLinkHandler,
   googleLinkHandler,

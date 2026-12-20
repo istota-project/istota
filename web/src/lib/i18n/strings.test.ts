@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { english, translator } from './strings';
+import { around, english, translator } from './strings';
 
 describe('translator', () => {
   it('uses the English beside the id when the server sent no strings', () => {
@@ -37,5 +37,22 @@ describe('translator', () => {
 
   it('reads no inherited property as a value', () => {
     expect(english('page.x.y', 'A {constructor}.', {})).toBe('A {constructor}.');
+  });
+});
+
+describe('around', () => {
+  it('splits a template at its placeholder, so the value can be drawn as markup', () => {
+    expect(around('Publishes as {name}, marked trusted.', 'name')).toEqual([
+      'Publishes as ',
+      ', marked trusted.',
+    ]);
+  });
+
+  it('keeps a translation that moved the placeholder', () => {
+    expect(around('{name}: publikuje.', 'name')).toEqual(['', ': publikuje.']);
+  });
+
+  it('returns the whole text when the placeholder is missing', () => {
+    expect(around('No value here.', 'name')).toEqual(['No value here.', '']);
   });
 });

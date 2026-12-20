@@ -29,3 +29,16 @@ export function translator(strings: Strings | undefined): T {
 
 /** The English page: every id reads as the literal beside it. */
 export const english: T = translator(undefined);
+
+/**
+ * The text before and after the first `{name}` in a looked-up template, for a
+ * value drawn as markup (a `<code>` element) rather than as text. A template
+ * without it is all `before`, so nothing is lost; the registry's checks keep a
+ * translation's placeholders equal to the English's.
+ */
+export function around(text: string, name: string): [string, string] {
+  const marker = `{${name}}`;
+  const at = text.indexOf(marker);
+  if (at < 0) return [text, ''];
+  return [text.slice(0, at), text.slice(at + marker.length)];
+}

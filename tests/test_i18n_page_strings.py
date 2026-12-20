@@ -29,6 +29,9 @@ PAGES = {
     "lib/components/public/CredentialLink.svelte": "page.secret.",
     "lib/components/public/GoogleLink.svelte": "page.google.",
     "routes/(public)/secret/+page.svelte": "page.secret_route.",
+    "lib/components/public/JobApprovalLink.svelte": "page.job_approval.",
+    "lib/components/settings/JobText.svelte": "page.job_text.",
+    "lib/components/settings/HiddenCharactersNotice.svelte": "page.hidden_characters.",
 }
 
 # The files each secret link's page draws with, by the link's intent, and the
@@ -38,6 +41,9 @@ INTENT_PAGES = {
                      "lib/components/chat/holdReason.ts", "lib/components/public/PublicPage.svelte"),
     "credential": ("lib/components/public/CredentialLink.svelte", "lib/components/public/PublicPage.svelte"),
     "google_connect": ("lib/components/public/GoogleLink.svelte", "lib/components/public/PublicPage.svelte"),
+    "job_approval": ("lib/components/public/JobApprovalLink.svelte", "lib/components/settings/JobText.svelte",
+                     "lib/components/settings/HiddenCharactersNotice.svelte",
+                     "lib/components/public/PublicPage.svelte"),
     "secret_route": ("routes/(public)/secret/+page.svelte", "lib/components/public/PublicPage.svelte"),
 }
 
