@@ -680,6 +680,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         "approved_at": "TEXT",
         "approved_via": "TEXT",
         "text_changed_at": "TEXT",
+        # Who filed the request first (#1336). No backfill: NULL reads from the job's file.
+        "origin": "TEXT",
     })
 
     # Places table: drop source column (moved to config)

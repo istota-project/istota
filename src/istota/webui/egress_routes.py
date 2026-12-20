@@ -83,6 +83,8 @@ async def _run(work, user_id: str, operation: str) -> JSONResponse:
         return refusal(409, "file_unwritten", str(exc))
     except egress.StaleJob as exc:
         return refusal(409, "stale_job", str(exc))
+    except egress.RequestsChanged as exc:
+        return refusal(409, "requests_changed", str(exc))
     except egress.EntryRefused as exc:
         return refusal(400, "invalid_entry", str(exc), "entry")
     except sqlite3.Error as exc:
@@ -114,6 +116,63 @@ async def settings_network_grant(
         egress.clear_refused(conn, user_id, body["subject"], parsed.text)
 
     return await _apply(config, user_id, body["subject"], change, "grant")
+
+
+_MAX_DECLARED_ENTRIES = egress.MAX_REFUSED_PER_SUBJECT
+
+
+async def _read_decision(request: Request) -> dict | JSONResponse:
+    """`{subject, decision, entries, digest}`: three strings and a list of strings, read
+    by hand like every other body here, so a refusal echoes none of it."""
+    try:
+        raw = await read_bounded_body(request, _MAX_BODY_BYTES)
+        body = json.loads(raw)
+    except BodyError as exc:
+        return refusal(exc.status, "invalid_body", "That request is too large.")
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return refusal(400, "invalid_body", "The request body is not JSON.")
+    expected = refusal(400, "invalid_body", "The request does not have the expected fields.")
+    if not isinstance(body, dict) or set(body) != {"subject", "decision", "entries", "digest"}:
+        return expected
+    entries = body["entries"]
+    if not isinstance(entries, list) or not 0 < len(entries) <= _MAX_DECLARED_ENTRIES:
+        return expected
+    if not all(isinstance(value, str) for value in (*entries, body["subject"], body["digest"])):
+        return expected
+    if body["decision"] not in ("approve", "deny"):
+        return expected
+    return body
+
+
+@router.post("/settings/network/declared")
+async def settings_network_declared(
+    request: Request, user: dict = Depends(require_auth), _csrf: None = Depends(verify_origin),
+):
+    """Approve all or Deny all of what a job declared, in one transaction (#1336).
+
+    The page sends the set it showed, and anything else refuses whole, so the owner
+    decides only what they read and never a host the job was refused while running.
+    A raised reach is in the set only while the file asks for it, so no CRON.md write
+    is needed, and its approval names the digest the page showed.
+    """
+    config = request_config(request)
+    user_id = user["username"]
+    body = await _read_decision(request)
+    if isinstance(body, JSONResponse):
+        return body
+    if not body["subject"].startswith("cron:"):
+        return not_found()
+    skills = await asyncio.to_thread(usable_external_skills, config, user_id)
+
+    def change(conn):
+        egress.decide_declared(
+            conn, user_id, body["subject"], body["decision"] == "approve",
+            body["entries"], body["digest"],
+            ceiling=config.security.scheduled_job_max_unapproved, decided_via="web",
+            skill_index=skills, operator=egress.operator_endpoints(conn, config, user_id),
+        )
+
+    return await _apply(config, user_id, body["subject"], change, f"declared_{body['decision']}")
 
 
 def _set_access(config, user_id: str, subject: str, access: str, digest: str) -> None:

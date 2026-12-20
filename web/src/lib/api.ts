@@ -6736,6 +6736,9 @@ export interface NetworkRefusal {
   last_seen: string;
   /** Set when an edit to the job's text dropped an approval, which is why this asks. */
   dropped_approval?: DroppedApproval | null;
+  /** `declared`: the job's CRON.md asks for it. `runtime`: a run was refused it, and a
+   *  page may have chosen the name. Absent from an older backend, read as `runtime`. */
+  origin?: 'declared' | 'runtime';
 }
 export interface NetworkJob {
   run_state: 'running' | 'disabled' | 'suspended';
@@ -6777,6 +6780,8 @@ export interface NetworkSubject {
   approvals: string[];
   job: NetworkJob | null;
   waiting_on: string[];
+  /** Something in `refused` waits on the owner. Absent from an older backend. */
+  needs_decision?: boolean;
   refused: NetworkRefusal[];
 }
 export interface ScheduledJobDefinition {
@@ -6946,7 +6951,10 @@ export function runScheduledJob(id: number): Promise<{ task_id: number }> {
 export function deleteScheduledJob(id: number): Promise<{ deleted: boolean; id: number }> {
   return apiFetch(`/settings/jobs/${id}`, { method: 'DELETE' });
 }
-function postNetwork(path: string, body: Record<string, string>): Promise<{ ok: boolean }> {
+function postNetwork(
+  path: string,
+  body: Record<string, string | string[]>,
+): Promise<{ ok: boolean }> {
   return apiFetch(`/settings/network${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -6972,6 +6980,17 @@ export function removeNetworkGrant(subject: string, entry: string): Promise<{ ok
 }
 export function dismissNetworkRefusal(subject: string, entry: string): Promise<{ ok: boolean }> {
   return postNetwork('/refused/dismiss', { subject, entry });
+}
+/** Approve or deny everything a job declared, in one transaction. `entries` is the set
+ *  the page showed, and the server refuses the lot (409 `requests_changed`) if it moved.
+ *  `digest` is the text the page showed, needed when the set holds a raised reach. */
+export function decideNetworkDeclared(
+  subject: string,
+  decision: 'approve' | 'deny',
+  entries: string[],
+  digest: string,
+): Promise<{ ok: boolean }> {
+  return postNetwork('/declared', { subject, decision, entries, digest });
 }
 export type AssignmentState =
   'draft' | 'sleeping' | 'active' | 'waiting' | 'paused' | 'completed' | 'abandoned';

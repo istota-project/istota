@@ -73,6 +73,62 @@ def cmd_check(args):
     return {"status": "ok", **result}
 
 
+def cmd_access(args):
+    """Whether each job in CRON.md waits on its owner, and for what (#1336).
+
+    The model wrote "approve it in Settings" whether or not anything was waiting. This
+    answers from the file as it is and the owner's decisions so far, under the
+    deployment's own default for jobs, so it can say "nothing to approve" or name what
+    is. It reads and grants nothing else.
+    """
+    import os
+    from pathlib import Path
+
+    from istota import cron_loader, db, storage
+    from istota.config import load_config
+    from istota.sandbox.host_paths import withheld_from_env
+
+    user_id = os.environ.get("ISTOTA_USER_ID", "")
+    if not user_id:
+        return error_envelope("ISTOTA_USER_ID not set")
+    if withheld_from_env() & {"files", "schedules"}:
+        return error_envelope(
+            "this turn cannot read the user's scheduled jobs", reason="scope_withheld",
+        )
+
+    config = load_config()
+    content = storage.read_user_config_file(config, user_id, "CRON.md")
+    if content is None:
+        return error_envelope(
+            "CRON.md could not be read: it is not a regular UTF-8 file in the "
+            "user's config folder",
+            reason="unreadable",
+        )
+    doc = cron_loader.parse_cron_document(content, config, user_id) if content else None
+    is_admin = config.is_admin(user_id)
+    ceiling = config.security.scheduled_job_max_unapproved
+    jobs = [
+        job for job in (doc.jobs if doc is not None else [])
+        if not job.name.startswith(cron_loader._MODULE_JOB_PREFIX)
+        and not cron_loader.fj_is_disallowed_command(job, is_admin)
+    ]
+    with db.get_db(Path(config.db_path)) as conn:
+        # The sync drops these, so nothing about them waits on anyone; `check` says why.
+        dropped = cron_loader._room_refusals(conn, config, user_id, jobs)
+        report = [
+            cron_loader.pending_decisions(conn, user_id, job, ceiling=ceiling, is_admin=is_admin)
+            for job in jobs
+            if job.name not in dropped
+        ]
+    return {
+        "status": "ok",
+        # What a job gets with no approval on this deployment: limited, public or full.
+        "default_access": ceiling,
+        "waiting": any(job["waiting"] for job in report),
+        "jobs": report,
+    }
+
+
 def build_parser():
     import argparse
 
@@ -85,13 +141,17 @@ def build_parser():
         "check",
         help="Read CRON.md the way the scheduler does and list every problem",
     )
+    sub.add_parser(
+        "access",
+        help="Say, per job, whether it waits on its owner's approval and for what",
+    )
     return parser
 
 
 def main(argv=None):
     parser = build_parser()
     args = parse_and_resolve(parser, argv)
-    run_skill_cli({"check": cmd_check}, args)
+    run_skill_cli({"check": cmd_check, "access": cmd_access}, args)
 
 
 if __name__ == "__main__":

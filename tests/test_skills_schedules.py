@@ -164,6 +164,103 @@ class TestReach:
         assert out["reason"] == "unreadable"
 
 
+class TestAccess:
+    """`access`: whether a job waits on its owner, so the bot stops guessing (#1336)."""
+
+    def _grant(self, config, *entries, subject="cron:probe"):
+        with db.get_db(config.db_path) as conn:
+            for entry in entries:
+                conn.execute(
+                    "INSERT INTO egress_grants (user_id, subject, entry, decided_via) "
+                    "VALUES (?, ?, ?, 'web')",
+                    (USER, subject, entry),
+                )
+            conn.commit()
+
+    def _job(self, capsys, mount, body, ceiling="limited", config=None):
+        if config is not None:
+            config.security.scheduled_job_max_unapproved = ceiling
+        _write(mount, _document(body))
+        out, code = _run(capsys, ["access"])
+        assert code == 0, out
+        return out, next(job for job in out["jobs"] if job["name"] == "probe")
+
+    def test_declared_hosts_wait_before_the_sync_has_run(self, capsys, mount, config):
+        out, job = self._job(capsys, mount, 'egress = ["a.example.com", "b.example.com"]', config=config)
+        assert job["waiting"] == ["a.example.com", "b.example.com"]
+        assert job["runs_as"] == "limited"
+        assert job["in_table"] is False
+        assert out["waiting"] is True
+        assert out["default_access"] == "limited"
+
+    def test_granted_hosts_wait_on_nothing(self, capsys, mount, config):
+        self._grant(config, "a.example.com", "b.example.com")
+        out, job = self._job(capsys, mount, 'egress = ["a.example.com", "b.example.com"]', config=config)
+        assert job["waiting"] == []
+        assert out["waiting"] is False
+
+    def test_a_raised_reach_past_the_default_waits(self, capsys, mount, config):
+        _, job = self._job(capsys, mount, 'reach = "full"', ceiling="public", config=config)
+        assert job["waiting"] == ["reach:full"]
+        assert job["runs_as"] == "limited"
+
+    def test_the_default_covering_a_job_leaves_nothing_to_approve(self, capsys, mount, config):
+        out, job = self._job(
+            capsys, mount, 'reach = "public"\negress = ["a.example.com"]', ceiling="public",
+            config=config,
+        )
+        assert job["waiting"] == []
+        assert job["runs_as"] == "public"
+        assert job["approved"] is False
+        assert out["default_access"] == "public"
+
+    def test_an_approval_of_this_text_counts(self, capsys, mount, config):
+        from istota.cron_loader import job_text_digest, parse_cron_document
+
+        doc = parse_cron_document(_document('reach = "full"'), config, USER)
+        self._grant(config, "open:" + job_text_digest(doc.jobs[0], is_admin=True))
+        _, job = self._job(capsys, mount, 'reach = "full"', config=config)
+        assert (job["runs_as"], job["approved"], job["waiting"]) == ("full", True, [])
+
+    def test_a_dismissed_entry_is_declined_not_waiting(self, capsys, mount, config):
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "INSERT INTO egress_refused (user_id, subject, entry, dismissed, origin) "
+                "VALUES (?, 'cron:probe', 'a.example.com', 1, 'declared')",
+                (USER,),
+            )
+            conn.commit()
+        _, job = self._job(capsys, mount, 'egress = ["a.example.com"]', config=config)
+        assert (job["waiting"], job["declined"]) == ([], ["a.example.com"])
+
+    def test_a_runtime_refusal_is_counted_and_never_named(self, capsys, mount, config):
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "INSERT INTO egress_refused (user_id, subject, entry, origin) "
+                "VALUES (?, 'cron:probe', 'page-chose.example.net', 'runtime')",
+                (USER,),
+            )
+            conn.commit()
+        out, job = self._job(capsys, mount, "", config=config)
+        assert job["refused_while_running"] == 1
+        assert "page-chose" not in json.dumps(out)
+
+    def test_a_job_the_sync_drops_for_its_room_is_not_reported(self, capsys, mount, config):
+        _write(mount, _document('egress = ["a.example.com"]'))
+        with patch("istota.cron_loader._room_refusals", return_value={"probe": "not a member"}):
+            out, code = _run(capsys, ["access"])
+        assert code == 0
+        assert out["jobs"] == []
+        assert out["waiting"] is False
+
+    def test_a_turn_without_the_users_files_is_refused(self, capsys, mount, monkeypatch):
+        _write(mount, _document(""))
+        monkeypatch.setenv("ISTOTA_WITHHELD_SCOPES", "schedules")
+        out, code = _run(capsys, ["access"])
+        assert code == 1
+        assert out["reason"] == "scope_withheld"
+
+
 def test_the_skill_ships_a_cli_and_tells_the_model_to_run_it():
     from pathlib import Path
 

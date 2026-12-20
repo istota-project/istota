@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 const api = vi.hoisted(() => ({}) as ApiDouble);
@@ -642,4 +642,145 @@ it('leaves the state of the job to the page', async () => {
   const off = await card();
   expect(off.queryByText('Disabled')).toBeNull();
   expect(off.queryByText(/does not run/)).toBeNull();
+});
+
+describe('declared requests apart from refused ones (#1336)', () => {
+  const declared = (entry: string) => ({
+    entry,
+    hits: 1,
+    last_seen: '2026-12-20',
+    origin: 'declared',
+  });
+  const runtime = (entry: string) => ({
+    entry,
+    hits: 1,
+    last_seen: '2026-12-20',
+    origin: 'runtime',
+  });
+
+  beforeEach(() => {
+    api.decideNetworkDeclared.mockResolvedValue({ ok: true });
+  });
+
+  it('splits the two, with Approve and Deny for what the job declared', async () => {
+    show(subject({ refused: [declared('news.example.com'), runtime('page-chose.example.net')] }));
+    const view = await card();
+    expect(view.getByRole('heading', { name: 'Declared by this job' })).toBeInTheDocument();
+    expect(view.getByRole('heading', { name: 'Refused while running' })).toBeInTheDocument();
+    expect(view.getByRole('button', { name: 'Add page-chose.example.net' })).toBeInTheDocument();
+    expect(view.queryByRole('button', { name: 'Add news.example.com' })).toBeNull();
+    await fireEvent.click(view.getByRole('button', { name: 'Approve news.example.com' }));
+    await waitFor(() =>
+      expect(api.addNetworkGrant).toHaveBeenCalledWith('cron:digest', 'news.example.com'),
+    );
+    await fireEvent.click(view.getByRole('button', { name: 'Deny news.example.com' }));
+    await waitFor(() =>
+      expect(api.dismissNetworkRefusal).toHaveBeenCalledWith('cron:digest', 'news.example.com'),
+    );
+    // One declared entry needs no Approve all.
+    expect(view.queryByRole('button', { name: 'Approve all' })).toBeNull();
+  });
+
+  it('approves every declared entry at once, and never a refused one', async () => {
+    show(
+      subject({
+        refused: [
+          declared('news.example.com'),
+          declared('api.example.com'),
+          runtime('page-chose.example.net'),
+        ],
+      }),
+    );
+    const view = await card();
+    await fireEvent.click(view.getByRole('button', { name: 'Approve all' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('news.example.com')).toBeInTheDocument();
+    expect(dialog.queryByText('page-chose.example.net')).toBeNull();
+    expect(dialog.queryByText(/approving this exact text/)).toBeNull();
+    await fireEvent.click(dialog.getByRole('button', { name: 'Approve all' }));
+    await waitFor(() =>
+      expect(api.decideNetworkDeclared).toHaveBeenCalledWith(
+        'cron:digest',
+        'approve',
+        ['news.example.com', 'api.example.com'],
+        'a'.repeat(64),
+      ),
+    );
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
+  it('shows the text and the reach warning when the set raises the reach', async () => {
+    show(subject({ refused: [declared('open'), declared('news.example.com')] }));
+    const view = await card();
+    expect(view.queryByText('This job asked for full access.')).toBeNull();
+    await fireEvent.click(view.getByRole('button', { name: 'Approve all' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Full access')).toBeInTheDocument();
+    expect(dialog.getByText(/Full access is unbounded/)).toBeInTheDocument();
+    expect(dialog.getByText(/approving this exact text/)).toBeInTheDocument();
+    expect(dialog.getByText('Read the news and summarise it.')).toBeInTheDocument();
+  });
+
+  it('warns of an unbounded skill in the set', async () => {
+    show(subject({ refused: [declared('skill:browse'), declared('news.example.com')] }));
+    const view = await card();
+    await fireEvent.click(view.getByRole('button', { name: 'Approve all' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/With browse, it can send what it holds/)).toBeInTheDocument();
+  });
+
+  it('keeps the page in step when the set moved, and says so', async () => {
+    api.decideNetworkDeclared.mockRejectedValue(new Error("This job's requests have changed."));
+    show(subject({ refused: [declared('news.example.com'), declared('api.example.com')] }));
+    const view = await card();
+    await fireEvent.click(view.getByRole('button', { name: 'Approve all' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await fireEvent.click(dialog.getByRole('button', { name: 'Approve all' }));
+    expect(await dialog.findByText(/requests have changed/)).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('denies every declared entry at once', async () => {
+    show(
+      subject({
+        refused: [declared('open'), declared('news.example.com'), runtime('x.example.net')],
+      }),
+    );
+    const view = await card();
+    await fireEvent.click(view.getByRole('button', { name: 'Deny all' }));
+    await waitFor(() =>
+      expect(api.decideNetworkDeclared).toHaveBeenCalledWith(
+        'cron:digest',
+        'deny',
+        ['open', 'news.example.com'],
+        '',
+      ),
+    );
+  });
+
+  it('lets a re-asked access request be denied on its own', async () => {
+    const reasked = {
+      ...declared('open'),
+      dropped_approval: {
+        approved_at: '2026-12-19T10:00:00Z',
+        carried_over: false,
+        text_changed_at: '2026-12-20T09:00:00Z',
+        changes: [{ field: 'prompt', lines: ['-old', '+new'] }],
+      },
+    };
+    show(subject({ refused: [reasked] }));
+    const view = await card();
+    await fireEvent.click(view.getByRole('button', { name: 'Deny Full access' }));
+    await waitFor(() =>
+      expect(api.dismissNetworkRefusal).toHaveBeenCalledWith('cron:digest', 'open'),
+    );
+  });
+
+  it('opens the access dialog to approve a declared reach on its own', async () => {
+    show(subject({ refused: [declared('open')] }));
+    const view = await card();
+    await fireEvent.click(view.getByRole('button', { name: 'Approve Full access' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/Full access is unbounded/)).toBeInTheDocument();
+  });
 });

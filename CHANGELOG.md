@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A scheduled job waiting on your approval is marked "Needs your decision" in Settings, Scheduled jobs, and listed first. On its page, what the job declared in CRON.md is listed apart from hosts it was refused while running, with Approve, Deny, and Approve all or Deny all for the declared entries in one step.
+- `istota-skill schedules access` tells Istota what each job still waits on you for, so it no longer asks you to approve a job the deployment's default already covers.
+
 ## [0.56.3] - 2026-12-20
 
 A scheduled job on Full access reaches the hosts its `egress` lists from the shell, git and curl again, not only through WebFetch. When the network proxy refuses a connection, a task can now see why: the host is not granted, the address is not public, or the request was plain HTTP.

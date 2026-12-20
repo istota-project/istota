@@ -65,6 +65,10 @@
   );
   const creating = $derived(selectedId === 'new' && Boolean(data?.file.readable));
   const anyPending = $derived(data?.jobs.some((job) => job.pending) ?? false);
+  // Jobs waiting on the owner first, each group in the server's name order.
+  const listed = $derived(
+    [...(data?.jobs ?? [])].sort((a, b) => Number(needsDecision(b)) - Number(needsDecision(a))),
+  );
   const file = $derived(data?.file ?? { readable: true, errors: [] });
   // With no workspace there is no file to fix and nothing to list.
   const fileAlert = $derived(
@@ -231,6 +235,10 @@
     return job.network?.job?.waiting ?? false;
   }
 
+  function needsDecision(job: ScheduledJob): boolean {
+    return job.network?.needs_decision ?? false;
+  }
+
   function rowActions(job: ScheduledJob): KebabItem[] {
     const items: KebabItem[] = [
       { label: job.editable ? 'Edit' : 'View', onSelect: () => selection.push({ job: job.id }) },
@@ -256,6 +264,12 @@
 
 {#snippet cronFix()}
   <a href={CONFIG_EDITOR_HREF}>Fix it in CRON.md, under Files, Configuration.</a>
+{/snippet}
+
+{#snippet decisionBadge()}
+  <Badge size="sm" variant="warn" title="Open the job to approve or deny what it asks for"
+    >Needs your decision</Badge
+  >
 {/snippet}
 
 {#snippet newJob()}
@@ -291,6 +305,7 @@
       {#snippet badge()}
         <Badge size="sm" variant={STATE_VARIANT[job.state]}>{STATE_LABEL[job.state]}</Badge>
         {#if job.once}<Badge size="sm" variant="neutral">One time</Badge>{/if}
+        {#if needsDecision(job)}{@render decisionBadge()}{/if}
       {/snippet}
       {#snippet actions()}
         {#if !isModuleJob(job)}
@@ -436,7 +451,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each data.jobs as job (job.name)}
+              {#each listed as job (job.name)}
                 <tr>
                   <td class="col-job cell-primary">
                     <div class="hstack wrap job-name">
@@ -446,6 +461,7 @@
                         <span>{job.name}</span>
                       {/if}
                       {#if job.once}<Badge size="sm" variant="neutral">One time</Badge>{/if}
+                      {#if needsDecision(job)}{@render decisionBadge()}{/if}
                     </div>
                     {#if job.file_error}
                       <p class="caption">{job.file_error} {@render cronFix()}</p>

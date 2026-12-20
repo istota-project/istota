@@ -502,6 +502,9 @@ CREATE TABLE IF NOT EXISTS egress_refused (
     approved_at TEXT,
     approved_via TEXT,
     text_changed_at TEXT,
+    -- Who filed it first: 'declared' (the CRON.md sync) or 'runtime' (refused while
+    -- running). NULL on a row from before #1336, read from the job's file.
+    origin TEXT,
     PRIMARY KEY (user_id, subject, entry)
 );
 
