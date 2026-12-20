@@ -41,6 +41,21 @@ LISTEN_BACKLOG = 32
 # Connections one task may hold open; a raw tunnel costs two host threads.
 DEFAULT_MAX_CONNECTIONS = 128
 BUSY_REPLY = b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n"
+#: A refusal names its reason, as the broker's do, so a task can tell "not granted"
+#: from a network fault. Fixed words: the refused name never goes back in a reply.
+_REFUSED_HOST = (
+    b"HTTP/1.1 403 Forbidden\r\nX-Istota-Refused: host_not_allowed\r\n"
+    b"Connection: close\r\n\r\n"
+)
+_REFUSED_ADDRESS = (
+    b"HTTP/1.1 403 Forbidden\r\nX-Istota-Refused: address_not_public\r\n"
+    b"Connection: close\r\n\r\n"
+)
+#: Plain http goes only through the broker, to a host bound to a credential.
+_REFUSED_PLAIN_HTTP = (
+    b"HTTP/1.1 403 Forbidden\r\nX-Istota-Refused: plain_http_not_brokered\r\n"
+    b"Connection: close\r\n\r\n"
+)
 
 # One request head, the size h11 holds the broker's to, and the whole time it
 # may take to arrive (#890).
@@ -482,10 +497,10 @@ class NetworkProxy:
             authority = f"[{host}]" if ":" in host else host
             if f"{authority}:{port}" not in self.allowed_hosts:
                 append_refusal(self.refusal_log, "connect", host.lower())
-                client.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                client.sendall(_REFUSED_HOST)
                 return
             if not self.broker.covers(target):
-                client.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                client.sendall(_REFUSED_PLAIN_HTTP)
                 return
         except ValueError:
             client.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
@@ -501,14 +516,14 @@ class NetworkProxy:
             # A refused name can carry data, so a limited task's stays in its refusal log.
             logger.debug("Network proxy blocked: %s", "(not logged)" if self.refusal_log else target)
             append_refusal(self.refusal_log, "connect", host.lower())
-            client.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+            client.sendall(_REFUSED_HOST)
             return
 
         try:
             addresses = checked_addresses(host, port, private_hosts=self.private_hosts)
         except UpstreamRefused:
             logger.warning("network_proxy_rejected target=%s reason=address", target)
-            client.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+            client.sendall(_REFUSED_ADDRESS)
             return
 
         if self.broker is not None:

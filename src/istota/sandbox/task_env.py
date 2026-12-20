@@ -233,6 +233,7 @@ def build_task_runtime(
     group_ids: "list[str] | None" = None,
     conn: "db.sqlite3.Connection | None" = None,
     egress_hosts: frozenset[str] | None = None,
+    granted_hosts: frozenset[str] = frozenset(),
     egress_withheld: frozenset[str] = frozenset(),
     egress_subject: str | None = None,
     egress_log: Path | None = None,
@@ -273,6 +274,10 @@ def build_task_runtime(
     in the proxy's snapshot, for the verb rules, and with ``send_mail_policy``
     (``Reach.send_mail_policy``) ``SEND_MAIL_POLICY_VAR`` beside it, so the email
     CLI's mail follows the user's setting rather than being held whole.
+
+    ``granted_hosts`` is ``Reach.granted_hosts``: with ``egress_hosts`` None, an open
+    job's own grants, added to the default CONNECT list under the same operator check
+    a limited task's get. Ignored on a limited task, whose grants are the limit.
 
     ``mail_trigger`` is ``Reach.mail_trigger``: on a job's correspondent posture the
     message it is bound to, handed to the proxy's skill CLIs as JSON in
@@ -840,12 +845,23 @@ def build_task_runtime(
     if config.security.network.enabled and config.security.sandbox_enabled:
         from .network_proxy import NetworkProxy, write_bridge_script
 
-        grants_in_force, private_grants = _egress_grants_in_force(
-            config, task.user_id, egress_hosts, conn,
-        )
-        allowed_hosts = _build_network_allowlist(
-            config, authorized_skills, egress_hosts=grants_in_force,
-        )
+        if egress_hosts is not None:
+            grants_in_force, private_grants = _egress_grants_in_force(
+                config, task.user_id, egress_hosts, conn,
+            )
+            allowed_hosts = _build_network_allowlist(
+                config, authorized_skills, egress_hosts=grants_in_force,
+            )
+        else:
+            open_grants: frozenset[str] = frozenset()
+            private_grants = frozenset()
+            if granted_hosts:
+                open_grants, private_grants = _egress_grants_in_force(
+                    config, task.user_id, granted_hosts, conn,
+                )
+            allowed_hosts = _build_network_allowlist(
+                config, authorized_skills, granted_hosts=open_grants,
+            )
 
         # Write bridge script to .developer/ (RO inside sandbox)
         dev_dir = Path(user_temp_dir) / ".developer"

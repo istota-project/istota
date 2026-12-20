@@ -77,7 +77,7 @@ The answer is on the occurrence. `_create_scheduled_job_task` writes `tasks.egre
 | --- | --- | --- |
 | WebFetch, native brain | `WebFetchPolicy.exact_hosts`, checked on every redirect hop before anything resolves | Public addresses |
 | WebFetch, CLI brains | The same policy, in the document `istota_web` reads | Public addresses |
-| Shell, git, pip, npm, cron `command:` jobs | `extra_hosts`, the Nextcloud host, each plain grant at 443 and each endpoint grant the operator allows. Registries and forges only if granted | The skill-keyed allowlist |
+| Shell, git, pip, npm, cron `command:` jobs | `extra_hosts`, the Nextcloud host, each plain grant at 443 and each endpoint grant the operator allows. Registries and forges only if granted | The skill-keyed allowlist. A Full job (approved `open:`, or run Full by the ceiling) adds its own host and endpoint grants under the same operator check (`Reach.granted_hosts`); a public job and a job answering a stranger's mail add none, since they read input strangers wrote with open WebFetch |
 | WebSearch | Unchanged | Unchanged |
 | Browser | Withheld without `skill:browse`. With it, the isolated profile | The user's profile |
 | Devbox and other `external` skills | Withheld without a `skill:` grant. `developer` stays, and without `skill:devbox` it has no exec socket, so a shimmed `npm` or `node` exits 120 | Available |
@@ -94,6 +94,8 @@ A skill plugin is always `external`. A plugin whose manifest says `egress: local
 ## Refusals and the bell
 
 Each seam appends `{"channel", "entry"}` to `egress-refused.jsonl` in the task's control directory, and the executor reads it when the task ends. A refused task is told where it can be answered, by `lib/egress_log.refusal_advice`: the page of its subject's kind, or that nothing can be approved for a task with no subject. A refused hostname can carry data, so it stays in the framework database, only its owner reads it, no log line names it, and it is never pushed. The channel decides what a line may become, so `https://open/` cannot read as a request for full access.
+
+The CONNECT proxy's 403 names its reason in `X-Istota-Refused`, as the credential broker's refusals do: `host_not_allowed` for a target off the task's list, `address_not_public` for a listed name whose answer is a private address, `plain_http_not_brokered` for plain http to a listed host no credential is bound to. The words are fixed and the refused name is never in the reply, so a task can tell a missing grant from a network fault.
 
 The bell has one row per subject with fixed text. Its detail names the subject and no host, and its one action opens the job's or the assignment's own page, through a redirect whose path carries only the row's integer. There is no Allow in the bell, because a hostile page chooses the hostname.
 

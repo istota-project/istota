@@ -4495,6 +4495,7 @@ def _build_network_allowlist(
     config: Config,
     authorized_skills: list[str],
     egress_hosts: frozenset[str] | None = None,
+    granted_hosts: frozenset[str] = frozenset(),
 ) -> set[str]:
     """Build per-task network allowlist from config and authorized skills.
 
@@ -4509,15 +4510,19 @@ def _build_network_allowlist(
     granted, and a host bound to a credential only if granted: the broker
     intercepts what is on this list and adds nothing to it. An endpoint reaches
     here only through ``_egress_grants_in_force``.
+
+    ``granted_hosts`` (`Reach.granted_hosts`, through the same check) is an open
+    job's own grants, added to the default list: open egress widens WebFetch, not
+    this list, and a job must not lose a grant by running with more (#1335).
     """
     if egress_hosts is not None:
         return {
             *config.security.network.extra_hosts,
             *_configured_url_hosts(config, ["nextcloud"]),
-            *(host if ":" in host else f"{host}:443" for host in egress_hosts),
+            *_grant_endpoints(egress_hosts),
         }
 
-    hosts: set[str] = set()
+    hosts: set[str] = set(_grant_endpoints(granted_hosts))
 
     if config.security.network.allow_pypi:
         hosts |= _PYPI_HOSTS
@@ -4573,6 +4578,11 @@ def _build_network_allowlist(
         })
 
     return hosts
+
+
+def _grant_endpoints(grants: frozenset[str]) -> set[str]:
+    """Grant entries as the proxy compares them: a plain name at 443, an endpoint as written."""
+    return {host if ":" in host else f"{host}:443" for host in grants}
 
 
 def _configured_url_hosts(config: Config, authorized_skills: list[str]) -> set[str]:
@@ -8648,8 +8658,9 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
             "`curl -H 'Authorization: Bearer {{cred:NAME}}' https://service.example/api`. "
             "The proxy adds the value only for a bound host admitted by this task's grant; "
             "a host outside the snapshot keeps ordinary TLS and receives inert text. "
-            "Grant refusals name the reason in X-Istota-Refused; ask the user to update "
-            "the credential settings instead of trying to obtain the value. Browser logins "
+            "A credential refusal names its reason (`credential_*`) in X-Istota-Refused; "
+            "ask the user to update the credential settings instead of trying to obtain "
+            "the value. Browser logins "
             "use browse --fill-credential. Non-HTTP protocols and signing need a host-side "
             "skill or an entry the user has marked revealable."
         )
@@ -10188,6 +10199,7 @@ def execute_task(
             group_ids=task_group_ids,
             conn=conn,
             egress_hosts=_reach.egress_hosts,
+            granted_hosts=_reach.granted_hosts,
             egress_withheld=_reach.egress_withheld,
             egress_subject=_reach.egress_subject,
             egress_log=_egress_log,

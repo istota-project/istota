@@ -136,6 +136,13 @@ class Reach:
     #: What a limited task's refusals hang on, for naming the page that answers them.
     #: None where nothing can be granted, or on any task that is not limited.
     egress_subject: str | None = None
+    #: A Full job's own host and endpoint grants, while `egress_hosts` is None. Open
+    #: egress widens WebFetch to any public host but leaves the shell's CONNECT list
+    #: at its default, so without these a job on Full access lost the hosts its owner
+    #: granted it (#1335). Empty on a limited task, whose grants are the limit, and on
+    #: a public job or a job's correspondent posture: those run on input strangers
+    #: wrote with open WebFetch, and an endpoint grant would hand them the LAN.
+    granted_hosts: frozenset[str] = frozenset()
     #: An approved public job, or a subtask or `!retry` copy of one: the research
     #: posture on the job's own identity and room. It holds nothing private, which
     #: is why `egress_hosts` is None. Decided once per occurrence and kept on its
@@ -497,7 +504,10 @@ def reach_for_task(
     withheld = _withheld_from_own_task(conn, task, skill_index)
     egress_hosts, granted_skills, subject = _egress_for(conn, task)
     if egress_hosts is None:
-        return Reach(withheld, "own", isolated_browser=bool(withheld))
+        return Reach(
+            withheld, "own", isolated_browser=bool(withheld),
+            granted_hosts=_open_job_hosts(conn, task.user_id, subject),
+        )
     egress_withheld = _external_skills(skill_index) - granted_skills - withheld
     return Reach(
         withheld | egress_withheld, "own", isolated_browser=True,
@@ -595,7 +605,8 @@ def _mail_posture_reach(
         send_mail_policy = _send_mail_policy(conn, task)
     return Reach(
         withheld | egress_withheld, "own", allowance, isolated_browser=True,
-        egress_hosts=egress_hosts, egress_withheld=egress_withheld, egress_subject=subject,
+        egress_hosts=egress_hosts, egress_withheld=egress_withheld,
+        egress_subject=subject if egress_hosts is not None else None,
         send_mail_policy=send_mail_policy, mail_trigger=trigger,
         posture_gmail=egress_hosts is None or "google_workspace" in granted_skills,
     )
@@ -676,7 +687,9 @@ def _egress_for(
     conn: sqlite3.Connection | None, task: "db.Task",
 ) -> tuple[frozenset[str] | None, frozenset[str], str | None]:
     """Where an own task may send bytes: ``(hosts, granted skills, subject)``, with None
-    hosts for any public host. A subtask or `!retry` copy has its root's answer.
+    hosts for any public host. A subtask or `!retry` copy has its root's answer. An
+    open job still names its subject, for `Reach.granted_hosts`; an attended or
+    research root names none.
 
     `reach_for_task` has already asked about a public job, whose posture is more
     than an answer here. Reading the grants can fail only toward the empty set.
@@ -691,7 +704,7 @@ def _egress_for(
             egress.job_approved(conn, root, "open")
             or egress.stored_unapproved(conn, root.id) == egress.REACH_FULL
         ):
-            return None, frozenset(), None
+            return None, frozenset(), egress.subject_for(conn, root)
         subject = egress.subject_for(conn, root)
         return (
             egress.approved_hosts(conn, task.user_id, subject),
@@ -701,6 +714,18 @@ def _egress_for(
     except Exception as exc:  # noqa: BLE001 — a read failure narrows
         logger.warning("egress_decide_failed task=%s: %s", task.id, type(exc).__name__)
         return frozenset(), frozenset(), None
+
+
+def _open_job_hosts(conn: sqlite3.Connection | None, user_id: str, subject: str | None) -> frozenset[str]:
+    """The host and endpoint grants of an open job's subject. A read failure keeps
+    none: the task still has the default list."""
+    if conn is None or subject is None:
+        return frozenset()
+    try:
+        return egress.approved_hosts(conn, user_id, subject)
+    except Exception as exc:  # noqa: BLE001 — a read failure narrows
+        logger.warning("egress_decide_failed subject_read: %s", type(exc).__name__)
+        return frozenset()
 
 
 def _send_mail_policy(conn: sqlite3.Connection | None, task: "db.Task") -> bool:

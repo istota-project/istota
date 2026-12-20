@@ -561,6 +561,45 @@ class TestRefusalsAreLogged:
         assert not log.exists()
 
 
+class TestARefusalSaysWhy:
+    """A bare 403 reads as a network fault (#1335). The reason is a fixed word, and
+    the refused name never comes back in it."""
+
+    def test_a_host_off_the_list(self, proxy_sock):
+        with NetworkProxy(proxy_sock, {"news.example.com:443"}, trusted_roots={os.getpid()}):
+            reply = _connect_reply(proxy_sock, "evil.example:443")
+        assert reply.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert b"\r\nX-Istota-Refused: host_not_allowed\r\n" in reply
+        assert b"evil.example" not in reply
+
+    def test_a_listed_host_with_a_private_answer(self, proxy_sock):
+        with patch(
+            "istota.sandbox.network_proxy.checked_addresses",
+            side_effect=UpstreamRefused(),
+        ), NetworkProxy(proxy_sock, {"news.example.com:443"}, trusted_roots={os.getpid()}):
+            reply = _connect_reply(proxy_sock, "news.example.com:443")
+        assert reply.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert b"\r\nX-Istota-Refused: address_not_public\r\n" in reply
+
+    def test_plain_http_to_a_listed_host_with_no_credential(self, proxy_sock):
+        class _Uncovering:
+            def covers(self, host):
+                return False
+
+        with NetworkProxy(
+            proxy_sock, {"news.example.com:80"}, trusted_roots={os.getpid()},
+            broker=_Uncovering(),
+        ):
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.settimeout(5)
+            client.connect(str(proxy_sock))
+            client.sendall(b"GET http://news.example.com/ HTTP/1.1\r\nHost: news.example.com\r\n\r\n")
+            reply = client.recv(4096)
+            client.close()
+        assert reply.startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        assert b"\r\nX-Istota-Refused: plain_http_not_brokered\r\n" in reply
+
+
 class _CoveringBroker:
     """A broker whose task snapshot binds every host: what a limited task with a
     vault and a credential grant has for its bound hosts."""
@@ -603,13 +642,14 @@ class TestABoundCredentialDoesNotWidenTheList:
         assert json.loads(log.read_text())["entry"] == "api.bound.example"
 
     def test_the_list_never_reads_a_binding(self):
-        """Nothing about a user's credentials is an input to the list."""
+        """Nothing about a user's credentials is an input to the list. Both host sets
+        are an owner's grants, already narrowed by `_egress_grants_in_force`."""
         import inspect
 
         from istota.executor import _build_network_allowlist
 
         assert set(inspect.signature(_build_network_allowlist).parameters) == {
-            "config", "authorized_skills", "egress_hosts",
+            "config", "authorized_skills", "egress_hosts", "granted_hosts",
         }
 
 
