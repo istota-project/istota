@@ -26,6 +26,7 @@ from istota.notifications.resolvers import egress_refused
 from istota.rooms import egress
 from istota.webui import secret_links
 from tests import test_draft_review_links as draft_links
+from tests.support.rooms import plain_talk_room
 from tests.test_draft_review_links import ORIGIN, _assert_public_headers, _headers
 
 # The draft review link's app and config, shared rather than copied.
@@ -86,7 +87,7 @@ def _issue(config, *, user_id=USER, set_digest=None, ttl=DAY):
     with db.get_db(config.db_path) as conn:
         if set_digest is None:
             set_digest = egress.job_approval_digest(conn, user_id, SUBJECT)
-        room = db.create_web_chat_room(conn, user_id, "general").token
+        room = plain_talk_room(conn, user_id).canonical
         task_id = db.create_task(conn, user_id=user_id, source_type="talk",
                                  prompt="add a weekly job", conversation_token=room)
         conn.commit()
@@ -273,6 +274,13 @@ class TestEveryDeadLinkIsOneAnswer:
             conn.execute("UPDATE web_auth_identities SET disabled=1 WHERE user_id=?", (USER,))
         assert await self._dead(client, token) == await self._dead(client, "A" * 43)
 
+    async def test_a_room_that_gained_a_member_is_dead(self, client, configured):
+        token, link = _filed_link(configured)
+        with db.get_db(configured.db_path) as conn:
+            db.add_room_member(conn, link.room_token, "bob", acknowledged=True)
+        assert await self._dead(client, token) == await self._dead(client, "A" * 43)
+        assert _link_row(configured, link.id)["used_at"] is None, "a view writes nothing"
+
     async def test_a_deleted_job_is_dead(self, client, configured):
         token, _link = _filed_link(configured)
         with db.get_db(configured.db_path) as conn:
@@ -405,6 +413,16 @@ class TestRefusalsSpendNothing:
             "token": token, "action": "approve", "set_digest": _digest(configured)})
         assert response.status_code == 404 and response.json()["state"] == "dead"
         assert _link_row(configured, link.id)["used_at"] is None
+        assert _grants(configured) == {}
+
+    async def test_a_room_no_longer_private_spends_the_link_failed(self, client, configured):
+        token, link = _filed_link(configured)
+        view = await _view(client, token)
+        with db.get_db(configured.db_path) as conn:
+            db.add_room_member(conn, link.room_token, "bob", acknowledged=True)
+        response = await _post(client, token, "approve", view=view)
+        assert response.status_code == 404 and response.json()["state"] == "dead"
+        assert _link_row(configured, link.id)["outcome"] == "failed"
         assert _grants(configured) == {}
 
     async def test_an_account_changed_since_issue_spends_the_link_failed(self, client, configured):

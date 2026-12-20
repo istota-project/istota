@@ -1553,13 +1553,15 @@ def _job_link_view(link) -> dict | None:
     in that language.
     """
     from istota import cron_loader, db
-    from istota.rooms import egress
+    from istota.rooms import egress, job_approval_links
     from istota.webui import secret_links
 
     user_id = link.user_id
     subject = link.params["subject"]
     with db.get_db(_config.db_path) as conn:
         if _secret_link_account_refusal(conn, user_id, vault=False):
+            return None
+        if not job_approval_links.room_still_private(conn, link):
             return None
         row = egress.job_row_by_subject(conn, user_id, subject)
         set_digest = egress.job_approval_digest(conn, user_id, subject)
@@ -2291,7 +2293,8 @@ def _answer_job_link(token: object, action: str, set_digest: object, skill_index
     """Spend a live ``job_approval`` link on Approve all or Deny all, in one ``BEGIN IMMEDIATE``.
 
     Returns ``{"result": ...}``: ``invalid`` (no such live link), ``account_refused``
-    (the account changed since issue, link spent ``failed``), or what
+    (the account changed since issue, or the room it was posted in is no longer a
+    private one, link spent ``failed``), or what
     `job_approval_links.decide_by_link` answers. ``skill_index`` is read before the
     write lock, since it reads the skills off disk.
     """
@@ -2304,7 +2307,8 @@ def _answer_job_link(token: object, action: str, set_digest: object, skill_index
         link = secret_links.live_for_update(conn, token)
         if link is None or link.intent != "job_approval":
             return {"result": "invalid"}
-        if _secret_link_account_refusal(conn, link.user_id, vault=False):
+        if (_secret_link_account_refusal(conn, link.user_id, vault=False)
+                or not job_approval_links.room_still_private(conn, link)):
             secret_links.spend(conn, link.id, "failed")
             return {"result": "account_refused", "link": link}
         outcome = job_approval_links.decide_by_link(

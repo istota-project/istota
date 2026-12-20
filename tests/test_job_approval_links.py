@@ -63,7 +63,8 @@ def config(tmp_path):
 
 @pytest.fixture(autouse=True)
 def pushes_run_inline():
-    with patch("istota.async_runtime.run_coro", side_effect=asyncio.run):
+    with patch("istota.async_runtime.run_coro",
+               side_effect=lambda coro, timeout=None: asyncio.run(coro)):
         yield
 
 
@@ -227,6 +228,27 @@ class TestThePost:
         assert sent == []
         (link,) = _links(config)
         assert link["outcome"] == "failed"
+
+    def test_an_expired_link_is_not_posted_again_for_the_same_set(self, config, sent):
+        _file(config)
+        _task(config, _whatsapp, "whatsapp")
+        assert _post(config) == 1
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE secret_links SET expires_at = '2000-01-01T00:00:00+00:00'")
+        assert _post(config) == 0, "a request left waiting is not posted on every later sync"
+        assert len(sent) == 1 and len(_links(config)) == 1
+
+    def test_a_push_that_reached_nobody_is_tried_again(self, config, sent):
+        _file(config)
+        _task(config, _whatsapp, "whatsapp")
+        with db.get_db(config.db_path) as conn:
+            db.set_whatsapp_opt_out(conn, USER, True)
+        assert _post(config) == 0
+        with db.get_db(config.db_path) as conn:
+            db.set_whatsapp_opt_out(conn, USER, False)
+        assert _post(config) == 1
+        failed, live = _links(config)
+        assert failed["outcome"] == "failed" and live["used_at"] is None
 
     def test_no_web_address_posts_nothing(self, tmp_path, sent):
         config = _config(tmp_path, hostname="")

@@ -162,9 +162,8 @@
           variant: 'warn',
           body: t(
             'page.job_approval.changed_body',
-            'Its requests or its text changed after this page loaded, so nothing was approved or denied.',
+            'Its requests or its text changed after this link was sent, so nothing was approved or denied. Decide what it asks now in Settings, under Scheduled jobs.',
           ),
-          reload: readAgain,
         };
       case 'refused':
         return {

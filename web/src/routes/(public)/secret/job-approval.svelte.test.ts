@@ -257,21 +257,14 @@ describe('answering', () => {
     expect(JSON.parse(posts()[0].init.body as string).action).toBe('deny');
   });
 
-  it('offers to read a changed job again, and reads it', async () => {
-    serve(
-      [pending(), pending({ ...JOB, entries: ['github.com'], unbounded: [], reach: null })],
-      [viewState(409, 'changed')],
-    );
-    const { container } = render(Page);
+  it('sends a changed job to Settings, with nothing to read again', async () => {
+    serve([pending()], [viewState(409, 'changed')]);
+    render(Page);
     await loaded();
     await fireEvent.click(button('Approve all'));
     await waitFor(() => expect(heading()).toBe('This job changed'));
-    await fireEvent.click(button('Read it again'));
-    await waitFor(() => expect(heading()).toBe('A scheduled job asks for network access'));
-    const items = [...container.querySelectorAll('.entries li')].map((li) =>
-      li.textContent?.trim(),
-    );
-    expect(items).toEqual(['github.com']);
+    expect(document.body.textContent).toContain('under Scheduled jobs');
+    expect(screen.queryByRole('button', { name: 'Read it again' })).toBeNull();
   });
 
   it('says a refused entry was not approved, with the server’s sentence', async () => {

@@ -317,6 +317,23 @@ def live_job_approval(conn: sqlite3.Connection, *, user_id: str, subject: str) -
     return _link(row) if row is not None else None
 
 
+def job_approval_sent(conn: sqlite3.Connection, *, user_id: str, subject: str,
+                      set_digest: str) -> bool:
+    """Whether a ``job_approval`` link for exactly this set already reached the user:
+    one that expired, was answered or was revoked. A link spent ``failed`` (a push that
+    reached nobody, an account refused) does not count, so the next call tries again.
+    One notice per set and text, so a request the owner leaves waiting is not posted
+    again on every later sync or task."""
+    row = conn.execute(
+        "SELECT 1 FROM secret_links WHERE user_id = ? AND intent = 'job_approval' "
+        "AND json_extract(params, '$.subject') = ? "
+        "AND json_extract(params, '$.set_digest') = ? "
+        "AND (outcome IS NULL OR outcome != 'failed') LIMIT 1",
+        (user_id, subject, set_digest),
+    ).fetchone()
+    return row is not None
+
+
 def spent_link(conn: sqlite3.Connection, link_id: object) -> tuple[SecretLink | None, str | None]:
     """``(link, outcome)`` for a spent link, by id; ``(None, None)`` for an unknown or unspent one.
 

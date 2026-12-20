@@ -881,8 +881,9 @@ _TEMPLATES: tuple[Template, ...] = (
              note="Page heading when the job's requests or instructions changed after the page showed them.",
              safety=True),
     Template(id="page.job_approval.changed_body",
-             english=("Its requests or its text changed after this page loaded, "
-                      "so nothing was approved or denied."),
+             english=("Its requests or its text changed after this link was sent, "
+                      "so nothing was approved or denied. Decide what it asks now in "
+                      "Settings, under Scheduled jobs."),
              note="Under that heading.", safety=True),
     Template(id="page.job_approval.refused_heading", english="Nothing was approved",
              note="Page heading when the server refused one of the requests.", safety=True),

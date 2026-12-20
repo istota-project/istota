@@ -37,6 +37,13 @@ from istota import db
 logger = logging.getLogger(__name__)
 
 KIND = "job_approval"
+#: How long the notice's push may take. The sync calls `post_pending` on the
+#: scheduler's dispatch thread, which must not wait on a room without end.
+SEND_TIMEOUT_SECONDS = 30.0
+
+
+class _LinkSpent(Exception):
+    """The link was spent between `live_for_update` and the decision."""
 #: How much of a job's name the notice shows, as `draft_answers.NOTICE_SUBJECT_CHARS`
 #: does for a subject.
 NOTICE_NAME_CHARS = 120
@@ -150,6 +157,9 @@ def _record_pending(conn, config, user_id: str, base_url: str) -> list[tuple]:
         live = secret_links.live_job_approval(conn, user_id=user_id, subject=subject)
         if live is not None and live.params.get("set_digest") == set_digest:
             continue
+        if secret_links.job_approval_sent(conn, user_id=user_id, subject=subject,
+                                          set_digest=set_digest):
+            continue
         if language is None:
             language = language_for(conn, config, user_id)
         issued = _issue_and_record(
@@ -195,7 +205,8 @@ def post_pending(config, conn, user_id: str) -> int:
     reached = 0
     for delivery, body, link_id in written:
         try:
-            pushed = run_coro(private_replies.send_private(config, delivery, body=body))
+            pushed = run_coro(private_replies.send_private(config, delivery, body=body),
+                              timeout=SEND_TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001
             logger.warning("job_approval_link_failed user=%s: %s", user_id, type(exc).__name__)
             pushed = False
@@ -284,7 +295,7 @@ def decide_by_link(config, conn, link, *, approve: bool, set_digest: object, ski
             skill_index=skill_index, operator=egress.operator_endpoints(conn, config, user_id),
         )
         if not secret_links.spend(conn, link.id, outcome):
-            raise LookupError("the link was spent meanwhile")
+            raise _LinkSpent()
         egress_refused.resolve_if_settled(conn, user_id, subject, by="link")
     except (egress.RequestsChanged, egress.StaleJob):
         _roll_back(conn, "job_approval_decide")
@@ -292,7 +303,7 @@ def decide_by_link(config, conn, link, *, approve: bool, set_digest: object, ski
     except egress.EntryRefused as exc:
         _roll_back(conn, "job_approval_decide")
         return {"result": "refused", "message": str(exc)}
-    except LookupError:
+    except _LinkSpent:
         _roll_back(conn, "job_approval_decide")
         return {"result": "gone"}
     except Exception:
@@ -300,6 +311,16 @@ def decide_by_link(config, conn, link, *, approve: bool, set_digest: object, ski
         raise
     conn.execute("RELEASE job_approval_decide")
     return {"result": outcome}
+
+
+def room_still_private(conn, link) -> bool:
+    """Whether the room ``link`` was posted in would still be given one: a private Talk
+    room or the user's own WhatsApp chat (`private_replies.draft_review_destination`).
+    A room that gained a member since has the link in history someone else may read,
+    so the page answers dead and the POST spends it ``failed``."""
+    from istota.rooms import private_replies
+
+    return private_replies.draft_review_destination(conn, link.room_token, link.user_id) is not None
 
 
 def _roll_back(conn, savepoint: str) -> None:
