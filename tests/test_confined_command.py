@@ -556,6 +556,23 @@ class TestTheEgressLimit:
             _execute_command_task(task, config)
         assert build.call_args.kwargs["egress_hosts"] is None
 
+    def test_an_open_job_keeps_its_host_grants_for_the_shell(self, db_path, tmp_path):
+        """#1335: open egress widens WebFetch, not the CONNECT list."""
+        from istota.rooms import egress
+
+        config = self._unsandboxed(db_path, tmp_path)
+        task = self._job_task(config, grant="news.example.com")
+        with db.get_db(config.db_path) as conn:
+            row = conn.execute("SELECT * FROM scheduled_jobs").fetchone()
+            egress.add_grant(
+                conn, "alice", "cron:digest", f"open:{egress.job_digest(row)}", decided_via="cli",
+            )
+        with self._spied() as build:
+            _execute_command_task(task, config)
+        kwargs = build.call_args.kwargs
+        assert kwargs["egress_hosts"] is None
+        assert kwargs["granted_hosts"] == {"news.example.com"}
+
     def test_its_refusals_are_read_when_it_ends(self, db_path, tmp_path):
         from istota.executor import get_task_control_dir
         from istota.lib.egress_log import append_refusal

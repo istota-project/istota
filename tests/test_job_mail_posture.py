@@ -1002,6 +1002,21 @@ class TestTheGmailGrantSignal:
                          decided_via="cli", skill_index=index)
         assert _reach(conn, _occurrence(conn, job_id), index).posture_gmail is True
 
+    def test_an_open_job_answering_a_stranger_gets_no_host_grants(self, conn, index):
+        """#1335 widened a Full job's CONNECT list with its grants. A stranger's mail
+        drives this one with open WebFetch, so an endpoint grant would hand it the LAN."""
+        job_id = _job(conn)
+        row = egress.job_row_by_subject(conn, USER, "cron:enquiries")
+        egress.add_grant(conn, USER, "cron:enquiries", "news.example.com",
+                         decided_via="cli", skill_index=index)
+        egress.add_grant(conn, USER, "cron:enquiries", f"open:{egress.job_digest(row)}",
+                         decided_via="cli", skill_index=index)
+        reach = _reach(conn, _occurrence(conn, job_id), index)
+        assert reach.mail_trigger is not None
+        assert reach.egress_hosts is None
+        assert reach.granted_hosts == frozenset()
+        assert reach.egress_subject is None
+
     def test_never_outside_the_posture(self, conn, index):
         egress.add_grant(conn, USER, "cron:enquiries", "skill:google_workspace",
                          decided_via="cli", skill_index=index)

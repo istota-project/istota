@@ -138,6 +138,7 @@ def run_confined_command(
         isolated_browser=reach.isolated_browser,
         group_ids=group_ids,
         egress_hosts=limit,
+        granted_hosts=reach.granted_hosts if from_reach else frozenset(),
         egress_withheld=reach.egress_withheld,
         egress_subject=reach.egress_subject,
         egress_log=egress_log,
