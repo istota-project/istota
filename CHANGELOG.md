@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-20
+
 When Istota writes you a scheduled job that needs hosts, skills or wider access, you can approve it where you asked for it: a card under the reply in your private web room, or a one-use link in your private Talk room or WhatsApp chat that opens without signing in. Settings, Scheduled jobs lists the jobs waiting on you first, and Istota no longer asks you to approve what the deployment already allows.
 
 The location maps name shops, cafes and other places at street level, and clicking one starts a new place from it. A new place starts with a 25 m radius rather than 100 m. This release has 31 commits, against 5 in 0.56.3 and 3 in 0.56.2.
@@ -3863,7 +3865,8 @@ Breaking changes this release:
 - Hybrid context selection: recent N messages always included, older messages triaged by Haiku/Sonnet.
 - Native `imap-tools` + `smtplib` email backend with RFC 5322 References-header threading (replacing the pre-fork himalaya CLI).
 
-[Unreleased]: https://github.com/istota-project/istota/compare/v0.56.3...main
+[Unreleased]: https://github.com/istota-project/istota/compare/v0.57.0...main
+[0.57.0]: https://github.com/istota-project/istota/releases/tag/v0.57.0
 [0.56.3]: https://github.com/istota-project/istota/releases/tag/v0.56.3
 [0.56.2]: https://github.com/istota-project/istota/releases/tag/v0.56.2
 [0.56.1]: https://github.com/istota-project/istota/releases/tag/v0.56.1
