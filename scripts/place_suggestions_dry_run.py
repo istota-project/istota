@@ -21,10 +21,14 @@ from the cache alone.
 The output prints stop coordinates, times and place names. It is the
 operator's own location data: do not paste it anywhere public.
 
+Keep the copy, the cache and any output outside a repository checkout: the
+cache's cell keys alone show which areas were visited. The cache defaults to
+a file beside --db for that reason.
+
 Usage:
-  uv run python scripts/place_suggestions_dry_run.py --db ./location.db --tz Europe/Berlin
-  uv run python scripts/place_suggestions_dry_run.py --db ./location.db --tz Europe/Berlin \\
-      --since 2026-06-01 --until 2026-06-30 --json > suggestions.json
+  uv run python scripts/place_suggestions_dry_run.py --db ~/tmp/location.db --tz Europe/Berlin
+  uv run python scripts/place_suggestions_dry_run.py --db ~/tmp/location.db --tz Europe/Berlin \\
+      --since 2026-06-01 --until 2026-06-30 --json > ~/tmp/suggestions.json
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ from istota.location import osm_pois
 from istota.location.logic import day_stops, excluded_by_places_or_dismissed
 from istota.location.poi_rank import rank_candidates
 
-DEFAULT_CACHE = "place_suggestions_cache.sqlite"
+CACHE_NAME = "place_suggestions_cache.sqlite"
 DEFAULT_MAX_REQUESTS = 60
 MIN_INTERVAL_SECONDS = 1.0
 SAVED_SOURCES = ("saved_place", "saved_place_proximity")
@@ -95,8 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
     window.add_argument("--since", type=_day, help="first local day, YYYY-MM-DD")
     p.add_argument("--until", type=_day,
                    help="last local day, YYYY-MM-DD (with --since; default today)")
-    p.add_argument("--cache", default=DEFAULT_CACHE,
-                   help=f"SQLite file for the cell cache, kept between runs (default {DEFAULT_CACHE})")
+    p.add_argument("--cache", default=None,
+                   help=f"SQLite file for the cell cache, kept between runs "
+                        f"(default {CACHE_NAME} beside --db)")
     p.add_argument("--overpass-url", default=defaults.overpass_url,
                    help=f"Overpass interpreter URL (default {defaults.overpass_url})")
     p.add_argument("--max-requests", type=_int_between(0, 10_000), default=DEFAULT_MAX_REQUESTS,
@@ -108,9 +113,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"shortest stop considered, minutes (default {defaults.min_dwell_minutes})")
     p.add_argument("--radius", type=_int_between(10, 250), default=defaults.search_radius_m,
                    help=f"search radius around a stop, metres (default {defaults.search_radius_m})")
-    p.add_argument("--split-unnamed", action="store_true",
-                   help="keep two consecutive unnamed stops apart unless within 150 m; by "
-                        "default they share the name 'unknown' and merge, as with no geocoder")
+    p.add_argument("--merge-unnamed", action="store_true",
+                   help="let consecutive unnamed stops share the name 'unknown' and merge "
+                        "whatever the distance, as the day summary does with no geocoder; "
+                        "by default each keeps its own label and only the 150 m rule merges")
     p.add_argument("--json", action="store_true",
                    help="one JSON document instead of the table")
     return p
@@ -262,11 +268,11 @@ def main(
     fetched_keys: set[str] = set()
     cached_keys: set[str] = set()
     fetch_fn = _progress_fetch(fetch or osm_pois.fetch_cell, budget, err, fetched_keys)
-    geocode = _label_each_stop if args.split_unnamed else None
+    geocode = None if args.merge_unnamed else _label_each_stop
 
     records: list[dict] = []
     loc = _open_read_only(db_path)
-    cache = _open_cache(Path(args.cache))
+    cache = _open_cache(Path(args.cache) if args.cache else db_path.resolve().parent / CACHE_NAME)
     try:
         try:
             places = [dict(r) for r in loc.execute(

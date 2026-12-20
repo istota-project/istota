@@ -242,6 +242,18 @@ class TestDryRun:
 
 
 class TestArguments:
+    def test_the_cache_defaults_to_beside_the_db(self, loc_db, tmp_path, monkeypatch):
+        elsewhere = tmp_path / "cwd"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--db", str(loc_db), "--tz", "UTC", "--since", "2026-03-08",
+                "--until", "2026-03-09", "--json"]
+        code = dry_run.main(argv, fetch=FakeOverpass(), sleep=lambda _s: None, out=out, err=err)
+        assert code == 0
+        assert (loc_db.parent / dry_run.CACHE_NAME).is_file()
+        assert list(elsewhere.iterdir()) == []
+
     def test_help_says_coordinates_are_printed(self, capsys):
         with pytest.raises(SystemExit) as exc:
             dry_run.main(["--help"])
