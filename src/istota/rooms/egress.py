@@ -101,6 +101,10 @@ ORIGIN_RUNTIME = "runtime"
 JOB_REQUESTS = (*ACCESS_REQUESTS, MAIL_REQUEST)
 #: The entry kinds that name where a task may connect.
 HOST_KINDS = ("host", "endpoint")
+#: Skills that reach past anything a host list bounds: the browser and the devbox send
+#: wherever a page or a command says. `UNBOUNDED_SKILLS` in `web/.../settings/jobState.ts`
+#: is the page's copy; `tests/test_job_approval_link_page.py` holds the two equal.
+UNBOUNDED_SKILLS = ("browse", "devbox")
 #: `credential_bindings.source` values a person writes. A task's `new` is `generated`.
 _PERSON_WRITTEN_SOURCES = frozenset({"vault", "local"})
 #: `local.create`'s `system_prefix`: a `local` row whose URL came from a share's sender.

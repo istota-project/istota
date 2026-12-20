@@ -1539,6 +1539,66 @@ def _draft_link_view(link) -> dict | None:
     }
 
 
+def _job_link_view(link) -> dict | None:
+    """What a live ``job_approval`` link's page shows: one job and its open declared
+    requests, read live (#1336).
+
+    None, so the dead-link answer, when the account can no longer use the link, the
+    job is gone, or its open set or text is not what the link was issued for (a later
+    edit, which the next notice supersedes): the link decides only that set. Nothing
+    left to decide is a view with ``pending`` False, so the page can say so. The job's
+    text and name come with what a browser would not draw spelled out
+    (`egress.visible_text`), as the Settings dialog shows them. ``page`` is the link
+    user's language and the page's strings (`_page_language`), and ``expires`` is said
+    in that language.
+    """
+    from istota import cron_loader, db
+    from istota.rooms import egress
+    from istota.webui import secret_links
+
+    user_id = link.user_id
+    subject = link.params["subject"]
+    with db.get_db(_config.db_path) as conn:
+        if _secret_link_account_refusal(conn, user_id, vault=False):
+            return None
+        row = egress.job_row_by_subject(conn, user_id, subject)
+        set_digest = egress.job_approval_digest(conn, user_id, subject)
+        if row is None or set_digest is None:
+            return None
+        entries = egress.open_declared(conn, user_id, subject)
+        if entries and set_digest != link.params.get("set_digest"):
+            return None
+        page = _page_language(conn, user_id, "job_approval")
+        if not entries:
+            return {"intent": "job_approval", "link": link, "pending": False, "page": page}
+        shown = egress.describe_subject(
+            conn, user_id, subject, ceiling=_config.security.scheduled_job_max_unapproved,
+        )["job"]
+    skills = [entry.partition(":")[2] for entry in entries if entry.startswith("skill:")]
+    return {
+        "intent": "job_approval", "link": link, "pending": True,
+        "job_id": row["id"],
+        "name": egress.visible_line(row["name"]),
+        "cron": row["cron_expression"],
+        "next_run_at": cron_loader.job_next_run(
+            row["cron_expression"], row["timezone"], egress.job_run_state(row),
+            _config.resolve_user_timezone(user_id),
+        ),
+        "entries": entries,
+        "job": {
+            **{column: shown[column] for column in egress.SHOWN_COLUMNS},
+            "hidden_characters": shown["hidden_characters"],
+        },
+        "unbounded": [skill for skill in skills if skill in egress.UNBOUNDED_SKILLS],
+        "reach": next((entry for entry in entries if entry in egress.ACCESS_REQUESTS), None),
+        "set_digest": set_digest,
+        "expires": secret_links.local_clock(
+            _config, user_id, secret_links.expiry(link.expires_at), with_date=True,
+            language=page["lang"]),
+        "page": page,
+    }
+
+
 def _stored_headers(binding: dict) -> str:
     """The binding's header names as `local.update` takes them, the default as empty."""
     from istota.credentials.broker.bindings import DEFAULT_HEADERS
@@ -2014,9 +2074,10 @@ _EMAIL_FIELDS = frozenset({"email"})
 _CODE_FIELDS = frozenset({"code"})
 _SET_PASSWORD_FIELDS = frozenset({"token", "password", "confirm_password"})
 # The intents the secret link page renders; any other reads as dead there.
-_SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review", "google_connect"})
+_SECRET_LINK_PAGE_INTENTS = frozenset({"credential", "draft_review", "google_connect", "job_approval"})
 _CREDENTIAL_LINK_FIELDS = frozenset({"token", "action", "value", "username"})
 _DRAFT_REVIEW_FIELDS = frozenset({"token", "action", "digest"})
+_JOB_APPROVAL_FIELDS = frozenset({"token", "action", "set_digest"})
 _GOOGLE_LINK_FIELDS = frozenset({"token", "action"})
 
 
@@ -2167,6 +2228,137 @@ async def draft_review_answer(request: Request):
     if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
         return _public_answer("other_account", 403, **page)
     return await _draft_review_release(request, link, token, action, digest, page)
+
+
+def _job_approval_lookup(token: object) -> dict | None:
+    """A live ``job_approval`` link's view, or None. Writes nothing."""
+    from istota.webui import secret_links
+
+    link = secret_links.peek(_config.db_path, token)
+    if link is None or link.intent != "job_approval":
+        return None
+    return _job_link_view(link)
+
+
+def _job_approval_payload(view: dict, *, signed_in: bool) -> dict:
+    """The job and its set as the page shows them. Raw values: the page renders text nodes.
+
+    ``signed_in`` says the reader's session is the link user's, so the page may link
+    to the job in Settings.
+    """
+    keys = ("job_id", "name", "cron", "next_run_at", "entries", "job", "unbounded", "reach",
+            "set_digest")
+    return {**{key: view[key] for key in keys}, "signed_in": signed_in}
+
+
+@public_router.get("/job-approval")
+async def job_approval_view(request: Request):
+    """The job a ``job_approval`` link names and its open declared requests, for the
+    approval page (#1336). Writes nothing, since chat apps fetch links for previews.
+
+    ``dead`` (404) for an unknown, expired, used or superseded link, an account changed
+    since issue, a job gone, or a set or text the link was not issued for, so a guess
+    learns nothing; ``other_account`` (403) for a session of another user; ``decided``
+    when nothing is left to decide, without spending the link; else ``pending``. Every
+    answer but ``dead`` carries the link user's ``lang`` and the page's ``strings``
+    (`_page_language`); ``dead`` carries the link's ``lang`` hint and the route's own
+    strings (`_hinted_language`) when the hint names a listed language, else
+    ``lang: "en"`` alone.
+    """
+    token = request.query_params.get("token", "")
+    try:
+        view = await asyncio.to_thread(_job_approval_lookup, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        view = None
+    if view is None:
+        return await _public_view_answer(request, "dead", 404, **(await _hinted_page_language(request)))
+    page = view["page"]
+    signed_in_as = await _secret_link_signed_in_as(request)
+    if signed_in_as not in (None, view["link"].user_id):
+        return await _public_view_answer(request, "other_account", 403, **page)
+    if not view["pending"]:
+        return await _public_view_answer(request, "decided", **page)
+    return await _public_view_answer(
+        request, "pending", job_approval=_job_approval_payload(view, signed_in=signed_in_as is not None),
+        expires=view["expires"], **page)
+
+
+def _answer_job_link(token: object, action: str, set_digest: object, skill_index: dict) -> dict:
+    """Spend a live ``job_approval`` link on Approve all or Deny all, in one ``BEGIN IMMEDIATE``.
+
+    Returns ``{"result": ...}``: ``invalid`` (no such live link), ``account_refused``
+    (the account changed since issue, link spent ``failed``), or what
+    `job_approval_links.decide_by_link` answers. ``skill_index`` is read before the
+    write lock, since it reads the skills off disk.
+    """
+    from istota import db
+    from istota.rooms import job_approval_links
+    from istota.webui import secret_links
+
+    with db.get_db(_config.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        link = secret_links.live_for_update(conn, token)
+        if link is None or link.intent != "job_approval":
+            return {"result": "invalid"}
+        if _secret_link_account_refusal(conn, link.user_id, vault=False):
+            secret_links.spend(conn, link.id, "failed")
+            return {"result": "account_refused", "link": link}
+        outcome = job_approval_links.decide_by_link(
+            _config, conn, link, approve=action == "approve", set_digest=set_digest,
+            skill_index=skill_index,
+        )
+        return {**outcome, "link": link}
+
+
+@public_router.post("/job-approval")
+async def job_approval_answer(request: Request):
+    """Approve all or Deny all of what a ``job_approval`` link names: ``{token, action, set_digest}``.
+
+    The origin, the CSRF token and the JSON body are `_read_public_json`'s. The checks
+    and the decision are `_answer_job_link`, so an answer is one fixed state, never
+    exception text or anything the body carried: ``approved`` or ``denied``;
+    ``changed`` (409) when the set or text is not what the page showed, ``decided``
+    (409) when nothing is left, and ``refused`` (400) with the fixed sentence of an
+    entry this deployment does not allow, none of which spends the link; ``dead`` for
+    anything the view would answer dead. Language as the GET's.
+    """
+    from istota.webui import secret_links, settings_http
+
+    try:
+        body = await _read_public_json(request, _JOB_APPROVAL_FIELDS)
+    except public_api.Refusal as refusal:
+        return _public_answer(refusal.state, refusal.status, **(await _hinted_page_language(request)))
+    token, action, set_digest = body["token"], body["action"], body["set_digest"]
+    if action not in ("approve", "deny"):
+        return _public_answer("invalid_request", 400, **(await _hinted_page_language(request)))
+    try:
+        link = await asyncio.to_thread(secret_links.peek, _config.db_path, token)
+    except Exception as exc:
+        logger.warning("secret_link lookup failed: %s", type(exc).__name__)
+        link = None
+    if link is None or link.intent != "job_approval":
+        return _public_answer("dead", 404, **(await _hinted_page_language(request)))
+    page = await asyncio.to_thread(_page_language_for, link.user_id, "job_approval")
+    if (await _secret_link_signed_in_as(request)) not in (None, link.user_id):
+        return _public_answer("other_account", 403, **page)
+    skills = await asyncio.to_thread(settings_http.usable_external_skills, _config, link.user_id)
+    try:
+        outcome = await asyncio.to_thread(_answer_job_link, token, action, set_digest, skills)
+    except Exception as exc:
+        logger.error("secret_link id=%s job_approval: answer failed: %s", link.id, type(exc).__name__)
+        return _public_answer("error", 500, **page)
+    result = outcome["result"]
+    if result in ("invalid", "account_refused", "gone"):
+        if result == "account_refused":
+            logger.info("secret_link id=%s job_approval: refused, the account changed since issue", link.id)
+        return _public_answer("dead", 404, **(await _hinted_page_language(request)))
+    if result in ("changed", "decided"):
+        return _public_answer(result, 409, **page)
+    if result == "refused":
+        return _public_answer("refused", 400, message=outcome["message"], **page)
+    logger.info("secret_link id=%s job_approval: %s", link.id, result)
+    return _public_answer(result, **page)
 
 
 @public_router.get("/secret-link")
