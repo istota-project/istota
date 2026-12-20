@@ -40,17 +40,35 @@
 
 <HiddenCharactersNotice hidden={job.hidden_characters} {t} />
 {#if job.precheck}
-  <p>
-    {t(
-      'page.job_text.precheck',
-      'Runs this first, and runs the prompt only when it finds something:',
-    )}
-  </p>
-  <pre class="job-text">{job.precheck}</pre>
+  <div class="job-block">
+    <span class="micro-label">{t('page.job_text.label_precheck', 'Runs first')}</span>
+    <p class="caption">
+      {t(
+        'page.job_text.precheck',
+        'Runs this first, and runs the prompt only when it finds something:',
+      )}
+    </p>
+    <pre class="job-code">{job.precheck}</pre>
+  </div>
 {/if}
-{#if job.prompt}<pre class="job-text">{job.prompt}</pre>{/if}
-{#if job.command}<pre class="job-text">{job.command}</pre>{/if}
-{#if job.skill}<pre class="job-text">{job.skill} {job.skill_args}</pre>{/if}
+{#if job.prompt}
+  <div class="job-block">
+    <span class="micro-label">{t('page.job_text.label_prompt', 'Prompt')}</span>
+    <div class="job-prose">{job.prompt}</div>
+  </div>
+{/if}
+{#if job.command}
+  <div class="job-block">
+    <span class="micro-label">{t('page.job_text.label_command', 'Command')}</span>
+    <pre class="job-code">{job.command}</pre>
+  </div>
+{/if}
+{#if job.skill}
+  <div class="job-block">
+    <span class="micro-label">{t('page.job_text.label_skill', 'Skill')}</span>
+    <pre class="job-code">{job.skill} {job.skill_args}</pre>
+  </div>
+{/if}
 {#if job.publish_shared_kv}
   <p>{publishes[0]}<code>{job.publish_shared_kv}</code>{publishes[1]}</p>
 {/if}
@@ -79,12 +97,33 @@
 {/if}
 
 <style>
-  .job-text {
+  /* A panel of its own, so the text the job runs is never read as one more entry in
+     the list of what it asks for. */
+  .job-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+    padding: var(--space-2) var(--space-3);
+    background: var(--surface-raised);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+  }
+  .job-block .caption {
+    margin: 0;
+  }
+  .job-prose,
+  .job-code {
     margin: 0;
     max-height: 16rem;
     overflow: auto;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font-size: var(--text-sm);
+  }
+  /* A prompt is prose the model reads, so it is set in the body face. */
+  .job-prose {
+    line-height: var(--leading-normal);
+    color: var(--text-primary);
   }
 </style>

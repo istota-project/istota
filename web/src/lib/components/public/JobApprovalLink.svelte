@@ -26,8 +26,10 @@
   import { Alert, Button, PageLoading, Timestamp } from '@minot/ui';
   import type { DateFormatOptions } from '@minot/ui/dateFormat';
   import PublicPage from '$lib/components/public/PublicPage.svelte';
+  import CronSchedule from '$lib/components/settings/CronSchedule.svelte';
   import JobText from '$lib/components/settings/JobText.svelte';
-  import { ACCESS_REQUESTS, entryLabel } from '$lib/settings/jobState';
+  import RequestEntry from '$lib/components/settings/RequestEntry.svelte';
+  import { orderEntries, ENTRY_LABELS, type EntryLabels } from '$lib/settings/jobState';
   import { translator, type Strings } from '$lib/i18n/strings';
   import { answerJobApproval, getJobApproval, type JobApproval } from '$lib/publicApi';
 
@@ -85,12 +87,14 @@
     }
   }
 
-  /** A request as the owner reads it: a raised reach in words, a host or skill as written. */
-  function label(entry: string): string {
-    if (entry === 'open') return t('page.job_approval.access_open', 'Full access');
-    if (entry === 'public') return t('page.job_approval.access_public', 'Public access');
-    return entryLabel(entry);
-  }
+  /** The words a request is drawn with: a raised reach, and the kind before a skill or a host. */
+  const entryLabels: EntryLabels = $derived({
+    ...ENTRY_LABELS,
+    open: t('page.job_approval.access_open', 'Full access'),
+    public: t('page.job_approval.access_public', 'Public access'),
+    skill: t('page.job_approval.kind_skill', 'Skill'),
+    host: t('page.job_approval.kind_host', 'Host'),
+  });
 
   function notice(state: string): Notice {
     const readAgain = t('page.job_approval.read_again', 'Read it again');
@@ -290,7 +294,7 @@
         <dt>{t('page.job_approval.job', 'Job')}</dt>
         <dd class="job-name">{job.name}</dd>
         <dt>{t('page.job_approval.schedule', 'Schedule')}</dt>
-        <dd><code>{job.cron}</code></dd>
+        <dd><CronSchedule cron={job.cron} /></dd>
         {#if job.next_run_at}
           <dt>{t('page.job_approval.next_run', 'Next run')}</dt>
           <dd><Timestamp value={job.next_run_at} format="datetime" options={NEXT_RUN} /></dd>
@@ -299,9 +303,9 @@
 
       <section class="job-section">
         <h2 class="micro-label">{t('page.job_approval.asks_for', 'It asks for')}</h2>
-        <ul class="entries divided-list">
-          {#each job.entries as entry (entry)}
-            <li class:mono={!ACCESS_REQUESTS.has(entry)}>{label(entry)}</li>
+        <ul class="entries list-reset divided-list">
+          {#each orderEntries(job.entries, (entry) => entry) as entry (entry)}
+            <li><RequestEntry {entry} labels={entryLabels} /></li>
           {/each}
         </ul>
         {#if job.unbounded.length > 0}

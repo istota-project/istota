@@ -6,7 +6,13 @@
     dismissNetworkRefusal,
     type NetworkSubject,
   } from '$lib/api';
-  import { ACCESS_REQUESTS, UNBOUNDED_SKILLS, entryLabel, skillOf } from '$lib/settings/jobState';
+  import {
+    ACCESS_REQUESTS,
+    UNBOUNDED_SKILLS,
+    entryLabel,
+    orderEntries,
+    skillOf,
+  } from '$lib/settings/jobState';
   import { getCurrentUser } from '$lib/userContext';
   import { Button, ConfirmDialog } from '@minot/ui';
   import { notifyError } from '@minot/ui/stores/notices';
@@ -14,6 +20,7 @@
   import GrantSkillDialog from './GrantSkillDialog.svelte';
   import JobAccessDialog from './JobAccessDialog.svelte';
   import JobText from './JobText.svelte';
+  import RequestEntry from './RequestEntry.svelte';
 
   let {
     subject,
@@ -51,6 +58,7 @@
   const declared = $derived(
     subject.refused.filter((row) => row.origin === 'declared' && row.entry !== 'mail'),
   );
+  const shown = $derived(orderEntries(declared, (row) => row.entry));
   const declaredAccess = $derived(declared.find((row) => ACCESS_REQUESTS.has(row.entry)) ?? null);
   const declaredUnbounded = $derived(
     declared
@@ -143,11 +151,9 @@
     </p>
   {/if}
   <ul class="divided-list">
-    {#each declared as row (row.entry)}
+    {#each shown as row (row.entry)}
       <li class="entry-row">
-        <span class="entry-name" class:mono={!ACCESS_REQUESTS.has(row.entry)}
-          >{entryLabel(row.entry)}</span
-        >
+        <RequestEntry entry={row.entry} />
         <span class="hstack">
           {#if textWithheld && ACCESS_REQUESTS.has(row.entry)}
             {#if settingsHref}
@@ -208,9 +214,9 @@
   {#snippet body()}
     <div class="vstack">
       <p>This job may then use each of these:</p>
-      <ul class="approve-list">
-        {#each declared as row (row.entry)}
-          <li class:mono={!ACCESS_REQUESTS.has(row.entry)}>{entryLabel(row.entry)}</li>
+      <ul class="approve-list list-reset">
+        {#each shown as row (row.entry)}
+          <li><RequestEntry entry={row.entry} /></li>
         {/each}
       </ul>
       {#if declaredUnbounded.length > 0}
@@ -248,8 +254,9 @@
   }
 
   .approve-list {
-    margin: 0;
-    overflow-wrap: anywhere;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
   }
 
   .entry-row {
@@ -257,10 +264,5 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
-  }
-
-  .entry-name {
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 </style>

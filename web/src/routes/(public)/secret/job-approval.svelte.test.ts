@@ -153,12 +153,31 @@ describe('a pending job', () => {
     const items = [...container.querySelectorAll('.entries li')].map((li) =>
       li.textContent?.trim(),
     );
-    expect(items).toEqual(['github.com', 'Full access', 'pypi.org', 'skill:browse']);
+    // A reach first, then skills, then hosts, each kind marked.
+    expect(items.map((item) => item?.replace(/\s+/g, ' '))).toEqual([
+      'Full access',
+      'Skill browse',
+      'Host github.com',
+      'Host pypi.org',
+    ]);
     expect(text).toContain('With browse, it can send what it holds to any host');
     expect(text).toContain('Full access is unbounded.');
     expect(text).toContain('Check the release pages and tell me about new versions.');
     expect(text).toContain('This link works once, until Mon 21 Dec, 08:00 UTC.');
     expect(screen.queryByRole('link', { name: /in Settings/ })).toBeNull();
+  });
+
+  it('sets the prompt apart from the entries, as prose under its own label', async () => {
+    serve([pending({ ...JOB, job: { ...TEXT, command: 'ls -la' } })]);
+    const { container } = render(Page);
+    await loaded();
+    const prompt = screen.getByText('Check the release pages and tell me about new versions.');
+    expect(prompt.tagName).not.toBe('PRE');
+    expect(prompt.closest('.job-block')?.textContent).toContain('Prompt');
+    const command = screen.getByText('ls -la');
+    expect(command.tagName).toBe('PRE');
+    expect(command.closest('.job-block')?.textContent).toContain('Command');
+    expect(container.querySelector('.entries .job-block')).toBeNull();
   });
 
   it('names a raised reach as Settings does', async () => {
@@ -168,7 +187,7 @@ describe('a pending job', () => {
     const items = [...container.querySelectorAll('.entries li')].map((li) =>
       li.textContent?.trim(),
     );
-    expect(items[1]).toBe(entryLabel('open'));
+    expect(items[0]).toBe(entryLabel('open'));
   });
 
   it('describes public access, and spells out what a browser would not draw', async () => {
@@ -332,6 +351,8 @@ describe('the link user’s language', () => {
           'page.job_approval.pending_heading': 'Zaplanowane zadanie prosi o dostęp do sieci',
           'page.job_approval.approve_all': 'Zatwierdź wszystko',
           'page.job_approval.access_open': 'Pełny dostęp',
+          'page.job_approval.kind_host': 'Adres',
+          'page.job_text.label_prompt': 'Polecenie',
           'page.job_text.publishes': 'Publikuje jako {name}.',
         },
       }),
@@ -341,6 +362,8 @@ describe('the link user’s language', () => {
     expect(heading()).toBe('Zaplanowane zadanie prosi o dostęp do sieci');
     expect(button('Zatwierdź wszystko')).toBeInTheDocument();
     expect(container.querySelector('.entries')?.textContent).toContain('Pełny dostęp');
+    expect(container.querySelector('.entries')?.textContent).toContain('Adres');
+    expect(screen.getByText('Polecenie')).toBeInTheDocument();
     expect(document.documentElement.lang).toBe('pl');
   });
 

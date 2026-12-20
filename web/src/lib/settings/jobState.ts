@@ -58,3 +58,54 @@ export function entryLabel(entry: string): string {
 export function skillOf(entry: string): string | null {
   return entry.startsWith('skill:') ? entry.slice('skill:'.length) : null;
 }
+
+/** What a request asks for: a reach (or mail) in words, a skill by name, or a host. */
+export type EntryKind = 'access' | 'skill' | 'host';
+
+export function entryKind(entry: string): EntryKind {
+  if (entry in ACCESS_NAME) return 'access';
+  if (skillOf(entry) !== null) return 'skill';
+  return 'host';
+}
+
+/** The words `RequestEntry` draws, English unless the approval page passes its own. */
+export interface EntryLabels {
+  open: string;
+  public: string;
+  mail: string;
+  skill: string;
+  host: string;
+}
+
+export const ENTRY_LABELS: EntryLabels = {
+  open: ACCESS_NAME.open,
+  public: ACCESS_NAME.public,
+  mail: ACCESS_NAME.mail,
+  skill: 'Skill',
+  host: 'Host',
+};
+
+/** A requested reach is the highest-stakes entry, so it carries the strongest tone. */
+export const ACCESS_REQUEST_VARIANT: Record<string, 'danger' | 'warn'> = {
+  open: 'danger',
+  public: 'warn',
+  mail: 'warn',
+};
+
+const KIND_ORDER: Record<EntryKind, number> = { access: 0, skill: 1, host: 2 };
+
+/** Requests in the order every list shows them: a reach, then skills, then hosts,
+ *  each kind keeping the order it came in. */
+export function orderEntries<T>(items: readonly T[], entryOf: (item: T) => string): T[] {
+  return items
+    .map((item, index) => ({ item, index, rank: KIND_ORDER[entryKind(entryOf(item))] }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((ranked) => ranked.item);
+}
+
+/** A request in a sentence: a reach in words, `the browse skill`, a host as written. */
+export function entryWords(entry: string): string {
+  const skill = skillOf(entry);
+  if (skill !== null) return `the ${skill} skill`;
+  return entryLabel(entry);
+}

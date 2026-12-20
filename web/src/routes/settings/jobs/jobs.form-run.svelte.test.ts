@@ -518,7 +518,7 @@ describe('asks ahead of its first run', () => {
     open(FORM, [job({ egress: ['a.example.com'] })]);
     expect(await screen.findByText('a.example.com')).toBeInTheDocument();
     await add('skill:browse');
-    expect(await screen.findByText('skill:browse')).toBeInTheDocument();
+    expect(await screen.findByTitle('skill:browse')).toHaveTextContent(/Skill\s*browse/);
     expect(await textbox('Ask for')).toHaveValue('');
     await save();
     expect(await sent()).toEqual({
@@ -581,7 +581,7 @@ describe('asks ahead of its first run', () => {
 
   it('a kept entry shows why it asks for nothing, and has no Remove', async () => {
     open(FORM, [job({ egress_kept: ['skill:gone'] })]);
-    expect(await screen.findByText('skill:gone')).toBeInTheDocument();
+    expect(await screen.findByTitle('skill:gone')).toHaveTextContent(/Skill\s*gone/);
     expect(screen.getByText(/asks for nothing/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Remove skill:gone' })).toBeNull();
   });
