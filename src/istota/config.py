@@ -1474,39 +1474,6 @@ class DeveloperConfig:
     container: ContainerConfig = field(default_factory=ContainerConfig)
 
 
-PLACE_SUGGESTIONS_LOOKBACK_DAYS_RANGE = (1, 60)
-PLACE_SUGGESTIONS_MIN_DWELL_RANGE = (5, 240)
-PLACE_SUGGESTIONS_RADIUS_RANGE = (30, 250)
-PLACE_SUGGESTIONS_REQUESTS_RANGE = (1, 200)
-PLACE_SUGGESTIONS_INTERVAL_MIN = 1.0
-PLACE_SUGGESTIONS_CELL_TTL_RANGE = (7, 365)
-
-
-@dataclass
-class PlaceSuggestionsConfig:
-    """Names for unnamed stops, from OpenStreetMap features near them.
-
-    The scheduler's hourly pass sends the ~250 m grid cell around a stop to
-    ``overpass_url`` and caches the answer for every user; nothing is sent for
-    a user who has not turned the feature on in their location settings, so
-    ``enabled`` here is the operator's permission, not a switch for anyone.
-    The URL is the operator's own, so a private address is allowed (a
-    self-hosted Overpass); one that is not http(s) with a host turns the
-    feature off at load (`_settle_place_suggestions`).
-    """
-    enabled: bool = True
-    overpass_url: str = "https://overpass-api.de/api/interpreter"
-    # Appended to the User-Agent as "(+contact)"; the default sends none.
-    user_agent_contact: str = ""
-    lookback_days: int = 14
-    min_dwell_minutes: int = 10
-    search_radius_m: int = 120
-    # Shared by every user in one hourly pass.
-    max_requests_per_pass: int = 30
-    request_interval_seconds: float = 2.0
-    cell_ttl_days: int = 90
-
-
 @dataclass
 class LocationReceiverConfig:
     """Location receiver (Overland GPS) configuration."""
@@ -1520,7 +1487,6 @@ class LocationReceiverConfig:
     reconcile_grace_minutes: float = 10.0  # time away before an unassigned ping closes a visit
     reconcile_min_pings: int = 3            # minimum at-place pings to count as a visit
     reconcile_min_dwell_sec: int = 60       # minimum duration (sec) to count as a visit
-    place_suggestions: PlaceSuggestionsConfig = field(default_factory=PlaceSuggestionsConfig)
 
 
 @dataclass
@@ -6250,12 +6216,6 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "i18n.timeout_seconds": _float_at_least(I18N_TIMEOUT_MIN),
     # 0 is the off switch for new translation, so only a negative count is refused.
     "i18n.max_strings_per_hour": _non_negative_int,
-    "location.place_suggestions.lookback_days": _between(*PLACE_SUGGESTIONS_LOOKBACK_DAYS_RANGE),
-    "location.place_suggestions.min_dwell_minutes": _between(*PLACE_SUGGESTIONS_MIN_DWELL_RANGE),
-    "location.place_suggestions.search_radius_m": _between(*PLACE_SUGGESTIONS_RADIUS_RANGE),
-    "location.place_suggestions.max_requests_per_pass": _between(*PLACE_SUGGESTIONS_REQUESTS_RANGE),
-    "location.place_suggestions.request_interval_seconds": _float_at_least(PLACE_SUGGESTIONS_INTERVAL_MIN),
-    "location.place_suggestions.cell_ttl_days": _between(*PLACE_SUGGESTIONS_CELL_TTL_RANGE),
     "brain.claude_code.advisor_model": _advisor_model,
     # 0 means unlimited here, so a negative value cannot be clamped to 0 -- that
     # reads as the opposite of what someone typing one meant.
@@ -6478,7 +6438,6 @@ def _map_document(data: dict, config: Config) -> list[str]:
     _apply_legacy_brain_defaults(data, config)
     _default_broker_to_boundary(data, config)
     _default_warn_on_missing_to_authserv_id(data, config)
-    _settle_place_suggestions(config)
     # The walk sets fields after construction, so `__post_init__` saw the default.
     config.web.chat.attachment_extensions = admit_weba(config.web.chat.attachment_extensions)
     return unknown
@@ -6530,42 +6489,6 @@ def _settle_private_hosts(config: Config, data: dict) -> None:
             if consumer in named and host.strip() not in hosts:
                 hosts.append(host.strip())
         getattr(config, consumer).private_hosts = hosts
-
-
-def _settle_place_suggestions(config: Config) -> None:
-    """Turn place suggestions off when `overpass_url` is not http(s) with a host.
-
-    No fallback URL, unlike the basemap's: an operator who changed the URL may
-    have meant to keep areas away from the public instance. The message names
-    the key and never the value, which may carry userinfo.
-    """
-    settings = config.location.place_suggestions
-    contact = settings.user_agent_contact
-    if contact and not all(" " <= ch <= "~" for ch in contact):
-        # A header value must be printable ASCII; httpx raises on anything else.
-        report_problem(
-            "discarded", ("location", "place_suggestions", "user_agent_contact"),
-            "[location.place_suggestions] user_agent_contact must be printable ASCII; "
-            "it is left out of the User-Agent",
-        )
-        settings.user_agent_contact = ""
-    url = settings.overpass_url
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-        parts.port  # raises on a port that does not parse
-    except ValueError:
-        parts, host = None, None
-    # urlsplit drops tabs and newlines silently; httpx refuses them later.
-    printable = all(" " < ch <= "~" for ch in url)
-    if parts is not None and parts.scheme in ("http", "https") and host and printable:
-        return
-    report_problem(
-        "discarded", ("location", "place_suggestions", "overpass_url"),
-        "[location.place_suggestions] overpass_url is not an http(s) URL with a host; "
-        "place suggestions are off",
-    )
-    settings.enabled = False
 
 
 def _default_warn_on_missing_to_authserv_id(data: dict, config: Config) -> None:

@@ -1538,7 +1538,6 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_notifications(conn)
     _migrate_push_tables(conn)
     _migrate_location_ingest_tokens(conn)
-    _migrate_osm_poi_cache(conn)
     _migrate_quick_note_keys(conn)
     _migrate_shared_sources(conn)
     _migrate_shared_feed_cache(conn)
@@ -10838,38 +10837,6 @@ def _migrate_location_ingest_tokens(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_location_ingest_tokens_user ON location_ingest_tokens(user_id)"
     )
-
-
-def _migrate_osm_poi_cache(conn: sqlite3.Connection) -> None:
-    """Create the shared OpenStreetMap cell cache without committing the caller's transaction.
-
-    Pure DDL, all `IF NOT EXISTS`; kept in step with its block in `schema.sql`.
-    """
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS osm_poi_cells (
-            cell_key TEXT PRIMARY KEY,
-            fetched_at TEXT,
-            poi_count INTEGER NOT NULL DEFAULT 0,
-            failures INTEGER NOT NULL DEFAULT 0,
-            last_error TEXT,
-            retry_after TEXT
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS osm_pois (
-            cell_key TEXT NOT NULL,
-            osm_type TEXT NOT NULL,
-            osm_id INTEGER NOT NULL,
-            lat REAL NOT NULL,
-            lon REAL NOT NULL,
-            name TEXT NOT NULL,
-            category TEXT NOT NULL,
-            brand TEXT,
-            cuisine TEXT,
-            address TEXT,
-            PRIMARY KEY (cell_key, osm_type, osm_id)
-        )
-    """)
 
 def _migrate_quick_note_keys(conn: sqlite3.Connection) -> None:
     """Create the quick note idempotency table. Pure DDL, kept in step with `schema.sql`."""

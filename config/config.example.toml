@@ -1757,25 +1757,6 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # reconcile_min_pings = 3         # at-place pings needed to count as a visit
 # reconcile_min_dwell_sec = 60    # duration needed to count as a visit
 
-# Place suggestions: an hourly pass looks up named OpenStreetMap places (cafes,
-# shops, gyms, museums) near a user's stops at unnamed locations and offers
-# them as names. It sends the grid cells around each stop (about 280 m
-# north-south, narrower east-west away from the equator: about 200 m at 45
-# degrees, 140 m at 60) to the Overpass server below, cached for every user,
-# and only for users who turned
-# it on in their location settings. Point overpass_url at your own Overpass
-# instance to keep those areas off the public one; a private address is fine.
-# [location.place_suggestions]
-# enabled = true                  # users still turn it on for themselves on the location settings page
-# overpass_url = "https://overpass-api.de/api/interpreter"
-# user_agent_contact = ""         # optional; appended to the User-Agent the Overpass operator sees
-# lookback_days = 14              # 1..60
-# min_dwell_minutes = 10          # 5..240
-# search_radius_m = 120           # 30..250
-# max_requests_per_pass = 30      # 1..200, across all users, per hourly pass
-# request_interval_seconds = 2.0  # at least 1.0
-# cell_ttl_days = 90              # 7..365
-
 # Health module. Only knob is the per-document size cap for paperwork
 # attached to an encounter / condition / immunization (scans, discharge
 # summaries, vaccination cards), which also bounds every health upload:

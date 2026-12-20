@@ -363,12 +363,6 @@ def test_web_auth_settings_are_visible(name):
     assert field["value"] == getattr(cfg.web, name)
 
 
-def test_the_overpass_url_is_shown_although_it_matches_pass():
-    path = ("location", "place_suggestions", "overpass_url")
-    assert not view.is_secret_path(path)
-    assert not view.is_secret_field(".".join(path), path[-1])
-
-
 def test_unlisted_auth_and_password_fields_stay_secret():
     from dataclasses import dataclass
 

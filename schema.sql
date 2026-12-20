@@ -1036,32 +1036,6 @@ CREATE TABLE IF NOT EXISTS reverse_geocode_cache (
     PRIMARY KEY (lat_rounded, lon_rounded)
 );
 
--- Named OpenStreetMap features per ~250 m grid cell, shared by every user
--- (istota.location.osm_pois). `db._migrate_osm_poi_cache` keeps the same DDL.
-CREATE TABLE IF NOT EXISTS osm_poi_cells (
-    cell_key TEXT PRIMARY KEY,
-    fetched_at TEXT,              -- ISO UTC of the last successful fetch; NULL = never
-    poi_count INTEGER NOT NULL DEFAULT 0,
-    failures INTEGER NOT NULL DEFAULT 0,
-    last_error TEXT,              -- fixed reason word
-    retry_after TEXT              -- ISO UTC; NULL = no backoff
-);
--- The cell is in the key because a way's centre can sit in another cell than
--- the bbox that returned it; readers dedupe by (osm_type, osm_id).
-CREATE TABLE IF NOT EXISTS osm_pois (
-    cell_key TEXT NOT NULL,
-    osm_type TEXT NOT NULL,
-    osm_id INTEGER NOT NULL,
-    lat REAL NOT NULL,
-    lon REAL NOT NULL,
-    name TEXT NOT NULL,
-    category TEXT NOT NULL,
-    brand TEXT,
-    cuisine TEXT,
-    address TEXT,
-    PRIMARY KEY (cell_key, osm_type, osm_id)
-);
-
 -- Google OAuth tokens (per-user Google Workspace access). access_token and
 -- refresh_token are stored as Fernet ciphertext (BLOB) keyed off
 -- $ISTOTA_SECRET_KEY -- same primitive as the `secrets` table. SQLite is

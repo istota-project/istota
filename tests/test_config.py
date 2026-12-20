@@ -2582,15 +2582,9 @@ class TestTheExampleDocumentsEveryLiveSection:
         # Up to the next section header, commented or live.
         block = re.split(r"^(?:# )?\[", block, maxsplit=1, flags=re.M)[0]
 
-        from istota.config_mapper import _nested_dataclass
-
-        # A nested dataclass is its own `[header.name]` block, held by
-        # `tests/test_config_section_coverage.py`.
-        instance = target()
         missing = [
             f.name for f in dataclasses.fields(target)
             if f"{header}.{f.name}" not in config_module._NOT_CONFIGURATION
-            and _nested_dataclass(instance, f) is None
             and not re.search(rf"^#\s*{f.name}\s*=", block, re.M)
         ]
         assert not missing, (
