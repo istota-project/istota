@@ -16,9 +16,13 @@ import pytest
 from istota import cron_loader, db
 from istota.config import Config, UserConfig
 from istota.cron_loader import CronJob, content_digest, sync_cron_jobs_to_db
-from istota.rooms import egress
+from istota.rooms import egress, private_replies
 from istota.scheduler import _sync_cron_files
 from istota.storage import get_user_cron_path
+from istota.transport.sms import sms_conversation_token
+from istota.transport.whatsapp import whatsapp_conversation_token
+
+from .support.rooms import plain_talk_room
 
 USER = "alice"
 SUBJECT = "cron:probe"
@@ -335,6 +339,107 @@ class TestTheJoin:
         assert [(item["task_id"], item["subject"]) for item in _cards(conn)] == [
             (task_id, "cron:other"), (task_id, SUBJECT),
         ]
+
+
+def _private_talk(conn):
+    return plain_talk_room(conn, USER).canonical
+
+
+def _phone_room(conn, surface):
+    ref = (whatsapp_conversation_token if surface == "whatsapp" else sms_conversation_token)(USER)
+    token = db.register_room(conn, None, USER, origin=surface, name=surface).token
+    db.add_room_binding(conn, token, surface, ref)
+    return token
+
+
+def _whatsapp_group(conn):
+    token = db.register_room(conn, None, USER, origin="whatsapp", name="Family").token
+    db.add_room_binding(conn, token, "whatsapp", "120363000000000001@g.us")
+    db.add_room_member(conn, token, "bob")
+    return token
+
+
+LINK = ("talk", "whatsapp")
+
+
+class TestTheLinkSurfaces:
+    """`surfaces=("talk", "whatsapp")` is the one-use link's join (#1336): the same
+    digests, gated by `private_replies.draft_review_destination` rather than the card's
+    private web room, so a task gets the card or the link and never both."""
+
+    def test_the_link_surfaces_are_the_held_mail_notice_surfaces(self):
+        assert LINK == private_replies.DRAFT_REVIEW_SURFACES
+
+    def test_a_private_talk_task_gets_the_link_and_no_card(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        token = _private_talk(conn)
+        task_id = _task(conn, D1, room=token, source_type="talk")
+
+        [item] = _cards(conn, surfaces=LINK)
+
+        assert (item["task_id"], item["room_token"], item["subject"]) == (task_id, token, SUBJECT)
+        assert _declared(item) == [HOST]
+        assert _cards(conn) == []
+
+    def test_the_owners_whatsapp_chat_gets_the_link(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        token = _phone_room(conn, "whatsapp")
+        task_id = _task(conn, D1, room=token, source_type="whatsapp")
+        assert [(i["task_id"], i["room_token"]) for i in _cards(conn, surfaces=LINK)] == [
+            (task_id, token),
+        ]
+        assert _cards(conn, surfaces=("whatsapp",))[0]["task_id"] == task_id
+        assert _cards(conn, surfaces=("talk",)) == []
+
+    def test_a_web_task_gets_the_card_and_no_link(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1)
+        assert len(_cards(conn)) == 1
+        assert _cards(conn, surfaces=LINK) == []
+
+    def test_an_sms_task_gets_neither(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1, room=_phone_room(conn, "sms"), source_type="sms")
+        assert _cards(conn, surfaces=LINK) == []
+        assert _cards(conn) == []
+
+    def test_a_shared_talk_room_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        token = _private_talk(conn)
+        _task(conn, D1, room=token, source_type="talk")
+        assert len(_cards(conn, surfaces=LINK)) == 1
+        db.add_room_member(conn, token, "bob")
+        assert _cards(conn, surfaces=LINK) == []
+
+    def test_a_whatsapp_group_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1, room=_whatsapp_group(conn), source_type="whatsapp")
+        assert _cards(conn, surfaces=LINK) == []
+
+    def test_a_talk_task_in_a_web_room_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1, source_type="talk")
+        assert _cards(conn, surfaces=LINK) == []
+
+    def test_a_runtime_refusal_joins_nothing(self, conn):
+        _sync(conn, _job(), file_digest=D1)
+        egress.record_log(conn, USER, SUBJECT, [("connect", PAGE_HOST)])
+        _task(conn, D1, room=_private_talk(conn), source_type="talk")
+        assert _cards(conn, surfaces=LINK) == []
+
+    def test_each_surface_reads_its_own_latest_task(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        talk_task = _task(conn, D1, room=_private_talk(conn), source_type="talk")
+        web_task = _task(conn, D1)
+        assert [i["task_id"] for i in _cards(conn, surfaces=LINK)] == [talk_task]
+        assert [i["task_id"] for i in _cards(conn)] == [web_task]
+
+    @pytest.mark.parametrize("surfaces", [
+        (), ("web", "talk"), ("sms",), ("talk", "sms"), ("email",),
+    ])
+    def test_any_other_surface_set_is_refused(self, conn, surfaces):
+        with pytest.raises(ValueError):
+            _cards(conn, surfaces=surfaces)
 
 
 class TestTheEmptySetDrops:

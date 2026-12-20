@@ -1172,23 +1172,40 @@ def job_approval_digest(conn: sqlite3.Connection, user_id: str, subject: str) ->
 
 #: Whose tasks a declared request's card may go under: a web chat reply (#1336).
 _CARD_SOURCE_TYPES = ("web",)
+#: Whose tasks a declared request's one-use link may go under: the surfaces a held
+#: mail notice goes to (`private_replies.DRAFT_REVIEW_SURFACES`), never SMS.
+_LINK_SOURCE_TYPES = ("talk", "whatsapp")
 
 
 def declared_requests_by_task(
-    conn: sqlite3.Connection, user_id: str, *, ceiling: str, user_tz: str,
+    conn: sqlite3.Connection,
+    user_id: str,
+    *,
+    ceiling: str,
+    user_tz: str,
+    surfaces: tuple[str, ...] = _CARD_SOURCE_TYPES,
 ) -> list[dict]:
-    """Each job's open declared requests, under the web task whose CRON.md text the
-    sync filed them from (#1336). Read only.
+    """Each job's open declared requests, under the task whose CRON.md text the sync
+    filed them from (#1336). Read only.
 
     The join is `egress_refused.file_digest` = `tasks.cron_md_digest`, made here at read
     so it holds whichever of the sync and the task wrote first. A digest goes to the
-    latest task holding it, and only while that task's room is its owner's private room
-    now. A subject comes back only while `open_declared` is not empty, the set Approve
-    all must match, and only under a digest one of whose rows is in it. `mail` has its
-    own approval and joins nothing. One item per (task, subject), in that order.
+    latest task of ``surfaces`` holding it, and only while that task's room passes the
+    surface's gate now: for ``("web",)``, the card's, its owner's private room; for
+    talk and whatsapp, the link's, `private_replies.draft_review_destination`. Mixing
+    the two is refused, since a task never gets both a card and a link. A subject comes
+    back only while `open_declared` is not empty, the set Approve all must match, and
+    only under a digest one of whose rows is in it. `mail` has its own approval and
+    joins nothing. One item per (task, subject), in that order.
     """
     # It imports this module at load, so it cannot be imported above.
     from istota import cron_loader
+
+    surfaces = tuple(surfaces)
+    if surfaces != _CARD_SOURCE_TYPES and (
+        not surfaces or not set(surfaces) <= set(_LINK_SOURCE_TYPES)
+    ):
+        raise ValueError("surfaces must be ('web',) or a subset of ('talk', 'whatsapp')")
 
     rows = conn.execute(
         "SELECT subject, entry, file_digest FROM egress_refused "
@@ -1212,7 +1229,7 @@ def declared_requests_by_task(
         for digest, entries in by_digest.items():
             if not entries & waiting:
                 continue
-            task = _card_task(conn, user_id, digest)
+            task = _digest_task(conn, user_id, digest, surfaces)
             if task is None or task["id"] in task_ids:
                 continue
             task_ids.add(task["id"])
@@ -1232,21 +1249,32 @@ def declared_requests_by_task(
     return items
 
 
-def _card_task(conn: sqlite3.Connection, user_id: str, digest: str) -> sqlite3.Row | None:
-    """The latest of this user's card-bearing tasks that left `digest`, while its room
-    is still theirs alone: a room that gained a member, or was archived, shows nothing."""
+def _digest_task(
+    conn: sqlite3.Connection, user_id: str, digest: str, surfaces: tuple[str, ...],
+) -> sqlite3.Row | None:
+    """The latest of this user's ``surfaces`` tasks that left `digest`, while its room
+    still passes that surface's gate: a room that gained a member or was archived, and
+    for the link one that lost its Talk binding or is not the user's own chat, shows
+    nothing."""
     from istota import db
+    from istota.rooms import private_replies
 
-    placeholders = ", ".join("?" for _ in _CARD_SOURCE_TYPES)
+    placeholders = ", ".join("?" for _ in surfaces)
     task = conn.execute(
         "SELECT id, conversation_token FROM tasks "
         f"WHERE user_id = ? AND cron_md_digest = ? AND source_type IN ({placeholders}) "
         "ORDER BY id DESC LIMIT 1",
-        (user_id, digest, *_CARD_SOURCE_TYPES),
+        (user_id, digest, *surfaces),
     ).fetchone()
-    if task is None or not db.is_private_room_of(conn, task["conversation_token"], user_id):
+    if task is None:
         return None
-    return task
+    if surfaces == _CARD_SOURCE_TYPES:
+        private = db.is_private_room_of(conn, task["conversation_token"], user_id)
+    else:
+        private = private_replies.draft_review_destination(
+            conn, task["conversation_token"], user_id,
+        ) is not None
+    return task if private else None
 
 
 def decide_declared(
