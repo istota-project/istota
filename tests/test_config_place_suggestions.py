@@ -133,6 +133,8 @@ class TestTheUrlRule:
         "https://",
         "",
         "https://[::1",
+        "https://overpass.test/api\\n",
+        "https://overpass.test/a\\tb",
     ])
     def test_a_bad_url_turns_the_feature_off_with_a_warning(self, tmp_path, caplog, url):
         with caplog.at_level(logging.WARNING):
@@ -158,6 +160,17 @@ class TestTheUrlRule:
         )
         assert config.location.place_suggestions.enabled is True
         assert problems == []
+
+    def test_a_non_ascii_contact_is_dropped_and_the_feature_stays_on(self, tmp_path):
+        config, problems = _load_with_problems(
+            tmp_path, '[location.place_suggestions]\nuser_agent_contact = "j\u00f6rg@example.org"\n',
+        )
+        ps = config.location.place_suggestions
+        assert ps.enabled is True
+        assert ps.user_agent_contact == ""
+        assert [(p["kind"], p["path"]) for p in problems] == [
+            ("discarded", ("location", "place_suggestions", "user_agent_contact")),
+        ]
 
     def test_config_from_document_turns_it_off_too(self):
         config = config_from_document({"location": {"place_suggestions": {"overpass_url": "gopher://x"}}})

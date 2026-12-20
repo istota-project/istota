@@ -1759,8 +1759,10 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 
 # Place suggestions: an hourly pass looks up named OpenStreetMap places (cafes,
 # shops, gyms, museums) near a user's stops at unnamed locations and offers
-# them as names. It sends the ~250 m grid cell around each stop to the
-# Overpass server below, cached for every user, and only for users who turned
+# them as names. It sends the grid cells around each stop (about 280 m
+# north-south, narrower east-west away from the equator: about 200 m at 45
+# degrees, 140 m at 60) to the Overpass server below, cached for every user,
+# and only for users who turned
 # it on in their location settings. Point overpass_url at your own Overpass
 # instance to keep those areas off the public one; a private address is fine.
 # [location.place_suggestions]

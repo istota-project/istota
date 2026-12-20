@@ -220,6 +220,9 @@ def fetch_cell(cfg, key: str, *, client: httpx.Client | None = None) -> list[Poi
 
 
 def _post(client: httpx.Client, url: str, query: str, headers: dict) -> bytes:
+    # httpx's timeout is per read, so a server sending a byte at a time could
+    # hold the background pass far past it without this overall deadline.
+    deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
     try:
         with client.stream(
             "POST", url, data={"data": query}, headers=headers,
@@ -235,6 +238,8 @@ def _post(client: httpx.Client, url: str, query: str, headers: dict) -> bytes:
             chunks: list[bytes] = []
             size = 0
             for chunk in response.iter_bytes():
+                if time.monotonic() > deadline:
+                    raise FetchError("unreachable")
                 size += len(chunk)
                 if size > MAX_RESPONSE_BYTES:
                     raise FetchError("too_large")
@@ -244,6 +249,8 @@ def _post(client: httpx.Client, url: str, query: str, headers: dict) -> bytes:
         raise FetchError("unreachable") from None
     except httpx.HTTPError:
         raise FetchError("bad_response") from None
+    except (httpx.InvalidURL, UnicodeEncodeError):
+        raise FetchError("bad_config") from None
 
 
 def _elements_of(body: bytes) -> list:

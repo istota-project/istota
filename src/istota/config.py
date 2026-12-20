@@ -6540,13 +6540,25 @@ def _settle_place_suggestions(config: Config) -> None:
     the key and never the value, which may carry userinfo.
     """
     settings = config.location.place_suggestions
+    contact = settings.user_agent_contact
+    if contact and not all(" " <= ch <= "~" for ch in contact):
+        # A header value must be printable ASCII; httpx raises on anything else.
+        report_problem(
+            "discarded", ("location", "place_suggestions", "user_agent_contact"),
+            "[location.place_suggestions] user_agent_contact must be printable ASCII; "
+            "it is left out of the User-Agent",
+        )
+        settings.user_agent_contact = ""
+    url = settings.overpass_url
     try:
-        parts = urlsplit(settings.overpass_url)
+        parts = urlsplit(url)
         host = parts.hostname
         parts.port  # raises on a port that does not parse
     except ValueError:
         parts, host = None, None
-    if parts is not None and parts.scheme in ("http", "https") and host:
+    # urlsplit drops tabs and newlines silently; httpx refuses them later.
+    printable = all(" " < ch <= "~" for ch in url)
+    if parts is not None and parts.scheme in ("http", "https") and host and printable:
         return
     report_problem(
         "discarded", ("location", "place_suggestions", "overpass_url"),

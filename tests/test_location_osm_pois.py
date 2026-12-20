@@ -184,6 +184,35 @@ def _ok(elements, **extra):
 
 
 class TestFetch:
+    def test_a_non_ascii_contact_is_a_fetch_error_not_a_crash(self):
+        cfg = PlaceSuggestionsConfig(
+            overpass_url=CFG.overpass_url, user_agent_contact="j\u00f6rg@example.org",
+        )
+        with pytest.raises(FetchError) as caught:
+            osm_pois.fetch_cell(cfg, KEY, client=_client(lambda r: _ok([])))
+        assert caught.value.reason == "bad_config"
+
+    def test_a_url_httpx_refuses_is_a_fetch_error(self):
+        cfg = PlaceSuggestionsConfig(overpass_url="http://a/\n")
+        with pytest.raises(FetchError) as caught:
+            osm_pois.fetch_cell(cfg, KEY, client=_client(lambda r: _ok([])))
+        assert caught.value.reason == "bad_config"
+
+    def test_a_server_dripping_bytes_is_cut_off_at_the_deadline(self, monkeypatch):
+        clock = iter(range(0, 1000, 10))
+        monkeypatch.setattr(osm_pois.time, "monotonic", lambda: next(clock))
+
+        def drip():
+            for _ in range(20):
+                yield b" "
+
+        def handler(request):
+            return httpx.Response(200, content=drip())
+
+        with pytest.raises(FetchError) as caught:
+            osm_pois.fetch_cell(CFG, KEY, client=_client(handler))
+        assert caught.value.reason == "unreachable"
+
     def test_200_parses_and_posts_the_query_for_the_cell(self):
         seen = []
 

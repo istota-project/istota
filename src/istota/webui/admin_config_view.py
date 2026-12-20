@@ -106,6 +106,9 @@ NON_SECRET_KEYS = frozenset({
     "brain.claude_code.auth",
     # A path to the model-listing key's file, never the key itself.
     "models.anthropic_listing_key_file",
+    # Matches `PASS`. The operator has to be able to see where stop areas are sent.
+    "location.place_suggestions.overpass_url",
+    "location.place_suggestions.max_requests_per_pass",  # a count; `PASS` again
 })
 
 # Fields excluded from the view entirely, with the reason each is out.
