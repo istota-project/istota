@@ -30,6 +30,9 @@ const TEXT = {
   precheck: '',
   mail_posture: '',
   hidden_characters: false,
+  publish_shared_kv_trusted: false,
+  mail_posture_effective: 'owner',
+  mail_posture_default: 'owner',
 };
 
 const JOB = {

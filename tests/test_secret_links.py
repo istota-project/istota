@@ -478,6 +478,16 @@ class TestTheTtlSetting:
         assert config.secret_links.ttl_seconds == expected
         assert [p["kind"] for p in problems if p["path"] == ("secret_links", "ttl_seconds")] == ["discarded"]
 
+    def test_a_job_link_lasts_a_day_by_default(self):
+        assert Config().secret_links.job_link_ttl_seconds == 86400
+
+    @pytest.mark.parametrize("raw, expected", [(30, 300), (900000, 172800)])
+    def test_a_job_link_ttl_out_of_range_is_clamped(self, tmp_path, raw, expected):
+        config, problems = self._load(tmp_path, f"[secret_links]\njob_link_ttl_seconds = {raw}\n")
+        assert config.secret_links.job_link_ttl_seconds == expected
+        assert [p["kind"] for p in problems
+                if p["path"] == ("secret_links", "job_link_ttl_seconds")] == ["discarded"]
+
 
 class TestTheCaution:
     def _link(self, intent, clean=False):

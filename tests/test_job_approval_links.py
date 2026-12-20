@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import logging
 import re
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -160,6 +161,8 @@ class TestThePost:
         assert row["body"].endswith("A reply here does not approve it.")
         assert link["task_id"] == task_id and link["room_token"] == room
         assert link["used_at"] is None
+        lasts = (secret_links.expiry(link["expires_at"]) - datetime.now(timezone.utc)).total_seconds()
+        assert abs(lasts - config.secret_links.job_link_ttl_seconds) < 120, "a day, not the 15-minute credential TTL"
         with db.get_db(config.db_path) as conn:
             live = secret_links.live_job_approval(conn, user_id=USER, subject=SUBJECT)
         assert live.params == {"subject": SUBJECT, "set_digest": _digest(config)}

@@ -487,6 +487,9 @@ export interface JobApprovalText {
   precheck: string;
   mail_posture: '' | 'correspondent' | 'owner';
   hidden_characters: boolean;
+  publish_shared_kv_trusted: boolean;
+  mail_posture_effective: 'correspondent' | 'owner';
+  mail_posture_default: 'correspondent' | 'owner';
 }
 
 /** One scheduled job and its open declared requests, as the approval page shows them. */

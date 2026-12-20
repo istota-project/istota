@@ -415,9 +415,14 @@ class SecretLinksConfig:
     """Links that let a user enter a secret without a web session (`[secret_links]`).
 
     ``ttl_seconds`` is how long a link stays usable, clamped to
-    ``SECRET_LINK_TTL_RANGE``.
+    ``SECRET_LINK_TTL_RANGE``. ``job_link_ttl_seconds`` is the same for the link
+    posted with a scheduled job's declared requests (#1336), clamped to
+    ``DRAFT_LINK_TTL_RANGE``: its own key, as `[email] draft_link_ttl_seconds` is,
+    because a request is often read hours later and an expired one can only be
+    decided signed in.
     """
     ttl_seconds: int = 900
+    job_link_ttl_seconds: int = 86400
 
 
 #: One minute to one hour: long enough to reach a password manager, short
@@ -6201,6 +6206,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "sharing.ocm.pending_days": _positive_int,
     "sharing.ocm.max_discovery_fetches_per_minute": _positive_int,
     "secret_links.ttl_seconds": _between(*SECRET_LINK_TTL_RANGE),
+    "secret_links.job_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
     "email.draft_link_ttl_seconds": _between(*DRAFT_LINK_TTL_RANGE),
     "email.draft_reply_timeout_seconds": _float_at_least(DRAFT_REPLY_TIMEOUT_MIN),
     "email.draft_reply_decision_retention_days": _non_negative_int,

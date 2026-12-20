@@ -95,11 +95,12 @@ def _issue_and_record(conn, config, item: dict, dest, *, user_id: str, set_diges
             conn, user_id=user_id, intent=KIND,
             params={"subject": item["subject"], "set_digest": set_digest},
             task_id=item["task_id"], room_token=dest.room_token,
-            ttl_seconds=config.secret_links.ttl_seconds,
+            ttl_seconds=config.secret_links.job_link_ttl_seconds,
         )
         url = secret_links.address(base_url, token, language)
         until = secret_links.local_clock(
-            config, user_id, secret_links.expiry(link.expires_at), language=language,
+            config, user_id, secret_links.expiry(link.expires_at), with_date=True,
+            language=language,
         )
         body = notice_body(item["name"], entries, url, until, conn=conn, language=language)
         delivery = private_replies.deliver_private(

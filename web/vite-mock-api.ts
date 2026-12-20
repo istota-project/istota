@@ -8046,6 +8046,9 @@ const MOCK_JOB_TEXT = {
   precheck: '',
   mail_posture: '',
   hidden_characters: false,
+  publish_shared_kv_trusted: false,
+  mail_posture_effective: 'owner',
+  mail_posture_default: 'owner',
 };
 function mockJobApproval(fields: Record<string, unknown> = {}) {
   const nextMonday = new Date();
@@ -8082,6 +8085,7 @@ const MOCK_JOB_APPROVALS: Record<string, Record<string, unknown>> = {
         prompt: 'Summarise\\u{200b} the long reads of the week from my saved feeds.',
         precheck: 'feeds unread --since 7d',
         publish_shared_kv: 'weekly-reading',
+        publish_shared_kv_trusted: true,
         hidden_characters: true,
       },
     }),

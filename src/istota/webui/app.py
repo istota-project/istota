@@ -1588,6 +1588,9 @@ def _job_link_view(link) -> dict | None:
         "job": {
             **{column: shown[column] for column in egress.SHOWN_COLUMNS},
             "hidden_characters": shown["hidden_characters"],
+            "publish_shared_kv_trusted": shown["publish_shared_kv_trusted"],
+            "mail_posture_effective": shown["mail_posture_effective"],
+            "mail_posture_default": shown["mail_posture_default"],
         },
         "unbounded": [skill for skill in skills if skill in egress.UNBOUNDED_SKILLS],
         "reach": next((entry for entry in entries if entry in egress.ACCESS_REQUESTS), None),

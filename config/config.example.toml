@@ -1533,6 +1533,9 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # through the conversation.
 # [secret_links]
 # ttl_seconds = 900               # how long a link works (60 to 3600)
+# How long the one-use link posted with a scheduled job's network requests, in
+# a private Talk room or the user's WhatsApp chat, stays usable. 300 to 172800.
+# job_link_ttl_seconds = 86400
 
 # ============================================================================
 # Languages

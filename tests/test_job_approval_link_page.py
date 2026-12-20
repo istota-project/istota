@@ -183,6 +183,9 @@ class TestTheView:
         assert PAGE_HOST not in view.text, "a runtime refusal is never in the set"
         assert shown["job"]["prompt"] == "check releases"
         assert shown["job"]["hidden_characters"] is False
+        assert shown["job"]["publish_shared_kv_trusted"] is False
+        assert shown["job"]["mail_posture_effective"] == "owner"
+        assert shown["job"]["mail_posture_default"] == "owner"
         assert shown["unbounded"] == ["browse"]
         assert shown["reach"] == "open"
         assert shown["set_digest"] == _digest(configured)
