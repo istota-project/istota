@@ -5956,6 +5956,67 @@ def _drafts_snapshot(username: str) -> list[dict]:
     return sorted(out, key=lambda d: d["id"])
 
 
+# A job's text is the one unbounded part of an item: entries are capped per subject.
+_NETWORK_REQUESTS_FRAME_MAX_BYTES = 64_000
+
+
+def _network_request_stub(item: dict) -> dict:
+    """An item with its job text dropped, for a frame that has spent its budget.
+
+    Still enough to place the card under its task and decide a host or skill entry.
+    `truncated` is the client's cue to fetch the whole item, or to send Approve all to
+    Settings: its dialog shows the job text when the set raises the reach.
+    """
+    from istota.rooms import egress  # noqa: PLC0415
+
+    network = item["network"]
+    job = network["job"]
+    if job is not None:
+        job = {key: value for key, value in job.items() if key not in egress.SHOWN_COLUMNS}
+    return {**item, "network": {**network, "job": job}, "truncated": True}
+
+
+def _network_requests_snapshot(username: str, *, budgeted: bool = True) -> list[dict]:
+    """A job's declared network requests under the web task that filed them (#1336),
+    for ``username`` alone, as the room stream and `GET /chat/events` carry them.
+
+    A whole-set snapshot diffed on the room-check tick, the `_drafts_snapshot` shape and
+    for the same reason: a set leaves by being decided anywhere, which no cursor carries.
+    The read model decides which task, and only while its room is the owner's private
+    room, so nothing here is placed by the rooms in view. It rides the drafts' tick, so
+    `room_stream_room_check_seconds = 0` turns the frame off too; `GET /chat/events`
+    still carries the set.
+
+    Budgeted like the drafts frame: past `_NETWORK_REQUESTS_FRAME_MAX_BYTES` an item
+    rides as `_network_request_stub`, and the first always rides whole. `budgeted=False`
+    is `GET /chat/network-requests`, where a stubbed frame sends the client, so it is
+    neither budgeted nor held to the stream's short busy timeout.
+    """
+    from istota import db  # noqa: PLC0415
+    from istota.rooms import egress  # noqa: PLC0415
+
+    with db.get_db(
+        _config.db_path,
+        busy_timeout_ms=_ROOM_STREAM_BUSY_TIMEOUT_MS if budgeted else None,
+    ) as conn:
+        items = egress.declared_requests_by_task(
+            conn, username,
+            ceiling=_config.security.scheduled_job_max_unapproved,
+            user_tz=_config.resolve_user_timezone(username),
+        )
+    if not budgeted:
+        return items
+    out: list[dict] = []
+    spent = 0
+    for item in items:
+        if spent >= _NETWORK_REQUESTS_FRAME_MAX_BYTES:
+            out.append(_network_request_stub(item))
+            continue
+        spent += len(json.dumps(item))
+        out.append(item)
+    return out
+
+
 def _notifications_snapshot(username: str) -> dict[str, int]:
     """`{"open": N, "actionable": M}` for the room stream's own frame.
 
@@ -6048,6 +6109,16 @@ async def chat_room_events(
     except Exception:  # noqa: BLE001 — drafts must not fail the event snapshot
         logger.warning("chat events: drafts unavailable", exc_info=True)
         batch["drafts_unavailable"] = True
+    # A job's declared network requests, on the drafts rule: always present, and a
+    # failed read is `network_requests_unavailable`, never an absent or empty claim.
+    batch["network_requests"] = []
+    try:
+        batch["network_requests"] = await asyncio.to_thread(
+            _network_requests_snapshot, username,
+        )
+    except Exception:  # noqa: BLE001 — must not fail the event snapshot
+        logger.warning("chat events: network requests unavailable", exc_info=True)
+        batch["network_requests_unavailable"] = True
     return batch
 
 
@@ -6101,6 +6172,7 @@ async def chat_room_stream(
         # is pushed, which is what covers one held between the client's own
         # `GET /chat/drafts` and this stream opening.
         drafts: list[dict] = []
+        network_requests: list[dict] = []
         # Seeded at zero for the same reason, and with one extra: a user who
         # already has open rows when the connection opens differs from this and
         # gets a frame immediately, instead of waiting up to thirty seconds for
@@ -6195,6 +6267,21 @@ async def chat_room_stream(
                         drafts = held
                         yield ("event: drafts\n"
                                f"data: {json.dumps({'drafts': held})}\n\n")
+                        last_frame = time.monotonic()
+
+                    if not await _stream_authorized(request):
+                        return
+                    try:
+                        asked = await asyncio.to_thread(
+                            _network_requests_snapshot, username,
+                        )
+                    except Exception:  # noqa: BLE001 — best-effort, like drafts
+                        asked = None
+                    if asked is not None and asked != network_requests:
+                        # No `id:` and the whole set, as the drafts frame above.
+                        network_requests = asked
+                        yield ("event: network_requests\n"
+                               f"data: {json.dumps({'network_requests': asked})}\n\n")
                         last_frame = time.monotonic()
 
                     # Added *beside* the drafts frame, not in place of it. The
@@ -14989,6 +15076,16 @@ async def chat_pending_drafts(user: dict = Depends(_require_api_auth)):
     """Outbound mail the approval gate is holding for the caller."""
     items = await asyncio.to_thread(_chat_pending_drafts, user["username"])
     return {"drafts": items}
+
+
+@api_router.get("/chat/network-requests")
+async def chat_network_requests(user: dict = Depends(_require_api_auth)):
+    """A job's declared network requests under the web task that filed them, whole:
+    the card's refresh after a decision, and where a stubbed frame item is read."""
+    items = await asyncio.to_thread(
+        _network_requests_snapshot, user["username"], budgeted=False,
+    )
+    return JSONResponse({"network_requests": items}, headers=_NO_STORE)
 
 
 @api_router.post("/chat/drafts/{draft_id}/approve")
