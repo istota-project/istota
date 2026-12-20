@@ -1455,7 +1455,7 @@ wheels = [
 
 [[package]]
 name = "istota"
-version = "0.56.2"
+version = "0.56.3"
 source = { editable = "." }
 dependencies = [
     { name = "babel" },

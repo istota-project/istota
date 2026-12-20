@@ -2706,7 +2706,7 @@ function mockUsageTotals(o: {
 
 const mockAdminStats = {
   system: {
-    version: '0.56.2',
+    version: '0.56.3',
     uptime_seconds: 345600,
     db_size_bytes: 119447552,
     python_version: '3.12.3',
