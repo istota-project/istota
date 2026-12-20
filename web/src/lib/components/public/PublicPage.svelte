@@ -157,6 +157,9 @@
     align-items: center;
     gap: var(--space-4);
     box-sizing: border-box;
+    /* The body is a column flex box as tall as the window; a stage allowed to
+       shrink stops at that height and a taller card runs over its padding. */
+    flex-shrink: 0;
     min-height: 100dvh;
     padding: max(var(--space-6), var(--safe-top)) max(var(--space-4), var(--safe-right))
       max(var(--space-6), var(--safe-bottom)) max(var(--space-4), var(--safe-left));
@@ -182,9 +185,12 @@
   .public-card {
     margin-top: auto;
   }
+  /* The empty spacer would add the stage's gap below the last child, so the
+     bottom edge would sit a gap further from the card than the top. */
   .public-stage::after {
     content: '';
     margin-top: auto;
+    margin-bottom: calc(-1 * var(--space-4));
   }
 
   .public-card {
