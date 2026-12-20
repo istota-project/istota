@@ -12,6 +12,8 @@ export { default as WalletCardsCard } from './WalletCardsCard.svelte';
 export { default as WalletPolicyCard } from './WalletPolicyCard.svelte';
 export { default as WalletPurchasesCard } from './WalletPurchasesCard.svelte';
 export { default as NetworkAccessCard } from './NetworkAccessCard.svelte';
+export { default as DeclaredRequests } from './DeclaredRequests.svelte';
+export { default as JobText } from './JobText.svelte';
 export { default as DeliveryFields } from './DeliveryFields.svelte';
 export { default as JobForm, type JobSaved } from './JobForm.svelte';
 export { default as CardFormModal } from './CardFormModal.svelte';

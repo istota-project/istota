@@ -3,7 +3,6 @@
     addNetworkGrant,
     approveNetworkJobMail,
     AuthError,
-    decideNetworkDeclared,
     dismissNetworkRefusal,
     removeNetworkGrant,
     setNetworkJobAccess,
@@ -11,7 +10,13 @@
   } from '$lib/api';
   import DiffBlock from '$lib/admin/config/DiffBlock.svelte';
   import { policyLabel } from '$lib/mail/outboundPolicy';
-  import { accessBadge } from '$lib/settings/jobState';
+  import {
+    ACCESS_NAME,
+    ACCESS_REQUESTS,
+    UNBOUNDED_SKILLS,
+    accessBadge,
+    skillOf,
+  } from '$lib/settings/jobState';
   import { getCurrentUser } from '$lib/userContext';
   import {
     Alert,
@@ -27,6 +32,11 @@
   } from '@minot/ui';
   import { notifyError } from '@minot/ui/stores/notices';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
+  import DeclaredRequests from './DeclaredRequests.svelte';
+  import GrantSkillDialog from './GrantSkillDialog.svelte';
+  import HiddenCharactersNotice from './HiddenCharactersNotice.svelte';
+  import JobAccessDialog from './JobAccessDialog.svelte';
+  import JobText from './JobText.svelte';
 
   let {
     title,
@@ -51,10 +61,6 @@
 
   const identity = getCurrentUser();
 
-  // Each of these reaches past anything a host list bounds: the browser and the
-  // devbox send wherever a page or a command says.
-  const UNBOUNDED_SKILLS = new Set(['browse', 'devbox']);
-  const ACCESS_REQUESTS = new Set(['open', 'public']);
   const JOB_REQUESTS = new Set([...ACCESS_REQUESTS, 'mail']);
   type Access = 'limited' | 'public' | 'open';
   const ACCESS_OPTIONS = [
@@ -63,11 +69,6 @@
     { value: 'open', label: 'Full access' },
   ];
   const ACCESS_RANK: Record<string, number> = { limited: 0, public: 1, open: 2 };
-  const ACCESS_NAME: Record<string, string> = {
-    public: 'Public access',
-    open: 'Full access',
-    mail: 'Sending mail under your setting',
-  };
   const FIELD_LABEL: Record<string, string> = {
     prompt: 'Prompt',
     command: 'Command',
@@ -82,19 +83,9 @@
 
   const job = $derived(subject.job);
   const stateBadge = $derived(accessBadge(subject));
-  // What the job's CRON.md asks for is apart from what a run was refused, where a page
-  // may have chosen the name: only the first can be approved all at once. A row from an
-  // older backend has no origin and reads as refused.
+  // DeclaredRequests shows what the job's CRON.md asks for; this card keeps what a run was
+  // refused. A row from an older backend has no origin and reads as refused.
   const isDeclared = (row: { origin?: string }) => row.origin === 'declared';
-  const declared = $derived(
-    subject.refused.filter((row) => isDeclared(row) && row.entry !== 'mail'),
-  );
-  const declaredAccess = $derived(declared.find((row) => ACCESS_REQUESTS.has(row.entry)) ?? null);
-  const declaredUnbounded = $derived(
-    declared
-      .map((row) => skillOf(row.entry))
-      .filter((name): name is string => name !== null && UNBOUNDED_SKILLS.has(name)),
-  );
   const hostRefusals = $derived(
     subject.refused.filter((row) => !JOB_REQUESTS.has(row.entry) && !isDeclared(row)),
   );
@@ -121,11 +112,7 @@
 
   const grantSkill = createConfirm<string>();
   const approveMail = createConfirm<true>();
-  const approveAll = createConfirm<true>();
   const approve = createConfirm<Exclude<Access, 'limited'>>();
-  const needsApproval = $derived(
-    Boolean(approve.target && job && job.needs_approval[approve.target]),
-  );
 
   function failed(e: unknown) {
     if (e instanceof AuthError) identity.expireSession();
@@ -143,10 +130,6 @@
     } finally {
       busy = false;
     }
-  }
-
-  function skillOf(entry: string): string | null {
-    return entry.startsWith('skill:') ? entry.slice('skill:'.length) : null;
   }
 
   function add(entry: string) {
@@ -175,13 +158,6 @@
     } finally {
       busy = false;
     }
-  }
-
-  async function confirmSkill() {
-    const skill = grantSkill.target;
-    if (!skill) return;
-    await addNetworkGrant(subject.subject, `skill:${skill}`);
-    await onChanged();
   }
 
   function choose(next: Access) {
@@ -229,88 +205,7 @@
     if (entry === 'mail') return false;
     return Boolean(nextRunAt) && !job?.waiting && ACCESS_RANK[access] < ACCESS_RANK[entry];
   }
-
-  function entryLabel(entry: string): string {
-    return ACCESS_NAME[entry] ?? entry;
-  }
-
-  function approveDeclared(entry: string) {
-    if (ACCESS_REQUESTS.has(entry)) choose(entry as Access);
-    else add(entry);
-  }
-
-  async function confirmApproveAll() {
-    const entries = declared.map((row) => row.entry);
-    try {
-      await decideNetworkDeclared(subject.subject, 'approve', entries, job?.digest ?? '');
-    } catch (e) {
-      // The set or the text may have moved. Show what the job asks for now.
-      await onChanged();
-      throw e;
-    }
-    await onChanged();
-  }
-
-  function denyAll() {
-    const entries = declared.map((row) => row.entry);
-    void run(() => decideNetworkDeclared(subject.subject, 'deny', entries, ''));
-  }
-
-  async function confirmAccess() {
-    const kind = approve.target;
-    if (!kind || !job) return;
-    try {
-      await setNetworkJobAccess(subject.subject, kind, job.digest);
-    } catch (e) {
-      // The text may have moved. Show what it says now under the refusal.
-      await onChanged();
-      throw e;
-    }
-    await onChanged();
-  }
 </script>
-
-{#snippet hiddenCharacters(diffOnly: boolean)}
-  {#if job?.hidden_characters}
-    <Alert appearance="inline" variant="warn">
-      This text holds characters a browser does not draw. Where it is shown here they are spelled
-      out as <code>{'\\u{…}'}</code>, and the job reads them as part of its text.
-      {#if diffOnly}The changes above may not include them: choose the access below to read the
-        whole text.{/if}
-    </Alert>
-  {/if}
-{/snippet}
-
-{#snippet jobText()}
-  {#if job}
-    {@render hiddenCharacters(false)}
-    {#if job.precheck}
-      <p>Runs this first, and runs the prompt only when it finds something:</p>
-      <pre class="job-text">{job.precheck}</pre>
-    {/if}
-    {#if job.prompt}<pre class="job-text">{job.prompt}</pre>{/if}
-    {#if job.command}<pre class="job-text">{job.command}</pre>{/if}
-    {#if job.skill}<pre class="job-text">{job.skill} {job.skill_args}</pre>{/if}
-    {#if job.publish_shared_kv}
-      <p>
-        Publishes its answer to shared content other users' briefings can read, as <code
-          >{job.publish_shared_kv}</code
-        >{job.publish_shared_kv_trusted ? ', marked trusted' : ''}.
-      </p>
-    {/if}
-    {#if job.send_mail === 'policy'}
-      <p>Asks that its mail follow your Sending mail setting while it runs limited.</p>
-    {/if}
-    {#if job.mail_posture_effective === 'correspondent'}
-      <p>
-        Answers mail as a correspondent: no memory, files or notes; only the message that triggered
-        it.
-      </p>
-    {:else if job.mail_posture === 'owner' && job.mail_posture_default === 'correspondent'}
-      <p>Answers mail with your full context loaded, including your memory and files.</p>
-    {/if}
-  {/if}
-{/snippet}
 
 <Card {title}>
   {#snippet status()}
@@ -343,7 +238,7 @@
   {/if}
 
   {#if job && showJobText}
-    <Disclosure summary="Job text">{@render jobText()}</Disclosure>
+    <Disclosure summary="Job text"><JobText {job} /></Disclosure>
   {/if}
 
   {#if job?.waiting}
@@ -390,7 +285,7 @@
         {/each}
         {#if job?.settable}
           <!-- The diff shows changed lines only, and this approves the whole text. -->
-          {@render hiddenCharacters(true)}
+          <HiddenCharactersNotice hidden={job.hidden_characters} diffOnly />
           <div>
             <Button size="sm" disabled={busy} onclick={() => approveRequest(row.entry, job.digest)}
               >Approve this text for {ACCESS_NAME[row.entry].toLowerCase()}</Button
@@ -481,48 +376,7 @@
     </div>
   {/if}
 
-  {#if declared.length > 0}
-    <div class="section-head">
-      <h3>Declared by this job</h3>
-      {#if declared.length > 1}
-        <span class="hstack">
-          <Button size="sm" disabled={busy} onclick={() => approveAll.ask(true)}>Approve all</Button
-          >
-          <Button size="sm" variant="secondary" disabled={busy} onclick={denyAll}>Deny all</Button>
-        </span>
-      {/if}
-    </div>
-    <p class="caption">
-      Its entry in CRON.md asks for these, and it runs without them until you decide. Approve what
-      you expect it to need.
-    </p>
-    <ul class="divided-list">
-      {#each declared as row (row.entry)}
-        <li class="entry-row">
-          <span class="entry-name" class:mono={!ACCESS_REQUESTS.has(row.entry)}
-            >{entryLabel(row.entry)}</span
-          >
-          <span class="hstack">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy}
-              ariaLabel="Approve {entryLabel(row.entry)}"
-              onclick={() => approveDeclared(row.entry)}>Approve</Button
-            >
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy}
-              ariaLabel="Deny {entryLabel(row.entry)}"
-              onclick={() => run(() => dismissNetworkRefusal(subject.subject, row.entry))}
-              >Deny</Button
-            >
-          </span>
-        </li>
-      {/each}
-    </ul>
-  {/if}
+  <DeclaredRequests {subject} {onChanged} bind:busy />
 
   {#if hostRefusals.length > 0}
     <h3>Refused while running</h3>
@@ -619,16 +473,7 @@
   {/if}
 </Card>
 
-<ConfirmDialog
-  bind:open={grantSkill.open}
-  title="Grant {grantSkill.target ?? 'this skill'}"
-  message="This grant is unbounded. With {grantSkill.target ??
-    'this skill'}, it can send what it holds to any host a page or a command names, and no host list applies."
-  confirmLabel="Grant"
-  busyLabel="Granting…"
-  confirmVariant="danger"
-  onConfirm={confirmSkill}
-/>
+<GrantSkillDialog request={grantSkill} subject={subject.subject} {onChanged} />
 
 <ConfirmDialog
   bind:open={approveMail.open}
@@ -645,97 +490,14 @@
         Mail it writes to anyone the setting does not hold goes out without asking.
       </p>
       <p>You are approving this exact text. Editing it drops the approval.</p>
-      {@render jobText()}
+      {#if job}<JobText {job} />{/if}
     </div>
   {/snippet}
 </ConfirmDialog>
 
-<ConfirmDialog
-  bind:open={approveAll.open}
-  title="Approve everything this job declared"
-  confirmLabel="Approve all"
-  busyLabel="Saving…"
-  confirmVariant={declaredAccess || declaredUnbounded.length > 0 ? 'danger' : 'primary'}
-  onConfirm={confirmApproveAll}
->
-  {#snippet body()}
-    <div class="vstack">
-      <p>This job may then use each of these:</p>
-      <ul class="approve-list">
-        {#each declared as row (row.entry)}
-          <li class:mono={!ACCESS_REQUESTS.has(row.entry)}>{entryLabel(row.entry)}</li>
-        {/each}
-      </ul>
-      {#if declaredUnbounded.length > 0}
-        <p>
-          With {declaredUnbounded.join(' and ')}, it can send what it holds to any host a page or a
-          command names, and no host list applies.
-        </p>
-      {/if}
-      {#if declaredAccess?.entry === 'public'}
-        <p>
-          With public access it runs with open web and nothing private: no memory, no files, no
-          credentials and no room notes.
-        </p>
-      {:else if declaredAccess}
-        <p>
-          Full access is unbounded. This text runs with your browser profile and every skill, and
-          can send what it reads to any public host.
-        </p>
-      {/if}
-      {#if declaredAccess}
-        <p>You are approving this exact text. Editing it drops the approval.</p>
-        {@render jobText()}
-      {/if}
-    </div>
-  {/snippet}
-</ConfirmDialog>
-
-<ConfirmDialog
-  bind:open={approve.open}
-  title={approve.target === 'public' ? 'Give this job public access' : 'Give this job full access'}
-  confirmLabel={needsApproval ? 'Approve' : 'Change access'}
-  busyLabel="Saving…"
-  confirmVariant="danger"
-  onConfirm={confirmAccess}
->
-  {#snippet body()}
-    <div class="vstack">
-      {#if approve.target === 'public'}
-        <p>
-          This text runs with open web and nothing private: no memory, no files, no credentials and
-          no room notes. A job that relies on any of those will stop working.
-        </p>
-      {:else}
-        <p>
-          Full access is unbounded. This text runs with your browser profile and every skill, and
-          can send what it reads to any public host.
-        </p>
-      {/if}
-      {#if needsApproval}
-        <p>You are approving this exact text. Editing it drops the approval.</p>
-      {:else}
-        <p>Your operator lets this run without approval, so its text is not reviewed.</p>
-      {/if}
-      {@render jobText()}
-    </div>
-  {/snippet}
-</ConfirmDialog>
+<JobAccessDialog request={approve} subject={subject.subject} {job} {onChanged} />
 
 <style>
-  .section-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-  }
-
-  .approve-list {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-
   .entry-row {
     display: flex;
     align-items: center;
@@ -754,14 +516,5 @@
   .entry-name {
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-
-  .job-text {
-    margin: 0;
-    max-height: 16rem;
-    overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-size: var(--text-sm);
   }
 </style>
