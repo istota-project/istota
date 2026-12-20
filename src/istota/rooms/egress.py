@@ -17,8 +17,8 @@ port other than 443, so it takes effect only where the operator has already allo
 that endpoint (`operator_endpoints`). The owner's grant narrows that decision to one
 job, and text a model wrote cannot name a LAN target into existence.
 
-No `istota.db` import: `db._migrate_egress_seed_open` calls in here, and the module
-sits below it.
+No `istota.db` import at load: `db._migrate_egress_seed_open` calls in here, and the
+module sits below it. The chat card's read takes `db.is_private_room_of` at call time.
 """
 
 from __future__ import annotations
@@ -68,7 +68,8 @@ SEND_MAIL_VALUES = (SEND_MAIL_HELD, SEND_MAIL_POLICY)
 #: approvals name; otherwise it adds its name too, so two of them cannot trade text.
 _LATER_DIGEST_COLUMNS = frozenset({"send_mail", "precheck", "mail_posture"})
 _JOB_ROW_COLUMNS = (
-    "name, reach, once, egress_request, enabled, auto_disabled_at, " + ", ".join(DIGEST_COLUMNS)
+    "id, name, cron_expression, timezone, reach, once, egress_request, enabled, "
+    "auto_disabled_at, " + ", ".join(DIGEST_COLUMNS)
 )
 JOB_RUNNING = "running"
 JOB_DISABLED = "disabled"
@@ -1146,6 +1147,85 @@ def open_declared(conn: sqlite3.Connection, user_id: str, subject: str) -> list[
         and item["entry"] != MAIL_REQUEST
         and request_origin(item["entry"], item["origin"], row) == ORIGIN_DECLARED
     )
+
+
+#: Whose tasks a declared request's card may go under: a web chat reply (#1336).
+_CARD_SOURCE_TYPES = ("web",)
+
+
+def declared_requests_by_task(
+    conn: sqlite3.Connection, user_id: str, *, ceiling: str, user_tz: str,
+) -> list[dict]:
+    """Each job's open declared requests, under the web task whose CRON.md text the
+    sync filed them from (#1336). Read only.
+
+    The join is `egress_refused.file_digest` = `tasks.cron_md_digest`, made here at read
+    so it holds whichever of the sync and the task wrote first. A digest goes to the
+    latest task holding it, and only while that task's room is its owner's private room
+    now. A subject comes back only while `open_declared` is not empty, the set Approve
+    all must match, and only under a digest one of whose rows is in it. `mail` has its
+    own approval and joins nothing. One item per (task, subject), in that order.
+    """
+    # It imports this module at load, so it cannot be imported above.
+    from istota import cron_loader
+
+    rows = conn.execute(
+        "SELECT subject, entry, file_digest FROM egress_refused "
+        "WHERE user_id = ? AND dismissed = 0 AND file_digest IS NOT NULL AND entry != ?",
+        (user_id, MAIL_REQUEST),
+    ).fetchall()
+    entries_by_subject: dict[str, dict[str, set[str]]] = {}
+    for row in rows:
+        by_digest = entries_by_subject.setdefault(row["subject"], {})
+        by_digest.setdefault(row["file_digest"], set()).add(row["entry"])
+
+    items = []
+    for subject, by_digest in entries_by_subject.items():
+        job = job_row_by_subject(conn, user_id, subject)
+        if job is None:
+            continue
+        waiting = set(open_declared(conn, user_id, subject))
+        if not waiting:
+            continue
+        task_ids = set()
+        for digest, entries in by_digest.items():
+            if not entries & waiting:
+                continue
+            task = _card_task(conn, user_id, digest)
+            if task is None or task["id"] in task_ids:
+                continue
+            task_ids.add(task["id"])
+            items.append({
+                "task_id": task["id"],
+                "room_token": task["conversation_token"],
+                "subject": subject,
+                "name": job["name"],
+                "job_id": job["id"],
+                "cron": job["cron_expression"],
+                "next_run_at": cron_loader.job_next_run(
+                    job["cron_expression"], job["timezone"], job_run_state(job), user_tz,
+                ),
+                "network": describe_subject(conn, user_id, subject, ceiling=ceiling),
+            })
+    items.sort(key=lambda item: (item["task_id"], item["subject"]))
+    return items
+
+
+def _card_task(conn: sqlite3.Connection, user_id: str, digest: str) -> sqlite3.Row | None:
+    """The latest of this user's card-bearing tasks that left `digest`, while its room
+    is still theirs alone: a room that gained a member, or was archived, shows nothing."""
+    from istota import db
+
+    placeholders = ", ".join("?" for _ in _CARD_SOURCE_TYPES)
+    task = conn.execute(
+        "SELECT id, conversation_token FROM tasks "
+        f"WHERE user_id = ? AND cron_md_digest = ? AND source_type IN ({placeholders}) "
+        "ORDER BY id DESC LIMIT 1",
+        (user_id, digest, *_CARD_SOURCE_TYPES),
+    ).fetchone()
+    if task is None or not db.is_private_room_of(conn, task["conversation_token"], user_id):
+        return None
+    return task
 
 
 def decide_declared(

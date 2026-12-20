@@ -2160,6 +2160,23 @@ def next_fire(cron: str, timezone_name: str) -> str | None:
     return fire.astimezone(zone).isoformat()
 
 
+def job_next_run(
+    cron_expression: str, stored_timezone: str | None, run_state: str, user_timezone: str,
+) -> str | None:
+    """When a stored job row next fires, or None if the scheduler is not firing it.
+
+    The scheduler reads the row, so the next run pairs the row's cron with the row's
+    zone; a save the sync has not reached yet is not mixed into it. The jobs page and
+    the chat card both show this.
+    """
+    if run_state != egress.JOB_RUNNING:
+        return None
+    if stored_timezone is not None and not is_valid_timezone(stored_timezone):
+        # The scheduler skips a job whose own zone does not load; `next_fire` would read it as UTC.
+        return None
+    return next_fire(cron_expression, job_timezone_name(stored_timezone, user_timezone))
+
+
 def _sync_job_approvals(
     conn, user_id: str, fj: "CronJob", existing, file_values: dict[str, object],
     ceiling: str = "limited", *, file_digest: str | None = None,

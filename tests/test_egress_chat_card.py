@@ -13,7 +13,7 @@ import hashlib
 
 import pytest
 
-from istota import db
+from istota import cron_loader, db
 from istota.config import Config, UserConfig
 from istota.cron_loader import CronJob, content_digest, sync_cron_jobs_to_db
 from istota.rooms import egress
@@ -191,3 +191,213 @@ class TestMigration:
             task = c.execute("SELECT cron_md_digest FROM tasks WHERE id = ?", (task_id,)).fetchone()
             assert task["cron_md_digest"] is None
             assert _digests(c) == {HOST: None}
+
+
+def _private_room(conn, user=USER):
+    return db.create_web_chat_room(conn, user, "general").token
+
+
+def _shared_room(conn):
+    token = db.create_web_chat_room(conn, USER, "Family").token
+    db.add_web_room_member(conn, token, "bob")
+    return token
+
+
+def _incognito_room(conn):
+    return db.create_web_chat_room(conn, USER, "Secret", incognito=True).token
+
+
+def _task(conn, digest, *, room=None, source_type="web", user=USER):
+    token = room if room is not None else _private_room(conn, user)
+    task_id = db.create_task(
+        conn, "add a weekly job", user, source_type=source_type, conversation_token=token,
+    )
+    db.record_task_cron_md_digest(conn, task_id, digest)
+    return task_id
+
+
+def _cards(conn, **kwargs):
+    kwargs.setdefault("ceiling", "limited")
+    kwargs.setdefault("user_tz", "UTC")
+    return egress.declared_requests_by_task(conn, USER, **kwargs)
+
+
+def _declared(item) -> list[str]:
+    return sorted(
+        entry["entry"] for entry in item["network"]["refused"]
+        if entry["origin"] == egress.ORIGIN_DECLARED
+    )
+
+
+class TestTheJoin:
+    def test_a_private_web_task_with_the_digest_gets_the_card(self, conn):
+        _sync(conn, _job(cron="0 9 * * 1", reach="full", egress=(HOST, "skill:browse")),
+              file_digest=D1)
+        token = _private_room(conn)
+        task_id = _task(conn, D1, room=token)
+        job_id = conn.execute(
+            "SELECT id FROM scheduled_jobs WHERE user_id = ? AND name = 'probe'", (USER,),
+        ).fetchone()["id"]
+
+        [item] = _cards(conn)
+
+        assert item["task_id"] == task_id
+        assert item["room_token"] == token
+        assert item["subject"] == SUBJECT
+        assert item["name"] == "probe"
+        assert item["job_id"] == job_id
+        assert item["cron"] == "0 9 * * 1"
+        assert item["next_run_at"] == cron_loader.next_fire("0 9 * * 1", "UTC")
+        assert item["network"]["subject"] == SUBJECT
+        assert item["network"]["job"]["digest"]
+        assert _declared(item) == [HOST, "open", "skill:browse"]
+
+    def test_the_next_run_follows_the_users_zone(self, conn):
+        _sync(conn, _job(cron="0 9 * * 1", egress=(HOST,)), file_digest=D1)
+        _task(conn, D1)
+        [item] = _cards(conn, user_tz="Pacific/Auckland")
+        assert item["next_run_at"] == cron_loader.next_fire("0 9 * * 1", "Pacific/Auckland")
+        assert item["next_run_at"] != cron_loader.next_fire("0 9 * * 1", "UTC")
+
+    def test_a_disabled_job_has_no_next_run(self, conn):
+        _sync(conn, _job(enabled=False, egress=(HOST,)), file_digest=D1)
+        _task(conn, D1)
+        [item] = _cards(conn)
+        assert item["next_run_at"] is None
+
+    def test_a_different_digest_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D2)
+        assert _cards(conn) == []
+
+    def test_a_shared_room_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1, room=_shared_room(conn))
+        assert _cards(conn) == []
+
+    def test_a_room_that_became_shared_loses_the_card(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        token = _private_room(conn)
+        _task(conn, D1, room=token)
+        assert len(_cards(conn)) == 1
+        db.add_web_room_member(conn, token, "bob")
+        assert _cards(conn) == []
+
+    def test_an_archived_room_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        token = _private_room(conn)
+        _task(conn, D1, room=token)
+        db.set_room_archived(conn, token, True)
+        assert _cards(conn) == []
+
+    def test_an_incognito_room_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1, room=_incognito_room(conn))
+        assert _cards(conn) == []
+
+    def test_a_non_web_task_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1, source_type="talk")
+        assert _cards(conn) == []
+
+    def test_another_users_task_with_the_same_digest_gets_nothing(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1, user="bob")
+        assert _cards(conn) == []
+
+    def test_a_runtime_refusal_joins_nothing(self, conn):
+        _sync(conn, _job(), file_digest=D1)
+        egress.record_log(conn, USER, SUBJECT, [("connect", PAGE_HOST)])
+        _task(conn, D1)
+        assert _cards(conn) == []
+
+    def test_the_latest_of_two_tasks_with_the_same_digest_gets_it(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1)
+        later = _task(conn, D1)
+        assert [item["task_id"] for item in _cards(conn)] == [later]
+
+    def test_two_jobs_from_one_text_give_two_items_under_one_task(self, conn):
+        _sync(
+            conn, _job(egress=(HOST,)), _job(name="other", egress=(OTHER,)),
+            file_digest=D1,
+        )
+        task_id = _task(conn, D1)
+        assert [(item["task_id"], item["subject"]) for item in _cards(conn)] == [
+            (task_id, "cron:other"), (task_id, SUBJECT),
+        ]
+
+
+class TestTheEmptySetDrops:
+    def test_all_approved(self, conn):
+        _sync(conn, _job(reach="full", egress=(HOST,)), file_digest=D1)
+        _task(conn, D1)
+        row = egress.job_row_by_subject(conn, USER, SUBJECT)
+        egress.decide_declared(
+            conn, USER, SUBJECT, True, ["open", HOST], egress.job_digest(row),
+            ceiling="limited", decided_via="web",
+        )
+        assert _cards(conn) == []
+
+    def test_all_denied(self, conn):
+        _sync(conn, _job(reach="full", egress=(HOST,)), file_digest=D1)
+        _task(conn, D1)
+        egress.decide_declared(
+            conn, USER, SUBJECT, False, ["open", HOST], "", ceiling="limited",
+            decided_via="web",
+        )
+        assert _cards(conn) == []
+
+    def test_covered_by_the_ceiling(self, conn):
+        _sync(conn, _job(reach="public", egress=(HOST,)), ceiling="public", file_digest=D1)
+        _task(conn, D1)
+        assert _cards(conn, ceiling="public") == []
+
+    def test_a_deleted_job(self, conn):
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        _task(conn, D1)
+        _sync(conn, file_digest=D2)
+        assert _cards(conn) == []
+
+    def test_a_row_that_is_no_longer_an_open_request_pulls_in_no_task(self, conn):
+        """A row the file does not declare reads runtime, so its digest's task gets no
+        card even while the subject has other open requests."""
+        _sync(conn, _job(egress=(HOST,)), file_digest=D1)
+        first = _task(conn, D1)
+        egress.note_refused(conn, USER, SUBJECT, OTHER, origin=egress.ORIGIN_DECLARED,
+                            file_digest=D2)
+        _task(conn, D2)
+        assert [item["task_id"] for item in _cards(conn)] == [first]
+
+
+class TestMailIsLeftOut:
+    def test_a_mail_request_alone_gets_no_card(self, conn):
+        _sync(conn, _job(send_mail="policy"), file_digest=D1)
+        assert _digests(conn) == {"mail": D1}
+        _task(conn, D1)
+        assert _cards(conn) == []
+
+    def test_a_mail_row_does_not_pull_its_task_under_a_later_host(self, conn):
+        _sync(conn, _job(send_mail="policy"), file_digest=D1)
+        _task(conn, D1)
+        _sync(conn, _job(send_mail="policy", egress=(HOST,)), file_digest=D2)
+        second = _task(conn, D2)
+        assert _digests(conn)[HOST] == D2
+        assert [item["task_id"] for item in _cards(conn)] == [second]
+
+
+class TestOrderIndependence:
+    def _shape(self, items):
+        return [(item["task_id"], item["subject"], _declared(item)) for item in items]
+
+    def test_rows_filed_first_then_the_digest_recorded(self, conn):
+        _sync(conn, _job(egress=(HOST, OTHER)), file_digest=D1)
+        assert _cards(conn) == []
+        task_id = _task(conn, D1)
+        assert self._shape(_cards(conn)) == [(task_id, SUBJECT, [OTHER, HOST])]
+
+    def test_the_digest_recorded_first_then_rows_filed(self, conn):
+        task_id = _task(conn, D1)
+        assert _cards(conn) == []
+        _sync(conn, _job(egress=(HOST, OTHER)), file_digest=D1)
+        assert self._shape(_cards(conn)) == [(task_id, SUBJECT, [OTHER, HOST])]
