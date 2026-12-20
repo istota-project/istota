@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+A scheduled job on Full access reaches the hosts its `egress` lists from the shell, git and curl again, not only through WebFetch. When the network proxy refuses a connection, a task can now see why: the host is not granted, the address is not public, or the request was plain HTTP.
+
 ### Fixed
 
-- A scheduled job on Full access reaches the hosts its `egress` lists from the shell. Full access opens WebFetch to any public host but left shell, git and curl on the default list, so the job lost the hosts it had been granted, which a limited job would have reached.
+- A scheduled job on Full access reaches the hosts its `egress` lists from the shell. Full access opened WebFetch to any public host but left shell, git and curl on the default list, so the job lost hosts a limited job would have reached.
 - The network proxy's refusal names its reason in an `X-Istota-Refused` header (`host_not_allowed`, `address_not_public` or `plain_http_not_brokered`), so a task can tell a host that is not granted from a network fault.
 
 ## [0.56.2] - 2026-12-19
