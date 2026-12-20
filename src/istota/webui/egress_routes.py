@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 
 from istota import cron_loader, db
 from istota.notifications.resolvers import egress_refused
-from istota.rooms import egress
+from istota.rooms import egress, job_approval_links
 from istota.webui.request_guards import BodyError, read_bounded_body
 from istota.webui.router_stubs import require_auth, verify_origin
 from istota.webui.settings_http import NO_STORE, not_found, refusal, request_config, usable_external_skills
@@ -58,14 +58,16 @@ async def _read_body(request: Request, fields: set[str]) -> dict | JSONResponse:
 
 
 def _write(config, user_id: str, subject: str, change) -> None:
-    """Run `change(conn)` for a subject this user owns, then close the bell row if
-    nothing is left to ask. One write transaction. A subject of nobody's, or of
-    somebody else's, raises `LookupError`, so the two read alike."""
+    """Run `change(conn)` for a subject this user owns, then spend a one-use link the
+    change left stale and close the bell row if nothing is left to ask. One write
+    transaction. A subject of nobody's, or of somebody else's, raises `LookupError`,
+    so the two read alike."""
     with db.get_db(Path(config.db_path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         if not egress.subject_exists(conn, user_id, subject):
             raise LookupError
         change(conn)
+        job_approval_links.revoke_for_subject(config, conn, user_id, subject)
         egress_refused.resolve_if_settled(conn, user_id, subject, by="web")
         conn.commit()
 

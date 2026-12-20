@@ -4463,7 +4463,7 @@ def cron_md_digest_at_start(
 
 def record_cron_md_digest(
     config: Config, task: "db.Task", before: tuple[str, str] | None,
-) -> None:
+) -> bool:
     """Task end: record CRON.md's digest when this task, and nobody else, changed it.
 
     ``before`` is `cron_md_digest_at_start`'s answer; None records nothing. A change
@@ -4471,23 +4471,25 @@ def record_cron_md_digest(
     own writers (the scheduler, Settings, the Files page, `istota apply`) stamped no
     CRON.md write since the start. Anything else records nothing, and the owner
     decides in Settings or from the bell. On a connection of its own, committed,
-    like `record_egress_refusals`. Never raises.
+    like `record_egress_refusals`. True when it recorded one. Never raises.
     """
     if before is None:
-        return
+        return False
     digest_before, started = before
     try:
         after = _cron_md_digest_for(config, task)
         if after is None or after == digest_before:
-            return
+            return False
         with db.get_db(config.db_path) as c:
             if db.config_written_since(c, task.user_id, "CRON.md", started):
-                return
+                return False
             if db.other_task_overlapped(c, task.user_id, task.id, started):
-                return
+                return False
             db.record_task_cron_md_digest(c, task.id, after)
+        return True
     except Exception as exc:  # noqa: BLE001 — provenance never decides the task
         logger.warning("cron_md_digest_failed task=%s: %s", task.id, type(exc).__name__)
+        return False
 
 
 # Defense-in-depth: instance-wide credentials that must never be returned
@@ -10637,13 +10639,17 @@ def execute_task(
         finally:
             # After the ExitStack, so the proxies have stopped writing to it.
             record_egress_refusals(config, task, _egress_log)
-            record_cron_md_digest(config, task, _cron_md_before)
+            _cron_md_recorded = record_cron_md_digest(config, task, _cron_md_before)
             # Final flush: emit any buffered streamed thinking + text before the
             # scheduler emits the terminal event. Thinking first so its rows keep
             # a lower seq than any trailing answer text. On success this precedes
             # the canonical ``result`` (which replaces the answer in the UI); on
             # an exception the finally still drains both buffers.
             stream.finish()
+            if _cron_md_recorded:
+                # The sync may have filed this task's declared requests first (#1336).
+                from .rooms import job_approval_links
+                job_approval_links.post_pending_for_user(config, task.user_id)
 
         success = brain_result.success
         result = brain_result.result_text

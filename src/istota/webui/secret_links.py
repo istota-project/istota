@@ -421,6 +421,20 @@ def turn_refusal(config, user_id: str, task_id: int) -> LinkRefused | None:
     return None
 
 
+def link_origin(config) -> str | None:
+    """The origin a daemon-issued link points at, or None when none may be issued:
+    the web UI off, or no external origin. `draft_review` and `job_approval` links."""
+    from istota.webui.origin import external_origin
+
+    if not config.web.enabled:
+        return None
+    try:
+        host, scheme = external_origin(config)
+    except ValueError:
+        return None
+    return f"{scheme}://{host}"
+
+
 def origin_refusal(config) -> LinkRefused | None:
     """Gate 6: the deployment has a web address of its own to link to."""
     from istota.webui.origin import external_origin

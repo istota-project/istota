@@ -137,6 +137,37 @@ _TEMPLATES: tuple[Template, ...] = (
         safety=True,
         protected=("!drafts send",),
     ),
+    # A scheduled job's declared network requests, posted with a one-use approval link
+    # into the private Talk room or WhatsApp chat whose task wrote the job
+    # (`rooms.job_approval_links`).
+    Template(
+        id="job_approval.notice",
+        english=('"{job}" asks for network access before it runs: {entries}. '
+                 "Review it and approve or deny it here: {link} (works once, until {until}). "
+                 "A reply here does not approve it."),
+        note=("Chat notice about a scheduled job waiting for its owner to approve its network "
+              "access. {job} is the job's name, {entries} a list of host names and access kinds, "
+              "{link} a review page, {until} a time."),
+        safety=True,
+    ),
+    Template(
+        id="job_approval.entry.open",
+        english="full access",
+        note="In that notice's list: the job asks to reach any address on the internet.",
+        safety=True,
+    ),
+    Template(
+        id="job_approval.entry.public",
+        english="public access",
+        note=("In that notice's list: the job asks to read public web pages, holding none of "
+              "its owner's data."),
+        safety=True,
+    ),
+    Template(
+        id="job_approval.entries.more",
+        english="(+{count} more)",
+        note="After that notice's list when it was cut short: how many more it asks for. {count} is a number.",
+    ),
     # The signed-out review page a held-draft link opens (`DraftReviewLink.svelte`),
     # the card it draws the draft with (`DraftCard.svelte`), the hold reason
     # (`holdReason.ts`) and the page frame (`PublicPage.svelte`). The page keeps

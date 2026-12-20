@@ -7849,6 +7849,10 @@ TRANSCRIPT_SURFACE_FILTER = (
 DRAFT_REVIEW_REFERENCE_PREFIX = "private-draft_review:"
 #: What a reply to or quote of a held mail notice reads as.
 DRAFT_REVIEW_SNAPSHOT = "the held mail notice"
+#: The delivery reference of a scheduled job's approval notice (`rooms.job_approval_links`).
+JOB_APPROVAL_REFERENCE_PREFIX = "private-job_approval:"
+#: What a reply to or quote of a job's approval notice reads as.
+JOB_APPROVAL_SNAPSHOT = "the job approval notice"
 #: The delivery reference of a secret-link row (`private_replies.enqueue_secret_link`).
 SECRET_LINK_REFERENCE_PREFIX = "private-secret_link:"
 #: What a reply to or quote of a secret-link row reads as.
@@ -7865,18 +7869,22 @@ def reply_excerpt_sql(parent: str) -> str:
             f"THEN '{SECRET_LINK_SNAPSHOT}' "
             f"WHEN {parent}.delivery_reference GLOB '{DRAFT_REVIEW_REFERENCE_PREFIX}*' "
             f"THEN '{DRAFT_REVIEW_SNAPSHOT}' "
+            f"WHEN {parent}.delivery_reference GLOB '{JOB_APPROVAL_REFERENCE_PREFIX}*' "
+            f"THEN '{JOB_APPROVAL_SNAPSHOT}' "
             f"ELSE substr({parent}.body, 1, 200) END")
 
 
 def web_shows_row_sql(alias: str) -> str:
-    """Whether web reads a `messages` row: every row but a held mail notice (#1332).
+    """Whether web reads a `messages` row: every row but a held mail notice (#1332)
+    and a job's approval notice (#1336).
 
-    The notice's one-use link is for a surface with no draft card, and web draws
-    the card under the answer or in the bell. A row web never shows must not
-    count as unread either, or read-on-view could never pass it.
+    Each notice's one-use link is for a surface with no card, and web draws the
+    card under the answer or in the bell. A row web never shows must not count
+    as unread either, or read-on-view could never pass it.
     """
     return (f"({alias}.delivery_reference IS NULL "
-            f"OR {alias}.delivery_reference NOT GLOB '{DRAFT_REVIEW_REFERENCE_PREFIX}*')")
+            f"OR ({alias}.delivery_reference NOT GLOB '{DRAFT_REVIEW_REFERENCE_PREFIX}*' "
+            f"AND {alias}.delivery_reference NOT GLOB '{JOB_APPROVAL_REFERENCE_PREFIX}*'))")
 
 
 def set_message_starred(

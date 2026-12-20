@@ -122,10 +122,10 @@ def room_label(room: db.Room | None, *, fallback: str = "a shared room") -> str:
 
 
 KINDS = ("whisper", "confirmation", "proposal", "answer_notice", "pass_on", "secret_link",
-         "assignment", "draft_review")
+         "assignment", "draft_review", "job_approval")
 #: The kinds addressed to the room they land in: the host's own text, sent with
 #: no ``re: <room>`` header.
-_SELF_ADDRESSED_KINDS = ("secret_link", "assignment", "draft_review")
+_SELF_ADDRESSED_KINDS = ("secret_link", "assignment", "draft_review", "job_approval")
 #: The kinds with no park behind them: no bell row is owed by anyone else, so
 #: one that reaches nobody becomes its own `private_note` bell row.
 _UNPARKED_KINDS = ("whisper", "pass_on")
@@ -337,6 +337,12 @@ DRAFT_REVIEW_REFERENCE_PREFIX = db.DRAFT_REVIEW_REFERENCE_PREFIX
 #: What a reply to or quote of a held mail notice reads as in the next prompt.
 DRAFT_REVIEW_SNAPSHOT = db.DRAFT_REVIEW_SNAPSHOT
 
+#: The delivery reference of a scheduled job's approval notice
+#: (`rooms.job_approval_links`), which carries a live link like a held mail notice.
+JOB_APPROVAL_REFERENCE_PREFIX = db.JOB_APPROVAL_REFERENCE_PREFIX
+#: What a reply to or quote of a job's approval notice reads as in the next prompt.
+JOB_APPROVAL_SNAPSHOT = db.JOB_APPROVAL_SNAPSHOT
+
 
 #: The delivery reference of an assignment notice posted to its home room.
 ASSIGNMENT_NOTICE_REFERENCE_PREFIX = "private-assignment:"
@@ -356,14 +362,21 @@ def is_draft_review_reference(reference: object) -> bool:
     return isinstance(reference, str) and reference.startswith(DRAFT_REVIEW_REFERENCE_PREFIX)
 
 
+def is_job_approval_reference(reference: object) -> bool:
+    """Whether a `messages.delivery_reference` (or Talk `referenceId`) names a job's approval notice."""
+    return isinstance(reference, str) and reference.startswith(JOB_APPROVAL_REFERENCE_PREFIX)
+
+
 def reply_snapshot(body: str | None, reference: object) -> str:
     """The prompt snapshot of a quoted parent: its body capped, fixed text for
-    a secret link or a held mail notice, fenced as untrusted for an assignment
-    notice."""
+    a secret link, a held mail notice or a job's approval notice, fenced as
+    untrusted for an assignment notice."""
     if is_secret_link_reference(reference):
         return SECRET_LINK_SNAPSHOT
     if is_draft_review_reference(reference):
         return DRAFT_REVIEW_SNAPSHOT
+    if is_job_approval_reference(reference):
+        return JOB_APPROVAL_SNAPSHOT
     snapshot = (body or "")[:REPLY_SNAPSHOT_CHARS]
     if isinstance(reference, str) and reference.startswith(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):
         return frame_untrusted(snapshot, ASSIGNMENT_NOTICE_LABEL)
@@ -794,7 +807,9 @@ def deliver_private(conn, config, *, user_id: str, about_token: str, kind: str,
     when `own_room_destination` accepts it; there is no fallback room, and the
     caller owns the bell. A ``draft_review`` note's is the room the mail was
     held in, used only when `draft_review_destination` accepts it, and it never
-    reaches the bell: its body carries live links.
+    reaches the bell: its body carries live links. A ``job_approval`` note
+    (`rooms.job_approval_links`) follows the same rule for the room of the task
+    that wrote the job.
     """
     if kind not in KINDS:
         raise ValueError(f"unknown private reply kind: {kind!r}")
@@ -806,7 +821,7 @@ def deliver_private(conn, config, *, user_id: str, about_token: str, kind: str,
             dest = _secret_link_destination(conn, config, user_id, about)
         elif dest is None and kind == "assignment":
             dest = own_room_destination(conn, about, user_id)
-        elif dest is None and kind == "draft_review":
+        elif dest is None and kind in ("draft_review", "job_approval"):
             dest = draft_review_destination(conn, about, user_id)
         elif dest is None:
             dest = private_room_for(conn, config, user_id, about)
