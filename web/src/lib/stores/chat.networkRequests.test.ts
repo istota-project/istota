@@ -94,6 +94,25 @@ function installFakeEventSource() {
   return ref;
 }
 
+describe('chat store — what this tab decided (review of #1336)', () => {
+  it('merges decisions for one job under its task', async () => {
+    const session = await freshSession();
+    session.recordNetworkRequestDecision(item(), 'approved', ['github.com']);
+    session.recordNetworkRequestDecision(item(), 'denied', ['pypi.org']);
+    session.recordNetworkRequestDecision(item(), 'approved', ['github.com']);
+    const settled = get(session.settledNetworkRequests);
+    expect(settled).toHaveLength(1);
+    expect(settled[0]).toMatchObject({
+      task_id: 7,
+      subject: 'cron:release-watch',
+      name: 'release-watch',
+      job_id: 34,
+      approved: ['github.com'],
+      denied: ['pypi.org'],
+    });
+  });
+});
+
 describe('chat store — declared network requests', () => {
   beforeEach(() => {
     vi.useFakeTimers();

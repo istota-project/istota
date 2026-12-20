@@ -18,7 +18,7 @@
   import { renderMarkdown } from '$lib/markdown';
   import { findPlainMentions, type MentionTarget } from '$lib/mentions';
   import type { ChatMessage } from '$lib/stores/chat';
-  import type { MailDiscuss, NetworkRequest, OutboundDraft } from '$lib/api';
+  import type { MailDiscuss, NetworkRequest, OutboundDraft, SettledNetworkRequest } from '$lib/api';
   import {
     hasPriorProgress,
     isRetryableTurn,
@@ -33,6 +33,7 @@
   import DraftCard from './DraftCard.svelte';
   import MailCard from './MailCard.svelte';
   import NetworkRequestCard from './NetworkRequestCard.svelte';
+  import NetworkRequestSettled from './NetworkRequestSettled.svelte';
   import LocationShareCard from './LocationShareCard.svelte';
   import { receivedCard, sentCard } from './mailCard';
   import SearchResults from './SearchResults.svelte';
@@ -68,7 +69,9 @@
     drafts = [],
     draftActions,
     networkRequests = [],
+    settledNetworkRequests = [],
     onNetworkRequestsChanged,
+    onNetworkRequestDecided,
     externalDisplay = 'collapsed',
     aggregate = false,
     unreadMarks = false,
@@ -165,7 +168,14 @@
     // on (#1336). The page places them; the handler reads the set again after a
     // decision, and without it no card renders.
     networkRequests?: NetworkRequest[];
+    /** Jobs this tab decided from a card, after the card left. */
+    settledNetworkRequests?: SettledNetworkRequest[];
     onNetworkRequestsChanged?: () => void | Promise<void>;
+    onNetworkRequestDecided?: (
+      request: NetworkRequest,
+      decision: 'approved' | 'denied',
+      entries: string[],
+    ) => void;
     // How much of a turn that arrived from outside the room this reader wants
     // inline. Applies to the body only — the header row and the origin marker
     // render at every setting, because a transcript holding a bot answer with
@@ -1275,7 +1285,14 @@
 
       {#if onNetworkRequestsChanged}
         {#each networkRequests as request (request.subject)}
-          <NetworkRequestCard {request} onChanged={onNetworkRequestsChanged} />
+          <NetworkRequestCard
+            {request}
+            onChanged={onNetworkRequestsChanged}
+            onDecided={(decision, entries) => onNetworkRequestDecided?.(request, decision, entries)}
+          />
+        {/each}
+        {#each settledNetworkRequests as settled (settled.subject)}
+          <NetworkRequestSettled {settled} />
         {/each}
       {/if}
 

@@ -9,12 +9,15 @@
     subject,
     job,
     onChanged,
+    onGranted,
   }: {
     /** Asked with the access to give; the dialog is open while it holds one. */
     request: Confirm<'public' | 'open'>;
     subject: string;
     job: NetworkJob | null;
     onChanged: () => void | Promise<void>;
+    /** The access was set, called before the refresh. */
+    onGranted?: (access: 'public' | 'open') => void;
   } = $props();
 
   const needsApproval = $derived(
@@ -31,6 +34,7 @@
       await onChanged();
       throw e;
     }
+    onGranted?.(kind);
     await onChanged();
   }
 </script>

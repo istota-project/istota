@@ -6,11 +6,13 @@
     subject,
     heading,
     onChanged = () => {},
+    onDecided,
     expireSession = () => {},
   }: {
     subject: NetworkSubject;
     heading?: string;
     onChanged?: () => void;
+    onDecided?: (decision: 'approved' | 'denied', entries: string[]) => void;
     expireSession?: () => void;
   } = $props();
   setCurrentUser({
@@ -21,4 +23,4 @@
   });
 </script>
 
-<DeclaredRequests {subject} {heading} {onChanged} />
+<DeclaredRequests {subject} {heading} {onChanged} {onDecided} />

@@ -95,6 +95,7 @@
     sendReturned,
     outboundDrafts,
     networkRequests,
+    settledNetworkRequests,
     externalTurnDisplay,
     readOnView,
   } = session;
@@ -251,6 +252,15 @@
   function networkRequestsForRow(message: { role: string; taskId?: number | null }) {
     if (readOnlyThread || message.role !== 'assistant' || message.taskId == null) return [];
     return networkRequestsByTask.get(message.taskId) ?? [];
+  }
+  // A job decided from its card here, once the card has left the set.
+  function settledNetworkRequestsForRow(message: { role: string; taskId?: number | null }) {
+    if (inViewMode || readOnlyThread || message.role !== 'assistant' || message.taskId == null)
+      return [];
+    const live = new Set((networkRequestsByTask.get(message.taskId) ?? []).map((r) => r.subject));
+    return $settledNetworkRequests.filter(
+      (item) => item.task_id === message.taskId && !live.has(item.subject),
+    );
   }
 
   const draftActions = {
@@ -1856,7 +1866,11 @@
                 drafts={draftsForRow(message)}
                 draftActions={inViewMode ? undefined : draftActions}
                 networkRequests={networkRequestsForRow(message)}
+                settledNetworkRequests={settledNetworkRequestsForRow(message)}
                 onNetworkRequestsChanged={inViewMode ? undefined : session.refreshNetworkRequests}
+                onNetworkRequestDecided={inViewMode
+                  ? undefined
+                  : session.recordNetworkRequestDecision}
                 externalDisplay={$externalTurnDisplay}
                 aggregate={inViewMode}
                 unreadMarks={inViewMode && $readOnView}

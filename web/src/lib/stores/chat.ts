@@ -38,6 +38,7 @@ import {
   type OutboundDraft,
   listNetworkRequests,
   type NetworkRequest,
+  type SettledNetworkRequest,
   markAllRoomsRead,
   markMessagesSeen,
   markRoomRead,
@@ -464,6 +465,12 @@ export interface ChatSession {
   // web task that wrote the job (#1336). User-scoped like the drafts, and placed
   // by `task_id`. Decisions go through the Settings routes; this only reads.
   networkRequests: Writable<NetworkRequest[]>;
+  settledNetworkRequests: Writable<SettledNetworkRequest[]>;
+  recordNetworkRequestDecision: (
+    request: NetworkRequest,
+    decision: 'approved' | 'denied',
+    entries: string[],
+  ) => void;
   refreshNetworkRequests: () => Promise<void>;
   applyNetworkRequestsSnapshot: (
     items: NetworkRequest[] | undefined,
@@ -2137,6 +2144,32 @@ function createSession(): ChatSession {
 
   const networkRequests = writable<NetworkRequest[]>([]);
   let networkRequestsInFlight: Promise<void> | null = null;
+  // What this tab decided from a card, so the reply can say so once the card has gone.
+  // Kept for the page's life only: the server's record is Settings.
+  const settledNetworkRequests = writable<SettledNetworkRequest[]>([]);
+
+  function recordNetworkRequestDecision(
+    request: NetworkRequest,
+    decision: 'approved' | 'denied',
+    entries: string[],
+  ) {
+    settledNetworkRequests.update((list) => {
+      const found = list.find(
+        (item) => item.task_id === request.task_id && item.subject === request.subject,
+      );
+      const item = found ?? {
+        task_id: request.task_id,
+        subject: request.subject,
+        name: request.name,
+        job_id: request.job_id,
+        approved: [],
+        denied: [],
+      };
+      const into = decision === 'approved' ? item.approved : item.denied;
+      for (const entry of entries) if (!into.includes(entry)) into.push(entry);
+      return found ? [...list] : [...list, item];
+    });
+  }
 
   // The drafts' rules without their answered-suppression window: a card that a
   // stale snapshot puts back offers a set the route now refuses as changed.
@@ -6072,6 +6105,8 @@ function createSession(): ChatSession {
     answerDraft,
     editDraft,
     networkRequests,
+    settledNetworkRequests,
+    recordNetworkRequestDecision,
     refreshNetworkRequests,
     applyNetworkRequestsSnapshot,
     externalTurnDisplay,

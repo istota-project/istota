@@ -4,7 +4,7 @@
  * server decides which task owns a card; the page only places it.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, cleanup, waitFor } from '@testing-library/svelte';
+import { render, cleanup, screen, waitFor } from '@testing-library/svelte';
 
 vi.mock('$lib/components/chat/autocomplete/providers', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -27,6 +27,7 @@ vi.mock('$lib/stores/chat', async () => {
     sendReturned: writable({ n: 0, token: null, text: '', attachments: [] }),
     outboundDrafts: writable([]),
     networkRequests: writable([]),
+    settledNetworkRequests: writable([]),
     externalTurnDisplay: writable('full'),
     readOnView: writable(false),
     offlineTranscript: writable(false),
@@ -167,5 +168,34 @@ describe('a declared-requests card in the transcript', () => {
     renderPage();
     await waitFor(() => expect(document.querySelector('.msg')).toBeTruthy());
     expect(cards()).toHaveLength(0);
+  });
+});
+
+describe('the line a reply keeps once its card has gone (review of #1336)', () => {
+  const settled = {
+    task_id: 9,
+    subject: 'cron:release-watch',
+    name: 'release-watch',
+    job_id: 34,
+    approved: ['github.com'],
+    denied: [],
+  };
+
+  afterEach(() => session().settledNetworkRequests.set([]));
+
+  it('says what was decided, in place of the card', async () => {
+    session().networkRequests.set([]);
+    session().settledNetworkRequests.set([settled]);
+    renderPage();
+    const line = await screen.findByRole('status');
+    expect(line.textContent).toMatch(/release-watch: approved github\.com\./);
+    expect(line.closest('.msg')?.textContent).toContain('I added release-watch');
+  });
+
+  it('waits while the card is still there', async () => {
+    session().settledNetworkRequests.set([settled]);
+    renderPage();
+    await waitFor(() => expect(cards()).toHaveLength(1));
+    expect(document.querySelector('.network-request-settled')).toBeNull();
   });
 });

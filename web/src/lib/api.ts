@@ -6809,6 +6809,16 @@ export interface NetworkRequest {
 }
 
 /** The unbudgeted read behind the chat card's refresh. */
+/** A card's job decided from this tab: what was approved and denied, for the line
+ *  the reply keeps once the card has gone. Client state, never from the server. */
+export interface SettledNetworkRequest {
+  task_id: number;
+  subject: string;
+  name: string;
+  job_id: number;
+  approved: string[];
+  denied: string[];
+}
 export function listNetworkRequests(): Promise<{ network_requests: NetworkRequest[] }> {
   return apiFetch<{ network_requests: NetworkRequest[] }>('/chat/network-requests');
 }

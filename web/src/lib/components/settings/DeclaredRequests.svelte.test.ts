@@ -200,3 +200,43 @@ describe('declared requests (#1336)', () => {
     await waitFor(() => expect(expireSession).toHaveBeenCalled());
   });
 });
+
+describe('what the chat card needs from a decision (review of #1336)', () => {
+  function showDeciding(value: object, onDecided: ReturnType<typeof vi.fn>) {
+    render(Harness, {
+      props: { subject: value as never, expireSession, onChanged, onDecided },
+    });
+  }
+
+  it('says what Approve all decided, before it reads again', async () => {
+    const onDecided = vi.fn();
+    showDeciding(
+      subject({ refused: [declared('news.example.com'), declared('api.example.com')] }),
+      onDecided,
+    );
+    await fireEvent.click(await screen.findByRole('button', { name: 'Approve all' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await fireEvent.click(dialog.getByRole('button', { name: 'Approve all' }));
+    await waitFor(() =>
+      expect(onDecided).toHaveBeenCalledWith('approved', ['news.example.com', 'api.example.com']),
+    );
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('says what a lone Deny decided', async () => {
+    const onDecided = vi.fn();
+    showDeciding(subject({ refused: [declared('news.example.com')] }), onDecided);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Deny news.example.com' }));
+    await waitFor(() => expect(onDecided).toHaveBeenCalledWith('denied', ['news.example.com']));
+  });
+
+  it('reads again after a refused entry, and reports no decision', async () => {
+    const onDecided = vi.fn();
+    api.addNetworkGrant.mockRejectedValue(new Error('That address is not allowed.'));
+    showDeciding(subject({ refused: [declared('news.example.com')] }), onDecided);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Approve news.example.com' }));
+    await waitFor(() => expect(notices.notifyError).toHaveBeenCalled());
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(onDecided).not.toHaveBeenCalled();
+  });
+});

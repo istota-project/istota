@@ -23,6 +23,7 @@
     settingsHref,
     busy = $bindable(false),
     onChanged,
+    onDecided,
   }: {
     subject: NetworkSubject;
     heading?: string;
@@ -35,7 +36,11 @@
     /** Bound by a caller whose own buttons should wait while a decision is out. */
     busy?: boolean;
     onChanged: () => void | Promise<void>;
+    /** A decision landed, before the refresh: what it was and which entries. */
+    onDecided?: (decision: Decision, entries: string[]) => void;
   } = $props();
+
+  type Decision = 'approved' | 'denied';
 
   const identity = getCurrentUser();
 
@@ -62,14 +67,21 @@
     else notifyError((e as Error).message || 'That could not be saved.');
   }
 
-  async function run(work: () => Promise<unknown>) {
+  async function run(work: () => Promise<unknown>, decided?: [Decision, string[]]) {
     if (busy) return;
     busy = true;
     try {
       await work();
+      if (decided) onDecided?.(...decided);
       await onChanged();
     } catch (e) {
       failed(e);
+      // The set or the job may have moved under the button: show what holds now.
+      try {
+        await onChanged();
+      } catch (refresh) {
+        failed(refresh);
+      }
     } finally {
       busy = false;
     }
@@ -85,13 +97,14 @@
       grantSkill.ask(skill);
       return;
     }
-    void run(() => addNetworkGrant(subject.subject, entry));
+    void run(() => addNetworkGrant(subject.subject, entry), ['approved', [entry]]);
   }
 
   async function confirmApproveAll() {
     const entries = declared.map((row) => row.entry);
     try {
       await decideNetworkDeclared(subject.subject, 'approve', entries, job?.digest ?? '');
+      onDecided?.('approved', entries);
     } catch (e) {
       // The set or the text may have moved. Show what the job asks for now.
       await onChanged();
@@ -102,7 +115,10 @@
 
   function denyAll() {
     const entries = declared.map((row) => row.entry);
-    void run(() => decideNetworkDeclared(subject.subject, 'deny', entries, ''));
+    void run(
+      () => decideNetworkDeclared(subject.subject, 'deny', entries, ''),
+      ['denied', entries],
+    );
   }
 </script>
 
@@ -156,7 +172,8 @@
             variant="secondary"
             disabled={busy}
             ariaLabel="Deny {entryLabel(row.entry)}"
-            onclick={() => run(() => dismissNetworkRefusal(subject.subject, row.entry))}
+            onclick={() =>
+              run(() => dismissNetworkRefusal(subject.subject, row.entry), ['denied', [row.entry]])}
             >Deny</Button
           >
         </span>
@@ -165,9 +182,20 @@
   </ul>
 {/if}
 
-<GrantSkillDialog request={grantSkill} subject={subject.subject} {onChanged} />
+<GrantSkillDialog
+  request={grantSkill}
+  subject={subject.subject}
+  {onChanged}
+  onGranted={(skill) => onDecided?.('approved', [`skill:${skill}`])}
+/>
 
-<JobAccessDialog request={approveAccess} subject={subject.subject} {job} {onChanged} />
+<JobAccessDialog
+  request={approveAccess}
+  subject={subject.subject}
+  {job}
+  {onChanged}
+  onGranted={(access) => onDecided?.('approved', [access])}
+/>
 
 <ConfirmDialog
   bind:open={approveAll.open}

@@ -14,16 +14,29 @@
   import type { NetworkRequest } from '$lib/api';
   import { DeclaredRequests } from '$lib/components/settings';
   import { Button, Icon, Timestamp } from '@minot/ui';
+  import type { DateFormatOptions } from '@minot/ui/dateFormat';
   import { Globe } from '@lucide/svelte';
 
   let {
     request,
     onChanged,
+    onDecided,
   }: {
     request: NetworkRequest;
     /** A decision landed or was refused: read the set again. */
     onChanged: () => void | Promise<void>;
+    /** A decision landed, before the refresh: for the line the reply keeps after. */
+    onDecided?: (decision: 'approved' | 'denied', entries: string[]) => void;
   } = $props();
+
+  // The next run as the jobs list shows it, without seconds, in the reader's zone.
+  const NEXT_RUN: DateFormatOptions = {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  };
 
   // What `DeclaredRequests` lists. With nothing left there is nothing to decide,
   // and the next snapshot takes the item away.
@@ -41,7 +54,7 @@
       <span class="caption">
         <code>{request.cron}</code>
         {#if request.next_run_at}
-          · next run <Timestamp value={request.next_run_at} format="datetime" />
+          · next run <Timestamp value={request.next_run_at} format="datetime" options={NEXT_RUN} />
         {/if}
       </span>
     </div>
@@ -52,6 +65,7 @@
       textWithheld={request.truncated === true}
       {settingsHref}
       {onChanged}
+      {onDecided}
     />
     <div class="request-actions">
       <Button size="sm" variant="secondary" href={settingsHref}>Open in Settings</Button>
