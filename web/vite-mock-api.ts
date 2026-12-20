@@ -499,7 +499,7 @@ interface MockChatTask {
   roomToken: string;
   prompt: string;
   createdAt: number;
-  variant?: 'simple' | 'multiround' | 'table' | 'images';
+  variant?: 'simple' | 'multiround' | 'table' | 'images' | 'cron';
   /** Milliseconds to stall after `task_started`, before any output.
    *
    * The send queue is only reachable while a turn is running, and an ordinary
@@ -923,6 +923,8 @@ function mockMailRoomHistory() {
 }
 
 const mockChatTasks = new Map<number, MockChatTask>();
+// The turn that wrote release-watch into CRON.md (#1336).
+const MOCK_CRON_TASK_ID = 204;
 // Past the seeded ids, or a created room would take one of theirs.
 let mockChatRoomSeq = Math.max(...mockChatRooms.map((r) => r.id));
 let mockChatTaskSeq = 1000;
@@ -1003,6 +1005,15 @@ let mockChatTaskSeq = 1000;
     prompt: 'what did the deployment check find',
     createdAt: base + 36_000,
     variant: 'table',
+  });
+  // A turn that wrote a job into CRON.md, whose reply carries the job's declared
+  // network requests as a card (#1336): `mockNetworkRequests` names this task.
+  mockChatTasks.set(MOCK_CRON_TASK_ID, {
+    id: MOCK_CRON_TASK_ID,
+    roomToken: 'web-carol-general',
+    prompt: 'set up a weekly job that checks the release pages of the projects I follow',
+    createdAt: base + 30_000,
+    variant: 'cron',
   });
   mockChatTasks.set(202, {
     id: 202,
@@ -1303,7 +1314,34 @@ function mockImageTaskEvents(task: MockChatTask) {
   return events;
 }
 
+function mockCronTaskEvents(task: MockChatTask) {
+  void task;
+  const answer =
+    'I added **release-watch** to your CRON.md. It runs every Monday at 09:00, reads the release pages on GitHub and PyPI, and may open pages in the browser.\n\n' +
+    'It asks for those hosts, the browser and full access. It runs without them until you decide below.';
+  const events: { seq: number; kind: string; payload: Record<string, unknown>; at: number }[] = [];
+  let seq = 1;
+  let at = 0;
+  const push = (kind: string, payload: Record<string, unknown>, dt: number) => {
+    at += dt;
+    events.push({ seq: seq++, kind, payload, at });
+  };
+  push('task_started', { text: 'On it...' }, 0);
+  push('tool_start', { tool_name: 'Edit', description: '✏️ CRON.md', tool_call_id: 'c1' }, 300);
+  push('tool_end', { tool_name: 'Edit', tool_call_id: 'c1', success: true, duration_ms: 200 }, 200);
+  for (const chunk of answer.match(/.{1,14}/gs) ?? [answer])
+    push('text_delta', { text: chunk }, 40);
+  push('result', { text: answer, truncated: false }, 100);
+  push(
+    'done',
+    { stop_reason: 'completed', duration_seconds: at / 1000, model: 'claude-opus-4-8' },
+    200,
+  );
+  return events;
+}
+
 function mockTaskEventsRaw(task: MockChatTask) {
+  if (task.variant === 'cron') return mockCronTaskEvents(task);
   if (task.variant === 'multiround') return mockMultiRoundTaskEvents(task);
   if (task.variant === 'table') return mockTableTaskEvents(task);
   if (task.variant === 'images') return mockImageTaskEvents(task);
@@ -2181,6 +2219,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
         gap: true,
         deletions: deletions.map(({ msg_id, room_token }) => ({ msg_id, room_token })),
         deletion_cursor: delCursor,
+        network_requests: mockNetworkRequests(),
       };
     }
     return {
@@ -2189,7 +2228,12 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       gap: false,
       deletions: deletions.map(({ msg_id, room_token }) => ({ msg_id, room_token })),
       deletion_cursor: delCursor,
+      network_requests: mockNetworkRequests(),
     };
+  }
+  // The chat card's refresh, unbudgeted like `/chat/drafts`.
+  if (path === '/istota/api/chat/network-requests' && method === 'GET') {
+    return { network_requests: mockNetworkRequests() };
   }
   const starMatch = path.match(/^\/istota\/api\/chat\/messages\/(\d+)\/star$/);
   if (starMatch && method === 'PUT') {
@@ -7175,6 +7219,29 @@ const mockNetwork = {
     },
   ],
 };
+// release-watch's card goes under `MOCK_CRON_TASK_ID`'s reply. The mock has no
+// task-to-digest join, so it names the task; deciding the requests (here or in
+// Settings) empties the declared set and the card leaves on the next poll.
+function mockNetworkRequests() {
+  const network = mockNetwork.subjects[4];
+  const open = network.refused.some((row) => row.origin === 'declared' && row.entry !== 'mail');
+  if (!open) return [];
+  const nextMonday = new Date();
+  nextMonday.setDate(nextMonday.getDate() + ((8 - nextMonday.getDay()) % 7 || 7));
+  nextMonday.setHours(9, 0, 0, 0);
+  return [
+    {
+      task_id: MOCK_CRON_TASK_ID,
+      room_token: 'web-carol-general',
+      subject: network.subject,
+      name: 'release-watch',
+      job_id: 34,
+      cron: '0 9 * * 1',
+      next_run_at: nextMonday.toISOString(),
+      network,
+    },
+  ];
+}
 function mockNetworkRoutes(url: string, method: string, body: any): unknown | undefined {
   const root = '/istota/api/settings/network';
   if (!url.startsWith(root + '/') || method !== 'POST') return undefined;

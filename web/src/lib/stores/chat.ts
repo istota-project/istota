@@ -36,6 +36,8 @@ import {
   discardOutboundDraft,
   editOutboundDraft,
   type OutboundDraft,
+  listNetworkRequests,
+  type NetworkRequest,
   markAllRoomsRead,
   markMessagesSeen,
   markRoomRead,
@@ -458,6 +460,15 @@ export interface ChatSession {
   applyDraftsSnapshot: (drafts: OutboundDraft[] | undefined, unavailable?: boolean) => void;
   answerDraft: (draftId: number, action: 'approve' | 'discard') => Promise<boolean>;
   editDraft: (draftId: number, body: string) => Promise<boolean>;
+  // Scheduled jobs' declared network requests, each placed under the reply of the
+  // web task that wrote the job (#1336). User-scoped like the drafts, and placed
+  // by `task_id`. Decisions go through the Settings routes; this only reads.
+  networkRequests: Writable<NetworkRequest[]>;
+  refreshNetworkRequests: () => Promise<void>;
+  applyNetworkRequestsSnapshot: (
+    items: NetworkRequest[] | undefined,
+    unavailable?: boolean,
+  ) => void;
   // How much of an external-origin turn the transcript shows. Read from
   // `/chat/config` at init and edited on /settings, so it is server state
   // rather than a client-local preference — the reader may be on a phone one
@@ -2122,6 +2133,33 @@ function createSession(): ChatSession {
     outboundDrafts.set(suppressAnswered(drafts));
   }
 
+  // ---- Declared network requests ----
+
+  const networkRequests = writable<NetworkRequest[]>([]);
+  let networkRequestsInFlight: Promise<void> | null = null;
+
+  // The drafts' rules without their answered-suppression window: a card that a
+  // stale snapshot puts back offers a set the route now refuses as changed.
+  function refreshNetworkRequests(): Promise<void> {
+    if (networkRequestsInFlight) return networkRequestsInFlight;
+    networkRequestsInFlight = (async () => {
+      try {
+        const res = await listNetworkRequests();
+        networkRequests.set(res.network_requests ?? []);
+      } catch {
+        // A failed read keeps the cards until one succeeds.
+      } finally {
+        networkRequestsInFlight = null;
+      }
+    })();
+    return networkRequestsInFlight;
+  }
+
+  function applyNetworkRequestsSnapshot(items: NetworkRequest[] | undefined, unavailable = false) {
+    if (unavailable || !items) return;
+    networkRequests.set(items);
+  }
+
   /**
    * Approve or discard a held draft, returning whether it left the list.
    *
@@ -2697,6 +2735,7 @@ function createSession(): ChatSession {
       // backgrounded tab is exactly where an approval given on the phone would
       // otherwise leave a card on screen for a message already sent.
       void refreshDrafts();
+      void refreshNetworkRequests();
       if (reloaded && target != null && target > roomCursor) roomCursor = target;
     } catch {
       /* transient — the next frame or poll retries */
@@ -2786,6 +2825,10 @@ function createSession(): ChatSession {
         // cursor still has to advance or every poll re-sends the same batch.
         applyDeletions(page.deletions ?? []);
         applyDraftsSnapshot(page.drafts, page.drafts_unavailable === true);
+        applyNetworkRequestsSnapshot(
+          page.network_requests,
+          page.network_requests_unavailable === true,
+        );
         const delCursor = Number(page.deletion_cursor) || 0;
         if (delCursor > roomDeletionCursor) roomDeletionCursor = delCursor;
         if (page.gap) {
@@ -2889,6 +2932,15 @@ function createSession(): ChatSession {
         lastRoomEventAt = Date.now();
         try {
           applyDraftsSnapshot(JSON.parse(e.data).drafts);
+        } catch {
+          /* swallow */
+        }
+      });
+      es.addEventListener('network_requests', (e: MessageEvent) => {
+        if (e.data == null) return;
+        lastRoomEventAt = Date.now();
+        try {
+          applyNetworkRequestsSnapshot(JSON.parse(e.data).network_requests);
         } catch {
           /* swallow */
         }
@@ -3870,6 +3922,7 @@ function createSession(): ChatSession {
       // held before the tab opened would wait for the next change to something
       // else.
       void refreshDrafts();
+      void refreshNetworkRequests();
       if (typeof document !== 'undefined') {
         removeVisibilityListener(); // never stack two
         onVisibility = () => {
@@ -6018,6 +6071,9 @@ function createSession(): ChatSession {
     applyDraftsSnapshot,
     answerDraft,
     editDraft,
+    networkRequests,
+    refreshNetworkRequests,
+    applyNetworkRequestsSnapshot,
     externalTurnDisplay,
     readOnView: { subscribe: readOnView.subscribe },
     noteSeen,

@@ -18,11 +18,20 @@
   let {
     subject,
     heading = 'Declared by this job',
+    caption = 'Its entry in CRON.md asks for these, and it runs without them until you decide. Approve what you expect it to need.',
+    textWithheld = false,
+    settingsHref,
     busy = $bindable(false),
     onChanged,
   }: {
     subject: NetworkSubject;
     heading?: string;
+    caption?: string;
+    /** `subject.job` came without its text, so nothing that shows the text for approval is
+     *  offered: no Approve all, and a reach is approved in Settings. */
+    textWithheld?: boolean;
+    /** Where the job is decided in full, for a reach while `textWithheld`. */
+    settingsHref?: string;
     /** Bound by a caller whose own buttons should wait while a decision is out. */
     busy?: boolean;
     onChanged: () => void | Promise<void>;
@@ -102,15 +111,21 @@
     <h3>{heading}</h3>
     {#if declared.length > 1}
       <span class="hstack">
-        <Button size="sm" disabled={busy} onclick={() => approveAll.ask(true)}>Approve all</Button>
+        {#if !textWithheld}
+          <Button size="sm" disabled={busy} onclick={() => approveAll.ask(true)}>Approve all</Button
+          >
+        {/if}
         <Button size="sm" variant="secondary" disabled={busy} onclick={denyAll}>Deny all</Button>
       </span>
     {/if}
   </div>
-  <p class="caption">
-    Its entry in CRON.md asks for these, and it runs without them until you decide. Approve what you
-    expect it to need.
-  </p>
+  <p class="caption">{caption}</p>
+  {#if textWithheld}
+    <p class="caption">
+      The job's text did not fit here, so approving everything at once, or its access, is done in
+      Settings.
+    </p>
+  {/if}
   <ul class="divided-list">
     {#each declared as row (row.entry)}
       <li class="entry-row">
@@ -118,13 +133,24 @@
           >{entryLabel(row.entry)}</span
         >
         <span class="hstack">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            ariaLabel="Approve {entryLabel(row.entry)}"
-            onclick={() => approveDeclared(row.entry)}>Approve</Button
-          >
+          {#if textWithheld && ACCESS_REQUESTS.has(row.entry)}
+            {#if settingsHref}
+              <Button
+                size="sm"
+                variant="secondary"
+                href={settingsHref}
+                ariaLabel="Approve {entryLabel(row.entry)} in Settings">Open in Settings</Button
+              >
+            {/if}
+          {:else}
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              ariaLabel="Approve {entryLabel(row.entry)}"
+              onclick={() => approveDeclared(row.entry)}>Approve</Button
+            >
+          {/if}
           <Button
             size="sm"
             variant="secondary"

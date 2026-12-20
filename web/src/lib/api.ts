@@ -5602,6 +5602,11 @@ export interface ChatRoomEventsPage {
    * above is always sent — a client reading absence as "none held" would clear
    * every card on one transient lock. */
   drafts_unavailable?: boolean;
+  /** Scheduled jobs' declared network requests, each under the web task whose CRON.md
+   * edit filed it. A whole-set snapshot, always present on a healthy read. */
+  network_requests?: NetworkRequest[];
+  /** The network requests read failed: keep the cards, as with `drafts_unavailable`. */
+  network_requests_unavailable?: boolean;
 }
 
 export interface ChatMessageDeletion {
@@ -6784,6 +6789,30 @@ export interface NetworkSubject {
   needs_decision?: boolean;
   refused: NetworkRefusal[];
 }
+/**
+ * One job's open declared requests, placed under the chat reply of the task whose
+ * CRON.md edit filed them (#1336). The server decides which task and room own it.
+ */
+export interface NetworkRequest {
+  task_id: number;
+  room_token: string;
+  subject: string;
+  name: string;
+  /** `scheduled_jobs.id`, for the link to the job in Settings. */
+  job_id: number;
+  cron: string;
+  /** Null when the scheduler is not firing the job. */
+  next_run_at: string | null;
+  network: NetworkSubject;
+  /** The stream's byte budget dropped the job's text fields from `network.job`. */
+  truncated?: boolean;
+}
+
+/** The unbudgeted read behind the chat card's refresh. */
+export function listNetworkRequests(): Promise<{ network_requests: NetworkRequest[] }> {
+  return apiFetch<{ network_requests: NetworkRequest[] }>('/chat/network-requests');
+}
+
 export interface ScheduledJobDefinition {
   kind: 'prompt' | 'command';
   prompt: string;

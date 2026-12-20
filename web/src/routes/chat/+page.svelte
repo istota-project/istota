@@ -94,6 +94,7 @@
     sendSettled,
     sendReturned,
     outboundDrafts,
+    networkRequests,
     externalTurnDisplay,
     readOnView,
   } = session;
@@ -234,6 +235,24 @@
     if (message.role !== 'assistant' && !note) return [];
     return draftsByTask.get(message.taskId) ?? [];
   }
+  // A job's declared network requests go under the reply of the task that wrote
+  // the job, by the drafts' gates: the assistant row, not in an aggregate pane,
+  // not in a read-only thread. The server already chose the task and its room.
+  const networkRequestsByTask = $derived.by(() => {
+    const byTask = new Map<number, typeof $networkRequests>();
+    if (inViewMode) return byTask;
+    for (const request of $networkRequests) {
+      const list = byTask.get(request.task_id);
+      if (list) list.push(request);
+      else byTask.set(request.task_id, [request]);
+    }
+    return byTask;
+  });
+  function networkRequestsForRow(message: { role: string; taskId?: number | null }) {
+    if (readOnlyThread || message.role !== 'assistant' || message.taskId == null) return [];
+    return networkRequestsByTask.get(message.taskId) ?? [];
+  }
+
   const draftActions = {
     approve: (id: number) => session.answerDraft(id, 'approve'),
     discard: (id: number) => session.answerDraft(id, 'discard'),
@@ -1836,6 +1855,8 @@
                 onImageOpen={viewer.openImages}
                 drafts={draftsForRow(message)}
                 draftActions={inViewMode ? undefined : draftActions}
+                networkRequests={networkRequestsForRow(message)}
+                onNetworkRequestsChanged={inViewMode ? undefined : session.refreshNetworkRequests}
                 externalDisplay={$externalTurnDisplay}
                 aggregate={inViewMode}
                 unreadMarks={inViewMode && $readOnView}
