@@ -4433,8 +4433,9 @@ def cron_md_digest_at_start(
     conn: "sqlite3.Connection | None",
     task: "db.Task",
     withheld: "frozenset[str]",
-) -> str | None:
-    """CRON.md's digest before the brain runs, for a task that records one.
+) -> tuple[str, str] | None:
+    """CRON.md's digest before the brain runs, and the database's clock then, for a
+    task that records one.
 
     Never raises. Names no path or job in a log line: a job name is model-writable.
     """
@@ -4442,25 +4443,38 @@ def cron_md_digest_at_start(
         with db.get_db_if_present(config.db_path, conn) as c:
             if c is None or not _records_cron_md_digest(c, task, withheld):
                 return None
-        return _cron_md_digest_for(config, task)
+            started = db.now_ms(c)
+        digest = _cron_md_digest_for(config, task)
+        return (digest, started) if digest is not None else None
     except Exception as exc:  # noqa: BLE001 — provenance never decides the task
         logger.warning("cron_md_digest_failed task=%s: %s", task.id, type(exc).__name__)
         return None
 
 
-def record_cron_md_digest(config: Config, task: "db.Task", before: str | None) -> None:
-    """Task end: record CRON.md's digest when the task changed it.
+def record_cron_md_digest(
+    config: Config, task: "db.Task", before: tuple[str, str] | None,
+) -> None:
+    """Task end: record CRON.md's digest when this task, and nobody else, changed it.
 
-    ``before`` is `cron_md_digest_at_start`'s answer; None records nothing. On a
-    connection of its own, committed, like `record_egress_refusals`. Never raises.
+    ``before`` is `cron_md_digest_at_start`'s answer; None records nothing. A change
+    is this task's only when no other task of the user ran meanwhile and Istota's
+    own writers (the scheduler, Settings, the Files page, `istota apply`) stamped no
+    CRON.md write since the start. Anything else records nothing, and the owner
+    decides in Settings or from the bell. On a connection of its own, committed,
+    like `record_egress_refusals`. Never raises.
     """
     if before is None:
         return
+    digest_before, started = before
     try:
         after = _cron_md_digest_for(config, task)
-        if after is None or after == before:
+        if after is None or after == digest_before:
             return
         with db.get_db(config.db_path) as c:
+            if db.config_written_since(c, task.user_id, "CRON.md", started):
+                return
+            if db.other_task_overlapped(c, task.user_id, task.id, started):
+                return
             db.record_task_cron_md_digest(c, task.id, after)
     except Exception as exc:  # noqa: BLE001 — provenance never decides the task
         logger.warning("cron_md_digest_failed task=%s: %s", task.id, type(exc).__name__)

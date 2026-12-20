@@ -1006,7 +1006,9 @@ def note_refused(
     `runtime` after the file declares it too, and a declared host the run then hit
     stays `declared`. `request_origin` reads it. `file_digest`, the digest of the
     CRON.md text the sync filed a declared row from, is kept from the first write the
-    same way, and the chat card joins it to the task that left that text (#1336).
+    same way, and the chat card joins it to the task that left that text (#1336). A
+    `reopen` is a new filing from new text, so it takes the new digest: the card then
+    follows the edit that asked again, not the one that asked first.
 
     Past `MAX_REFUSED_PER_SUBJECT` the oldest goes. A host goes before a request
     for a decision about the job, or a flood of hosts could hide that request, and
@@ -1021,8 +1023,9 @@ def note_refused(
         "VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT (user_id, subject, entry) DO UPDATE SET "
         "hits = hits + 1, last_seen = datetime('now'), "
-        "dismissed = CASE WHEN ? THEN 0 ELSE dismissed END",
-        (user_id, subject, entry, origin, file_digest, 1 if reopen else 0),
+        "dismissed = CASE WHEN ? THEN 0 ELSE dismissed END, "
+        "file_digest = CASE WHEN ? THEN excluded.file_digest ELSE file_digest END",
+        (user_id, subject, entry, origin, file_digest, 1 if reopen else 0, 1 if reopen else 0),
     )
     conn.execute(
         "DELETE FROM egress_refused WHERE rowid IN ("

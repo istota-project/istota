@@ -17,12 +17,17 @@ from istota.brain import BrainRequest, BrainResult
 from istota.config import Config, SecurityConfig
 from istota.cron_loader import content_digest
 from istota.executor import _records_cron_md_digest, execute_task
+from istota.storage import get_user_cron_path
 
 BEFORE = "# Scheduled jobs\n"
 AFTER = (
     "# Scheduled jobs\n\n```toml\n[[jobs]]\nname = \"release-watch\"\n"
     "cron = \"0 9 * * 1\"\nprompt = \"check releases\"\n```\n"
 )
+
+
+def _cron_path(config):
+    return config.workspace_path / get_user_cron_path("alice", "istota").lstrip("/")
 
 
 class _EditingBrain:
@@ -34,9 +39,10 @@ class _EditingBrain:
     default_model = ""
     default_effort = ""
 
-    def __init__(self, config, new_text):
+    def __init__(self, config, new_text, during=None):
         self.config = config
         self.new_text = new_text
+        self.during = during
         self.ran = False
 
     def resolve_model_name(self, name):
@@ -51,7 +57,11 @@ class _EditingBrain:
     def execute(self, req: BrainRequest) -> BrainResult:
         self.ran = True
         if self.new_text is not None:
-            assert storage.write_user_config_file(self.config, "alice", "CRON.md", self.new_text)
+            # A task's file tools write the bind-mounted file directly; only Istota's
+            # own writers stamp the write.
+            _cron_path(self.config).write_text(self.new_text)
+        if self.during is not None:
+            self.during()
         return BrainResult(success=True, result_text="ok", stop_reason="completed")
 
 
@@ -84,9 +94,10 @@ def _shared_room(conn):
     return token
 
 
-def _run(config, new_text, *, room=_private_room, source_type="web"):
-    """Run one task through `execute_task`; return its result and stored digest."""
-    brain = _EditingBrain(config, new_text)
+def _run(config, new_text, *, room=_private_room, source_type="web", during=None):
+    """Run one task through `execute_task`; return its result and stored digest.
+    ``during`` runs inside the brain call, for another writer while the task runs."""
+    brain = _EditingBrain(config, new_text, during)
     with db.get_db(config.db_path) as conn:
         token = room(conn)
         task_id = db.create_task(
@@ -129,6 +140,64 @@ class TestTheTaskRecordsWhatItLeft:
     def test_a_non_web_task_records_nothing(self, config):
         _, digest = _run(config, AFTER, source_type="talk")
         assert digest is None
+
+
+class TestAnotherWriterVoidsTheClaim:
+    """The review of #1336: a change somebody else made while the task ran must not
+    be credited to the task. Istota's own writers stamp CRON.md, and any other task of
+    the user running meanwhile could have written it."""
+
+    def test_an_istota_write_during_the_task_records_nothing(self, config):
+        def settings_save():
+            assert storage.write_user_config_file(config, "alice", "CRON.md", AFTER + "\n")
+
+        _, digest = _run(config, None, during=settings_save)
+        assert digest is None
+
+    def test_another_task_running_meanwhile_records_nothing(self, config):
+        def scheduled_job_runs():
+            with db.get_db(config.db_path) as conn:
+                other = db.create_task(conn, prompt="weekly digest", user_id="alice",
+                                       source_type="scheduled")
+                conn.execute(
+                    "UPDATE tasks SET status = 'running', started_at = datetime('now') "
+                    "WHERE id = ?", (other,),
+                )
+                conn.commit()
+            _cron_path(config).write_text(AFTER)
+
+        _, digest = _run(config, None, during=scheduled_job_runs)
+        assert digest is None
+
+    def test_a_task_parked_for_a_confirmation_does_not_count(self, config):
+        with db.get_db(config.db_path) as conn:
+            parked = db.create_task(conn, prompt="send it?", user_id="alice", source_type="web")
+            conn.execute(
+                "UPDATE tasks SET status = 'pending_confirmation', "
+                "started_at = datetime('now', '-1 hour') WHERE id = ?", (parked,),
+            )
+            conn.commit()
+        _, digest = _run(config, AFTER)
+        assert digest == content_digest(AFTER)
+
+    def test_another_users_task_does_not_count(self, config):
+        def bob_runs():
+            with db.get_db(config.db_path) as conn:
+                other = db.create_task(conn, prompt="x", user_id="bob", source_type="web")
+                conn.execute(
+                    "UPDATE tasks SET status = 'running', started_at = datetime('now') "
+                    "WHERE id = ?", (other,),
+                )
+                conn.commit()
+
+        _, digest = _run(config, AFTER, during=bob_runs)
+        assert digest == content_digest(AFTER)
+
+    def test_a_write_finished_before_the_task_started_does_not_count(self, config):
+        """The fixture wrote CRON.md through Istota's writer just before the task."""
+        assert storage.write_user_config_file(config, "alice", "CRON.md", BEFORE)
+        _, digest = _run(config, AFTER)
+        assert digest == content_digest(AFTER)
 
 
 class TestAFailedReadDecidesNothing:

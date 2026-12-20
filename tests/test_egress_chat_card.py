@@ -89,11 +89,13 @@ class TestSyncRecordsTheDigest:
         _sync(conn, _job(egress=(HOST, OTHER)), file_digest=D2)
         assert _digests(conn) == {HOST: D1, OTHER: D2}
 
-    def test_a_reopened_request_keeps_its_first_digest(self, conn):
-        """An edit re-asks a raised reach with `reopen`, on the conflict path."""
+    def test_a_reopened_request_takes_the_new_digest(self, conn):
+        """An edit re-asks a raised reach with `reopen`: a new filing from new text,
+        so the card follows the edit that asked again (review of #1336)."""
         _sync(conn, _job(reach="full"), file_digest=D1)
+        egress.dismiss_refused(conn, USER, SUBJECT, "open")
         _sync(conn, _job(reach="full", prompt="check the news twice"), file_digest=D2)
-        assert _digests(conn) == {"open": D1}
+        assert _digests(conn) == {"open": D2}
 
     def test_a_runtime_refusal_carries_none(self, conn):
         _sync(conn, _job(), file_digest=D1)
@@ -106,12 +108,19 @@ class TestSyncRecordsTheDigest:
         _sync(conn, _job(egress=(PAGE_HOST,)), file_digest=D2)
         assert _digests(conn) == {PAGE_HOST: None}
 
-    def test_note_refused_writes_it_on_insert_only(self, conn):
+    def test_note_refused_keeps_the_first_digest_on_a_plain_repeat(self, conn):
+        egress.note_refused(conn, USER, SUBJECT, HOST, origin=egress.ORIGIN_DECLARED,
+                            file_digest=D1)
+        egress.note_refused(conn, USER, SUBJECT, HOST, origin=egress.ORIGIN_DECLARED,
+                            file_digest=D2)
+        assert _digests(conn) == {HOST: D1}
+
+    def test_note_refused_takes_the_digest_of_a_reopen(self, conn):
         egress.note_refused(conn, USER, SUBJECT, HOST, origin=egress.ORIGIN_DECLARED,
                             file_digest=D1)
         egress.note_refused(conn, USER, SUBJECT, HOST, origin=egress.ORIGIN_DECLARED,
                             file_digest=D2, reopen=True)
-        assert _digests(conn) == {HOST: D1}
+        assert _digests(conn) == {HOST: D2}
 
 
 class TestTheSchedulerPassesTheTextItRead:

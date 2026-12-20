@@ -173,6 +173,8 @@ class TestBudget:
 
         stub = items["cron:second"]
         assert stub["truncated"] is True
+        # A dropped approval's diff is unbounded too, and the card does not draw it.
+        assert all(row["dropped_approval"] is None for row in stub["network"]["refused"])
         assert "y" * 4000 not in json.dumps(stub)
         for column in egress.SHOWN_COLUMNS:
             assert column not in stub["network"]["job"]

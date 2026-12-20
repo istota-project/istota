@@ -584,9 +584,24 @@ def write_user_config_file(
         logger.warning("user_config_write_refused user=%s file=%s", user_id, filename)
         return False
     try:
-        return write_regular_file(Path(filename), text, dir_fd=fd, keep_mode=keep_mode)
+        written = write_regular_file(Path(filename), text, dir_fd=fd, keep_mode=keep_mode)
     finally:
         os.close(fd)
+    if written and filename == "CRON.md":
+        note_cron_md_write(config, user_id)
+    return written
+
+
+def note_cron_md_write(config: "Config", user_id: str) -> None:
+    """Stamp a CRON.md write made by Istota itself, for the chat card's provenance
+    (#1336, `db.note_config_write`). Never raises: a stamp that fails costs a card."""
+    from . import db  # noqa: PLC0415 - import cycle
+
+    try:
+        with db.get_db(Path(config.db_path)) as conn:
+            db.note_config_write(conn, user_id, "CRON.md")
+    except Exception as exc:  # noqa: BLE001 — provenance never decides a write
+        logger.warning("config_write_stamp_failed user=%s: %s", user_id, type(exc).__name__)
 
 
 def user_config_file_lexists(config: "Config", user_id: str, filename: str) -> bool | None:

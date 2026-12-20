@@ -5956,7 +5956,8 @@ def _drafts_snapshot(username: str) -> list[dict]:
     return sorted(out, key=lambda d: d["id"])
 
 
-# A job's text is the one unbounded part of an item: entries are capped per subject.
+# A job's text, and a dropped approval's diff of it, are the unbounded parts of an
+# item: entries are capped per subject.
 _NETWORK_REQUESTS_FRAME_MAX_BYTES = 64_000
 
 
@@ -5973,7 +5974,9 @@ def _network_request_stub(item: dict) -> dict:
     job = network["job"]
     if job is not None:
         job = {key: value for key, value in job.items() if key not in egress.SHOWN_COLUMNS}
-    return {**item, "network": {**network, "job": job}, "truncated": True}
+    # The card does not draw a dropped approval's diff; it can run to 100,000 chars.
+    refused = [{**row, "dropped_approval": None} for row in network["refused"]]
+    return {**item, "network": {**network, "job": job, "refused": refused}, "truncated": True}
 
 
 def _network_requests_snapshot(username: str, *, budgeted: bool = True) -> list[dict]:
