@@ -40,6 +40,13 @@
     nearestPlaceHit,
     shouldSelectPlace,
   } from './placeHit';
+  import {
+    POI_LABEL_LAYER,
+    poiFromFeature,
+    poiLabelLayer,
+    poiLayerIds,
+    type MapPoi,
+  } from '$lib/location/mapPois';
 
   interface Props {
     center?: [number, number];
@@ -61,6 +68,7 @@
     onMapClick?: (lat: number, lon: number) => void;
     onPlaceClick?: (placeId: number) => void;
     onEmptyClick?: () => void;
+    onPoiClick?: (poi: MapPoi) => void;
   }
 
   let {
@@ -88,6 +96,7 @@
     onMapClick,
     onPlaceClick,
     onEmptyClick,
+    onPoiClick,
   }: Props = $props();
 
   let container: HTMLDivElement;
@@ -130,6 +139,9 @@
   let hoverPopupPlace: number | null = null;
   // The `place-labels` layer's minzoom.
   const PLACE_LABEL_MINZOOM = 12;
+  // The basemap's own named places a click can open the new-place form on;
+  // set per style in addLayers.
+  let poiLayers: string[] = [];
 
   export function flyTo(lat: number, lon: number, z?: number) {
     map?.flyTo({ center: [lon, lat], zoom: z ?? 15, duration: 800 });
@@ -271,6 +283,11 @@
     return t === 'light' ? '#ffffff' : '#111111';
   }
 
+  function poiColors(t: 'light' | 'dark') {
+    const fallback = t === 'light' ? '#5f6670' : '#8a939b';
+    return { text: tokenColor('--map-poi-label', fallback), halo: haloColor(t) };
+  }
+
   function isSelectedPlace(): any {
     return ['==', ['get', 'id'], selectedPlaceId ?? -1];
   }
@@ -334,13 +351,30 @@
     );
   }
 
-  // MapLibre fires no click after a drag, so a pan never lands here.
+  // The basemap POI under `point`, topmost label first.
+  function poiAt(point: maplibregl.Point): MapPoi | null {
+    const layers = presentLayers(poiLayers);
+    if (!map || !mapLoaded || layers.length === 0) return null;
+    for (const feature of map.queryRenderedFeatures(hitBox(point), { layers })) {
+      const poi = poiFromFeature(feature);
+      if (poi) return poi;
+    }
+    return null;
+  }
+
+  // MapLibre fires no click after a drag, so a pan never lands here. A saved
+  // place outranks a basemap POI under the same click.
   function handlePlaceMapClick(e: maplibregl.MapMouseEvent) {
     const picking = pickingLocation;
     const hitCluster = !picking && hitsLayers(e.point, OWN_CLICK_LAYERS);
     if (!shouldSelectPlace({ picking, hitCluster })) return;
     const placeId = placeAt(e.point, e.lngLat.lng);
-    if (placeId !== null) onPlaceClick?.(placeId);
+    if (placeId !== null) {
+      onPlaceClick?.(placeId);
+      return;
+    }
+    const poi = onPoiClick ? poiAt(e.point) : null;
+    if (poi) onPoiClick?.(poi);
     else if (selectedPlaceId !== null) onEmptyClick?.();
   }
 
@@ -354,14 +388,17 @@
     hoverFrame = 0;
     const e = hoverEvent;
     hoverEvent = null;
-    if (!e || !map || pickingLocation || !onPlaceClick) return;
+    if (!e || !map || pickingLocation || (!onPlaceClick && !onPoiClick)) return;
     // A button held down is a pan in progress; MapLibre draws its own cursor.
     if (e.originalEvent.buttons !== 0) return;
     // The cluster layers set and clear the pointer themselves.
     if (hitsLayers(e.point, OWN_HOVER_LAYERS)) return;
+    // A saved place under the pointer blocks the POI beneath it, as on click.
     const placeId = placeAt(e.point, e.lngLat.lng);
-    setCursor(placeId !== null ? 'pointer' : '');
-    showHoverName(map.getZoom() < PLACE_LABEL_MINZOOM ? placeId : null);
+    const overPlace = placeId !== null && onPlaceClick !== undefined;
+    const overPoi = placeId === null && onPoiClick !== undefined && poiAt(e.point) !== null;
+    setCursor(overPlace || overPoi ? 'pointer' : '');
+    showHoverName(onPlaceClick && map.getZoom() < PLACE_LABEL_MINZOOM ? placeId : null);
   }
 
   function showHoverName(placeId: number | null) {
@@ -454,6 +491,14 @@
     // Same reason as addSources: a re-run must not double-add. Bailing on the
     // first layer is right because they are added as one batch.
     if (map.getLayer('place-radius')) return;
+
+    // Basemap POI names, first so every layer of the user's own draws above
+    // them and a saved place's label wins a collision.
+    const pois = poiLayerIds(map.getStyle());
+    poiLayers = pois.ids;
+    if (pois.addOwn) {
+      map.addLayer(poiLabelLayer(poiColors(get(theme) === 'light' ? 'light' : 'dark')));
+    }
 
     // Place radius circles — meters to pixels via exponential zoom interpolation.
     // At zoom z, ground resolution at lat ~34°: meters/px = 78271.484 * cos(34°) / 2^z
@@ -892,6 +937,11 @@
     map.setPaintProperty('place-radius', 'circle-stroke-color', light ? '#9a9aa2' : '#555555');
     map.setPaintProperty('dismissed-zones', 'circle-stroke-color', light ? '#9a9aa2' : '#888888');
     map.setPaintProperty('path-line', 'line-color', speedColorExpr(t));
+    if (map.getLayer(POI_LABEL_LAYER)) {
+      const poi = poiColors(t);
+      map.setPaintProperty(POI_LABEL_LAYER, 'text-color', poi.text);
+      map.setPaintProperty(POI_LABEL_LAYER, 'text-halo-color', poi.halo);
+    }
     updatePlaceDots(t);
   }
 

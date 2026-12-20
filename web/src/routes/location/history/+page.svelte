@@ -326,6 +326,7 @@
         onPlaceMove={$onPlaceMove}
         pickingLocation={$pickingPlace}
         onMapClick={(lat, lon) => $requestNewPlace?.({ lat, lon })}
+        onPoiClick={(poi) => $requestNewPlace?.({ lat: poi.lat, lon: poi.lon, poi })}
         onClusterClick={handleClusterClick}
         onDismissedClusterClick={handleDismissedClick}
       />

@@ -54,6 +54,7 @@
   import { formatMinutes } from '@minot/ui/dateFormat';
   import { formatDistance } from '$lib/format';
   import { LOCAL_RADIUS_KM } from '$lib/location-constants';
+  import type { MapPoi } from '$lib/location/mapPois';
 
   let { children } = $props();
 
@@ -106,7 +107,8 @@
   let editingPlace: Place | null = $state(null);
 
   let picking = $state(false);
-  let creating: { lat: number; lon: number; cluster?: DiscoveredCluster } | null = $state(null);
+  let creating: { lat: number; lon: number; cluster?: DiscoveredCluster; poi?: MapPoi } | null =
+    $state(null);
   let createError = $state('');
 
   $effect(() => {
@@ -579,6 +581,8 @@
     cluster={creating.cluster}
     initialLat={creating.lat}
     initialLon={creating.lon}
+    initialName={creating.poi?.name}
+    initialCategory={creating.poi?.category}
     onSave={handleCreate}
     onCancel={closeCreate}
     onDismiss={creating.cluster ? handleDismissCluster : undefined}

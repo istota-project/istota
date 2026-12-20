@@ -18,6 +18,9 @@
     place?: Place;
     initialLat?: number;
     initialLon?: number;
+    /** A name to start from, such as a basemap place that was clicked. */
+    initialName?: string;
+    initialCategory?: string;
     onSave: (data: {
       name: string;
       lat: number;
@@ -31,8 +34,21 @@
     onDelete?: (place: Place) => void;
   }
 
-  let { cluster, place, initialLat, initialLon, onSave, onCancel, onDismiss, onDelete }: Props =
-    $props();
+  let {
+    cluster,
+    place,
+    initialLat,
+    initialLon,
+    initialName,
+    initialCategory,
+    onSave,
+    onCancel,
+    onDismiss,
+    onDelete,
+  }: Props = $props();
+
+  // The slider's own minimum: a new place is one building, not a block.
+  const NEW_PLACE_RADIUS_M = 25;
 
   const focusOnMount = (el: HTMLElement) => el.focus();
 
@@ -40,9 +56,11 @@
   const manual = $derived(!place && !cluster);
   const showCoords = $derived(editing || manual);
 
-  let name = $state(untrack(() => place?.name ?? ''));
-  let category = $state(untrack(() => place?.category ?? 'other'));
-  let radius = $state(untrack(() => place?.radius_meters ?? cluster?.radius_meters ?? 100));
+  let name = $state(untrack(() => place?.name ?? initialName ?? ''));
+  let category = $state(untrack(() => place?.category ?? initialCategory ?? 'other'));
+  let radius = $state(
+    untrack(() => place?.radius_meters ?? cluster?.radius_meters ?? NEW_PLACE_RADIUS_M),
+  );
   let lat = $state(untrack(() => place?.lat ?? cluster?.lat ?? initialLat ?? 0));
   let lon = $state(untrack(() => place?.lon ?? cluster?.lon ?? initialLon ?? 0));
   let notes = $state(untrack(() => place?.notes ?? ''));

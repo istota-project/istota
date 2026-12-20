@@ -222,6 +222,7 @@
         onPlaceMove={$onPlaceMove}
         pickingLocation={$pickingPlace}
         onMapClick={(lat, lon) => $requestNewPlace?.({ lat, lon })}
+        onPoiClick={(poi) => $requestNewPlace?.({ lat: poi.lat, lon: poi.lon, poi })}
         onPlaceClick={handlePlaceClick}
         onEmptyClick={() => $onPlaceDeselect?.()}
       />

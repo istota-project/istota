@@ -15,6 +15,9 @@
      over it shares. Blue against amber so the selection reads at a glance. */
   --map-place-dot: #6cb6ff;
   --map-place-dot-selected: #ffc107;
+  /* Named places from the basemap's tiles, quieter than a saved place's label
+     so the user's own places stay the first thing read. */
+  --map-poi-label: #8a939b;
   /* MapLibre's control glyphs ship dark: lifted on the dark theme's control
 	   surface, untouched on light. */
   --map-icon-filter: invert(0.8);
@@ -137,6 +140,7 @@
   --map-marker-browser: #ea580c;
   --map-place-dot: #1d6fd6;
   --map-place-dot-selected: #d97706;
+  --map-poi-label: #5f6670;
   --map-icon-filter: none;
 
   --accent-whatsapp: #1c8043;
