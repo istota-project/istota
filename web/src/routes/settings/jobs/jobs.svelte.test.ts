@@ -1124,3 +1124,28 @@ describe('the form', () => {
     });
   });
 });
+
+describe('a job waiting on its owner (#1336)', () => {
+  const waiting = network('waits', {
+    needs_decision: true,
+    refused: [{ entry: 'news.example.com', hits: 1, last_seen: '2026-12-20', origin: 'declared' }],
+  });
+
+  it('is marked in the list and sorted to the top', async () => {
+    open(LIST, job({ id: 1, name: 'alpha' }), job({ id: 2, name: 'waits', network: waiting }));
+    const marked = await row('waits');
+    expect(marked.getByText('Needs your decision')).toBeInTheDocument();
+    expect((await row('alpha')).queryByText('Needs your decision')).toBeNull();
+    const names = screen
+      .getAllByRole('row')
+      .slice(1)
+      .map((tr) => within(tr).getByRole('link').textContent);
+    expect(names).toEqual(['waits', 'alpha']);
+  });
+
+  it('is marked on its own page too', async () => {
+    open(`${LIST}?job=2`, job({ id: 2, name: 'waits', network: waiting }));
+    expect(await screen.findByText('Needs your decision')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Declared by this job' })).toBeInTheDocument();
+  });
+});

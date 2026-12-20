@@ -7036,6 +7036,12 @@ const mockWallet = {
   ],
 };
 let nextWalletCard = 2;
+type MockRefusal = {
+  entry: string;
+  hits: number;
+  last_seen: string;
+  origin?: 'declared' | 'runtime';
+};
 function mockJobText(digest: string, prompt: string, sendMail: 'held' | 'policy' = 'held') {
   return {
     run_state: 'running',
@@ -7074,9 +7080,14 @@ const mockNetwork = {
       job: mockJobText('a', 'Read the front page and summarise the five most interesting stories.'),
       waiting_on: [] as string[],
       refused: [
-        { entry: 'news.ycombinator.com', hits: 3, last_seen: '2026-10-30 07:00:00' },
-        { entry: 'open', hits: 1, last_seen: '2026-10-30 07:00:00' },
-      ],
+        {
+          entry: 'news.ycombinator.com',
+          hits: 3,
+          last_seen: '2026-10-30 07:00:00',
+          origin: 'declared',
+        },
+        { entry: 'open', hits: 1, last_seen: '2026-10-30 07:00:00', origin: 'runtime' },
+      ] as MockRefusal[],
     },
     {
       subject: 'cron:apartment-search',
@@ -7089,7 +7100,7 @@ const mockNetwork = {
       approvals: ['open:' + 'b'.repeat(64)],
       job: mockJobText('b', 'Check the listings site and tell me about anything new.'),
       waiting_on: [] as string[],
-      refused: [] as { entry: string; hits: number; last_seen: string }[],
+      refused: [] as MockRefusal[],
     },
     {
       subject: 'assignment:41',
@@ -7102,7 +7113,9 @@ const mockNetwork = {
       approvals: [] as string[],
       job: null as unknown as ReturnType<typeof mockJobText>,
       waiting_on: [] as string[],
-      refused: [{ entry: 'quotes.example.net', hits: 2, last_seen: '2026-10-30 07:00:00' }],
+      refused: [
+        { entry: 'quotes.example.net', hits: 2, last_seen: '2026-10-30 07:00:00' },
+      ] as MockRefusal[],
     },
     {
       subject: 'cron:flat-enquiries',
@@ -7124,7 +7137,41 @@ const mockNetwork = {
         mail_posture_default: 'correspondent' as const,
       },
       waiting_on: [] as string[],
-      refused: [{ entry: 'mail', hits: 1, last_seen: '2026-10-30 07:00:00' }],
+      refused: [
+        { entry: 'mail', hits: 1, last_seen: '2026-10-30 07:00:00', origin: 'declared' },
+      ] as MockRefusal[],
+    },
+    {
+      // A job a chat task just wrote: it declares hosts, a skill and full access (#1336).
+      subject: 'cron:release-watch',
+      kind: 'cron',
+      label: 'Scheduled job: release-watch',
+      state: 'limited',
+      by_default: null,
+      hosts: [] as string[],
+      skills: [] as string[],
+      approvals: [] as string[],
+      job: {
+        ...mockJobText(
+          'd',
+          'Check the release pages of the projects I follow and tell me about new versions.',
+        ),
+        reach: 'full',
+      },
+      waiting_on: [] as string[],
+      refused: [
+        { entry: 'open', hits: 1, last_seen: '2026-12-20 09:14:00', origin: 'declared' },
+        { entry: 'github.com', hits: 1, last_seen: '2026-12-20 09:14:00', origin: 'declared' },
+        { entry: 'api.github.com', hits: 1, last_seen: '2026-12-20 09:14:00', origin: 'declared' },
+        { entry: 'pypi.org', hits: 1, last_seen: '2026-12-20 09:14:00', origin: 'declared' },
+        { entry: 'skill:browse', hits: 1, last_seen: '2026-12-20 09:14:00', origin: 'declared' },
+        {
+          entry: 'cdn.jsdelivr.net',
+          hits: 2,
+          last_seen: '2026-12-20 09:31:00',
+          origin: 'runtime',
+        },
+      ] as MockRefusal[],
     },
   ],
 };
@@ -7163,6 +7210,30 @@ function mockNetworkRoutes(url: string, method: string, body: any): unknown | un
   }
   if (url === root + '/refused/dismiss') {
     drop();
+    return { ok: true };
+  }
+  if (url === root + '/declared') {
+    const open = item.refused
+      .filter((row) => row.origin === 'declared' && row.entry !== 'mail')
+      .map((row) => row.entry)
+      .sort();
+    const shown = [...new Set<string>(body.entries ?? [])].sort();
+    if (shown.join('\n') !== open.join('\n'))
+      return {
+        __status: 409,
+        error: 'requests_changed',
+        detail: "This job's requests have changed. Reload the page and read them again.",
+      };
+    if (body.decision === 'approve') {
+      for (const value of shown) {
+        if (value === 'open' || value === 'public') {
+          item.approvals = [`${value}:${body.digest}`];
+          item.state = value;
+        } else if (value.startsWith('skill:')) item.skills.push(value.slice('skill:'.length));
+        else item.hosts.push(value);
+      }
+    }
+    item.refused = item.refused.filter((row) => !shown.includes(row.entry));
     return { ok: true };
   }
   if (url === root + '/access') {
@@ -7293,6 +7364,28 @@ const mockJobs: MockJob[] = [
     network: mockNetwork.subjects[3],
   },
   {
+    id: 34,
+    pending: false,
+    name: 'release-watch',
+    cron: '0 9 * * 1',
+    enabled: true,
+    once: false,
+    state: 'running',
+    last_run_at: '2026-12-20T09:30:00Z',
+    last_success_at: '2026-12-20T09:30:00Z',
+    consecutive_failures: 0,
+    last_error: null,
+    definition: mockJobDefinition({
+      prompt: 'Check the release pages of the projects I follow and tell me about new versions.',
+      target: 'web:web-carol-general',
+      room: 'web-carol-general',
+      egress: ['github.com', 'api.github.com', 'pypi.org', 'skill:browse'],
+    }),
+    revision: 'rev-4',
+    editable: true,
+    network: mockNetwork.subjects[4],
+  },
+  {
     id: null,
     pending: false,
     name: 'nightly-script',
@@ -7317,7 +7410,15 @@ const MOCK_USER_TIMEZONE = 'Europe/Lisbon';
 function mockJobView(job: MockJob) {
   const zone = String(job.definition.timezone ?? '');
   const own = zone && zone !== 'user' ? zone : '';
-  return { ...job, schedule_timezone: own || MOCK_USER_TIMEZONE, follows_user_clock: !own };
+  const network = job.network
+    ? { ...job.network, needs_decision: job.network.refused.length > 0 }
+    : null;
+  return {
+    ...job,
+    network,
+    schedule_timezone: own || MOCK_USER_TIMEZONE,
+    follows_user_clock: !own,
+  };
 }
 function mockJobRefusal(job: Record<string, unknown>, current: MockJob | null) {
   const name = job.name ?? current?.name;

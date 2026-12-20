@@ -3,6 +3,7 @@
     addNetworkGrant,
     approveNetworkJobMail,
     AuthError,
+    decideNetworkDeclared,
     dismissNetworkRefusal,
     removeNetworkGrant,
     setNetworkJobAccess,
@@ -81,9 +82,27 @@
 
   const job = $derived(subject.job);
   const stateBadge = $derived(accessBadge(subject));
-  const hostRefusals = $derived(subject.refused.filter((row) => !JOB_REQUESTS.has(row.entry)));
-  const asksOpen = $derived(subject.refused.some((row) => row.entry === 'open'));
-  const asksPublic = $derived(subject.refused.some((row) => row.entry === 'public'));
+  // What the job's CRON.md asks for is apart from what a run was refused, where a page
+  // may have chosen the name: only the first can be approved all at once. A row from an
+  // older backend has no origin and reads as refused.
+  const isDeclared = (row: { origin?: string }) => row.origin === 'declared';
+  const declared = $derived(
+    subject.refused.filter((row) => isDeclared(row) && row.entry !== 'mail'),
+  );
+  const declaredAccess = $derived(declared.find((row) => ACCESS_REQUESTS.has(row.entry)) ?? null);
+  const declaredUnbounded = $derived(
+    declared
+      .map((row) => skillOf(row.entry))
+      .filter((name): name is string => name !== null && UNBOUNDED_SKILLS.has(name)),
+  );
+  const hostRefusals = $derived(
+    subject.refused.filter((row) => !JOB_REQUESTS.has(row.entry) && !isDeclared(row)),
+  );
+  const accessRefusals = $derived(
+    subject.refused.filter((row) => ACCESS_REQUESTS.has(row.entry) && !isDeclared(row)),
+  );
+  const asksOpen = $derived(accessRefusals.some((row) => row.entry === 'open'));
+  const asksPublic = $derived(accessRefusals.some((row) => row.entry === 'public'));
   const reasked = $derived(subject.refused.filter((row) => row.dropped_approval));
   const explains = (entry: string) => reasked.some((row) => row.entry === entry);
   const offeredSkills = $derived(externalSkills.filter((name) => !subject.skills.includes(name)));
@@ -102,6 +121,7 @@
 
   const grantSkill = createConfirm<string>();
   const approveMail = createConfirm<true>();
+  const approveAll = createConfirm<true>();
   const approve = createConfirm<Exclude<Access, 'limited'>>();
   const needsApproval = $derived(
     Boolean(approve.target && job && job.needs_approval[approve.target]),
@@ -208,6 +228,32 @@
   function runsBelow(entry: string): boolean {
     if (entry === 'mail') return false;
     return Boolean(nextRunAt) && !job?.waiting && ACCESS_RANK[access] < ACCESS_RANK[entry];
+  }
+
+  function entryLabel(entry: string): string {
+    return ACCESS_NAME[entry] ?? entry;
+  }
+
+  function approveDeclared(entry: string) {
+    if (ACCESS_REQUESTS.has(entry)) choose(entry as Access);
+    else add(entry);
+  }
+
+  async function confirmApproveAll() {
+    const entries = declared.map((row) => row.entry);
+    try {
+      await decideNetworkDeclared(subject.subject, 'approve', entries, job?.digest ?? '');
+    } catch (e) {
+      // The set or the text may have moved. Show what the job asks for now.
+      await onChanged();
+      throw e;
+    }
+    await onChanged();
+  }
+
+  function denyAll() {
+    const entries = declared.map((row) => row.entry);
+    void run(() => decideNetworkDeclared(subject.subject, 'deny', entries, ''));
   }
 
   async function confirmAccess() {
@@ -422,7 +468,7 @@
 
   {#if asksOpen || asksPublic}
     <div class="hstack wrap">
-      {#each subject.refused.filter((row) => ACCESS_REQUESTS.has(row.entry)) as row (row.entry)}
+      {#each accessRefusals as row (row.entry)}
         <Button
           variant="secondary"
           size="sm"
@@ -435,11 +481,54 @@
     </div>
   {/if}
 
+  {#if declared.length > 0}
+    <div class="section-head">
+      <h3>Declared by this job</h3>
+      {#if declared.length > 1}
+        <span class="hstack">
+          <Button size="sm" disabled={busy} onclick={() => approveAll.ask(true)}>Approve all</Button
+          >
+          <Button size="sm" variant="secondary" disabled={busy} onclick={denyAll}>Deny all</Button>
+        </span>
+      {/if}
+    </div>
+    <p class="caption">
+      Its entry in CRON.md asks for these, and it runs without them until you decide. Approve what
+      you expect it to need.
+    </p>
+    <ul class="divided-list">
+      {#each declared as row (row.entry)}
+        <li class="entry-row">
+          <span class="entry-name" class:mono={!ACCESS_REQUESTS.has(row.entry)}
+            >{entryLabel(row.entry)}</span
+          >
+          <span class="hstack">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              ariaLabel="Approve {entryLabel(row.entry)}"
+              onclick={() => approveDeclared(row.entry)}>Approve</Button
+            >
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              ariaLabel="Deny {entryLabel(row.entry)}"
+              onclick={() => run(() => dismissNetworkRefusal(subject.subject, row.entry))}
+              >Deny</Button
+            >
+          </span>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
   {#if hostRefusals.length > 0}
-    <h3>Asked for or refused</h3>
+    <h3>Refused while running</h3>
     <Alert appearance="inline" variant="warn">
-      Its own files or a page it reads can make it ask for a host. Add one only if you expect it to
-      use that host.
+      A page it reads can make it ask for a host, and this job's file did not name these. Add one
+      only if you expect it to use that host.
     </Alert>
     <ul class="divided-list">
       {#each hostRefusals as row (row.entry)}
@@ -562,6 +651,47 @@
 </ConfirmDialog>
 
 <ConfirmDialog
+  bind:open={approveAll.open}
+  title="Approve everything this job declared"
+  confirmLabel="Approve all"
+  busyLabel="Saving…"
+  confirmVariant={declaredAccess || declaredUnbounded.length > 0 ? 'danger' : 'primary'}
+  onConfirm={confirmApproveAll}
+>
+  {#snippet body()}
+    <div class="vstack">
+      <p>This job may then use each of these:</p>
+      <ul class="approve-list">
+        {#each declared as row (row.entry)}
+          <li class:mono={!ACCESS_REQUESTS.has(row.entry)}>{entryLabel(row.entry)}</li>
+        {/each}
+      </ul>
+      {#if declaredUnbounded.length > 0}
+        <p>
+          With {declaredUnbounded.join(' and ')}, it can send what it holds to any host a page or a
+          command names, and no host list applies.
+        </p>
+      {/if}
+      {#if declaredAccess?.entry === 'public'}
+        <p>
+          With public access it runs with open web and nothing private: no memory, no files, no
+          credentials and no room notes.
+        </p>
+      {:else if declaredAccess}
+        <p>
+          Full access is unbounded. This text runs with your browser profile and every skill, and
+          can send what it reads to any public host.
+        </p>
+      {/if}
+      {#if declaredAccess}
+        <p>You are approving this exact text. Editing it drops the approval.</p>
+        {@render jobText()}
+      {/if}
+    </div>
+  {/snippet}
+</ConfirmDialog>
+
+<ConfirmDialog
   bind:open={approve.open}
   title={approve.target === 'public' ? 'Give this job public access' : 'Give this job full access'}
   confirmLabel={needsApproval ? 'Approve' : 'Change access'}
@@ -593,6 +723,19 @@
 </ConfirmDialog>
 
 <style>
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .approve-list {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
   .entry-row {
     display: flex;
     align-items: center;
