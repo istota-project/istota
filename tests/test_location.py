@@ -3346,3 +3346,98 @@ class TestPlaceSearch:
 
         assert place_search_tier(place, terms, "ramen absent") is None
         assert place_search_tier(place, terms, "ramen absent", mode="relaxed") == 1
+
+
+def _seed_two_stop_day(db_path):
+    """A made-up day near 0.5N 0.5E: a saved place in the morning, an unnamed
+    spot 2 km away for 40 minutes at noon, with a moving stretch between."""
+    with location_db.connect(db_path) as conn:
+        location_db.add_place(conn, "Workshop", 0.5, 0.5, radius_meters=100)
+        for i in range(12):
+            location_db.insert_ping(
+                conn, f"2026-03-08T09:{i * 5:02d}:00Z", 0.5, 0.5, accuracy=5.0,
+            )
+        for i in range(6):
+            location_db.insert_ping(
+                conn, f"2026-03-08T10:{i * 3:02d}:00Z", 0.5 + 0.003 * (i + 1), 0.5,
+                accuracy=10.0, speed=8.0, activity_type="automotive",
+            )
+        for i in range(9):
+            location_db.insert_ping(
+                conn, f"2026-03-08T12:{i * 5:02d}:00Z", 0.518, 0.5, accuracy=8.0,
+            )
+        conn.commit()
+
+
+class TestDayStops:
+    def test_matches_the_summary_stops(self, tmp_path):
+        from istota.location.logic import day_stops, location_day_summary
+
+        db_path = _init_loc_db(tmp_path)
+        _seed_two_stop_day(db_path)
+
+        stops = day_stops(db_path, day="2026-03-08", tz="UTC")
+        summary = location_day_summary(db_path, day="2026-03-08", tz="UTC")
+
+        assert [
+            (s["location"], s["first_ts_local"], s["last_ts_local"], s["duration_minutes"],
+             s["ping_count"], round(s["lat"], 5), round(s["lon"], 5))
+            for s in stops
+        ] == [
+            (s["location"], s["arrived"], s["departed"], s["duration_minutes"],
+             s["ping_count"], s["lat"], s["lon"])
+            for s in summary["stops"]
+        ]
+        assert [s["location_source"] for s in stops] == ["saved_place_proximity", "unknown"]
+        assert stops[1]["first_ts"] == "2026-03-08T12:00:00Z"
+
+    def test_reads_through_an_open_read_only_connection(self, tmp_path):
+        import sqlite3
+
+        from istota.location.logic import day_stops
+
+        db_path = _init_loc_db(tmp_path)
+        _seed_two_stop_day(db_path)
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            via_conn = day_stops(conn, day="2026-03-08", tz="UTC")
+        finally:
+            conn.close()
+
+        assert via_conn == day_stops(db_path, day="2026-03-08", tz="UTC")
+
+    def test_empty_day_is_no_stops(self, tmp_path):
+        from istota.location.logic import day_stops
+
+        db_path = _init_loc_db(tmp_path)
+        _seed_two_stop_day(db_path)
+        assert day_stops(db_path, day="2026-03-09", tz="UTC") == []
+
+
+class TestDiscoverHelpers:
+    def test_fit_radius_is_spread_plus_25_clamped(self):
+        from istota.location.logic import fit_radius
+
+        center = (0.5, 0.5)
+        assert fit_radius(center, [center]) == 50
+        assert fit_radius(center, [(0.5 + 100 / 111_195, 0.5)]) == 125
+        assert fit_radius(center, [(0.51, 0.5)]) == 300
+
+    def test_excluded_near_a_place_by_the_larger_of_radius_and_200(self):
+        from istota.location.logic import excluded_by_places_or_dismissed
+
+        small = [{"lat": 0.5, "lon": 0.5, "radius_meters": 50}]
+        large = [{"lat": 0.5, "lon": 0.5, "radius_meters": 400}]
+        at_150 = 0.5 + 150 / 111_195
+        at_300 = 0.5 + 300 / 111_195
+        assert excluded_by_places_or_dismissed(at_150, 0.5, small, [])
+        assert not excluded_by_places_or_dismissed(at_300, 0.5, small, [])
+        assert excluded_by_places_or_dismissed(at_300, 0.5, large, [])
+
+    def test_excluded_inside_a_dismissed_zone_only(self):
+        from istota.location.logic import excluded_by_places_or_dismissed
+
+        zone = [{"lat": 0.5, "lon": 0.5, "radius_meters": 100}]
+        assert excluded_by_places_or_dismissed(0.5 + 80 / 111_195, 0.5, [], zone)
+        assert not excluded_by_places_or_dismissed(0.5 + 150 / 111_195, 0.5, [], zone)

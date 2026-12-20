@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import math
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Literal
@@ -231,19 +232,13 @@ def _location_discover_places(
             if cluster_count >= min_pings:
                 center_lat = cluster_lat / cluster_count
                 center_lon = cluster_lon / cluster_count
-                spread = max(
-                    (haversine(center_lat, center_lon, mlat, mlon)
-                     for mlat, mlon in members),
-                    default=0.0,
-                )
-                radius_meters = int(min(300, max(50, round(spread + 25))))
                 clusters.append({
                     "lat": center_lat,
                     "lon": center_lon,
                     "total_pings": cluster_count,
                     "first_seen": first,
                     "last_seen": last,
-                    "radius_meters": radius_meters,
+                    "radius_meters": fit_radius((center_lat, center_lon), members),
                 })
 
         existing = conn.execute(
@@ -252,24 +247,44 @@ def _location_discover_places(
         dismissed = conn.execute(
             "SELECT lat, lon, radius_meters FROM dismissed_clusters"
         ).fetchall()
-        filtered = []
-        for c in clusters:
-            too_close = False
-            for ep in existing:
-                dist = haversine(c["lat"], c["lon"], ep["lat"], ep["lon"])
-                if dist <= max(ep["radius_meters"], CLUSTER_EXCLUSION_METERS):
-                    too_close = True
-                    break
-            if too_close:
-                continue
-            for dz in dismissed:
-                if haversine(c["lat"], c["lon"], dz["lat"], dz["lon"]) <= dz["radius_meters"]:
-                    too_close = True
-                    break
-            if not too_close:
-                filtered.append(c)
+        filtered = [
+            c for c in clusters
+            if not excluded_by_places_or_dismissed(c["lat"], c["lon"], existing, dismissed)
+        ]
 
         return {"clusters": filtered}
+
+
+def fit_radius(
+    center: tuple[float, float], members: list[tuple[float, float]],
+) -> int:
+    """A place radius for points around ``center``: their spread plus 25 m,
+    held between 50 and 300 m."""
+    spread = max(
+        (haversine(center[0], center[1], mlat, mlon) for mlat, mlon in members),
+        default=0.0,
+    )
+    return int(min(300, max(50, round(spread + 25))))
+
+
+def excluded_by_places_or_dismissed(
+    lat: float, lon: float, places: Iterable, dismissed: Iterable,
+) -> bool:
+    """Whether a point is spoken for: within ``max(radius, CLUSTER_EXCLUSION_METERS)``
+    of a saved place, or inside a dismissed zone.
+
+    ``places`` and ``dismissed`` are rows or dicts with ``lat``, ``lon`` and
+    ``radius_meters``. The rule `discover` hides a cluster by, shared with
+    place suggestions so both skip the same ground.
+    """
+    for place in places:
+        distance = haversine(lat, lon, place["lat"], place["lon"])
+        if distance <= max(place["radius_meters"], CLUSTER_EXCLUSION_METERS):
+            return True
+    for zone in dismissed:
+        if haversine(lat, lon, zone["lat"], zone["lon"]) <= zone["radius_meters"]:
+            return True
+    return False
 
 
 def resolve_cluster_for_point(
@@ -851,125 +866,139 @@ def location_places(
     return {"places": places, "anchor": anchor}
 
 
-def location_day_summary(
-    db_path: str | Path,
-    *,
-    day: date | str | None = None,
-    tz: str | tzinfo | None = None,
-    saved_places: list[dict] | None = None,
-    geocode: Callable[[float, float], dict] | None = None,
-) -> dict:
-    """One local day's stops, named and timed.
+def _reading(db: str | Path | sqlite3.Connection):
+    """A connection to read from: the one given, or a fresh one to the path."""
+    if isinstance(db, sqlite3.Connection):
+        return nullcontext(db)
+    return location_db.connect(Path(db))
 
-    ``day`` defaults to today in ``tz`` and ``saved_places`` to the places
-    table in ``db_path``; both are parameters so a caller that has already
-    read them need not read them twice.
 
-    ``geocode`` resolves a coordinate to an address dict. It is injected
-    because the reverse-geocode cache lives in the framework database,
-    which the skill reaches through ``ISTOTA_DB_PATH`` and the web app
-    through the loaded config. ``None`` means no reverse geocoding is
-    available and an unnamed stop is reported as ``unknown``.
+def _target_day(day: date | str | None, zone: tzinfo) -> str:
+    if day is None:
+        return datetime.now(zone).strftime("%Y-%m-%d")
+    if isinstance(day, str):
+        return day
+    return day.isoformat()
+
+
+def _read_day(
+    conn: sqlite3.Connection,
+    target_date: str,
+    zone: tzinfo,
+    saved_places: list[dict] | None,
+) -> dict | None:
+    """One local day's pings, split into activity segments and the phone's own.
+
+    ``None`` when the day has no pings at all. Otherwise ``native`` (the
+    deduplicated non-activity pings), ``segments``, ``saved_places`` (read
+    here when not given) and ``closing_ping``, the first observation after
+    the day that is somewhere other than where the day ended.
     """
     from istota.geo import (
         ACTIVITY_SOURCES,
         activity_segments,
         dedupe_near_duplicate_pings,
         is_activity,
-        merge_consecutive_stops,
     )
 
-    zone, tz_name = resolve_timezone(tz)
-    if day is None:
-        target_date = datetime.now(zone).strftime("%Y-%m-%d")
-    elif isinstance(day, str):
-        target_date = day
-    else:
-        target_date = day.isoformat()
-
     since_utc, until_utc = utc_day_bounds(target_date, zone)
+    rows = conn.execute(
+        """
+        SELECT lp.timestamp, lp.lat, lp.lon, lp.activity_type, lp.accuracy, lp.speed,
+               lp.place_id, lp.source, p.name as place_name
+        FROM location_pings lp
+        LEFT JOIN places p ON lp.place_id = p.id
+        WHERE lp.timestamp >= ? AND lp.timestamp < ?
+        ORDER BY lp.timestamp ASC
+        """,
+        (since_utc, until_utc),
+    ).fetchall()
 
-    with location_db.connect(Path(db_path)) as conn:
-        rows = conn.execute(
+    if not rows:
+        return None
+
+    if saved_places is None:
+        saved_places = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, name, lat, lon, radius_meters FROM places"
+            ).fetchall()
+        ]
+
+    # A recorded activity is reported as its own segment and kept out of
+    # the stop clustering, which would otherwise absorb a loop that starts
+    # and ends at one place into the stop around it (ISSUE-558).
+    all_pings = [dict(r) for r in rows]
+    segments = []
+    others = []
+    for seg in activity_segments(
+        [p for p in all_pings if p["source"] in ACTIVITY_SOURCES]
+    ):
+        if is_activity(seg):
+            segments.append(seg)
+        else:
+            others.extend(seg["pings"])
+    others.extend(p for p in all_pings if p["source"] not in ACTIVITY_SOURCES)
+    others.sort(key=lambda p: _parse_ts(p["timestamp"]))
+    native = dedupe_near_duplicate_pings(others)
+
+    # Where the day's last observation left the user. After a trailing
+    # activity that is where the activity ended, not the stop before it.
+    tail_place_id = native[-1]["place_id"] if native else None
+    if segments and (
+        not native
+        or _parse_ts(segments[-1]["last_ts"]) > _parse_ts(native[-1]["timestamp"])
+    ):
+        end_place = _place_at(
+            segments[-1]["last"]["lat"], segments[-1]["last"]["lon"], saved_places,
+        )
+        tail_place_id = end_place.get("id") if end_place else None
+
+    # A stop still running at local midnight has no departure inside
+    # the window; the first later ping somewhere else is what ends it.
+    closing_ping = None
+    if tail_place_id is not None:
+        closing_row = conn.execute(
             """
             SELECT lp.timestamp, lp.lat, lp.lon, lp.activity_type, lp.accuracy, lp.speed,
                    lp.place_id, lp.source, p.name as place_name
             FROM location_pings lp
             LEFT JOIN places p ON lp.place_id = p.id
-            WHERE lp.timestamp >= ? AND lp.timestamp < ?
+            WHERE lp.timestamp >= ? AND (lp.place_id IS NULL OR lp.place_id != ?)
             ORDER BY lp.timestamp ASC
+            LIMIT 1
             """,
-            (since_utc, until_utc),
-        ).fetchall()
+            (until_utc, tail_place_id),
+        ).fetchone()
+        if closing_row is not None:
+            closing_ping = dict(closing_row)
 
-        if not rows:
-            return {
-                "date": target_date,
-                "timezone": tz_name,
-                "ping_count": 0,
-                "transit_pings": 0,
-                "stops": [],
-                "activities": [],
-            }
+    return {
+        "native": native,
+        "segments": segments,
+        "saved_places": saved_places,
+        "closing_ping": closing_ping,
+    }
 
-        if saved_places is None:
-            saved_places = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT id, name, lat, lon, radius_meters FROM places"
-                ).fetchall()
-            ]
 
-        # A recorded activity is reported as its own segment and kept out of
-        # the stop clustering, which would otherwise absorb a loop that starts
-        # and ends at one place into the stop around it (ISSUE-558).
-        all_pings = [dict(r) for r in rows]
-        segments = []
-        others = []
-        for seg in activity_segments(
-            [p for p in all_pings if p["source"] in ACTIVITY_SOURCES]
-        ):
-            if is_activity(seg):
-                segments.append(seg)
-            else:
-                others.extend(seg["pings"])
-        others.extend(p for p in all_pings if p["source"] not in ACTIVITY_SOURCES)
-        others.sort(key=lambda p: _parse_ts(p["timestamp"]))
-        native = dedupe_near_duplicate_pings(others)
+def _merged_stops(
+    read: dict,
+    zone: tzinfo,
+    geocode: Callable[[float, float], dict] | None,
+) -> tuple[list[dict], int]:
+    """The day's stops, named, merged and timed, and the transit ping count.
 
-        # Where the day's last observation left the user. After a trailing
-        # activity that is where the activity ended, not the stop before it.
-        tail_place_id = native[-1]["place_id"] if native else None
-        if segments and (
-            not native
-            or _parse_ts(segments[-1]["last_ts"]) > _parse_ts(native[-1]["timestamp"])
-        ):
-            end_place = _place_at(
-                segments[-1]["last"]["lat"], segments[-1]["last"]["lon"], saved_places,
-            )
-            tail_place_id = end_place.get("id") if end_place else None
+    Each stop keeps the pipeline's own keys (raw ``first_ts`` / ``last_ts``,
+    ``lat``, ``lon``, ``ping_count``, ``place_name``) beside the ones added
+    here: ``location``, ``location_source``, the address parts for a
+    geocoded stop, ``first_ts_local`` / ``last_ts_local`` and
+    ``duration_minutes``.
+    """
+    from istota.geo import merge_consecutive_stops
 
-        # A stop still running at local midnight has no departure inside
-        # the window; the first later ping somewhere else is what ends it.
-        closing_ping = None
-        if tail_place_id is not None:
-            closing_row = conn.execute(
-                """
-                SELECT lp.timestamp, lp.lat, lp.lon, lp.activity_type, lp.accuracy, lp.speed,
-                       lp.place_id, lp.source, p.name as place_name
-                FROM location_pings lp
-                LEFT JOIN places p ON lp.place_id = p.id
-                WHERE lp.timestamp >= ? AND (lp.place_id IS NULL OR lp.place_id != ?)
-                ORDER BY lp.timestamp ASC
-                LIMIT 1
-                """,
-                (until_utc, tail_place_id),
-            ).fetchone()
-            if closing_row is not None:
-                closing_ping = dict(closing_row)
-
+    saved_places = read["saved_places"]
     stops, transit_pings = _stops_around_activities(
-        native, segments, saved_places, closing_ping,
+        read["native"], read["segments"], saved_places, read["closing_ping"],
     )
 
     for stop in stops:
@@ -1012,6 +1041,83 @@ def location_day_summary(
 
     for s in merged:
         s["duration_minutes"] = _duration_minutes(s["first_ts"], s["last_ts"])
+    return merged, transit_pings
+
+
+def day_stops(
+    db: str | Path | sqlite3.Connection,
+    *,
+    day: date | str,
+    tz: str | tzinfo | None,
+    saved_places: list[dict] | None = None,
+    geocode: Callable[[float, float], dict] | None = None,
+) -> list[dict]:
+    """One local day's merged stops, as `location_day_summary` builds them.
+
+    The internal stop dicts, before the summary shapes its output: raw
+    ``first_ts`` / ``last_ts``, ``lat``, ``lon``, ``ping_count``,
+    ``duration_minutes``, ``location`` and ``location_source``. With no
+    ``geocode`` a stop away from every saved place is ``unknown``, and two
+    such stops in a row then share a name, so `geo.merge_consecutive_stops`
+    joins them unless more than a few transit pings lie between.
+
+    ``db`` is a path to ``location.db`` or an open connection with
+    ``sqlite3.Row`` rows, so a caller holding a read-only connection (the
+    place-suggestions dry run) reads through it.
+    """
+    zone, _tz_name = resolve_timezone(tz)
+    target_date = _target_day(day, zone)
+    with _reading(db) as conn:
+        read = _read_day(conn, target_date, zone, saved_places)
+    if read is None:
+        return []
+    merged, _transit = _merged_stops(read, zone, geocode)
+    return merged
+
+
+def location_day_summary(
+    db_path: str | Path,
+    *,
+    day: date | str | None = None,
+    tz: str | tzinfo | None = None,
+    saved_places: list[dict] | None = None,
+    geocode: Callable[[float, float], dict] | None = None,
+) -> dict:
+    """One local day's stops, named and timed.
+
+    ``day`` defaults to today in ``tz`` and ``saved_places`` to the places
+    table in ``db_path``; both are parameters so a caller that has already
+    read them need not read them twice.
+
+    ``geocode`` resolves a coordinate to an address dict. It is injected
+    because the reverse-geocode cache lives in the framework database,
+    which the skill reaches through ``ISTOTA_DB_PATH`` and the web app
+    through the loaded config. ``None`` means no reverse geocoding is
+    available and an unnamed stop is reported as ``unknown``.
+
+    The stops come from the pipeline `day_stops` returns; this adds the
+    activities and the output shape.
+    """
+    zone, tz_name = resolve_timezone(tz)
+    target_date = _target_day(day, zone)
+
+    with location_db.connect(Path(db_path)) as conn:
+        read = _read_day(conn, target_date, zone, saved_places)
+
+    if read is None:
+        return {
+            "date": target_date,
+            "timezone": tz_name,
+            "ping_count": 0,
+            "transit_pings": 0,
+            "stops": [],
+            "activities": [],
+        }
+
+    native = read["native"]
+    segments = read["segments"]
+    saved_places = read["saved_places"]
+    merged, transit_pings = _merged_stops(read, zone, geocode)
 
     activities = []
     for k, seg in enumerate(segments):
