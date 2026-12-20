@@ -467,6 +467,8 @@ it('says a job runs on full access where the deployment needs no approval', asyn
   const badge = await screen.findByTitle(/operator's default/);
   expect(badge).toHaveTextContent(/^Full access$/);
   expect(screen.getByText(/your browser profile, every skill/)).toBeTruthy();
+  // #1335: the listed hosts still apply to its shell commands under full access.
+  expect(screen.getByText(/hosts listed here are what its shell commands can reach/)).toBeTruthy();
 });
 
 it('says a public job runs with no approval and its text was not reviewed', async () => {

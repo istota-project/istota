@@ -32,7 +32,7 @@ A row in `egress_grants` means approved, and there is no pending or denied state
 
 | Entry | Meaning |
 | --- | --- |
-| `<host>` | That exact host at 443, for WebFetch and the shell. No subdomain, scheme, path, wildcard or IP literal. `<host>:443` is the same entry |
+| `<host>` | That exact host at 443, for WebFetch and the shell. A Full job keeps it on the shell; a public job's shell does not get it. No subdomain, scheme, path, wildcard or IP literal. `<host>:443` is the same entry |
 | `<host>:<port>` | That exact endpoint, for the shell only, if the operator allows it (below). An IP literal goes here, with IPv6 in brackets |
 | `skill:<name>` | One `external` skill. `skill:browse` runs on the isolated profile with no credential verbs |
 | `public:<digest>` | This exact job text runs with no private data and open web |

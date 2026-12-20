@@ -279,13 +279,14 @@
     </p>
   {:else if subject.by_default === 'open'}
     <p class="caption">
-      Your operator lets scheduled jobs run with no approval: your browser profile, every skill, any
-      public host, and mail to anyone. What you list here applies only if that changes.
+      Your operator lets scheduled jobs run with no approval: your browser profile, every skill, web
+      fetches from any public host, and mail to anyone. The hosts listed here are what its shell
+      commands can reach; the rest of the list applies only if that changes.
     </p>
   {:else if subject.state === 'open'}
     <p class="caption">
-      This job runs as it did before, with your browser profile and every skill, and can reach any
-      public host.
+      This job runs as it did before, with your browser profile and every skill. It can fetch from
+      any public host, and its shell commands reach the hosts listed here.
     </p>
   {:else if subject.state === 'public'}
     <p class="caption">This job has open web and holds nothing private.</p>
