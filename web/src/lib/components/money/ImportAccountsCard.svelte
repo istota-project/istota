@@ -361,9 +361,9 @@
             <tr>
               <th class="col-grow">Account</th>
               {#each activeLedgers as ledger (ledger.name)}
-                <th>{ledger.name}</th>
+                <th class="cell-wrap">{ledger.name}</th>
               {/each}
-              <th>Dates</th>
+              <th class="col-dates">Dates</th>
               <th class="col-actions"><span class="visually-hidden">Actions</span></th>
             </tr>
           </thead>
@@ -395,15 +395,22 @@
                 </td>
                 {#each activeLedgers as ledger (ledger.name)}
                   {@const contra = account.ledgers[ledger.name.toLowerCase()]}
-                  <td data-label={ledger.name}>
+                  <td class="cell-wrap" data-label={ledger.name}>
                     {#if contra}
-                      <code class="code-chip">{contra}</code>
+                      <!-- Breaks after a colon, so a long account wraps rather than widening the table. -->
+                      <code class="code-chip"
+                        >{#each contra.split(':') as part, j (j)}{#if j > 0}:<wbr
+                            />{/if}{part}{/each}</code
+                      >
                     {:else}
-                      <span class="muted">default contra</span>
+                      <span class="muted default-contra">default contra</span>
                     {/if}
                   </td>
                 {/each}
-                <td class:card-hidden={!dates && !account.monarch_account}>
+                <td
+                  class="cell-wrap col-dates"
+                  class:card-hidden={!dates && !account.monarch_account}
+                >
                   <div class="vstack" style:--vstack-gap="0">
                     {#if dates}<span>{dates}</span>{/if}
                     {#if account.monarch_account}
@@ -554,6 +561,26 @@
 <style>
   .accounts-table td {
     vertical-align: top;
+  }
+
+  /* As a table: the account keeps room to read, and the columns after it
+     wrap instead of pushing the action menu out of the card. */
+  @container (min-width: 40.0625rem) {
+    /* Not the 100% grow column: each column gets its content's width while
+       the card has room, and they share the squeeze when it does not. */
+    .accounts-table .col-grow {
+      width: auto;
+      min-width: 12rem;
+    }
+
+    .default-contra {
+      white-space: nowrap;
+    }
+
+    .accounts-table .col-dates {
+      width: 9rem;
+      min-width: 8rem;
+    }
   }
 
   .overlap-lead {

@@ -62,9 +62,9 @@
   const visibleNodes = $derived(visible(tree));
 </script>
 
-<div class="tree-section">
-  {#if currency}
-    <div class="record-header caption">
+<div class="tree-section" class:has-converted={currency}>
+  {#if currency && visibleNodes.length > 0}
+    <div class="record-header caption tree-header">
       <span class="tree-header-name">Account</span>
       <span class="num">Amount</span>
       <span class="num tree-converted">In {currency}</span>
@@ -87,8 +87,11 @@
       {:else}
         <span class="tree-toggle" aria-hidden="true"></span>
       {/if}
-      <button class="record-name button-reset" type="button" onclick={() => onSelect(node.fullName)}
-        >{node.name}</button
+      <button
+        class="record-name button-reset"
+        type="button"
+        title={currency ? node.fullName : undefined}
+        onclick={() => onSelect(node.fullName)}>{node.name}</button
       >
       {#if node.balance}
         {@const direction = accountDirection(node.fullName)}
@@ -102,7 +105,11 @@
         <span class="tree-balance"></span>
       {/if}
       {#if currency}
-        <span class="tree-converted num">
+        {@const direction = accountDirection(node.fullName)}
+        <span
+          class="tree-converted num"
+          style:color={node.converted != null && direction ? signedColor(direction) : undefined}
+        >
           {#if node.converted != null}
             {formatDecimal(displayConverted(node.converted, node.fullName))}
           {:else if node.unconverted.length > 0}
@@ -131,11 +138,32 @@
     margin-left: auto;
   }
 
+  /* The row's gap, so each column header lines up over its figures. */
+  .tree-header {
+    gap: var(--space-1);
+  }
+
   .tree-header-name {
     flex: 1;
   }
 
   .tree-converted {
     width: 9rem;
+    flex-shrink: 0;
+    margin-left: var(--space-3);
+  }
+
+  /* Two amount columns leave a phone little room: the name gives way first. */
+  .has-converted .record-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 640px) {
+    .tree-converted {
+      width: 5.5rem;
+      margin-left: var(--space-2);
+    }
   }
 </style>

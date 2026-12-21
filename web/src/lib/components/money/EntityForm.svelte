@@ -299,14 +299,13 @@
       <Input type="text" bind:value={currency} placeholder="USD" />
     </Field>
 
-    <FormGrid>
-      <Field label="IBAN" hint="Printed on the invoice beside the payment instructions.">
-        <Input type="text" bind:value={bankIban} monospace autocomplete="off" />
-      </Field>
-      <Field label="SWIFT / BIC">
-        <Input type="text" bind:value={bankSwift} monospace autocomplete="off" />
-      </Field>
-    </FormGrid>
+    <!-- One row each: a 28-character IBAN does not fit half a modal. -->
+    <Field label="IBAN" hint="Printed on the invoice beside the payment instructions.">
+      <Input type="text" bind:value={bankIban} monospace autocomplete="off" />
+    </Field>
+    <Field label="SWIFT / BIC">
+      <Input type="text" bind:value={bankSwift} monospace autocomplete="off" />
+    </Field>
 
     <Field
       label="Invoice numbers"

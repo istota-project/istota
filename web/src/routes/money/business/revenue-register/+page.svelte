@@ -176,6 +176,9 @@
           <span class="reg-document">{row.document}</span>
           <span class="reg-client">
             {row.client}
+            <span class="reg-inline caption num"
+              >{row.document} · {amount(row.amount)} {row.currency}</span
+            >
             {#if row.note}
               <span class="note caption">
                 <Badge size="sm" variant="warn" uppercase={false}>check</Badge>
@@ -235,15 +238,16 @@
 
   /* Columns only — the record rows are table.css's, the toolbar is
      moneyTable.css's. */
+  /* Fixed widths, so a second line in one row cannot move its columns. */
   .reg-lp {
-    min-width: 2rem;
+    width: 2rem;
     flex-shrink: 0;
   }
 
   .reg-date {
     display: flex;
     flex-direction: column;
-    min-width: 6.5rem;
+    width: 8rem;
     flex-shrink: 0;
     font-size: var(--text-xs);
   }
@@ -252,7 +256,7 @@
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     color: var(--text-muted);
-    min-width: 7rem;
+    width: 7rem;
     flex-shrink: 0;
   }
 
@@ -276,13 +280,14 @@
   .reg-pln {
     display: flex;
     flex-direction: column;
-    min-width: 7rem;
+    width: 7rem;
+    flex-shrink: 0;
   }
 
   .reg-rates {
     display: flex;
     flex-direction: column;
-    min-width: 8rem;
+    width: 9rem;
     flex-shrink: 0;
     font-size: var(--text-xs);
     color: var(--text-secondary);
@@ -292,9 +297,11 @@
     color: var(--status-danger-fg);
   }
 
+  /* Under the amount columns, inset as the rows are. */
   .totals {
+    width: 18rem;
+    max-width: calc(100% - 2 * var(--space-3));
     margin: var(--space-3) var(--space-3) var(--space-4) auto;
-    min-width: 16rem;
   }
 
   .total-row {
@@ -310,10 +317,31 @@
     font-weight: var(--weight-semibold);
   }
 
+  /* A phone's columns: the date, the client and the PLN figure. The
+     document and the invoice's own amount go under the client's name. */
+  .reg-inline {
+    display: none;
+    font-weight: var(--weight-regular);
+  }
+
   @media (max-width: 640px) {
     .reg-lp,
+    .reg-document,
+    .reg-amount,
     .reg-rates {
       display: none;
+    }
+
+    .reg-inline {
+      display: block;
+    }
+
+    .reg-date {
+      width: 5.5rem;
+    }
+
+    .reg-pln {
+      width: 5rem;
     }
   }
 </style>

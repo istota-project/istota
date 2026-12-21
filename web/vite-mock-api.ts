@@ -3872,6 +3872,65 @@ const accountsResp = {
   ],
 };
 
+/**
+ * `GET /money/accounts` per ledger. `main` is one currency (no conversion
+ * fields); `business` is a USD ledger holding CHF and PLN, fully converted, so
+ * its figures tie: the balance-sheet rows, the income and expenses and the
+ * translation sum to zero in USD. `pl` is a PLN ledger with a commodity that
+ * has no cost, which leaves the translation unavailable.
+ */
+function mockStatementAccounts(ledger: string | null) {
+  const row = (
+    account: string,
+    native: string,
+    converted?: string | null,
+    unconverted?: string[],
+  ) => ({
+    account,
+    balance: native,
+    'sum(position)': native,
+    ...(converted !== undefined ? { converted, unconverted: unconverted ?? [] } : {}),
+  });
+  if (ledger === 'business') {
+    return {
+      status: 'ok',
+      operating_currency: 'USD',
+      rate_date: '2026-12-18',
+      translation: '-412.35',
+      translation_unavailable: [],
+      accounts: [
+        row('Assets:Bank:PKO', '18500.00 PLN', '5080.10'),
+        row('Assets:Bank:Wise-CHF', '9800.00 CHF', '11083.80'),
+        row('Assets:Checking', '22140.50 USD', '22140.50'),
+        row('Liabilities:CreditCard', '-1240.00 USD', '-1240.00'),
+        row('Equity:Owner-Draws', '20927.55 USD', '20927.55'),
+        row('Income:Consulting', '-42000.00 USD', '-42000.00'),
+        row('Income:Consulting:Swiss', '-18000.00 CHF', '-20412.00'),
+        row('Expenses:Office', '6400.00 PLN', '1712.40'),
+        row('Expenses:Software', '3120.00 USD', '3120.00'),
+      ],
+    };
+  }
+  if (ledger === 'pl') {
+    return {
+      status: 'ok',
+      operating_currency: 'PLN',
+      rate_date: '2026-12-18',
+      translation: null,
+      translation_unavailable: ['GIFTPTS'],
+      accounts: [
+        row('Assets:Bank:PKO', '24300.00 PLN', '24300.00'),
+        row('Assets:Bank:PKO-USD', '3150.00 USD', '11535.30'),
+        row('Assets:Wallet:Gift', '120 GIFTPTS', null, ['120 GIFTPTS']),
+        row('Equity:Opening-Balances', '-5000.00 PLN', '-5000.00'),
+        row('Income:Consulting', '-12000.00 USD', '-44280.00'),
+        row('Expenses:Social-Insurance', '1773.96 PLN', '1773.96'),
+      ],
+    };
+  }
+  return { status: 'ok', operating_currency: 'USD', ...accountsResp };
+}
+
 let nextPlaceId = mockPlaces.places.length + 1;
 let nextDismissedId = mockDismissed.dismissed.length + 1;
 
@@ -12876,7 +12935,11 @@ const handlers: MockHandler[] = [
   ({ url }) => (url.startsWith('/istota/api/location/day-summary') ? mockDay : undefined),
   ({ url }) => (url.startsWith('/istota/api/money/ledgers') ? ledgers : undefined),
   ({ url }) => (url.startsWith('/istota/api/money/check') ? checkResp : undefined),
-  ({ url }) => (url.startsWith('/istota/api/money/accounts') ? accountsResp : undefined),
+  ({ url }) => {
+    if (!url.startsWith('/istota/api/money/accounts')) return undefined;
+    const ledger = new URLSearchParams(url.split('?')[1] ?? '').get('ledger');
+    return mockStatementAccounts(ledger);
+  },
 
   // Money reports (income statement / balance sheet / cash flow). The three
   // Reports tabs 404'd against the mock while working fine against the real
@@ -19711,7 +19774,7 @@ const handlers: MockHandler[] = [
       /** The one ledger tax calculations read. */
       tax_ledger?: boolean;
     };
-    const files = ['main', 'business', 'archive-2024'];
+    const files = ['main', 'business', 'pl', 'archive-2024'];
     const settings: Record<string, Settings> = {
       main: {
         takes: 'all',
@@ -19729,6 +19792,14 @@ const handlers: MockHandler[] = [
         tax_ledger: true,
         books_from: '2026-12-01',
         adopts_profile: 'business',
+      },
+      // A PLN ledger: its statements carry a commodity with no cost or rate.
+      pl: {
+        takes: 'none',
+        tag: '',
+        default_contra: '',
+        hold_model_routing: true,
+        archived_at: null,
       },
       'archive-2024': {
         takes: 'none',
@@ -19764,6 +19835,7 @@ const handlers: MockHandler[] = [
       enabled: boolean;
       tags: string[];
       ledgers: Record<string, string>;
+      currency?: string;
     };
     const accounts: Account[] = [
       {
@@ -19850,6 +19922,7 @@ const handlers: MockHandler[] = [
         source: 'standard-csv',
         source_account: 'Example Bank …0042',
         label: 'Example checking',
+        currency: 'PLN',
         starts_on: null,
         ends_on: null,
         monarch_account: '',
@@ -19872,6 +19945,7 @@ const handlers: MockHandler[] = [
     ];
     let nextAccountId = accounts.length + 1;
     const accountView = (a: Account) => ({
+      currency: '',
       ...a,
       missing_ledgers: Object.keys(a.ledgers).filter((l) => !files.includes(l)),
     });
@@ -21736,6 +21810,7 @@ const handlers: MockHandler[] = [
           enabled: body?.enabled ?? true,
           tags: body?.tags ?? [],
           ledgers: body?.ledgers ?? {},
+          currency: body?.currency ?? '',
         };
         accounts.push(account);
         const waiting = mockImportedRows.filter(

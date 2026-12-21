@@ -171,7 +171,10 @@
   <span class="micro-label">Lines</span>
   {#each lines as line, i (line.id)}
     {@const wants = line.service ? quantityFieldFor(serviceOf(line)?.type) : 'amount'}
-    <div class="line">
+    {@const taxed = polish && wants === 'amount'}
+    {@const pkwiuProblem = taxed ? pkwiuError(line.pkwiu) : ''}
+    <!-- One grid for the line and its Polish fields, so their columns and edges match. -->
+    <div class="line" class:removable={lines.length > 1} class:taxed>
       <Field label="Bill by">
         <Select
           bind:value={line.service}
@@ -195,16 +198,15 @@
         <Input bind:value={line.description} placeholder="Optional" />
       </Field>
       {#if lines.length > 1}
-        <IconButton label="Remove line {i + 1}" onclick={() => removeLine(line.id)} icon={X} />
+        <span class="line-remove">
+          <IconButton label="Remove line {i + 1}" onclick={() => removeLine(line.id)} icon={X} />
+        </span>
       {/if}
-    </div>
-    {#if polish && wants === 'amount'}
-      {@const pkwiuProblem = pkwiuError(line.pkwiu)}
-      <div class="line-tax">
-        <Field label="Unit">
+      {#if taxed}
+        <Field label="Unit" class="line-unit">
           <Input bind:value={line.unit} placeholder="szt." />
         </Field>
-        <Field label="PKWiU" error={pkwiuProblem}>
+        <Field label="PKWiU" error={pkwiuProblem} class="line-pkwiu">
           <Input
             bind:value={line.pkwiu}
             placeholder="Optional"
@@ -213,7 +215,7 @@
             autocomplete="off"
           />
         </Field>
-        <Field label="Ryczałt rate">
+        <Field label="Ryczałt rate" class="line-rate">
           <Select
             bind:value={line.ryczaltRate}
             options={RYCZALT_RATE_OPTIONS}
@@ -221,8 +223,8 @@
             ariaLabel="Ryczałt rate, line {i + 1}"
           />
         </Field>
-      </div>
-    {/if}
+      {/if}
+    </div>
   {/each}
   <div class="add-line">
     <Button variant="secondary" size="sm" onclick={addLine}>Add line</Button>
@@ -247,18 +249,51 @@
 
   .line {
     display: grid;
-    grid-template-columns: 8rem 6rem minmax(0, 1fr) auto;
+    grid-template-columns: 8rem 6rem minmax(0, 1fr) 8rem;
     gap: var(--space-2);
     align-items: end;
     margin-top: var(--space-2);
   }
 
-  .line-tax {
-    display: grid;
-    grid-template-columns: 8rem minmax(0, 1fr) 8rem;
-    gap: var(--space-2);
-    align-items: start;
-    margin-top: var(--space-2);
+  .line.removable {
+    grid-template-columns: 8rem 6rem minmax(0, 1fr) 8rem auto;
+  }
+
+  .line :global(.line-description) {
+    grid-column: 3 / 5;
+  }
+
+  .line-remove {
+    grid-column: 5;
+    grid-row: 1;
+  }
+
+  /* The Polish fields: a second row, top-aligned so a PKWiU error moves nothing. */
+  .line :global(.line-unit),
+  .line :global(.line-pkwiu),
+  .line :global(.line-rate) {
+    grid-row: 2;
+    align-self: start;
+  }
+
+  .line :global(.line-unit) {
+    grid-column: 1;
+  }
+
+  .line :global(.line-pkwiu) {
+    grid-column: 2 / 4;
+  }
+
+  .line :global(.line-rate) {
+    grid-column: 4;
+  }
+
+  /* Two rows a line: a rule says where the next line starts. */
+  .line.taxed + .line,
+  .line + .line.taxed {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border-subtle);
   }
 
   .flat {
@@ -275,14 +310,29 @@
       grid-template-columns: 1fr;
     }
     .line {
+      grid-template-columns: 1fr 1fr;
+    }
+    .line.removable {
       grid-template-columns: 1fr 1fr auto;
     }
     .line :global(.line-description) {
       grid-column: 1 / -1;
       grid-row: 2;
     }
-    .line-tax {
-      grid-template-columns: 1fr 1fr;
+    .line-remove {
+      grid-column: -2;
+    }
+    .line :global(.line-unit) {
+      grid-column: 1;
+      grid-row: 3;
+    }
+    .line :global(.line-rate) {
+      grid-column: 2 / -1;
+      grid-row: 3;
+    }
+    .line :global(.line-pkwiu) {
+      grid-column: 1 / -1;
+      grid-row: 4;
     }
   }
 </style>
