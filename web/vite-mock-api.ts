@@ -18919,6 +18919,7 @@ const handlers: MockHandler[] = [
             notes_changed: 0,
             skipped: 0,
             split_changed: count('split_changed'),
+            split_unfit: count('split_unfit'),
             booking_moved: moved,
             user_rows: changes.filter((c) => c.user).length,
             user_rows_left: userLeft,

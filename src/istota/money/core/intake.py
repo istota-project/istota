@@ -1656,7 +1656,22 @@ def ledger_parts(
     `routes` is `config_store.list_ledger_settings` (or `list_ledger_routes`);
     `effective_routes` decides which rows route and the first-ledger fallback.
     """
+    if cls.skip:
+        return RouteTargets()
     return _route_parts(cls, resolve_parts(cls.splits, txn.amount), routes, ledgers)
+
+
+def _split_fits(row: Mapping) -> bool:
+    """Whether a stored row's split fits its amount; a skipped row books
+    nowhere, so its split is never resolved."""
+    cls = _row_classification(row)
+    if cls.skip:
+        return True
+    try:
+        resolve_parts(cls.splits, Decimal(row["amount"]))
+    except SplitUnfit:
+        return False
+    return True
 
 
 def target_ledgers(
@@ -2892,14 +2907,17 @@ def reclassify(
     now = _now()
     with _write_txn(conn):
         found = conn.execute(
-            "SELECT review_flags_json, amount, splits_json FROM money_transactions WHERE id = ?",
+            "SELECT review_flags_json, amount, splits_json, skip FROM money_transactions"
+            " WHERE id = ?",
             (txn_id,),
         ).fetchone()
         if found is None:
             raise TransactionNotFound(f"no imported transaction {txn_id}")
-        flags_json, amount, stored_splits = found
+        flags_json, amount, stored_splits, stored_skip = found
         splits_json = json.dumps(clean["splits"]) if "splits" in clean else stored_splits
-        resolve_parts(parts_from_json(splits_json, txn_id=txn_id), Decimal(amount))
+        # A skipped row books nowhere, so its split is never resolved.
+        if not clean.get("skip", bool(stored_skip)):
+            resolve_parts(parts_from_json(splits_json, txn_id=txn_id), Decimal(amount))
         kept = [flag for flag in _json_list(flags_json) if flag in _STICKY_FLAGS]
         sets: list[str] = []
         params: list[Any] = []
@@ -3244,10 +3262,16 @@ def _change_view(
         kinds.append("skipped")
     if row_splits(row) != row_splits(after_row):
         kinds.append("split_changed")
+    # `_sync` leaves a row whose split does not fit where it is booked.
+    unfit = not _split_fits(after_row)
+    if unfit:
+        kinds.append("split_unfit")
     before_books = _bookings_by_ledger(row, routes, ledgers, by_key, categories)
     after_books = _bookings_by_ledger(after_row, routes, ledgers, by_key, categories)
     # `_sync` books neither a possible duplicate nor a row waiting on an account.
-    waiting = set(_json_list(row["review_flags_json"])) & {"possible_duplicate", "unmapped_account"}
+    waiting = unfit or set(_json_list(row["review_flags_json"])) & {
+        "possible_duplicate", "unmapped_account",
+    }
     bookings = []
     for ledger in [] if waiting else sorted(set(before_books) | set(after_books)):
         before_view, before_key = before_books.get(ledger, (None, None))
@@ -3280,6 +3304,7 @@ def apply_summary(views: Sequence[dict], *, left_user: int) -> dict:
         "notes_changed": counts["notes_changed"],
         "skipped": counts["skipped"],
         "split_changed": counts["split_changed"],
+        "split_unfit": counts["split_unfit"],
         "booking_moved": dict(sorted(moved.items())),
         "user_rows": sum(1 for view in views if view["user"]),
         "user_rows_left": left_user,
@@ -4254,9 +4279,7 @@ def _reset_blocked(conn: sqlite3.Connection, row: Mapping) -> str | None:
     for flag in ("possible_duplicate", "unmapped_account"):
         if flag in flags:
             return flag
-    try:
-        resolve_parts(_row_classification(row).splits, Decimal(row["amount"]))
-    except SplitUnfit:
+    if not _split_fits(row):
         return "split_unfit"
     if _frozen_rows(conn, [row["id"]]):
         return "undoing"

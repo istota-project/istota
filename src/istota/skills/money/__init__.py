@@ -1397,13 +1397,27 @@ def _classify_changes(ctx, args) -> dict:
     return changes
 
 
-def _split_refusals(fn):
-    """`fn`, with a refusal about a split part pointed at its flag (`--split 2: ...`)."""
+def _split_refusals(fn, *, sent: bool = True):
+    """`fn`, with a refusal about a split part pointed at its flag (`--split 2: ...`).
+
+    With no `--split` given (`sent` false) an unfit split is the row's stored
+    one, so the refusal names the flags that change it rather than a `--split`
+    the user never passed.
+    """
     from istota.money import rule_clauses
+    from istota.money.core.splits import SplitUnfit
 
     def call(*args):
         try:
             return fn(*args)
+        except SplitUnfit as exc:
+            if sent:
+                raise ValueError(rule_clauses.clause_message(
+                    exc, when=False, then=False, splits=True,
+                )) from exc
+            raise ValueError(
+                f"the row's split does not fit: {exc}; change it with --split or clear it with --no-split"
+            ) from exc
         except ValueError as exc:
             message = rule_clauses.clause_message(exc, when=False, then=False, splits=True)
             if message == str(exc):
@@ -1427,7 +1441,7 @@ def cmd_classify(args):
         _output({"status": "error", "error": "name at least one field to change"})
         return
     fn = intake_ops.preview_reclassify if args.dry_run else intake_ops.reclassify
-    answer = _intake(_split_refusals(fn), ctx, args.id, changes)
+    answer = _intake(_split_refusals(fn, sent=bool(args.split)), ctx, args.id, changes)
     if answer is not None:
         _output({"status": "ok", **answer})
 

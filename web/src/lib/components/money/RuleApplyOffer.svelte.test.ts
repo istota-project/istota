@@ -143,6 +143,22 @@ describe('RuleApplyOffer', () => {
     expect(screen.getByText('Expenses:Phone 40.00')).toBeTruthy();
   });
 
+  it('says a split that does not fit waits, and moves no entry', async () => {
+    vi.mocked(applyTransactionRule).mockImplementation(async (_id, opts) =>
+      ruleApplyResult({
+        dry_run: opts.dryRun,
+        changed: 1,
+        summary: { ...ruleApplyResult().summary, split_changed: 1, split_unfit: 1 },
+        changes: [change(4, { kinds: ['split_changed', 'split_unfit'], bookings: [] })],
+      }),
+    );
+    render(RuleApplyOffer, { rule: RULE, onClose });
+    expect(
+      await screen.findByText('1 split does not fit, so its transaction waits in Review'),
+    ).toBeTruthy();
+    expect(screen.queryByText(/entr(y|ies) moves? in/)).toBeNull();
+  });
+
   it('shows the rest of the changes a page at a time', async () => {
     vi.mocked(applyTransactionRule).mockImplementation(async (_id, opts) =>
       ruleApplyResult({

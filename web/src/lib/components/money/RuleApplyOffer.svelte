@@ -208,6 +208,10 @@
     if (s.notes_changed) lines.push(`${plural(s.notes_changed, 'note changes', 'notes change')}`);
     if (s.skipped) lines.push(`${plural(s.skipped, 'transaction is', 'transactions are')} skipped`);
     if (s.split_changed) lines.push(`${plural(s.split_changed, 'split changes', 'splits change')}`);
+    if (s.split_unfit)
+      lines.push(
+        `${plural(s.split_unfit, 'split does', 'splits do')} not fit, so ${s.split_unfit === 1 ? 'its transaction waits' : 'their transactions wait'} in Review`,
+      );
     for (const [ledger, n] of Object.entries(s.booking_moved)) {
       lines.push(`${plural(n, 'entry moves', 'entries move')} in ${ledger}`);
     }

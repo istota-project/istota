@@ -3540,7 +3540,9 @@ export type RuleApplyKind =
   | 'payee_changed'
   | 'notes_changed'
   | 'skipped'
-  | 'split_changed';
+  | 'split_changed'
+  /** The rule's split does not fit the row; it waits, its entries left as they are. */
+  | 'split_unfit';
 
 export interface RuleApplyChange {
   id: number;
@@ -3565,6 +3567,7 @@ export interface RuleApplySummary {
   notes_changed: number;
   skipped: number;
   split_changed: number;
+  split_unfit: number;
   booking_moved: Record<string, number>;
   /** Rows the user classified that the rule touches (with `includeUser`). */
   user_rows: number;

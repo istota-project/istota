@@ -370,6 +370,28 @@ class TestClassifySplit:
         assert "Secret" not in body["error"]
         assert (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx)) == before
 
+    def test_a_stored_split_that_does_not_fit_names_the_flags_that_change_it(
+        self, ctx, run, txn_id,
+    ):
+        import sqlite3
+
+        # A rule's fixed part larger than the 7.00 row, as a later import leaves it.
+        with sqlite3.connect(ctx.db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET splits_json = ? WHERE id = ?",
+                (json.dumps([{"amount": "9.00", "tags": ["business"]}, {"rest": True}]), txn_id),
+            )
+
+        body, code = run("classify", str(txn_id), "--payee", "Corner shop")
+
+        assert code == 1, body
+        assert "--split 1" not in body["error"]
+        assert "--no-split" in body["error"]
+
+        body, code = run("classify", str(txn_id), "--payee", "Corner shop", "--no-split")
+
+        assert code == 0, body
+
     def test_split_and_no_split_together_are_refused(self, run, txn_id):
         _body, code = run("classify", str(txn_id), "--split", "rest", "--no-split")
         assert code == 2

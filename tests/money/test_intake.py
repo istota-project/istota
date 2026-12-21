@@ -9,6 +9,7 @@ rules a row meets are the ones an import would meet.
 from __future__ import annotations
 
 import json
+import sqlite3
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -4299,6 +4300,42 @@ class TestSplitRules:
             PHONE_STUDIO, Decimal("40.00"),
         )
         check_clean(db_path, *LEDGERS)
+
+    def test_apply_rule_previews_an_unfit_split_as_waiting(self, db_path, tmp_path, routed):
+        import_rows(db_path, tmp_path, [phone_bill()])
+        (txn_id,) = (r["id"] for r in stored(db_path))
+        household_before = ledger_path(db_path, "household").read_bytes()
+        rule = split_rule(db_path, [{"amount": "100.00", "tags": ["business"]}, {"rest": True}])
+
+        preview_result = self.apply(db_path, rule["id"], dry_run=True)
+
+        (change,) = preview_result.changes
+        assert change["kinds"] == ["split_changed", "split_unfit"]
+        # The pass leaves an unfit row's entries where they are, so nothing moves.
+        assert change["bookings"] == []
+        assert preview_result.summary["split_unfit"] == 1
+        assert preview_result.summary["booking_moved"] == {}
+
+        self.apply(db_path, rule["id"], dry_run=False, token=preview_result.token)
+
+        assert "split_unfit" in flags(db_path, txn_id)
+        assert ledger_path(db_path, "household").read_bytes() == household_before
+
+    def test_a_skipped_row_is_never_held_for_its_split(self, db_path, tmp_path, routed):
+        import_rows(db_path, tmp_path, [phone_bill()])
+        (txn_id,) = (r["id"] for r in stored(db_path))
+        reclassify(db_path, txn_id, {"skip": True})
+        # A split larger than the row, as a later source change leaves a user's row.
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET splits_json = ? WHERE id = ?",
+                (json.dumps([{"amount": "100.00", "tags": ["business"]}, {"rest": True}]), txn_id),
+            )
+
+        result = reclassify(db_path, txn_id, {"payee": "Mine"})
+
+        assert result.waiting_split == 0
+        assert "split_unfit" not in flags(db_path, txn_id)
 
     def test_the_apply_token_covers_the_split(self, db_path, tmp_path, routed):
         import_rows(db_path, tmp_path, [phone_bill()])
