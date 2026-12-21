@@ -129,6 +129,15 @@ describe('ruleDraftFromRow', () => {
     ]);
   });
 
+  it("carries the row's split as a split action", () => {
+    const splits = [{ percent: '50', tags: ['business'] }, { rest: true as const }];
+    const rule = ruleDraftFromRow(importedRow({ category_id: 12, splits }));
+    expect(rule.actions).toEqual([
+      { type: 'category', category_id: 12 },
+      { type: 'split', parts: splits },
+    ]);
+  });
+
   it('falls back to the description, and leaves out what the row has not got', () => {
     const rule = ruleDraftFromRow(importedRow({ description: 'MYSTERY VENDOR', model: null }));
     expect(rule.conditions).toEqual([
@@ -580,5 +589,44 @@ describe('categoryLink', () => {
     expect(none({ category_id: 7, skip: true })).toBeNull();
     expect(none({ category_id: 99 })).toBeNull();
     expect(none({ category_id: 7 }, '')).toBeNull();
+  });
+});
+
+describe('ruleProposal with a split row', () => {
+  const splits = [{ amount: '40.00', category_id: 7 }, { rest: true as const }];
+  const row = importedRow({
+    source: 'monarch-api',
+    description: 'POS PURCHASE 03/14 #4417',
+    src_payee: 'Riverside Coffee',
+    category_id: 12,
+    rule_ids: [30],
+    splits,
+  });
+  const match = {
+    source: 'monarch-api',
+    conditions: [{ field: 'payee', op: 'iexact', value: 'Riverside Coffee' }],
+  };
+
+  it("puts the row's split in place of the deciding rule's", () => {
+    const own = rule({
+      id: 30,
+      ...match,
+      actions: [
+        { type: 'category', category_id: 9 },
+        { type: 'split', parts: [{ percent: '10', tags: ['gift'] }, { rest: true }] },
+      ],
+    });
+    expect(ruleProposal(row, [own]).rule.actions).toEqual([
+      { type: 'category', category_id: 12 },
+      { type: 'split', parts: splits },
+    ]);
+  });
+
+  it('adds the split to a deciding rule that had none', () => {
+    const own = rule({ id: 30, ...match, actions: [{ type: 'category', category_id: 9 }] });
+    expect(ruleProposal(row, [own]).rule.actions).toEqual([
+      { type: 'category', category_id: 12 },
+      { type: 'split', parts: splits },
+    ]);
   });
 });

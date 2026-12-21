@@ -93,6 +93,7 @@ async function mountAndRun(
         : body.booking,
     trace: body.trace ?? [trace()],
     dropped: body.dropped ?? [],
+    shares: body.shares ?? null,
   });
   await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
   await screen.findByText('Classification');
@@ -217,6 +218,72 @@ describe('TransactionRuleTestCard', () => {
     mockedTest.mockRejectedValue(new ApiError(409, { error: 'not migrated' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     expect(await screen.findByText(/migration has not completed/)).toBeTruthy();
+  });
+
+  it("shows each ledger's share of a split, and a ledger no part reaches", async () => {
+    vi.mocked(getLedgers).mockResolvedValue(['main', 'business', 'studio']);
+    await mountAndRun({
+      classification: classification({
+        splits: [{ percent: '50', tags: ['business'] }, { rest: true }],
+      }),
+      shares: {
+        amount: '-100.00',
+        amount_assumed: true,
+        split_unfit: false,
+        ledgers: [
+          {
+            ledger: 'main',
+            postings: [{ account: 'Expenses:Utilities:Phone', amount: '100.00' }],
+            amount: '100.00',
+            contra: null,
+            contra_source: 'import_default',
+          },
+          {
+            ledger: 'business',
+            postings: [{ account: 'Expenses:Phone', amount: '50.00' }],
+            amount: '50.00',
+            contra: 'Equity:Owner-Contributions',
+            contra_source: 'rule',
+          },
+        ],
+        archived: [],
+        missing: [],
+      },
+    });
+    expect(screen.getByText('50% tagged business, the rest')).toBeTruthy();
+    expect(screen.getByText("Each ledger's share")).toBeTruthy();
+    expect(screen.getByText('Worked out on 100.00, since the test has no amount.')).toBeTruthy();
+    expect(screen.getByText('Expenses:Phone')).toBeTruthy();
+    expect(screen.getByText('50.00 of 100.00')).toBeTruthy();
+    expect(screen.getByText('Equity:Owner-Contributions')).toBeTruthy();
+    expect(screen.getByText('no entry: no part goes there')).toBeTruthy();
+  });
+
+  it('says a split that does not fit books nowhere, and why a suggestion did not split', async () => {
+    await mountAndRun({
+      classification: classification({
+        splits: [{ amount: '40.00', category_id: 4 }, { rest: true }],
+      }),
+      shares: {
+        amount: '-19.99',
+        amount_assumed: false,
+        split_unfit: true,
+        ledgers: [],
+        archived: [],
+        missing: [],
+      },
+      trace: [
+        trace({
+          rule_id: 44,
+          hint: true,
+          outcome: 'shadowed',
+          actions: [{ type: 'split', parts: [{ percent: '10', tags: ['gift'] }, { rest: true }] }],
+          slots: [{ slot: 'split', outcome: 'ignored', shadowed_by: null, reason: 'hint' }],
+        }),
+      ],
+    });
+    expect(screen.getByText(/fixed amounts add up to more than 19.99/)).toBeTruthy();
+    expect(screen.getByText('Split: ignored, since a suggestion rule cannot split')).toBeTruthy();
   });
 
   it('keeps the amount guidance behind the label, so every field lines up', async () => {

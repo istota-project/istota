@@ -1761,6 +1761,8 @@ export interface Classification {
   category_label: string | null;
   notes: string | null;
   tags: string[];
+  /** The split a firm rule gave; empty when it books whole. */
+  splits?: SplitPart[];
   considered: number;
   hits: RuleSlotHit[];
 }
@@ -1770,6 +1772,8 @@ export interface RuleTraceSlot {
   slot: string | null;
   outcome: 'applied' | 'shadowed' | 'ignored';
   shadowed_by: number | null;
+  /** Why an action was ignored: `hint` for a suggestion rule's split. */
+  reason?: string;
 }
 
 /**
@@ -1819,6 +1823,32 @@ export interface RuleTestReport {
   trace: RuleTraceEntry[];
   /** Ids of rows the engine could not compile, so it dropped them. */
   dropped: number[];
+  /** Each ledger's postings, as an import would book them; null with no routes. */
+  shares?: RuleTestShares | null;
+}
+
+/** One ledger's entry for a rule test's made-up transaction. */
+export interface RuleTestLedgerShare {
+  ledger: string;
+  /** Signed as the posting lines carry them: positive for an expense. */
+  postings: { account: string; amount: string }[];
+  /** The entry's sum, signed like the postings. */
+  amount: string;
+  /** A rule's `book` contra, or null for the import account's mapping. */
+  contra: string | null;
+  contra_source: 'rule' | 'import_default';
+}
+
+export interface RuleTestShares {
+  /** The amount the shares were figured on, signed like the transaction. */
+  amount: string;
+  /** The test had no amount, so a made-up one was used. */
+  amount_assumed: boolean;
+  /** The split's fixed parts take more than the amount, so it books nowhere. */
+  split_unfit: boolean;
+  ledgers: RuleTestLedgerShare[];
+  archived: string[];
+  missing: string[];
 }
 
 export interface RulePreviewExample {
@@ -3498,10 +3528,19 @@ interface RuleApplySide {
 export interface RuleApplyBooking {
   posting: string;
   contra: string | null;
+  /** A split row's postings, signed as the posting lines carry them. */
+  postings?: { account: string; amount: string }[];
+  /** A split row's entry sum, signed like its postings. */
+  amount?: string;
 }
 
 export type RuleApplyKind =
-  'tag_added' | 'category_changed' | 'payee_changed' | 'notes_changed' | 'skipped';
+  | 'tag_added'
+  | 'category_changed'
+  | 'payee_changed'
+  | 'notes_changed'
+  | 'skipped'
+  | 'split_changed';
 
 export interface RuleApplyChange {
   id: number;
@@ -3515,7 +3554,7 @@ export interface RuleApplyChange {
   before: RuleApplySide;
   after: RuleApplySide;
   notes: { before: string | null; after: string | null };
-  /** Each ledger whose posting or contra moves; null where it books nowhere. */
+  /** Each ledger whose postings or contra move; null where it books nowhere. */
   bookings: { ledger: string; before: RuleApplyBooking | null; after: RuleApplyBooking | null }[];
 }
 
@@ -3525,6 +3564,7 @@ export interface RuleApplySummary {
   payee_changed: number;
   notes_changed: number;
   skipped: number;
+  split_changed: number;
   booking_moved: Record<string, number>;
   /** Rows the user classified that the rule touches (with `includeUser`). */
   user_rows: number;

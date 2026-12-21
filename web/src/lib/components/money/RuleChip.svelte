@@ -26,9 +26,10 @@
     >{:else}{#if part.label}<span class="chip-label">{part.label}</span
       >{/if}{#if part.label && part.value}{' '}{/if}{#if part.value}{#if part.style === 'mono'}<code
           class="code-chip chip-value">{part.value}</code
-        >{:else if part.style === 'emphasis'}<em class="chip-value">{part.value}</em>{:else}<span
-          class="chip-value">{part.value}</span
-        >{/if}{/if}{#if part.scope}{' '}<span class="chip-scope">in {part.scope}</span
+        >{:else if part.style === 'emphasis'}<em class="chip-value">{part.value}</em
+        >{:else if part.style === 'prose'}<span class="chip-value chip-prose">{part.value}</span
+        >{:else}<span class="chip-value">{part.value}</span>{/if}{/if}{#if part.scope}{' '}<span
+        class="chip-scope">in {part.scope}</span
       >{/if}{/if}{#if part.note}{' '}<Badge
       size="sm"
       variant={part.tone ?? 'neutral'}
@@ -56,6 +57,11 @@
   /* A category label or an amount is short and reads as one word. */
   span.chip-value {
     white-space: nowrap;
+  }
+
+  /* A split's parts are a phrase, and wrap as one. */
+  span.chip-prose {
+    white-space: normal;
   }
 
   .tone-warn .chip-value {

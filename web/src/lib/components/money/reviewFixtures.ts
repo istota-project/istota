@@ -150,6 +150,7 @@ export function ruleApplyResult(over: Partial<RuleApplyResult> = {}): RuleApplyR
       payee_changed: 0,
       notes_changed: 0,
       skipped: 0,
+      split_changed: 0,
       booking_moved: {},
       user_rows: 0,
       user_rows_left: 0,

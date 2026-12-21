@@ -3,6 +3,7 @@
   import { Badge, Button, Checkbox, ConfirmDialog, SignedValue } from '@minot/ui';
   import { latest } from '@minot/ui/ui/latest';
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
+  import { unsignedAmount } from '$lib/money/splits';
   import {
     ApiError,
     applyTransactionRule,
@@ -17,7 +18,8 @@
    * matches. Applying runs that rule's own actions and nothing else, so a
    * tag rule changes tags and leaves every other field as it was. A dry run
    * lists every change first, a page at a time, with each ledger whose entry
-   * would move; when it finds nothing to change, nothing is shown. Applying
+   * would move (a split's postings and amounts included); when it finds
+   * nothing to change, nothing is shown. Applying
    * sends back the dry run's token, and when the rows changed in between the
    * server refuses and the list is read again.
    *
@@ -175,8 +177,19 @@
     return parts.filter(Boolean).join(' · ');
   }
 
+  /** A booking as its posting accounts, with each amount where the row is split. */
   function booked(b: RuleApplyBooking | null): string {
-    return b ? b.posting : 'not booked';
+    if (!b) return 'not booked';
+    if (!b.postings || b.postings.length === 0) return b.posting;
+    return b.postings.map((p) => `${p.account} ${unsignedAmount(p.amount)}`).join(', ');
+  }
+
+  /** The contra, named only where it is what moves. */
+  function contraMove(b: RuleApplyChange['bookings'][number]): string {
+    const before = b.before?.contra ?? null;
+    const after = b.after?.contra ?? null;
+    if (!b.before || !b.after || before === after) return '';
+    return `against ${before ?? 'the import account'} → ${after ?? 'the import account'}`;
   }
 
   function plural(n: number, one: string, many: string): string {
@@ -194,6 +207,7 @@
     if (s.payee_changed) lines.push(`${plural(s.payee_changed, 'payee changes', 'payees change')}`);
     if (s.notes_changed) lines.push(`${plural(s.notes_changed, 'note changes', 'notes change')}`);
     if (s.skipped) lines.push(`${plural(s.skipped, 'transaction is', 'transactions are')} skipped`);
+    if (s.split_changed) lines.push(`${plural(s.split_changed, 'split changes', 'splits change')}`);
     for (const [ledger, n] of Object.entries(s.booking_moved)) {
       lines.push(`${plural(n, 'entry moves', 'entries move')} in ${ledger}`);
     }
@@ -256,8 +270,10 @@
               </span>
               <span class="caption">{side(change.before)} → {side(change.after)}</span>
               {#each change.bookings as b (b.ledger)}
+                {@const contra = contraMove(b)}
                 <span class="caption booking">
-                  {b.ledger}: <code>{booked(b.before)}</code> → <code>{booked(b.after)}</code>
+                  {b.ledger}: <code>{booked(b.before)}</code> →
+                  <code>{booked(b.after)}</code>{#if contra}, {contra}{/if}
                 </span>
               {/each}
             </li>

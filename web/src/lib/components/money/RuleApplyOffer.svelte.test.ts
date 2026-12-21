@@ -102,6 +102,47 @@ describe('RuleApplyOffer', () => {
     );
   });
 
+  it("lists a split's postings for each ledger that moves", async () => {
+    vi.mocked(applyTransactionRule).mockImplementation(async (_id, opts) =>
+      ruleApplyResult({
+        dry_run: opts.dryRun,
+        changed: 1,
+        summary: { ...ruleApplyResult().summary, split_changed: 1, booking_moved: { business: 1 } },
+        changes: [
+          change(4, {
+            amount: '-80.00',
+            kinds: ['split_changed'],
+            after: { category_id: 1, category_label: 'Food › Groceries', tags: [], payee: null },
+            bookings: [
+              {
+                ledger: 'business',
+                before: null,
+                after: {
+                  posting: 'Expenses:Phone',
+                  contra: 'Equity:Owner-Contributions',
+                  postings: [{ account: 'Expenses:Phone', amount: '40.00' }],
+                  amount: '40.00',
+                },
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    render(RuleApplyOffer, {
+      rule: {
+        ...RULE,
+        actions: [
+          { type: 'split', parts: [{ percent: '50', tags: ['business'] }, { rest: true }] },
+        ],
+      },
+      onClose,
+    });
+    expect(await screen.findByText('1 split changes')).toBeTruthy();
+    expect(screen.getByText('1 entry moves in business')).toBeTruthy();
+    expect(screen.getByText('Expenses:Phone 40.00')).toBeTruthy();
+  });
+
   it('shows the rest of the changes a page at a time', async () => {
     vi.mocked(applyTransactionRule).mockImplementation(async (_id, opts) =>
       ruleApplyResult({

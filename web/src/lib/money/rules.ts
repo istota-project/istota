@@ -7,12 +7,14 @@ import type {
   LedgerRoutesView,
   RuleAction,
   RuleCondition,
+  SplitPart,
   Tag,
   TagColor,
   TransactionRule,
   TransactionRuleInput,
 } from './api';
 import { tagColor } from './categories';
+import { formToParts, partsToForm, type SplitPartForm } from './splits';
 
 /**
  * Transaction rules v2 for the Transactions settings section: the vocabulary,
@@ -28,7 +30,7 @@ import { tagColor } from './categories';
 export const STRING_OPS = ['exact', 'iexact', 'contains', 'starts_with'];
 export const AMOUNT_OPS = ['eq', 'gt', 'gte', 'lt', 'lte', 'between'];
 export const DIRECTIONS = ['debit', 'credit'];
-export const ACTION_TYPES = ['skip', 'rename', 'category', 'notes', 'tags', 'book'];
+export const ACTION_TYPES = ['skip', 'rename', 'category', 'notes', 'tags', 'book', 'split'];
 export const BOOK_SLOTS: BookSlot[] = ['posting', 'contra'];
 
 export const OPS_BY_FIELD: Record<string, string[]> = {
@@ -134,8 +136,11 @@ export interface RulePart {
   /** The words before the value: `Description contains`, `Payee`, `Post to`. */
   label: string;
   value: string;
-  /** How the value is set: `mono` for statement text and accounts, `tag` as a tag. */
-  style: 'mono' | 'emphasis' | 'plain' | 'tag';
+  /**
+   * How the value is set: `mono` for statement text and accounts, `tag` as a
+   * tag, `prose` for words that wrap as a sentence does (a split's parts).
+   */
+  style: 'mono' | 'emphasis' | 'plain' | 'tag' | 'prose';
   /** A ledger an effect is limited to. */
   scope: string;
   /** A tag's colour. */
@@ -185,6 +190,27 @@ export function describeCondition(condition: RuleCondition): RulePart {
     return part({ label, value: DIRECTION_LABELS[text] ?? text, style: 'plain' });
   }
   return part({ label, value: String(value ?? ''), style: 'mono' });
+}
+
+/** A share as words: `50%`, `$40.00`, `the rest`. */
+function shareWords(part: SplitPart): string {
+  if (part.rest) return 'the rest';
+  if (part.percent !== undefined) return `${part.percent}%`;
+  return formatAmount(String(part.amount ?? ''));
+}
+
+/** One part of a split as words: `50% tagged business`, `the rest to Food › Groceries`. */
+export function describeSplitPart(part: SplitPart, categories: CategoryLookup): string {
+  const words = [shareWords(part)];
+  if (part.category_id !== undefined && part.category_id !== null) {
+    const category = asMap(categories).get(part.category_id);
+    words.push(category ? `to ${category.label}` : 'to a missing category');
+  }
+  if (part.tags && part.tags.length > 0) words.push(`tagged ${part.tags.join(' and ')}`);
+  if (part.skip_ledgers && part.skip_ledgers.length > 0) {
+    words.push(`kept out of ${part.skip_ledgers.join(' and ')}`);
+  }
+  return words.join(' ');
 }
 
 export function describeAction(
@@ -237,6 +263,16 @@ export function describeAction(
           scope: action.ledger ?? '',
         }),
       ];
+    case 'split': {
+      const parts = Array.isArray(action.parts) ? action.parts : [];
+      return [
+        part({
+          label: 'Split it:',
+          value: parts.map((p) => describeSplitPart(p, categories)).join(', '),
+          style: 'prose',
+        }),
+      ];
+    }
     default: {
       const type = String((action as { type?: unknown }).type ?? 'unknown action');
       return [part({ label: type, value: '', style: 'plain', tone: 'warn' })];
@@ -277,6 +313,7 @@ export function slotLabel(slot: string | null): string {
     notes: 'Notes',
     tags: 'Tags',
     skip: 'Skip',
+    split: 'Split',
   };
   if (simple[slot]) return simple[slot];
   if (slot.startsWith('skip:')) return `Skip in ${slot.slice('skip:'.length)}`;
@@ -322,6 +359,11 @@ export function ledgersInRules(rules: { actions: RuleAction[] }[]): string[] {
       if ((action.type === 'skip' || action.type === 'book') && action.ledger) {
         seen.add(action.ledger.toLowerCase());
       }
+      if (action.type === 'split') {
+        for (const part of action.parts ?? []) {
+          for (const ledger of part.skip_ledgers ?? []) seen.add(ledger.toLowerCase());
+        }
+      }
     }
   }
   return [...seen].sort((a, b) => a.localeCompare(b));
@@ -335,7 +377,7 @@ export function ledgersInRules(rules: { actions: RuleAction[] }[]): string[] {
 // or `iexact` as the keyword (with `keywordOp`), and the
 // rename, category and tags actions. Optional shows the amount, the direction,
 // one account condition, every other condition as a row, the notes action,
-// the ledger effects and the rule's own fields. A condition or action neither
+// the split, the ledger effects and the rule's own fields. A condition or action neither
 // tab can show is kept in `extraActions` or as a row, so opening a rule and
 // saving it never drops part of it.
 
@@ -395,6 +437,8 @@ export interface RuleForm {
   accountValue: string;
   more: ConditionRow[];
   effects: EffectRow[];
+  /** The split action's parts; empty when the rule does not split. */
+  split: SplitPartForm[];
   /** Actions of a type this editor has no field for, sent back as they came. */
   extraActions: RuleAction[];
 }
@@ -427,6 +471,7 @@ export function emptyForm(): RuleForm {
     accountValue: '',
     more: [],
     effects: [],
+    split: [],
     extraActions: [],
   };
 }
@@ -515,7 +560,9 @@ export function ruleToForm(
     else if (a.type === 'category' && form.categoryId === null) form.categoryId = a.category_id;
     else if (a.type === 'tags' && form.tags.length === 0) form.tags = [...(a.add ?? [])];
     else if (a.type === 'notes' && !form.notes) form.notes = a.notes;
-    else if (a.type === 'skip') {
+    else if (a.type === 'split' && form.split.length === 0 && Array.isArray(a.parts)) {
+      form.split = partsToForm(a.parts);
+    } else if (a.type === 'skip') {
       form.effects.push({
         kind: 'skip',
         ledger: configuredSpelling(a.ledger ?? '', ledgers),
@@ -604,6 +651,10 @@ export function formToRule(form: RuleForm): BuiltRule {
     actions.push({ type: 'notes', notes: form.notes.trim() });
     actionKeys.push('notes');
   }
+  if (form.split.length > 0) {
+    actions.push({ type: 'split', parts: formToParts(form.split) });
+    actionKeys.push('split');
+  }
   form.effects.forEach((effect, i) => {
     actions.push(
       effect.kind === 'skip'
@@ -663,10 +714,19 @@ export function errorKey(
   return null;
 }
 
-/** Which tab a form field is drawn on. */
+/**
+ * A refusal inside the split action, `actions[3].parts[1].percent`, as the
+ * parts editor reads it with its `split` prefix: `split[1].percent`, or
+ * `split` for the split as a whole.
+ */
+export function splitErrorPath(path: string): string {
+  const m = /^actions\[\d+\](?:\.parts(.*))?$/.exec(path);
+  return m && m[1] ? `split${m[1]}` : 'split';
+}
+
 /** The error keys the editor's collapsed "Rule settings" section holds. */
 export function isRuleSettingKey(key: string): boolean {
-  return key === 'priority' || key === 'name' || key === 'note';
+  return ['priority', 'name', 'note', 'enabled', 'hint'].includes(key);
 }
 
 /** Whether the rule's own settings differ from a new rule's, so the editor opens them. */

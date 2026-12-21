@@ -450,8 +450,9 @@ function draftCondition(row: ImportedTransaction): RuleCondition {
 
 /**
  * A new rule drawn from a reviewed row, for "Always do this": `draftCondition`
- * as the match, and the row's payee, category and tags as what the rule sets.
- * The editor opens it, so nothing here is saved until the user saves it.
+ * as the match, and the row's payee, category, tags and split as what the
+ * rule sets. The editor opens it, so nothing here is saved until the user
+ * saves it.
  */
 export function ruleDraftFromRow(row: ImportedTransaction): TransactionRule {
   const actions: TransactionRule['actions'] = [];
@@ -459,6 +460,9 @@ export function ruleDraftFromRow(row: ImportedTransaction): TransactionRule {
   if (payee) actions.push({ type: 'rename', payee });
   if (row.category_id !== null) actions.push({ type: 'category', category_id: row.category_id });
   if (row.tags.length > 0) actions.push({ type: 'tags', add: [...row.tags] });
+  if (row.splits && row.splits.length > 0) {
+    actions.push({ type: 'split', parts: row.splits.map((p) => ({ ...p })) });
+  }
   return {
     id: 0,
     name: '',
@@ -505,15 +509,18 @@ function sameMatch(a: TransactionRule, b: TransactionRule): boolean {
 /**
  * The deciding rule's actions changed the way the row was: its category, its
  * rename where it already renames (a row's payee may be another rule's rename),
- * and the row's tags added to what it tags.
+ * the row's tags added to what it tags, and the row's split in place of the
+ * rule's.
  */
 function mergedActions(rule: TransactionRule, draft: TransactionRule): RuleAction[] {
   const category = draft.actions.find((a) => a.type === 'category');
   const rename = draft.actions.find((a) => a.type === 'rename');
   const tags = draft.actions.find((a) => a.type === 'tags');
+  const split = draft.actions.find((a) => a.type === 'split');
   const out: RuleAction[] = rule.actions.map((a) => {
     if (a.type === 'category' && category) return category;
     if (a.type === 'rename' && rename) return rename;
+    if (a.type === 'split' && split) return split;
     if (a.type === 'tags' && tags?.type === 'tags') {
       return { type: 'tags', add: [...new Set([...a.add, ...tags.add])] };
     }
@@ -521,6 +528,7 @@ function mergedActions(rule: TransactionRule, draft: TransactionRule): RuleActio
   });
   if (category && !out.some((a) => a.type === 'category')) out.push(category);
   if (tags && !out.some((a) => a.type === 'tags')) out.push(tags);
+  if (split && !out.some((a) => a.type === 'split')) out.push(split);
   return out;
 }
 
