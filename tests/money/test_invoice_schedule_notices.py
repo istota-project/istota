@@ -91,6 +91,49 @@ def test_generation_leaves_a_delivered_row_listing_the_invoices(mock_pdf, setup)
 
 
 @patch("istota.money.core.invoicing.generate_invoice_pdf")
+def test_notices_name_amounts_in_the_invoice_currency(mock_pdf, setup):
+    config, ctx = setup
+    _set_day(ctx, 1, reminder_days=0, currency="CHF")
+    _add_work(ctx, date.today())
+    with patch("istota.notifications.delivery.send_notification", return_value=True):
+        assert _run(ctx, "run-scheduled").exit_code == 0
+    [generated] = [r for r in _rows(config) if r["dedup_key"].startswith("generated:")]
+    assert generated["title"] == "1 scheduled invoice generated, CHF 1,200.00"
+    assert generated["body"].endswith(", CHF 1,200.00")
+    assert "$" not in generated["body"]
+
+    with db.get_db(ctx.db_path) as conn:
+        conn.execute("UPDATE invoices SET issue_date = ?",
+                     ((date.today() - timedelta(days=40)).isoformat(),))
+    with db.get_db(ctx.db_path) as conn:
+        [overdue] = _overdue(config_store.load_invoicing(ctx.db_path), conn, ctx.data_dir,
+                             date.today())
+    assert overdue.currency == "CHF"
+
+
+def test_a_generation_in_two_currencies_totals_each_apart():
+    from istota.notifications.resolvers.invoice_schedule import _generated
+
+    _key, title, body, *_ = _generated([
+        {"invoice_number": "INV-000001", "client": "Acme", "total": 1200.0, "currency": "USD"},
+        {"invoice_number": "FV/1/2026", "client": "Krak", "total": 500.0, "currency": "CHF"},
+        {"invoice_number": "INV-000002", "client": "Beta", "total": 300.0, "currency": "USD"},
+    ])
+    assert title == "3 scheduled invoices generated, $1,500.00, CHF 500.00"
+    assert "FV/1/2026: Krak, CHF 500.00" in body
+
+
+def test_a_reminder_names_the_client_currency(setup):
+    config, ctx = setup
+    _set_day(ctx, 10, currency="EUR")
+    cfg = config_store.load_invoicing(ctx.db_path)
+    _add_work(ctx, date.today())
+    with db.get_db(ctx.db_path) as conn:
+        [reminder] = reminders_due(cfg, conn, ctx.data_dir, date.today().replace(day=8))
+    assert reminder.currency == "EUR"
+
+
+@patch("istota.money.core.invoicing.generate_invoice_pdf")
 def test_dry_run_writes_no_rows(mock_pdf, setup):
     config, ctx = setup
     _set_day(ctx, 1)

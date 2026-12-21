@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from istota.money import db, work
 from istota.money.core.invoice_matching import OpenInvoice
 from istota.money.core.invoicing import (
-    invoice_currency, resolve_bank_account, resolve_invoice_entity,
+    format_money, invoice_currency, resolve_bank_account, resolve_invoice_entity,
 )
 
 
@@ -187,10 +187,13 @@ def list_reviews(conn, config, data_dir, *, show_all=False):
     for row in rows:
         row["candidate_details"] = [
             {"invoice_number": number, "client": live[number].client,
-             "total": live[number].total}
+             "total": live[number].total, "currency": live[number].currency}
             for number in row["candidates"] if number in live
             and (not row["invoice_number"] or number == row["invoice_number"])
         ]
+        # The credit's currency is not stored; a candidate is only ever one in it.
+        details = row["candidate_details"]
+        row["currency"] = details[0]["currency"] if details else None
     return rows
 
 
@@ -290,8 +293,8 @@ class Credit:
 
     def summary(self) -> dict:
         return {"ledger_txn_id": self.ledger_txn_id, "date": self.date.isoformat(),
-                "amount": round(self.amount, 2), "payee": self.payee,
-                "account": self.account, "ledger": self.ledger}
+                "amount": round(self.amount, 2), "currency": self.currency,
+                "payee": self.payee, "account": self.account, "ledger": self.ledger}
 
 
 def ledger_credits(ledger_path, ledger_name, accounts) -> list[Credit]:
@@ -527,6 +530,7 @@ def notice_publisher(framework_config, framework_db_path, user_id, *, deliver_re
             {"ledger_txn_id": credit.ledger_txn_id, "monarch_id": credit.monarch_id,
              "status": "settled" if match.status == "matched" else "review",
              "txn_date": credit.date.isoformat(), "amount": credit.amount,
+             "currency": credit.currency,
              "payee": credit.payee, "invoice_number": match.invoice_number,
              "candidates": match.candidates},
             client=client, deliver_reviews=deliver_reviews,
@@ -624,7 +628,7 @@ def payment_candidates(config, data_dir, db_path, ledgers, invoice_number, *, to
         }))
     candidates.sort(key=lambda item: item[:3])
     return {"status": "ok", "invoice_number": invoice_number, "total": invoice.total,
-            "bank_account": invoice.bank_account, "ledger": ledger_name,
+            "currency": invoice.currency, "bank_account": invoice.bank_account, "ledger": ledger_name,
             "candidates": [item[3] for item in candidates[:limit]]}
 
 
@@ -662,7 +666,8 @@ def link_payment(db_path, data_dir, config, ledgers, invoice_number, ledger_txn_
         raise ValueError(f"This credit already paid {row['invoice_number']}")
     if abs(_cents(credit.amount) - _cents(invoice.total)) > _cents(tolerance):
         raise ValueError(
-            f"The credit is ${credit.amount:,.2f} and {invoice_number} is ${invoice.total:,.2f}. "
+            f"The credit is {format_money(credit.amount, credit.currency)} and {invoice_number} "
+            f"is {format_money(invoice.total, invoice.currency)}. "
             "Partial payments, and one credit paying several invoices, are not supported."
         )
     with db.get_db(db_path) as conn:
@@ -736,7 +741,8 @@ def invoice_candidates(config, data_dir, db_path, ledgers, ledger, ledger_txn_id
         diff = abs(_cents(credit.amount) - _cents(invoice.total))
         found.append((diff, invoice.date, {
             "invoice_number": invoice.number, "client": invoice.client,
-            "date": invoice.date.isoformat(), "total": invoice.total, "fits": diff <= slack,
+            "date": invoice.date.isoformat(), "total": invoice.total,
+            "currency": invoice.currency, "fits": diff <= slack,
         }))
     found.sort(key=lambda item: (item[0], item[1]))
     result["invoices"] = [item[2] for item in found]

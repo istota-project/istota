@@ -26,19 +26,30 @@ REMINDER_PUSH = "A scheduled invoice is coming up. Open the notification bell fo
 OVERDUE_PUSH = "An invoice is overdue. Open the notification bell for the details."
 
 
-def _money(amount: float) -> str:
-    return f"${amount:,.2f}"
+def _money(amount: float, currency: str) -> str:
+    from istota.money.core.invoicing import format_money
+
+    return format_money(amount, currency or "USD")
+
+
+def _totals(invoices) -> str:
+    """The invoices' total per currency, in first-seen order: amounts in two
+    currencies are never added together."""
+    totals: dict[str, float] = {}
+    for i in invoices:
+        currency = i.get("currency") or "USD"
+        totals[currency] = totals.get(currency, 0.0) + i["total"]
+    return ", ".join(_money(round(total, 2), currency) for currency, total in totals.items())
 
 
 def _generated(invoices):
     lines = [f"{i['invoice_number']}: {i['client']}"
              + (f" ({i['group']})" if i.get("group") else "")
-             + f", {_money(i['total'])}" for i in invoices]
-    total = sum(i["total"] for i in invoices)
+             + f", {_money(i['total'], i.get('currency', ''))}" for i in invoices]
     noun = "invoice" if len(invoices) == 1 else "invoices"
     return (
         f"generated:{invoices[0]['invoice_number']}",
-        f"{len(invoices)} scheduled {noun} generated, {_money(total)}",
+        f"{len(invoices)} scheduled {noun} generated, {_totals(invoices)}",
         "\n".join(lines), "success", None, GENERATED_PUSH,
     )
 
@@ -65,7 +76,7 @@ def _reminder(reminder):
     if reminder.entry_count:
         noun = "entry" if reminder.entry_count == 1 else "entries"
         body = (f"{reminder.entry_count} uninvoiced work {noun} will be billed, "
-                f"{_money(reminder.total)}.")
+                f"{_money(reminder.total, reminder.currency)}.")
     else:
         body = "There is no uninvoiced work for this client yet, so nothing will be billed."
     return (
@@ -78,7 +89,7 @@ def _reminder(reminder):
 def _overdue(item):
     return (
         f"overdue:{item.number}",
-        f"{item.number} is overdue ({item.client_name}, {_money(item.total)})",
+        f"{item.number} is overdue ({item.client_name}, {_money(item.total, item.currency)})",
         f"Due {item.due_on.isoformat()} and still unpaid.", "warning", item.number, OVERDUE_PUSH,
     )
 
