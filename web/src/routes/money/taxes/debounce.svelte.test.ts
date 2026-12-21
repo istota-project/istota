@@ -987,3 +987,15 @@ describe('an annualized business loss', () => {
     expect(screen.queryByText(/annualized like a profit/)).toBeNull();
   });
 });
+
+describe('the disclaimer', () => {
+  it('comes before where the rates come from', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue(estimate());
+    render(Page);
+    const rates = await screen.findByText('Where these rates come from');
+    const disclaimer = screen.getByText(/Only US self-employment tax estimates/);
+    expect(
+      disclaimer.compareDocumentPosition(rates) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+});
