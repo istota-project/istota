@@ -3319,6 +3319,8 @@ async def api_config_monarch_account_map_put(
         )
     try:
         config_store.replace_account_map(user_ctx.db_path, p, body)
+    except config_store.RulesNotMigratedError as exc:
+        return _error(str(exc), 409)
     except config_store.AccountMapRetiredError as exc:
         return _error(str(exc), 409)
     except ValueError as exc:
@@ -3356,6 +3358,8 @@ async def api_config_monarch_category_map_put(
         )
     try:
         config_store.replace_category_map(user_ctx.db_path, p, body)
+    except config_store.RulesNotMigratedError as exc:
+        return _error(str(exc), 409)
     except config_store.CategoryMapConvertedError as exc:
         return _error(str(exc), 409)
     except ValueError as exc:
@@ -3391,6 +3395,8 @@ async def api_config_monarch_tag_filters_put(
     exclude = body.get("exclude", []) or []
     try:
         config_store.replace_tag_filters(user_ctx.db_path, p, include, exclude)
+    except config_store.RulesNotMigratedError as exc:
+        return _error(str(exc), 409)
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
     return {"status": "ok"}
@@ -3470,18 +3476,18 @@ async def api_transaction_rules(
     """Every rule in evaluation order, narrowed by the editor's filters.
 
     ``?source=`` is exact (``''`` lists the any-source rules); ``q`` searches
-    names, condition values and action targets. Before the v2 migration this
-    returns the v1 rules unchanged.
+    names, condition values and action targets. 409 before the v2 migration.
     """
     from istota.money import config_store
 
-    return {
-        "status": "ok",
-        "rules": config_store.list_transaction_rules(
+    try:
+        rules = config_store.list_transaction_rules(
             user_ctx.db_path, source=source, q=q or None, origin=origin,
             include_disabled=include_disabled,
-        ),
-    }
+        )
+    except config_store.RulesNotMigratedError:
+        return _error(_NOT_MIGRATED, 409)
+    return {"status": "ok", "rules": rules}
 
 
 async def _rule_write_body(request: Request):

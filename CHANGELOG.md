@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The earlier transaction rule tables.** Once a database's rules are on the current format, startup drops the old rules table and the Monarch account and category map tables, which nothing read any more. Monarch include tags stay where they were. A database whose rule migration has not completed keeps those tables, and imports and rule editing are refused there until it does, rather than running on the earlier rules.
+
 ## [0.57.0] - 2026-12-20
 
 When Istota writes you a scheduled job that needs hosts, skills or wider access, you can approve it where you asked for it: a card under the reply in your private web room, or a one-use link in your private Talk room or WhatsApp chat that opens without signing in. Settings, Scheduled jobs lists the jobs waiting on you first, and Istota no longer asks you to approve what the deployment already allows.

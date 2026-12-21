@@ -13,6 +13,7 @@
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import {
+    ApiError,
     getCategories,
     getImportAccounts,
     getLedgerRoutes,
@@ -74,7 +75,11 @@
         getLedgerRoutes(),
         getCategories(),
         getImportAccounts(),
-        getTransactionRules(),
+        // 409 until the one-time rule migration has run; the page works without rules.
+        getTransactionRules().catch((e) => {
+          if (e instanceof ApiError && e.status === 409) return { rules: [] };
+          throw e;
+        }),
         getTags(),
       ]);
       ledgers = settings.ledgers;

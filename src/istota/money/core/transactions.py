@@ -340,8 +340,8 @@ def _classify_and_book(
 
     The skip check comes first, so a ledger skip counts as filtered and
     `book_accounts` is never asked for a ledger the rules keep the transaction
-    out of. That is what makes a migrated v1 ledger-scoped skip book exactly
-    as v1 did.
+    out of, which is how a migrated v1 ledger-scoped skip keeps booking as v1
+    did.
     """
     from . import rules as rule_engine
 
@@ -412,21 +412,16 @@ def load_import_rules(
     db_path,
     ledger: str,
     source: str,
-) -> tuple[ImportRulesV2 | list | None, list[int]]:
+) -> tuple[ImportRulesV2 | None, list[int]]:
     """The rules for one import run, and the ids that would not compile.
 
-    Three answers, and the import paths branch on the type: an
-    `ImportRulesV2` once the v2 migration has run; a list of compiled v1
-    rules while it has not (a failed v2 migration keeps every import on the
-    v1 engine); `None` for the dict path, described below.
-
-    One helper for all four loading sites — `sync_all_profiles`' two branches,
-    `cli._sync_monarch_ledgers`' two — so the compile and the drop report are
-    written once. `db_path` may be `None`, which is a deployment with no money
-    DB reachable: the answer is `(None, [])` rather than `([], [])`, since
-    those two are opposite instructions to `sync_monarch`. An empty list means
-    the store answered and had nothing in scope; `None` means there was no
-    store to ask, and today's dict path stands.
+    One helper for every loading site — `sync_all_profiles`' two branches,
+    `cli._sync_monarch_ledgers`' two, the CSV import and the intake — so the
+    compile and the drop report are written once. `db_path` may be `None`,
+    which is a deployment with no money DB reachable: the answer is then
+    `(None, [])`, the dict path, since there is no store to ask. Raises
+    `config_store.RulesNotMigratedError` before the v2 migration, when the
+    user's rules are in no table an import reads (ISSUE-1280).
 
     **Call this before the caller's own connection has written anything.**
     `load_rules_for_run` calls `init_db`, which is a write transaction on a
@@ -441,24 +436,13 @@ def load_import_rules(
 
     if db_path is None:
         return None, []
-    stored = config_store.load_rules_for_run(db_path, ledger, source)
-    if stored is None:
-        # The store says its table is not authoritative — a migration that did
-        # not complete. Passing its seed rows on would run the import against
-        # a rule set carrying none of the user's own map while the
-        # `MonarchConfig` beside it was still served from the legacy tables.
-        return None, []
-    # An empty list is v2 or v1 only by the sentinel, so it is asked.
-    if (stored and isinstance(stored[0], rule_engine.RuleV2)) or (
-        not stored and config_store.rules_v2_migrated(db_path)
-    ):
-        compiled, dropped = rule_engine.compile_rules_v2_reporting(stored)
-        return ImportRulesV2(
-            rules=rule_engine.rules_v2_in_scope(compiled, source),
-            categories=config_store.load_categories(db_path),
-            ledger=ledger,
-        ), dropped
-    return rule_engine.compile_rules_reporting(stored)
+    stored = config_store.load_rules_for_run(db_path, source)
+    compiled, dropped = rule_engine.compile_rules_v2_reporting(stored)
+    return ImportRulesV2(
+        rules=rule_engine.rules_v2_in_scope(compiled, source),
+        categories=config_store.load_categories(db_path),
+        ledger=ledger,
+    ), dropped
 
 
 def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: str) -> dict:
@@ -467,9 +451,8 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
     The one loader behind the HTTP rule test, `istota money rules test` and
     the skill's `transaction-rules test`, so all three see exactly the rules
     and categories an import of `source` into `ledger` would. Raises
-    `config_store.RulesNotMigratedError` before the v2 migration, when imports
-    still run the v1 engine and a v2 answer would describe behaviour this
-    deployment does not have.
+    `config_store.RulesNotMigratedError` before the v2 migration, as an
+    import would.
 
     The account is matched as the run would see it: once Monarch feeds the
     store, a `monarch-api` row carries the account id, so a display name is
@@ -479,8 +462,6 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
     from . import rules as rule_engine
 
     loaded, dropped = load_import_rules(db_path, ledger, source)
-    if not isinstance(loaded, ImportRulesV2):
-        raise config_store.RulesNotMigratedError()
     given = txn.account_name
     if given:
         txn.account_name = config_store.resolve_rule_account(db_path, source, given)
@@ -643,14 +624,10 @@ def load_import_rules_for_ledgers(db_path, ledger_names, source: str) -> dict:
 
     **A profile whose ledger is empty gets the dict path, never the global
     scope.** This is `config_store._rule_scope`'s refusal reached by a second
-    route, and it has to be repeated because this function derives the scope
-    from `MonarchProfile.ledger` rather than asking the store. An empty ledger
-    resolves to `''`, which the engine reads as "any" — so that profile would
-    be scored against the *global* map while its own `MonarchConfig` was
-    served from the legacy tables it still lives in. `upsert_monarch_profile`
-    refuses to blank a ledger, but `save_monarch` writes one through
-    `_upsert_profile_row` unchecked and a stored row predating that guard is
-    never revisited, so the shape is reachable rather than hypothetical.
+    route, repeated because this function derives the scope from
+    `MonarchProfile.ledger` rather than asking the store. Nothing books under
+    it either way: `sync_all_profiles` finds no ledger named `''` and reports
+    the profile as an error.
 
     Only profile loops call this. The three ledger-less callers — a CSV import
     with no ledger name, and the no-profiles sync branch — are asking for the
@@ -697,51 +674,9 @@ def annotate_rule_drops(result: dict, dropped: list[int]) -> dict:
     return result
 
 
-def _resolve_with_rules(txn: dict, rules):
-    """`(normalized, resolution)` for one Monarch payload, or `None`.
-
-    The v1 engine, kept for the failed-v2-migration fallback only; the v2
-    rules go through `_classify_and_book`.
-
-    Called twice per transaction — once in the pre-filter to answer the skip
-    question before dedup, once in the entry loop for the accounts. The dedup
-    passes between them carry raw API dicts, so caching would mean keying a
-    side table on a payload's identity or on an id that can be empty; a second
-    ordered pass over a short list is the cheaper thing to be right about.
-    """
-    from . import rules as rule_engine
-
-    normalized = _normalize_monarch_txn(txn)
-    if normalized is None:
-        return None
-    return normalized, rule_engine.resolve(normalized, rules)
-
-
-def _accounts_from_resolution(resolution, category: str, config: MonarchConfig):
-    """`(posting, contra)` for one resolution, with the unfilled slots filled.
-
-    The fallbacks are exactly what the two mapping functions end on, minus the
-    tiers the rule list already carries: the config's own maps are the
-    compatibility view of these same rows, and `MONARCH_CATEGORY_MAP` is
-    seeded at priority 900. Consulting either again would apply one tier twice.
-    """
-    contra = (
-        resolution.contra_account
-        if resolution.contra_account is not None
-        else config.sync.default_account
-    )
-    posting = (
-        resolution.posting_account
-        if resolution.posting_account is not None
-        else uncategorized_account(category)
-    )
-    return posting, contra
-
-
 def _reconciled_posting_account(
     current_txn: dict,
-    rules,
-    category: str,
+    rules: ImportRulesV2,
     config: MonarchConfig,
     stored_account: str,
 ) -> str:
@@ -766,22 +701,17 @@ def _reconciled_posting_account(
     booked history. So two rules differing only in `field` do differ here, and
     the asymmetry is the shape of what each one is compatible with.
 
-    On v2 the same answer comes from `book_accounts`, and a skip in this
-    ledger, of either kind, answers with the stored account as v1's skip did.
+    The answer comes from `book_accounts`, and a skip in this ledger, of
+    either kind, answers with the stored account as v1's skip did.
     """
-    if isinstance(rules, ImportRulesV2):
-        normalized = _normalize_monarch_txn(current_txn)
-        if normalized is None:
-            return stored_account
-        booking = _classify_and_book(
-            normalized, rules.rules, rules.categories, rules.ledger,
-            config.sync.default_account,
-        )
-        return stored_account if booking.skip else booking.posting
-    resolved = _resolve_with_rules(current_txn, rules)
-    if resolved is None or resolved[1].skip:
+    normalized = _normalize_monarch_txn(current_txn)
+    if normalized is None:
         return stored_account
-    return _accounts_from_resolution(resolved[1], category, config)[0]
+    booking = _classify_and_book(
+        normalized, rules.rules, rules.categories, rules.ledger,
+        config.sync.default_account,
+    )
+    return stored_account if booking.skip else booking.posting
 
 
 # =============================================================================
@@ -1411,7 +1341,12 @@ def import_csv(
             filter_msg = " (after applying tag filters)"
         return {"status": "error", "error": f"No valid transactions found in CSV{filter_msg}"}
 
-    rules, dropped = load_import_rules(db_path, ledger_name, "monarch-csv")
+    from istota.money import config_store
+
+    try:
+        rules, dropped = load_import_rules(db_path, ledger_name, "monarch-csv")
+    except config_store.RulesNotMigratedError as exc:
+        return {"status": "error", "error": str(exc)}
 
     return annotate_rule_drops(
         import_transactions(
@@ -1612,7 +1547,7 @@ def sync_monarch(
         dry_run: If True, preview without writing files or tracking
         transactions: Pre-fetched transactions list. If None, fetches from API.
         profile: Profile name for DB tracking (empty string for no profile).
-        rules: Compiled transaction rules in evaluation order, or ``None``.
+        rules: The run's rules (``load_import_rules``), or ``None``.
         cutover: Monarch account display name -> ISO start date of the import
             account that replaced it (`config_store.monarch_cutovers`).
 
@@ -1621,21 +1556,16 @@ def sync_monarch(
     books that account from then on. Reconciliation of rows already synced is
     unchanged.
 
-    ``rules=None`` is the compatibility contract, and it is not the same as
-    ``rules=[]``. ``None`` means *no rule store was consulted*, and the
-    function then takes the dict path exactly as it did before this feature
-    existed — ``map_monarch_account`` and ``map_monarch_category_with_config``,
-    the config's own exclude tags in the pre-filter, no ``rule_ids`` written.
+    ``rules=None`` means *no rule store was consulted*, and the function then
+    takes the dict path exactly as it did before rules existed —
+    ``map_monarch_account`` and ``map_monarch_category_with_config``, the
+    config's own exclude tags in the pre-filter, no ``rule_ids`` written.
     Every direct caller and every test that predates the rules engine passes
-    nothing and gets byte-identical ledger entries. ``[]`` means the store
-    *was* asked and had nothing in scope, so the dict tiers no longer apply and
-    both slots fall back — which on a migrated deployment cannot happen, since
-    the seed alone fills the list.
+    nothing and gets byte-identical ledger entries.
 
-    An ``ImportRulesV2`` runs the v2 engine (`_classify_and_book`): renamed
+    An ``ImportRulesV2`` runs the rules engine (`_classify_and_book`): renamed
     payees, rule notes as the narration, category accounts, ``#tags``, and the
-    classification recorded in ``category_id`` and ``tags_out``. A list runs
-    v1's ``resolve``, which is what a failed v2 migration leaves in force.
+    classification recorded in ``category_id`` and ``tags_out``.
     """
     import asyncio
 
@@ -1668,11 +1598,11 @@ def sync_monarch(
     # include tags are configured, the row must carry one* — which no
     # per-row rule can express. Exclusion is the half that moves: with rules
     # in hand it is a `skip` rule, counted, rather than a silent drop here.
-    v2 = rules if isinstance(rules, ImportRulesV2) else None
+    v2 = rules
     pending_skipped_count = 0
     rule_skipped_count = 0
     cutover_skipped = 0
-    # Each kept row with its v2 booking, or None on the v1 and dict paths.
+    # Each kept row with its booking, or None on the dict path.
     filtered_transactions: list[tuple[dict, Booking | None]] = []
     for txn in transactions:
         if txn.get("pending"):
@@ -1697,7 +1627,9 @@ def sync_monarch(
             continue
         booking = None
         if v2 is not None:
-            # Before dedup, as on v1. A skip in this ledger counts as filtered.
+            # Before dedup, so a skipped transaction is neither booked nor
+            # tracked — and so removing a skip rule later re-imports it. A
+            # skip in this ledger counts as filtered.
             normalized = _normalize_monarch_txn(txn)
             if normalized is not None:
                 booking = _classify_and_book(
@@ -1707,13 +1639,6 @@ def sync_monarch(
                 if booking.skip:
                     rule_skipped_count += 1
                     continue
-        elif rules is not None:
-            # Before dedup, so a skipped transaction is neither booked nor
-            # tracked — and so removing a skip rule later re-imports it.
-            resolved = _resolve_with_rules(txn, rules)
-            if resolved is not None and resolved[1].skip:
-                rule_skipped_count += 1
-                continue
         filtered_transactions.append((txn, booking))
 
     # Deduplicate against previously synced transactions and ledger content
@@ -1811,15 +1736,11 @@ def sync_monarch(
             warning = missing_category_warning(cls, v2.categories)
             if warning and warning not in warnings:
                 warnings.append(warning)
-        elif rules is None:
+        else:
+            # The dict path: with rules every row reaching here has a booking,
+            # since normalizing fails only on the date the loop just parsed.
             contra_account = map_monarch_account(account_name, config)
             posting_account = map_monarch_category_with_config(category, config)
-        else:
-            resolution = _resolve_with_rules(txn, rules)[1]
-            posting_account, contra_account = _accounts_from_resolution(
-                resolution, category, config,
-            )
-            rule_ids = json.dumps([hit.rule_id for hit in resolution.hits])
 
         entry_metadata = {"id": new_txn_id()}
         if txn_id:
@@ -1960,8 +1881,7 @@ def sync_monarch(
                         # is not silent: it books a category-change entry on
                         # every sync, for ever, double-counting the move.
                         new_posted_account = _reconciled_posting_account(
-                            current_txn, rules, current_category, config,
-                            synced_txn.posted_account,
+                            current_txn, rules, config, synced_txn.posted_account,
                         )
 
                     if new_posted_account != synced_txn.posted_account:

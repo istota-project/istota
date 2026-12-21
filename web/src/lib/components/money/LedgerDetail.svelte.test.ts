@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import LedgerDetail from './LedgerDetail.svelte';
 import {
+  ApiError,
   getCategories,
   getImportAccounts,
   getLedgerRoutes,
@@ -249,6 +250,16 @@ describe('LedgerDetail', () => {
     expect(within(takes).getByText('2026-12-01')).toBeTruthy();
     expect(within(takes).getByText('studio-monarch')).toBeTruthy();
     expect(within(takes).getByText('Equity:Owner-Contributions')).toBeTruthy();
+  });
+
+  it('still loads before the rule migration has run', async () => {
+    vi.mocked(getTransactionRules).mockRejectedValue(
+      new ApiError(409, { error: 'transaction rules are not migrated yet' }),
+    );
+    await mount();
+    expect(
+      within(section('What it takes')).getByText('Transactions tagged #business'),
+    ).toBeTruthy();
   });
 
   it('says what uses the ledger, linking to where each is set', async () => {

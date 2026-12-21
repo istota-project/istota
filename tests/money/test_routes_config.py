@@ -1036,14 +1036,15 @@ class TestMonarchSyncSettings:
         assert body["sync"]["default_account"] == "Assets:Bank:Savings"
 
     def test_an_unrelated_bad_row_does_not_block_the_edit(self, ctx, client):
-        import sqlite3
-
-        with sqlite3.connect(ctx.db_path) as conn:
-            conn.execute(
-                "INSERT INTO monarch_category_map(profile_id, monarch_category, "
-                "beancount_account) VALUES (?, ?, ?)",
-                (config_store.GLOBAL_PROFILE_ID, "Fees", "Expenses:Fees (Bank)"),
-            )
+        with config_store._connect(ctx.db_path) as conn:
+            config_store._insert_rule_v2(conn, {
+                "name": "", "source": "monarch-api", "priority": 200,
+                "enabled": True, "origin": "user", "note": "",
+                "conditions": [{"field": "category", "op": "iexact", "value": "Fees"}],
+                "actions": [config_store._v2_map_action(
+                    "", "posting_account", "Expenses:Fees (Bank)",
+                )],
+            })
         resp = client.put(
             "/istota/api/money/config/monarch", json={"lookback_days": 30},
         )
@@ -1125,10 +1126,11 @@ class TestTransactionRulesList:
             r["id"] for r in client.get(f"{RULES}?include_disabled=false").json()["rules"]
         ]
 
-    def test_before_the_migration_the_v1_rules_come_back(self, ctx, client):
+    def test_before_the_migration_the_list_is_refused(self, ctx, client):
         _unmigrate(ctx)
-        rules = client.get(RULES).json()["rules"]
-        assert all("match_value" in r for r in rules)
+        resp = client.get(RULES)
+        assert resp.status_code == 409
+        assert resp.json()["error"] == "transaction rules are not migrated yet"
 
 
 class TestTransactionRuleCreate:

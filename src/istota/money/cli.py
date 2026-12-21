@@ -146,12 +146,12 @@ def _ledger_scope_name(ledger: str | None, config_ledgers: list[dict]) -> str:
     lookup key and may be cased however they typed it.
 
     This is deliberately **not** the same string as the scope a profile run
-    uses: that one is ``monarch_profiles.ledger``, which the migration copied
-    into ``transaction_rules.ledger``, while this one comes from the money
-    TOML's ledger list. The two are allowed to differ in case, and
-    ``load_rules_for_run`` folds case on the comparison for that reason — a
-    ledger-scoped rule matching nothing is indistinguishable from the user
-    having written none.
+    uses: that one is ``monarch_profiles.ledger``, which the migrations
+    carried into the rules' action ledgers, while this one comes from the
+    money TOML's ledger list. The two are allowed to differ in case, and the
+    engine folds case on the comparison for that reason — a ledger-scoped
+    rule matching nothing is indistinguishable from the user having written
+    none.
 
     ``''`` where nothing resolves, which the engine reads as the global scope
     — never a guess, and never the raw argument.
@@ -932,6 +932,10 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                 config, ctx.ledgers, db_conn=db_conn, dry_run=dry_run,
                 db_path=ctx.db_path,
             )
+    except config_store.RulesNotMigratedError as exc:
+        # Raised by the rule load, before anything is booked; as an answer
+        # rather than an exception so `run-scheduled` still does its invoicing.
+        return {"status": "error", "error": str(exc)}
     finally:
         if db_conn:
             db_conn.commit()

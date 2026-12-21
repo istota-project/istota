@@ -324,8 +324,8 @@ The money module keeps its ledgers' metadata, settings and bookkeeping state in 
 | `invoices`, `invoice_lines`, `invoice_payment_matches`, `invoice_schedule_state`, `invoice_overdue_notified` | Invoices, their lines (an entry is billed at most once), matched payments, and the scheduling and overdue-notice state |
 | `invoicing_settings`, `invoicing_companies`, `invoicing_clients`, `invoicing_services` | Invoicing configuration |
 | `work_entries` | Logged work, billed through `invoice_lines` |
-| `monarch_settings`, `monarch_profiles`, `monarch_account_map`, `monarch_category_map`, `monarch_tag_filters`, `monarch_synced_transactions` | Monarch sync configuration and the transactions already synced |
-| `csv_imported_transactions`, `transaction_rules` | CSV import dedup and categorization rules |
+| `monarch_settings`, `monarch_profiles`, `monarch_tag_filters`, `monarch_synced_transactions` | Monarch sync configuration (`monarch_tag_filters` holds include tags only) and the transactions already synced |
+| `csv_imported_transactions`, `transaction_rules_v2` | CSV import dedup and categorization rules. The v1 `transaction_rules` table and the `monarch_account_map` and `monarch_category_map` tables exist only until the v2 rule migration has run, and are dropped then |
 | `tax_settings`, `tax_schedules`, `tax_year_rates`, `tax_account_patterns` | Quarterly tax estimator inputs |
 | `portfolio_accounts`, `portfolio_positions`, `portfolio_snapshots`, `portfolio_classifications` | Portfolio holdings, snapshots and classifications |
 | `kv_store`, `schema_meta` | Module key-value state and schema version |
