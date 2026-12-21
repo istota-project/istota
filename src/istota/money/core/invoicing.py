@@ -864,6 +864,9 @@ def _generate_invoices(
                 currency=currency,
             )
             invoice.tax = snapshot
+            issued_total, income_lines = issued_amounts(
+                billable_entries, config.services, invoice.total, snapshot, entity,
+            )
 
             summary = {
                 "invoice_number": invoice.number,
@@ -871,7 +874,7 @@ def _generate_invoices(
                 "client": client_config.name,
                 "group": group_name,
                 "items": len(invoice.items),
-                "total": round(invoice.total, 2),
+                "total": issued_total,
                 "terms": invoice.due_date.isoformat() if invoice.due_date else str(invoice.client.terms),
                 "entry_uids": [e.uid for e in billable_entries],
                 "entry_descriptions": [e.description for e in billable_entries],
@@ -896,12 +899,10 @@ def _generate_invoices(
                         create_invoice(
                             conn, number=number_str, client=client_key,
                             entity=entity_key, group_name=group_name,
-                            issue_date=invoice_date, total=round(invoice.total, 2),
+                            issue_date=invoice_date, total=issued_total,
                             entry_uids=[e.uid for e in billable_entries],
                             pdf_path=str(pdf_path),
-                            income_lines=invoice_income_lines(
-                                billable_entries, config.services, invoice.total,
-                            ),
+                            income_lines=income_lines,
                             lines=line_snapshots(billable_entries, config.services),
                             currency=invoice.currency,
                             tax=snapshot,
@@ -1821,6 +1822,30 @@ def invoice_income_lines(
     return {account: amount for account, amount in lines.items() if amount}
 
 
+def issued_amounts(
+    entries: list[WorkEntry],
+    services: dict[str, ServiceConfig],
+    net_total: float,
+    snapshot: dict,
+    entity: CompanyConfig,
+) -> tuple[float, dict[str, float]]:
+    """The total an invoice is stored with, and the split a payment books.
+
+    Without VAT charged it is the net total split by income account. With VAT
+    it is the snapshot's ``gross_total``, split into the net income lines and
+    one line for the VAT on the entity's ``vat_account``
+    (``vat.DEFAULT_VAT_ACCOUNT`` when empty), so ``invoice paid`` books
+    income net and the VAT payable without knowing about VAT.
+    """
+    vat_total = Decimal(snapshot.get("vat_total") or "0") if snapshot else Decimal("0")
+    if not vat_total:
+        return round(net_total, 2), invoice_income_lines(entries, services, net_total)
+    lines = invoice_income_lines(entries, services, float(Decimal(snapshot["net_total"])))
+    account = entity.vat_account or vat.DEFAULT_VAT_ACCOUNT
+    lines[account] = round(lines.get(account, 0) + float(vat_total), 2)
+    return float(Decimal(snapshot["gross_total"])), lines
+
+
 def find_invoice_pdf(invoice_output_dir: Path, invoice_number: str) -> Path | None:
     """Locate the generated PDF for an invoice by its name. Returns the path or None.
 
@@ -2196,6 +2221,9 @@ def _issue_manual_invoice(
         client=client_config, company=resolved_entity,
         items=items, total=total, group_name="", currency=currency, tax=tax,
     )
+    total, income_lines = issued_amounts(
+        inv_entries, config.services, total, tax, resolved_entity,
+    )
 
     html_text = generate_invoice_html(
         inv, logo_path=_resolve_logo(accounting_path, resolved_entity.logo, user_root),
@@ -2218,7 +2246,7 @@ def _issue_manual_invoice(
                 group_name="", issue_date=invoice_date, total=round(total, 2),
                 entry_uids=[e.uid for e in inv_entries], pdf_path=str(pdf_path),
                 manual=True,
-                income_lines=invoice_income_lines(inv_entries, config.services, total),
+                income_lines=income_lines,
                 lines=line_snapshots(inv_entries, config.services),
                 currency=inv.currency,
                 tax=tax,

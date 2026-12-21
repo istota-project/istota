@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 
 
 # =============================================================================
@@ -136,6 +137,7 @@ class CompanyConfig:
     bank_iban: str = ""
     bank_swift: str = ""
     business_start: str = ""  # YYYY-MM-DD
+    vat_account: str = ""  # "" books VAT to vat.DEFAULT_VAT_ACCOUNT
 
 
 @dataclass
@@ -272,6 +274,11 @@ class InvoiceRecord:
         if not isinstance(value, dict):
             raise ValueError(f"{self.number}: its tax snapshot is not an object")
         return value
+
+    @property
+    def charges_vat(self) -> bool:
+        """Whether the invoice charged VAT, which makes its total gross; a correction's is negative."""
+        return Decimal(self.tax.get("vat_total") or "0") != 0
 
 
 @dataclass

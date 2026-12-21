@@ -2920,12 +2920,51 @@ class TestIssueTimeRefusals:
         assert error.code == "fx_rate_unavailable"
         assert "NBP table A has no USD rate" in error.message
 
-    def test_a_treatment_that_charges_vat_is_refused(self, fx_conn):
+class TestChargedVatSnapshot:
+    """ISSUE-1341: a registered seller's invoice charges VAT instead of being refused."""
+
+    def test_a_domestic_sale_in_pln_charges_23_percent(self, fx_conn):
         config = _pl_config(
             entity=_pl_entity(vat_status="registered"),
             client=_pl_client(country="PL", tax_id="1234563218", currency="PLN"),
         )
-        assert self._refusal(fx_conn, config=config).code == "vat_charged_unsupported"
+
+        snapshot = TestTaxSnapshot()._build(fx_conn, config=config)
+
+        assert snapshot["totals"] == [
+            {"rate_code": "23", "net": "5000.00", "vat": "1150.00", "vat_pln": None},
+        ]
+        assert (snapshot["net_total"], snapshot["vat_total"], snapshot["gross_total"]) == (
+            "5000.00", "1150.00", "6150.00",
+        )
+        assert snapshot["fx"] is None
+
+    def test_a_sale_in_usd_states_the_vat_in_pln_at_the_nbp_rate(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+        config = _pl_config(
+            entity=_pl_entity(vat_status="registered"),
+            client=_pl_client(country="PL", tax_id="1234563218", currency="USD"),
+        )
+
+        snapshot = TestTaxSnapshot()._build(fx_conn, config=config)
+
+        assert snapshot["totals"] == [
+            {"rate_code": "23", "net": "5000.00", "vat": "1150.00", "vat_pln": "4767.67"},
+        ]
+        assert snapshot["gross_total"] == "6150.00"
+        assert snapshot["fx"]["rate"] == "4.1458"
+
+    @pytest.mark.parametrize("status", ["exempt_subjective", ""])
+    def test_a_seller_not_registered_is_refused_vat_a_client_override_asks_for(
+        self, fx_conn, status,
+    ):
+        config = _pl_config(
+            entity=_pl_entity(vat_status=status),
+            client=_pl_client(country="PL", tax_id="1234563218", currency="PLN",
+                              vat_treatment="23"),
+        )
+        error = TestIssueTimeRefusals()._refusal(fx_conn, config=config)
+        assert error.code == "vat_charged_not_registered"
 
 
 def _snapshot_invoice(**tax_overrides) -> Invoice:
@@ -3019,7 +3058,7 @@ _PL_TOML = (
 class TestPolishGeneration:
     """Generation and manual creation store the snapshot and render from it."""
 
-    def _setup(self, tmp_path, monkeypatch):
+    def _setup(self, tmp_path, monkeypatch, toml=_PL_TOML):
         from datetime import timedelta
 
         from istota.money import db
@@ -3027,7 +3066,7 @@ class TestPolishGeneration:
         from istota.money.work import ensure_store
 
         config_file = tmp_path / "invoicing.toml"
-        config_file.write_text(f'accounting_path = "{tmp_path}"\n' + _PL_TOML)
+        config_file.write_text(f'accounting_path = "{tmp_path}"\n' + toml)
         rendered: list[str] = []
 
         def fake_pdf(html, output_path, **kwargs):
@@ -3264,6 +3303,156 @@ class TestPolishGeneration:
         (later,) = [e for e in load_work_entries(tmp_path) if not e.invoice]
         with pytest.raises(ValueError, match="tax content"):
             assign_invoice_number_by_uids(tmp_path, [later.uid], "INV-000001")
+
+
+def _vat_toml(vat_account=""):
+    """A VAT-registered entity with a Polish client billed in PLN."""
+    entity_line = f'vat_account = "{vat_account}"\n' if vat_account else ""
+    return (
+        _PL_TOML.replace('vat_status = "exempt_subjective"\n',
+                         f'vat_status = "registered"\n{entity_line}')
+        + '\n[clients.gamma]\nname = "Gamma Sp. z o.o."\nterms = 14\ncountry = "PL"\n'
+        'tax_id = "1234563218"\ncurrency = "PLN"\ninvoice_language = "pl"\n'
+    )
+
+
+class TestChargedVatIssue:
+    """ISSUE-1341: the stored total is gross, and income_lines carry the VAT apart."""
+
+    def test_a_generated_invoice_stores_the_gross_total_and_books_the_vat_apart(
+        self, tmp_path, monkeypatch,
+    ):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import get_invoice
+
+        polish = TestPolishGeneration()
+        config_file, config, _rendered = polish._setup(tmp_path, monkeypatch, _vat_toml())
+        polish._add(tmp_path, "gamma", 3)
+        polish._add(tmp_path, "gamma", 2)
+
+        (summary,) = generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, client_filter="gamma",
+        )
+
+        record = get_invoice(tmp_path, "INV-000001")
+        assert record.tax["vat_total"] == "460.00"
+        assert record.tax["gross_total"] == f"{record.total:.2f}" == "2460.00"
+        assert summary["total"] == 2460.0
+        assert record.income_lines == {
+            "Income:Consulting": 2000.0, "Liabilities:VAT:Payable": 460.0,
+        }
+
+    def test_the_entity_names_the_vat_account(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import get_invoice
+
+        polish = TestPolishGeneration()
+        config_file, config, _rendered = polish._setup(
+            tmp_path, monkeypatch, _vat_toml("Liabilities:Taxes:VAT"),
+        )
+        polish._add(tmp_path, "gamma", 3)
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, client_filter="gamma",
+        )
+        assert get_invoice(tmp_path, "INV-000001").income_lines == {
+            "Income:Consulting": 1000.0, "Liabilities:Taxes:VAT": 230.0,
+        }
+
+    def test_a_manual_invoice_stores_the_gross_total_and_books_the_vat_apart(
+        self, tmp_path, monkeypatch,
+    ):
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = TestPolishGeneration()._setup(
+            tmp_path, monkeypatch, _vat_toml(),
+        )
+        result = create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="gamma",
+            lines=[
+                {"service": "consulting", "qty": 2, "description": "Review"},
+                {"description": "Licence", "amount": 300},
+            ],
+            config_path=config_file,
+        )
+
+        record = get_invoice(tmp_path, "INV-000001")
+        assert record.tax["gross_total"] == f"{record.total:.2f}" == "676.50"
+        assert result["total"] == 676.5
+        assert record.income_lines == {
+            "Income:Consulting": 250.0, "Income:Services": 300.0,
+            "Liabilities:VAT:Payable": 126.5,
+        }
+
+    def test_a_negative_invoice_keeps_its_negative_vat(self, tmp_path, monkeypatch):
+        """The stored total stays the snapshot's gross for a correction below zero."""
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = TestPolishGeneration()._setup(
+            tmp_path, monkeypatch, _vat_toml(),
+        )
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="gamma",
+            lines=[{"description": "Correction", "amount": -100}], config_path=config_file,
+        )
+        record = get_invoice(tmp_path, "INV-000001")
+        assert record.tax["gross_total"] == f"{record.total:.2f}" == "-123.00"
+        assert record.income_lines == {
+            "Income:Services": -100.0, "Liabilities:VAT:Payable": -23.0,
+        }
+        assert record.charges_vat
+
+    def test_the_dry_run_previews_the_gross_total(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+
+        polish = TestPolishGeneration()
+        config_file, config, _rendered = polish._setup(tmp_path, monkeypatch, _vat_toml())
+        polish._add(tmp_path, "gamma", 3)
+        polish._add(tmp_path, "gamma", 2)
+
+        (summary,) = generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, client_filter="gamma", dry_run=True,
+        )
+        assert summary["total"] == 2460.0
+
+    def test_the_dry_run_names_vat_asked_of_an_unregistered_entity(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
+
+        polish = TestPolishGeneration()
+        config_file, config, _rendered = polish._setup(
+            tmp_path, monkeypatch,
+            _PL_TOML + '\n[clients.gamma]\nname = "Gamma Sp. z o.o."\nterms = 14\n'
+            'country = "PL"\ntax_id = "1234563218"\ncurrency = "PLN"\nvat_treatment = "23"\n',
+        )
+        polish._add(tmp_path, "gamma", 3)
+
+        with pytest.raises(InvoicesRefused) as caught:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path, dry_run=True,
+            )
+        assert [r["error"] for r in caught.value.refused] == ["vat_charged_not_registered"]
+
+    def test_an_invoice_without_vat_books_no_vat_line(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import get_invoice
+
+        polish = TestPolishGeneration()
+        config_file, config, _rendered = polish._setup(tmp_path, monkeypatch, _vat_toml())
+        polish._add(tmp_path, "alpine", 3)
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, client_filter="alpine",
+        )
+        record = get_invoice(tmp_path, "INV-000001")
+        assert record.total == 1000.0
+        assert record.income_lines == {"Income:Consulting": 1000.0}
 
 
 # =============================================================================

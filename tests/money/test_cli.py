@@ -889,6 +889,41 @@ class TestInvoicePaidPostsTheIssuedAmounts:
         assert out["status"] == "ok", out
         assert "Assets:Bank:Checking  1200.00 CHF" in ledger.read_text()
 
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_vat_invoice_books_income_net_and_the_vat_to_its_account(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        """ISSUE-1341: the bank takes the gross, income the net, the VAT account the VAT."""
+        ledger = invoicing_ctx.ledgers[0]["path"]
+        ledger.write_text(
+            'option "operating_currency" "PLN"\n'
+            "2020-01-01 open Assets:Bank:Checking\n"
+            "2020-01-01 open Income:Dev\n"
+            "2020-01-01 open Liabilities:VAT:Payable\n"
+        )
+        _seed_invoicing(
+            invoicing_ctx.db_path,
+            'accounting_path = "."\ninvoice_output = "invoices"\nnext_invoice_number = 1\n\n'
+            '[company]\nname = "Test Co"\ncurrency = "PLN"\njurisdiction = "PL"\n'
+            'tax_id = "5260000005"\nvat_status = "registered"\n\n'
+            '[clients.acme]\nname = "Acme Sp. z o.o."\nterms = 30\ncountry = "PL"\n'
+            'tax_id = "1234563218"\n\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 150.0\ntype = "hours"\n'
+            'income_account = "Income:Dev"\n',
+        )
+        created = _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+                          tmp_path=tmp_path, obj=invoicing_ctx)
+        assert created.exit_code == 0, created.output
+
+        out = self._pay(runner, tmp_path, invoicing_ctx)
+
+        assert out["status"] == "ok", out
+        assert out["amount"] == 1476.0
+        text = ledger.read_text()
+        assert "Assets:Bank:Checking  1476.00 PLN" in text
+        assert "Income:Dev  -1200.00 PLN" in text
+        assert "Liabilities:VAT:Payable  -276.00 PLN" in text
+
 
 class TestInvoicePaidRollsBackAFailedCheck:
     """A payment whose ledger fails bean-check is not booked (ISSUE-1025)."""

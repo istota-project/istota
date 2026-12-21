@@ -2054,7 +2054,7 @@ _ENTITY_TEXT_FIELDS = (
     "ar_account", "bank_account", "currency",
     "payment_detection_ledger", "payment_detection_income_account",
     "jurisdiction", "tax_id", "vat_id", "vat_status", "exemption_basis",
-    "number_pattern", "bank_iban", "bank_swift", "business_start",
+    "number_pattern", "bank_iban", "bank_swift", "business_start", "vat_account",
 )
 _SERVICE_TEXT_FIELDS = (
     "display_name", "type", "income_account", "vat_rate", "unit", "pkwiu", "ryczalt_rate",
