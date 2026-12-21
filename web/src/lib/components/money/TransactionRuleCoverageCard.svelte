@@ -6,7 +6,7 @@
 
   // What recent imports actually carried, and where each value went. The list
   // this card exists to shorten is the fallthrough one — the source values no
-  // rule covers, which post to `Expenses:Uncategorized:{slug}` — so those are
+  // rule covers, which post to an `…:Uncategorized:{slug}` account — so those are
   // flagged and sorted to the top whatever their count.
   //
   // `posted_account` is what the most recent row *posted to*, not what the
@@ -21,11 +21,16 @@
     { value: 'account', label: 'Source accounts' },
   ];
 
-  // The two fallbacks `import_transactions` writes: the bare account when the
-  // source gave no category, and the slugged one when it did. Matched with the
-  // separator rather than as a bare prefix, or a user's own
-  // `Expenses:UncategorizedTravel` would be reported as a gap for ever.
-  const FALLBACK = 'Expenses:Uncategorized';
+  // The fallback roots `rules.book_accounts` writes (config_store's
+  // `_UNCATEGORIZED_ROOTS`): the bare account when the source gave no category,
+  // the slugged one when it did. Matched with the separator rather than as a
+  // bare prefix, or a user's own `Expenses:UncategorizedTravel` would be
+  // reported as a gap for ever.
+  const FALLBACKS = [
+    'Expenses:Uncategorized',
+    'Income:Uncategorized',
+    'Equity:Transfers:Uncategorized',
+  ];
 
   let field = $state('category');
   let values: RuleCoverageValue[] = $state([]);
@@ -40,7 +45,7 @@
 
   function isFallthrough(row: RuleCoverageValue): boolean {
     const account = row.posted_account ?? '';
-    return account === FALLBACK || account.startsWith(`${FALLBACK}:`);
+    return FALLBACKS.some((root) => account === root || account.startsWith(`${root}:`));
   }
 
   // Stable within each group: the endpoint already ordered by count, and
@@ -84,8 +89,8 @@
   <LoadState scope="card" loading={!loaded} error={loadError}>
     <p class="card-hint caption">
       The distinct values recent imports carried, and the account each one posted to when it was
-      last seen. Values falling through to <code>Expenses:Uncategorized</code> come first — that is the
-      list a rule is worth writing for. An edit made since a sync is not reflected here; run it through
+      last seen. Values falling through to an <code>Uncategorized</code> account come first — that is
+      the list a rule is worth writing for. An edit made since a sync is not reflected here; run it through
       the test above instead.
     </p>
 

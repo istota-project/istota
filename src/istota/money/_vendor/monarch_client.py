@@ -397,7 +397,7 @@ fragment TransactionOverviewFields on Transaction {
   isSplitTransaction
   createdAt
   updatedAt
-  category { id name __typename }
+  category { id name group { id type __typename } __typename }
   merchant { name id transactionsCount __typename }
   account { id displayName __typename }
   tags { id name color order __typename }

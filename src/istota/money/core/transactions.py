@@ -156,18 +156,49 @@ def account_component(name: str) -> str:
     return slug
 
 
-def uncategorized_account(category: str, *, inflow: bool = False) -> str:
+_UNCATEGORIZED_ROOT_BY_KIND = {
+    "income": "Income",
+    "expense": "Expenses",
+    "transfer": "Equity:Transfers",
+}
+
+
+def uncategorized_account(category: str, *, inflow: bool = False, kind: str = "") -> str:
     """The account a category with no mapping posts to.
 
     Always suffixed, including for an empty category — `account_component`
     slugs that to `Unknown`. A source that gave no category at all posts to the
     bare `Expenses:Uncategorized` (`Income:Uncategorized` for money coming in),
-    but that is the callers' own `else` arm, not this function. ``inflow``
-    puts money coming in under Income, so a paycheck no rule knows is not an
-    expense.
+    but that is the callers' own `else` arm, not this function.
+
+    ``kind`` is the source's own word for the category (`income`, `expense`,
+    `transfer`; see `source_category_kind`) and decides the root when it is one
+    of those, so a refund in an expense category stays an expense. Otherwise
+    ``inflow`` does: money coming in goes under Income, so a paycheck no rule
+    knows is not an expense.
     """
-    root = "Income" if inflow else "Expenses"
+    root = _UNCATEGORIZED_ROOT_BY_KIND.get(kind) or ("Income" if inflow else "Expenses")
     return f"{root}:Uncategorized:{account_component(category)}"
+
+
+def source_category_kind(txn) -> str:
+    """The source's kind for the transaction's category, or `''` when it gave none.
+
+    Only Monarch gives one: `category.group.type` in the payload kept as
+    `raw`. The store keeps the payload in `raw_json` as it was when the row
+    was stored or last changed, so a row stored before the query asked for
+    the type keeps answering `''` on a rerun. So do any other source, a value
+    this code does not know, and Monarch's own `Uncategorized` category,
+    whose group type says nothing about which way the money went. `''`
+    leaves the sign to decide.
+    """
+    raw = getattr(txn, "raw", None)
+    category = raw.get("category") if isinstance(raw, dict) else None
+    if not isinstance(category, dict) or category.get("name") == "Uncategorized":
+        return ""
+    group = category.get("group")
+    kind = group.get("type") if isinstance(group, dict) else None
+    return kind if isinstance(kind, str) and kind in _UNCATEGORIZED_ROOT_BY_KIND else ""
 
 
 def lookup_mapping(
@@ -768,6 +799,9 @@ def _reconciled_posting_account(
 
     On v2 the same answer comes from `book_accounts`, and a skip in this
     ledger, of either kind, answers with the stored account as v1's skip did.
+    The uncategorized fallback reads the category's group type, which rows
+    synced before ISSUE-1286 were booked without; where only that differs,
+    the stored account stands, for the same reason a later skip rule does.
     """
     if isinstance(rules, ImportRulesV2):
         normalized = _normalize_monarch_txn(current_txn)
@@ -777,7 +811,19 @@ def _reconciled_posting_account(
             normalized, rules.rules, rules.categories, rules.ledger,
             config.sync.default_account,
         )
-        return stored_account if booking.skip else booking.posting
+        if booking.skip:
+            return stored_account
+        if booking.posting != stored_account and source_category_kind(normalized):
+            untyped = _normalize_monarch_txn(
+                {**current_txn, "category": {**current_txn["category"], "group": None}},
+            )
+            before = _classify_and_book(
+                untyped, rules.rules, rules.categories, rules.ledger,
+                config.sync.default_account,
+            )
+            if before.posting == stored_account:
+                return stored_account
+        return booking.posting
     resolved = _resolve_with_rules(current_txn, rules)
     if resolved is None or resolved[1].skip:
         return stored_account
