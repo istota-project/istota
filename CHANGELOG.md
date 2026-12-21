@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Split a transaction.** An imported transaction can be split into parts, so the business ledger books only the business half of a phone bill, or one receipt books to several categories. Split it from the Classify dialog, through the assistant, or with a rule; each ledger's entry shows before you save. See docs/features/money.md.
+
 ## [0.57.0] - 2026-12-20
 
 When Istota writes you a scheduled job that needs hosts, skills or wider access, you can approve it where you asked for it: a card under the reply in your private web room, or a one-use link in your private Talk room or WhatsApp chat that opens without signing in. Settings, Scheduled jobs lists the jobs waiting on you first, and Istota no longer asks you to approve what the deployment already allows.
