@@ -321,7 +321,7 @@ One persisted, typed event stream per task (the `task_events` table) feeds Talk,
 |---|---|---|
 | `task_timeout_minutes` | `30` | Task execution timeout, on every brain |
 | `confirmation_timeout_minutes` | `120` | Auto-cancel confirmations after |
-| `confirmation_classifier` | `true` | When an answer ends on a question that names an action (send, post, delete, buy, book…) and the built-in phrase rule does not recognise it as an approval request, ask a model whether it is one, so the task waits for your answer. Off, or when the call fails or says no, the answer is delivered as usual. Only the last 1,500 characters of the answer are sent. Scheduled jobs, briefings and subtasks use the phrase rule alone |
+| `confirmation_classifier` | `true` | When a question in an answer's last two paragraphs names an action (send, post, delete, clear, buy, book…) and the built-in phrase rule does not recognise it as an approval request, ask a model whether it is one, so the task waits for your answer. Off, or when the call fails or says no, the answer is delivered as usual. Only the last 1,500 characters of the answer are sent. Scheduled jobs, briefings and subtasks use the phrase rule alone. An answer whose run declared the ask with `sensitive_actions ask` waits without either check |
 | `confirmation_model` | `"classifier"` | Role alias or model for that call |
 | `confirmation_timeout_seconds` | `20.0` | Seconds that call may take |
 | `stale_pending_warn_minutes` | `30` | Warn for long-pending tasks |

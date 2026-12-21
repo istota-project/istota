@@ -89,7 +89,7 @@ Each directory under `src/istota/skills/` is one skill. "Always" means `always_i
 | `rooms` | The rooms the user is in, and delivery targets |
 | `schedules` | Scheduled job management |
 | `scripts` | Reusable scripts (always) |
-| `sensitive_actions` | Confirmation rules for outbound actions (always) |
+| `sensitive_actions` | Confirmation rules for outbound actions, and `ask`, which makes the task wait for the user's approval (always) |
 | `servarr` | Sonarr, Radarr, Lidarr and Prowlarr (`servarr`) |
 | `shares` | Folders shared with the bot over Open Cloud Mesh |
 | `skills` | Loads menu skills on demand (always) |

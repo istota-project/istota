@@ -109,11 +109,11 @@ A verb refusal logs nothing, since no grant could allow a verb.
 
 ## Public jobs
 
-A public job is the research posture applied to one job, approved or allowed by the setting. It keeps its user identity, its room and its delivery target. It has `browse`, `skills` and `untrusted_input`, and loses everything else.
+A public job is the research posture applied to one job, approved or allowed by the setting. It keeps its user identity, its room and its delivery target. It has `browse`, `skills`, `untrusted_input` and `sensitive_actions`, and loses everything else. `sensitive_actions` is there because a public job can still ask for approval and wait for it in its room; research has no room and does without it.
 
 - It has no memory, no files, no vault and no conversation context, and its prompt names none of the user's email addresses. Its prompt keeps the user id and the user's timezone.
 - It has no notes of its own in its room. `Channels/<token>` is not bound and `CHANNEL.md` is not loaded, because in a private room that file is the user's notes.
-- Its deferred files are purged except `subtasks`, because the directory is writable by a model reading strangers' pages.
+- Its deferred files are purged except `subtasks`, because the directory is writable by a model reading strangers' pages. A declared approval ask is read before that purge, and can only make the job wait.
 - A subtask of a public job is public too, and so is a `!retry` copy.
 - The posture is on the task row. `tasks.egress_posture` is written once by the daemon before the model runs, as `public` or `private`, and the drain and descendants read that rather than the job row, which a `once` job has lost by then and an edit can change in flight. An occurrence nobody decided whose job has gone drops its deferred files, and its descendants withhold every scope. A job re-run is a new occurrence and decides from the job as it stands.
 - It needs the sandbox, the network proxy, the skill proxy and the browser. A missing one fails the job with the same reason research gives, so a job's last error can read `briefing_research_network_unavailable`.
@@ -160,7 +160,7 @@ Each of these is known and left open.
 - **No database.** `reach_for_task` with no database answers the empty set, even for an attended task.
 - **A renamed job starts from nothing.** The old name's rows go and the new name has no approvals.
 - **A module job's stale rows.** The seed covers `_module.*` rows too, where they do nothing, and the module sync's prefix delete leaves them behind. Doctor does not count them and Settings, Scheduled jobs hides them.
-- **Skill jobs.** A cron `skill:` job has no proxy, so its reach is read with no `own_addresses`, and a public `skill:` job's environment holds the index's declared credentials, as every skill job's does. It can run only `browse`, `skills` or `untrusted_input`, with arguments its owner approved by digest.
+- **Skill jobs.** A cron `skill:` job has no proxy, so its reach is read with no `own_addresses`, and a public `skill:` job's environment holds the index's declared credentials, as every skill job's does. It can run only `browse`, `skills`, `untrusted_input` or `sensitive_actions`, with arguments its owner approved by digest.
 
 ## What verifies this
 
