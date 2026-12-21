@@ -1187,3 +1187,47 @@ class TestCreateRoute:
         assert resp.status_code == 500
         assert list(outside.iterdir()) == []
         assert _invoices_in_db(tmp_path) == []
+
+
+# Fabricated, checksum-valid NIP.
+_PL_INVOICING = (
+    'accounting_path = "."\n'
+    'next_invoice_number = 1\n'
+    'invoice_output = "invoices"\n'
+    'default_entity = "jdg"\n\n'
+    '[companies.jdg]\nname = "Jan Testowy Consulting"\ncurrency = "PLN"\n'
+    'jurisdiction = "PL"\ntax_id = "5260000005"\nvat_status = "exempt_subjective"\n\n'
+    '[clients.acme]\nname = "Acme Corp"\nterms = 30\ncountry = "DE"\n\n'
+    '[services.dev]\ndisplay_name = "Dev"\nrate = 150\n'
+)
+
+
+class TestTaxRefusalRoutes:
+    """An issue-time tax refusal answers 422 ``{"error": code, "detail": message}``."""
+
+    def _client(self, make_client, tmp_path):
+        cfg = tmp_path / "invoicing.toml"
+        cfg.write_text(_PL_INVOICING)
+        return make_client(cfg)
+
+    def test_generate(self, make_client, tmp_path, fake_pdf):
+        _add(tmp_path, "first")
+        resp = self._client(make_client, tmp_path).post(
+            "/api/money/invoices/generate", json={"dry_run": False},
+        )
+        assert resp.status_code == 422
+        body = resp.json()
+        assert body["error"] == "seller_vat_id_missing"
+        assert "VAT-UE" in body["detail"]
+        assert body["invoices"] == []
+        assert fake_pdf == []
+        assert _invoices_in_db(tmp_path) == []
+
+    def test_create(self, make_client, tmp_path, fake_pdf):
+        resp = self._client(make_client, tmp_path).post("/api/money/invoices", json={
+            "client": "acme", "items": [{"description": "x", "amount": 1}],
+        })
+        assert resp.status_code == 422
+        assert resp.json()["error"] == "seller_vat_id_missing"
+        assert fake_pdf == []
+        assert _invoices_in_db(tmp_path) == []

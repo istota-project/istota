@@ -512,6 +512,35 @@ class TestInvoiceCreate:
         # the DB when invoicing data exists there), not the old TOML file.
         assert config_store.load_invoicing(invoicing_ctx.db_path).next_invoice_number == 2
 
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_tax_refusal_exits_1_with_its_code(self, mock_pdf, runner, tmp_path, invoicing_ctx):
+        from datetime import date
+
+        from istota.money import config_store
+
+        cfg = config_store.load_invoicing(invoicing_ctx.db_path)
+        entity = cfg.companies[cfg.default_entity]
+        # Fabricated, checksum-valid NIP; a consumer abroad needs a treatment.
+        entity.jurisdiction, entity.tax_id, entity.vat_status = "PL", "5260000005", "exempt_subjective"
+        entity.currency = "PLN"
+        cfg.clients["acme"].country, cfg.clients["acme"].is_business = "CH", False
+        config_store.save_invoicing(invoicing_ctx.db_path, cfg)
+
+        for args in (["invoice", "create", "acme", "-s", "dev", "-q", "1"],
+                     ["invoice", "generate"]):
+            if args[1] == "generate":
+                added = _invoke(runner, [
+                    "work", "add", "-d", date.today().isoformat(), "-c", "acme", "-s", "dev",
+                    "-q", "1",
+                ], tmp_path=tmp_path, obj=invoicing_ctx)
+                assert added.exit_code == 0, added.output
+            result = _invoke(runner, args, tmp_path=tmp_path, obj=invoicing_ctx)
+            assert result.exit_code == 1, result.output
+            output = json.loads(result.output)
+            assert output["code"] == "consumer_abroad"
+            assert "consumer services abroad" in output["error"]
+        mock_pdf.assert_not_called()
+
     def test_unknown_client_error(self, runner, tmp_path, invoicing_ctx):
         result = _invoke(runner, [
             "invoice", "create", "nonexistent", "-s", "dev", "-q", "1",

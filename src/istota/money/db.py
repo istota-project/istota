@@ -140,7 +140,10 @@ CREATE TABLE IF NOT EXISTS invoices (
     income_lines TEXT NOT NULL DEFAULT '{}',
     -- The currency at issue. Empty only on a row issued before it was
     -- stored, which falls back to the entity currency as configured now.
-    currency TEXT NOT NULL DEFAULT ''
+    currency TEXT NOT NULL DEFAULT '',
+    -- The tax snapshot frozen at issue (core/vat.build_tax_snapshot); '{}'
+    -- for an entity without a jurisdiction. Never recomputed.
+    tax_json TEXT NOT NULL DEFAULT '{}'
 );
 
 -- An entry is invoiced while it has an active line. The partial unique index
@@ -338,7 +341,8 @@ def init_db(db_path: Path | str) -> None:
         sqlite_util.add_columns(
             conn, "invoices",
             {"income_lines": "TEXT NOT NULL DEFAULT '{}'",
-             "currency": "TEXT NOT NULL DEFAULT ''"},
+             "currency": "TEXT NOT NULL DEFAULT ''",
+             "tax_json": "TEXT NOT NULL DEFAULT '{}'"},
             commit=True,
         )
         sqlite_util.add_columns(conn, "invoice_lines", {"line": "TEXT"}, commit=True)

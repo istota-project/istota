@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -251,6 +252,22 @@ class InvoiceRecord:
     income_lines: dict[str, float] = field(default_factory=dict)
     issued_lines: dict[str, dict] = field(default_factory=dict)
     currency: str = ""
+    tax_json: str = "{}"
+
+    @property
+    def tax(self) -> dict:
+        """The tax snapshot frozen at issue (``core/vat.build_tax_snapshot``), ``{}`` for none.
+
+        Parsed on each read and never leniently: a snapshot that does not
+        parse raises rather than reading as an invoice without its legal content.
+        """
+        try:
+            value = json.loads(self.tax_json or "{}")
+        except ValueError as exc:
+            raise ValueError(f"{self.number}: its tax snapshot is not valid JSON") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{self.number}: its tax snapshot is not an object")
+        return value
 
 
 @dataclass
@@ -274,6 +291,7 @@ class Invoice:
     total: float
     currency: str  # resolve_currency's answer for the entity; no default, so none is forgotten
     group_name: str = ""
+    tax: dict = field(default_factory=dict)  # the tax snapshot; a non-empty one is what prints
 
 
 # =============================================================================

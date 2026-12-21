@@ -14082,8 +14082,46 @@ const handlers: MockHandler[] = [
       if (path === '/invoices' && method === 'POST') {
         const client = findClient(body?.client);
         if (!client) return { __status: 400, status: 'error', error: 'unknown client' };
-        const items: { service?: string; qty?: number; amount?: number }[] = body?.items ?? [];
+        const items: {
+          service?: string;
+          qty?: number;
+          amount?: number;
+          description?: string;
+          unit?: string;
+          pkwiu?: string;
+          ryczalt_rate?: string;
+        }[] = body?.items ?? [];
         if (!items.length) return { __status: 400, status: 'error', error: 'no line items' };
+        // A manual line's Polish fields, checked as `invoicing._manual_line_tax_fields` does.
+        for (const item of items) {
+          if (item.service && (item.unit || item.pkwiu || item.ryczalt_rate)) {
+            return {
+              __status: 400,
+              status: 'error',
+              error: `Service '${item.service}' sets its own unit, PKWiU and ryczałt rate`,
+            };
+          }
+          if (item.pkwiu && !/^\d{2}(\.\d{1,2}){0,3}(\.\d)?$/.test(item.pkwiu)) {
+            return {
+              __status: 400,
+              status: 'error',
+              error: `Not a PKWiU code (e.g. 62.02.30.0): ${item.pkwiu}`,
+            };
+          }
+        }
+        // The Polish entity refuses a consumer abroad with no VAT treatment, as
+        // `vat.determine_treatment` does; the mock has no such client, so a
+        // line described "consumer" stands in for one to show the 422.
+        const entityKey = body?.entity || client.entity || defaults.default_entity;
+        if (entityKey === 'jdg' && items.some((item) => item.description === 'consumer')) {
+          return {
+            __status: 422,
+            status: 'error',
+            error: 'consumer_abroad',
+            detail:
+              'Set a VAT treatment on this client; consumer services abroad are not determined automatically',
+          };
+        }
         const total = items.reduce((s, item) => {
           const svc = item.service ? findService(item.service) : undefined;
           return s + (svc ? (item.qty ?? 0) * svc.rate : (item.amount ?? 0));

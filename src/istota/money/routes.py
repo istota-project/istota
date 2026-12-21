@@ -1152,6 +1152,7 @@ async def api_invoices_generate(
         generate_invoices_for_period,
         invoice_issue_lock,
     )
+    from istota.money.core.vat import InvoiceTaxError
     from istota.money.work import ensure_store, entry_etag, load_work_entries
 
     data_dir = user_ctx.data_dir
@@ -1203,6 +1204,14 @@ async def api_invoices_generate(
         return _error(str(exc), 404 if exc.code == "not_found" else 409)
     except InvoiceIssueBusy as exc:
         return _error(str(exc), 503)
+    except InvoiceTaxError as exc:
+        issued = getattr(exc, "issued", [])
+        for summary in issued:
+            summary.pop("file", None)
+        return _error(
+            exc.code, 422, detail=exc.message, refused=getattr(exc, "refused", []),
+            invoices=issued,
+        )
     except InvoiceRecordError as exc:
         return _error(str(exc), 500)
     if isinstance(results, JSONResponse):
@@ -1299,6 +1308,7 @@ async def api_invoice_create(
         InvoiceRecordError,
         create_manual_invoice,
     )
+    from istota.money.core.vat import InvoiceTaxError
     from istota.money.work import ensure_store
 
     data_dir = user_ctx.data_dir
@@ -1343,6 +1353,8 @@ async def api_invoice_create(
         result = await asyncio.to_thread(run)
     except InvoiceIssueBusy as exc:
         return _error(str(exc), 503)
+    except InvoiceTaxError as exc:
+        return _error(exc.code, 422, detail=exc.message)
     except InvoiceRecordError as exc:
         return _error(str(exc), 500)
     except ValueError as exc:

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Invoice INV-000043</title>
+    <style>
+        @page { size: letter; margin: 0.75in; }
+        body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 11pt; color: #333; margin: 0; padding: 0; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 40px; padding-bottom: 20px; border-bottom: 2px solid #2c3e50; }
+        .company-name { font-size: 24pt; font-weight: bold; color: #2c3e50; }
+        .company-logo { max-width: 200px; height: auto; }
+        .invoice-meta { text-align: right; }
+        .invoice-title { font-size: 18pt; font-weight: bold; color: #2c3e50; margin-bottom: 8px; }
+        .meta-row { margin: 4px 0; }
+        .meta-label { font-weight: bold; color: #7f8c8d; }
+        .addresses { display: flex; justify-content: space-between; margin-bottom: 30px; }
+        .address-block { width: 45%; }
+        .section-label { font-weight: bold; color: #7f8c8d; text-transform: uppercase; font-size: 9pt; letter-spacing: 0.5px; margin-bottom: 8px; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
+        th { background: #2c3e50; color: white; padding: 10px 12px; text-align: left; font-size: 10pt; text-transform: uppercase; letter-spacing: 0.5px; }
+        th.right { text-align: right; }
+        td { padding: 10px 12px; border-bottom: 1px solid #e0e0e0; }
+        td.right { text-align: right; }
+        .item-desc { font-size: 9pt; color: #666; }
+        tfoot .summary-row td { border-bottom: none; padding-top: 6px; padding-bottom: 6px; }
+        tfoot .amount-due { font-size: 14pt; font-weight: bold; color: #2c3e50; border-top: 2px solid #2c3e50; padding-top: 10px; }
+        .payment { margin-top: 30px; padding: 16px; background: #f8f9fa; border-radius: 6px; border-left: 4px solid #2c3e50; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <img class="company-logo" src="data:image/png;base64,iVBORw0KGgpmYWtl" alt="Alice Consulting">
+            <div style="white-space: pre-line; color: #666; margin-top: 4px;"></div>
+        </div>
+        <div class="invoice-meta">
+            <div class="invoice-title">INVOICE</div>
+            <div class="meta-row"><span class="meta-label">Number:</span> INV-000043</div>
+            <div class="meta-row"><span class="meta-label">Date:</span> April 02, 2026</div>
+            <div class="meta-row"><span class="meta-label">Terms:</span> NET 15</div>
+        </div>
+    </div>
+
+    <div class="addresses">
+        <div class="address-block">
+            <div class="section-label">Bill To</div>
+            <div><strong>Globex AG</strong></div>
+            <div style="white-space: pre-line;"></div>
+            
+        </div>
+        <div class="address-block" style="text-align: right;">
+            
+        </div>
+    </div>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Description</th>
+                <th class="right">Qty</th>
+                <th class="right">Unit Price</th>
+                
+                <th class="right">Total</th>
+            </tr>
+        </thead>
+        <tbody>
+            
+        <tr>
+            <td>Workshop<br><span class='item-desc'>Two days</span></td>
+            <td class="right">2.00</td>
+            <td class="right">CHF 600.00</td>
+            
+            <td class="right">CHF 1,200.00</td>
+        </tr>
+        </tbody>
+        <tfoot>
+            <tr class="summary-row">
+                <td colspan="3" class="right"><strong>Net Price</strong></td>
+                <td class="right">CHF 1,200.00</td>
+            </tr>
+            <tr class="summary-row">
+                <td colspan="3" class="right"><strong>Amount Due</strong></td>
+                <td class="right amount-due">CHF 1,200.00</td>
+            </tr>
+        </tfoot>
+    </table>
+
+    
+</body>
+</html>

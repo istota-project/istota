@@ -17,7 +17,12 @@ class ApiError extends Error {
   payload: any;
 
   constructor(status: number, payload: any) {
-    super(payload?.error || `API error: ${status}`);
+    // A refusal that names a code in `error` words it for people in `detail`.
+    super(
+      (typeof payload?.detail === 'string' && payload.detail) ||
+        payload?.error ||
+        `API error: ${status}`,
+    );
     this.name = 'ApiError';
     this.status = status;
     this.payload = payload;
@@ -765,6 +770,10 @@ export interface ManualInvoiceItem {
   qty?: number;
   amount?: number;
   description: string;
+  /** A manual amount line on a Polish entity's invoice; a service line takes these from its service. */
+  unit?: string;
+  pkwiu?: string;
+  ryczalt_rate?: string;
 }
 
 export interface CreateInvoiceRequest {

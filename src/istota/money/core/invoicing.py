@@ -719,26 +719,51 @@ def _generate_invoices(
         highest_existing_invoice_number(data_dir) + 1,
     )
     results = []
+    refused: list[dict] = []
 
     for (client_key, entity_key), client_entity_entries in sorted(grouped.items()):
         client_config = config.clients[client_key]
         entity = config.companies.get(entity_key, config.company)
+        currency = resolve_currency(entity, config, client_config)
+        invoice_date = date.today()
 
-        logo_path = _resolve_logo(accounting_path, entity.logo, user_root)
-
-        groups = group_entries_by_bundle(client_entity_entries, client_config)
-
-        for group_name, group_entries in groups:
+        groups = []
+        for group_name, group_entries in group_entries_by_bundle(client_entity_entries, client_config):
             # Filter to entries whose service exists in config — entries
             # with unknown services cannot produce line items and must not
             # be stamped with an invoice number.
             billable_entries = [
                 e for e in group_entries if e.service in config.services
             ]
-            if not billable_entries:
+            if billable_entries:
+                groups.append((group_name, billable_entries))
+
+        # Every invoice of a client is checked before any is issued, so a
+        # refusal skips the client whole and the other clients still issue.
+        snapshots: list[dict] = [{} for _ in groups]
+        if not dry_run:
+            try:
+                snapshots = [
+                    tax_snapshot_for(
+                        config, entity, client_config, billable_entries, invoice_date,
+                        currency=currency, data_dir=data_dir,
+                    )
+                    for _, billable_entries in groups
+                ]
+            except vat.InvoiceTaxError as exc:
+                logger.info(
+                    "invoice_tax_refused client=%s entity=%s code=%s",
+                    client_key, entity_key, exc.code,
+                )
+                refused.append({
+                    "client_key": client_key, "client": client_config.name,
+                    "error": exc.code, "detail": exc.message,
+                })
                 continue
 
-            invoice_date = date.today()
+        logo_path = _resolve_logo(accounting_path, entity.logo, user_root) if groups else None
+
+        for (group_name, billable_entries), snapshot in zip(groups, snapshots):
             invoice = generate_invoice(
                 entries=billable_entries,
                 group_name=group_name,
@@ -747,8 +772,9 @@ def _generate_invoices(
                 services=config.services,
                 invoice_number=invoice_number,
                 invoice_date=invoice_date,
-                currency=resolve_currency(entity, config, client_config),
+                currency=currency,
             )
+            invoice.tax = snapshot
 
             number_str = format_invoice_number(invoice_number)
 
@@ -792,6 +818,7 @@ def _generate_invoices(
                             ),
                             lines=line_snapshots(billable_entries, config.services),
                             currency=invoice.currency,
+                            tax=snapshot,
                         )
                         if record_schedule and client_config.schedule == "monthly":
                             set_invoice_schedule_generation(conn, client_key)
@@ -822,8 +849,67 @@ def _generate_invoices(
         persist_next_invoice_number(
             invoice_number, db_path=db_path, config_path=config_path,
         )
+    if refused:
+        raise InvoicesRefused(refused, issued=results)
 
     return results
+
+
+def sale_for_entries(entries: list[WorkEntry]) -> dict:
+    """The sale an invoice states: the day of its work, or the period its work spans.
+
+    ``{"date": "2027-07-30", "period": None}`` when every entry is on one
+    day, else ``{"date": None, "period": [first, last]}``, from the entries'
+    own dates.
+    """
+    days = sorted(entry.date for entry in entries)
+    if days[0] == days[-1]:
+        return {"date": days[0].isoformat(), "period": None}
+    return {"date": None, "period": [days[0].isoformat(), days[-1].isoformat()]}
+
+
+def tax_snapshot_for(
+    config: InvoicingConfig,
+    entity: CompanyConfig,
+    client: ClientConfig,
+    entries: list[WorkEntry],
+    issue_date: date,
+    *,
+    currency: str,
+    data_dir: Path,
+    line_overrides: dict[str, dict] | None = None,
+) -> dict:
+    """The tax snapshot for an invoice about to be issued, ``{}`` with no jurisdiction.
+
+    Opens the store only for an entity with one, for the NBP rate, which
+    :func:`istota.money.core.fx.rate_before` fetches and stores when the store
+    has none recent enough. Raises :class:`istota.money.core.vat.InvoiceTaxError`.
+    """
+    if entity.jurisdiction != "PL":
+        return {}
+    from istota.money import db
+    from istota.money.work import ensure_store
+
+    with db.get_db(ensure_store(data_dir)) as conn:
+        return vat.build_tax_snapshot(
+            config, entity, client, entries, issue_date, sale_for_entries(entries),
+            currency=currency, conn=conn, line_overrides=line_overrides,
+        )
+
+
+class InvoicesRefused(vat.InvoiceTaxError):
+    """A generation run that refused one or more clients on tax grounds.
+
+    ``refused`` holds one ``{client_key, client, error, detail}`` per client;
+    ``issued`` the summaries of the invoices the run did issue. ``code`` is
+    the first refusal's.
+    """
+
+    def __init__(self, refused: list[dict], *, issued: list[dict]):
+        message = "; ".join(f"{r['client']}: {r['detail']}" for r in refused)
+        super().__init__(refused[0]["error"], message)
+        self.refused = list(refused)
+        self.issued = list(issued)
 
 
 class EntrySelectionError(ValueError):
@@ -1076,7 +1162,13 @@ def generate_invoice_html(invoice: Invoice, logo_path: Path | LogoImage | None =
     descriptions the user typed — into the CLI once, and into a browser form
     since — so an unescaped ``&`` in a company name is enough to garble the
     rendered PDF, and a stray tag is enough to restyle it.
+
+    An invoice with a tax snapshot renders from the snapshot
+    (:func:`_snapshot_invoice_html`); every other invoice renders as below,
+    byte for byte as it did before snapshots existed.
     """
+    if invoice.tax:
+        return _snapshot_invoice_html(invoice, _logo_image(logo_path))
     esc = html.escape
     logo = _logo_image(logo_path)
     company_name = esc(invoice.company.name)
@@ -1205,6 +1297,237 @@ def generate_invoice_html(invoice: Invoice, logo_path: Path | LogoImage | None =
         </tfoot>
     </table>
 
+    {payment_html}
+</body>
+</html>"""
+
+
+def _dotted_date(value: str) -> str:
+    """``2027-07-31`` as a Polish invoice prints it: ``31.07.2027``."""
+    return date.fromisoformat(value).strftime("%d.%m.%Y")
+
+
+def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
+    """The layout of an invoice issued by a ``PL`` entity, rendered from its tax snapshot.
+
+    Spec ``money-currencies-and-eu-invoice-content``, section 5: both parties'
+    tax IDs, the sale date or period, the lines with their rate codes, the
+    totals by rate, the legally required annotations and the NBP rate, labelled
+    in the snapshot's language and formatted by babel for it. The number, the
+    due date, the logo and the payment instructions come from the invoice.
+    """
+    from . import invoice_labels
+
+    esc = html.escape
+    tax = invoice.tax
+    language = tax.get("language") or "en"
+    label = invoice_labels.labels_for(language)
+    currency = tax["currency"]
+
+    def money(amount, code: str = currency) -> str:
+        return esc(invoice_labels.format_amount(amount, code, language))
+
+    def number(value) -> str:
+        return esc(invoice_labels.format_number(value, language))
+
+    sale = tax["sale"]
+    if sale["date"]:
+        sale_row = (label["sale_date"], _dotted_date(sale["date"]))
+    else:
+        start, end = sale["period"]
+        sale_row = (label["sale_period"], f"{_dotted_date(start)} - {_dotted_date(end)}")
+    if invoice.due_date:
+        due_row = (label["due"], invoice.due_date.strftime("%d.%m.%Y"))
+    else:
+        due_row = (label["terms"], str(invoice.client.terms))
+    meta_rows = [
+        (label["number"], str(invoice.number)),
+        (label["issue_date"], _dotted_date(tax["issue_date"])),
+        sale_row,
+        due_row,
+    ]
+    meta_html = "".join(
+        f'<div class="meta-row"><span class="meta-label">{esc(name)}:</span> {esc(value)}</div>'
+        for name, value in meta_rows
+    )
+
+    def party(title: str, data: dict, ids: list[tuple[str, str]]) -> str:
+        id_html = "".join(
+            f"<div>{esc(name)}: {esc(value)}</div>" for name, value in ids if value
+        )
+        return (
+            f'<div class="section-label">{esc(title)}</div>'
+            f"<div><strong>{esc(data['name'])}</strong></div>"
+            f'<div style="white-space: pre-line;">{esc(data["address"])}</div>'
+            f"{id_html}"
+        )
+
+    seller, buyer = tax["seller"], tax["buyer"]
+    seller_html = party(label["seller"], seller, [
+        (label["nip"], seller["nip"]), (label["vat_id"], seller["vat_id"]),
+        (label["country"], seller["country"]),
+    ])
+    buyer_polish = buyer["country"] == "PL" or (not buyer["country"] and vat.valid_nip(buyer["tax_id"]))
+    buyer_html = party(label["buyer"], buyer, [
+        (label["nip"] if buyer_polish else label["tax_id"], buyer["tax_id"]),
+        (label["vat_id"], buyer["vat_id"]), (label["country"], buyer["country"]),
+    ])
+
+    lines = tax["lines"]
+    show_pkwiu = any(line["pkwiu"] for line in lines)
+    show_discount = any(Decimal(line["discount"]) for line in lines)
+    headers = [label["lp"], label["description"]]
+    if show_pkwiu:
+        headers.append(label["pkwiu"])
+    headers += [label["unit"], label["quantity"], label["unit_price"]]
+    if show_discount:
+        headers.append(label["discount"])
+    headers += [label["net"], label["rate"]]
+    head_html = "".join(
+        (f'<th class="right">{esc(name)}</th>' if i > 1 else f"<th>{esc(name)}</th>")
+        for i, name in enumerate(headers)
+    )
+    rows_html = ""
+    for line in lines:
+        detail = (
+            f"<br><span class='item-desc'>{esc(line['detail'])}</span>" if line["detail"] else ""
+        )
+        cells = [f"<td>{line['n']}</td>", f"<td>{esc(line['description'])}{detail}</td>"]
+        if show_pkwiu:
+            cells.append(f'<td class="right">{esc(line["pkwiu"])}</td>')
+        cells += [
+            f'<td class="right">{esc(line["unit"])}</td>',
+            f'<td class="right">{number(line["quantity"])}</td>',
+            f'<td class="right">{money(line["unit_price"])}</td>',
+        ]
+        if show_discount:
+            cells.append(f'<td class="right">{money(line["discount"])}</td>')
+        cells += [
+            f'<td class="right">{money(line["net"])}</td>',
+            f'<td class="right">{esc(invoice_labels.rate_label(line["rate_code"]))}</td>',
+        ]
+        rows_html += f"\n            <tr>{''.join(cells)}</tr>"
+
+    totals_html = ""
+    for group in tax["totals"]:
+        gross = Decimal(group["net"]) + Decimal(group["vat"])
+        totals_html += (
+            f'\n            <tr><td>{esc(invoice_labels.rate_label(group["rate_code"]))}</td>'
+            f'<td class="right">{money(group["net"])}</td>'
+            f'<td class="right">{money(group["vat"])}</td>'
+            f'<td class="right">{money(gross)}</td></tr>'
+        )
+
+    notes = []
+    annotations = tax["annotations"]
+    if annotations["reverse_charge"]:
+        notes.append(esc(label["reverse_charge"]))
+    if annotations["np_basis"]:
+        notes.append(esc(label["np_supply"]))
+    if annotations["exemption"]:
+        notes.append(f"{esc(label['exemption'])}: {esc(annotations['exemption'])}")
+    rate = tax.get("fx")
+    if rate:
+        notes.append(esc(label["fx_rate"].format(
+            ref=rate["ref"], date=_dotted_date(rate["rate_date"]), base=rate["base"],
+            rate=invoice_labels.format_number(rate["rate"], language),
+        )))
+        vat_pln = [Decimal(g["vat_pln"]) for g in tax["totals"] if g["vat_pln"] is not None]
+        if vat_pln:
+            notes.append(f"{esc(label['vat_pln'])}: {money(sum(vat_pln), 'PLN')}")
+    notes_html = "".join(f'<div class="note">{note}</div>' for note in notes)
+
+    payment_rows = [
+        (label["bank_account"], seller.get("bank_iban", "")),
+        (label["swift"], seller.get("bank_swift", "")),
+    ]
+    payment_inner = "".join(
+        f"<div>{esc(name)}: {esc(value)}</div>" for name, value in payment_rows if value
+    )
+    if invoice.company.payment_instructions:
+        payment_inner += (
+            f'<div style="white-space: pre-line;">{esc(invoice.company.payment_instructions)}</div>'
+        )
+    payment_html = (
+        f'<div class="payment"><div class="section-label">{esc(label["payment"])}</div>'
+        f"{payment_inner}</div>"
+        if payment_inner else ""
+    )
+    reference_html = (
+        f'<div class="meta-row"><span class="meta-label">{esc(label["reference"])}:</span> '
+        f"{esc(invoice.group_name)}</div>"
+        if invoice.group_name else ""
+    )
+    seller_name = esc(seller["name"])
+    heading = (
+        f'<img class="company-logo" src="{_embed_logo(logo)}" alt="{seller_name}">'
+        if logo is not None else f'<div class="company-name">{seller_name}</div>'
+    )
+    title = esc(label["invoice"])
+
+    return f"""<!DOCTYPE html>
+<html lang="{'en' if language == 'en' else 'pl'}">
+<head>
+    <meta charset="utf-8">
+    <title>{title} {esc(str(invoice.number))}</title>
+    <style>
+        @page {{ size: A4; margin: 18mm; }}
+        body {{ font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 10pt; color: #333; margin: 0; padding: 0; }}
+        .header {{ display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 28px; padding-bottom: 16px; border-bottom: 2px solid #2c3e50; }}
+        .company-name {{ font-size: 20pt; font-weight: bold; color: #2c3e50; }}
+        .company-logo {{ max-width: 200px; height: auto; }}
+        .invoice-meta {{ text-align: right; }}
+        .invoice-title {{ font-size: 16pt; font-weight: bold; color: #2c3e50; margin-bottom: 8px; }}
+        .meta-row {{ margin: 3px 0; }}
+        .meta-label {{ font-weight: bold; color: #7f8c8d; }}
+        .addresses {{ display: flex; justify-content: space-between; margin-bottom: 24px; }}
+        .address-block {{ width: 47%; }}
+        .section-label {{ font-weight: bold; color: #7f8c8d; text-transform: uppercase; font-size: 8pt; letter-spacing: 0.5px; margin-bottom: 6px; }}
+        table {{ width: 100%; border-collapse: collapse; margin-bottom: 20px; }}
+        th {{ background: #2c3e50; color: white; padding: 6px 8px; text-align: left; font-size: 8pt; }}
+        th.right {{ text-align: right; }}
+        td {{ padding: 6px 8px; border-bottom: 1px solid #e0e0e0; }}
+        td.right {{ text-align: right; }}
+        .item-desc {{ font-size: 8pt; color: #666; }}
+        .totals {{ width: 60%; margin-left: auto; }}
+        .totals tfoot td {{ font-weight: bold; border-bottom: none; }}
+        .amount-due {{ font-size: 13pt; font-weight: bold; color: #2c3e50; text-align: right; margin-bottom: 20px; }}
+        .note {{ margin: 3px 0; }}
+        .payment {{ margin-top: 20px; padding: 12px; background: #f8f9fa; border-radius: 6px; border-left: 4px solid #2c3e50; }}
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>{heading}</div>
+        <div class="invoice-meta">
+            <div class="invoice-title">{title}</div>
+            {meta_html}
+            {reference_html}
+        </div>
+    </div>
+
+    <div class="addresses">
+        <div class="address-block">{seller_html}</div>
+        <div class="address-block">{buyer_html}</div>
+    </div>
+
+    <table>
+        <thead><tr>{head_html}</tr></thead>
+        <tbody>{rows_html}
+        </tbody>
+    </table>
+
+    <div class="section-label">{esc(label["totals_by_rate"])}</div>
+    <table class="totals">
+        <thead><tr><th>{esc(label["rate"])}</th><th class="right">{esc(label["net"])}</th><th class="right">{esc(label["vat"])}</th><th class="right">{esc(label["gross"])}</th></tr></thead>
+        <tbody>{totals_html}
+        </tbody>
+        <tfoot><tr><td>{esc(label["total"])}</td><td class="right">{money(tax["net_total"])}</td><td class="right">{money(tax["vat_total"])}</td><td class="right">{money(tax["gross_total"])}</td></tr></tfoot>
+    </table>
+
+    <div class="amount-due">{esc(label["amount_due"])}: {money(tax["gross_total"])}</div>
+
+    {notes_html}
     {payment_html}
 </body>
 </html>"""
@@ -1564,8 +1887,41 @@ def _finite_number(value) -> bool:
     return value == value and value not in (float("inf"), float("-inf"))
 
 
-def _manual_line(line, services: dict[str, ServiceConfig]) -> tuple[str, float | None, float | None, str]:
-    """Validate one manual-invoice line: ``(service, qty, amount, description)``."""
+MANUAL_LINE_TAX_FIELDS = ("unit", "pkwiu", "ryczalt_rate")
+
+
+def _manual_line_tax_fields(line: dict, label: str) -> dict[str, str]:
+    """What a manual item states for a Polish invoice: ``unit``, ``pkwiu``, ``ryczalt_rate``."""
+    fields: dict[str, str] = {}
+    for name in MANUAL_LINE_TAX_FIELDS:
+        value = line.get(name)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"A line item's {name} must be text: {label}")
+        fields[name] = value.strip()
+    unit = fields.get("unit", "")
+    if len(unit) > vat.UNIT_MAX_CHARS:
+        raise ValueError(f"A line item's unit is at most {vat.UNIT_MAX_CHARS} characters: {label}")
+    pkwiu = fields.get("pkwiu", "")
+    if pkwiu and not vat.valid_pkwiu(pkwiu):
+        raise ValueError(f"Not a PKWiU code (e.g. 62.02.30.0): {pkwiu}")
+    rate = fields.get("ryczalt_rate", "")
+    if rate and rate not in vat.RYCZALT_RATES:
+        raise ValueError(
+            f"Not a ryczałt rate: {rate}. One of {', '.join(vat.RYCZALT_RATES)}"
+        )
+    return {name: value for name, value in fields.items() if value}
+
+
+def _manual_line(
+    line, services: dict[str, ServiceConfig],
+) -> tuple[str, float | None, float | None, str, dict[str, str]]:
+    """Validate one manual-invoice line: ``(service, qty, amount, description, tax_fields)``.
+
+    ``tax_fields`` is what a manual item states for a Polish invoice's
+    snapshot; a service line takes those from its service.
+    """
     if not isinstance(line, dict):
         raise ValueError("Each line item must be an object")
     service = line.get("service") or ""
@@ -1576,14 +1932,20 @@ def _manual_line(line, services: dict[str, ServiceConfig]) -> tuple[str, float |
         if service not in services:
             available = ", ".join(services)
             raise ValueError(f"Service '{service}' not found. Available: {available}")
+        if any(line.get(name) not in (None, "") for name in MANUAL_LINE_TAX_FIELDS):
+            raise ValueError(
+                f"Service '{service}' sets its own unit, PKWiU and ryczałt rate; a service "
+                "line takes them from the service"
+            )
         qty = line.get("qty")
         if qty is not None and not _finite_number(qty):
             raise ValueError(f"Invalid qty for service '{service}'")
-        return service, (float(qty) if qty is not None else None), None, description
+        return service, (float(qty) if qty is not None else None), None, description, {}
     amount = line.get("amount")
     if not _finite_number(amount):
         raise ValueError(f"A manual item needs a numeric amount: {description or 'no description'}")
-    return "_manual", None, float(amount), description
+    tax_fields = _manual_line_tax_fields(line, description or "no description")
+    return "_manual", None, float(amount), description, tax_fields
 
 
 def create_manual_invoice(
@@ -1659,14 +2021,17 @@ def _issue_manual_invoice(
     invoice_date = date.today()
     number_str = format_invoice_number(invoice_number)
 
-    inv_entries = [
-        WorkEntry(
+    inv_entries = []
+    line_tax_fields: dict[str, dict[str, str]] = {}
+    for service, qty, amount, description, tax_fields in parsed:
+        entry = WorkEntry(
             date=invoice_date, client=client_key.lower(), service=service,
             qty=qty, amount=amount, description=description,
             entity=entity or "", uid=new_txn_id(),
         )
-        for service, qty, amount, description in parsed
-    ]
+        inv_entries.append(entry)
+        if tax_fields:
+            line_tax_fields[entry.uid] = tax_fields
     items = build_line_items(
         [e for e in inv_entries if e.service != "_manual"], config.services,
     )
@@ -1675,11 +2040,20 @@ def _issue_manual_invoice(
             items.append(manual_line_item(e))
     total = round(sum(i.amount for i in items), 2)
     due_date = due_date_for(invoice_date, client_config.terms)
+    currency = resolve_currency(resolved_entity, config, client_config)
+    # In the order the lines print: service lines, then manual items.
+    printed_order = (
+        [e for e in inv_entries if e.service != "_manual"]
+        + [e for e in inv_entries if e.service == "_manual"]
+    )
+    tax = tax_snapshot_for(
+        config, resolved_entity, client_config, printed_order, invoice_date,
+        currency=currency, data_dir=data_dir, line_overrides=line_tax_fields,
+    )
     inv = Invoice(
         number=number_str, date=invoice_date, due_date=due_date,
         client=client_config, company=resolved_entity,
-        items=items, total=total, group_name="",
-        currency=resolve_currency(resolved_entity, config, client_config),
+        items=items, total=total, group_name="", currency=currency, tax=tax,
     )
 
     html_text = generate_invoice_html(
@@ -1706,6 +2080,7 @@ def _issue_manual_invoice(
                 income_lines=invoice_income_lines(inv_entries, config.services, total),
                 lines=line_snapshots(inv_entries, config.services),
                 currency=inv.currency,
+                tax=tax,
             )
     except Exception as exc:
         # Never leave a PDF behind for an invoice that was not recorded, and

@@ -7,6 +7,7 @@
     type ManualInvoiceItem,
     type ServiceRow,
   } from '$lib/money/api';
+  import { RYCZALT_RATE_OPTIONS, pkwiuError } from '$lib/money/vatOptions';
   import { quantityFieldFor } from '$lib/money/workEntryPayload';
   import {
     Button,
@@ -23,11 +24,20 @@
     clients?: ClientRow[];
     entities?: EntityRow[];
     services?: ServiceRow[];
+    /** The entity a client with none of its own bills under. */
+    defaultEntity?: string;
     onCreated: (result: CreateInvoiceResponse) => void;
     onCancel: () => void;
   }
 
-  let { clients = [], entities = [], services = [], onCreated, onCancel }: Props = $props();
+  let {
+    clients = [],
+    entities = [],
+    services = [],
+    defaultEntity = '',
+    onCreated,
+    onCancel,
+  }: Props = $props();
 
   interface Line {
     id: number;
@@ -36,11 +46,24 @@
     qty: string;
     amount: string;
     description: string;
+    /** What an amount line states for a Polish invoice; a service line takes these from the service. */
+    unit: string;
+    pkwiu: string;
+    ryczaltRate: string;
   }
 
   let nextId = 1;
   function blankLine(): Line {
-    return { id: nextId++, service: '', qty: '', amount: '', description: '' };
+    return {
+      id: nextId++,
+      service: '',
+      qty: '',
+      amount: '',
+      description: '',
+      unit: '',
+      pkwiu: '',
+      ryczaltRate: '',
+    };
   }
 
   let open = $state(true);
@@ -67,6 +90,13 @@
       .map((s) => ({ value: s.key, label: s.display_name || s.key })),
   ]);
 
+  // The entity this invoice is issued by: the one picked, else the client's, else the default.
+  const billingEntity = $derived.by(() => {
+    const key = entity || clients.find((c) => c.key === client)?.entity || defaultEntity;
+    return entities.find((e) => e.key === key);
+  });
+  const polish = $derived(billingEntity?.jurisdiction === 'PL');
+
   function serviceOf(line: Line): ServiceRow | undefined {
     return services.find((s) => s.key === line.service);
   }
@@ -82,7 +112,14 @@
     const description = line.description.trim();
     if (!line.service) {
       const amount = num(line.amount);
-      return amount == null ? null : { description, amount };
+      if (amount == null || (polish && pkwiuError(line.pkwiu))) return null;
+      const item: ManualInvoiceItem = { description, amount };
+      if (polish) {
+        if (line.unit.trim()) item.unit = line.unit.trim();
+        if (line.pkwiu.trim()) item.pkwiu = line.pkwiu.trim();
+        if (line.ryczaltRate) item.ryczalt_rate = line.ryczaltRate;
+      }
+      return item;
     }
     if (quantityFieldFor(serviceOf(line)?.type) === 'none') {
       return { service: line.service, description };
@@ -161,11 +198,42 @@
         <IconButton label="Remove line {i + 1}" onclick={() => removeLine(line.id)} icon={X} />
       {/if}
     </div>
+    {#if polish && wants === 'amount'}
+      {@const pkwiuProblem = pkwiuError(line.pkwiu)}
+      <div class="line-tax">
+        <Field label="Unit">
+          <Input bind:value={line.unit} placeholder="szt." />
+        </Field>
+        <Field label="PKWiU" error={pkwiuProblem}>
+          <Input
+            bind:value={line.pkwiu}
+            placeholder="Optional"
+            monospace
+            invalid={!!pkwiuProblem}
+            autocomplete="off"
+          />
+        </Field>
+        <Field label="Ryczałt rate">
+          <Select
+            bind:value={line.ryczaltRate}
+            options={RYCZALT_RATE_OPTIONS}
+            fullWidth
+            ariaLabel="Ryczałt rate, line {i + 1}"
+          />
+        </Field>
+      </div>
+    {/if}
   {/each}
   <div class="add-line">
     <Button variant="secondary" size="sm" onclick={addLine}>Add line</Button>
   </div>
 
+  {#if polish}
+    <p class="caption">
+      Unit, PKWiU and ryczałt rate go on the Polish invoice. A service line takes them from the
+      service.
+    </p>
+  {/if}
   <p class="caption">No email is sent to clients.</p>
 </FormModal>
 
@@ -182,6 +250,14 @@
     grid-template-columns: 8rem 6rem minmax(0, 1fr) auto;
     gap: var(--space-2);
     align-items: end;
+    margin-top: var(--space-2);
+  }
+
+  .line-tax {
+    display: grid;
+    grid-template-columns: 8rem minmax(0, 1fr) 8rem;
+    gap: var(--space-2);
+    align-items: start;
     margin-top: var(--space-2);
   }
 
@@ -204,6 +280,9 @@
     .line :global(.line-description) {
       grid-column: 1 / -1;
       grid-row: 2;
+    }
+    .line-tax {
+      grid-template-columns: 1fr 1fr;
     }
   }
 </style>

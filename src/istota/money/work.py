@@ -515,6 +515,7 @@ def _invoice_from_row(
         income_lines=json.loads(row["income_lines"] or "{}"),
         issued_lines=dict(issued_lines or {}),
         currency=row["currency"],
+        tax_json=row["tax_json"] or "{}",
     )
 
 
@@ -604,6 +605,7 @@ def create_invoice(
     income_lines: dict[str, float] | None = None,
     lines: dict[str, dict] | None = None,
     currency: str = "",
+    tax: dict | None = None,
 ) -> None:
     """Insert an open invoice and an active line per entry, on the caller's transaction.
 
@@ -613,7 +615,8 @@ def create_invoice(
     (:func:`istota.money.core.invoicing.line_snapshots`); an entry without one
     is stored with no snapshot and shown at the current rates. ``currency``
     is the currency the invoice is issued in; ``''`` leaves it to the
-    entity's, as on a row from before it was stored.
+    entity's, as on a row from before it was stored. ``tax`` is the tax
+    snapshot (:func:`istota.money.core.vat.build_tax_snapshot`), stored once.
 
     An unknown uid is a ``ValueError``; an entry that already has an active
     line, or a number already issued, is an ``sqlite3.IntegrityError``. The
@@ -626,11 +629,12 @@ def create_invoice(
     issued = _stamp_date(issue_date)
     conn.execute(
         "INSERT INTO invoices (number, client, entity, group_name, issue_date, total, "
-        "status, pdf_path, manual, created_at, income_lines, currency) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+        "status, pdf_path, manual, created_at, income_lines, currency, tax_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
         (number, client, entity, group_name, issued.isoformat(), total,
          str(pdf_path or ""), int(bool(manual)), created_at or _now(),
-         json.dumps(income_lines or {}, sort_keys=True), currency or ""),
+         json.dumps(income_lines or {}, sort_keys=True), currency or "",
+         json.dumps(tax or {}, ensure_ascii=False)),
     )
     for uid in uids:
         line = (lines or {}).get(uid)
@@ -725,10 +729,15 @@ def _attach(
     if not wanted:
         return 0
     row = conn.execute(
-        "SELECT status, client, entity FROM invoices WHERE number = ?", (number,),
+        "SELECT status, client, entity, tax_json FROM invoices WHERE number = ?", (number,),
     ).fetchone()
     if row is not None and row["status"] == "voided":
         raise ValueError(f"{number} was voided; a voided number is never reused")
+    if row is not None and (row["tax_json"] or "{}") != "{}":
+        raise ValueError(
+            f"{number} was issued with its tax content frozen; void it and issue a new "
+            "invoice instead of adding work to it"
+        )
     if row is not None and row["status"] == "paid":
         raise ValueError(f"{number} is paid; mark it unpaid before adding work to it")
     # Case-blind: a legacy import can store either side in mixed case.

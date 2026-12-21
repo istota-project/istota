@@ -1226,8 +1226,14 @@ def invoice(click_ctx):
 @click.option("--dry-run", is_flag=True, help="Preview without generating files")
 @pass_ctx
 def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
-    """Generate invoices for uninvoiced work entries."""
+    """Generate invoices for uninvoiced work entries.
+
+    A client refused on tax grounds (a Polish entity's invoice that cannot be
+    issued as it stands) is skipped; the run exits 1 naming it, with the
+    invoices it did issue.
+    """
     from istota.money.core.invoicing import generate_invoices_for_period
+    from istota.money.core.vat import InvoiceTaxError
 
     try:
         config, accounting_path, invoice_output_dir = _load_invoicing_config(ctx)
@@ -1248,6 +1254,16 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
             db_path=ctx.db_path, record_schedule=True,
             entry_uids=list(entry_uids) or None, user_root=ctx.user_root,
         )
+    except InvoiceTaxError as e:
+        issued = getattr(e, "issued", [])
+        for invoice_result in issued:
+            for web_only in ("client_key", "entry_uids", "entry_descriptions"):
+                invoice_result.pop(web_only, None)
+        _output({
+            "status": "error", "error": e.message, "code": e.code,
+            "refused": getattr(e, "refused", []), "invoices": issued,
+        })
+        return
     except Exception as e:
         _output({"status": "error", "error": str(e)})
         return
@@ -1443,6 +1459,7 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
     visible to 'invoice list' and 'invoice paid'.
     """
     from istota.money.core.invoicing import create_manual_invoice
+    from istota.money.core.vat import InvoiceTaxError
 
     try:
         config, accounting_path, invoice_output_dir = _load_invoicing_config(ctx)
@@ -1473,6 +1490,9 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
             db_path=ctx.db_path, config_path=ctx.invoicing_config_path,
             user_root=ctx.user_root,
         )
+    except InvoiceTaxError as e:
+        _output({"status": "error", "error": e.message, "code": e.code})
+        return
     except Exception as e:
         _output({"status": "error", "error": str(e)})
         return
@@ -1954,7 +1974,8 @@ def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance
     """
     from istota.money import config_store
     from istota.money.core.invoicing import (
-        InvoiceRecordError, check_scheduled_invoices, generate_invoices_for_period,
+        InvoiceRecordError, InvoicesRefused, check_scheduled_invoices,
+        generate_invoices_for_period,
     )
     from datetime import date
 
@@ -2024,9 +2045,11 @@ def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance
                 )
                 # Invoices recorded before the failure are issued; they are
                 # reported like any other.
-                issued = exc.issued if isinstance(exc, InvoiceRecordError) else []
+                issued = exc.issued if isinstance(exc, (InvoiceRecordError, InvoicesRefused)) else []
                 all_results.extend(issued)
-                failed.append((client_key, f"{type(exc).__name__}: {exc}", bool(issued)))
+                # A tax refusal's message is already written for the user.
+                reason = str(exc) if isinstance(exc, InvoicesRefused) else f"{type(exc).__name__}: {exc}"
+                failed.append((client_key, reason, bool(issued)))
                 continue
             all_results.extend(results)
         for invoice_result in all_results:
