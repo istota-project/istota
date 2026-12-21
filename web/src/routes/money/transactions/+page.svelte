@@ -523,11 +523,15 @@
     min-height: 0;
   }
 
-  /* Transactions scrolls here rather than in .money-section-body, so this is
-     where the bottom safe area goes (see the money layout's insetBottom note). */
   .txn-scroll {
-    padding-bottom: max(var(--space-2), var(--safe-bottom));
     transition: opacity var(--transition-fast);
+  }
+
+  /* The bottom safe area goes on the page's bottom edge (the money layout's
+     insetBottom note): the scroller when it is last, else the pagination bar
+     pinned under it, whose controls would otherwise sit on the home indicator. */
+  .txn-scroll:last-child {
+    padding-bottom: max(var(--space-2), var(--safe-bottom));
   }
 
   .txn-scroll.faded {
@@ -599,6 +603,7 @@
   .txn-pages {
     flex-shrink: 0;
     border-top: 1px solid var(--border-subtle);
+    padding-bottom: var(--safe-bottom);
   }
 
   @media (max-width: 640px) {

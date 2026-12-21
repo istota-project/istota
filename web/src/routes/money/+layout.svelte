@@ -146,8 +146,9 @@
        scroller inside the shell (.money-section-body, or transactions'
        .txn-scroll), so the shell's inset would land *below* that scroller as a
        permanent dead band while its last row still ran under the home
-       indicator — the inset has to go on the scrolling box itself. Settings is
-       the one section that scrolls in .shell-main directly. -->
+       indicator — the inset has to go on the section's bottom-most box: the
+       scroller, or a bar pinned under it (transactions' pagination). Settings
+       is the one section that scrolls in .shell-main directly. -->
   <AppShell insetBottom={onSettings}>
     {#snippet header()}
       <ShellHeader
