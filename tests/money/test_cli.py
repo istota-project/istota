@@ -586,9 +586,32 @@ class TestInvoiceCreate:
             ("Travel", "szt.", "", ""),
         ]
 
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_manual_item_charges_its_own_vat_rate(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        from istota.money import config_store
+        from istota.money.work import get_invoice
+
+        self._polish(invoicing_ctx)
+        cfg = config_store.load_invoicing(invoicing_ctx.db_path)
+        cfg.companies[cfg.default_entity].vat_status = "registered"
+        config_store.save_invoicing(invoicing_ctx.db_path, cfg)
+        result = _invoke(runner, [
+            "invoice", "create", "acme",
+            "--item", '"Szkolenie" 1000 vat_rate=8',
+            "--item", '"Licencja" 100',
+        ], tmp_path=tmp_path, obj=invoicing_ctx)
+
+        assert result.exit_code == 0, result.output
+        tax = get_invoice(tmp_path, json.loads(result.output)["invoice_number"]).tax
+        assert [line["rate_code"] for line in tax["lines"]] == ["8", "23"]
+        assert tax["gross_total"] == "1203.00"
+
     @pytest.mark.parametrize("item, message", [
         ('"Licence" 300 pkwiu=62-02', "Not a PKWiU code"),
         ('"Licence" 300 ryczalt_rate=11', "Not a ryczałt rate"),
+        ('"Licence" 300 vat_rate=7', "Not a VAT rate"),
         ('"Licence" 300 unit=' + "x" * 17, "unit is at most"),
         ('"Licence" 300 vat=23', "Unknown item field 'vat'"),
         ('"Licence" 300 unit=h unit=d', "given twice"),

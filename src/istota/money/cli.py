@@ -1465,7 +1465,7 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
 @click.option("--description", help="Line item description")
 @click.option(
     "--item", multiple=True,
-    help='Manual item: "description" amount [unit=U] [pkwiu=CODE] [ryczalt_rate=RATE]',
+    help='Manual item: "description" amount [unit=U] [pkwiu=CODE] [ryczalt_rate=RATE] [vat_rate=RATE]',
 )
 @click.option("--entity", "-e", help="Entity key")
 @pass_ctx
@@ -1527,7 +1527,7 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
 
 
 def _parse_manual_item(item_str: str) -> dict:
-    """One `--item`: `"description" amount`, then optional `unit=`, `pkwiu=`, `ryczalt_rate=`.
+    """One `--item`: `"description" amount`, then optional `unit=`, `pkwiu=`, `ryczalt_rate=`, `vat_rate=`.
 
     The fields are only read here; `create_manual_invoice` checks them, as it
     does for the web dialog's lines.
@@ -1536,7 +1536,7 @@ def _parse_manual_item(item_str: str) -> dict:
 
     usage = (
         f'Invalid item format: {item_str}. Use: "description" amount '
-        "[unit=U] [pkwiu=CODE] [ryczalt_rate=RATE]"
+        "[unit=U] [pkwiu=CODE] [ryczalt_rate=RATE] [vat_rate=RATE]"
     )
     rest = item_str.rstrip()
     fields: dict[str, str] = {}
