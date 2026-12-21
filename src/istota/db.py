@@ -7958,18 +7958,23 @@ def delete_message(
     return token
 
 
-def delete_unstored_answer(
-    conn: sqlite3.Connection, task_id: int, user_id: str,
+def delete_unstored_half(
+    conn: sqlite3.Connection, task_id: int, user_id: str, role: str,
 ) -> bool:
-    """Take a failed or cancelled turn's answer out of the web transcript.
+    """Take a finished turn's question or answer out of the web transcript when
+    it has no `messages` row, by marking the task the transcript draws it from.
 
-    Only a successful answer is stored in `messages`, so this one has no row to
-    delete and the task is marked instead. False when the task is not
-    `user_id`'s or did not end that way."""
+    `role` is 'user' or 'assistant'. False when the task is not `user_id`'s,
+    has not finished, or has that half stored, which is deleted by its id."""
+    column = {"user": "question_deleted", "assistant": "answer_deleted"}[role]
     return conn.execute(
-        "UPDATE tasks SET answer_deleted = 1 "
-        "WHERE id = ? AND user_id = ? AND status IN ('failed', 'cancelled')",
-        (task_id, user_id),
+        f"UPDATE tasks SET {column} = 1 "
+        "WHERE id = ? AND user_id = ? "
+        "AND status IN ('completed', 'failed', 'cancelled') "
+        "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.task_id = tasks.id "
+        "AND m.role = ? AND (m.room_token = tasks.conversation_token "
+        "OR tasks.source_type = 'email'))",
+        (task_id, user_id, role),
     ).rowcount > 0
 
 

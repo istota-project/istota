@@ -282,15 +282,48 @@ class TestDeleteUnstoredAnswer:
         assert resp.status_code == 409
         assert await _roles(chat_client, cookies, room, task_id) == ["user", "assistant"]
 
-    async def test_a_completed_turn_is_not_this_route_s(self, chat_client):
+    async def test_a_stored_half_is_not_this_route_s(self, chat_client):
         cookies = await _login(chat_client, "alice")
         room = await _default_room(chat_client, cookies)
         task_id, _ = _turn(room["token"], "completed")
+        _add_msg(room["token"], body="done", task_id=task_id)
+
+        for half in ("question", "answer"):
+            resp = await chat_client.delete(
+                f"/istota/api/chat/tasks/{task_id}/{half}", cookies=cookies, headers=ORIGIN,
+            )
+            assert resp.status_code == 404
+        assert await _roles(chat_client, cookies, room, task_id) == ["user", "assistant"]
+
+    async def test_a_question_whose_row_went_unrecorded_can_be_deleted(self, chat_client):
+        # Deleted before the task was told, so it is drawn back with no id.
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        task_id, question = _turn(room["token"], "cancelled", answer_deleted=1)
+        with db.get_db(_db_path()) as conn:
+            conn.execute("DELETE FROM messages WHERE id = ?", (question,))
+
+        resp = await chat_client.get(
+            f"/istota/api/chat/rooms/{room['id']}/messages", cookies=cookies,
+        )
+        [row] = [m for m in resp.json()["messages"] if m.get("task_id") == task_id]
+        assert row["role"] == "user" and row["unstored"] is True and "msg_id" not in row
 
         resp = await chat_client.delete(
-            f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies, headers=ORIGIN,
+            f"/istota/api/chat/tasks/{task_id}/question", cookies=cookies, headers=ORIGIN,
         )
-        assert resp.status_code == 404
+        assert resp.status_code == 200
+        assert await _roles(chat_client, cookies, room, task_id) == []
+
+    async def test_a_running_turn_s_question_is_not_marked(self, chat_client):
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        task_id, _ = _turn(room["token"], "running", question=False)
+        resp = await chat_client.get(
+            f"/istota/api/chat/rooms/{room['id']}/messages", cookies=cookies,
+        )
+        rows = [m for m in resp.json()["messages"] if m.get("task_id") == task_id]
+        assert rows and not any("unstored" in m for m in rows)
 
     async def test_another_users_turn_and_an_unknown_one_are_the_same_404(self, chat_client):
         cookies = await _login(chat_client, "alice")

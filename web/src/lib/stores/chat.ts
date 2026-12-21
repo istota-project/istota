@@ -19,7 +19,7 @@ import {
   retryChatTask,
   createChatRoom,
   deleteChatMessage,
-  deleteUnstoredChatAnswer,
+  deleteUnstoredChatRow,
   deleteChatRoom,
   ChatMessageBusyError,
   ChatRoomBusyError,
@@ -84,8 +84,8 @@ import {
   readConfig,
   readRooms,
   readTranscript,
-  isUnstoredAnswer,
-  removeCachedAnswer,
+  isUnstoredRow,
+  removeCachedUnstored,
   removeCachedMessages,
   writeConfig,
   writeRooms,
@@ -343,8 +343,8 @@ export interface ChatSession {
   // Star / unstar the durable message behind a transcript row (optimistic,
   // reverted on failure). No-op for rows without a msgId.
   toggleStar: (cid: number) => Promise<void>;
-  // Hard-delete a transcript row: by its msgId, or a failed or interrupted
-  // turn by its task. No-op for anything else (a live placeholder). The caller is
+  // Hard-delete a transcript row: by its msgId, or one the server draws from
+  // its task (a failed turn, say) by that. No-op for anything else (a live placeholder). The caller is
   // expected to have confirmed first — this does not prompt.
   deleteMessage: (cid: number) => Promise<void>;
   // Advance every room's web read cursor at once (header mark-all chip).
@@ -1333,13 +1333,13 @@ function createSession(): ChatSession {
     void removeCachedMessages(cacheUserId(), msgIds);
   }
 
-  /** The same for a failed turn's answer, which no deletion frame names. */
-  function forgetCachedAnswer(taskId: number) {
+  /** The same for a row drawn from its task, which no deletion frame names. */
+  function forgetCachedUnstored(taskId: number, role: ChatMessage['role']) {
     if (!storageUserId) return;
     for (const pending of pendingCacheRows.values()) {
-      pending.rows = pending.rows.filter((r) => !isUnstoredAnswer(r, taskId));
+      pending.rows = pending.rows.filter((r) => !isUnstoredRow(r, taskId, role));
     }
-    void removeCachedAnswer(cacheUserId(), taskId);
+    void removeCachedUnstored(cacheUserId(), taskId, role);
   }
 
   /**
@@ -3260,6 +3260,7 @@ function createSession(): ChatSession {
       subject: typeof m.subject === 'string' && m.subject ? m.subject : undefined,
       via: typeof m.via === 'string' && m.via ? m.via : undefined,
       deletable: m.deletable === false ? false : undefined,
+      unstored: m.unstored === true ? true : undefined,
       aboutRoom: m.about_room?.token
         ? { token: m.about_room.token, name: m.about_room.name ?? null }
         : undefined,
@@ -3606,8 +3607,8 @@ function createSession(): ChatSession {
       if (typeof m.msgId === 'number') {
         await deleteChatMessage(m.msgId);
       } else {
-        await deleteUnstoredChatAnswer(m.taskId!);
-        forgetCachedAnswer(m.taskId!);
+        await deleteUnstoredChatRow(m.taskId!, m.role === 'user' ? 'question' : 'answer');
+        forgetCachedUnstored(m.taskId!, m.role);
       }
       invalidateNavUnreadCounts();
     } catch (e) {
