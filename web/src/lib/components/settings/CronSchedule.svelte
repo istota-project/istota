@@ -6,12 +6,10 @@
   let { cron }: { cron: string } = $props();
 </script>
 
-<code class="cron-schedule">{cron}</code>
+<code class="caption cron-schedule">{cron}</code>
 
 <style>
   .cron-schedule {
-    font-size: var(--text-xs);
-    color: var(--text-muted);
     white-space: nowrap;
   }
 </style>
