@@ -502,7 +502,7 @@ describe('ReviewList splits', () => {
     amount,
   });
 
-  it("marks a split row and lists each ledger's postings, with a share of the whole", () => {
+  it('marks a split row and says how much of the whole a ledger taking a share books', () => {
     const phone = importedRow({
       id: 31,
       description: 'BRIGHTLINE WIRELESS 0112',
@@ -517,8 +517,9 @@ describe('ReviewList splits', () => {
     });
     render(ReviewList, { rows: [phone], ...handlers });
     expect(screen.getByText('Split')).toBeTruthy();
-    expect(screen.getByText('main: Expenses:Bills:Phone 80.00')).toBeTruthy();
-    expect(screen.getByText('studio: Expenses:Phone 40.00, 40.00 of 80.00')).toBeTruthy();
+    expect(screen.getByText('studio: 40.00 of 80.00')).toBeTruthy();
+    expect(screen.queryByText(/^main: /)).toBeNull();
+    expect(screen.queryByText(/Expenses:/)).toBeNull();
   });
 
   it('shows no split marks on a row booked whole', () => {

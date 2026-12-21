@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Split a transaction.** An imported transaction can be split into parts, so the business ledger books only the business half of a phone bill, or one receipt books to several categories. Split it from the Classify dialog, through the assistant, or with a rule; each ledger's entry shows before you save. See docs/features/money.md.
+- **Split a transaction.** An imported transaction can be split into parts, so the business ledger books only the business half of a phone bill, or one receipt books to several categories. Split it in the Classify dialog, through the assistant, or by rule. See docs/features/money.md.
 
 ## [0.57.0] - 2026-12-20
 

@@ -153,23 +153,17 @@ export function splitUnfitLine(row: ImportedTransaction): string | null {
 }
 
 /**
- * What a split row's entry in one ledger books: each posting and its amount,
- * and for a ledger that takes a share, how much of the whole that is
- * (`Expenses:Phone 40.00, 40.00 of 80.00`). Null for a booking with no
- * postings recorded, which a row booked whole has.
+ * How much of a split row one ledger books, when that is less than the whole
+ * (`business: 40.00 of 80.00`). Null for a ledger that books the whole
+ * amount, and for a row booked whole: the full entries are in the Classify
+ * dialog's preview, and account names in a list cell wrap mid-word.
  */
-export function splitPostingsLine(
-  row: ImportedTransaction,
-  booking: ImportedBooking,
-): string | null {
-  if (!booking.postings || booking.postings.length === 0) return null;
-  const postings = booking.postings
-    .map((p) => `${p.account} ${unsignedAmount(p.amount)}`)
-    .join(', ');
+export function splitShareLine(row: ImportedTransaction, booking: ImportedBooking): string | null {
+  if (!booking.postings || booking.postings.length === 0 || !booking.amount) return null;
   const whole = unsignedAmount(row.amount);
-  const share = booking.amount ? unsignedAmount(booking.amount) : whole;
-  const tail = share === whole ? '' : `, ${share} of ${whole}`;
-  return `${booking.ledger}: ${postings}${tail}`;
+  const share = unsignedAmount(booking.amount);
+  if (share === whole) return null;
+  return `${booking.ledger}: ${share} of ${whole}`;
 }
 
 /** Where a row's category lists its transactions: a ledger account and a year. */

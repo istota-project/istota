@@ -27,7 +27,7 @@
     heldLine,
     sourceChangeLines,
     sourceChangeReasons,
-    splitPostingsLine,
+    splitShareLine,
     splitUnfitLine,
     type ReviewGroup,
   } from '$lib/money/review';
@@ -354,8 +354,8 @@
                     <span class="description detail why">{heldLine(booking)}</span>
                   {/each}
                   {#each row.bookings.filter((b) => b.state !== 'removed') as booking (booking.ledger)}
-                    {@const postings = splitPostingsLine(row, booking)}
-                    {#if postings}<span class="description detail">{postings}</span>{/if}
+                    {@const share = splitShareLine(row, booking)}
+                    {#if share}<span class="description detail">{share}</span>{/if}
                   {/each}
                   {#each row.bookings.filter((b) => b.state === 'diverged') as booking (booking.ledger)}
                     <span class="description detail why">{divergedLine(booking)}</span>

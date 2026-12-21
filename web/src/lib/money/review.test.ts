@@ -12,39 +12,33 @@ import {
   ruleProposal,
   sourceChangeLines,
   sourceChangeReasons,
-  splitPostingsLine,
+  splitShareLine,
 } from './review';
 import { DEFAULT_PRIORITY } from './rules';
 import { importedRow } from '$lib/components/money/reviewFixtures';
 import type { ResetPreviewLedger, TransactionRule } from './api';
 
-describe('splitPostingsLine', () => {
-  const row = importedRow({ amount: '120.00', splits: [{ amount: '62.40' }, { rest: true }] });
-  const booking = (
-    postings: { account: string; amount: string }[] | null,
-    amount: string | null,
-  ) => ({
+describe('splitShareLine', () => {
+  const row = importedRow({ amount: '-80.00', splits: [{ percent: '50' }, { rest: true }] });
+  const booking = (ledger: string, amount: string | null) => ({
     ...row.bookings[0],
-    postings,
+    ledger,
+    postings: amount
+      ? [{ account: 'Expenses:Business:Phone', amount: amount.replace('-', '') }]
+      : null,
     amount,
   });
 
-  it('lists every posting of a whole entry with no share figure, refund or not', () => {
-    const line = splitPostingsLine(
-      row,
-      booking(
-        [
-          { account: 'Income:Refunds:Food', amount: '-62.40' },
-          { account: 'Income:Refunds:Home', amount: '-57.60' },
-        ],
-        '-120.00',
-      ),
-    );
-    expect(line).toBe('main: Income:Refunds:Food 62.40, Income:Refunds:Home 57.60');
+  it('says how much of the whole a ledger that takes a share books', () => {
+    expect(splitShareLine(row, booking('business', '-40.00'))).toBe('business: 40.00 of 80.00');
+  });
+
+  it('is nothing for a ledger that books the whole amount', () => {
+    expect(splitShareLine(row, booking('main', '-80.00'))).toBeNull();
   });
 
   it('is nothing for a booking of a row booked whole', () => {
-    expect(splitPostingsLine(row, booking(null, null))).toBeNull();
+    expect(splitShareLine(row, booking('main', null))).toBeNull();
   });
 });
 
