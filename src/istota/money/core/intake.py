@@ -63,7 +63,14 @@ from .categories import (
 from .ids import new_txn_id
 from .importers import IMPORT_SOURCES, detect_source
 from .importers.base import NormalizedTransaction
-from .splits import ResolvedPart, SplitUnfit, parts_from_json, parts_to_json, validate_parts
+from .splits import (
+    ResolvedPart,
+    SplitPart,
+    SplitUnfit,
+    parts_from_json,
+    parts_to_json,
+    validate_parts,
+)
 from .splits import resolve as resolve_parts
 from .transactions import format_split_entry, posting_accounts
 
@@ -770,15 +777,27 @@ def firm_slots_of(row: Mapping) -> set[str]:
 _CATEGORY_CLOSERS = frozenset({"category", "book::posting", "skip"})
 
 
-def category_open(firm: Iterable[str]) -> bool:
-    """Whether the model may set or replace a row's category."""
+def category_open(firm: Iterable[str], splits: Sequence[SplitPart] = ()) -> bool:
+    """Whether the model may set or replace a row's category.
+
+    Closed too when the row's split names a category on every part: the
+    row's own category then reaches no posting.
+    """
+    if _every_part_categorized(splits):
+        return False
     return not (_CATEGORY_CLOSERS & set(firm))
 
 
-def wants_model(class_method: str, firm: Iterable[str]) -> bool:
+def wants_model(class_method: str, firm: Iterable[str], splits: Sequence[SplitPart] = ()) -> bool:
     """Whether a row goes to the model pass: no person classified it, and no
     firm rule decided its category."""
-    return class_method in MODEL_PASS_METHODS and category_open(firm)
+    return class_method in MODEL_PASS_METHODS and category_open(firm, splits)
+
+
+def row_splits(row: Mapping) -> tuple[SplitPart, ...]:
+    """A stored row's split, or a planned column set's (no `id` yet)."""
+    keys = row.keys()
+    return parts_from_json(row["splits_json"], txn_id=row["id"] if "id" in keys else None)
 
 
 def _rule_ids(cls: rule_engine.Classification) -> list[int]:
@@ -796,8 +815,15 @@ def _book_dict(cls: rule_engine.Classification) -> dict[str, dict[str, str]]:
     return out
 
 
+def _every_part_categorized(splits: Sequence[SplitPart]) -> bool:
+    return bool(splits) and all(part.category_id is not None for part in splits)
+
+
 def _is_uncategorized(cls: rule_engine.Classification) -> bool:
-    return not cls.skip and cls.category_id is None and ("", "posting") not in cls.book
+    return (
+        not cls.skip and cls.category_id is None and ("", "posting") not in cls.book
+        and not _every_part_categorized(cls.splits)
+    )
 
 
 def _next_occurrence(conn: sqlite3.Connection, fp: str, taken: dict[str, int]) -> int:
@@ -1025,6 +1051,7 @@ def _classification_view(
         "notes": cls.notes,
         "skip": cls.skip,
         "skip_ledgers": sorted(cls.skip_ledgers),
+        "splits": json.loads(parts_to_json(cls.splits)),
         "rule_ids": _rule_ids(cls),
     }
 
@@ -1158,7 +1185,10 @@ def _insert_transaction(
 ) -> int | None:
     """Store one planned row; its id, or None when its (fingerprint, occurrence) is taken."""
     cls = row.cls or rule_engine.Classification()
-    model_state = "pending" if model_pass and wants_model(row.class_method, row.firm_slots) else ""
+    model_state = (
+        "pending" if model_pass and wants_model(row.class_method, row.firm_slots, cls.splits)
+        else ""
+    )
     txn = row.txn
     src = _source_columns(txn)
     flags: list[str] = []
@@ -1179,10 +1209,10 @@ def _insert_transaction(
         " src_category, src_subcategory, src_type, raw_json,"
         " source_id, src_payee, src_notes, src_tags_json, fingerprint, occurrence,"
         " payee, category_id, notes, tags_json, rule_tags_json, skip, skip_ledgers_json,"
-        " book_json, class_method, rule_ids_json, firm_slots_json, model_state,"
+        " book_json, splits_json, class_method, rule_ids_json, firm_slots_json, model_state,"
         " review_flags_json, review_detail_json, created_at, updated_at"
         ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-        " ?, ?, ?, ?, ?, ?, ?)",
+        " ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             batch["id"], batch["source"], src["source_account"], src["txn_date"],
             src["amount"], src["description"],
@@ -1193,6 +1223,7 @@ def _insert_transaction(
             # At commit every tag came from a rule.
             json.dumps(list(cls.tags)), json.dumps(list(cls.tags)), int(cls.skip),
             json.dumps(sorted(cls.skip_ledgers)), json.dumps(_book_dict(cls)),
+            parts_to_json(cls.splits),
             row.class_method, json.dumps(_rule_ids(cls)), json.dumps(row.firm_slots),
             model_state, json.dumps(flags), json.dumps(detail), now, now,
         ),
@@ -1251,7 +1282,7 @@ def _store_plan(
             inserted_ids.append(txn_id)
             result.inserted += 1
             methods[row.class_method] += 1
-            if model_pass and wants_model(row.class_method, row.firm_slots):
+            if model_pass and wants_model(row.class_method, row.firm_slots, row.cls.splits):
                 result.model_pending += 1
             if row.unmapped:
                 result.unmapped += 1
@@ -2893,6 +2924,7 @@ APPLY_PAGE_LIMIT = 100
 # Columns whose change alters an entry; the others are provenance.
 _BOOKED_COLUMNS = (
     "payee", "category_id", "notes", "tags_json", "skip", "skip_ledgers_json", "book_json",
+    "splits_json",
 )
 
 
@@ -2971,6 +3003,7 @@ def _apply_target(
     tags = set(_json_list(row["tags_json"]))
     rule_tags = set(_json_list(row["rule_tags_json"]))
     book = _json_object(row["book_json"])
+    splits_json = row["splits_json"]
     applied: list[str] = []
     for hit in hits:
         slot = hit.slot
@@ -3004,6 +3037,9 @@ def _apply_target(
         elif slot.startswith("book:"):
             _, ledger, book_slot = slot.split(":", 2)
             book.setdefault(ledger, {})[book_slot] = hit.value
+        elif slot == "split":
+            # Only a firm rule fills it (`rules.classify`), so no hint reaches here.
+            splits_json = parts_to_json(cls.splits)
         else:
             continue
         applied.append(slot)
@@ -3017,6 +3053,7 @@ def _apply_target(
         "skip": int(skip),
         "skip_ledgers_json": json.dumps(sorted(skip_ledgers)),
         "book_json": json.dumps({ledger: book[ledger] for ledger in sorted(book)}),
+        "splits_json": splits_json,
     }
     if all(row[column] == new[column] for column in _BOOKED_COLUMNS):
         return None
@@ -3033,7 +3070,10 @@ def _apply_target(
         new["class_method"] = "rule"
     if not hint and not user:
         new["firm_slots_json"] = json.dumps(sorted(firm | set(applied)))
-    if category_id is not None or skip or "book::posting" in applied:
+    if (
+        category_id is not None or skip or "book::posting" in applied
+        or ("split" in applied and _every_part_categorized(cls.splits))
+    ):
         flags = [flag for flag in _json_list(row["review_flags_json"]) if flag != "uncategorized"]
         new["review_flags_json"] = json.dumps(flags)
     return new
@@ -3094,10 +3134,12 @@ def _bookings_by_ledger(
     ledgers: list,
     by_key: Mapping[tuple, dict],
     categories: Mapping[int, Category],
-) -> dict[str, dict]:
-    """`{ledger: {posting, contra}}` for the ledgers a row's classification
-    books into, plus `postings` and `amount` (the entry's sum, as the posting
-    lines carry it) for a split row.
+) -> dict[str, tuple[dict, tuple]]:
+    """`{ledger: (view, key)}` for the ledgers a row's classification books
+    into. The view is `{posting, contra}`, plus `postings` and `amount` (the
+    entry's sum, as the posting lines carry it) for a split row; the key is
+    the postings and contra, which is what moving a booking means, so a split
+    that leaves one ledger's entry as it was is no move there.
 
     The classification's routing: a ledger's cutover gate (`_booking_gate`) is
     not consulted, so a row it holds or excludes is still listed there. A row
@@ -3110,7 +3152,7 @@ def _bookings_by_ledger(
         targets = ledger_parts(cls, txn, routes, ledgers)
     except SplitUnfit:
         return {}
-    out: dict[str, dict] = {}
+    out: dict[str, tuple[dict, tuple]] = {}
     for route in targets.routes:
         ledger = route["ledger"]
         postings, contra = _entry_postings(
@@ -3120,7 +3162,60 @@ def _bookings_by_ledger(
         if cls.splits:
             booking["postings"] = _postings_view(postings)
             booking["amount"] = f"{sum((value for _name, value in postings), Decimal(0)):.2f}"
-        out[ledger] = booking
+        key = (tuple((name, f"{value:.2f}") for name, value in postings), contra or None)
+        out[ledger] = (booking, key)
+    return out
+
+
+# A rule test with no amount is figured on this one, so a percentage shows as cents.
+RULE_TEST_AMOUNT = Decimal("-100.00")
+
+
+def rule_test_shares(
+    cls: rule_engine.Classification,
+    txn: NormalizedTransaction,
+    *,
+    routes: Sequence[dict],
+    ledgers: Iterable[Any],
+    categories: Mapping[int, Category],
+) -> dict:
+    """Each ledger's postings for a rule test's made-up transaction, planned
+    as `_sync` plans them (`ledger_parts`, `_entry_postings`).
+
+    No import account is known, so a ledger's contra is a rule's `book` or
+    None, as the report's `booking` gives it. `ledgers` empty means every
+    routed ledger has a file. An amount of 0 is figured on `RULE_TEST_AMOUNT`
+    (`amount_assumed`). A split that does not fit books nowhere, as on import.
+    """
+    amount = Decimal(str(txn.amount))
+    assumed = amount == 0
+    if assumed:
+        amount = RULE_TEST_AMOUNT
+    txn = replace(txn, amount=amount)
+    ledgers = list(ledgers) or [str(route.get("ledger", "")) for route in routes]
+    out: dict[str, Any] = {
+        "amount": f"{amount:.2f}", "amount_assumed": assumed, "split_unfit": False,
+        "ledgers": [], "archived": [], "missing": [],
+    }
+    try:
+        targets = ledger_parts(cls, txn, routes, ledgers)
+    except SplitUnfit:
+        out["split_unfit"] = True
+        return out
+    for route in targets.routes:
+        ledger = route["ledger"]
+        postings, contra = _entry_postings(
+            cls, txn, {**route, "default_contra": ""}, None, categories, targets.parts[ledger],
+        )
+        out["ledgers"].append({
+            "ledger": ledger,
+            "postings": _postings_view(postings),
+            "amount": f"{sum((value for _name, value in postings), Decimal(0)):.2f}",
+            "contra": contra or None,
+            "contra_source": "rule" if contra else "import_default",
+        })
+    out["archived"] = list(targets.archived)
+    out["missing"] = list(targets.missing)
     return out
 
 
@@ -3147,15 +3242,18 @@ def _change_view(
             kinds.append(kind)
     if bool(row["skip"]) != bool(new["skip"]) or row["skip_ledgers_json"] != new["skip_ledgers_json"]:
         kinds.append("skipped")
+    if row_splits(row) != row_splits(after_row):
+        kinds.append("split_changed")
     before_books = _bookings_by_ledger(row, routes, ledgers, by_key, categories)
     after_books = _bookings_by_ledger(after_row, routes, ledgers, by_key, categories)
     # `_sync` books neither a possible duplicate nor a row waiting on an account.
     waiting = set(_json_list(row["review_flags_json"])) & {"possible_duplicate", "unmapped_account"}
-    bookings = [] if waiting else [
-        {"ledger": ledger, "before": before_books.get(ledger), "after": after_books.get(ledger)}
-        for ledger in sorted(set(before_books) | set(after_books))
-        if before_books.get(ledger) != after_books.get(ledger) and ledger not in frozen
-    ]
+    bookings = []
+    for ledger in [] if waiting else sorted(set(before_books) | set(after_books)):
+        before_view, before_key = before_books.get(ledger, (None, None))
+        after_view, after_key = after_books.get(ledger, (None, None))
+        if before_key != after_key and ledger not in frozen:
+            bookings.append({"ledger": ledger, "before": before_view, "after": after_view})
     return {
         "id": row["id"],
         "date": row["txn_date"],
@@ -3181,6 +3279,7 @@ def apply_summary(views: Sequence[dict], *, left_user: int) -> dict:
         "payee_changed": counts["payee_changed"],
         "notes_changed": counts["notes_changed"],
         "skipped": counts["skipped"],
+        "split_changed": counts["split_changed"],
         "booking_moved": dict(sorted(moved.items())),
         "user_rows": sum(1 for view in views if view["user"]),
         "user_rows_left": left_user,
@@ -3209,7 +3308,7 @@ def _rules_columns(
             cls.payee = row["payee"]
             kept = True
         if (
-            category_open(filled)
+            category_open(filled, cls.splits)
             and row["category_id"] is not None
             and row["category_id"] == model.get("category_id")
         ):
@@ -3239,6 +3338,8 @@ def _rules_columns(
         "skip": int(cls.skip),
         "skip_ledgers_json": json.dumps(sorted(cls.skip_ledgers)),
         "book_json": json.dumps(_book_dict(cls)),
+        # Only firm rules split a row, so nothing the model kept bears on it.
+        "splits_json": parts_to_json(cls.splits),
         "class_method": method,
         "rule_ids_json": json.dumps(_rule_ids(cls)),
         "firm_slots_json": json.dumps(firm),
@@ -4411,6 +4512,7 @@ def _reset_columns(
             "category_id": new["category_id"], "tags_json": new["tags_json"],
             "payee": new["payee"], "class_method": new["class_method"],
             "book_json": new["book_json"], "firm_slots_json": new["firm_slots_json"],
+            "splits_json": new["splits_json"],
         }
         applied = _applied(before, answer)
         if applied != (
@@ -4583,7 +4685,10 @@ def _plan_source_change(
         # A row the model never answered goes to it; a stored answer was reused.
         pending = (
             model_pass
-            and wants_model(columns["class_method"], json.loads(columns["firm_slots_json"]))
+            and wants_model(
+                columns["class_method"], json.loads(columns["firm_slots_json"]),
+                row_splits(columns),
+            )
             and not _json_object(row["model_json"])
         )
         if pending:
@@ -4606,6 +4711,8 @@ def _plan_source_change(
             or (ledger in old_routes and ledger not in new_routes)
             or _posting(old_cls, old_txn, ledger, categories)
             != _posting(new_cls, new_txn, ledger, categories)
+            # A legacy entry is whole; a split the rules now give would book it otherwise.
+            or old_cls.splits != new_cls.splits
         ):
             reasons.append({"reason": "legacy_entry", "ledger": ledger})
 
@@ -4986,6 +5093,7 @@ def _same_classification(row: Mapping, columns: Mapping) -> bool:
         and set(_json_list(row["skip_ledgers_json"]))
         == set(_json_list(columns["skip_ledgers_json"]))
         and _json_object(row["book_json"]) == _json_object(columns["book_json"])
+        and row_splits(row) == row_splits(columns)
     )
 
 
@@ -5067,7 +5175,10 @@ def rebook_unmapped(
                     flags_json = sets["review_flags_json"]
                     if (
                         model_pass
-                        and wants_model(sets["class_method"], json.loads(sets["firm_slots_json"]))
+                        and wants_model(
+                            sets["class_method"], json.loads(sets["firm_slots_json"]),
+                            row_splits(sets),
+                        )
                         and not _json_object(found["model_json"])
                     ):
                         sets["model_state"] = "pending"
@@ -5141,7 +5252,8 @@ def requeue_for_classifier(conn: sqlite3.Connection) -> tuple[int, list[int]]:
         ).fetchall()
         rows = [
             r for r in candidates
-            if r["model_state"] == "failed" or wants_model(r["class_method"], firm_slots_of(r))
+            if r["model_state"] == "failed"
+            or wants_model(r["class_method"], firm_slots_of(r), row_splits(r))
         ]
         if not rows:
             return 0, []

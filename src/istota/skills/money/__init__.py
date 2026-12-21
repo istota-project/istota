@@ -470,7 +470,9 @@ def cmd_transaction_rules_test(args):
 
     try:
         txn = rule_engine.rule_test_transaction(rule_clauses.rule_test_fields(args))
-        report = run_rule_test(ctx.db_path, txn, ledger=args.ledger, source=args.source)
+        report = run_rule_test(
+            ctx.db_path, txn, ledger=args.ledger, source=args.source, ledgers=ctx.ledgers or (),
+        )
     except ValueError as exc:
         _output({"status": "error", "error": str(exc)})
         return

@@ -53,8 +53,8 @@ admits.
 **v2** keeps the ordering model and first fill per slot, and splits
 classifying from booking. A v2 rule has one or more conditions, all of which
 must match, and one or more actions. `classify` is ledger-neutral: it fills
-`payee`, `category`, `notes`, `skip:<ledger>` and `book:<ledger>:<slot>` slots
-first fill wins, unions `tags` over every matching rule, and ends the pass on a
+`payee`, `category`, `notes`, `split`, `skip:<ledger>` and `book:<ledger>:<slot>`
+slots first fill wins (a hint's `split` excepted), unions `tags` over every matching rule, and ends the pass on a
 skip everywhere. `book_accounts` then turns the classification into accounts
 for one ledger, where a `book` action beats the category's account whatever
 the priority. A `book` for every ledger fills that slot in every ledger, so a
@@ -64,7 +64,9 @@ values only, so one rule's rename never changes what a later rule matches.
 Amounts compare as `Decimal` cents on the absolute value, with `direction`
 for the sign; an amount of zero is a credit.
 
-Imports only stdlib and its sibling leaf `categories` at import time.
+Imports only stdlib and its sibling leaves `categories` and `splits` at
+import time; the rule test's per-ledger shares reach `intake` from inside
+`rule_test_report`.
 `validate_rule_fields` reaches `config_store._check_map_account`, and the
 account checks `categories` makes reach `config_store._is_account`, through
 function-scope imports, so the one beancount account check in the codebase
@@ -91,7 +93,7 @@ from .categories import (
     validate_tag_name,
     with_field,
 )
-from .splits import SplitPart
+from .splits import SplitPart, parts_from_raw, parts_to_json, validate_parts
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .importers.base import NormalizedTransaction
@@ -571,7 +573,7 @@ STRING_OPS = ("exact", "iexact", "contains", "starts_with")
 AMOUNT_OPS = ("eq", "gt", "gte", "lt", "lte", "between")
 DIRECTION_OPS = ("is",)
 DIRECTIONS = ("debit", "credit")
-ACTION_TYPES = ("skip", "rename", "category", "notes", "tags", "book")
+ACTION_TYPES = ("skip", "rename", "category", "notes", "tags", "book", "split")
 BOOK_SLOTS = ("posting", "contra")
 
 OPS_BY_FIELD: dict[str, tuple[str, ...]] = {
@@ -633,6 +635,7 @@ _ACTION_KEYS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "notes": (frozenset({"type", "notes"}), frozenset()),
     "tags": (frozenset({"type", "add"}), frozenset()),
     "book": (frozenset({"type", "slot", "account"}), frozenset({"ledger"})),
+    "split": (frozenset({"type", "parts"}), frozenset()),
 }
 
 _V1_BOOK_SLOTS = {"posting_account": "posting", "contra_account": "contra"}
@@ -714,9 +717,10 @@ class CompiledRuleV2:
 class SlotHit:
     """A rule that filled a slot, or added tags. Never a shadowed rule.
 
-    `slot` is `skip`, `skip:<ledger>`, `payee`, `category`, `notes`, `tags`
-    or `book:<ledger>:<posting|contra>`, with `''` for every ledger. `value` is
-    what the action carried: an account, a payee, a category id, the tags.
+    `slot` is `skip`, `skip:<ledger>`, `payee`, `category`, `notes`, `tags`,
+    `split` or `book:<ledger>:<posting|contra>`, with `''` for every ledger.
+    `value` is what the action carried: an account, a payee, a category id,
+    the tags, the parts.
     """
 
     rule_id: int
@@ -888,6 +892,10 @@ def _normalize_action(
             )
         names = [validate_tag_name(name, f"{path}.add[{i}]") for i, name in enumerate(add)]
         return {"type": "tags", "add": list(dict.fromkeys(names))}
+    if kind == "split":
+        # The same static checks a user's split meets on reclassify.
+        parts = validate_parts(raw["parts"], category_ids=category_ids, path=f"{path}.parts")
+        return {"type": "split", "parts": parts}
     # book
     ledger = _action_ledger(raw.get("ledger", ""), f"{path}.ledger")
     slot = raw["slot"]
@@ -906,7 +914,10 @@ def slot_of(action: dict) -> str:
         return f"skip:{action['ledger']}" if action["ledger"] else "skip"
     if kind == "book":
         return f"book:{action['ledger']}:{action['slot']}"
-    return {"rename": "payee", "category": "category", "notes": "notes", "tags": "tags"}[kind]
+    return {
+        "rename": "payee", "category": "category", "notes": "notes", "tags": "tags",
+        "split": "split",
+    }[kind]
 
 
 def _rule_list(fields: dict, key: str, noun: str, limit: int) -> list:
@@ -981,6 +992,9 @@ def validate_rule_v2(fields: dict, *, category_ids: Container[int]) -> dict:
         raise with_field(
             ValueError("a rule that skips everywhere takes no other action"), "actions",
         )
+    if "split" in seen and out["hint"]:
+        # A split's share is a figure the user reports; only a firm rule sets one.
+        raise with_field(ValueError("a rule with a split cannot be a hint"), "hint")
     out["actions"] = normalized
 
     return {key: out[key] for key in RULE_V2_FIELDS}
@@ -1287,9 +1301,24 @@ def _apply_action(
     skip_ledgers: set[str],
     tags: set[str],
     book_owner: dict[tuple[str, str], int],
+    hint: bool = False,
 ) -> None:
-    """Fill one slot if it is still empty. Ignores a shape it cannot read."""
+    """Fill one slot if it is still empty. Ignores a shape it cannot read.
+
+    A hint's `split` is ignored: a split comes only from a firm rule or the user.
+    """
     kind = action.get("type")
+    if kind == "split":
+        if hint or cls.splits:
+            return
+        try:
+            parts = parts_from_raw(action.get("parts"))
+        except ValueError:
+            return
+        if parts:
+            cls.splits = parts
+            cls.hits.append(SlotHit(rule_id, "split", action["parts"]))
+        return
     if kind == "skip":
         ledger = action.get("ledger")
         if isinstance(ledger, str) and ledger and ledger.lower() not in skip_ledgers:
@@ -1349,7 +1378,8 @@ def classify(txn: NormalizedTransaction, rules: Sequence[CompiledRuleV2]) -> Cla
     `rules` is evaluated in the order given; `rules_v2_in_scope` establishes
     it. First fill wins per slot, tags accumulate, and a skip everywhere ends
     the pass and clears every other slot, as v1's skip did. A ledger skip only
-    fills `skip:<ledger>`: the caller asks `skipped_in` before booking.
+    fills `skip:<ledger>`: the caller asks `skipped_in` before booking. A
+    `split` fills its slot like `category`, from firm rules only (`is_hint`).
     """
     cls = Classification()
     skip_ledgers: set[str] = set()
@@ -1366,8 +1396,9 @@ def classify(txn: NormalizedTransaction, rules: Sequence[CompiledRuleV2]) -> Cla
                 hits=[SlotHit(compiled.id, "skip", "")],
                 considered=cls.considered,
             )
+        hint = is_hint(compiled)
         for action in actions:
-            _apply_action(cls, action, compiled.id, skip_ledgers, tags, book_owner)
+            _apply_action(cls, action, compiled.id, skip_ledgers, tags, book_owner, hint)
     cls.skip_ledgers = frozenset(skip_ledgers)
     cls.tags = tuple(sorted(tags))
     return cls
@@ -1539,7 +1570,8 @@ def rule_trace(
     action that matched into a slot already taken is recovered by re-running
     `matches_v2` and naming the slot's holder. A skip everywhere replaces the
     hits wholesale, so a rule that matched before it is `superseded_by_skip`,
-    not shadowed by nobody.
+    not shadowed by nobody. A hint's split action is `ignored` with
+    `reason: "hint"`, since `classify` never applies it.
     """
     trace = []
     for index, compiled in enumerate(scoped):
@@ -1561,6 +1593,10 @@ def rule_trace(
                     continue
                 if slot in own:
                     actions.append({"slot": slot, "outcome": "applied", "shadowed_by": None})
+                elif slot == "split" and is_hint(rule):
+                    actions.append({
+                        "slot": slot, "outcome": "ignored", "shadowed_by": None, "reason": "hint",
+                    })
                 else:
                     actions.append({
                         "slot": slot, "outcome": "shadowed",
@@ -1597,6 +1633,8 @@ def rule_test_report(
     categories: Mapping[int, Category],
     ledger: str,
     dropped: list[int],
+    routes: Sequence[dict] | None = None,
+    ledgers: Iterable[Any] = (),
 ) -> dict:
     """Classify `txn`, book it for `ledger`, and describe both with the trace.
 
@@ -1606,10 +1644,22 @@ def rule_test_report(
     says which of the two applies, so a null is not read as a defect.
     `dropped` names the rules that would not compile, since a dropped skip
     imports a transaction the user excluded on purpose.
+
+    With `routes` (`config_store.list_ledger_settings`), `shares` is each
+    ledger's postings as an import would book them (`intake.rule_test_shares`,
+    the booking's own planning), so a split's share per ledger is visible;
+    None without.
     """
     from .categories import category_label
 
     cls = classify(txn, scoped)
+    shares = None
+    if routes is not None:
+        from .intake import rule_test_shares
+
+        shares = rule_test_shares(
+            cls, txn, routes=routes, ledgers=ledgers, categories=categories,
+        )
     hints = hint_ids(scoped)
     booking = None
     if not skipped_in(cls, ledger):
@@ -1631,6 +1681,7 @@ def rule_test_report(
             "category_label": category_label(category) if category is not None else None,
             "notes": cls.notes,
             "tags": list(cls.tags),
+            "splits": json.loads(parts_to_json(cls.splits)),
             "considered": cls.considered,
             "hits": [
                 {"rule_id": h.rule_id, "slot": h.slot, "value": h.value,
@@ -1639,6 +1690,7 @@ def rule_test_report(
             ],
         },
         "booking": booking,
+        "shares": shares,
         "trace": rule_trace(txn, scoped, cls),
         "dropped": dropped,
     }

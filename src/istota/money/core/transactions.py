@@ -461,7 +461,9 @@ def load_import_rules(
     return rule_engine.compile_rules_reporting(stored)
 
 
-def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: str) -> dict:
+def run_rule_test(
+    db_path, txn: NormalizedTransaction, *, ledger: str, source: str, ledgers=(),
+) -> dict:
     """Score a made-up transaction against the rules one import run would use.
 
     The one loader behind the HTTP rule test, `istota money rules test` and
@@ -474,6 +476,10 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
     The account is matched as the run would see it: once Monarch feeds the
     store, a `monarch-api` row carries the account id, so a display name is
     resolved to it, and `account` in the report says what it was matched as.
+
+    `shares` books the transaction into every ledger its routes take, from
+    the stored routes and `ledgers` (the caller's ledger files), so a split's
+    share per ledger shows.
     """
     from istota.money import config_store
     from . import rules as rule_engine
@@ -486,6 +492,7 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
         txn.account_name = config_store.resolve_rule_account(db_path, source, given)
     report = rule_engine.rule_test_report(
         txn, loaded.rules, categories=loaded.categories, ledger=ledger, dropped=dropped,
+        routes=config_store.list_ledger_settings(db_path), ledgers=ledgers,
     )
     if given:
         report["account"] = {"given": given, "matched_as": txn.account_name}

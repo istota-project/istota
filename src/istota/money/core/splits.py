@@ -235,6 +235,14 @@ def _part_from_dict(item: dict) -> SplitPart:
     )
 
 
+def parts_from_raw(raw: Any) -> tuple[SplitPart, ...]:
+    """Parts from their JSON form (a stored row's, or a rule action's), `()`
+    for `[]`. Raises `ValueError` on a shape `validate_parts` refuses."""
+    if raw == []:
+        return ()
+    return tuple(_part_from_dict(item) for item in validate_parts(raw, category_ids=None))
+
+
 def parts_from_json(text: str | None, *, txn_id: int | None = None) -> tuple[SplitPart, ...]:
     """A stored split, or `()` for an unsplit row.
 
@@ -246,14 +254,10 @@ def parts_from_json(text: str | None, *, txn_id: int | None = None) -> tuple[Spl
     if not text:
         return ()
     try:
-        raw = json.loads(text)
-        if raw == []:
-            return ()
-        normalized = validate_parts(raw, category_ids=None)
+        return parts_from_raw(json.loads(text))
     except ValueError:
         logger.warning("money_split_unreadable txn=%s", txn_id)
         return ()
-    return tuple(_part_from_dict(item) for item in normalized)
 
 
 def _value_text(value: Decimal) -> str:

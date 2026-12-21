@@ -3652,6 +3652,35 @@ class TestLoadImportRulesV2:
         trace = {line["rule_id"]: line["hint"] for line in report["trace"]}
         assert (trace[firm["id"]], trace[hint["id"]]) == (False, True)
 
+    def test_the_rule_test_shows_each_ledgers_share_of_a_split(self, tmp_path):
+        """The stored routes decide which ledger takes which part."""
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        config_store.replace_ledger_routes(db_path, [
+            {"ledger": "main", "takes": "all"},
+            {"ledger": "studio", "takes": "tagged", "tag": "business",
+             "default_contra": "Equity:Owner-Contributions"},
+        ], known_ledgers=["main", "studio"])
+        config_store.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "description", "op": "contains", "value": "GITHUB"}],
+            actions=[{"type": "category", "category_id": software["id"]},
+                     {"type": "split", "parts": [
+                         {"percent": "25", "tags": ["business"]}, {"rest": True},
+                     ]}],
+        )
+        txn = rule_engine.rule_test_transaction({
+            "description": "GITHUB *SPONSORS", "amount": "-12",
+        })
+        report = run_rule_test(
+            db_path, txn, ledger="main", source="monarch-api", ledgers=["main", "studio"],
+        )
+        shares = report["shares"]
+        assert (shares["amount"], shares["amount_assumed"]) == ("-12.00", False)
+        assert [(entry["ledger"], entry["amount"]) for entry in shares["ledgers"]] == [
+            ("main", "12.00"), ("studio", "3.00"),
+        ]
+
     def test_the_rule_test_refuses_while_imports_run_v1(self, tmp_path):
         db_path = _v2_db(tmp_path)
         txn = rule_engine.rule_test_transaction({})

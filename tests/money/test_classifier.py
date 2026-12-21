@@ -340,6 +340,54 @@ class TestApplyAnswers:
         assert _stored(db_path)["Mystery Shop"] == row
 
 
+class TestSplitsAreNotTheModels:
+    """A split comes from a firm rule or the user; the model never writes one."""
+
+    HALF = [{"percent": "50", "tags": ["business"]}, {"rest": True}]
+
+    def _split(self, db_path, txn_id, parts):
+        with get_db(db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET splits_json = ? WHERE id = ?",
+                (json.dumps(parts), txn_id),
+            )
+
+    def test_an_answer_fills_the_category_and_leaves_the_split(self, db_path, committed):
+        row = committed["Sample Software Co"]
+        self._split(db_path, row["id"], self.HALF)
+        category = next(c for c in _categories(db_path) if c != row["category_id"])
+        result = _apply(db_path, {row["id"]: _answer(category, ["travel"])}, [row["id"]])
+        after = _stored(db_path)["Sample Software Co"]
+        assert result.changed == [row["id"]]
+        assert after["category_id"] == category
+        assert json.loads(after["splits_json"]) == self.HALF
+
+    def test_a_split_naming_a_category_on_every_part_closes_the_category(
+        self, db_path, committed,
+    ):
+        row = committed["Mystery Shop"]
+        first, second = list(_categories(db_path))[:2]
+        parts = [{"amount": "1.00", "category_id": first}, {"rest": True, "category_id": second}]
+        self._split(db_path, row["id"], parts)
+        result = _apply(db_path, {row["id"]: _answer(first, payee="Mystery")}, [row["id"]])
+        after = _stored(db_path)["Mystery Shop"]
+        assert result.skipped == 1
+        assert after["category_id"] is None
+        assert json.loads(after["splits_json"]) == parts
+
+    def test_category_open_reads_the_parts(self):
+        from istota.money.core.splits import parts_from_raw
+
+        every = parts_from_raw([{"percent": "50", "category_id": 1},
+                                {"rest": True, "category_id": 2}])
+        some = parts_from_raw([{"percent": "50", "category_id": 1}, {"rest": True}])
+        assert intake.category_open([], every) is False
+        assert intake.category_open([], some) is True
+        assert intake.category_open([]) is True
+        assert intake.wants_model("rule", ["split"], every) is False
+        assert intake.wants_model("rule", ["split"], some) is True
+
+
 SEED_BOOKED_ACCOUNT = "Expenses:Seeded:Coffee"
 
 
