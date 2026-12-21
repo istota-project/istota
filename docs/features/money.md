@@ -36,6 +36,52 @@ Settings that belong to one ledger (its import accounts, route, Monarch profiles
 
 Ledgers are read outside the sandbox, by the web process, the skill CLI and the scheduler, while a task can write the ledger folder. So a ledger may not run code. Money refuses, saying why, a ledger that names a plugin other than beancount's own (`beancount.plugins.*`), sets `insert_pythonpath` or `documents`, passes a non-literal config to `check_average_cost`, `check_commodity` or `commodity_attr`, or includes a file outside the ledger's folder. No pickle cache is read or written. `money query` accepts only `SELECT`, `BALANCES`, `JOURNAL` and `PRINT` statements.
 
+## Currencies
+
+A transaction has one currency, and both legs of its ledger entry post in it. Nothing converts at import: a PLN bank statement books in PLN, a Wise statement in EUR, and the amounts stay as the bank stated them. Converting for a report or a tax estimate is beancount's job, through the `price` directives the exchange-rate sync writes (below). Entries already in a ledger are never rewritten.
+
+A statement row's currency comes from its file: the standard CSV's `currency` column, an OFX file's `CURDEF`, or a saved layout's currency column. Any ISO 4217 code is accepted, in any case; a symbol such as `zł` is refused for that row. An import account can fix a currency (**Currency** on the account in Settings → Ledgers, or `--currency` on `import-accounts add|update`), and then every row must be in it: a row in another currency is refused with "This account is set to PLN; the row is in EUR". Without one, a row with no currency is USD, and one file may hold rows in several currencies. Only a statement (standard CSV) account takes a currency; Fidelity and Monarch rows are USD.
+
+Two rows that differ only in currency are two transactions, and a USD file imported before currencies existed is still recognised on a second import, so nothing is imported twice.
+
+A ledger account may restrict its currencies in its `open` directive (`2020-01-01 open Assets:Checking USD`). A row whose currency an account it books to does not allow is held for that ledger with the reason **currency not allowed**, naming the account and what it allows, rather than written as an entry beancount would refuse. Widen the `open` directive, and the next import or sync books the row. Other ledgers the row routes to are not affected.
+
+Where an amount is not in the ledger's operating currency, the transactions list, the import preview, Review and the transaction form show its currency code beside it.
+
+### Exchange rates
+
+The daily money job fetches exchange rates and stores them as each source publishes them:
+
+- **NBP** (`api.nbp.pl`): table A mid rates, the złoty value of one unit of a currency, with the table number (`246/A/NBP/2026`). This is the source Polish tax and invoicing use.
+- **ECB** (`data-api.ecb.europa.eu`): euro reference rates, units of a currency per one euro.
+
+Both are fetched host-side by the scheduler's money job, outside the task sandbox's network allowlist, the same way the Monarch sync reaches Monarch. A request names only a currency and a date range. `[money] fx_sources` in `config.toml` (default `["NBP"]`) names the sources; an empty list turns the fetch off. It is the operator's setting, since it controls requests the server makes.
+
+What is fetched follows what the user has. A ledger that holds an ISO currency other than its operating currency, or has an import account in one, takes rates for those currencies and its operating currency from one source: NBP when `fx_sources` names it, else the ECB. An entity with jurisdiction `PL` also gets NBP rates for every currency its clients are billed in and every import account's currency. Stock and fund tickers never count as currencies.
+
+A stored rate is never changed or deleted. If a source later answers differently for a day already stored, the stored value stays and the difference is logged. A fetch that fails is reported in the run's result and as one notification per source per day, and never stops invoicing or the Monarch sync; the next run fetches the missed days again.
+
+The rates are written to `fx-prices.beancount` in the ledgers folder as `price` directives (`2026-12-18 price USD 4.1458 PLN`, with the source and table as metadata), and each ledger that needs them gets `include "fx-prices.beancount"` once the file holds a price. Beancount reads a rate both ways, so a USD ledger converts PLN postings from `price USD … PLN` lines. It does not chain through a third currency, so for a ledger whose currencies are both foreign to the source (a USD ledger holding CHF, with NBP rates against PLN) the file also holds a derived rate computed from one table (`price CHF 1.120400 USD`, source `NBP cross`). Derived rates are written to the file only. The include is added only when it adds no `bean-check` error the ledger did not already have.
+
+```bash
+istota money fx sync -u USER [--backfill-days 10]     # fetch now and write the price file
+istota money fx show -u USER [--source NBP|ECB] [--currency USD] [--date YYYY-MM-DD]
+```
+
+`fx show` reads the store only. With `--date` it gives the rate on or before that day and the last one before it, the rate Polish rules use. The assistant runs the same commands through `istota-skill money fx`.
+
+### Statements in the ledger's currency
+
+Each ledger has an operating currency. When a ledger holds another currency, the Income statement and Balance sheet pages add a column **In {currency}** beside each account's own amounts, with root and grand totals in the operating currency. A ledger in one currency looks as it always did.
+
+- Income and expense postings convert at the rate of their own date.
+- Asset, liability and equity balances convert at the balance date: the end of the year, today for the current year (in your timezone) and for the all-time view. A stock or fund held at cost converts through its cost, so `10 VTI {200 USD}` counts as 2,000 USD; securities are never valued at market here.
+- The balance sheet shows **Currency translation (unrealized)** under Equity: the change in the value of foreign balances since they were booked, which is what makes the converted balance sheet balance. It is worked out on each read and never written to a ledger. Realized exchange gains and losses are not booked.
+
+An amount with no rate for the date it needs (a currency the source does not publish, or a date before the first stored rate) and a commodity held without a cost are left out of the converted figures and listed in the footnote, with the rate date. While anything is left out, the translation row says it is unavailable and names the currencies. `istota money report income-statement|balance-sheet` prints the same converted column.
+
+The US tax estimate reads the same price file, so it converts PLN or EUR income to USD at each posting's date without hand-typed prices.
+
 ## Transaction sync
 
 Monarch Money sync uses a stored cookie pair (`session_id`, `csrftoken`) in the encrypted secrets table — both keys are required. `debug-monarch` is a whoami probe for checking the credentials are still live before blaming the sync.
@@ -239,7 +285,7 @@ Matching runs once across all sync profiles rather than once per profile. `sync_
 
 ## Business
 
-The web dashboard's Business section is **Work | Invoices**. Work is a full CRUD surface over the work log: entries addressed by stable id, with per-entry etags so a concurrent agent edit conflicts loudly instead of being silently reverted. Invoices lists every invoice, voided ones included, and is where invoices are generated, created by hand and voided. The invoicing config (clients, entities and services) is edited in money **Settings → Invoicing**, so nothing about invoicing needs the CLI.
+The web dashboard's Business section is **Work | Invoices**, plus **Revenue register** when an entity has jurisdiction `PL`. Work is a full CRUD surface over the work log: entries addressed by stable id, with per-entry etags so a concurrent agent edit conflicts loudly instead of being silently reverted. Invoices lists every invoice, voided ones included, and is where invoices are generated, created by hand and voided. The invoicing config (clients, entities and services) is edited in money **Settings → Invoicing**, so nothing about invoicing needs the CLI.
 
 ### Work entries and invoices
 
@@ -274,6 +320,51 @@ On the Invoices page, **Preview** opens an invoice's PDF in the file viewer, and
 ### Payments
 
 `invoice paid` books the payment to the ledger: the bank account receives the invoice's stored total, and the income accounts are credited with the split recorded when the invoice was issued. Each service's work goes to its `income_account` (or `Income:<Service>`), and manual items go to `Income:Services`. A rate change after an invoice is issued does not change what its payment books. The bank account and currency are those of the entity stored on the invoice, for `invoice paid` and automatic payment detection alike, so changing a client's entity later does not move an old invoice's payment. If that entity has been deleted, the payment is refused rather than guessed. An entity with open invoices cannot be deleted, and work billed under another entity cannot be added to an invoice.
+
+### Invoice currency
+
+An invoice stores the currency it was issued in: the client's **Currency** when set, else the entity's, else the invoicing default. `invoice paid`, automatic payment detection and payment matching use that stored currency, so changing an entity's or client's currency later does not move an old invoice. Invoices issued before the currency was stored have none and fall back to the entity's current currency, as before. A credit in another currency is never matched to an invoice, automatically or by hand; matching is exact, in the invoice's currency.
+
+### Polish invoices
+
+An entity can declare a **Tax jurisdiction**. `PL` is the only one implemented; an entity with none invoices exactly as before, and its invoices look as they always did. For a `PL` entity, Settings → Invoicing asks for:
+
+- on the entity: the NIP (checked against its check digit), the VAT-UE number if registered, the **VAT status** (`exempt_subjective` for the art. 113 exemption, or `registered`), the exemption basis (default `art. 113 ust. 1 ustawy o VAT`), the IBAN and SWIFT, an invoice number pattern (below) and the **Business start** date;
+- on each client: country, tax ID, VAT number, whether it is a business, the currency it is billed in, an optional VAT treatment that overrides the automatic one, and the invoice language (`en`, `pl` or `pl-en`);
+- on each service: the unit, PKWiU code, ryczałt rate and the domestic VAT rate.
+
+The VAT treatment of a sale is decided at issue. A client's own treatment wins. A Polish buyer gets `zw` from an exempt seller and the service's rate from a registered one. A business elsewhere in the EU gets `np_II` with reverse charge, and both VAT numbers must be set. A business outside the EU gets `np_I` with reverse charge (art. 28b). A consumer abroad is refused until the client has a treatment set. For now an invoice that would charge VAT (23, 8 or 5%) is refused, since how a payment books the VAT is not settled yet.
+
+At issue the invoice's tax content is frozen into the invoice as a snapshot and never recomputed: both tax IDs, the sale date or period, each line's unit, PKWiU, ryczałt rate and rate code, the totals by rate, the annotations, and for an invoice not in PLN the NBP rate. The sale is the calendar month or months the work falls in, capped at the issue date, or one day when all the work is on one day. The rate is the NBP table of the last working day before the earlier of the issue date and the end of the sale (art. 31a), so July's work invoiced on 31 July takes the 30 July table. If no rate can be had, the invoice is not issued.
+
+The PDF prints from the snapshot: seller and buyer with their tax numbers and countries, the sale date or period, the lines, a totals table by rate, the annotations ("Odwrotne obciążenie / Reverse charge", the exemption basis, or "not subject to Polish VAT, place of supply outside Poland (Art. 28b)"), and "Kurs NBP {table} z {date}: 1 USD = 4.1458 PLN" for a foreign-currency invoice. Labels follow the client's invoice language, from a fixed set of legal wording that no model translates, and amounts are formatted for it (`5 000,00 zł` on a Polish invoice).
+
+An invoice that cannot be issued as it stands is refused with a reason: a missing NIP or VAT number, a consumer abroad without a treatment, work dated after the issue date (advance invoices are not supported), no NBP rate, VAT charged, or the exemption limit (below). Generation skips a refused client and issues the others; the CLI exits 1 naming the reason, the web answers with it, and the scheduled run puts it in its failure notice. Nothing in this talks to KSeF yet.
+
+### Number series
+
+An entity can number its invoices in a series of its own with **Invoice numbers**, a pattern such as `FV/{seq}/{yyyy}`. `{seq}` (or `{seq:4}`, zero-padded) must appear once; `{yyyy}` restarts the sequence every year and `{mm}` every month (only together with `{yyyy}`); other text may use letters, digits and `/ _ . -`. An empty pattern keeps the global `INV-000001` sequence and `next_invoice_number`, so existing numbering is unchanged.
+
+The series follows the issue date, so an invoice dated in December but issued in January continues December's year. Numbers are never reused: a voided number stays taken. Two entities may not share a pattern, and a changed pattern that could produce a number already issued is refused. A number with slashes works everywhere a number is typed or linked (`invoice paid FV/7/2027`, the invoice's menu, its PDF).
+
+### Revenue register and the VAT exemption limit
+
+For a `PL` entity, Business → **Revenue register** lists the ryczałt revenue record (ewidencja przychodów) for a year. It is built from the entity's issued invoices each time it is read, and voided invoices are left out. Each row has:
+
+- the revenue date: the earliest of the sale's end, the issue date and the payment date, so a payment received before the invoice moves it earlier (art. 14 PIT);
+- the amount in the invoice's currency, the NBP rate of the last working day before the revenue date with its table, and the amount in PLN;
+- the PLN amount split across the lines' ryczałt rates in proportion to their net amounts, the rounding cent going to the largest share.
+
+A line with no ryczałt rate is listed under **No rate** and its row is marked **check** and shown first, since an unclear record lets the tax office apply the highest rate; set the rate on the service. A row whose NBP rate cannot be found has no PLN amount and says so. The page shows totals per rate, and **CSV** downloads the register with JPK_EWP's column order: Lp, data wpisu, data uzyskania przychodu, nr dowodu, kontrahent, waluta, kwota w walucie, kurs, tabela NBP, one column per rate, razem, uwagi.
+
+```bash
+istota money revenue-register -u USER --entity jdg [--year 2027] [--format json|table|csv]
+istota-skill money revenue-register --entity jdg [--year 2027] [--format json|csv]
+```
+
+An entity with VAT status `exempt_subjective` keeps the art. 113 exemption while its yearly sales with a Polish place of supply (the `zw` lines, in PLN at each invoice's own NBP rate) stay within the limit: 240,000 zł for 2026 and 2027. In the year of the entity's **Business start**, the limit is pro rata by the days from that date to the end of the year. The limits are versioned data in `src/istota/money/data/pl_vat_limits.json`, each with its source and the date it was checked; a year not in the file takes the latest earlier year's limit, and the page says so.
+
+The register page shows how much of the year's limit is used. From 80% the generate preview warns with the running total including the invoices it is about to issue, and the notification bell gets a **VAT exemption limit** notice after each invoice that leaves the entity at 80% or more (the daily run checks too). An invoice that would take the sales past the limit is refused: the exemption ends at that transaction and the law taxes it, so the entity must switch to `registered` before issuing it.
 
 ### Invoice dates
 
@@ -355,6 +446,7 @@ Two operations are behind operator feature flags — `lots` (tax lots, `money_ta
 | Setting | Default | Purpose |
 |---|---|---|
 | `[money] autoclass_lookup` | `true` | Allow portfolio auto-classification to look up unknown symbols |
+| `[money] fx_sources` | `["NBP"]` | Exchange-rate sources the daily money job fetches from (`"NBP"`, `"ECB"`); empty turns the fetch off. See [Exchange rates](#exchange-rates) |
 
 Everything else — clients, entities, services, tax config, portfolio accounts — lives in the per-user money DB, not in `config.toml`.
 
