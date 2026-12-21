@@ -243,6 +243,28 @@ class TestMissingFiles:
 class TestSentinelLifecycle:
     """Mulder P0: sentinel only set after successful import; lock cleared on failure."""
 
+    @pytest.mark.parametrize("error", [
+        config_store.RulesNotMigratedError(),
+        config_store.ProfileWithoutLedgerError("monarch profile p has no ledger"),
+    ])
+    def test_a_monarch_import_the_rules_cannot_take_yet_is_deferred(
+        self, tmp_path, monkeypatch, error,
+    ):
+        """ISSUE-1280: a refusal from the rule store is no reason to fail
+        every money call; the import is retried on a later one."""
+        ctx = _make_ctx(tmp_path)
+        toml_path = _write_workspace_config(tmp_path, "monarch.toml", MONARCH_TOML)
+
+        def refuse(db_path, parsed):
+            raise error
+
+        monkeypatch.setitem(_migrate._IMPORTERS, "monarch", refuse)
+        _migrate.ensure_initialised(ctx)
+
+        assert config_store.get_meta(ctx.db_path, "monarch_legacy_imported_at") is None
+        assert config_store.get_meta(ctx.db_path, "_migrate_lock_monarch") is None
+        assert toml_path.exists()
+
     def test_sentinel_not_set_when_import_fails(self, tmp_path, monkeypatch):
         """If the importer raises, the real sentinel must NOT be set, so the
         next run can retry instead of being permanently locked out."""

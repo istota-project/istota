@@ -150,10 +150,6 @@ def _seed(dbp: Path) -> None:
             "INSERT INTO monarch_profiles(id, name, ledger, default_account) VALUES (2, 'work', 'business', ?)",
             (OLD,),
         )
-        conn.execute(
-            "INSERT INTO monarch_account_map(profile_id, monarch_name, beancount_account) VALUES (1, 'Checking', ?)",
-            (OLD,),
-        )
         conn.executemany(
             "INSERT INTO monarch_synced_transactions(monarch_transaction_id, profile, posted_account,"
             " contra_account) VALUES (?, ?, 'Expenses:Food', ?)",
@@ -196,10 +192,6 @@ def _seed(dbp: Path) -> None:
         config_store._kv_set(conn, "invoicing_settings", "default_bank_account", OLD)
         config_store._kv_set(conn, "monarch_settings", "sync.default_account", OLD)
         conn.execute(
-            "INSERT INTO monarch_account_map(profile_id, monarch_name, beancount_account)"
-            " VALUES (0, 'Savings', ?)", (f"{OLD}:Savings",),
-        )
-        conn.execute(
             "INSERT INTO invoices(number, client, entity, issue_date, total, status, created_at,"
             " income_lines) VALUES ('INV-1', 'c', 'co', '2024-01-01', 10, 'open', ?, ?)",
             (now, json.dumps({OLD: 10.0})),
@@ -216,6 +208,19 @@ def _run(obj, *args):
 def _rows(dbp: Path, sql: str) -> list[tuple]:
     with db.get_db(dbp) as conn:
         return [tuple(row) for row in conn.execute(sql).fetchall()]
+
+
+def test_refuses_while_the_rules_are_in_the_v1_table(workspace, monkeypatch):
+    """ISSUE-1280: `_COLUMNS` names no v1 table, so a rename then would leave
+    the only copy of the rules on the old name for the v2 migration to carry."""
+    obj, household, _business, _dbp = workspace
+    before = household.read_text()
+    monkeypatch.setattr(config_store, "rules_v2_migrated", lambda db_path: False)
+
+    result, out = _run(obj, OLD, NEW, "--ledger", "household")
+
+    assert out == {"status": "error", "error": "transaction rules are not migrated yet"}
+    assert household.read_text() == before
 
 
 def test_renames_the_ledger_and_every_store_scoped_to_the_ledger(workspace):
@@ -244,9 +249,6 @@ def test_renames_the_ledger_and_every_store_scoped_to_the_ledger(workspace):
     assert _rows(dbp, "SELECT name, default_account FROM monarch_profiles WHERE id > 0 ORDER BY id") == [
         ("home", NEW), ("work", OLD),
     ]
-    assert _rows(
-        dbp, "SELECT profile_id, beancount_account FROM monarch_account_map ORDER BY profile_id",
-    ) == [(0, f"{NEW}:Savings"), (1, NEW)]
     assert _rows(dbp, "SELECT value FROM monarch_settings WHERE key = 'sync.default_account'") == [
         (json.dumps(NEW),),
     ]

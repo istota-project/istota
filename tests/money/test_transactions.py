@@ -2412,8 +2412,16 @@ def _rule(rule_id, **kw):
     return rule_engine.Rule(id=rule_id, **fields)
 
 
-def _compiled(*rules):
-    return rule_engine.compile_rules(rules)
+def _compiled(*rules, ledger="", source="monarch-api"):
+    """v1-shaped rules as one run's rules, converted as the v2 migration
+    converts them (`v1_to_v2`); `ledger` is the run's ledger."""
+    compiled, dropped = rule_engine.compile_rules_v2_reporting(
+        [rule_engine.to_rule_v2(rule_engine.v1_to_v2(r)) for r in rules],
+    )
+    assert dropped == []
+    return ImportRulesV2(
+        rules=rule_engine.rules_v2_in_scope(compiled, source), categories={}, ledger=ledger,
+    )
 
 
 def _strip_ids(text: str) -> str:
@@ -2555,7 +2563,7 @@ class TestSyncMonarchRulesInertness:
         ledger.write_text("")
         result = sync_monarch(
             ledger, self._config(), dry_run=True,
-            transactions=self._txns(), rules=[],
+            transactions=self._txns(), rules=_compiled(),
         )
         booked = "\n".join(result["sample_entries"])
         assert "Expenses:Uncategorized:Meals" in booked
@@ -2744,7 +2752,7 @@ class TestSyncMonarchWithRules:
         txns = self._txns()
         txns[0]["tags"] = [{"name": "Business"}]
         result = sync_monarch(
-            ledger, config, dry_run=True, transactions=txns, rules=[],
+            ledger, config, dry_run=True, transactions=txns, rules=_compiled(),
         )
         assert result["transaction_count"] == 1
         # Gated out before the pass, so it is not a rule skip.
@@ -2805,7 +2813,7 @@ class TestSyncMonarchWithRules:
         try:
             sync_monarch(
                 ledger, self._config(), db_conn=conn,
-                transactions=txns, rules=[],
+                transactions=txns, rules=_compiled(),
             )
             conn.commit()
             after = sync_monarch(
@@ -2838,7 +2846,7 @@ class TestSyncMonarchWithRules:
         config = self._config()
         try:
             first = sync_monarch(
-                ledger, config, db_conn=conn, transactions=txns, rules=[],
+                ledger, config, db_conn=conn, transactions=txns, rules=_compiled(),
             )
             conn.commit()
             # The tag is now excluded, which is what a migrated tag skip rule
@@ -2857,15 +2865,13 @@ class TestSyncMonarchWithRules:
         assert first["transaction_count"] == 1
         assert after["recategorized_count"] == 1
 
-    def test_an_unmigrated_store_leaves_the_dict_path_standing(self, tmp_path):
-        """The one thing that makes a failed migration safe.
-
-        A v1 migration that fails leaves its sentinel unwritten, and the v2
-        migration and seed wait for it, so no rules table is authoritative.
-        Handing any rules on would run the import against a rule set carrying
-        none of the user's own map while the `MonarchConfig` beside it was
-        still served from the legacy tables.
-        """
+    def test_an_unmigrated_store_refuses_rather_than_import_without_rules(
+        self, tmp_path,
+    ):
+        """A v1 migration that fails leaves its sentinel unwritten, and the v2
+        migration and seed wait for it, so no rules table holds the user's
+        map. An import then refuses (ISSUE-1280) rather than run against a
+        rule set carrying none of it."""
         import sqlite3
 
         db_path = tmp_path / "money.db"
@@ -2882,9 +2888,8 @@ class TestSyncMonarchWithRules:
             config_store, "_migrate_one_map", side_effect=_boom,
         ):
             config_store.init_db(db_path)
-            rules, dropped = load_import_rules(
-                db_path, "personal", "monarch-api",
-            )
+            with pytest.raises(config_store.RulesNotMigratedError):
+                load_import_rules(db_path, "personal", "monarch-api")
 
         conn = sqlite3.connect(str(db_path))
         v2_rows = conn.execute(
@@ -2897,30 +2902,11 @@ class TestSyncMonarchWithRules:
         assert v2_rows == 0
         assert sentinel is None
 
-        assert rules is None
-        assert dropped == []
-
-        # And the sync then posts the config's own accounts, which on this
-        # deployment are still being served out of the legacy tables.
-        ledger = tmp_path / "main.beancount"
-        ledger.write_text("")
-        config = self._config()
-        config.categories = {"Meals": "Expenses:Config:Meals"}
-        config.accounts = {"Visa": "Liabilities:Config:Visa"}
-        result = sync_monarch(
-            ledger, config, dry_run=True,
-            transactions=self._txns()[:1], rules=rules,
-        )
-        booked = "\n".join(result["sample_entries"])
-        assert "Expenses:Config:Meals" in booked
-        assert "Liabilities:Config:Visa" in booked
-
     def test_a_profile_with_no_ledger_does_not_get_the_global_scope(self, tmp_path):
         """`_rule_scope`'s refusal, reached by a second route.
 
         An empty ledger resolves to `''`, which the engine reads as "any", so
-        such a profile would be scored against the global map while its own
-        config was still served from the legacy tables.
+        such a profile would be scored against the global map.
         """
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
@@ -3228,7 +3214,7 @@ class TestImportTransactionsWithRules:
                 category="", account_name="", notes="", tags=[],
             )],
             source_name="monarch-csv", contra_account="Assets:Fallback",
-            rules=[],
+            rules=_compiled(),
         )
         text = ledger.read_text()
         assert "Expenses:Uncategorized " in text
@@ -3504,31 +3490,12 @@ class TestLoadImportRulesV2:
         assert isinstance(loaded, ImportRulesV2)
         assert loaded.rules == []
 
-    def test_before_the_v2_sentinel_the_import_paths_run_v1(self, tmp_path):
-        import sqlite3
-
+    def test_before_the_v2_sentinel_the_import_paths_refuse(self, tmp_path):
+        """There is no v1 engine to fall back on any more (ISSUE-1280)."""
         db_path = _v2_db(tmp_path)
-        with sqlite3.connect(db_path) as conn:
-            conn.execute(
-                "INSERT INTO transaction_rules (ledger, source, field, match_kind, "
-                "match_value, action, target, priority, enabled, origin, note, "
-                "created_at, updated_at) VALUES ('main', '', 'category', 'iexact', "
-                "'Software', 'posting_account', 'Expenses:V1:Software', 100, 1, "
-                "'user', '', '2026-01-01', '2026-01-01')"
-            )
-            conn.commit()
-        ledger = tmp_path / "main.beancount"
-        ledger.write_text("")
         with patch.object(config_store, "_rules_v2_migrated", return_value=False):
-            rules, _ = load_import_rules(db_path, "main", "monarch-api")
-        assert [type(r) for r in rules] == [rule_engine.CompiledRule]
-        result = sync_monarch(
-            ledger, _v2_config(), dry_run=True,
-            transactions=[_github_txn()], rules=rules,
-        )
-        (entry,) = result["sample_entries"]
-        assert "Expenses:V1:Software  12.00 USD" in entry
-        assert '"Github Inc"' in entry
+            with pytest.raises(config_store.RulesNotMigratedError):
+                load_import_rules(db_path, "main", "monarch-api")
 
     def test_the_rule_test_reads_what_the_import_reads(self, tmp_path):
         """`run_rule_test` books through the same loader as the import, so a

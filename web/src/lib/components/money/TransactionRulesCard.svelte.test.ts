@@ -4,6 +4,7 @@ import TransactionRulesCard from './TransactionRulesCard.svelte';
 import { ruleApplyResult } from './reviewFixtures';
 import { notifyError } from '@minot/ui/stores/notices';
 import {
+  ApiError,
   applyTransactionRule,
   deleteTransactionRule,
   getCategories,
@@ -272,11 +273,13 @@ describe('TransactionRulesCard', () => {
     await waitFor(() => expect(getTransactionRules).toHaveBeenCalledTimes(2));
   });
 
-  it('says so before the migration, rather than listing rules it cannot read', async () => {
-    const v1 = { id: 1, priority: 100 } as unknown as TransactionRule;
-    vi.mocked(getTransactionRules).mockResolvedValue({ status: 'ok', rules: [v1] });
+  it('says so before the migration, rather than a load error', async () => {
+    vi.mocked(getTransactionRules).mockRejectedValue(
+      new ApiError(409, { error: 'transaction rules are not migrated yet' }),
+    );
     render(TransactionRulesCard);
     expect(await screen.findByText('Rules are not migrated yet')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Add rule' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByText('transaction rules are not migrated yet')).toBeNull();
   });
 });

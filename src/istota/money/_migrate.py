@@ -313,6 +313,17 @@ def _migrate_section(ctx: UserContext, section: str) -> dict | None:
             _remember_rejection(db_path, section, legacy_path, exc)
             _release_lock(db_path, section)
             return None
+        except (config_store.RulesNotMigratedError,
+                config_store.ProfileWithoutLedgerError) as exc:
+            # Not the file's fault, or not one it can fix by itself: the rule
+            # migration has not run yet, or a profile has no ledger. Retried on
+            # a later call rather than taking the module down meanwhile.
+            logger.warning(
+                "money_legacy_deferred section=%s path=%s error=%s",
+                section, legacy_path, exc,
+            )
+            _release_lock(db_path, section)
+            return None
         except Exception:
             # Importer failed; release the lock so the next run can retry.
             _release_lock(db_path, section)

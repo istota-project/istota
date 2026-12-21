@@ -79,13 +79,11 @@ def load_rules(db_path) -> list:
     Raises `config_store.RulesNotMigratedError` before the v2 migration: the
     intake classifies with v2 rules only.
     """
-    from istota.money.core.transactions import ImportRulesV2, load_import_rules
+    from istota.money.core.transactions import load_import_rules
 
     by_id: dict[int, Any] = {}
     for source in intake.INTAKE_SOURCES:
         loaded, _dropped = load_import_rules(db_path, "", source)
-        if not isinstance(loaded, ImportRulesV2):
-            raise config_store.RulesNotMigratedError()
         for compiled in loaded.rules:
             by_id.setdefault(compiled.id, compiled)
     return sorted(by_id.values(), key=lambda c: (c.rule.priority, c.id))

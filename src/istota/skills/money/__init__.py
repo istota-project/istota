@@ -397,10 +397,14 @@ def cmd_transaction_rules_list(args):
         return
     from istota.money import config_store
 
-    rules = config_store.list_transaction_rules(
-        ctx.db_path, source=args.source, q=args.search or None,
-        origin=args.origin, include_disabled=not args.enabled_only,
-    )
+    try:
+        rules = config_store.list_transaction_rules(
+            ctx.db_path, source=args.source, q=args.search or None,
+            origin=args.origin, include_disabled=not args.enabled_only,
+        )
+    except config_store.RulesNotMigratedError as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
     _output({"status": "ok", "rules": rules})
 
 
