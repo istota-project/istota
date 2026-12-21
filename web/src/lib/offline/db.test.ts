@@ -172,6 +172,22 @@ describe('offline cache — streamed rows', () => {
     expect(back?.messages.at(-1)?.msg_id).toBe(more.at(-1)?.msg_id);
   });
 
+  it('removes an unstored answer by its task and keeps its question', async () => {
+    const db = await freshDb();
+    const at = '2026-06-10T12:00:00Z';
+    const failed: ChatHistoryMessage[] = [
+      { role: 'user', text: 'q', msg_id: 1, task_id: 41, created_at: at },
+      { role: 'assistant', text: 'failed', task_id: 41, status: 'failed', created_at: at },
+      { role: 'assistant', text: 'other', task_id: 42, status: 'failed', created_at: at },
+    ];
+    await db.writeTranscript('alice', { roomId: 1, roomToken: 'a', messages: failed });
+
+    await db.removeCachedAnswer('alice', 41);
+
+    const back = await db.readTranscript('alice', 'a');
+    expect(back?.messages.map((m) => m.text)).toEqual(['q', 'other']);
+  });
+
   it('removes deleted messages from every cached room of that user', async () => {
     const db = await freshDb();
     await db.writeTranscript('alice', { roomId: 1, roomToken: 'a', messages: [row(1), row(2)] });

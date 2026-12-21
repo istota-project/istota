@@ -167,4 +167,27 @@ describe('chat store — retryTask', () => {
     await s.retryTask(cid, 'retry');
     expect(api.retryChatTask).toHaveBeenCalledTimes(1);
   });
+
+  it('deletes a failed turn by its task, since it has no message id', async () => {
+    const s = await freshSession();
+    const cid = await failedTurnCid(s);
+    api.deleteUnstoredChatAnswer.mockResolvedValue({ status: 'ok' });
+
+    await s.deleteMessage(cid);
+
+    expect(api.deleteUnstoredChatAnswer).toHaveBeenCalledWith(41);
+    expect(api.deleteChatMessage).not.toHaveBeenCalled();
+    expect(get(s.messages).map((m) => m.role)).toEqual(['user']);
+  });
+
+  it('keeps the failed turn on screen when the delete is refused', async () => {
+    const s = await freshSession();
+    const cid = await failedTurnCid(s);
+    api.deleteUnstoredChatAnswer.mockRejectedValue(new Error('API error: 500'));
+
+    await s.deleteMessage(cid);
+
+    expect(notices.notifyError).toHaveBeenCalledWith("Couldn't delete the message.");
+    expect(get(s.messages).some((m) => m.cid === cid)).toBe(true);
+  });
 });

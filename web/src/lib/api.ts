@@ -5152,6 +5152,19 @@ export async function deleteChatMessage(msgId: number): Promise<{ status: string
   return resp.json();
 }
 
+/** Delete a failed or interrupted turn's answer, which has no message id: only
+ * a finished answer is stored, and this one is drawn from its task. */
+export async function deleteUnstoredChatAnswer(taskId: number): Promise<{ status: string }> {
+  const resp = await fetch(`${base}/api/chat/tasks/${taskId}/answer`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  if (resp.status === 409) throw new ChatMessageBusyError();
+  if (resp.status === 404) return { status: 'gone' };
+  if (!resp.ok) throw new Error(`API error: ${resp.status}`);
+  return resp.json();
+}
+
 /** Advance every room's web read cursor at once (the header mark-all chip). */
 export function markAllRoomsRead(): Promise<{ ok: boolean; updated: number }> {
   return apiFetch<{ ok: boolean; updated: number }>('/chat/rooms/read-all', {

@@ -19,6 +19,7 @@ import {
   retryChatTask,
   createChatRoom,
   deleteChatMessage,
+  deleteUnstoredChatAnswer,
   deleteChatRoom,
   ChatMessageBusyError,
   ChatRoomBusyError,
@@ -83,6 +84,8 @@ import {
   readConfig,
   readRooms,
   readTranscript,
+  isUnstoredAnswer,
+  removeCachedAnswer,
   removeCachedMessages,
   writeConfig,
   writeRooms,
@@ -104,6 +107,7 @@ import {
   adoptStoredAnswer,
   isStranded,
   isQueued,
+  isDeletable,
   isRetryableTurn,
   isAwaitingAnswer,
   isClientOnly,
@@ -339,8 +343,8 @@ export interface ChatSession {
   // Star / unstar the durable message behind a transcript row (optimistic,
   // reverted on failure). No-op for rows without a msgId.
   toggleStar: (cid: number) => Promise<void>;
-  // Hard-delete the durable message behind a transcript row. No-op for rows
-  // without a msgId (a live placeholder isn't stored yet). The caller is
+  // Hard-delete a transcript row: by its msgId, or a failed or interrupted
+  // turn by its task. No-op for anything else (a live placeholder). The caller is
   // expected to have confirmed first — this does not prompt.
   deleteMessage: (cid: number) => Promise<void>;
   // Advance every room's web read cursor at once (header mark-all chip).
@@ -1327,6 +1331,15 @@ function createSession(): ChatSession {
       );
     }
     void removeCachedMessages(cacheUserId(), msgIds);
+  }
+
+  /** The same for a failed turn's answer, which no deletion frame names. */
+  function forgetCachedAnswer(taskId: number) {
+    if (!storageUserId) return;
+    for (const pending of pendingCacheRows.values()) {
+      pending.rows = pending.rows.filter((r) => !isUnstoredAnswer(r, taskId));
+    }
+    void removeCachedAnswer(cacheUserId(), taskId);
   }
 
   /**
@@ -3588,9 +3601,14 @@ function createSession(): ChatSession {
   // and the request is one round trip.
   async function deleteMessage(cid: number) {
     const m = get(messages).find((x) => x.cid === cid);
-    if (!m || typeof m.msgId !== 'number') return;
+    if (!m || !isDeletable(m)) return;
     try {
-      await deleteChatMessage(m.msgId);
+      if (typeof m.msgId === 'number') {
+        await deleteChatMessage(m.msgId);
+      } else {
+        await deleteUnstoredChatAnswer(m.taskId!);
+        forgetCachedAnswer(m.taskId!);
+      }
       invalidateNavUnreadCounts();
     } catch (e) {
       notifyError(

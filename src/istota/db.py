@@ -607,6 +607,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         "precheck_output": "TEXT",
         "trigger_key": "TEXT",
         "trigger_cursor": "TEXT",
+        # No backfill: which turns lost a row to a delete was not recorded.
+        "question_deleted": "INTEGER NOT NULL DEFAULT 0",
+        "answer_deleted": "INTEGER NOT NULL DEFAULT 0",
     })
     # The same for a wake's spend, so the ledger outlives the task row.
     _add_columns(conn, "task_usage", {"assignment_id": "INTEGER"})
@@ -7928,9 +7931,12 @@ def delete_message(
     Read cursors (`room_read_state.last_read_message_id`) are deliberately left
     alone: they are a high-water mark, not a reference, so a deleted id simply
     stops existing below the line.
+
+    The turn's task is told too: the web transcript draws a missing question or
+    answer from the task row, which would bring a deleted one back.
     """
     row = conn.execute(
-        "SELECT room_token FROM messages WHERE id = ?", (message_id,)
+        "SELECT room_token, role, task_id FROM messages WHERE id = ?", (message_id,)
     ).fetchone()
     if row is None:
         return None
@@ -7942,7 +7948,29 @@ def delete_message(
         f"VALUES ({_NEXT_MESSAGE_DELETION_ID}, ?, ?, ?)",
         (message_id, token, user_id),
     )
+    column = {"user": "question_deleted", "assistant": "answer_deleted"}.get(row["role"])
+    if column is not None and row["task_id"] is not None:
+        conn.execute(
+            f"UPDATE tasks SET {column} = 1 WHERE id = ? "
+            "AND (conversation_token = ? OR source_type = 'email')",
+            (row["task_id"], token),
+        )
     return token
+
+
+def delete_unstored_answer(
+    conn: sqlite3.Connection, task_id: int, user_id: str,
+) -> bool:
+    """Take a failed or cancelled turn's answer out of the web transcript.
+
+    Only a successful answer is stored in `messages`, so this one has no row to
+    delete and the task is marked instead. False when the task is not
+    `user_id`'s or did not end that way."""
+    return conn.execute(
+        "UPDATE tasks SET answer_deleted = 1 "
+        "WHERE id = ? AND user_id = ? AND status IN ('failed', 'cancelled')",
+        (task_id, user_id),
+    ).rowcount > 0
 
 
 def get_message_external_ids(

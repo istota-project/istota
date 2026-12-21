@@ -32,6 +32,7 @@ type Props = {
   onRetryTask?: (cid: number, mode: 'retry' | 'resume') => void;
   retryBusy?: boolean;
   aggregate?: boolean;
+  onDelete?: (cid: number) => void;
 };
 
 function mount(message: ChatMessage, props: Props = {}) {
@@ -150,5 +151,24 @@ describe('no Retry', () => {
   it('where the surface passes no handler', () => {
     const { container } = mount(failedTurn());
     expect(container.querySelector('.task-retry')).toBeNull();
+  });
+});
+
+describe('deleting a turn that was never stored', () => {
+  const deleteButton = (c: HTMLElement) =>
+    c.querySelector<HTMLButtonElement>('[aria-label="Delete message"]');
+
+  it.each(['failed', 'cancelled'])('offers Delete on a %s turn', async (status) => {
+    const seen: number[] = [];
+    const { container } = mount(failedTurn({ status }), { onDelete: (cid) => seen.push(cid) });
+    await fireEvent.click(deleteButton(container)!);
+    expect(seen).toEqual([7]);
+  });
+
+  it('withholds it while the turn is still running', () => {
+    const { container } = mount(failedTurn({ status: 'running', streaming: true }), {
+      onDelete: noop,
+    });
+    expect(deleteButton(container)).toBeNull();
   });
 });
