@@ -411,4 +411,8 @@ class TestThePark:
             ident = db.create_task(conn, prompt="what is this card?", user_id="alice",
                                    source_type="web", conversation_token=web,
                                    output_target="room")
-        assert _run(config, ident, explanation).status == "completed"
+        # The quoted "Should I proceed?" makes it a classifier candidate; the
+        # rule alone must not park it, and the classifier here says no.
+        with patch("istota.executor.build_narrow_completer",
+                   return_value=lambda _prompt: "no"):
+            assert _run(config, ident, explanation).status == "completed"

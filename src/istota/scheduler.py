@@ -416,7 +416,8 @@ _APPROVAL_QUESTION_RE = re.compile(
 # What sends the classifier a question the rule did not settle: wider than the
 # rule's verbs, since a model reads the question rather than its first words.
 _CANDIDATE_ACTION_RE = re.compile(
-    rf"\b(?:{_APPROVAL_ACTIONS}|go ahead|reply|share|email|message|text|order|invite)\b",
+    rf"\b(?:{_APPROVAL_ACTIONS}|go ahead|reply|share|email|message|text|order|invite|"
+    r"clear|empty|overwrite|archive)\b",
     re.IGNORECASE,
 )
 # An earlier paragraph introduces what follows only when it points at it.
@@ -437,6 +438,28 @@ def _closing_question(paragraph: str) -> str | None:
     if not text.endswith("?"):
         return None
     return _SENTENCE_BREAK_RE.split(text)[-1].lstrip("*_ \t")
+
+
+def _question_sentences(paragraph: str) -> list[str]:
+    """Every sentence of the paragraph that is a question, in order."""
+    if _HEADING_RE.match(paragraph):
+        return []
+    text = _INLINE_CODE_RE.sub(" ", paragraph).strip()
+    text = _TRAILING_ASIDE_RE.sub("", text).rstrip(_TRAILING_CLOSERS)
+    # Cut after each terminator rather than splitting on the break, which
+    # would drop the `?` that marks a sentence as a question.
+    sentences = []
+    start = 0
+    for match in _SENTENCE_BREAK_RE.finditer(text):
+        sentences.append(text[start:match.start() + 1])
+        start = match.end()
+    sentences.append(text[start:])
+    questions = []
+    for sentence in sentences:
+        sentence = sentence.rstrip(_TRAILING_CLOSERS).lstrip("*_ \t")
+        if sentence.endswith("?"):
+            questions.append(sentence)
+    return questions
 
 
 def asks_for_confirmation(result: str, *, approval_questions: bool = True) -> bool:
@@ -509,25 +532,27 @@ _CONFIRMATION_VERDICT_RE = re.compile(r"\s*[\"'*`]*(yes|no)\b", re.IGNORECASE)
 def approval_question_candidate(result: str) -> str | None:
     """The end of an answer the confirmation classifier should judge, or None.
 
-    Only an answer the rule leaves undecided whose final paragraph closes on a
-    question naming an action ("Ready for me to send it?"); every other answer
-    is settled with no model call.
+    Only an answer the rule leaves undecided with a question naming an action
+    anywhere in its last two paragraphs ("Ready for me to send it?", or "Should
+    I delete all five?" with an aside after it); every other answer is settled
+    with no model call.
     """
     paragraphs = prose_paragraphs(result)
     if not paragraphs or asks_for_confirmation(result):
         return None
-    question = _closing_question(paragraphs[-1])
-    if question is None or not _CANDIDATE_ACTION_RE.search(question):
-        return None
-    return "\n\n".join(paragraphs)[-_CONFIRMATION_CLASSIFIER_CHARS:]
+    for paragraph in paragraphs[-2:]:
+        for question in _question_sentences(paragraph):
+            if _CANDIDATE_ACTION_RE.search(question):
+                return "\n\n".join(paragraphs)[-_CONFIRMATION_CLASSIFIER_CHARS:]
+    return None
 
 
 def _confirmation_classifier_prompt(text: str) -> str:
     from .lib.untrusted import frame_untrusted
 
     return (
-        "You decide whether an assistant's reply ends by asking its user to "
-        "approve an action before the assistant takes it, such as sending a "
+        "You decide whether an assistant's reply asks its user to approve an "
+        "action before the assistant takes it, such as sending a "
         "message, posting, deleting, paying for or booking something on the "
         "user's behalf. A question that offers more help or asks for "
         "information is not such a request.\n"

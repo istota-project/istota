@@ -4724,9 +4724,10 @@ class TestDeclaredAsk:
             ]
 
     def test_the_answer_is_one_the_rule_lets_through(self):
+        """Without the verb only the classifier can still catch it."""
         from istota.scheduler import approval_question_candidate, asks_for_confirmation
         assert not asks_for_confirmation(_UNRECOGNISED_ASK)
-        assert approval_question_candidate(_UNRECOGNISED_ASK) is None
+        assert approval_question_candidate(_UNRECOGNISED_ASK) is not None
 
     @patch("istota.scheduler._drain_deferred_ops")
     @patch("istota.scheduler.run_coro", return_value=None)
@@ -4752,12 +4753,20 @@ class TestDeclaredAsk:
         config = self._make_config(db_path, tmp_path)
         task_id = self._web_task(db_path)
 
+        built = []
+
+        def _build(*_a, **kw):
+            built.append(kw)
+            return lambda _prompt: "no"
+
         with patch("istota.scheduler.execute_task",
-                   side_effect=self._exec(_UNRECOGNISED_ASK, marker=False)):
+                   side_effect=self._exec(_UNRECOGNISED_ASK, marker=False)), \
+                patch("istota.executor.build_narrow_completer", side_effect=_build):
             process_one_task(config)
 
         task, logs = self._task(db_path, task_id)
         assert task.status == "completed"
+        assert len(built) == 1
         mock_drain.assert_called_once()
         assert "Parked on a declared approval ask" not in logs
 
