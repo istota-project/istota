@@ -293,6 +293,88 @@ class TestClassifyDryRun:
         assert (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx)) == before
 
 
+class TestClassifySplit:
+    BUSINESS_HALF = [{"percent": "50", "tags": ["business"]}, {"rest": True}]
+
+    @pytest.fixture
+    def txn_id(self, ctx, commit):
+        map_everyday(ctx)
+        commit([mystery()])
+        return stored(ctx)[0]["id"]
+
+    def test_dry_run_shows_the_share_then_the_write_books_it(self, ctx, run, txn_id):
+        before = (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx))
+        argv = ("classify", str(txn_id), "--split", "50%;tags=business", "--split", "rest")
+
+        body, code = run(*argv, "--dry-run")
+
+        assert code == 0, body
+        assert body["classification"]["splits"] == self.BUSINESS_HALF
+        by_ledger = {entry["ledger"]: entry for entry in body["ledgers"]}
+        assert by_ledger["studio"]["action"] == "append"
+        assert "3.50 USD" in by_ledger["studio"]["entry"]
+        assert (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx)) == before
+
+        body, code = run(*argv)
+
+        assert code == 0, body
+        assert body["transaction"]["splits"] == self.BUSINESS_HALF
+        assert body["transaction"]["class_method"] == "user"
+        assert bookings(ctx, txn_id)["studio"]["state"] == "booked"
+        assert 'full-amount: "7.00 USD"' in ledger_text(ctx, "studio")
+
+    def test_a_part_names_its_category_by_label(self, ctx, run, txn_id):
+        from istota.money import config_store
+
+        supplies = config_store.create_category(
+            ctx.db_path, name="Supplies", group_name="Studio", kind="expense",
+            account="Expenses:Studio:Supplies",
+        )
+        body, code = run(
+            "classify", str(txn_id),
+            "--split", "2.00;category=studio > supplies", "--split", "rest",
+        )
+        assert code == 0, body
+        assert body["transaction"]["splits"] == [
+            {"amount": "2.00", "category_id": supplies["id"]}, {"rest": True},
+        ]
+        assert "Expenses:Studio:Supplies  2.00 USD" in ledger_text(ctx, "household")
+
+    def test_no_split_books_the_whole_amount_again(self, ctx, run, txn_id):
+        run("classify", str(txn_id), "--split", "50%;tags=business", "--split", "rest")
+
+        body, code = run("classify", str(txn_id), "--no-split")
+
+        assert code == 0, body
+        assert body["transaction"]["splits"] == []
+        assert body["booking"]["removed"] == 1
+
+    @pytest.mark.parametrize("parts, message", [
+        (["50%;tags=business"], "--split: a split needs at least two parts"),
+        (["9.00;tags=business", "rest"],
+         "--split 1: the fixed amounts add up to more than the transaction"),
+        (["50%;tags=business", "rest;colour=Secret"], "--split 2: after the share"),
+        (["50%;tags=nope", "rest"], "--split 1: "),
+    ])
+    def test_a_refusal_names_the_split_and_writes_nothing(self, ctx, run, txn_id, parts, message):
+        before = (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx))
+        argv = ["classify", str(txn_id)]
+        for part in parts:
+            argv += ["--split", part]
+
+        body, code = run(*argv)
+
+        assert code == 1
+        assert body["status"] == "error"
+        assert body["error"].startswith(message)
+        assert "Secret" not in body["error"]
+        assert (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx)) == before
+
+    def test_split_and_no_split_together_are_refused(self, run, txn_id):
+        _body, code = run("classify", str(txn_id), "--split", "rest", "--no-split")
+        assert code == 2
+
+
 class TestClassifyAgain:
     def test_refused_while_the_classifier_is_off(self, run):
         body, code = run("review", "classify-again")

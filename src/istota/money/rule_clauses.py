@@ -14,6 +14,12 @@ way and get the same refusals.
     --then tags:NAME[,NAME...]
     --then book:[LEDGER:]posting|contra:ACCOUNT
 
+A split part, for the skill's `classify --split`:
+
+    SHARE(;KEY=VALUE)*           50%;tags=business, 40.00;category=Food › Groceries,
+                                 rest; KEY is category (a label or an id),
+                                 tags or skip (comma-separated names)
+
 A clause is split at its first colons only, so a value keeps colons of its
 own. Each clause becomes one condition or one action, in order, which is what
 lets a refusal `rules.validate_rule_v2` reports at `conditions[1].op` read as
@@ -39,8 +45,12 @@ _WRITE_KEYS = (
     "name", "source", "priority", "enabled", "note", "hint", "conditions", "actions",
 )
 
-_CLAUSE_PATH = re.compile(r"^(conditions|actions)\[(\d+)\]")
-_CLAUSE_FLAGS = {"conditions": "--when", "actions": "--then"}
+_CLAUSE_PATH = re.compile(r"^(conditions|actions|splits)\[(\d+)\]")
+_CLAUSE_FLAGS = {"conditions": "--when", "actions": "--then", "splits": "--split"}
+
+# A split part's KEY=VALUE items, as the part keys `splits.validate_parts` reads.
+_SPLIT_KEYS = {"category": "category_id", "tags": "tags", "skip": "skip_ledgers"}
+_CATEGORY_ID = re.compile(r"[0-9]+")
 
 
 def parse_when(text: str, index: int) -> dict:
@@ -108,6 +118,49 @@ def parse_then(text: str, index: int, categories: Iterable[Category]) -> dict:
     )
 
 
+def parse_split_part(text: str, index: int, categories: Iterable[Category]) -> dict:
+    """One split part, `SHARE(;KEY=VALUE)*`, in the form `splits.validate_parts` reads.
+
+    SHARE is `50%`, `40.00` or `rest`. `category` takes a label, as
+    `resolve_category` reads one, or an id; `tags` and `skip` take
+    comma-separated names. The share's number and the names are checked by
+    `validate_parts`, at the same `splits[index]` path, so this reads only
+    the shape.
+    """
+    path = f"splits[{index}]"
+    share, *items = text.split(";")
+    share = share.strip()
+    if not share:
+        raise with_field(ValueError("a part starts with its share: 50%, 40.00 or rest"), path)
+    part: dict[str, Any]
+    if share.lower() == "rest":
+        part = {"rest": True}
+    elif share.endswith("%"):
+        part = {"percent": share[:-1].strip()}
+    else:
+        part = {"amount": share}
+    for item in items:
+        key, separator, value = item.partition("=")
+        key = key.strip().lower()
+        if not separator or key not in _SPLIT_KEYS:
+            raise with_field(
+                ValueError("after the share, each ;-separated item is category=, tags= or skip="),
+                path,
+            )
+        name = _SPLIT_KEYS[key]
+        if name in part:
+            raise with_field(ValueError(f"{key}= is given more than once"), path)
+        if name == "category_id":
+            value = value.strip()
+            part[name] = (
+                int(value) if _CATEGORY_ID.fullmatch(value)
+                else resolve_category(value, categories, path=f"{path}.category_id")
+            )
+        else:
+            part[name] = [entry.strip() for entry in value.split(",") if entry.strip()]
+    return part
+
+
 def _label_key(text: str) -> str:
     segments = text.replace(">", "›").split("›")
     return "›".join(segment.strip().lower() for segment in segments)
@@ -146,14 +199,17 @@ def resolve_category(
     return matches[0].id
 
 
-def clause_message(exc: ValueError, *, when: bool = True, then: bool = True) -> str:
+def clause_message(
+    exc: ValueError, *, when: bool = True, then: bool = True, splits: bool = False,
+) -> str:
     """The refusal, pointed at the clause it is about when clauses were given.
 
     A path into conditions or actions that came from the stored rule rather
-    than from clauses is left as the engine wrote it.
+    than from clauses is left as the engine wrote it. With `splits`, a
+    `splits[n]` path reads as `--split n+1`, for `classify --split`.
     """
     field = getattr(exc, "field", None)
-    from_clauses = {"conditions": when, "actions": then}
+    from_clauses = {"conditions": when, "actions": then, "splits": splits}
     if isinstance(field, str):
         match = _CLAUSE_PATH.match(field)
         if match and from_clauses[match.group(1)]:

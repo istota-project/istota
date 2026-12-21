@@ -101,7 +101,7 @@ istota-skill money import-accounts add (--from-row ID | --source SOURCE --source
 istota-skill money import-accounts update --id N [--source-account ACCOUNT] [--label TEXT] [--ledger-account LEDGER=ACCOUNT] [--clear-ledger-account LEDGER] [--starts-on ...] [--ends-on ...] [--replaces ID] [--monarch-account NAME] [--tag NAME ... | --no-tags] [--enabled|--disabled]
 
 # Imported transactions waiting for review: the web Review page's actions
-istota-skill money review list [--flag any|possible_duplicate|unmapped_account|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--ledger NAME] [--limit 50] [--offset 0]
+istota-skill money review list [--flag any|possible_duplicate|unmapped_account|split_unfit|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--ledger NAME] [--limit 50] [--offset 0]
 istota-skill money review summary
 istota-skill money review show ID
 istota-skill money review accept ID [ID ...]
@@ -110,7 +110,7 @@ istota-skill money review leave-out ID [ID ...] --ledger NAME
 istota-skill money review duplicate ID --decision book|discard|replace
 istota-skill money review reset ID --to ledger|rules
 istota-skill money review classify-again
-istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b] [--payee NAME] [--notes TEXT] [--skip|--no-skip] [--skip-ledger NAME] [--dry-run]
+istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b] [--payee NAME] [--notes TEXT] [--skip|--no-skip] [--skip-ledger NAME] [--split PART --split PART ...|--no-split] [--dry-run]
 
 # Imports already committed: list, retry a refused booking, undo a file import
 istota-skill money import-batch list [--limit 20]
@@ -216,9 +216,20 @@ istota-skill money import-file /path/to/Transactions.csv --map "Everyday Card (E
 
 Run it without `--yes` first. That imports nothing and answers with a preview: how many rows are new, already imported, possible duplicates or before an account's start date, the accounts the file names that are not mapped yet, and one page of rows with the classification each would get, beside `total`, `offset` and `limit`. The page is 20 rows unless `--limit` says otherwise (at most 500). While `offset + limit` is below `total`, page through the rest with `--offset` before asking the user to confirm, so nothing they approve went unseen. Show the user that preview and ask before running it again with `--yes`. An account not mapped yet must be given with `--map ACCOUNT=ACCOUNT`, the account exactly as the file names it and the beancount account it is booked against in the ledger that takes everything; a commit with an unmapped account is refused and names it. Per-ledger accounts, start dates and accounts not to import are set with `import-accounts` (below) or on the web Ledgers settings page.
 
-A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>` (`Income:Uncategorized:<slug>` for money coming in), and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided with `review duplicate` or on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped with `import-accounts add`), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed).
+A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>` (`Income:Uncategorized:<slug>` for money coming in), and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided with `review duplicate` or on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped with `import-accounts add`), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed). `split_unfit` means the row's split has fixed amounts that add up to more than the transaction (the amount changed, or a rule's fixed part is larger than this charge); the row is booked nowhere new and its existing entries stay as they are until the split fits. `review show ID` has the total and the fixed sum under `review_detail.split_unfit`; fix it with `classify ID --split ...` or `--no-split`.
 
 `review list` reads those rows, newest first, with their bookings per ledger. `classify ID` sets the user's own classification of one row and rewrites, adds or removes its entry in every ledger to match; rules and the classifier leave it alone from then on. `--category` takes a label from `categories list`, an id, or `none`; `--tags ""` clears the tags; `--skip` books it nowhere. A recurring merchant is better handled by a rule (`transaction-rules set --source fidelity-fullview-csv ...`, `--source standard-csv` for a standard CSV's rows, or `--source ""` for both) than by classifying each row. `classify ID ... --dry-run` answers with the entry each ledger would get and writes nothing.
+
+**Splits.** `--split PART`, given two or more times, books parts of one transaction differently; it replaces the row's split, and `--no-split` books the whole amount again. A part is its share, then optional `;KEY=VALUE` items: the share is a percentage of the whole (`50%`), a fixed amount written positive (`40.00`), or `rest`, and exactly one part is `rest`, which takes what is left and every odd cent. `category=` takes a label or an id, `tags=` adds comma-separated tags to the row's for that part, `skip=` keeps that part out of the comma-separated ledgers. A part with none of these is booked as the row is. Each ledger books the parts its route takes as one entry, so a part tagged with a tagged ledger's route tag puts that share alone into that ledger:
+
+```bash
+# Half the phone bill is a business cost: the business ledger books 50%, the household ledger the whole
+istota-skill money classify 412 --split "50%;tags=business" --split rest --dry-run
+# One receipt, three categories
+istota-skill money classify 413 --split "62.40;category=Food › Groceries" --split "18.99;category=Home › Supplies" --split "rest;category=Shopping › Electronics" --dry-run
+```
+
+Set a split only when the user asked for one: a share booked into the tax ledger is an amount they report. Run it with `--dry-run` first, show the user each ledger's entry, and run it again without `--dry-run` once they agree. Fixed amounts that add up to more than the transaction are refused, and a refusal about a part names it (`--split 2: ...`).
 
 The other actions are the web Review page's, with the same results. Each bulk verb takes several ids, so "select all and accept" is `review list --flag held --limit 500`, then `review accept` with every id it returned; a bulk answer lists each row's flags and per-ledger bookings in short form, and `review show ID` gives the whole row. Read `booking.failed` in every write's answer: a ledger named there refused its write (a failed bean-check), and `import-batch retry BATCH` books that batch again once the ledger is fixed.
 
