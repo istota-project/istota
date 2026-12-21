@@ -609,7 +609,12 @@ If the user asks about it, three things are worth knowing:
 - **The page says when its figures are stale.** If it is showing one year's
   rates for another year, it says so in a banner and in the footnote under the
   breakdown. Read those before doubting the arithmetic.
-- **It is an estimate and not tax advice.** Local taxes, credits, AMT,
+- **It estimates US self-employment tax only.** Federal and state income tax
+  and self-employment tax on a US return; no other country is covered. Asked
+  about another country's taxes, say the estimator does not cover them rather
+  than adapting the US figures.
+- **It is for reference and estimation only, with no guarantee of accuracy,
+  and it is not tax advice.** Local taxes, credits, AMT,
   itemized deductions and several 2025-onward federal deductions are not
   modelled; the disclaimer on the page lists them. Do not tell the user what
   they owe, or reassure them a figure is correct. Point them at the page, its
