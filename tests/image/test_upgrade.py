@@ -123,6 +123,29 @@ def anchor_for(shape: str) -> Anchor:
     return upgrade.resolve_anchor(REPO, floor=(shape == "volume"))
 
 
+def require_the_anchor_predates(anchor: Anchor, already: bool, what: str) -> None:
+    """A witness about a change needs an anchor from before that change.
+
+    The floor predates every change this file witnesses, so a floor that
+    already has `what` fails: the witness would observe nothing. A later
+    `--from` anchor, such as the most recent release (ISSUE-1344), may
+    legitimately have it, and then the witness is skipped, the way
+    `test_the_migrated_database_gained_the_tables_head_declares` skips when no
+    table is new.
+    """
+    if not already:
+        return
+    floor = upgrade.resolve_anchor(REPO, floor=True)
+    assert anchor.commit != floor.commit, (
+        f"the floor {floor.ref} already has {what}, so this witness observes "
+        f"nothing; the floor needs to move back"
+    )
+    pytest.skip(
+        f"{anchor.ref} already has {what}, so there is nothing to witness from "
+        f"it; the floor ({floor.ref}) carries this one"
+    )
+
+
 @dataclass(frozen=True)
 class UpgradeResult:
     """One release's artifacts, and what the new image said about them."""
@@ -232,8 +255,8 @@ def _perform_upgrade(
 
     # The anchor's own emptiness guard, the counterpart to
     # `test_the_schema_moved_at_all`. An anchor that is HEAD (`--from HEAD`)
-    # runs HEAD's own entrypoint to produce the config HEAD's image is tested
-    # against, and every assertion is trivially true. Skipped rather than
+    # runs HEAD's own config writer to produce the config HEAD's image is
+    # tested against, and every assertion is trivially true. Skipped rather than
     # passed, because a green run that compared a tree with itself is worse
     # than no run: it is the same silent non-execution `scripts/test-linux.sh`
     # grew a post-condition for, and this driver has one too.
@@ -446,7 +469,9 @@ class TestTheUpgradeStaysClean:
     #: `NC_INTERNAL_URL` at a stub that is gone by the time doctor runs, so the
     #: `[nextcloud] url` the old entrypoint wrote names either no http(s) URL,
     #: which the check FAILs before any request, or a server that is not there.
-    #: Either is a fact about the tier's stand-in config, not about the
+    #: A release whose config `istota setup` wrote names
+    #: `upgrade.SETUP_NEXTCLOUD_URL`, which no container serves either.
+    #: Each is a fact about the tier's stand-in config, not about the
     #: upgrade. The check still runs, which `test_the_excluded_checks_still_ran`
     #: watches.
     #:
@@ -542,9 +567,26 @@ class TestTheRetainedVolumeStillReportsItsDrift:
     forge binaries. The deployment *works*, because resolution falls back to
     `IMAGE_BIN`. What it has lost is the property that its config file describes
     it, and this is the check that says so out loud.
+
+    A release whose own config already names the forge paths has nothing to
+    drift: `istota setup` writes `gh_bin_path` at the image's location. A
+    `--from` anchor like that (any release from the config-as-input change on,
+    ISSUE-1344) skips both tests here. The floor never does: it must predate
+    the forge paths (`tests/test_upgrade_harness.py` holds it there), so a floor
+    config naming them stays a failure rather than a skip.
     """
 
+    @staticmethod
+    def _skip_without_a_subject(result: UpgradeResult) -> None:
+        config = tomllib.loads((result.config_dir / "config.toml").read_text())
+        developer = config.get("developer", {})
+        named = sorted(key for key in ("gh_bin_path", "glab_bin_path") if developer.get(key))
+        require_the_anchor_predates(
+            result.anchor, bool(named), f"a config naming {named}, so no stale path to warn about"
+        )
+
     def test_drift_is_warned_about(self, volume_upgrade):
+        self._skip_without_a_subject(volume_upgrade)
         statuses = volume_upgrade.statuses("developer.forge_config_drift")
         assert "warn" in statuses, (
             f"upgrading from {volume_upgrade.anchor.ref} reported no drift. "
@@ -560,6 +602,7 @@ class TestTheRetainedVolumeStillReportsItsDrift:
         Both halves matter: the configured path is what an operator greps for in
         `config.toml`, and the resolved one is what the wrapper actually execs.
         """
+        self._skip_without_a_subject(volume_upgrade)
         warned = [
             row
             for row in volume_upgrade.named("developer.forge_config_drift")
@@ -625,6 +668,9 @@ class TestTheOldDatabaseSurvives:
         """Otherwise the migration assertions below have nothing to observe."""
         recorded = upgrade.anchor_schema_digest(REPO, volume_upgrade.anchor.commit)
         current = upgrade.schema_digest((REPO / "schema.sql").read_text())
+        require_the_anchor_predates(
+            volume_upgrade.anchor, recorded == current, "the working tree's schema.sql"
+        )
         assert recorded != current, (
             f"{volume_upgrade.anchor.ref}'s schema.sql is identical to the "
             f"working tree's, so `istota init` migrated nothing and the "
@@ -904,9 +950,14 @@ class TestRoomBindingUpgrade:
         db_dir = tmp_path / 'db'
         path = upgrade.build_anchor_db(REPO, volume_upgrade.anchor.commit, db_dir / 'istota.db')
         with sqlite3.connect(path) as conn:
-            assert not conn.execute(
+            constrained = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='idx_room_bindings_unique_ref'"
-            ).fetchone(), 'anchor already has the singleton constraint'
+            ).fetchone()
+        conn.close()
+        require_the_anchor_predates(
+            volume_upgrade.anchor, bool(constrained), "the room-binding singleton constraint"
+        )
+        with sqlite3.connect(path) as conn:
             for token in ('binding-one', 'binding-two'):
                 conn.execute(
                     "INSERT INTO rooms(token,user_id,origin,name) VALUES (?, 'upgradeuser', 'talk', 'Retained room')",
@@ -969,6 +1020,8 @@ class EntrypointBoot:
     anchor: Anchor
     before_sha: str
     after_sha: str
+    # Why the digest could not be read, if it could not: not a rewrite.
+    after_error: str
     config_owner: str
     marker_present: bool
     pid1: str
@@ -989,6 +1042,10 @@ def entrypoint_boot(istota_image, platform, tmp_path_factory) -> EntrypointBoot:
     the operator's own (read it, never rewrite it), fix the ownership once, and
     start the daemon. Every other case in this file runs the image with its
     entrypoint overridden; this one runs the root phase and `entrypoint.sh`.
+
+    From a `--from` release whose config `istota setup` wrote, the volume is
+    still seeded root-owned, a state that release never left; the properties
+    asserted (read, never rewritten, handed over once) hold either way.
     """
     shape = "volume"
     anchor = anchor_for(shape)
@@ -1041,7 +1098,9 @@ def entrypoint_boot(istota_image, platform, tmp_path_factory) -> EntrypointBoot:
             if "istota-scheduler" in pid1:
                 break
             time.sleep(2)
-        after = _docker("exec", container, "sha256sum", "/data/config/config.toml")
+        # As the daemon's uid: a setup-written config is 0600, and the run
+        # contract's uid 0 has no CAP_DAC_OVERRIDE to read it once it is 10001's.
+        after = _docker("exec", container, "istota-drop", "sha256sum", "/data/config/config.toml")
         owner = _docker("exec", container, "stat", "-c", "%u", "/data/config/config.toml")
         marker = _docker("exec", container, "test", "-e", "/data/.ownership-10001")
         logs = _docker("logs", container)
@@ -1049,6 +1108,7 @@ def entrypoint_boot(istota_image, platform, tmp_path_factory) -> EntrypointBoot:
             anchor=anchor,
             before_sha=before_sha,
             after_sha=(after.stdout.split() or [""])[0],
+            after_error="" if after.returncode == 0 else after.stderr.strip(),
             config_owner=owner.stdout.strip(),
             marker_present=marker.returncode == 0,
             pid1=pid1,
@@ -1074,6 +1134,10 @@ class TestTheNewEntrypointKeepsARenderedConfig:
         )
 
     def test_the_file_is_not_rewritten(self, entrypoint_boot):
+        assert not entrypoint_boot.after_error, (
+            f"could not read config.toml as the daemon's uid after the boot: "
+            f"{entrypoint_boot.after_error}\n" + entrypoint_boot.logs[-4000:]
+        )
         assert entrypoint_boot.after_sha == entrypoint_boot.before_sha, (
             "the new entrypoint changed a config.toml it should treat as input\n"
             + entrypoint_boot.logs[-4000:]
@@ -1219,7 +1283,10 @@ class TestEgressSeedUpgrade:
         db_dir = tmp_path / "db"
         path = upgrade.build_anchor_db(REPO, volume_upgrade.anchor.commit, db_dir / "istota.db")
         with sqlite3.connect(path) as conn:
-            assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='egress_grants'").fetchone()
+            granted = conn.execute("SELECT 1 FROM sqlite_master WHERE name='egress_grants'").fetchone()
+        conn.close()
+        require_the_anchor_predates(volume_upgrade.anchor, bool(granted), "the egress_grants table")
+        with sqlite3.connect(path) as conn:
             conn.execute("INSERT INTO scheduled_jobs(user_id,name,cron_expression,prompt) "
                          "VALUES ('upgradeuser','digest','0 6 * * *','read the news')")
         conn.close()
@@ -1269,7 +1336,10 @@ class TestGroupBriefingsUpgrade:
         db_dir = tmp_path / "db"
         path = upgrade.build_anchor_db(REPO, volume_upgrade.anchor.commit, db_dir / "istota.db")
         with sqlite3.connect(path) as conn:
-            assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='group_briefing_configs'").fetchone()
+            grouped = conn.execute("SELECT 1 FROM sqlite_master WHERE name='group_briefing_configs'").fetchone()
+        conn.close()
+        require_the_anchor_predates(volume_upgrade.anchor, bool(grouped), "the group_briefing_configs table")
+        with sqlite3.connect(path) as conn:
             assert "system_key" not in {row[1] for row in conn.execute("PRAGMA table_info(groups)")}
             assert "excluded_user_ids_json" not in {row[1] for row in conn.execute("PRAGMA table_info(group_briefing_configs)")}
             for user in ("upgradeuser", "bob", "carol", "dave"):

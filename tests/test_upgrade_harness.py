@@ -262,6 +262,30 @@ class TestTheCaptureCacheKey:
         two = upgrade.capture_dir(tmp_path, "a" * 40, upgrade.capture_digest({"A": "2"}))
         assert one != two
 
+    def test_a_setup_capture_is_keyed_on_the_setup_arguments(self, monkeypatch):
+        """The setup argv carries values `render_env` does not (the Nextcloud URL).
+
+        Keyed on the environment alone, changing what setup is given would
+        serve the config captured before the change.
+        """
+        env = upgrade.render_env(nextcloud_url="placeholder")
+        before = upgrade.capture_digest(
+            upgrade.capture_key(env, image="img", platform="", writer="setup")
+        )
+        monkeypatch.setattr(upgrade, "SETUP_NEXTCLOUD_URL", "https://other.example.invalid")
+        after = upgrade.capture_digest(
+            upgrade.capture_key(env, image="img", platform="", writer="setup")
+        )
+        assert before != after
+
+    def test_the_two_writers_do_not_share_a_key(self):
+        env = upgrade.render_env(nextcloud_url="placeholder")
+        keys = {
+            upgrade.capture_digest(upgrade.capture_key(env, image="img", platform="", writer=w))
+            for w in ("entrypoint", "setup")
+        }
+        assert len(keys) == 2
+
     def test_the_digest_does_not_depend_on_key_order(self):
         assert upgrade.capture_digest({"A": "1", "B": "2"}) == upgrade.capture_digest(
             {"B": "2", "A": "1"}
@@ -302,6 +326,73 @@ class TestTheRenderEnvironment:
         env = upgrade.render_env(nextcloud_url="http://stub:1")
         assert "ISTOTA_DEVELOPER_GH_BIN_PATH" not in env
         assert "ISTOTA_DEVELOPER_GLAB_BIN_PATH" not in env
+
+
+def _ref_resolves(ref: str) -> bool:
+    return subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).returncode == 0
+
+
+# A release whose entrypoint takes config.toml as input rather than rendering
+# it (ISSUE-1344): the most recent when this was written. v0.44.0 is the first.
+SETUP_WRITTEN_RELEASE = "v0.57.0"
+
+
+class TestWhichProgramWroteTheAnchorsConfig:
+    """ISSUE-1344: a release from after the entrypoint stopped rendering a config.
+
+    From the one-deployment-shape spec's Stage 3 on, the entrypoint refuses to
+    start without `/data/config/config.toml`, and `istota setup` is what wrote
+    it. Running that release's entrypoint captures nothing, so the most recent
+    release could not be the upgrade anchor.
+    """
+
+    @needs_floor_tag
+    def test_the_floor_rendered_its_config_in_the_entrypoint(self):
+        floor = upgrade.resolve_anchor(REPO_ROOT, floor=True)
+        assert upgrade.config_writer(REPO_ROOT, floor.commit) == "entrypoint"
+
+    @pytest.mark.skipif(
+        not _ref_resolves(SETUP_WRITTEN_RELEASE),
+        reason=f"{SETUP_WRITTEN_RELEASE} does not resolve in this clone",
+    )
+    def test_a_release_after_the_change_had_istota_setup_write_it(self):
+        anchor = upgrade.resolve_anchor(REPO_ROOT, ref=SETUP_WRITTEN_RELEASE)
+        assert upgrade.config_writer(REPO_ROOT, anchor.commit) == "setup"
+
+    def test_head_has_istota_setup_write_it(self):
+        head = upgrade.resolve_anchor(REPO_ROOT, ref="HEAD")
+        assert upgrade.config_writer(REPO_ROOT, head.commit) == "setup"
+
+
+class TestTheSetupCommand:
+    """The anchor's own `istota setup`, given what `render_env` gives an entrypoint."""
+
+    def test_it_is_non_interactive_and_switches_the_developer_skill_on(self):
+        env = upgrade.render_env(nextcloud_url="http://stub:1")
+        argv, _secrets = upgrade.setup_command(env)
+        assert "--yes" in argv
+        assert "--developer" in argv
+        assert argv[argv.index("--user") + 1] == env["USER_NAME"]
+        assert argv[argv.index("--nextcloud-user") + 1] == env["BOT_USER"]
+
+    def test_no_credential_is_in_argv(self):
+        """Credentials go through the environment, which is how setup reads them.
+
+        In argv they would be readable from `ps` by any other user on the host.
+        """
+        env = upgrade.render_env(nextcloud_url="http://stub:1")
+        argv, secrets = upgrade.setup_command(env)
+        for name, value in env.items():
+            if upgrade._looks_like_a_credential(name):
+                assert value not in argv, name
+        assert secrets["ISTOTA_NEXTCLOUD_APP_PASSWORD"] == env["BOT_PASSWORD"]
+        assert secrets["ISTOTA_DEVELOPER_GITLAB_TOKEN"] == env["ISTOTA_DEVELOPER_GITLAB_TOKEN"]
+        assert all(upgrade._looks_like_a_credential(name) for name in secrets)
 
 
 class TestTheProvisioningFlag:
