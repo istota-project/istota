@@ -3007,7 +3007,7 @@ class TestDatedMemoriesAutoLoad:
 
 
 class TestConfirmationContext:
-    def _prompt(self, tmp_path, confirmation_context):
+    def _prompt(self, tmp_path, confirmation_context, confirmed_action=None):
         skills_dir = tmp_path / "config" / "skills"
         skills_dir.mkdir(parents=True)
         config = Config(
@@ -3023,6 +3023,7 @@ class TestConfirmationContext:
         )
         return build_prompt(
             task, [], config, confirmation_context=confirmation_context,
+            confirmed_action=confirmed_action,
         ).user
 
     def test_confirmation_context_included_before_the_request(self, tmp_path):
@@ -3038,6 +3039,22 @@ class TestConfirmationContext:
 
     def test_no_confirmation_context_when_none(self, tmp_path):
         assert "## Confirmed action" not in self._prompt(tmp_path, None)
+
+    def test_a_declared_action_is_named_as_what_was_approved(self, tmp_path):
+        """#1345: an answer offering several options no longer leaves the
+        re-run to guess which one the yes was for."""
+        prompt = self._prompt(tmp_path, "Delete five, or all six?",
+                              confirmed_action="Delete the five finished files")
+        section = prompt[prompt.index("## Confirmed action"):prompt.index("## User's request")]
+        assert "The user approved: Delete the five finished files" in section
+        assert "Carry out that action, and only that one." in section
+        assert "Execute the action you proposed" not in section
+        assert section.index("The user approved") < section.index("Delete five, or all six?")
+
+    def test_a_task_without_one_keeps_the_old_instruction(self, tmp_path):
+        prompt = self._prompt(tmp_path, "Shall I?", confirmed_action=None)
+        assert "Execute the action you proposed" in prompt
+        assert "The user approved:" not in prompt
 
 
 # ---------------------------------------------------------------------------

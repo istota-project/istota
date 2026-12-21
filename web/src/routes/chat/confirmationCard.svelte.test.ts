@@ -162,7 +162,48 @@ describe('the card in the WhatsApp chat', () => {
   });
 });
 
+describe('a declared approval action (#1345)', () => {
+  it('names the action above the buttons, as text', async () => {
+    await show(
+      'email',
+      parked(12, { answeredByText: null, approvalAction: 'Delete <b>five</b> files' }),
+    );
+    const action = card()!.querySelector('.confirm-action');
+    expect(action?.textContent).toBe('Delete <b>five</b> files');
+    expect(action?.querySelector('b')).toBeNull();
+    expect(card()!.textContent).toContain('Approval asked for:');
+    expect(card()!.textContent).not.toContain('This action needs your confirmation.');
+    expect(buttons()).toEqual(['Confirm', 'Cancel']);
+  });
+
+  it('keeps the sentence beside the phone reply line', async () => {
+    await show('sms', parked(13, { answeredByText: 'sms', approvalAction: 'Delete five files' }));
+    expect(card()!.querySelector('.confirm-action')?.textContent).toBe('Delete five files');
+    expect(card()!.textContent).toContain('Reply by SMS to answer.');
+  });
+
+  it('reads as before without one', async () => {
+    await show('email', parked(14, { answeredByText: null }));
+    expect(card()!.querySelector('.confirm-action')).toBeNull();
+    expect(card()!.textContent).toContain('This action needs your confirmation.');
+  });
+});
+
 describe('where the per-task value comes from', () => {
+  it('reads the declared action off the frame', () => {
+    const live = parked(15, { confirmation: false, segments: [], text: '' });
+    applyEvent(live, 'confirmation', {
+      prompt: 'Sure?',
+      answered_by_text: null,
+      approval_action: 'Delete five files',
+    });
+    expect(live.approvalAction).toBe('Delete five files');
+
+    const plain = parked(16, { confirmation: false, segments: [], text: '' });
+    applyEvent(plain, 'confirmation', { prompt: 'Sure?', approval_action: 42 });
+    expect(plain.approvalAction).toBeNull();
+  });
+
   it('is read off the confirmation frame', () => {
     const live = parked(10, { confirmation: false, segments: [], text: '' });
     applyEvent(live, 'confirmation', { prompt: 'Sure?', answered_by_text: 'sms' });

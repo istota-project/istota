@@ -579,6 +579,60 @@ class TestTraceWithGate:
         assert confirmations.trace_with_gate(prior, trace) == trace
         assert confirmations.trace_with_gate(None, None) is None
 
+    def test_a_declared_action_is_kept_on_its_gate(self):
+        import json
+        from istota import confirmations
+        got = confirmations.trace_with_gate(
+            None, self._t({"type": "text", "text": "May I?"}),
+            prompt="May I?", action="Delete the five files",
+        )
+        assert json.loads(got) == [
+            {"type": "gate", "text": "May I?", "action": "Delete the five files"},
+        ]
+
+
+class TestDeclaredAction:
+    """The action a park declared (#1345), read back off its gate entry."""
+
+    def _task(self, trace, **kw):
+        return db.Task(id=1, status="pending_confirmation", source_type="web",
+                       user_id="alice", prompt="tidy", execution_trace=trace, **kw)
+
+    def _parked(self, prior=None, *, action):
+        from istota import confirmations
+        return confirmations.trace_with_gate(prior, None, prompt="May I?", action=action)
+
+    def test_a_park_with_a_declared_ask_names_its_action(self):
+        from istota import confirmations
+        task = self._task(self._parked(action="Delete the five files"))
+        assert confirmations.declared_action(task) == "Delete the five files"
+
+    def test_a_park_without_one_names_nothing(self):
+        from istota import confirmations
+        assert confirmations.declared_action(self._task(self._parked(action=None))) is None
+        assert confirmations.declared_action(self._task(None)) is None
+        assert confirmations.declared_action(self._task("not json")) is None
+
+    def test_a_second_park_without_an_ask_does_not_inherit_the_first(self):
+        from istota import confirmations
+        second = self._parked(self._parked(action="Delete the five files"), action=None)
+        assert confirmations.declared_action(self._task(second)) is None
+
+    def test_the_text_is_one_line_and_capped(self):
+        """A model can write the marker file directly, past the verb's rules."""
+        import json
+        from istota import confirmations
+        trace = json.dumps([{"type": "gate", "text": "Q", "action": " a\n\n b " + "x" * 600}])
+        got = confirmations.declared_action(self._task(trace))
+        assert got.startswith("a b x")
+        assert len(got) == confirmations.ACTION_CHARS
+
+    def test_a_relay_hold_names_nothing(self):
+        """A relay or room-post hold has its own preview and digest."""
+        from istota import confirmations
+        task = self._task(self._parked(action="Send it"), whatsapp_confirmation_request_id="7")
+        assert confirmations.declared_action(task) is None
+
 
 # ---------------------------------------------------------------------------
 # 5. Approval restores the transcript mirror the gate withheld

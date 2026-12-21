@@ -2458,6 +2458,34 @@ class TestSchedulerDelivery:
             "Task #7. Reply YES or NO."
         )
 
+    def test_a_declared_action_survives_the_trim_with_the_task_id(self, tmp_path):
+        """#1345: the line saying what YES does is kept with the address, and a
+        long one is shortened rather than crowding out the question."""
+        from istota.rooms.private_replies import whatsapp_confirmation_body
+        from istota.scheduler import _whatsapp_confirmation_body
+
+        long_answer = "w " * 1200
+        short = _whatsapp_confirmation_body(
+            _paid_template(tmp_path / "t"), long_answer, 7, action="Delete the five files",
+        )
+        assert short.endswith("\n\nApproval asked for: Delete the five files\n"
+                              "Task #7. Reply YES or NO.")
+        assert len(short) <= TEMPLATE_PARAMETER_LIMIT
+        assert render_template_parameter(short).endswith("Task #7. Reply YES or NO.")
+
+        long_action = _whatsapp_confirmation_body(
+            _config(tmp_path), long_answer, 7, action="x" * 500,
+        )
+        line = long_action.split("\n\n")[-1].splitlines()[0]
+        assert line.startswith("Approval asked for: xxx") and line.endswith("…")
+        assert len(line) < 250
+        assert len(long_action) <= WHATSAPP_INTERACTIVE_BODY_LIMIT
+
+        private = whatsapp_confirmation_body(long_answer, 7, bare=True,
+                                             action="Delete the five files")
+        assert private.endswith("\n\nApproval asked for: Delete the five files\n"
+                                "Reply YES or NO")
+
     @staticmethod
     def _task(config, monkeypatch, client, answer):
         monkeypatch.setattr(

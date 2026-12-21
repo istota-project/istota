@@ -911,6 +911,7 @@
           {botName}
           {botAvatar}
           answeredByText={message.answeredByText ?? null}
+          approvalAction={message.approvalAction ?? null}
         />
       {/if}
 
@@ -1268,6 +1269,7 @@
           {botName}
           {botAvatar}
           answeredByText={message.answeredByText ?? null}
+          approvalAction={message.approvalAction ?? null}
         />
       {/if}
 

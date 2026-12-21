@@ -992,6 +992,83 @@ class TestSchedulerSmsDelivery:
         assert len(calls) == 1
         assert f"Task #{task_id}. Reply YES or NO." in calls[0]
 
+    def test_a_declared_action_sits_above_the_answer_instruction(
+        self, tmp_path, monkeypatch
+    ):
+        """#1345: the text that answers the question says what YES does."""
+        from istota.executor import task_deferred_dir
+        from istota.sandbox import deferred
+
+        calls = []
+
+        def send(req):
+            calls.append(req.text)
+            return SmsSendResult("opaque-confirm", "accepted", 1)
+
+        def fake_exec(task, config, *_args, **_kwargs):
+            deferred.append_json(
+                task_deferred_dir(config, task) / f"task_{task.id}_confirmation_ask.json",
+                [{"action": "Delete report_2024.pdf"}],
+            )
+            return (True, "Delete it, or keep a copy first?", None, None)
+
+        config = _config(tmp_path)
+        providers = _providers(_adapter(send))
+        monkeypatch.setattr(
+            "istota.transport.sms.providers.registry.make_provider_registry", lambda _config: providers
+        )
+        monkeypatch.setattr("istota.scheduler.execute_task", fake_exec)
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="delete", user_id="alice", source_type="sms",
+                conversation_token=sms_conversation_token("alice"), output_target="sms",
+            )
+
+        from istota.scheduler import process_one_task
+        assert process_one_task(config) == (task_id, True)
+        assert calls == [
+            "Delete it, or keep a copy first?\n\n"
+            "Approval asked for: Delete report_2024.pdf\n"
+            f"Task #{task_id}. Reply YES or NO."
+        ]
+
+    def test_a_long_declared_action_leaves_the_answer_instruction(
+        self, tmp_path, monkeypatch
+    ):
+        """Non-GSM text halves the SMS budget; an action line that does not fit
+        is left out rather than taking the line that says how to answer."""
+        from istota.executor import task_deferred_dir
+        from istota.sandbox import deferred
+
+        calls = []
+
+        def send(req):
+            calls.append(req.text)
+            return SmsSendResult("opaque-confirm", "accepted", 1)
+
+        def fake_exec(task, config, *_args, **_kwargs):
+            deferred.append_json(
+                task_deferred_dir(config, task) / f"task_{task.id}_confirmation_ask.json",
+                [{"action": "Usuń plik źródłowy " * 30}],
+            )
+            return (True, "Usunąć?", None, None)
+
+        config = _config(tmp_path)
+        providers = _providers(_adapter(send))
+        monkeypatch.setattr(
+            "istota.transport.sms.providers.registry.make_provider_registry", lambda _config: providers
+        )
+        monkeypatch.setattr("istota.scheduler.execute_task", fake_exec)
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="delete", user_id="alice", source_type="sms",
+                conversation_token=sms_conversation_token("alice"), output_target="sms",
+            )
+
+        from istota.scheduler import process_one_task
+        assert process_one_task(config) == (task_id, True)
+        assert calls == [f"Usunąć?\n\nTask #{task_id}. Reply YES or NO."]
+
     def test_a_prompt_never_claims_the_task_result_key_when_no_row_is_written(
         self, tmp_path, monkeypatch
     ):

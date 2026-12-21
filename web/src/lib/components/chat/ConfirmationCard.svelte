@@ -11,6 +11,7 @@
     botName = 'Istota',
     botAvatar = null,
     answeredByText = null,
+    approvalAction = null,
   }: {
     onConfirm: () => void;
     onReject: () => void;
@@ -27,6 +28,9 @@
     // task from the server: a sentence in place of the buttons. Null when the
     // buttons answer it, whatever room the card is in.
     answeredByText?: string | null;
+    // The one action the park declared (#1345). Model-written, so it is a
+    // text node and is introduced as what was asked for, not as a summary.
+    approvalAction?: string | null;
   } = $props();
 
   const replyLabel = $derived(
@@ -42,7 +46,13 @@
     <span class="confirm-actor">
       <UserAvatar kind="bot" version={botAvatar} label={botName} />
     </span>
-    <span class="confirm-label">This action needs your confirmation.</span>
+    <span class="confirm-label">
+      {#if approvalAction}
+        Approval asked for: <span class="confirm-action">{approvalAction}</span>
+      {:else}
+        This action needs your confirmation.
+      {/if}
+    </span>
   </span>
   {#if replyLabel}
     <span class="confirm-elsewhere muted">Reply by {replyLabel} to answer.</span>
@@ -79,6 +89,11 @@
   .confirm-label {
     font-size: var(--text-sm);
     color: var(--text-secondary);
+    min-width: 0;
+  }
+  .confirm-action {
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
   }
   .confirm-elsewhere {
     font-size: var(--text-sm);

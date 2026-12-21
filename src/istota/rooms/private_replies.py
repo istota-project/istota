@@ -1121,7 +1121,8 @@ def pin_plan(config, task, plan: list, *, fallback=None) -> list:
     return kept
 
 
-def whatsapp_confirmation_body(prompt: str, task_id: int, *, bare: bool = True) -> str:
+def whatsapp_confirmation_body(prompt: str, task_id: int, *, bare: bool = True,
+                               action: str | None = None) -> str:
     """A privately routed question as the member's WhatsApp chat carries it.
 
     A bare YES or NO in that chat answers the one question parked there
@@ -1135,11 +1136,16 @@ def whatsapp_confirmation_body(prompt: str, task_id: int, *, bare: bool = True) 
     The suffix carries no Markdown: the renderer strips backticks, and
     `check_preview_delivery` requires this body to survive rendering unchanged
     (ISSUE-753). No closing period either, so a copied command parses.
+
+    A declared ``action`` (#1345) goes in the suffix too, so it is never trimmed.
     """
+    from istota import confirmations
     from istota.transport.whatsapp.outbound import WHATSAPP_TEXT_LIMIT, render_whatsapp
 
-    suffix = ("\n\nReply YES or NO" if bare else
-              f"\n\nTask #{task_id}. Reply !confirm {task_id} yes "
+    line = (confirmations.approval_line(confirmations.phone_action(action)) + "\n"
+            if action else "")
+    suffix = (f"\n\n{line}Reply YES or NO" if bare else
+              f"\n\n{line}Task #{task_id}. Reply !confirm {task_id} yes "
               f"or !confirm {task_id} no")
     budget = WHATSAPP_TEXT_LIMIT - len(suffix) - len(HEADER_PREFIX) - _LABEL_MAX - 2
     return render_whatsapp(prompt, limit=budget) + suffix

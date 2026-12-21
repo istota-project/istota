@@ -395,6 +395,9 @@ class Case:
     skills_changelog: bool = False
     #: The re-executed half of the untrusted-sender confirmation gate.
     confirmed: bool = False
+    #: The action a confirmed park declared (#1345), on its gate trace entry.
+    #: No golden sets it; `test_a_confirmed_rerun_names_the_declared_action` does.
+    declared_action: str | None = None
     #: Operator-disabled skills, folded into `effective_disabled_skills` by the
     #: executor exactly as an instance-wide `[skills] disabled_skills` entry is.
     #: No golden sets it — it exists so `TestTheCliAdvertisingWiring` can drive
@@ -931,6 +934,12 @@ def _build_task(case: Case) -> db.Task:
         fields["confirmation_prompt"] = (
             "I drafted a reply to the sender and paused for your approval."
         )
+    if case.declared_action is not None:
+        from istota.confirmations import trace_with_gate
+        fields["execution_trace"] = trace_with_gate(
+            None, None, prompt=fields.get("confirmation_prompt"),
+            action=case.declared_action,
+        )
     return db.Task(**fields)
 
 
@@ -1390,6 +1399,15 @@ def split_halves(rendered: str) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------- the test
+
+
+def test_a_confirmed_rerun_names_the_declared_action(tmp_path, monkeypatch):
+    """#1345, through `execute_task`: the action the park declared is what the
+    re-run is told was approved, in the user half beside the answer it came from."""
+    case = replace(CASES_BY_NAME["email_confirmed"], declared_action="Send the reply to bob")
+    system, user = split_halves(assemble(case, tmp_path, monkeypatch))
+    assert "The user approved: Send the reply to bob" in user
+    assert "Send the reply to bob" not in system
 
 
 def test_a_shared_feed_is_named_by_id_and_host_in_the_system_half(tmp_path, monkeypatch):
