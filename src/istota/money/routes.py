@@ -671,6 +671,24 @@ def _invoice_pdf_names(tree) -> list[tuple[str, str]]:
     return tree.pdf_names()
 
 
+def _legacy_currency_entries(data_dir: Path, records) -> dict[str, list]:
+    """Work entries by invoice, for the rows whose currency resolves from them.
+
+    Only a row stored with neither a currency nor an entity needs its entries
+    (``invoicing.record_currency``); the store is read once, and not at all
+    when there is none.
+    """
+    from istota.money.work import load_work_entries
+
+    if not any(not record.currency and not record.entity for record in records):
+        return {}
+    by_invoice: dict[str, list] = {}
+    for entry in load_work_entries(data_dir):
+        if entry.invoice:
+            by_invoice.setdefault(entry.invoice, []).append(entry)
+    return by_invoice
+
+
 @router.get("/invoices")
 async def api_invoices(
     client: str | None = None,
@@ -712,9 +730,10 @@ async def api_invoices(
     ]
     with _output_tree(user_ctx, config) as tree:
         has_pdf = _invoice_pdf_flags(records, tree)
+    legacy_entries = _legacy_currency_entries(data_dir, records)
     invoices = []
     for record in records:
-        invoice_info = invoice_summary(record, config)
+        invoice_info = invoice_summary(record, config, legacy_entries.get(record.number, ()))
         invoice_info["has_pdf"] = has_pdf[record.number]
         paid_date = invoice_info.get("paid_date")
         if paid_date and auto_settled.get(record.number) == paid_date:
@@ -766,7 +785,7 @@ async def api_invoice_details(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    from istota.money.core.invoicing import line_snapshots
+    from istota.money.core.invoicing import line_snapshots, record_currency
     from istota.money.work import get_invoice, load_work_entries
 
     data_dir = user_ctx.data_dir
@@ -808,6 +827,7 @@ async def api_invoice_details(
     return {
         "status": "ok",
         "invoice_number": invoice_number,
+        "currency": record_currency(record, config, entries),
         "items": items,
         "lines_at_current_rates": bool(missing),
     }
@@ -1093,7 +1113,8 @@ def _invoice_row(user_ctx: UserContext, number: str, config) -> dict | None:
     record = get_invoice(user_ctx.data_dir, number)
     if record is None:
         return None
-    row = invoice_summary(record, config)
+    entries = _legacy_currency_entries(user_ctx.data_dir, [record]).get(number, ())
+    row = invoice_summary(record, config, entries)
     with _output_tree(user_ctx, config) as tree:
         row["has_pdf"] = _invoice_pdf_flags([record], tree)[number]
     return row
@@ -1153,6 +1174,7 @@ async def api_invoices_generate(
         EntrySelectionError,
         InvoiceIssueBusy,
         InvoiceRecordError,
+        InvoicesRefused,
         generate_invoices_for_period,
         invoice_issue_lock,
     )
@@ -1202,21 +1224,20 @@ async def api_invoices_generate(
                 user_root=user_ctx.user_root,
             )
 
+    refused: list[dict] = []
     try:
         results = await asyncio.to_thread(run)
+    except InvoicesRefused as exc:
+        if not fields["dry_run"]:
+            return _refused_generation(request, user, config, exc)
+        # A preview reports what issuing would refuse beside what it would issue.
+        results, refused = exc.issued, exc.refused
     except EntrySelectionError as exc:
         return _error(str(exc), 404 if exc.code == "not_found" else 409)
     except InvoiceIssueBusy as exc:
         return _error(str(exc), 503)
     except InvoiceTaxError as exc:
-        issued = getattr(exc, "issued", [])
-        _publish_exempt_limit(request, user, config, issued)
-        for summary in issued:
-            summary.pop("file", None)
-        return _error(
-            exc.code, 422, detail=exc.message, refused=getattr(exc, "refused", []),
-            invoices=issued,
-        )
+        return _refused_generation(request, user, config, exc)
     except InvoiceRecordError as exc:
         return _error(str(exc), 500)
     if isinstance(results, JSONResponse):
@@ -1232,12 +1253,26 @@ async def api_invoices_generate(
         "invoices": results,
         "notifications": "none",
     }
+    if fields["dry_run"]:
+        out["refused"] = refused
     if results and not fields["dry_run"]:
         _publish_exempt_limit(request, user, config, results)
         matching = _match_after_change(request, user, user_ctx)
         if matching:
             out["invoice_matching"] = matching
     return out
+
+
+def _refused_generation(request: Request, user: dict, config, exc) -> JSONResponse:
+    """422 for a run refused on tax grounds: the code, every refusal, and what did issue."""
+    issued = getattr(exc, "issued", [])
+    _publish_exempt_limit(request, user, config, issued)
+    for summary in issued:
+        summary.pop("file", None)
+    return _error(
+        exc.code, 422, detail=exc.message, refused=getattr(exc, "refused", []),
+        invoices=issued,
+    )
 
 
 @router.post("/invoices/{invoice_number:path}/void")

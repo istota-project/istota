@@ -19,11 +19,12 @@ _LEDGER_ID = re.compile(r"[a-f0-9]{32}\Z")
 
 def write(conn, user_id, match, *, client=""):
     from istota.confirmations import flatten
+    from istota.money.core.invoicing import format_money
     from istota.notifications.resolvers.task_alert import flatten_body
     from istota.notifications.store import write_notification
 
     review = match["status"] == "review"
-    amount = f"${match['amount']:,.2f}"
+    amount = format_money(match["amount"], match.get("currency") or "USD")
     if review:
         title = f"Payment needs an invoice: {amount} on {match['txn_date']}"
         body = f"Credit from {match['payee']}. {len(match['candidates'])} candidate invoices need review."
@@ -159,10 +160,15 @@ class InvoiceMatchResolver:
             id="dismiss", label="Not an invoice payment", kind="default", method="POST",
             endpoint=f"/money/invoices/review/{ident}/dismiss",
         ))
+        from istota.money.core.invoicing import format_money
+
         body = (f"Credit from {match['payee']}. {len(candidates)} candidate invoices: "
-                + "; ".join(f"{i.number} ({i.client}, ${i.total:,.2f})" for i in candidates))
+                + "; ".join(f"{i.number} ({i.client}, {format_money(i.total, i.currency)})"
+                            for i in candidates))
+        # A candidate is only ever in the credit's own currency.
+        amount = format_money(match["amount"], candidates[0].currency)
         return NotificationView(
-            title=flatten(f"Payment needs an invoice: ${match['amount']:,.2f} on {match['txn_date']}"),
+            title=flatten(f"Payment needs an invoice: {amount} on {match['txn_date']}"),
             body=flatten_body(body), severity=row.severity, actions=tuple(actions),
             status_note="This review stays open until decided or dismissed.",
         )

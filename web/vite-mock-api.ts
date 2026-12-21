@@ -13235,6 +13235,35 @@ const handlers: MockHandler[] = [
         currency: 'USD',
         invoice_language: 'pl-en',
       }),
+      // Fabricated, checksum-valid NIP.
+      newClient({
+        key: 'krak',
+        name: 'Krakowska Pracownia sp. z o.o.',
+        entity: 'jdg',
+        country: 'PL',
+        tax_id: '1234563218',
+        currency: 'PLN',
+        invoice_language: 'pl',
+      }),
+      // An EU business with no VAT number: the generate preview refuses it.
+      newClient({
+        key: 'beta',
+        name: 'Beta Werkstatt GmbH',
+        entity: 'jdg',
+        country: 'DE',
+        currency: 'EUR',
+      }),
+      newClient({
+        key: 'zermatt',
+        name: 'Zermatt Labs AG',
+        email: 'kreditoren@zermatt.example',
+        address: 'Bahnhofstrasse 5, 3920 Zermatt',
+        entity: 'jdg',
+        country: 'CH',
+        tax_id: 'CHE-987.654.321',
+        currency: 'CHF',
+        invoice_language: 'en',
+      }),
     ];
 
     const defaults = {
@@ -13319,6 +13348,16 @@ const handlers: MockHandler[] = [
         account: 'Expenses:Food',
         position: '-6.75 USD',
       },
+      {
+        id: 'mock-7',
+        tags: ['business'],
+        date: '2026-05-18',
+        flag: '*',
+        payee: 'Zermatt Labs AG',
+        narration: 'Invoice FV/4/2026',
+        account: 'Income:Consulting',
+        position: '2400.00 CHF',
+      },
     ];
 
     interface Invoice {
@@ -13327,8 +13366,19 @@ const handlers: MockHandler[] = [
       client_key: string;
       date: string;
       total: number;
+      /** What it was issued in, as `invoices.currency` stores it. */
+      currency: string;
       status: 'outstanding' | 'paid' | 'voided';
       paid_date?: string;
+      payment?: {
+        ledger_txn_id: string;
+        date: string;
+        payee: string;
+        amount: number;
+        account: string;
+        ledger: string;
+        decided_by: string;
+      } | null;
       voided_at: string | null;
       void_reason: string;
       replaced_by: string[];
@@ -13336,14 +13386,58 @@ const handlers: MockHandler[] = [
       has_pdf: boolean;
     }
     const unvoided = { voided_at: null, void_reason: '', replaced_by: [], has_pdf: true };
+    // Each invoice in its own currency: USD and EUR from the main entity,
+    // USD and CHF from the Polish one, outstanding and paid, so the page's
+    // amounts and its per-currency outstanding total are all reachable.
     const invoices: Invoice[] = [
+      {
+        invoice_number: 'INV-000043',
+        client: 'Initech',
+        client_key: 'initech',
+        date: '2026-05-31',
+        total: 1250,
+        currency: 'EUR',
+        status: 'outstanding',
+        ...unvoided,
+      },
+      {
+        invoice_number: 'FV/4/2026',
+        client: 'Zermatt Labs AG',
+        client_key: 'zermatt',
+        date: '2026-05-12',
+        total: 2400,
+        currency: 'CHF',
+        status: 'outstanding',
+        ...unvoided,
+      },
       {
         invoice_number: 'INV-000042',
         client: 'Globex',
         client_key: 'globex',
         date: '2026-05-15',
         total: 4500,
+        currency: 'USD',
         status: 'outstanding',
+        ...unvoided,
+      },
+      {
+        invoice_number: 'FV/3/2026',
+        client: 'Zermatt Labs AG',
+        client_key: 'zermatt',
+        date: '2026-04-30',
+        total: 1850.5,
+        currency: 'CHF',
+        status: 'paid',
+        paid_date: '2026-05-08',
+        payment: {
+          ledger_txn_id: 'mock-chf-credit-1',
+          date: '2026-05-08',
+          payee: 'Zermatt Labs AG',
+          amount: 1850.5,
+          account: 'Assets:Bank:CHF',
+          ledger: 'business',
+          decided_by: 'user',
+        },
         ...unvoided,
       },
       {
@@ -13352,6 +13446,7 @@ const handlers: MockHandler[] = [
         client_key: 'initech',
         date: '2026-04-30',
         total: 1800,
+        currency: 'USD',
         status: 'paid',
         paid_date: '2026-05-10',
         ...unvoided,
@@ -13362,7 +13457,19 @@ const handlers: MockHandler[] = [
         client_key: 'globex',
         date: '2026-04-15',
         total: 3200,
+        currency: 'USD',
         status: 'outstanding',
+        ...unvoided,
+      },
+      {
+        invoice_number: 'FV/1/2026',
+        client: 'Alpine Research Foundation',
+        client_key: 'alpine',
+        date: '2026-01-31',
+        total: 5000,
+        currency: 'USD',
+        status: 'paid',
+        paid_date: '2026-02-14',
         ...unvoided,
       },
       {
@@ -13371,6 +13478,7 @@ const handlers: MockHandler[] = [
         client_key: 'hooli',
         date: '2026-03-31',
         total: 950,
+        currency: 'USD',
         status: 'voided',
         voided_at: '2026-04-02T09:30:00Z',
         void_reason: 'Billed two jobs on one invoice',
@@ -13391,6 +13499,46 @@ const handlers: MockHandler[] = [
         amount: number;
       }>
     > = {
+      'INV-000043': [
+        {
+          description: 'Design',
+          detail: 'Packaging study',
+          quantity: 10,
+          rate: 130,
+          discount: 50,
+          amount: 1250,
+        },
+      ],
+      'FV/4/2026': [
+        {
+          description: 'Consulting',
+          detail: 'Data pipeline review',
+          quantity: 16,
+          rate: 150,
+          discount: 0,
+          amount: 2400,
+        },
+      ],
+      'FV/3/2026': [
+        {
+          description: 'Consulting',
+          detail: 'April engagement',
+          quantity: 12.5,
+          rate: 148.04,
+          discount: 0,
+          amount: 1850.5,
+        },
+      ],
+      'FV/1/2026': [
+        {
+          description: 'Consulting',
+          detail: 'January engagement',
+          quantity: 40,
+          rate: 125,
+          discount: 0,
+          amount: 5000,
+        },
+      ],
       'INV-000042': [
         {
           description: 'Consulting',
@@ -13473,6 +13621,97 @@ const handlers: MockHandler[] = [
     const findService = (key: string) => services.find((s) => s.key === key);
     const findClient = (key: string) => clientConfigs.find((c) => c.key === key);
 
+    // What a new invoice bills in: the client's currency, else its entity's,
+    // else the default (`invoicing.resolve_currency`).
+    const billingCurrency = (client: ClientCfg | undefined, entityKey?: string) => {
+      const key = entityKey || client?.entity || defaults.default_entity;
+      const entity = entities.find((e) => e.key === key);
+      return client?.currency || entity?.currency || defaults.currency;
+    };
+
+    // Ledger credits into the invoicing bank accounts: one CHF credit the sync
+    // could not place between two CHF invoices (a payment review), and one USD
+    // credit that fits Globex's open invoice.
+    interface MockCredit {
+      ledger_txn_id: string;
+      date: string;
+      amount: number;
+      currency: string;
+      payee: string;
+      review: boolean;
+      paid: boolean;
+    }
+    const credits: MockCredit[] = [
+      {
+        ledger_txn_id: 'mock-chf-credit-2',
+        date: '2026-05-20',
+        amount: 2400,
+        currency: 'CHF',
+        payee: 'Zermatt Labs AG',
+        review: true,
+        paid: false,
+      },
+      {
+        ledger_txn_id: 'mock-usd-credit-1',
+        date: '2026-05-22',
+        amount: 4500,
+        currency: 'USD',
+        payee: 'Globex Corp',
+        review: false,
+        paid: false,
+      },
+    ];
+    const bankFor = (currency: string) =>
+      currency === 'USD' ? 'Assets:Checking' : `Assets:Bank:${currency}`;
+    const creditSummary = (c: MockCredit) => ({
+      ledger_txn_id: c.ledger_txn_id,
+      date: c.date,
+      amount: c.amount,
+      currency: c.currency,
+      payee: c.payee,
+      account: bankFor(c.currency),
+      ledger: 'business',
+    });
+    const payInvoice = (inv: Invoice, credit: MockCredit, decidedBy: string) => {
+      credit.paid = true;
+      inv.status = 'paid';
+      inv.paid_date = credit.date;
+      inv.payment = {
+        ledger_txn_id: credit.ledger_txn_id,
+        date: credit.date,
+        payee: credit.payee,
+        amount: credit.amount,
+        account: bankFor(credit.currency),
+        ledger: 'business',
+        decided_by: decidedBy,
+      };
+    };
+    // A review lists the open invoices in the credit's currency, as
+    // `invoice_review.list_reviews` does from the stored candidates.
+    const paymentReviews = () =>
+      credits
+        .filter((c) => c.review)
+        .map((c) => {
+          const candidates = invoices.filter(
+            (i) => i.status === 'outstanding' && i.currency === c.currency,
+          );
+          return {
+            ledger_txn_id: c.ledger_txn_id,
+            txn_date: c.date,
+            amount: c.amount,
+            payee: c.payee,
+            account: bankFor(c.currency),
+            currency: c.currency,
+            candidate_details: candidates.map((i) => ({
+              invoice_number: i.invoice_number,
+              client: i.client,
+              total: i.total,
+              currency: i.currency,
+            })),
+          };
+        })
+        .filter((r) => r.candidate_details.length > 0);
+
     const work: Work[] = [
       {
         uid: 'work-1',
@@ -13552,8 +13791,34 @@ const handlers: MockHandler[] = [
         invoice: 'INV-000041',
         paid_date: '2026-05-10',
       },
+      {
+        uid: 'work-7',
+        date: today(),
+        client: 'krak',
+        service: 'consulting',
+        qty: 40,
+        amount: null,
+        discount: 0,
+        description: 'Data pipeline audit',
+        entity: 'jdg',
+        invoice: '',
+        paid_date: null,
+      },
+      {
+        uid: 'work-8',
+        date: today(),
+        client: 'beta',
+        service: 'consulting',
+        qty: 8,
+        amount: null,
+        discount: 0,
+        description: 'Workshop',
+        entity: 'jdg',
+        invoice: '',
+        paid_date: null,
+      },
     ];
-    let nextWorkUid = 7;
+    let nextWorkUid = 9;
 
     function workAmount(w: Work): number | null {
       const svc = findService(w.service);
@@ -14048,7 +14313,9 @@ const handlers: MockHandler[] = [
       const nextInvoiceNumber = () => {
         const highest = Math.max(
           0,
-          ...invoices.map((i) => Number(i.invoice_number.replace('INV-', ''))),
+          ...invoices
+            .filter((i) => i.invoice_number.startsWith('INV-'))
+            .map((i) => Number(i.invoice_number.replace('INV-', ''))),
         );
         return `INV-${String(highest + 1).padStart(6, '0')}`;
       };
@@ -14099,9 +14366,22 @@ const handlers: MockHandler[] = [
           const key = w.separate ? `${w.client}:${w.uid}` : `${w.client}:${w.service}`;
           groups.set(key, [...(groups.get(key) ?? []), w]);
         }
+        const refused: { client_key: string; client: string; error: string; detail: string }[] = [];
+        for (const [key, entries] of [...groups.entries()]) {
+          const client = findClient(entries[0].client);
+          const entity = entities.find((e) => e.key === (client?.entity || 'main'));
+          const refusal = client && entity ? mockTaxRefusal(entity, client) : null;
+          if (!refusal) continue;
+          groups.delete(key);
+          if (!refused.some((r) => r.client_key === entries[0].client)) {
+            refused.push({ client_key: entries[0].client, client: client!.name, ...refusal });
+          }
+        }
+        let exemptPending = 0;
         let number = Number(nextInvoiceNumber().replace('INV-', ''));
         const generated = [...groups.values()].map((entries) => {
           const client = findClient(entries[0].client);
+          const entity = entities.find((e) => e.key === (client?.entity || 'main'));
           const total = entries.reduce((s, w) => s + (workAmount(w) ?? 0), 0);
           const invoice_number = `INV-${String(number++).padStart(6, '0')}`;
           return {
@@ -14111,9 +14391,22 @@ const handlers: MockHandler[] = [
             group: entries[0].service,
             items: entries.length,
             total: Math.round(total * 100) / 100,
+            currency: billingCurrency(client),
             terms: '30',
             entry_uids: entries.map((w) => w.uid),
             entry_descriptions: entries.map((w) => w.description),
+            ...(entity?.jurisdiction === 'PL' &&
+            entity.vat_status === 'exempt_subjective' &&
+            client?.country === 'PL' &&
+            client.currency === 'PLN'
+              ? {
+                  exempt_limit: mockExemptLimit(
+                    entity,
+                    new Date().getFullYear(),
+                    (exemptPending += total),
+                  ),
+                }
+              : {}),
           };
         });
         if (!body.dry_run) {
@@ -14125,10 +14418,22 @@ const handlers: MockHandler[] = [
               client_key: g.client_key,
               date: today(),
               total: g.total,
+              currency: g.currency,
               status: 'outstanding',
               ...unvoided,
             });
           }
+        }
+        // Issuing refuses a client after issuing the rest, as generation does.
+        if (refused.length && !body.dry_run) {
+          return {
+            __status: 422,
+            status: 'error',
+            error: refused[0].error,
+            detail: refused.map((r) => `${r.client}: ${r.detail}`).join('; '),
+            refused,
+            invoices: generated,
+          };
         }
         return {
           status: 'ok',
@@ -14136,6 +14441,7 @@ const handlers: MockHandler[] = [
           invoice_count: generated.length,
           total: generated.reduce((s, g) => s + g.total, 0),
           invoices: generated,
+          ...(body.dry_run ? { refused } : {}),
           notifications: 'none',
         };
       }
@@ -14241,11 +14547,114 @@ const handlers: MockHandler[] = [
           client_key: client.key,
           date: today(),
           total: Math.round(total * 100) / 100,
+          currency: billingCurrency(client, entityKey),
           status: 'outstanding',
           ...unvoided,
         };
         invoices.unshift(inv);
         return { status: 'ok', invoice: inv };
+      }
+
+      // --- Payment reviews and links (ISSUE-1285), each in its invoice's currency ---
+      const reviewAction = path.match(/^\/invoices\/review\/([^/]+)\/(settle|dismiss)$/);
+      if (reviewAction && method === 'POST') {
+        const id = decodeURIComponent(reviewAction[1]);
+        const credit = credits.find((c) => c.ledger_txn_id === id && c.review);
+        if (!credit) {
+          return {
+            __status: 400,
+            status: 'error',
+            error: 'Payment review not found or already decided',
+          };
+        }
+        credit.review = false;
+        if (reviewAction[2] === 'settle') {
+          const inv = invoices.find((i) => i.invoice_number === body?.invoice_number);
+          if (!inv) return { __status: 400, status: 'error', error: 'Invoice is not a candidate' };
+          payInvoice(inv, credit, 'user');
+        }
+        return { status: 'ok', ledger_txn_id: id };
+      }
+
+      const candidatesMatch = path.match(/^\/invoices\/([^/]+)\/payment-candidates$/);
+      if (candidatesMatch && method === 'GET') {
+        const inv = invoices.find(
+          (i) => i.invoice_number === decodeURIComponent(candidatesMatch[1]),
+        );
+        if (!inv) return { __status: 404, status: 'error', error: 'invoice not found' };
+        return {
+          status: 'ok',
+          invoice_number: inv.invoice_number,
+          total: inv.total,
+          currency: inv.currency,
+          bank_account: bankFor(inv.currency),
+          ledger: 'business',
+          candidates: credits
+            .filter((c) => !c.paid && c.currency === inv.currency && c.date >= inv.date)
+            .map((c) => ({
+              ...creditSummary(c),
+              fits: Math.abs(c.amount - inv.total) < 0.005,
+              in_review: c.review,
+              may_have_paid: null,
+            })),
+        };
+      }
+
+      const linkMatch = path.match(/^\/invoices\/([^/]+)\/match$/);
+      if (linkMatch && method === 'POST') {
+        const inv = invoices.find((i) => i.invoice_number === decodeURIComponent(linkMatch[1]));
+        const credit = credits.find((c) => c.ledger_txn_id === body?.ledger_txn_id);
+        if (!inv || !credit) return { __status: 404, status: 'error', error: 'not found' };
+        if (credit.currency !== inv.currency) {
+          return {
+            __status: 409,
+            status: 'error',
+            error: `The credit is in ${credit.currency} and ${inv.invoice_number} is in ${inv.currency}`,
+          };
+        }
+        credit.review = false;
+        payInvoice(inv, credit, 'user');
+        return { status: 'ok', invoice_number: inv.invoice_number };
+      }
+
+      const txnCandidates = path.match(/^\/transactions\/([^/]+)\/invoice-candidates$/);
+      if (txnCandidates && method === 'GET') {
+        const id = decodeURIComponent(txnCandidates[1]);
+        const txn = transactions.find((t) => t.id === id);
+        if (!txn) return { __status: 404, status: 'error', error: 'Not a credit' };
+        let credit = credits.find((c) => c.ledger_txn_id === id);
+        if (!credit) {
+          const [amount, currency] = txn.position.split(' ');
+          credit = {
+            ledger_txn_id: id,
+            date: txn.date,
+            amount: Number(amount),
+            currency,
+            payee: txn.payee,
+            review: false,
+            paid: false,
+          };
+          credits.push(credit);
+        }
+        const paid = invoices.find((i) => i.payment?.ledger_txn_id === id);
+        const found = credit;
+        return {
+          status: 'ok',
+          credit: creditSummary(found),
+          paid_invoice: paid?.invoice_number ?? null,
+          invoices: paid
+            ? []
+            : invoices
+                .filter((i) => i.status === 'outstanding' && i.currency === found.currency)
+                .map((i) => ({
+                  invoice_number: i.invoice_number,
+                  client: i.client,
+                  date: i.date,
+                  total: i.total,
+                  currency: i.currency,
+                  fits: Math.abs(found.amount - i.total) < 0.005,
+                })),
+        };
       }
 
       // --- Invoice action routes (must precede the broad /invoices match) ---
@@ -14343,14 +14752,17 @@ const handlers: MockHandler[] = [
           invoice_count: list.length,
           outstanding_count: outstanding.length,
           invoices: list,
+          payment_reviews: paymentReviews(),
         };
       }
 
       if (path === '/invoice-details' && method === 'GET') {
         const number = q.get('invoice_number') || '';
+        const inv = invoices.find((i) => i.invoice_number === number);
         return {
           status: 'ok',
           invoice_number: number,
+          currency: inv?.currency ?? defaults.currency,
           items: invoiceItems[number] || [],
           lines_at_current_rates: false,
         };
@@ -23986,20 +24398,6 @@ function mockRevenueRegister(
   }
   const order = ['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3', '?'];
   const total = Object.values(byRate).reduce((s, v) => s + v, 0);
-
-  // Pro rata by days in the year business started, as core/vat.py does.
-  const full = 240000;
-  const day = 86400000;
-  const yearStart = Date.UTC(year, 0, 1);
-  const nextYear = Date.UTC(year + 1, 0, 1);
-  const start = entity.business_start
-    ? Date.parse(`${entity.business_start}T00:00:00Z`)
-    : Number.NaN;
-  const prorated = start > yearStart && start < nextYear;
-  const limit = prorated
-    ? Math.round(((full * ((nextYear - start) / day)) / ((nextYear - yearStart) / day)) * 100) / 100
-    : full;
-  const used = Math.round(limit * 0.804 * 100) / 100;
   return {
     entity: entity.key,
     entity_name: entity.name,
@@ -24013,23 +24411,112 @@ function mockRevenueRegister(
       total: total.toFixed(2),
       unconverted: 0,
     },
-    exempt_limit: {
-      entity: entity.key,
-      year,
-      limit: limit.toFixed(2),
-      full_limit: String(full),
-      prorated,
-      used: used.toFixed(2),
-      pending: '0.00',
-      total: used.toFixed(2),
-      percent: ((used / limit) * 100).toFixed(1),
-      level: 'warning',
-      limit_year: Math.min(year, 2027),
-      fallback: year > 2027,
-      source: 'art. 113 ust. 1, Act of 24 June 2025',
-      checked: '2026-12-21',
-    },
+    exempt_limit: mockExemptLimit(entity, year, 0),
   };
+}
+
+// The VAT exemption limit with 80.4% used, pro rata by days in the year
+// business started as core/vat.py does, plus what a preview is about to issue.
+function mockExemptLimit(
+  entity: { key: string; business_start?: string },
+  year: number,
+  pending: number,
+) {
+  const full = 240000;
+  const day = 86400000;
+  const yearStart = Date.UTC(year, 0, 1);
+  const nextYear = Date.UTC(year + 1, 0, 1);
+  const start = entity.business_start
+    ? Date.parse(`${entity.business_start}T00:00:00Z`)
+    : Number.NaN;
+  const prorated = start > yearStart && start < nextYear;
+  const limit = prorated
+    ? Math.round(((full * ((nextYear - start) / day)) / ((nextYear - yearStart) / day)) * 100) / 100
+    : full;
+  const used = Math.round(limit * 0.804 * 100) / 100;
+  const total = used + pending;
+  const share = total / limit;
+  return {
+    entity: entity.key,
+    year,
+    limit: limit.toFixed(2),
+    full_limit: String(full),
+    prorated,
+    used: used.toFixed(2),
+    pending: pending.toFixed(2),
+    total: total.toFixed(2),
+    percent: (share * 100).toFixed(1),
+    level: total > limit ? 'over' : share >= 0.8 ? 'warning' : 'ok',
+    limit_year: Math.min(year, 2027),
+    fallback: year > 2027,
+    source: 'art. 113 ust. 1, Act of 24 June 2025',
+    checked: '2026-12-21',
+  };
+}
+
+const EU_MEMBER_STATES = new Set(
+  'AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '),
+);
+
+// The refusals of core/vat.py's determine_treatment and build_tax_snapshot
+// that a client's own config decides, with the server's wording.
+function mockTaxRefusal(
+  entity: { jurisdiction?: string; tax_id?: string; vat_id?: string; vat_status?: string },
+  client: {
+    country?: string;
+    tax_id?: string;
+    vat_id?: string;
+    is_business?: boolean;
+    vat_treatment?: string;
+  },
+): { error: string; detail: string } | null {
+  if (entity.jurisdiction !== 'PL') return null;
+  if (!entity.tax_id) {
+    return {
+      error: 'seller_tax_id_missing',
+      detail: "Set this entity's NIP: an invoice must carry the seller's tax number",
+    };
+  }
+  if (client.vat_treatment) return null;
+  if (client.country === 'PL') {
+    if (client.is_business && !client.tax_id) {
+      return {
+        error: 'buyer_tax_id_missing',
+        detail: "Set this client's NIP: an invoice to a Polish business must carry it",
+      };
+    }
+    return null;
+  }
+  if (!client.country) {
+    return {
+      error: 'buyer_country_missing',
+      detail: "Set this client's country; the VAT treatment depends on where the buyer is",
+    };
+  }
+  if (!client.is_business) {
+    return {
+      error: 'consumer_abroad',
+      detail:
+        'Set a VAT treatment on this client; consumer services abroad are not determined automatically',
+    };
+  }
+  if (EU_MEMBER_STATES.has(client.country)) {
+    if (!entity.vat_id) {
+      return {
+        error: 'seller_vat_id_missing',
+        detail:
+          "Set this entity's VAT-UE number: services to a business in another EU country need VAT-UE registration (art. 97 ust. 3 ustawy o VAT)",
+      };
+    }
+    if (!client.vat_id) {
+      return {
+        error: 'buyer_vat_id_missing',
+        detail:
+          "Set this client's VAT number: a reverse-charge invoice to a business in another EU country must carry it",
+      };
+    }
+  }
+  return null;
 }
 
 function mockRevenueRegisterCsv(rows: ReturnType<typeof mockRevenueRegister>['rows']): string {

@@ -369,8 +369,9 @@ class TestInvoicePaymentMatches:
         assert data["payment_reviews"][0]["ledger_txn_id"] == "5" * 32
         assert len(data["payment_reviews"]) == 1
         assert data["payment_reviews"][0]["candidate_details"] == [
-            {"invoice_number": "INV-000001", "client": "acme", "total": 1200},
+            {"invoice_number": "INV-000001", "client": "acme", "total": 1200, "currency": "USD"},
         ]
+        assert data["payment_reviews"][0]["currency"] == "USD"
         invoices = {row["invoice_number"]: row for row in data["invoices"]}
         assert invoices["INV-000002"]["paid_by_sync_date"] == "2026-04-15"
         for number in ["INV-000001", "INV-000003", "INV-000004"]:
@@ -592,6 +593,7 @@ class TestGenerateRoute:
         assert invoice["entry_uids"] == [first.uid, second.uid]
         assert invoice["entry_descriptions"] == ["first", "second"]
         assert "file" not in invoice
+        assert data["refused"] == []
         assert fake_pdf == []
         assert _invoices_in_db(tmp_path) == []
         assert not _entry(tmp_path, "first").invoice
@@ -1223,6 +1225,29 @@ class TestTaxRefusalRoutes:
         assert fake_pdf == []
         assert _invoices_in_db(tmp_path) == []
 
+    def test_the_preview_reports_the_refusal_beside_its_client(
+        self, make_client, tmp_path, fake_pdf,
+    ):
+        _add(tmp_path, "first")
+        client = self._client(make_client, tmp_path)
+
+        resp = client.post("/api/money/invoices/generate", json={"dry_run": True})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["invoices"] == []
+        assert body["invoice_count"] == 0
+        [refusal] = body["refused"]
+        assert refusal["client_key"] == "acme"
+        assert refusal["error"] == "seller_vat_id_missing"
+        assert "VAT-UE" in refusal["detail"]
+        assert fake_pdf == []
+        assert _invoices_in_db(tmp_path) == []
+        # Issuing still refuses exactly as before.
+        assert client.post(
+            "/api/money/invoices/generate", json={"dry_run": False},
+        ).status_code == 422
+
     def test_create(self, make_client, tmp_path, fake_pdf):
         resp = self._client(make_client, tmp_path).post("/api/money/invoices", json={
             "client": "acme", "items": [{"description": "x", "amount": 1}],
@@ -1395,3 +1420,87 @@ class TestRevenueRegisterRoute:
         assert resp.status_code == 422
         assert resp.json()["error"] == "exempt_limit_exceeded"
         assert len(_invoices_in_db(tmp_path)) == 2
+
+
+class TestInvoiceCurrency:
+    """Each invoice's own currency rides its row and its details, through
+    ``invoicing.record_currency`` (the stored one, or a legacy row's entity's)."""
+
+    def _config(self, data_dir: Path) -> Path:
+        cfg = data_dir / "invoicing.toml"
+        cfg.write_text(
+            'accounting_path = "."\nnext_invoice_number = 1\ninvoice_output = "invoices"\n'
+            'currency = "USD"\ndefault_entity = "us"\n\n'
+            '[companies.us]\nname = "US Co"\n\n'
+            '[companies.eu]\nname = "EU Co"\ncurrency = "EUR"\n\n'
+            '[clients.acme]\nname = "Acme Corp"\nterms = 30\nentity = "eu"\n\n'
+            '[services.dev]\ndisplay_name = "Dev"\nrate = 150\n'
+        )
+        return cfg
+
+    def _issue(self, data_dir: Path, number: str, *, currency: str, entity: str) -> None:
+        from istota.money.work import create_invoice, load_work_entries, write_transaction
+
+        add_work_entry(data_dir, "2026-03-01", "acme", "dev", qty=1, description=number)
+        uid = next(e.uid for e in load_work_entries(data_dir) if e.description == number)
+        with write_transaction(data_dir) as conn:
+            create_invoice(
+                conn, number=number, client="acme", entity=entity, group_name="",
+                issue_date=date(2026, 3, 2), total=900.0, entry_uids=[uid], pdf_path="",
+                currency=currency,
+            )
+
+    def _rows(self, client) -> dict[str, dict]:
+        return {r["invoice_number"]: r for r in client.get("/api/money/invoices").json()["invoices"]}
+
+    def _details(self, client, number: str) -> dict:
+        return client.get("/api/money/invoice-details", params={"invoice_number": number}).json()
+
+    def test_the_stored_currency_wins_over_the_entity(self, make_client, tmp_path):
+        self._issue(tmp_path, "INV-000001", currency="CHF", entity="eu")
+        client = make_client(self._config(tmp_path))
+
+        assert self._rows(client)["INV-000001"]["currency"] == "CHF"
+        assert self._details(client, "INV-000001")["currency"] == "CHF"
+
+    def test_a_legacy_row_takes_its_stored_entity_currency(self, make_client, tmp_path):
+        self._issue(tmp_path, "INV-000001", currency="", entity="us")
+        self._issue(tmp_path, "INV-000002", currency="", entity="eu")
+        client = make_client(self._config(tmp_path))
+
+        rows = self._rows(client)
+        assert rows["INV-000001"]["currency"] == "USD"
+        assert rows["INV-000002"]["currency"] == "EUR"
+
+    def test_a_legacy_row_with_no_entity_resolves_from_its_work(self, make_client, tmp_path):
+        # No stored entity: the entity is the first entry's, here the client's
+        # `eu`, not the default `us` an empty entry list would give.
+        self._issue(tmp_path, "INV-000001", currency="", entity="")
+        client = make_client(self._config(tmp_path))
+
+        assert self._rows(client)["INV-000001"]["currency"] == "EUR"
+        assert self._details(client, "INV-000001")["currency"] == "EUR"
+
+    def test_a_generated_invoice_carries_its_client_currency(
+        self, make_client, tmp_path, fake_pdf,
+    ):
+        cfg = self._config(tmp_path)
+        cfg.write_text(cfg.read_text().replace('entity = "eu"\n', 'entity = "eu"\ncurrency = "CHF"\n'))
+        client = make_client(cfg)
+        add_work_entry(tmp_path, "2026-03-01", "acme", "dev", qty=2)
+
+        preview = client.post("/api/money/invoices/generate", json={"dry_run": True}).json()
+        issued = client.post("/api/money/invoices/generate", json={"dry_run": False}).json()
+
+        assert [i["currency"] for i in preview["invoices"]] == ["CHF"]
+        assert [i["currency"] for i in issued["invoices"]] == ["CHF"]
+        assert self._rows(client)[issued["invoices"][0]["invoice_number"]]["currency"] == "CHF"
+
+    def test_a_voided_row_keeps_its_currency(self, make_client, tmp_path, fake_pdf):
+        self._issue(tmp_path, "INV-000001", currency="CHF", entity="eu")
+        client = make_client(self._config(tmp_path))
+
+        resp = client.post("/api/money/invoices/INV-000001/void", json={})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["invoice"]["currency"] == "CHF"

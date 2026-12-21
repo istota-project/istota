@@ -8,7 +8,7 @@
     type VoidInvoiceResponse,
   } from '$lib/money/api';
   import { Field, FormModal, Input, Checkbox } from '@minot/ui';
-  import { formatDecimal as formatAmount } from '$lib/format';
+  import { formatMoney } from '$lib/money/currency';
 
   interface Props {
     invoiceNumber: string;
@@ -32,12 +32,14 @@
   let needsForce = $state(untrack(() => paid));
 
   let lines: InvoiceDetailItem[] = $state([]);
+  let currency = $state('');
   let linesState: 'loading' | 'ready' | 'failed' = $state('loading');
 
   onMount(() => {
     getInvoiceDetails(number)
       .then((resp) => {
         lines = resp.items;
+        currency = resp.currency;
         linesState = 'ready';
       })
       .catch(() => {
@@ -98,7 +100,7 @@
         {#each lines as line, i (i)}
           <li>
             <span>{line.description}{line.detail ? ` — ${line.detail}` : ''}</span>
-            <span class="amount">${formatAmount(line.amount)}</span>
+            <span class="amount">{formatMoney(line.amount, currency)}</span>
           </li>
         {/each}
       </ul>

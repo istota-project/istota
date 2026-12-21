@@ -135,6 +135,7 @@ def test_link_refuses_a_partial_payment_and_a_credit_that_paid_another_invoice(w
 
     error = call("invoice", "match", "INV-000001", by_amount[999.0]["ledger_txn_id"], ok=False)
     assert "Partial payments" in error["error"]
+    assert error["error"].startswith("The credit is $999.00 and INV-000001 is $1,200.00.")
     assert _paid_date(ctx, "INV-000001") is None
     assert _matches(ctx) == []
 
@@ -177,10 +178,16 @@ def test_web_link_from_either_side_and_the_link_shows_on_both(world):
     sync(helper._credit(1200), match=False)
     web = _client(ctx)
 
-    candidates = web.get("/money/invoices/INV-000001/payment-candidates").json()["candidates"]
+    answer = web.get("/money/invoices/INV-000001/payment-candidates").json()
+    candidates = answer["candidates"]
     ident = candidates[0]["ledger_txn_id"]
+    # The invoice's currency, and each credit's own, for the page to format.
+    assert answer["currency"] == "USD"
+    assert [c["currency"] for c in candidates] == ["USD"]
     from_txn = web.get(f"/money/transactions/{ident}/invoice-candidates").json()
     assert [i["invoice_number"] for i in from_txn["invoices"]] == ["INV-000001"]
+    assert [i["currency"] for i in from_txn["invoices"]] == ["USD"]
+    assert from_txn["credit"]["currency"] == "USD"
     assert from_txn["paid_invoice"] is None
 
     linked = web.post("/money/invoices/INV-000001/match", json={"ledger_txn_id": ident})

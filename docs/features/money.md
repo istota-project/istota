@@ -34,7 +34,7 @@ Subaccounts move with it. `--dry-run` reports how many places in the ledger and 
 
 Settings that belong to one ledger (its import accounts, route, Monarch profiles, bookings) change only for the ledger named. Some settings apply to every ledger: a category's default account, a rule that books to an account in any ledger, the Monarch sync's default accounts, and invoicing. If one of those names the old account while another ledger's files still use it, the rename is refused, because changing the setting would move that ledger too. Add `--all-ledgers` to rename every ledger that uses the account in the same change. A merge that keeps both accounts in use also keeps the merged account open: its `close` stays only when both accounts were closed. Tax account patterns are listed when the new name would no longer match them and the renamed ledger is the one used for tax calculations, and are left for you to edit.
 
-Ledgers are read outside the sandbox, by the web process, the skill CLI and the scheduler, while a task can write the ledger folder. So a ledger may not run code. Money refuses, saying why, a ledger that names a plugin other than beancount's own (`beancount.plugins.*`), sets `insert_pythonpath` or `documents`, passes a non-literal config to `check_average_cost`, `check_commodity` or `commodity_attr`, or includes a file outside the ledger's folder. No pickle cache is read or written. `money query` accepts only `SELECT`, `BALANCES`, `JOURNAL` and `PRINT` statements.
+Ledgers are read outside the sandbox, by the web process, the skill CLI and the scheduler, while a task can write the ledger folder. So a ledger may not run code. Money refuses, saying why, a ledger that names a plugin other than beancount's own (`beancount.plugins.*`), sets `insert_pythonpath` or `documents`, passes a non-literal config to `check_average_cost`, `check_commodity`, `commodity_attr` or `pedantic` (which runs `check_commodity` with its config), or includes a file outside the ledger's folder. No pickle cache is read or written. `money query` accepts only `SELECT`, `BALANCES`, `JOURNAL` and `PRINT` statements.
 
 ## Currencies
 
@@ -333,6 +333,20 @@ An entity can declare a **Tax jurisdiction**. `PL` is the only one implemented; 
 - on each client: country, tax ID, VAT number, whether it is a business, the currency it is billed in, an optional VAT treatment that overrides the automatic one, and the invoice language (`en`, `pl` or `pl-en`);
 - on each service: the unit, PKWiU code, ryczałt rate and the domestic VAT rate.
 
+A line typed on a manual invoice (**New manual invoice**, or `invoice create --item`) has no service to take these from, so it can state its own unit, PKWiU code and ryczałt rate: in the dialog's line fields, or after the amount as `--item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5'`. Each is optional and checked as a service's is.
+
+The operator CLI sets the same fields, each checked as the form checks it; an empty value clears one:
+
+```bash
+istota money company update -u USER --key jdg --jurisdiction PL --tax-id 5260000005 \
+  --vat-status exempt_subjective --number-pattern "FV/{seq}/{yyyy}" --business-start 2027-07-01
+  # also --vat-id, --exemption-basis, --bank-iban, --bank-swift, --vat-account
+istota money client update -u USER --key krak --country PL --tax-id 1234563218 --currency PLN \
+  --invoice-language pl-en   # also --vat-id, --is-business/--no-is-business, --vat-treatment
+istota money service update -u USER --key consulting --unit h --pkwiu 62.02.30.0 \
+  --ryczalt-rate 12 --vat-rate 23
+```
+
 The VAT treatment of a sale is decided at issue. A client's own treatment wins. A Polish buyer gets `zw` from an exempt seller and the service's rate from a registered one. A business elsewhere in the EU gets `np_II` with reverse charge, and both VAT numbers must be set. A business outside the EU gets `np_I` with reverse charge (art. 28b). A consumer abroad is refused until the client has a treatment set.
 
 At issue the invoice's tax content is frozen into the invoice as a snapshot and never recomputed: both tax IDs, the sale date or period, each line's unit, PKWiU, ryczałt rate and rate code, the totals by rate, the annotations, and for an invoice not in PLN the NBP rate. The sale is the calendar month or months the work falls in (with `--period`, through the end of that month), capped at the issue date, or one day when all the work is on one day. The rate is the NBP table of the last working day before the earlier of the issue date and the end of the sale (art. 31a), so July's work invoiced on 31 July takes the 30 July table. If no rate can be had, the invoice is not issued.
@@ -341,7 +355,7 @@ At issue the invoice's tax content is frozen into the invoice as a snapshot and 
 
 The PDF prints from the snapshot: seller and buyer with their tax numbers and countries, the sale date or period, the lines, a totals table by rate, the annotations ("Odwrotne obciążenie / Reverse charge", the exemption basis, or "not subject to Polish VAT, place of supply outside Poland (Art. 28b)"), and "Kurs NBP {table} z {date}: 1 USD = 4.1458 PLN" for a foreign-currency invoice. Labels follow the client's invoice language, from a fixed set of legal wording that no model translates, and amounts are formatted for it (`5 000,00 zł` on a Polish invoice).
 
-An invoice that cannot be issued as it stands is refused with a reason: a missing NIP or VAT number, a consumer abroad without a treatment, work dated after the issue date (advance invoices are not supported), no NBP rate, VAT asked of an entity not registered for it, or the exemption limit (below). Generation skips a refused client and issues the others; the CLI exits 1 naming the reason, the web answers with it, and the scheduled run puts it in its failure notice. Nothing in this talks to KSeF yet.
+An invoice that cannot be issued as it stands is refused with a reason: a missing NIP or VAT number, a consumer abroad without a treatment, work dated after the issue date (advance invoices are not supported), no NBP rate, VAT asked of an entity not registered for it, or the exemption limit (below). Generation skips a refused client and issues the others; the CLI exits 1 naming the reason, the web answers with it, and the scheduled run puts it in its failure notice. The preview (`invoice generate --dry-run`, and the Generate invoices dialog) runs the same checks and writes nothing: it lists each client issuing would refuse under `refused`, with the reason, beside the invoices that would issue, each at the total it would be stored with. It reads only the NBP rates already stored, so a currency with none stored yet is reported as missing a rate; issuing fetches it, or `istota money fx sync` fetches it first. Nothing in this talks to KSeF yet.
 
 ### Number series
 
