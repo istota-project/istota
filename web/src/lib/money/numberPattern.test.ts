@@ -78,6 +78,14 @@ describe('the mock refuses a number pattern as the store does', () => {
     expect(resp.body.error).toContain("entity 'jdg' already numbers");
   });
 
+  it("refuses a pattern that gives another entity's PDF names", async () => {
+    const resp = await request('PUT', '/config/companies/main', {
+      number_pattern: 'FV_{seq:2}/{yyyy}',
+    });
+    expect(resp.status).toBe(400);
+    expect(resp.body.error).toContain('one PDF file name');
+  });
+
   it("saves an entity's own pattern unchanged, and a new one", async () => {
     const same = await request('PUT', '/config/companies/jdg', {
       name: 'Renamed',

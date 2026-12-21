@@ -615,9 +615,7 @@ def invoice_pdf_filename(number: str, invoice_date: date) -> str:
     if legacy is not None and number == format_invoice_number(legacy):
         stem = f"{legacy:06d}"
     else:
-        # A pattern's literals are [A-Za-z0-9/_.-], so the slash is the one
-        # character a file name cannot hold.
-        stem = number.replace("/", "_")
+        stem = number_series.file_stem(number)
     return f"Invoice-{stem}-{invoice_date.strftime('%m_%d_%Y')}.pdf"
 
 
@@ -851,7 +849,7 @@ def _generate_invoices(
             )
             refused.append({
                 "client_key": client_key, "client": client_config.name,
-                "error": exc.code, "detail": exc.message,
+                "entity": entity_key, "error": exc.code, "detail": exc.message,
             })
             continue
         if dry_run:
@@ -908,7 +906,7 @@ def _generate_invoices(
                 # line index rather than being billed twice.
                 published = False
                 try:
-                    _refuse_taken_pdf_name(pdf_path, user_root, number=number_str)
+                    _refuse_taken_pdf_name(pdf_path, user_root, number=number_str, data_dir=data_dir)
                     generate_invoice_pdf(html, pdf_path, root=accounting_path, user_root=user_root)
                     published = True
                     with write_transaction(data_dir) as conn:
@@ -1059,13 +1057,18 @@ def _exempt_limit_view(
 class InvoicesRefused(vat.InvoiceTaxError):
     """A generation run that refused one or more clients on tax grounds.
 
-    ``refused`` holds one ``{client_key, client, error, detail}`` per client;
-    ``issued`` the summaries of the invoices the run did issue. ``code`` is
+    ``refused`` holds one ``{client_key, client, entity, error, detail}`` per
+    client and entity; ``issued`` the summaries of the invoices the run did issue. ``code`` is
     the first refusal's.
     """
 
     def __init__(self, refused: list[dict], *, issued: list[dict]):
-        message = "; ".join(f"{r['client']}: {r['detail']}" for r in refused)
+        keys = [r["client_key"] for r in refused]
+        message = "; ".join(
+            f"{r['client']} ({r['entity']}): {r['detail']}" if keys.count(r["client_key"]) > 1
+            else f"{r['client']}: {r['detail']}"
+            for r in refused
+        )
         super().__init__(refused[0]["error"], message)
         self.refused = list(refused)
         self.issued = list(issued)
@@ -1124,15 +1127,31 @@ def _issue_lock_path(data_dir: Path) -> Path:
     return db_path_for(data_dir).parent / ".invoice-issue.lock"
 
 
-def _refuse_taken_pdf_name(pdf_path: Path, user_root: Path | None, *, number: str) -> None:
+def _pdf_name_owner(data_dir: Path, pdf_path: Path) -> str | None:
+    """The recorded invoice whose PDF has this name, one at this very path first."""
+    from istota.money.work import _reading
+
+    with _reading(data_dir) as conn:
+        row = conn.execute(
+            "SELECT number FROM invoices WHERE pdf_path = ? OR substr(pdf_path, -length(?)) = ? "
+            "ORDER BY pdf_path = ? DESC, number LIMIT 1",
+            (str(pdf_path), f"/{pdf_path.name}", f"/{pdf_path.name}", str(pdf_path)),
+        ).fetchone()
+    return row[0] if row is not None else None
+
+
+def _refuse_taken_pdf_name(
+    pdf_path: Path, user_root: Path | None, *, number: str, data_dir: Path,
+) -> None:
     """Refuse before rendering when something already holds the PDF's name.
 
     ``generate_invoice_pdf`` refuses the same at publish time; checking first
     skips a render that could not be kept. With ``user_root`` the question is
     asked through the no-follow walk, so it cannot probe another user's folder.
-    Both callers pick ``number`` above every recorded invoice under the issuing
-    lock, so a file there has no record: one an interrupted run left, which
-    stops every retry until somebody moves it (ISSUE-972).
+    Both callers pick an unrecorded ``number`` under the issuing lock, so the
+    file is either another invoice's whose number gives the same name (``FV/7``
+    and ``FV_7``), which must stay, or one an interrupted run left, which stops
+    every retry until somebody moves it (ISSUE-972).
     """
     if user_root is not None:
         from istota.money.invoice_files import name_taken  # noqa: PLC0415
@@ -1141,6 +1160,15 @@ def _refuse_taken_pdf_name(pdf_path: Path, user_root: Path | None, *, number: st
     else:
         taken = os.path.lexists(pdf_path)
     if taken:
+        owner = _pdf_name_owner(data_dir, pdf_path)
+        if owner is not None:
+            raise FileExistsError(
+                errno.EEXIST,
+                f"invoice {owner} already has a PDF with the name {number} would get; leave "
+                "that file where it is and change the entity's number pattern so the two "
+                "PDF names differ",
+                str(pdf_path),
+            )
         raise FileExistsError(
             errno.EEXIST,
             f"an invoice PDF already has this name and no invoice record holds {number}; "
@@ -2321,7 +2349,7 @@ def _issue_manual_invoice(
     )
     published = False
     try:
-        _refuse_taken_pdf_name(pdf_path, user_root, number=number_str)
+        _refuse_taken_pdf_name(pdf_path, user_root, number=number_str, data_dir=data_dir)
         generate_invoice_pdf(html_text, pdf_path, root=accounting_path, user_root=user_root)
         published = True
         with write_transaction(data_dir) as conn:

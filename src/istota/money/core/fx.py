@@ -11,6 +11,8 @@ inverse pair, so a USD ledger converts PLN through ``price USD x PLN``.
 ``money_fx_rates`` keeps every rate ever fetched. A row is never deleted or
 overwritten: a refetch that disagrees is logged as ``fx_rate_conflict`` and
 the stored value stays, since NBP corrects by publishing a new table.
+``money_fx_coverage`` holds the range of days the sync has fetched, since the
+stored rates alone do not say so: issuing an invoice stores a few days of its own.
 
 ``fx-prices.beancount`` sits beside the ledgers it serves, in the ledgers
 folder, because an ``include`` is resolved from the including ledger's folder
@@ -45,7 +47,7 @@ FETCH_TIMEOUT_SECONDS = 10.0
 NBP_MAX_RANGE_DAYS = 93
 # How far back a lookup or a first sync reaches for a rate.
 BACKFILL_DAYS = 10
-# How far back a sync fills a gap after the job has not run for a while.
+# How far back a sync reaches for a gap, an older posting or an older stored rate.
 MAX_CATCH_UP_DAYS = 366
 _MAX_BODY_BYTES = 1 << 20
 CROSS_PLACES = Decimal("0.000001")
@@ -387,13 +389,73 @@ def stored_rates(conn, *, source: str | None = None) -> list[FxRate]:
     return [_row_rate(row) for row in rows]
 
 
-def _newest(conn, source: str, base: str, quote: str) -> date | None:
+def _oldest_stored(conn, source: str, base: str, quote: str) -> date | None:
     row = conn.execute(
-        "SELECT max(rate_date) AS newest FROM money_fx_rates "
+        "SELECT min(rate_date) AS oldest FROM money_fx_rates "
         "WHERE source = ? AND base = ? AND quote = ?",
         (source, base, quote),
     ).fetchone()
-    return date.fromisoformat(row["newest"]) if row and row["newest"] else None
+    return date.fromisoformat(row["oldest"]) if row and row["oldest"] else None
+
+
+def _coverage(conn, source: str, base: str, quote: str) -> tuple[date, date] | None:
+    """The unbroken range of days the sync has fetched, or None before its first."""
+    row = conn.execute(
+        "SELECT synced_from, synced_to FROM money_fx_coverage "
+        "WHERE source = ? AND base = ? AND quote = ?",
+        (source, base, quote),
+    ).fetchone()
+    if row is None:
+        return None
+    return date.fromisoformat(row["synced_from"]), date.fromisoformat(row["synced_to"])
+
+
+def _record_coverage(
+    conn, source: str, base: str, quote: str, *,
+    covered: tuple[date, date] | None, start: date, rates: list[FxRate], today: date,
+) -> None:
+    """Record a fetch from ``start`` to ``today``, joined to ``covered`` when they meet.
+
+    Today's table may not be out yet, so the range ends at the newest rate the
+    fetch returned. With none that recent it ends ``BACKFILL_DAYS`` ago: a day
+    that old with no table never gets one.
+    """
+    end = max([today - timedelta(days=BACKFILL_DAYS), *(r.rate_date for r in rates)])
+    if covered is not None and start <= covered[1] + timedelta(days=1):
+        start, end = min(start, covered[0]), max(end, covered[1])
+    conn.execute(
+        "INSERT INTO money_fx_coverage (source, base, quote, synced_from, synced_to) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT (source, base, quote) DO UPDATE SET "
+        "synced_from = excluded.synced_from, synced_to = excluded.synced_to",
+        (source, base, quote, start.isoformat(), end.isoformat()),
+    )
+
+
+def _sync_start(
+    covered: tuple[date, date] | None, today: date, *,
+    needed_from: date | None, oldest_stored: date | None, backfill_days: int | None,
+) -> date:
+    """The first day a sync asks for: the day after ``covered``, or earlier to fill a gap.
+
+    The range has to reach back to the oldest posting (``needed_from``, and
+    ``BACKFILL_DAYS`` more, since a posting converts at the last rate before
+    it) and to the oldest stored rate, so no stored rate is followed by days
+    nobody fetched. Both are held to ``MAX_CATCH_UP_DAYS``.
+    """
+    window = timedelta(days=BACKFILL_DAYS)
+    wanted = today - window
+    if needed_from is not None:
+        wanted = min(wanted, needed_from - window)
+    if oldest_stored is not None:
+        wanted = min(wanted, oldest_stored)
+    limit = today - timedelta(days=MAX_CATCH_UP_DAYS)
+    wanted = max(wanted, limit)
+    start = wanted
+    if covered is not None and covered[0] <= wanted:
+        start = max(covered[1] + timedelta(days=1), limit)
+    if backfill_days is not None:
+        start = min(start, today - timedelta(days=backfill_days))
+    return start
 
 
 @dataclass
@@ -414,22 +476,27 @@ class FxSyncResult:
 
 def sync_rates(
     conn, sources: dict[str, list[str]], today: date, *,
-    backfill_days: int = BACKFILL_DAYS, client=None,
+    backfill_days: int | None = None, needed_from: dict[str, date] | None = None, client=None,
 ) -> FxSyncResult:
-    """Fetch and store what each source has published since its newest stored rate.
+    """Fetch and store what each source has published since the last sync.
 
-    A currency with nothing stored starts ``backfill_days`` back; a gap after
-    the job stopped running is filled up to ``MAX_CATCH_UP_DAYS``. A fetch
-    failure is logged with its source, currency and range, reported in
-    ``errors`` and costs that currency alone.
+    `_sync_start` says where a currency starts; ``needed_from`` is the oldest
+    posting that needs each currency, and ``backfill_days`` asks for at least
+    that many days back, whatever is stored. A fetch failure is logged with
+    its source, currency and range, reported in ``errors`` and costs that
+    currency alone. Commits after each currency, so the database is never
+    locked across a request.
     """
     result = FxSyncResult()
     for source, currencies in sources.items():
         for code in currencies:
             base, quote = pair_for(source, code)
-            newest = _newest(conn, source, base, quote)
-            start = (newest + timedelta(days=1)) if newest else today - timedelta(days=backfill_days)
-            start = max(start, today - timedelta(days=MAX_CATCH_UP_DAYS))
+            covered = _coverage(conn, source, base, quote)
+            start = _sync_start(
+                covered, today, needed_from=(needed_from or {}).get(code),
+                oldest_stored=_oldest_stored(conn, source, base, quote),
+                backfill_days=backfill_days,
+            )
             if start > today:
                 continue
             try:
@@ -445,6 +512,10 @@ def sync_rates(
                 })
                 continue
             inserted, conflicts = store_rates(conn, rates)
+            _record_coverage(
+                conn, source, base, quote, covered=covered, start=start, rates=rates, today=today,
+            )
+            conn.commit()
             result.stored.extend(inserted)
             result.conflicts.extend(conflicts)
     return result
@@ -685,7 +756,7 @@ def add_include(ledger_path: Path, *, includers=()) -> dict:
 
 def run_sync(
     conn, *, ledgers: list[dict], fx_sources, import_accounts: list[dict], today: date,
-    backfill_days: int = BACKFILL_DAYS, entity_currencies: frozenset[str] = frozenset(),
+    backfill_days: int | None = None, entity_currencies: frozenset[str] = frozenset(),
     client=None,
 ) -> dict:
     """Fetch what the ledgers and ``PL`` entities need, write the price files, add the includes.
@@ -697,7 +768,7 @@ def run_sync(
     folder, from every stored rate, so a write that failed is made up by the
     next run.
     """
-    from .ledger import ledger_currencies
+    from .ledger import posted_currencies
 
     by_name = {str(entry["name"]).lower(): entry for entry in ledgers}
     account_currencies: dict[str, set[str]] = {}
@@ -710,25 +781,32 @@ def run_sync(
                 account_currencies.setdefault(ledger_name.lower(), set()).add(code)
 
     needs: dict[str, tuple[Path, str | None, frozenset[str]]] = {}
+    needed_from: dict[str, date] = {}
     ledger_errors: list[dict] = []
     for key, entry in by_name.items():
         path = Path(entry["path"])
         if not path.is_file():
             continue
         try:
-            operating, held = ledger_currencies(path)
+            operating, held = posted_currencies(path)
         except Exception as exc:  # noqa: BLE001 - one unreadable ledger costs itself
             ledger_errors.append({"ledger": entry["name"], "error": f"{type(exc).__name__}: {exc}"})
             continue
-        foreign = frozenset((held | account_currencies.get(key, set())) - {operating})
+        foreign = frozenset((set(held) | account_currencies.get(key, set())) - {operating})
         needs[key] = (path, operating, foreign)
+        posted = [day for code, day in held.items() if code != operating]
+        if posted:
+            # The operating currency too: a cross rate needs both sides on one date.
+            for code in foreign | {operating}:
+                needed_from[code] = min(posted + [needed_from.get(code, date.max)])
 
     sources = currencies_to_fetch(
         fx_sources, [(op, foreign) for _p, op, foreign in needs.values()],
         entity_currencies=entity_currencies,
     )
-    result = sync_rates(conn, sources, today, backfill_days=backfill_days, client=client)
-    conn.commit()
+    result = sync_rates(
+        conn, sources, today, backfill_days=backfill_days, needed_from=needed_from, client=client,
+    )
     out = {**result.as_dict(), "currencies": sources, "price_files": [], "includes": []}
     if ledger_errors:
         out["ledger_errors"] = ledger_errors

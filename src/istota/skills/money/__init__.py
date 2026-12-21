@@ -2368,7 +2368,7 @@ def build_parser():
         "sync", help="Fetch the rates the ledgers need and write fx-prices.beancount",
     )
     p_fx_sync.add_argument("--backfill-days", type=int,
-                           help="Days back a currency with no stored rate starts from (default 10)")
+                           help="Fetch at least this many days back, whatever is stored already")
     p_fx_show = fx_sub.add_parser("show", help="Show stored rates; fetches nothing")
     p_fx_show.add_argument("--source", choices=["NBP", "ECB"], default="NBP")
     p_fx_show.add_argument("--currency", help="The foreign currency, e.g. USD")

@@ -94,11 +94,21 @@
     return result.invoices.map((inv) => inv.total).sort((a, b) => a - b);
   }
 
+  function refusalKey(refusal: InvoiceRefusal): string {
+    return `${refusal.client_key}:${refusal.entity}`;
+  }
+
+  // The entity only where the client alone would not tell two refusals apart.
+  function refusedClient(refusal: InvoiceRefusal): string {
+    if (refused.filter((r) => r.client_key === refusal.client_key).length < 2) {
+      return refusal.client;
+    }
+    const name = entities.find((e) => e.key === refusal.entity)?.name;
+    return `${refusal.client} (${name || refusal.entity})`;
+  }
+
   function refusedKeys(result: GenerateInvoicesResponse): string {
-    return (result.refused ?? [])
-      .map((r) => r.client_key)
-      .sort()
-      .join(',');
+    return (result.refused ?? []).map(refusalKey).sort().join(',');
   }
 
   // The response's `total` adds every currency together; this does not.
@@ -251,16 +261,16 @@
             <td class="col-total num">{formatMoney(inv.total, inv.currency)}</td>
           </tr>
         {/each}
-        {#each refused as refusal (refusal.client_key)}
+        {#each refused as refusal (refusalKey(refusal))}
           <tr class="refused">
             <td class="col-number"><Badge variant="danger" size="sm">Not issued</Badge></td>
-            <td class="col-client">{refusal.client}</td>
+            <td class="col-client">{refusedClient(refusal)}</td>
             <!-- Group's cell is kept so the reason spans Entries and Total on
                  every width: with Client and Group hidden on a phone, a
                  three-column span would add a column the header lacks. -->
             <td class="col-group"></td>
             <td class="refusal" colspan="2">
-              <span class="refused-client">{refusal.client}:{' '}</span>{refusal.detail}
+              <span class="refused-client">{refusedClient(refusal)}:{' '}</span>{refusal.detail}
             </td>
           </tr>
         {/each}

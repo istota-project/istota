@@ -13974,12 +13974,31 @@ const handlers: MockHandler[] = [
         if (other) {
           return `${label} — entity '${other.key}' already numbers its invoices with it; add text that tells the two apart`;
         }
+        // number_series.same_file_names
+        const shape = (p: string) => p.replaceAll('/', '_').replace(/\{seq:\d+\}/, '{seq}');
+        const clash = entities.find(
+          (e) =>
+            e.key !== current?.key &&
+            e.number_pattern &&
+            shape(e.number_pattern) === shape(pattern),
+        );
+        if (clash) {
+          return `${label} — entity '${clash.key}' uses ${JSON.stringify(clash.number_pattern)}, and the two could give one PDF file name; add text that tells the two apart`;
+        }
         const issued = invoices
           .map((i) => i.invoice_number)
           .sort()
           .find((number) => numberPatternCouldRender(pattern, number));
         if (issued) {
           return `${label} — it could give ${issued}, which is already an invoice number`;
+        }
+        const mapped = (text: string) => text.replaceAll('/', '_');
+        const sameName = invoices
+          .map((i) => i.invoice_number)
+          .sort()
+          .find((number) => numberPatternCouldRender(mapped(pattern), mapped(number)));
+        if (sameName) {
+          return `${label} — it could give the PDF file name of ${sameName}, which is already an invoice number`;
         }
       }
       return null;
@@ -14393,7 +14412,13 @@ const handlers: MockHandler[] = [
           const key = w.separate ? `${w.client}:${w.uid}` : `${w.client}:${w.service}`;
           groups.set(key, [...(groups.get(key) ?? []), w]);
         }
-        const refused: { client_key: string; client: string; error: string; detail: string }[] = [];
+        const refused: {
+          client_key: string;
+          client: string;
+          entity: string;
+          error: string;
+          detail: string;
+        }[] = [];
         for (const [key, entries] of [...groups.entries()]) {
           const client = findClient(entries[0].client);
           const entity = entities.find((e) => e.key === (client?.entity || 'main'));
@@ -14401,7 +14426,12 @@ const handlers: MockHandler[] = [
           if (!refusal) continue;
           groups.delete(key);
           if (!refused.some((r) => r.client_key === entries[0].client)) {
-            refused.push({ client_key: entries[0].client, client: client!.name, ...refusal });
+            refused.push({
+              client_key: entries[0].client,
+              client: client!.name,
+              entity: entity!.key,
+              ...refusal,
+            });
           }
         }
         let exemptPending = 0;

@@ -1225,6 +1225,39 @@ class TestTaxRefusalRoutes:
         assert fake_pdf == []
         assert _invoices_in_db(tmp_path) == []
 
+    def test_a_partly_refused_run_matches_payments_for_what_it_issued(
+        self, make_client, tmp_path, fake_pdf, monkeypatch,
+    ):
+        """ISSUE-1347"""
+        from istota.money import invoice_review
+
+        calls = []
+
+        def match(config, data_dir, db_path, ledgers, **kwargs):
+            calls.append(_invoices_in_db(data_dir))
+            return {"matched": [{"invoice_number": "INV-000001"}]}
+
+        monkeypatch.setattr(invoice_review, "match_open_invoices", match)
+        cfg = tmp_path / "invoicing.toml"
+        cfg.write_text(_PL_INVOICING + (
+            '\n[companies.llc]\nname = "Plain LLC"\n\n'
+            '[clients.beta]\nname = "Beta Corp"\nentity = "llc"\n'
+        ))
+        client = make_client(cfg)
+        _add(tmp_path, "first")
+        url = "/api/money/invoices/generate"
+
+        refused_only = client.post(url, json={"dry_run": False})
+        assert refused_only.status_code == 422
+        assert calls == [] and "invoice_matching" not in refused_only.json()
+
+        add_work_entry(tmp_path, "2026-03-01", "beta", "dev", qty=8)
+        body = client.post(url, json={"dry_run": False}).json()
+        assert [r["entity"] for r in body["refused"]] == ["jdg"]
+        assert len(body["invoices"]) == 1
+        assert calls == [["INV-000001"]]
+        assert body["invoice_matching"] == {"matched": [{"invoice_number": "INV-000001"}]}
+
     def test_the_preview_reports_the_refusal_beside_its_client(
         self, make_client, tmp_path, fake_pdf,
     ):

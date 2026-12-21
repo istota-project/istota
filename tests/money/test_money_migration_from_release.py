@@ -345,6 +345,9 @@ def test_the_fx_rates_table_is_created(release_db):
     assert list(_columns(conn, "money_fx_rates")) == [
         "source", "base", "quote", "rate_date", "rate", "ref", "fetched_at",
     ]
+    assert list(_columns(conn, "money_fx_coverage")) == [
+        "source", "base", "quote", "synced_from", "synced_to",
+    ]
     conn.close()
 
 

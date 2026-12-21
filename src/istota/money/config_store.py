@@ -1303,7 +1303,7 @@ def _check_nip(
         raise ValueError(
             f"invalid tax_id: {raw!r} — expected a 10-digit NIP with a valid check digit",
         )
-    if "tax_id" in out:
+    if "tax_id" in out or nip != raw:
         out["tax_id"] = nip
 
 
@@ -1351,7 +1351,10 @@ def _check_entity_tax(
 def _check_number_pattern_in_store(
     conn: sqlite3.Connection, key: str, pattern: str, previous: str, others: dict[str, str],
 ) -> None:
-    """Refuse a pattern another entity uses, or a new one that could repeat an issued number.
+    """Refuse a pattern that clashes with another entity's, or could repeat an issued number.
+
+    Two patterns clash when they are the same but for ``/`` against ``_``,
+    which a PDF's name writes alike, or for the padding of ``{seq}``.
 
     ``others`` maps every other entity's key to its pattern. Only a changed
     pattern is held to the issued numbers, so re-saving the pattern they came
@@ -1369,19 +1372,30 @@ def _check_number_pattern_in_store(
                 f"invalid number_pattern: {pattern!r} — entity '{other_key}' already numbers "
                 "its invoices with it; add text that tells the two apart",
             )
-    if pattern == previous or not _has_table(conn, "invoices"):
+    if pattern == previous:
         return
     rows = conn.execute(
         "SELECT number FROM invoices "
         "WHERE series_key != ? AND substr(series_key, 1, ?) != ? "
         "ORDER BY number",
         (key, len(key) + 1, f"{key}:"),
-    )
+    ) if _has_table(conn, "invoices") else ()
     for (number,) in rows:
         if number_series.could_render(pattern, number):
             raise ValueError(
                 f"invalid number_pattern: {pattern!r} — it could give {number}, which is "
                 "already an invoice number",
+            )
+        if number_series.could_share_file_name(pattern, number):
+            raise ValueError(
+                f"invalid number_pattern: {pattern!r} — it could give the PDF file name of "
+                f"{number}, which is already an invoice number",
+            )
+    for other_key, other in sorted(others.items()):
+        if other_key != key and number_series.same_file_names(pattern, other):
+            raise ValueError(
+                f"invalid number_pattern: {pattern!r} — entity '{other_key}' uses {other!r}, "
+                "and the two could give one PDF file name; add text that tells the two apart",
             )
 
 
