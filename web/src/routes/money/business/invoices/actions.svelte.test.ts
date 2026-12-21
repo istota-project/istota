@@ -587,6 +587,25 @@ describe('the manual invoice dialog', () => {
       expect(posts[0].body.items).toEqual([
         { description: '', amount: 300, unit: 'km', pkwiu: '49.32', ryczalt_rate: '8.5' },
       ]);
+      expect(within(dialog).queryByLabelText('VAT rate, line 1')).toBeNull();
+    });
+
+    it('sends the VAT rate of an amount line from a VAT-registered entity', async () => {
+      ENTITIES[1] = { ...ENTITIES[1], vat_status: 'registered' } as (typeof ENTITIES)[0];
+      handlers['/invoices'] = () =>
+        Response.json({ status: 'ok', invoice: invoiceRow({ invoice_number: 'INV-000013' }) });
+      render(Page);
+      await fireEvent.click(await screen.findByRole('button', { name: 'New manual invoice' }));
+      const dialog = await screen.findByRole('dialog');
+      await pick('Client', 'Alpine');
+      await fireEvent.input(within(dialog).getByLabelText('Amount', { selector: 'input' }), {
+        target: { value: '1000' },
+      });
+      await pick('VAT rate, line 1', '8%');
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Create invoice' }));
+
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0].body.items).toEqual([{ description: '', amount: 1000, vat_rate: '8' }]);
     });
 
     it('shows a tax refusal in words, not its code', async () => {

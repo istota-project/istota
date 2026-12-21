@@ -1233,6 +1233,22 @@ class TestTaxRefusalRoutes:
         assert _invoices_in_db(tmp_path) == []
 
 
+class TestManualLineVatRate:
+    def test_a_manual_line_charges_the_rate_sent_with_it(self, make_client, tmp_path, fake_pdf):
+        cfg = tmp_path / "invoicing.toml"
+        cfg.write_text(
+            _PL_INVOICING.replace('vat_status = "exempt_subjective"', 'vat_status = "registered"')
+            + '\n[clients.gamma]\nname = "Gamma Sp. z o.o."\nterms = 14\ncountry = "PL"\n'
+            'tax_id = "1234563218"\ncurrency = "PLN"\n'
+        )
+        resp = make_client(cfg).post("/api/money/invoices", json={
+            "client": "gamma",
+            "items": [{"description": "Szkolenie", "amount": 1000, "vat_rate": "8"}],
+        })
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["invoice"]["total"] == 1080.0
+
+
 class TestSeriesNumbers:
     """A series number holds slashes and is looked up by its exact string (section 6)."""
 

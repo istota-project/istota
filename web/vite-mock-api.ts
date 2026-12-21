@@ -14199,15 +14199,23 @@ const handlers: MockHandler[] = [
           unit?: string;
           pkwiu?: string;
           ryczalt_rate?: string;
+          vat_rate?: string;
         }[] = body?.items ?? [];
         if (!items.length) return { __status: 400, status: 'error', error: 'no line items' };
         // A manual line's Polish fields, checked as `invoicing._manual_line_tax_fields` does.
         for (const item of items) {
-          if (item.service && (item.unit || item.pkwiu || item.ryczalt_rate)) {
+          if (item.service && (item.unit || item.pkwiu || item.ryczalt_rate || item.vat_rate)) {
             return {
               __status: 400,
               status: 'error',
-              error: `Service '${item.service}' sets its own unit, PKWiU and ryczałt rate`,
+              error: `Service '${item.service}' sets its own unit, PKWiU, ryczałt rate and VAT rate`,
+            };
+          }
+          if (item.vat_rate && !['23', '8', '5', '0'].includes(item.vat_rate)) {
+            return {
+              __status: 400,
+              status: 'error',
+              error: `Not a VAT rate: ${item.vat_rate}. One of 23, 8, 5, 0`,
             };
           }
           if (item.pkwiu && !/^\d{2}(\.\d{1,2}){0,3}(\.\d)?$/.test(item.pkwiu)) {

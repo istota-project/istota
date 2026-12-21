@@ -175,12 +175,14 @@ def _buyer_is_polish(buyer: ClientConfig) -> bool:
 
 def determine_treatment(
     seller: CompanyConfig, buyer: ClientConfig, service: ServiceConfig | None,
+    *, vat_rate: str = "",
 ) -> Treatment | None:
     """The VAT treatment of a sale by a ``PL`` seller; ``None`` for any other seller.
 
     First match wins: the client's own ``vat_treatment``; a Polish buyer
     (country ``PL``, or none and a valid NIP) gets ``zw`` from an exempt
-    seller and the service's rate from a registered one; a business abroad
+    seller and, from a registered one, ``vat_rate`` (a manual line's), else
+    the service's rate, else 23%; a business abroad
     gets ``np_II`` in the EU (both VAT numbers required) and ``np_I`` outside
     it, both with reverse charge; a consumer abroad is refused.
     """
@@ -192,7 +194,10 @@ def determine_treatment(
         if seller.vat_status == "exempt_subjective":
             return _treatment("zw", seller, buyer)
         if seller.vat_status == "registered":
-            rate = (service.vat_rate if service is not None else "") or DEFAULT_SERVICE_VAT_RATE
+            rate = (
+                vat_rate or (service.vat_rate if service is not None else "")
+                or DEFAULT_SERVICE_VAT_RATE
+            )
             return _treatment(_SERVICE_RATE_CODE[rate], seller, buyer)
         raise InvoiceTaxError(
             "vat_status_missing",
@@ -354,6 +359,7 @@ def build_tax_snapshot(
     lines: list[dict] = []
     treatments: list[Treatment] = []
     for entry in entries:
+        line_vat_rate = ""
         if entry.service == "_manual":
             service = None
             item = manual_line_item(entry)
@@ -361,13 +367,14 @@ def build_tax_snapshot(
             unit = entered.get("unit") or MANUAL_LINE_UNIT
             pkwiu = entered.get("pkwiu", "")
             ryczalt_rate = entered.get("ryczalt_rate", "")
+            line_vat_rate = entered.get("vat_rate", "")
         else:
             service = config.services.get(entry.service)
             if service is None:
                 continue
             item = entry_line_item(entry, service)
             unit, pkwiu, ryczalt_rate = service_unit(service), service.pkwiu, service.ryczalt_rate
-        treatment = determine_treatment(entity, client, service)
+        treatment = determine_treatment(entity, client, service, vat_rate=line_vat_rate)
         treatments.append(treatment)
         lines.append({
             "n": len(lines) + 1,
