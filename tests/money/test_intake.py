@@ -9,6 +9,7 @@ rules a row meets are the ones an import would meet.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -4015,3 +4016,132 @@ class TestSplitUnfit:
         with get_db(db_path) as conn:
             assert intake.preview_reset(conn, small, **booking_config(db_path))["blocked"] \
                 == "split_unfit"
+
+
+def reclassify(db_path, txn_id, changes):
+    with get_db(db_path) as conn:
+        return intake.reclassify(conn, txn_id, changes, **booking_config(db_path))
+
+
+def preview_reclassify(db_path, txn_id, changes):
+    with get_db(db_path) as conn:
+        return intake.preview_reclassify(conn, txn_id, changes, **booking_config(db_path))
+
+
+class TestReclassifySplit:
+    """The user's split through `reclassify`: checked, fitted to the row's
+    amount, then booked by the same pass as any other change."""
+
+    @pytest.fixture
+    def phone(self, db_path, tmp_path):
+        two_routes(db_path)
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [phone_bill()])
+        txn_id = stored(db_path)[0]["id"]
+        user_category(db_path, txn_id, phone_category(db_path)["id"])
+        return txn_id
+
+    def test_the_users_split_is_written_and_books_the_business_half(self, db_path, phone):
+        household_before = ledger_path(db_path, "household").read_bytes()
+
+        result = reclassify(db_path, phone, {"splits": BUSINESS_HALF})
+
+        assert (result.appended, result.unchanged) == (1, 1)
+        stored_row = row(db_path, phone)
+        assert json.loads(stored_row["splits_json"]) == BUSINESS_HALF
+        assert stored_row["class_method"] == "user"
+        assert ledger_path(db_path, "household").read_bytes() == household_before
+        studio = one_entry(db_path, "studio", phone)
+        assert studio.tags == {"business"}
+        assert studio.meta["full-amount"] == "80.00 USD"
+        assert postings_of(studio) == [
+            (PHONE_STUDIO, Decimal("40.00")), (BUSINESS_CONTRA, Decimal("-40.00")),
+        ]
+        assert json.loads(bookings(db_path, phone)["studio"]["postings_json"]) == [
+            {"account": PHONE_STUDIO, "amount": "40.00"},
+        ]
+        check_clean(db_path, *LEDGERS)
+
+    def test_the_preview_is_what_reclassify_then_writes(self, db_path, phone):
+        before = ledger_bytes(db_path)
+        previewed = preview_reclassify(db_path, phone, {"splits": BUSINESS_HALF})
+        assert ledger_bytes(db_path) == before
+        assert previewed["classification"]["splits"] == BUSINESS_HALF
+        by_ledger = {entry["ledger"]: entry for entry in previewed["ledgers"]}
+        assert by_ledger["studio"]["action"] == "append"
+
+        reclassify(db_path, phone, {"splits": BUSINESS_HALF})
+
+        # An appended entry's id is drawn when it is written, so the preview's differs.
+        def without_id(text):
+            return re.sub(r'  id: "[0-9a-f]+"\n', "", text)
+
+        for name in LEDGERS:
+            assert without_id(by_ledger[name]["entry"].strip()) in without_id(
+                ledger_path(db_path, name).read_text()
+            )
+
+    def test_an_empty_list_clears_the_split(self, db_path, phone):
+        reclassify(db_path, phone, {"splits": BUSINESS_HALF})
+
+        result = reclassify(db_path, phone, {"splits": []})
+
+        assert result.removed == 1
+        assert row(db_path, phone)["splits_json"] == "[]"
+        assert ref(phone) not in imported_entries(db_path, "studio")
+
+    def test_fixed_amounts_over_the_amount_are_refused_and_nothing_is_written(
+        self, db_path, phone,
+    ):
+        from istota.money.core.splits import SplitUnfit
+
+        before = (ledger_bytes(db_path), row(db_path, phone), bookings(db_path, phone))
+        too_much = [
+            {"percent": "10", "skip_ledgers": ["studio"]},
+            {"amount": "90.00", "tags": ["business"]},
+            {"rest": True},
+        ]
+        for call in (reclassify, preview_reclassify):
+            with pytest.raises(SplitUnfit) as exc:
+                call(db_path, phone, {"splits": too_much, "payee": "Phone"})
+            assert exc.value.field == "splits[1].amount"
+            assert "90" not in str(exc.value)
+        assert (ledger_bytes(db_path), row(db_path, phone), bookings(db_path, phone)) == before
+
+    def test_a_write_keeping_a_stored_split_that_does_not_fit_is_refused(self, db_path, phone):
+        from istota.money.core.splits import SplitUnfit
+
+        # As a rule's fixed part on a smaller charge leaves it.
+        set_split(db_path, phone, [{"amount": "90.00", "tags": ["business"]}, {"rest": True}])
+        sync(db_path, phone)
+        assert "split_unfit" in flags(db_path, phone)
+
+        with pytest.raises(SplitUnfit):
+            reclassify(db_path, phone, {"payee": "Phone"})
+        assert row(db_path, phone)["payee"] != "Phone"
+
+        result = reclassify(db_path, phone, {"payee": "Phone", "splits": BUSINESS_HALF})
+
+        assert result.appended == 1
+        assert "split_unfit" not in flags(db_path, phone)
+
+    def test_a_part_is_checked_with_its_path(self, db_path, phone):
+        categories = booking_config(db_path)["categories"]
+        cases = [
+            ([{"percent": "50"}, {"percent": "abc", "tags": ["x"]}, {"rest": True}],
+             "splits[1].percent"),
+            ([{"percent": "50", "category_id": 99999}, {"rest": True}], "splits[0].category_id"),
+            ([{"percent": "50", "tags": ["business"]}], "splits"),
+            ({"percent": "50"}, "splits"),
+        ]
+        for splits, field in cases:
+            with pytest.raises(ValueError) as exc:
+                intake.validate_changes({"splits": splits}, categories=categories)
+            assert exc.value.field == field
+        with pytest.raises(ValueError) as exc:
+            intake.validate_changes(
+                {"splits": [{"percent": "50", "tags": ["nope"]}, {"rest": True}]},
+                categories=categories, known_tags={"business"},
+            )
+        assert exc.value.field == "splits[0].tags[0]"
+        assert intake.validate_changes({"splits": []}, categories=categories) == {"splits": []}

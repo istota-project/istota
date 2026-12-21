@@ -63,7 +63,7 @@ from .categories import (
 from .ids import new_txn_id
 from .importers import IMPORT_SOURCES, detect_source
 from .importers.base import NormalizedTransaction
-from .splits import ResolvedPart, SplitUnfit, parts_from_json, parts_to_json
+from .splits import ResolvedPart, SplitUnfit, parts_from_json, parts_to_json, validate_parts
 from .splits import resolve as resolve_parts
 from .transactions import format_split_entry, posting_accounts
 
@@ -2760,7 +2760,9 @@ def leave_out(
 # Reclassify
 # -----------------------------------------------------------------------------
 
-RECLASSIFY_FIELDS = ("payee", "category_id", "tags", "notes", "skip", "skip_ledgers")
+RECLASSIFY_FIELDS = (
+    "payee", "category_id", "tags", "notes", "skip", "skip_ledgers", "splits",
+)
 MAX_PAYEE_CHARS = 200
 MAX_NOTES_CHARS = 500
 
@@ -2771,7 +2773,12 @@ def validate_changes(
     categories: Mapping[int, Category],
     known_tags: Container[str] | None = None,
 ) -> dict:
-    """A reclassify request, normalized. Raises `ValueError` carrying `field`."""
+    """A reclassify request, normalized. Raises `ValueError` carrying `field`.
+
+    `splits` is checked statically here (`splits.validate_parts`, paths like
+    `splits[1].percent`); `[]` clears the split. Whether it fits the row's
+    amount is `reclassify`'s and `preview_reclassify`'s to decide.
+    """
     if not isinstance(changes, Mapping):
         raise with_field(ValueError("changes must be an object"), "")
     unknown = sorted(str(key) for key in changes if key not in RECLASSIFY_FIELDS)
@@ -2807,6 +2814,12 @@ def validate_changes(
             if not isinstance(value, (list, tuple)):
                 raise with_field(ValueError("skip_ledgers must be a list of ledger names"), key)
             clean[key] = sorted({validate_ledger_name(name, key) for name in value})
+        elif key == "splits":
+            if not isinstance(value, (list, tuple)):
+                raise with_field(ValueError("splits must be a list of parts, or [] to clear"), key)
+            clean[key] = validate_parts(
+                list(value), category_ids=categories, known_tags=known_tags,
+            ) if value else []
     return clean
 
 
@@ -2817,6 +2830,7 @@ _RECLASSIFY_COLUMNS = {
     "tags": ("tags_json", json.dumps),
     "skip": ("skip", int),
     "skip_ledgers": ("skip_ledgers_json", json.dumps),
+    "splits": ("splits_json", json.dumps),
 }
 
 
@@ -2837,17 +2851,25 @@ def reclassify(
     `confirmed_at`, so neither rules nor the model change the row again. The
     review flags are cleared, except a possible duplicate's, which is decided
     on its own and keeps the row unbooked until then.
+
+    The row's split after the change, sent or stored, is resolved against
+    its amount first: one that does not fit raises `SplitUnfit` and nothing
+    is written, so the user's own write never leaves a row `split_unfit`.
     """
     categories = categories or {}
     clean = validate_changes(changes, categories=categories, known_tags=known_tags)
     now = _now()
     with _write_txn(conn):
         found = conn.execute(
-            "SELECT review_flags_json FROM money_transactions WHERE id = ?", (txn_id,),
+            "SELECT review_flags_json, amount, splits_json FROM money_transactions WHERE id = ?",
+            (txn_id,),
         ).fetchone()
         if found is None:
             raise TransactionNotFound(f"no imported transaction {txn_id}")
-        kept = [flag for flag in _json_list(found[0]) if flag in _STICKY_FLAGS]
+        flags_json, amount, stored_splits = found
+        splits_json = json.dumps(clean["splits"]) if "splits" in clean else stored_splits
+        resolve_parts(parts_from_json(splits_json, txn_id=txn_id), Decimal(amount))
+        kept = [flag for flag in _json_list(flags_json) if flag in _STICKY_FLAGS]
         sets: list[str] = []
         params: list[Any] = []
         for key, value in clean.items():
@@ -3990,7 +4012,8 @@ def preview_reclassify(
     `legacy` (the old Monarch sync's entry), or `held` or `excluded` with the
     `reason` (a reclassify releases neither). `removed_from` names the
     ledgers whose entry would be taken out. Raises `SplitUnfit` when the
-    row's split does not fit its amount.
+    row's split after the change, sent or stored, does not fit its amount,
+    as `reclassify` does.
     """
     categories = categories or {}
     clean = validate_changes(changes, categories=categories, known_tags=known_tags)
@@ -4057,6 +4080,7 @@ def preview_reclassify(
             "notes": cls.notes,
             "skip": cls.skip,
             "skip_ledgers": sorted(cls.skip_ledgers),
+            "splits": json.loads(parts_to_json(cls.splits)),
         },
         "waiting_duplicate": "possible_duplicate" in _json_list(row["review_flags_json"]),
         "ledgers": out_ledgers,
