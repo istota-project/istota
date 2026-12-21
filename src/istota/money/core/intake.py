@@ -1579,7 +1579,10 @@ class RouteTargets:
     """Where one classification books, and the routes it was kept out of.
 
     `routes` are the routes it books by, each ledger lowercased, and `parts`
-    the parts each of those ledgers takes. `archived` and `missing` name the
+    the parts each of those ledgers takes, a zero-cent part included: it
+    posts nothing but still counts for the tags every part shares
+    (`_entry_tags`). A ledger whose parts are all zero has no route here.
+    `archived` and `missing` name the
     ledgers a route would have taken it into, left out because the ledger is
     archived or has no file.
     """
@@ -1599,6 +1602,10 @@ def _route_takes(route: Mapping, tags: set[str]) -> bool:
     if takes == "all":
         return True
     return takes == "tagged" and str(route.get("tag") or "").lower() in tags
+
+
+def _posts(parts: Sequence[ResolvedPart]) -> bool:
+    return any(part.cents for part in parts)
 
 
 def _route_parts(
@@ -1631,14 +1638,14 @@ def _route_parts(
 
     for route in routes:
         ledger = str(route.get("ledger", "")).lower()
-        if route.get("archived_at") and ledger not in skipped and taken(route, ledger):
+        if route.get("archived_at") and ledger not in skipped and _posts(taken(route, ledger)):
             out.archived.append(ledger)
     for route in effective_routes(routes, ledgers):
         ledger = str(route.get("ledger", "")).lower()
         if ledger in skipped:
             continue
         mine = taken(route, ledger)
-        if not mine:
+        if not _posts(mine):
             continue
         if ledger not in names:
             out.missing.append(ledger)
@@ -1658,8 +1665,9 @@ def ledger_parts(
 
     An unsplit classification is one part, the whole amount, in every ledger
     `target_ledgers` names. A split's parts are resolved against the amount
-    first (`splits.resolve`, which drops a zero-cent part), so a ledger left
-    with no part gets no entry. Raises `SplitUnfit` when the split's fixed
+    first (`splits.resolve`), keeping a zero-cent part for the shared tags
+    only, so a ledger left with no part above zero gets no entry. Raises
+    `SplitUnfit` when the split's fixed
     parts take more than the amount.
 
     `routes` is `config_store.list_ledger_settings` (or `list_ledger_routes`);
@@ -1667,7 +1675,9 @@ def ledger_parts(
     """
     if cls.skip:
         return RouteTargets()
-    return _route_parts(cls, resolve_parts(cls.splits, txn.amount), routes, ledgers)
+    return _route_parts(
+        cls, resolve_parts(cls.splits, txn.amount, keep_zero=True), routes, ledgers,
+    )
 
 
 def _split_fits(row: Mapping) -> bool:
@@ -1941,6 +1951,7 @@ def _entry_category(
 ) -> int | None:
     """The category an entry's narration names: the one every part in it books
     under (a part naming none inherits the row's), else None."""
+    parts = [part for part in parts or () if part.cents]
     if not parts:
         return cls.category_id
     ids = {cls.category_id if part.category_id is None else part.category_id for part in parts}
@@ -1951,7 +1962,9 @@ def _entry_tags(
     cls: rule_engine.Classification, parts: Sequence[ResolvedPart] | None,
 ) -> tuple[str, ...]:
     """The row's tags plus the tags every part in the entry carries, so a
-    ledger taking only the tagged part says so and one taking both does not."""
+    ledger taking only the tagged part says so and one taking both does not.
+    A part that resolved to zero still counts: a 100% part tagged `x` beside
+    an empty rest does not tag the household entry `#x`."""
     tags = tuple(cls.tags)
     if not parts:
         return tags
@@ -2011,6 +2024,8 @@ def _entry_postings(
         return [(posting, -txn.amount)], contra
     cents: dict[str, int] = {}
     for part in parts:
+        if not part.cents:
+            continue
         category_id = cls.category_id if part.category_id is None else part.category_id
         part_posting, _contra = rule_engine.book_accounts(
             replace(cls, category_id=category_id), txn,

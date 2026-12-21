@@ -3798,6 +3798,36 @@ class TestSplitBooking:
         ]
         check_clean(db_path, *LEDGERS)
 
+    def test_a_whole_tagged_part_beside_an_empty_rest_leaves_the_household_untagged(
+        self, db_path, phone,
+    ):
+        # The rest resolves to 0.00 and posts nothing, but it is still a part
+        # of the household entry, so #business is not shared by every part.
+        set_split(db_path, phone, [{"percent": "100", "tags": ["business"]}, {"rest": True}])
+
+        sync(db_path, phone)
+
+        household = one_entry(db_path, "household", phone)
+        assert household.tags == frozenset()
+        assert postings_of(household) == [
+            (PHONE_HOUSEHOLD, Decimal("80.00")), (HOUSEHOLD_CONTRA, Decimal("-80.00")),
+        ]
+        studio = one_entry(db_path, "studio", phone)
+        assert studio.tags == {"business"}
+        assert "full-amount" not in studio.meta
+        check_clean(db_path, *LEDGERS)
+
+    def test_a_tag_every_part_carries_still_tags_the_entry(self, db_path, phone):
+        set_split(db_path, phone, [
+            {"percent": "50", "tags": ["business", "travel"]}, {"rest": True, "tags": ["travel"]},
+        ])
+
+        sync(db_path, phone)
+
+        assert one_entry(db_path, "household", phone).tags == {"travel"}
+        assert one_entry(db_path, "studio", phone).tags == {"business", "travel"}
+        check_clean(db_path, *LEDGERS)
+
     def test_the_row_and_its_bookings_show_the_split(self, db_path, phone):
         unsplit = imported_view(db_path, phone)
         assert unsplit["splits"] == []

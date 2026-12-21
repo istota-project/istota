@@ -2080,6 +2080,22 @@ class TestTransactionRuleListing:
             assert [r["id"] for r in user_rules(db_path, q=query)] == [rule["id"]], query
         assert user_rules(db_path, q="nothing-like-it") == []
 
+    def test_the_search_reads_split_part_tags_and_categories(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        category = cs.create_category(
+            db_path, name="Hosting", group_name="Business", kind="expense",
+            account="Expenses:Business:Hosting",
+        )
+        rule = cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "name": "Phone bill",
+            "actions": [{"type": "split", "parts": [
+                {"percent": "50", "tags": ["studio-work"]},
+                {"rest": True, "category_id": category["id"]},
+            ]}],
+        })
+        for query in ("studio-work", "hosting"):
+            assert [r["id"] for r in user_rules(db_path, q=query)] == [rule["id"]], query
+
     def test_load_rules_for_run_is_the_enabled_rules_for_a_source_in_order(
         self, tmp_path,
     ):

@@ -291,8 +291,11 @@ def _to_cents(value: Decimal) -> int:
     return int((value * 100).to_integral_value(rounding=ROUND_HALF_UP))
 
 
-def resolve(parts: Sequence[SplitPart], amount: Decimal) -> list[ResolvedPart]:
-    """Each part's cents of `amount`, in order, with zero-cent parts dropped.
+def resolve(
+    parts: Sequence[SplitPart], amount: Decimal, *, keep_zero: bool = False,
+) -> list[ResolvedPart]:
+    """Each part's cents of `amount`, in order, with zero-cent parts dropped
+    unless `keep_zero`.
 
     An unsplit row, or a row of amount 0, is the whole as one part that sets
     nothing. Raises `SplitUnfit` when the parts before `rest` take more than
@@ -328,7 +331,7 @@ def resolve(parts: Sequence[SplitPart], amount: Decimal) -> list[ResolvedPart]:
     resolved = []
     for part, cents in zip(parts, shares):
         part_cents = rest if cents is None else cents
-        if part_cents == 0:
+        if part_cents == 0 and not keep_zero:
             continue
         resolved.append(
             ResolvedPart(

@@ -5277,6 +5277,14 @@ def _rule_search_text(rule: dict, labels: dict[int, str]) -> str:
             parts.extend(str(name) for name in action["add"])
         if action.get("type") == "category":
             parts.append(labels.get(action.get("category_id"), ""))
+        if action.get("type") == "split" and isinstance(action.get("parts"), list):
+            for part in action["parts"]:
+                if not isinstance(part, dict):
+                    continue
+                if isinstance(part.get("tags"), list):
+                    parts.extend(str(name) for name in part["tags"])
+                if part.get("category_id") is not None:
+                    parts.append(labels.get(part["category_id"], ""))
     return "\n".join(parts).lower()
 
 
