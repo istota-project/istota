@@ -3976,6 +3976,100 @@ class TestReferencedCategoriesAndTags:
         assert cs.delete_category(db_path, category["id"]) is True
 
 
+class TestSplitPartReferences:
+    """A split action's parts name categories and tags as the other actions do."""
+
+    def _split_rule(self, db_path, category_id, *, key="a", tags=("business",)):
+        return insert_rule_v2(db_path, [{"type": "split", "parts": [
+            {"percent": "50", "tags": list(tags)},
+            {"rest": True, "category_id": category_id},
+        ]}], key=key)
+
+    def test_a_category_a_split_part_names_cannot_be_deleted(self, tmp_path):
+        db_path = bare_db(tmp_path)
+        category = cs.create_category(db_path, **SOFTWARE)
+        rule = self._split_rule(db_path, category["id"])
+        with pytest.raises(cs.InUseError) as exc:
+            cs.delete_category(db_path, category["id"])
+        assert exc.value.rule_ids == [rule]
+        assert cs.get_category(db_path, category["id"])["rule_count"] == 1
+
+    def test_a_tag_a_split_part_adds_cannot_be_deleted(self, tmp_path):
+        db_path = bare_db(tmp_path)
+        tag = cs.create_tag(db_path, name="business")
+        # One rule naming the tag twice, in a tags action and a part, counts once.
+        rule = insert_rule_v2(db_path, [
+            {"type": "tags", "add": ["business"]},
+            {"type": "split", "parts": [
+                {"percent": "50", "tags": ["business"]}, {"rest": True},
+            ]},
+        ], key="a")
+        with pytest.raises(cs.InUseError) as exc:
+            cs.delete_tag(db_path, tag["id"])
+        assert exc.value.rule_ids == [rule]
+        assert cs.get_tag(db_path, tag["id"])["rule_count"] == 1
+
+    def test_saving_a_split_rule_creates_its_part_tags(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        rule = cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "actions": [{"type": "split", "parts": [
+                {"percent": "50", "tags": ["Studio-Work"]}, {"rest": True},
+            ]}],
+        })
+        studio = next(t for t in cs.list_tags(db_path) if t["name"] == "studio-work")
+        assert studio["origin"] == "user"
+        assert studio["rule_count"] == 1
+        cs.update_transaction_rule(db_path, rule["id"], **{
+            **V2_RULE, "actions": [{"type": "split", "parts": [
+                {"percent": "50"}, {"rest": True, "tags": ["travel"]},
+            ]}],
+        })
+        assert {"studio-work", "travel"} <= {t["name"] for t in cs.list_tags(db_path)}
+
+    def test_a_rename_rewrites_split_parts_in_rules_and_rows(self, tmp_path):
+        from istota.money import db as money_db
+
+        db_path = bare_db(tmp_path)
+        money_db.init_db(db_path)
+        tag = cs.create_tag(db_path, name="business")
+        rule = self._split_rule(db_path, 7, tags=("travel", "business"))
+        split = json.dumps([
+            {"percent": "50", "tags": ["business"]}, {"rest": True, "tags": ["travel"]},
+        ])
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO money_import_batches(id, source, sha256, state, created_at)"
+                " VALUES (1, 'standard-csv', 'x', 'committed', '')",
+            )
+            for txn_id, splits_json in ((1, split), (2, "not json"), (3, "[]")):
+                conn.execute(
+                    "INSERT INTO money_transactions(id, batch_id, source, source_account,"
+                    " txn_date, amount, description, fingerprint, occurrence, splits_json,"
+                    " created_at, updated_at) VALUES (?, 1, 'standard-csv', 'a',"
+                    " '2026-12-01', '-80.00', 'Phone', ?, 0, ?, 'then', 'then')",
+                    (txn_id, f"f{txn_id}", splits_json),
+                )
+
+        cs.update_tag(db_path, tag["id"], name="studio-work")
+
+        with sqlite3.connect(db_path) as conn:
+            actions = json.loads(conn.execute(
+                "SELECT actions_json FROM transaction_rules_v2 WHERE id = ?", (rule,),
+            ).fetchone()[0])
+            rows = dict(conn.execute(
+                "SELECT id, splits_json || ' ' || updated_at FROM money_transactions",
+            ).fetchall())
+        assert actions[0]["parts"][0]["tags"] == ["travel", "studio-work"]
+        renamed, stamp = rows[1].rsplit(" ", 1)
+        assert json.loads(renamed) == [
+            {"percent": "50", "tags": ["studio-work"]}, {"rest": True, "tags": ["travel"]},
+        ]
+        assert stamp != "then"
+        # A hand-edited value and an unsplit row are left as they were.
+        assert rows[2] == "not json then"
+        assert rows[3] == "[] then"
+
+
 # =============================================================================
 # Ledger routes and import accounts
 # =============================================================================

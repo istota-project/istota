@@ -1183,6 +1183,34 @@ class TestTagRename:
         # Both entries carry the tag: household's and studio's.
         assert resp.json()["entries"] == {"rebooked": 2, "in_place": 0, "left": []}
 
+    def test_a_rename_follows_the_tag_into_a_split_part_and_rebooks_its_row(
+        self, ctx, client,
+    ):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        resp = client.patch(f"{API}/transactions/imported/{txn_id}", json={
+            "splits": [{"percent": "50", "tags": ["business"]}, {"rest": True}],
+        })
+        assert resp.status_code == 200, resp.text
+        assert "#business" in ledger_text(ctx, "studio")
+
+        resp = self._rename(ctx, client, "studio-work")
+
+        assert resp.status_code == 200, resp.text
+        after = next(r for r in stored(ctx) if r["id"] == txn_id)
+        assert json.loads(after["splits_json"]) == [
+            {"percent": "50", "tags": ["studio-work"]}, {"rest": True},
+        ]
+        assert json.loads(after["tags_json"]) == []
+        assert bookings(ctx, txn_id)["studio"]["state"] == "booked"
+        studio = ledger_text(ctx, "studio")
+        assert "#studio-work" in studio
+        assert "#business" not in studio
+        # The booking pass rewrote the studio entry; the household entry
+        # carries no part's tag and is unchanged.
+        assert resp.json()["entries"] == {"rebooked": 1, "in_place": 0, "left": []}
+
     def _booked_software(self, ctx, client):
         map_everyday(ctx)
         software_rule(ctx)

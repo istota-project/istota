@@ -276,6 +276,28 @@ def test_renames_the_ledger_and_every_store_scoped_to_the_ledger(workspace):
     assert out["rows"]["monarch_synced_transactions"] == 1
 
 
+def test_a_split_bookings_postings_are_renamed_in_the_renamed_ledger_only(workspace):
+    obj, _household, _business, dbp = workspace
+    postings = json.dumps([
+        {"account": "Expenses:Food", "amount": "6.00"},
+        {"account": f"{OLD}:Savings", "amount": "4.00"},
+    ])
+    with db.get_db(dbp) as conn:
+        conn.execute("UPDATE money_bookings SET postings_json = ?", (postings,))
+
+    result, out = _run(obj, OLD, NEW, "--ledger", "household")
+
+    assert result.exit_code == 0, result.output
+    stored = dict(_rows(dbp, "SELECT ledger, postings_json FROM money_bookings"))
+    assert json.loads(stored["household"]) == [
+        {"account": "Expenses:Food", "amount": "6.00"},
+        {"account": f"{NEW}:Savings", "amount": "4.00"},
+    ]
+    assert stored["business"] == postings
+    # The household booking's contra and postings are one row changed, not two.
+    assert out["rows"]["money_bookings"] == 1
+
+
 def test_dry_run_changes_nothing(workspace):
     obj, household, _business, dbp = workspace
     before_ledger = household.read_text()

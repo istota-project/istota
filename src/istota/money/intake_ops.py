@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from istota.money import config_store
-from istota.money.core import intake, tag_rename
+from istota.money.core import intake, splits, tag_rename
 from istota.money.core.categories import category_label, validate_tag_name, with_field
 from istota.money.core.conversion.result import ConversionError
 from istota.money.db import get_db
@@ -395,7 +395,8 @@ def update_tag(ctx, tag_id: int, **fields) -> dict:
 
 
 def _rebook_tagged(ctx, name: str) -> intake.BookingResult | None:
-    """`sync_rows` over every stored row carrying the tag; None when there are none."""
+    """`sync_rows` over every stored row carrying the tag, on the row or on
+    a split part; None when there are none."""
     config = load_config(ctx, rules=False)
     with get_db(ctx.db_path) as conn:
         stored = conn.execute(
@@ -403,12 +404,18 @@ def _rebook_tagged(ctx, name: str) -> intake.BookingResult | None:
         ).fetchone()
         if stored is None:
             return None
-        ids = [row[0] for row in conn.execute(
-            "SELECT id FROM money_transactions t WHERE"
+        ids = []
+        for row in conn.execute(
+            "SELECT id, splits_json,"
             " EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE value = ?) OR"
-            " EXISTS (SELECT 1 FROM json_each(t.rule_tags_json) WHERE value = ?)",
+            " EXISTS (SELECT 1 FROM json_each(t.rule_tags_json) WHERE value = ?) AS tagged"
+            " FROM money_transactions t WHERE tagged OR t.splits_json != '[]'"
+            " ORDER BY id",
             (name, name),
-        )]
+        ):
+            parts = splits.parts_from_json(row["splits_json"], txn_id=row["id"])
+            if row["tagged"] or any(name in part.tags for part in parts):
+                ids.append(row["id"])
         if not ids:
             return None
         return intake.sync_rows(conn, ids, **_booking_config(config))
