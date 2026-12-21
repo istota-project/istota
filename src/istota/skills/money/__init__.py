@@ -68,8 +68,12 @@ def _resolve_context():
     return user_id, istota_cfg, user_ctx, None
 
 
-def _run(args: list[str]) -> dict:
-    """Resolve the user's UserContext, invoke money.cli.cli, return parsed JSON."""
+def _run(args: list[str], *, text_key: str | None = None) -> dict:
+    """Resolve the user's UserContext, invoke money.cli.cli, return parsed JSON.
+
+    With ``text_key``, a command that prints text rather than JSON (a CSV)
+    answers ``{"status": "ok", text_key: <the text>}``.
+    """
     from istota.money import load_user_secrets
     from istota.money.cli import Context, cli
 
@@ -101,6 +105,8 @@ def _run(args: list[str]) -> dict:
     output = (result.stdout or "").strip()
     if not output:
         return {"status": "error", "error": "no output from money CLI"}
+    if text_key is not None:
+        return {"status": "ok", text_key: result.stdout}
     try:
         return json.loads(output)
     except json.JSONDecodeError:
@@ -1167,7 +1173,7 @@ def _import_account_fields(args) -> dict:
     return {
         key: getattr(args, key)
         for key in ("source", "source_account", "label", "starts_on", "ends_on",
-                    "monarch_account", "enabled", "replaces", "tags")
+                    "monarch_account", "enabled", "replaces", "tags", "currency")
         if getattr(args, key, None) is not None
     }
 
@@ -1456,10 +1462,38 @@ def cmd_run_scheduled(args):
         cli_args.append("--dry-run")
     if args.skip_monarch:
         cli_args.append("--skip-monarch")
+    if args.skip_fx:
+        cli_args.append("--skip-fx")
     if args.no_match_invoices:
         cli_args.append("--no-match-invoices")
     if args.tolerance is not None:
         cli_args += ["--tolerance", str(args.tolerance)]
+    _output(_run(cli_args))
+
+
+def cmd_fx_sync(args):
+    cli_args = ["fx", "sync"]
+    if args.backfill_days is not None:
+        cli_args += ["--backfill-days", str(args.backfill_days)]
+    _output(_run(cli_args))
+
+
+def cmd_fx_show(args):
+    cli_args = ["fx", "show", "--source", args.source]
+    if args.currency:
+        cli_args += ["--currency", args.currency]
+    if args.date:
+        cli_args += ["--date", args.date]
+    _output(_run(cli_args))
+
+
+def cmd_revenue_register(args):
+    cli_args = ["revenue-register", "--entity", args.entity]
+    if args.year:
+        cli_args += ["--year", str(args.year)]
+    if args.format == "csv":
+        _output(_run([*cli_args, "--format", "csv"], text_key="csv"))
+        return
     _output(_run(cli_args))
 
 
@@ -2258,6 +2292,11 @@ def build_parser():
         )
         p_ia_write.add_argument("--monarch-account",
                                 help="The Monarch account this replaces from --starts-on")
+        p_ia_write.add_argument(
+            "--currency", metavar="CODE",
+            help="A standard CSV account's one currency (ISO 4217, e.g. PLN): every row "
+                 "must be in it, and a row naming none takes it; '' takes each row's own",
+        )
         tags = p_ia_write.add_mutually_exclusive_group()
         tags.add_argument("--tag", dest="tags", action="append", metavar="NAME",
                           help="Tag every row of this account, with a rule (repeatable); "
@@ -2321,6 +2360,28 @@ def build_parser():
     p_run = sub.add_parser("run-scheduled", help="Run periodic money tasks (monarch sync + invoice scheduler)")
     p_run.add_argument("--dry-run", action="store_true", help="Preview without generating files")
     p_run.add_argument("--skip-monarch", action="store_true", help="Skip the monarch sync step")
+    p_run.add_argument("--skip-fx", action="store_true", help="Skip the exchange-rate sync step")
+
+    p_fx = sub.add_parser("fx", help="Exchange rates (NBP, ECB)")
+    fx_sub = p_fx.add_subparsers(dest="fx_action")
+    p_fx_sync = fx_sub.add_parser(
+        "sync", help="Fetch the rates the ledgers need and write fx-prices.beancount",
+    )
+    p_fx_sync.add_argument("--backfill-days", type=int,
+                           help="Days back a currency with no stored rate starts from (default 10)")
+    p_fx_show = fx_sub.add_parser("show", help="Show stored rates; fetches nothing")
+    p_fx_show.add_argument("--source", choices=["NBP", "ECB"], default="NBP")
+    p_fx_show.add_argument("--currency", help="The foreign currency, e.g. USD")
+    p_fx_show.add_argument("--date", metavar="YYYY-MM-DD",
+                           help="The rate on or before this date, and the one before it")
+
+    p_register = sub.add_parser(
+        "revenue-register", help="Ryczałt revenue register of a Polish entity",
+    )
+    p_register.add_argument("--entity", "-e", required=True, help="Entity key (jurisdiction PL)")
+    p_register.add_argument("--year", "-y", type=int, help="Tax year (default: this year)")
+    p_register.add_argument("--format", choices=["json", "csv"], default="json",
+                            help="csv answers the register in JPK_EWP's column order")
     p_run.add_argument(
         "--no-match-invoices", action="store_true",
         help="Don't mark an open invoice paid when a synced credit uniquely fits it",
@@ -2572,6 +2633,9 @@ def commands() -> dict:
         "import-batch undo": cmd_import_batch_undo,
         "classify": cmd_classify,
         "run-scheduled": cmd_run_scheduled,
+        "fx sync": cmd_fx_sync,
+        "fx show": cmd_fx_show,
+        "revenue-register": cmd_revenue_register,
         "transaction-rules list": cmd_transaction_rules_list,
         "transaction-rules set": cmd_transaction_rules_set,
         "transaction-rules test": cmd_transaction_rules_test,
@@ -2647,6 +2711,7 @@ GROUP_ACTION_DEST = {
     "review": "review_action",
     "import-accounts": "import_accounts_action",
     "import-batch": "import_batch_action",
+    "fx": "fx_action",
 }
 
 

@@ -41,15 +41,16 @@ const request = mockServer();
 const upload = (name: string) =>
   `--x\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\n\r\nDescription\r\n--x--`;
 
-it('serves two ledgers in use and one archived, main the default', async () => {
+it('serves three ledgers in use and one archived, main the default', async () => {
   const ledgers: LedgerSettingsRow[] = (await request('GET', '/config/ledgers')).body.ledgers;
   expect(ledgers.map((l) => [l.name, l.takes, !!l.archived_at])).toEqual([
     ['main', 'all', false],
     ['business', 'tagged', false],
+    ['pl', 'none', false],
     ['archive-2024', 'none', true],
   ]);
   expect(ledgers[0].default).toBe(true);
-  expect((await request('GET', '/ledgers')).body.ledgers).toEqual(['main', 'business']);
+  expect((await request('GET', '/ledgers')).body.ledgers).toEqual(['main', 'business', 'pl']);
 });
 
 it('stages a batch of about 60 rows reaching every preview state, and commits once mapped', async () => {

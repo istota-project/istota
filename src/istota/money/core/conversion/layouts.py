@@ -27,7 +27,14 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from istota.money.core.importers.base import MONTHS, NormalizedTransaction, ParseError, to_cents
+from istota.money.core.importers.base import (
+    MONTHS,
+    NOT_ISO_CURRENCY,
+    NormalizedTransaction,
+    ParseError,
+    read_currency,
+    to_cents,
+)
 
 from .result import ConversionError, ConvertResult, summary_checks
 
@@ -676,10 +683,12 @@ def _read_row(cells, at, layout, header, line):
         account = _one_line(cells[at["account"]])
         if not account:
             errors.append(ParseError(line, name("account"), "The account is empty"))
+    # '' when the file names none: staging gives the row its import account's.
+    currency = ""
     if "currency" in at:
-        currency = cells[at["currency"]].strip()
-        if currency and currency.upper() != "USD":
-            errors.append(ParseError(line, name("currency"), "Only USD is supported"))
+        currency = read_currency(cells[at["currency"]])
+        if currency is None:
+            errors.append(ParseError(line, name("currency"), NOT_ISO_CURRENCY))
     posted = None
     if "posted_date" in at and cells[at["posted_date"]].strip():
         posted = parse_date(cells[at["posted_date"]], layout.posted_date.format)
@@ -711,6 +720,7 @@ def _read_row(cells, at, layout, header, line):
         raw=raw,
         description=description,
         txn_type=cell("type").lower(),
+        currency=currency,
     )
     return txn, [], balance
 

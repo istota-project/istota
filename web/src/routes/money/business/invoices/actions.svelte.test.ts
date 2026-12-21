@@ -544,6 +544,74 @@ describe('the manual invoice dialog', () => {
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
+
+  it('asks nothing Polish of an entity without a jurisdiction', async () => {
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'New manual invoice' }));
+    const dialog = await screen.findByRole('dialog');
+    await pick('Client', 'Acme Corp');
+    expect(within(dialog).queryByLabelText('PKWiU')).toBeNull();
+  });
+
+  describe('for a Polish entity', () => {
+    beforeEach(() => {
+      CLIENTS.push({ ...CLIENTS[0], key: 'alpine', name: 'Alpine', entity: 'jdg' });
+      ENTITIES.push({ key: 'jdg', name: 'JDG', jurisdiction: 'PL' } as (typeof ENTITIES)[0]);
+    });
+    afterEach(() => {
+      CLIENTS.splice(1);
+      ENTITIES.splice(1);
+    });
+
+    it('sends the unit, PKWiU and ryczałt rate of an amount line', async () => {
+      handlers['/invoices'] = () =>
+        Response.json({ status: 'ok', invoice: invoiceRow({ invoice_number: 'INV-000012' }) });
+      render(Page);
+      await fireEvent.click(await screen.findByRole('button', { name: 'New manual invoice' }));
+      const dialog = await screen.findByRole('dialog');
+      await pick('Client', 'Alpine');
+      await fireEvent.input(within(dialog).getByLabelText('Amount', { selector: 'input' }), {
+        target: { value: '300' },
+      });
+      await fireEvent.input(within(dialog).getByLabelText('Unit'), { target: { value: 'km' } });
+      const pkwiu = within(dialog).getByLabelText('PKWiU');
+      const create = within(dialog).getByRole('button', { name: 'Create invoice' });
+      await fireEvent.input(pkwiu, { target: { value: '49-32' } });
+      expect(within(dialog).getByText('Expected a code like 62.02.30.0')).toBeTruthy();
+      expect(create).toBeDisabled();
+      await fireEvent.input(pkwiu, { target: { value: '49.32' } });
+      await pick('Ryczałt rate, line 1', '8.5%');
+      await fireEvent.click(create);
+
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0].body.items).toEqual([
+        { description: '', amount: 300, unit: 'km', pkwiu: '49.32', ryczalt_rate: '8.5' },
+      ]);
+    });
+
+    it('shows a tax refusal in words, not its code', async () => {
+      handlers['/invoices'] = () =>
+        Response.json(
+          {
+            status: 'error',
+            error: 'consumer_abroad',
+            detail: 'Set a VAT treatment on this client',
+          },
+          { status: 422 },
+        );
+      render(Page);
+      await fireEvent.click(await screen.findByRole('button', { name: 'New manual invoice' }));
+      const dialog = await screen.findByRole('dialog');
+      await pick('Client', 'Alpine');
+      await fireEvent.input(within(dialog).getByLabelText('Amount', { selector: 'input' }), {
+        target: { value: '300' },
+      });
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Create invoice' }));
+
+      expect(await within(dialog).findByText('Set a VAT treatment on this client')).toBeTruthy();
+      expect(within(dialog).queryByText('consumer_abroad')).toBeNull();
+    });
+  });
 });
 
 describe('sorting', () => {

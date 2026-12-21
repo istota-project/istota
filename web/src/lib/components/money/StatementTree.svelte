@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { ChevronRight } from '@lucide/svelte';
   import { Icon } from '@minot/ui';
   import { signedColor } from '@minot/ui/ui/signed';
@@ -7,6 +8,8 @@
     accountDirection,
     buildTree,
     displayBalance,
+    displayConverted,
+    formatDecimal,
     type AccountNode,
   } from '$lib/money/utils/accounts';
 
@@ -17,9 +20,13 @@
     /** List accounts with nothing in the period (open, but no postings). */
     showEmpty?: boolean;
     onSelect: (fullName: string) => void;
+    /** The ledger's operating currency: shows each account's figure in it, in a column of its own. */
+    currency?: string;
+    /** Rows after the accounts, in the same columns (the balance sheet's translation row). */
+    after?: Snippet;
   }
 
-  let { rows, filter = '', showEmpty = false, onSelect }: Props = $props();
+  let { rows, filter = '', showEmpty = false, onSelect, currency, after }: Props = $props();
 
   let collapsed = $state(new Set<string>());
 
@@ -55,7 +62,14 @@
   const visibleNodes = $derived(visible(tree));
 </script>
 
-<div class="tree-section">
+<div class="tree-section" class:has-converted={currency}>
+  {#if currency && visibleNodes.length > 0}
+    <div class="record-header caption tree-header">
+      <span class="tree-header-name">Account</span>
+      <span class="num">Amount</span>
+      <span class="num tree-converted">In {currency}</span>
+    </div>
+  {/if}
   {#each visibleNodes as node (node.fullName)}
     <div class="record-row record-row--tree" style="padding-left: {0.75 + node.depth * 1.25}rem">
       {#if node.children.length > 0}
@@ -73,8 +87,11 @@
       {:else}
         <span class="tree-toggle" aria-hidden="true"></span>
       {/if}
-      <button class="record-name button-reset" type="button" onclick={() => onSelect(node.fullName)}
-        >{node.name}</button
+      <button
+        class="record-name button-reset"
+        type="button"
+        title={currency ? node.fullName : undefined}
+        onclick={() => onSelect(node.fullName)}>{node.name}</button
       >
       {#if node.balance}
         {@const direction = accountDirection(node.fullName)}
@@ -84,9 +101,25 @@
           style:color={direction && signedColor(direction)}
           >{displayBalance(node.balance, node.fullName)}</span
         >
+      {:else if currency}
+        <span class="tree-balance"></span>
+      {/if}
+      {#if currency}
+        {@const direction = accountDirection(node.fullName)}
+        <span
+          class="tree-converted num"
+          style:color={node.converted != null && direction ? signedColor(direction) : undefined}
+        >
+          {#if node.converted != null}
+            {formatDecimal(displayConverted(node.converted, node.fullName))}
+          {:else if node.unconverted.length > 0}
+            <span title="Not converted: {node.unconverted.join(', ')}">—</span>
+          {/if}
+        </span>
       {/if}
     </div>
   {/each}
+  {@render after?.()}
 </div>
 
 <style>
@@ -103,5 +136,34 @@
 
   .tree-balance {
     margin-left: auto;
+  }
+
+  /* The row's gap, so each column header lines up over its figures. */
+  .tree-header {
+    gap: var(--space-1);
+  }
+
+  .tree-header-name {
+    flex: 1;
+  }
+
+  .tree-converted {
+    width: 9rem;
+    flex-shrink: 0;
+    margin-left: var(--space-3);
+  }
+
+  /* Two amount columns leave a phone little room: the name gives way first. */
+  .has-converted .record-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 640px) {
+    .tree-converted {
+      width: 5.5rem;
+      margin-left: var(--space-2);
+    }
   }
 </style>

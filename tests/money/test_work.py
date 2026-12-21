@@ -604,6 +604,70 @@ class TestInvoiceTotals:
         assert get_entries_for_invoice(data_dir, "INV-000001")[0].uid == first
 
 
+class TestInvoiceCurrency:
+    """An invoice keeps the currency it was issued in (spec
+    money-currencies-and-eu-invoice-content, section 3)."""
+
+    def test_create_invoice_stores_the_currency_it_is_given(self, data_dir):
+        add_work_entry(data_dir, "2026-03-01", "acme", "dev", qty=8)
+        uid = load_work_entries(data_dir)[0].uid
+        with write_transaction(data_dir) as conn:
+            create_invoice(
+                conn, number="INV-000001", client="acme", entity="co", group_name="",
+                issue_date="2026-03-31", total=800, entry_uids=[uid], pdf_path="",
+                currency="EUR",
+            )
+        assert get_invoice(data_dir, "INV-000001").currency == "EUR"
+
+    def test_a_row_from_before_the_column_reads_as_unset(self, data_dir):
+        add_work_entry(data_dir, "2026-03-01", "acme", "dev", qty=8)
+        uid = load_work_entries(data_dir)[0].uid
+        with write_transaction(data_dir) as conn:
+            create_invoice(
+                conn, number="INV-000001", client="acme", entity="co", group_name="",
+                issue_date="2026-03-31", total=800, entry_uids=[uid], pdf_path="",
+            )
+        assert get_invoice(data_dir, "INV-000001").currency == ""
+
+    def test_the_column_is_added_to_an_existing_database(self, tmp_path):
+        path = tmp_path / "money.db"
+        db.init_db(path)
+        with sqlite3.connect(path) as conn:
+            columns = ", ".join(
+                row[1] for row in conn.execute("PRAGMA table_info(invoices)")
+                if row[1] != "currency"
+            )
+            conn.execute(f"CREATE TABLE invoices_before AS SELECT {columns} FROM invoices")
+            conn.execute("DROP TABLE invoices")
+            conn.execute("ALTER TABLE invoices_before RENAME TO invoices")
+            conn.execute(
+                "INSERT INTO invoices (number, client, entity, issue_date, total, status, "
+                "created_at) VALUES ('INV-000001', 'acme', 'co', '2026-03-31', 800, 'open', "
+                "'2026-03-31T00:00:00')"
+            )
+        db.init_db(path)
+        with sqlite3.connect(path) as conn:
+            assert conn.execute("SELECT currency FROM invoices").fetchone() == ("",)
+
+    def test_a_hand_assigned_invoice_takes_the_entity_currency(self, data_dir):
+        from istota.money import config_store
+        from istota.money.core.models import CompanyConfig, InvoicingConfig, ServiceConfig
+
+        path = db_path_for(data_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        config_store.init_db(path)
+        company = CompanyConfig(name="Co", key="co", currency="CHF")
+        config_store.save_invoicing(path, InvoicingConfig(
+            accounting_path=".", invoice_output="invoices", next_invoice_number=1,
+            company=company, clients={},
+            services={"dev": ServiceConfig(key="dev", display_name="Dev", rate=100)},
+            companies={"co": company}, default_entity="co",
+        ))
+        add_work_entry(data_dir, "2026-03-01", "acme", "dev", qty=8)
+        assign_invoice_number(data_dir, [1], "INV-000001")
+        assert get_invoice(data_dir, "INV-000001").currency == "CHF"
+
+
 class TestHandAssignmentRefusals:
     """A hand assignment puts work only on an open invoice of the entry's own client."""
 

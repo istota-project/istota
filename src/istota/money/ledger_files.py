@@ -21,6 +21,7 @@ from typing import Any
 
 from istota.money.cli import UserContext
 from istota.money.core import categories as category_model
+from istota.money.core.fx import PRICE_FILE_NAME
 from istota.sandbox.confined import open_or_create_dirs, parts_below
 
 LEDGER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
@@ -69,6 +70,10 @@ def validate_ledger_name(name: Any, existing) -> str:
                 "starting with a letter or digit",
             ),
             "name",
+        )
+    if f"{key}.beancount" == PRICE_FILE_NAME:
+        raise category_model.with_field(
+            ValueError("this name is the exchange-rate file's; pick another"), "name",
         )
     if key in {str(other).lower() for other in existing}:
         raise category_model.with_field(

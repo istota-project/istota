@@ -156,6 +156,23 @@ class TestEscapedPayees:
         assert compute_transaction_hash("2026-01-15", 85.50, "AC\\DC") in hashes
 
 
+class TestAnotherCurrency:
+    def test_an_entry_in_pln_written_by_the_formatter_reads_back(self, tmp_path):
+        from decimal import Decimal
+
+        from istota.money.core.transactions import format_split_entry
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(format_split_entry(
+            date(2026, 12, 2), "Corner Grocer", "Groceries",
+            [("Expenses:Food", Decimal("100.00"))], "Assets:Bank:Zloty", currency="PLN",
+        ) + "\n")
+
+        hashes = parse_ledger_transactions(ledger)
+
+        assert hashes == {compute_transaction_hash("2026-12-02", 100.00, "Corner Grocer")}
+
+
 class TestAmountComesFromThePostings:
     """A number in the narration is not the amount (ISSUE-1033).
 

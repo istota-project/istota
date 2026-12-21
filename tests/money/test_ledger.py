@@ -2,6 +2,7 @@
 
 import subprocess
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -13,8 +14,10 @@ from istota.money.core.ledger import (
     check,
     balances,
     account_rows_for_year,
+    account_statement,
     ensure_accounts_open,
     list_open_accounts,
+    open_account_currencies,
     query,
     report,
     lots,
@@ -159,6 +162,24 @@ class TestListOpenAccounts:
         ledger = tmp_path / "main.beancount"
         ledger.write_text("")
         assert list_open_accounts(ledger) == []
+
+
+class TestOpenAccountCurrencies:
+    def test_each_open_with_its_currencies_and_unconstrained_as_empty(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2020-01-01 open Assets:Bank:Zloty PLN\n'
+            '2020-01-01 open Assets:Bank:Multi EUR,USD\n'
+            '2020-01-01 open Expenses:Food\n'
+        )
+        assert open_account_currencies(ledger) == {
+            "Assets:Bank:Zloty": frozenset({"PLN"}),
+            "Assets:Bank:Multi": frozenset({"EUR", "USD"}),
+            "Expenses:Food": frozenset(),
+        }
+
+    def test_an_unreadable_ledger_constrains_nothing(self, tmp_path):
+        assert open_account_currencies(tmp_path / "missing.beancount") == {}
 
 
 class TestEnsureAccountsOpen:
@@ -530,3 +551,151 @@ class TestWashSalesThroughBeanQuery:
             result = wash_sales(self._ledger(tmp_path), 2024)
         assert result["status"] == "error"
         assert "not supported" in result["error"]
+
+
+_PLN_LEDGER_HEAD = """option "operating_currency" "PLN"
+
+2026-01-01 open Assets:USD
+2026-01-01 open Assets:EUR
+2026-01-01 open Assets:Broker
+2026-01-01 open Income:Consulting
+2026-01-01 open Equity:Opening
+"""
+
+_PAID_IN_USD = """
+2026-03-02 * "Client" "Invoice paid"
+  Assets:USD          1000.00 USD
+  Income:Consulting  -1000.00 USD
+"""
+
+
+def _write(tmp_path, text):
+    ledger = tmp_path / "main.beancount"
+    ledger.write_text(text)
+    ok, errors = run_bean_check(ledger)
+    assert ok, errors
+    return ledger
+
+
+def _converted(answer):
+    return {
+        row["account"]: Decimal(row["converted"]) if row["converted"] is not None else None
+        for row in answer["accounts"]
+    }
+
+
+class TestStatementsInTheLedgersCurrency:
+    """Statements carry a total in the operating currency (spec section 8)."""
+
+    def test_balances_convert_at_the_balance_date_and_earnings_at_their_own(self, tmp_path):
+        # 1,000 USD received at 4.00 and held while the rate moves to 4.20.
+        ledger = _write(tmp_path, _PLN_LEDGER_HEAD + _PAID_IN_USD + (
+            "\n2026-03-01 price USD 4.00 PLN\n2026-06-01 price USD 4.20 PLN\n"
+        ))
+        answer = account_statement(ledger, 2026, today=date(2026, 7, 1))
+        assert answer["operating_currency"] == "PLN"
+        assert answer["rate_date"] == "2026-07-01"
+        converted = _converted(answer)
+        assert converted["Assets:USD"] == Decimal("4200")
+        assert converted["Income:Consulting"] == Decimal("-4000")
+        # A credit to equity: a gain of 200 PLN.
+        assert Decimal(answer["translation"]) == Decimal("-200")
+        assert answer["translation_unavailable"] == []
+        native = {r["account"]: r["sum(position)"].strip() for r in answer["accounts"]}
+        assert native["Assets:USD"] == "1000.00 USD"
+
+    def test_a_past_year_converts_at_its_last_day(self, tmp_path):
+        ledger = _write(tmp_path, _PLN_LEDGER_HEAD + _PAID_IN_USD + (
+            "\n2026-03-01 price USD 4.00 PLN\n2026-12-31 price USD 4.10 PLN\n"
+            "2027-01-05 price USD 4.50 PLN\n"
+        ))
+        answer = account_statement(ledger, 2026, today=date(2027, 2, 1))
+        assert answer["rate_date"] == "2026-12-31"
+        assert _converted(answer)["Assets:USD"] == Decimal("4100")
+        assert Decimal(answer["translation"]) == Decimal("-100")
+
+    def test_a_lot_converts_through_its_cost_and_not_its_price(self, tmp_path):
+        text = _PLN_LEDGER_HEAD + _PAID_IN_USD.replace("1000.00", "2000.00") + (
+            '\n2026-03-03 * "Buy"\n'
+            "  Assets:Broker   10 VTI {200.00 USD}\n"
+            "  Assets:USD     -2000.00 USD\n"
+            "\n2026-03-01 price USD 4.00 PLN\n2026-06-01 price USD 4.20 PLN\n"
+        )
+        ledger = _write(tmp_path, text)
+        before = account_statement(ledger, 2026, today=date(2026, 7, 1))
+        assert _converted(before)["Assets:Broker"] == Decimal("8400")
+        assert Decimal(before["translation"]) == Decimal("-400")
+
+        ledger.write_text(text + "2026-06-15 price VTI 300.00 USD\n")
+        after = account_statement(ledger, 2026, today=date(2026, 7, 1))
+        assert _converted(after)["Assets:Broker"] == Decimal("8400")
+        assert after["translation"] == before["translation"]
+
+    def test_an_exchange_at_its_own_price_lands_in_the_translation(self, tmp_path):
+        ledger = _write(tmp_path, _PLN_LEDGER_HEAD + _PAID_IN_USD + (
+            '\n2026-03-03 * "Exchange"\n'
+            "  Assets:EUR   900.00 EUR @ 1.10 USD\n"
+            "  Assets:USD  -990.00 USD\n"
+            "\n2026-03-01 price USD 4.00 PLN\n2026-03-01 price EUR 4.50 PLN\n"
+        ))
+        answer = account_statement(ledger, 2026, today=date(2026, 7, 1))
+        # Rates never moved: 900 EUR is 4,050 PLN at them, the 990 USD paid 3,960.
+        assert Decimal(answer["translation"]) == Decimal("-90")
+
+    def test_no_rate_yet_leaves_the_currency_unconverted(self, tmp_path):
+        ledger = _write(tmp_path, (
+            'option "operating_currency" "USD"\n\n'
+            "2026-01-01 open Assets:Wise\n2026-01-01 open Equity:Opening\n\n"
+            '2026-12-01 * "Opening"\n'
+            "  Assets:Wise       1000.00 CHF\n"
+            "  Equity:Opening   -1000.00 CHF\n"
+        ))
+        answer = account_statement(ledger, 2026, today=date(2026, 12, 21))
+        wise = next(r for r in answer["accounts"] if r["account"] == "Assets:Wise")
+        assert wise["converted"] is None
+        assert wise["unconverted"] == ["1000.00 CHF"]
+        assert answer["translation"] is None
+        assert answer["translation_unavailable"] == ["CHF"]
+
+        ledger.write_text(ledger.read_text() + "\n2026-12-18 price CHF 1.120460 USD\n")
+        answer = account_statement(ledger, 2026, today=date(2026, 12, 21))
+        assert _converted(answer)["Assets:Wise"] == Decimal("1120.46")
+        assert Decimal(answer["translation"]) == 0
+
+    def test_a_commodity_with_no_cost_and_no_rate_makes_the_translation_unavailable(self, tmp_path):
+        ledger = _write(tmp_path, (
+            'option "operating_currency" "USD"\n\n'
+            "2026-01-01 open Assets:EUR\n2026-01-01 open Assets:Stuff\n"
+            "2026-01-01 open Income:Work\n2026-01-01 open Equity:Opening\n\n"
+            "2026-01-01 price EUR 1.10 USD\n"
+            '2026-03-01 * "Pay"\n  Assets:EUR  100.00 EUR\n  Income:Work\n\n'
+            '2026-03-02 * "Gift"\n  Assets:Stuff  5 FOO\n  Equity:Opening\n'
+        ))
+        answer = account_statement(ledger, None, today=date(2026, 7, 1))
+        stuff = next(r for r in answer["accounts"] if r["account"] == "Assets:Stuff")
+        assert stuff["converted"] is None and stuff["unconverted"] == ["5 FOO"]
+        assert _converted(answer)["Assets:EUR"] == Decimal("110")
+        assert answer["translation"] is None
+        assert answer["translation_unavailable"] == ["FOO"]
+
+    def test_a_single_currency_ledger_runs_no_conversion_query(self, tmp_path):
+        ledger = _write(tmp_path, _BALANCE_SHEET_LEDGER)
+        with patch("istota.money.core.ledger.run_bean_query", wraps=run_bean_query) as spy:
+            answer = account_statement(ledger, 2025, today=date(2026, 1, 5))
+        assert spy.call_count == 1
+        assert set(answer) == {"status", "accounts", "operating_currency"}
+        assert answer["operating_currency"] == "USD"
+        assert answer["accounts"] == account_rows_for_year(ledger, 2025, today=date(2026, 1, 5))
+
+    def test_the_report_carries_the_converted_column(self, tmp_path):
+        ledger = _write(tmp_path, _PLN_LEDGER_HEAD + _PAID_IN_USD + (
+            "\n2026-03-01 price USD 4.00 PLN\n2026-12-31 price USD 4.20 PLN\n"
+        ))
+        sheet = report(ledger, "balance-sheet", 2026)
+        assert sheet["operating_currency"] == "PLN" and sheet["rate_date"] == "2026-12-31"
+        rows = {r["account"]: r for r in sheet["results"]}
+        assert Decimal(rows["Assets:USD"]["converted"]) == Decimal("4200")
+        assert Decimal(sheet["translation"]) == Decimal("-200")
+        income = report(ledger, "income-statement", 2026)
+        assert Decimal(income["results"][0]["converted"]) == Decimal("-4000")
+        assert "translation" not in income

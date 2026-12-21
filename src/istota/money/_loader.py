@@ -147,6 +147,7 @@ def resolve_for_user(
     # Operator gate on the portfolio module's third-party ticker lookup.
     money_cfg = getattr(istota_config, "money", None)
     ctx.autoclass_lookup = bool(getattr(money_cfg, "autoclass_lookup", True))
+    ctx.fx_sources = tuple(getattr(money_cfg, "fx_sources", ("NBP",)) or ())
     # Lazy import — _migrate imports config_store, which imports model
     # dataclasses. Keeping the import here avoids a startup-time cost when
     # the module isn't enabled for any user.

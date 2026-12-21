@@ -512,6 +512,35 @@ class TestInvoiceCreate:
         # the DB when invoicing data exists there), not the old TOML file.
         assert config_store.load_invoicing(invoicing_ctx.db_path).next_invoice_number == 2
 
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_tax_refusal_exits_1_with_its_code(self, mock_pdf, runner, tmp_path, invoicing_ctx):
+        from datetime import date
+
+        from istota.money import config_store
+
+        cfg = config_store.load_invoicing(invoicing_ctx.db_path)
+        entity = cfg.companies[cfg.default_entity]
+        # Fabricated, checksum-valid NIP; a consumer abroad needs a treatment.
+        entity.jurisdiction, entity.tax_id, entity.vat_status = "PL", "5260000005", "exempt_subjective"
+        entity.currency = "PLN"
+        cfg.clients["acme"].country, cfg.clients["acme"].is_business = "CH", False
+        config_store.save_invoicing(invoicing_ctx.db_path, cfg)
+
+        for args in (["invoice", "create", "acme", "-s", "dev", "-q", "1"],
+                     ["invoice", "generate"]):
+            if args[1] == "generate":
+                added = _invoke(runner, [
+                    "work", "add", "-d", date.today().isoformat(), "-c", "acme", "-s", "dev",
+                    "-q", "1",
+                ], tmp_path=tmp_path, obj=invoicing_ctx)
+                assert added.exit_code == 0, added.output
+            result = _invoke(runner, args, tmp_path=tmp_path, obj=invoicing_ctx)
+            assert result.exit_code == 1, result.output
+            output = json.loads(result.output)
+            assert output["code"] == "consumer_abroad"
+            assert "consumer services abroad" in output["error"]
+        mock_pdf.assert_not_called()
+
     def test_unknown_client_error(self, runner, tmp_path, invoicing_ctx):
         result = _invoke(runner, [
             "invoice", "create", "nonexistent", "-s", "dev", "-q", "1",
@@ -802,6 +831,52 @@ class TestInvoicePaidPostsTheIssuedAmounts:
         assert "Assets:Bank:Checking  600.00 USD" in text
         assert "Income:Dev  -300.00 USD" in text
         assert "Income:Services  -300.00 USD" in text
+
+    def _seed_currency(self, invoicing_ctx, line):
+        _seed_invoicing(
+            invoicing_ctx.db_path,
+            'accounting_path = "."\ninvoice_output = "invoices"\n\n'
+            f'[company]\nname = "Test Co"\n{line}\n\n'
+            '[clients.acme]\nname = "Acme Corp"\nterms = 30\n\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 150.0\ntype = "hours"\n'
+            'income_account = "Income:Dev"\n',
+        )
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_currency_change_after_issue_changes_nothing(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        ledger = self._ledger(invoicing_ctx)
+        self._seed_currency(invoicing_ctx, 'currency = "EUR"')
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=invoicing_ctx)
+        self._seed_currency(invoicing_ctx, 'currency = "USD"')
+
+        out = self._pay(runner, tmp_path, invoicing_ctx)
+
+        assert out["status"] == "ok", out
+        text = ledger.read_text()
+        assert "Assets:Bank:Checking  1200.00 EUR" in text
+        assert "Income:Dev  -1200.00 EUR" in text
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_an_invoice_from_before_the_column_books_the_entity_currency(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        from istota.money.db import get_db
+
+        ledger = self._ledger(invoicing_ctx)
+        self._seed_currency(invoicing_ctx, 'currency = "EUR"')
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=invoicing_ctx)
+        with get_db(invoicing_ctx.db_path) as conn:
+            conn.execute("UPDATE invoices SET currency = ''")
+        self._seed_currency(invoicing_ctx, 'currency = "CHF"')
+
+        out = self._pay(runner, tmp_path, invoicing_ctx)
+
+        assert out["status"] == "ok", out
+        assert "Assets:Bank:Checking  1200.00 CHF" in ledger.read_text()
 
 
 class TestInvoicePaidRollsBackAFailedCheck:
@@ -1289,7 +1364,8 @@ class TestInvoicePaidBooksToTheIssuedEntity:
         self, mock_pdf, runner, tmp_path,
     ):
         obj, ledger = self._issue_then_move_the_client(runner, tmp_path)
-        _set_invoice(tmp_path, entity="")
+        # The migration stores neither the entity nor the currency.
+        _set_invoice(tmp_path, entity="", currency="")
         self._pay(runner, tmp_path, obj)
         assert "Assets:EU:Bank  1200.00 EUR" in ledger.read_text()
 
@@ -2531,6 +2607,15 @@ class TestInvoiceRecordVoid:
         assert output["status"] == "error"
         assert message in output["error"]
         assert self._listed(runner, tmp_path, invoicing_ctx) == before
+
+    def test_an_existing_series_number_is_taken_as_written(self, runner, tmp_path, invoicing_ctx):
+        from istota.money.work import add_work_entry
+
+        add_work_entry(invoicing_ctx.data_dir, "2026-08-01", "acme", "dev", qty=1,
+                       invoice="FV/1/2026")
+        output = self._record(runner, tmp_path, invoicing_ctx, "FV/1/2026")
+        assert output["status"] == "error"
+        assert "FV/1/2026 already exists" in output["error"]
 
     def test_a_refusal_writes_nothing_and_keeps_the_pdf(self, runner, tmp_path, invoicing_ctx):
         pdf = self._with_gap(runner, tmp_path, invoicing_ctx)

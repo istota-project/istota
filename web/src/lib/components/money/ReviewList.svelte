@@ -17,6 +17,7 @@
   import { MessageSquareText } from '@lucide/svelte';
   import type { DuplicateDecision, ImportedTransaction, Tag } from '$lib/money/api';
   import { tagColor } from '$lib/money/categories';
+  import { currencySuffix } from '$lib/money/currency';
   import {
     SELECTABLE_GROUPS,
     accountName,
@@ -351,7 +352,7 @@
                     <span class="description detail why">{unfit}</span>
                   {/if}
                   {#each held as booking (booking.ledger)}
-                    <span class="description detail why">{heldLine(booking)}</span>
+                    <span class="description detail why">{heldLine(booking, row)}</span>
                   {/each}
                   {#each row.bookings.filter((b) => b.state !== 'removed') as booking (booking.ledger)}
                     {@const share = splitShareLine(row, booking)}
@@ -390,7 +391,12 @@
                 <td class="col-account cell-wrap"
                   ><span class="description detail">{accountName(row)}</span></td
                 >
-                <td class="col-amount num"><SignedValue value={Number(row.amount)} /></td>
+                <td class="col-amount num"
+                  ><SignedValue
+                    value={Number(row.amount)}
+                    suffix={currencySuffix(row.currency)}
+                  /></td
+                >
                 <td class="col-act">
                   {#if acts.primary}
                     <Button

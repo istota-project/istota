@@ -30,7 +30,7 @@ from pathlib import Path
 from istota.money.core.conversion.layouts import MAX_CONVERTED_ROWS
 from istota.money.core.conversion.result import ConversionError, ConvertResult, summary_checks
 
-from .base import NormalizedTransaction, ParseError, to_cents
+from .base import NOT_ISO_CURRENCY, NormalizedTransaction, ParseError, read_currency, to_cents
 
 METHOD = "ofx"
 
@@ -191,7 +191,9 @@ def _description(txn: _Aggregate) -> str:
     return description
 
 
-def _read_txn(txn: _Aggregate, account: str) -> tuple[NormalizedTransaction | None, list[ParseError]]:
+def _read_txn(
+    txn: _Aggregate, account: str, currency: str,
+) -> tuple[NormalizedTransaction | None, list[ParseError]]:
     errors = []
     posted = _date(txn.leaves.get("DTPOSTED", ""))
     if posted is None:
@@ -213,6 +215,7 @@ def _read_txn(txn: _Aggregate, account: str) -> tuple[NormalizedTransaction | No
         raw={"reference": reference} if reference else {},
         description=description,
         txn_type=txn.leaves.get("TRNTYPE", "").strip().lower(),
+        currency=currency,
     ), []
 
 
@@ -221,7 +224,9 @@ class _Statement:
     node: _Aggregate
     card: bool
     hint: str
-    currency: str
+    # `CURDEF`: '' when absent (staging gives the rows the account's
+    # currency, else USD), None when it is not an ISO code.
+    currency: str | None
     txns: list[_Aggregate]
     closing: Decimal | None
 
@@ -256,7 +261,7 @@ def _statements(root: _Aggregate) -> tuple[str, list[_Statement]]:
             node=node,
             card=card,
             hint=_hint(org, node, card),
-            currency=node.leaves.get("CURDEF", "").strip().upper() or "USD",
+            currency=read_currency(node.leaves.get("CURDEF", "")),
             txns=txns,
             closing=closing,
         ))
@@ -286,14 +291,14 @@ def parse_ofx(path: Path) -> ConvertResult:
     rows: list[NormalizedTransaction] = []
     errors: list[ParseError] = []
     for statement in statements:
-        if statement.currency != "USD":
+        if statement.currency is None:
             errors.extend(
-                ParseError(txn.line, "CURDEF", "Only USD is supported") for txn in statement.txns
+                ParseError(txn.line, "CURDEF", NOT_ISO_CURRENCY) for txn in statement.txns
             )
             continue
         account = statement.hint if accounts_in_file else ""
         for txn in statement.txns:
-            row, row_errors = _read_txn(txn, account)
+            row, row_errors = _read_txn(txn, account, statement.currency)
             errors.extend(row_errors)
             if row is not None:
                 rows.append(row)

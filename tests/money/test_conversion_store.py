@@ -381,12 +381,42 @@ class TestOfx:
         assert sorted(set(accounts)) == ["Example Bank …4821", "Example Bank …7710"]
         assert len(accounts) == 7
 
-    def test_a_non_usd_statement_says_why_nothing_was_read(self, db_path, tmp_path):
+    def test_a_euro_statement_stages_in_euros(self, db_path, tmp_path):
         path = sf.write(tmp_path / "s.ofx", sf.ofx_sgml([sf.ofx_statement(curdef="EUR")]))
+        _kind, conversion_id = self.convert(db_path, path)
+        batch = stage(db_path, conversion_id, account="Example Bank …4821")
+        assert batch.errors == []
+        rows = staged_rows(db_path, batch.batch_id)
+        assert {r["currency"] for r in rows} == {"EUR"}
+        assert len(rows) == 5
+
+    def test_an_import_account_currency_fills_and_refuses_at_staging(self, db_path, tmp_path):
+        account = "Example Bank …4821"
+        config_store.create_import_account(
+            db_path, source="standard-csv", source_account=account, currency="PLN",
+        )
+        unstated = sf.ofx_sgml().replace("<CURDEF>USD\r\n", "")
+        _kind, conversion_id = self.convert(db_path, sf.write(tmp_path / "a.ofx", unstated))
+        batch = stage(db_path, conversion_id, account=account)
+        assert batch.errors == []
+        assert {r["currency"] for r in staged_rows(db_path, batch.batch_id)} == {"PLN"}
+
+        euro = sf.ofx_sgml([sf.ofx_statement(curdef="EUR")])
+        _kind, conversion_id = self.convert(db_path, sf.write(tmp_path / "b.ofx", euro))
+        batch = stage(db_path, conversion_id, account=account)
+        assert batch.row_count == 0
+        assert {e["message"] for e in batch.errors} == {
+            "This account is set to PLN; the row is in EUR",
+        }
+
+    def test_a_statement_in_no_known_currency_says_why_nothing_was_read(self, db_path, tmp_path):
+        path = sf.write(tmp_path / "s.ofx", sf.ofx_sgml([sf.ofx_statement(curdef="EURO")]))
         with get_db(db_path) as conn:
             with pytest.raises(ConversionError) as raised:
                 convert.convert_deterministic(conn, path, convert.classify_file(path))
-        assert str(raised.value) == "No transactions could be read: Only USD is supported"
+        assert str(raised.value) == (
+            "No transactions could be read: Not an ISO 4217 currency code"
+        )
 
     def test_an_empty_statement_has_no_transactions(self, db_path, tmp_path):
         path = sf.write(tmp_path / "s.ofx", sf.ofx_sgml([sf.ofx_statement(txns=[])]))

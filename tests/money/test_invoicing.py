@@ -293,7 +293,7 @@ class TestInvoiceCurrency:
             'next_invoice_number = 1\n'
             f'{currency_lines["default"]}\n\n'
             f'[company]\nname = "My Co"\n{currency_lines["entity"]}\n\n'
-            '[clients.acme]\nname = "Acme GmbH"\nterms = 30\n\n'
+            f'[clients.acme]\nname = "Acme GmbH"\nterms = 30\n{currency_lines.get("client", "")}\n\n'
             '[services.dev]\ndisplay_name = "Development"\nrate = 150\ntype = "hours"\n'
         )
         rendered = []
@@ -341,6 +341,100 @@ class TestInvoiceCurrency:
         (html,) = rendered
         assert "$" not in html
         assert "£1,200.00" in html
+
+    def test_a_generated_invoice_stores_its_currency(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, get_invoice
+
+        config_file, config, _rendered = self._setup(
+            tmp_path, monkeypatch, {"default": "", "entity": 'currency = "EUR"'},
+        )
+        add_work_entry(tmp_path, "2026-03-10", "acme", "dev", qty=8)
+        generate_invoices_for_period(
+            config=config, config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path,
+        )
+        assert get_invoice(tmp_path, "INV-000001").currency == "EUR"
+
+    def test_a_manual_invoice_stores_its_currency(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = self._setup(
+            tmp_path, monkeypatch, {"default": 'currency = "GBP"', "entity": ""},
+        )
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="acme",
+            lines=[{"description": "Retainer", "amount": 1200}],
+            config_path=config_file,
+        )
+        assert get_invoice(tmp_path, "INV-000001").currency == "GBP"
+
+    def test_a_client_currency_wins_over_the_entity(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, get_invoice
+
+        config_file, config, rendered = self._setup(
+            tmp_path, monkeypatch,
+            {"default": "", "entity": 'currency = "PLN"', "client": 'currency = "CHF"'},
+        )
+        add_work_entry(tmp_path, "2026-03-10", "acme", "dev", qty=8)
+        generate_invoices_for_period(
+            config=config, config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path,
+        )
+        assert get_invoice(tmp_path, "INV-000001").currency == "CHF"
+        assert "CHF 1,200.00" in rendered[0]
+
+    def test_a_manual_invoice_takes_the_client_currency(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = self._setup(
+            tmp_path, monkeypatch,
+            {"default": 'currency = "GBP"', "entity": "", "client": 'currency = "USD"'},
+        )
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="acme",
+            lines=[{"description": "Retainer", "amount": 1200}],
+            config_path=config_file,
+        )
+        assert get_invoice(tmp_path, "INV-000001").currency == "USD"
+
+    def test_resolve_currency_falls_back_from_the_client(self):
+        from istota.money.core.invoicing import resolve_currency
+
+        config = InvoicingConfig(
+            accounting_path="", invoice_output="", next_invoice_number=1,
+            company=CompanyConfig(name="Co", currency="PLN"), clients={}, services={},
+        )
+        client = ClientConfig(key="acme", name="Acme")
+        assert resolve_currency(config.company, config, client) == "PLN"
+        client.currency = "CHF"
+        assert resolve_currency(config.company, config, client) == "CHF"
+        assert resolve_currency(config.company, config) == "PLN"
+
+    def test_the_stored_currency_wins_over_the_entity(self):
+        from istota.money.core.invoicing import invoice_currency
+
+        config = InvoicingConfig(
+            accounting_path="", invoice_output="", next_invoice_number=1,
+            company=CompanyConfig(name="Co", currency="USD"), clients={}, services={},
+        )
+        assert invoice_currency("EUR", config.company, config) == "EUR"
+
+    def test_an_invoice_from_before_the_column_takes_the_entity_currency(self):
+        from istota.money.core.invoicing import invoice_currency
+
+        config = InvoicingConfig(
+            accounting_path="", invoice_output="", next_invoice_number=1,
+            company=CompanyConfig(name="Co"), clients={}, services={}, currency="CHF",
+        )
+        assert invoice_currency("", config.company, config) == "CHF"
+        config.company.currency = "EUR"
+        assert invoice_currency("", config.company, config) == "EUR"
 
     def _invoice(self, currency):
         client = ClientConfig(key="acme", name="Acme GmbH", terms=30)
@@ -605,12 +699,25 @@ class TestClientKeyResolution:
                           invoice="INV-000001", invoice_date=date(2026, 11, 30))
         # A row stored with no entity resolves through the entry's client.
         invoice = open_invoice(self._config("acme"), "INV-000001", [entry], total=100.0,
-                               entity="")
+                               entity="", currency="")
         assert invoice.bank_account == "Assets:LLC:Bank"
         # A stored entity wins over the client's (ISSUE-1056).
         invoice = open_invoice(self._config("acme"), "INV-000001", [entry], total=100.0,
-                               entity="personal")
+                               entity="personal", currency="")
         assert invoice.bank_account != "Assets:LLC:Bank"
+
+    def test_payment_matching_takes_the_currency_the_invoice_was_issued_in(self):
+        from istota.money.invoice_review import open_invoice
+
+        config = self._config("acme")
+        config.companies["llc"].currency = "EUR"
+        entry = WorkEntry(date=date(2026, 11, 3), client="acme", service="dev", qty=1,
+                          invoice="INV-000001", invoice_date=date(2026, 11, 30))
+        stored = open_invoice(config, "INV-000001", [entry], total=100.0, entity="llc",
+                              currency="CHF")
+        legacy = open_invoice(config, "INV-000001", [entry], total=100.0, entity="llc",
+                              currency="")
+        assert (stored.currency, legacy.currency) == ("CHF", "EUR")
 
     def test_the_work_list_does_not_call_the_client_unknown(self):
         from istota.money.routes import _work_row
@@ -1967,7 +2074,7 @@ class TestConcurrentIssuers:
         pdf = Path(first["file"])
 
         # The second issuer read the highest number before the first committed.
-        monkeypatch.setattr(invoicing_mod, "highest_existing_invoice_number", lambda d: 0)
+        monkeypatch.setattr(invoicing_mod, "highest_existing_invoice_number", lambda d, **k: 0)
         with pytest.raises(invoicing_mod.InvoiceRecordError, match="INV-000001"):
             self._generate(tmp_path, config_file, config, "beta")
 
@@ -2041,7 +2148,7 @@ class TestConcurrentIssuers:
             )
 
         pdf = Path(create("acme")["file"])
-        monkeypatch.setattr(invoicing_mod, "highest_existing_invoice_number", lambda d: 0)
+        monkeypatch.setattr(invoicing_mod, "highest_existing_invoice_number", lambda d, **k: 0)
         config.next_invoice_number = 1
         with pytest.raises(invoicing_mod.InvoiceRecordError, match="INV-000001"):
             create("beta")
@@ -2492,3 +2599,1010 @@ class TestLineAmountsAreCents:
         (record,) = plan_invoices(entries, config, tmp_path)
         assert record.total == 61.88
         assert sum(record.income_lines.values()) == pytest.approx(61.88)
+
+
+# ---------------------------------------------------------------------------
+# Spec money-currencies-and-eu-invoice-content, stage 7
+# ---------------------------------------------------------------------------
+
+_GOLDEN_DIR = Path(__file__).parent / "fixtures"
+
+
+def _golden_invoices() -> dict:
+    """Invoices of entities without a jurisdiction, rendered into the golden files.
+
+    The files were captured from the renderer before stage 7 changed it, so the
+    byte-for-byte check compares against what those invoices printed then.
+    """
+    from istota.money.core.invoicing import LogoImage
+
+    usd = Invoice(
+        number="INV-000042", date=date(2026, 3, 1), due_date=date(2026, 3, 31),
+        client=ClientConfig(
+            key="acme", name="Acme & Sons", terms=30,
+            address="1 Example Way\nSpringfield", email="billing@example.com",
+        ),
+        company=CompanyConfig(
+            name="Alice Consulting", address="2 Sample Street\nShelbyville",
+            payment_instructions="Bank: Example Bank\nAccount: 000000",
+        ),
+        items=[
+            InvoiceLineItem(display_name="Development", description="Sprint <3>",
+                            quantity=8, rate=150, discount=25, amount=1175),
+            InvoiceLineItem(display_name="Hosting", description="",
+                            quantity=1, rate=40, discount=0, amount=40),
+        ],
+        total=1215, currency="USD", group_name="Retainer",
+    )
+    chf = Invoice(
+        number="INV-000043", date=date(2026, 4, 2), due_date=None,
+        client=ClientConfig(key="globex", name="Globex AG", terms="NET 15"),
+        company=CompanyConfig(name="Alice Consulting"),
+        items=[InvoiceLineItem(display_name="Workshop", description="Two days",
+                               quantity=2, rate=600, discount=0, amount=1200)],
+        total=1200, currency="CHF",
+    )
+    logo = LogoImage(b"\x89PNG\r\n\x1a\nfake", "image/png")
+    return {"usd": (usd, None), "chf_logo": (chf, logo)}
+
+
+class TestInvoicesWithoutAJurisdictionAreUnchanged:
+    @pytest.mark.parametrize("name", ["usd", "chf_logo"])
+    def test_the_html_is_byte_identical_to_the_golden_file(self, name):
+        invoice, logo = _golden_invoices()[name]
+        golden = (_GOLDEN_DIR / f"invoice_golden_{name}.html").read_bytes()
+        assert generate_invoice_html(invoice, logo).encode("utf-8") == golden
+
+    @pytest.mark.parametrize("currency, printed", [
+        ("USD", "$1,200.00"), ("EUR", "€1,200.00"), ("GBP", "£1,200.00"),
+        ("CHF", "CHF 1,200.00"),
+    ])
+    def test_format_money_is_unchanged(self, currency, printed):
+        from istota.money.core.invoicing import format_money
+
+        assert format_money(1200, currency) == printed
+
+
+# Fabricated, checksum-valid NIP (weighted sum 82, mod 11 = 5).
+_NIP = "5260000005"
+
+
+def _pl_entity(**overrides) -> CompanyConfig:
+    import dataclasses
+
+    base = CompanyConfig(
+        name="Jan Testowy Consulting", address="ul. Przykładowa 1\n00-001 Warszawa",
+        key="jdg", currency="PLN", jurisdiction="PL", tax_id=_NIP,
+        vat_status="exempt_subjective",
+    )
+    return dataclasses.replace(base, **overrides)
+
+
+def _pl_client(**overrides) -> ClientConfig:
+    import dataclasses
+
+    base = ClientConfig(
+        key="alpine", name="Alpine Research Foundation",
+        address="Beispielweg 1\n8000 Zürich", country="CH", tax_id="CHE-100.200.300",
+        currency="USD", invoice_language="pl-en", entity="jdg",
+    )
+    return dataclasses.replace(base, **overrides)
+
+
+def _pl_config(entity=None, client=None) -> InvoicingConfig:
+    entity = entity or _pl_entity()
+    client = client or _pl_client()
+    return InvoicingConfig(
+        accounting_path="", invoice_output="invoices", next_invoice_number=1,
+        company=entity, companies={"jdg": entity}, default_entity="jdg",
+        clients={client.key: client},
+        services={"consulting": ServiceConfig(
+            key="consulting", display_name="Infrastructure consulting", rate=125,
+            unit="h", pkwiu="62.02.30.0", ryczalt_rate="12",
+        )},
+    )
+
+
+def _july_entries():
+    """July work logged on the 3rd and the 28th: the sale is all of July."""
+    return [
+        WorkEntry(date=date(2027, 7, 3), client="alpine", service="consulting", qty=20,
+                  description="Platform work", uid="u1"),
+        WorkEntry(date=date(2027, 7, 28), client="alpine", service="consulting", qty=20,
+                  uid="u2"),
+    ]
+
+
+@pytest.fixture
+def fx_conn(tmp_path):
+    from istota.money import db
+
+    path = tmp_path / "money.db"
+    db.init_db(path)
+    with db.get_db(path) as conn:
+        yield conn
+
+
+def _store_rates(conn, rates):
+    from decimal import Decimal
+
+    from istota.money.core import fx
+
+    fx.store_rates(conn, [
+        fx.FxRate("NBP", base, "PLN", day, Decimal(rate), ref)
+        for base, day, rate, ref in rates
+    ])
+
+
+_JULY_RATES = [
+    ("USD", date(2027, 7, 27), "4.1200", "143/A/NBP/2027"),
+    ("USD", date(2027, 7, 29), "4.1300", "145/A/NBP/2027"),
+    ("USD", date(2027, 7, 30), "4.1458", "146/A/NBP/2027"),
+]
+
+
+def _no_fetch(monkeypatch):
+    from istota.money.core import fx
+
+    monkeypatch.setattr(fx, "fetch_rates", lambda *a, **k: [])
+
+
+class TestTaxSnapshot:
+    def _build(self, conn, *, config=None, entries=None, issue=date(2027, 7, 31),
+               period=None, **kwargs):
+        from istota.money.core import vat
+        from istota.money.core.invoicing import sale_for_entries
+
+        config = config or _pl_config()
+        entries = entries if entries is not None else _july_entries()
+        client = next(iter(config.clients.values()))
+        return vat.build_tax_snapshot(
+            config, config.companies["jdg"], client, entries, issue,
+            sale_for_entries(entries, issue, period=period),
+            currency=client.currency or "PLN", conn=conn, **kwargs,
+        )
+
+    def test_the_happy_path_snapshot_equals_the_fixture(self, fx_conn):
+        import json
+
+        _store_rates(fx_conn, _JULY_RATES)
+        expected = json.loads((_GOLDEN_DIR / "tax_snapshot_happy_path.json").read_text())
+        assert self._build(fx_conn) == expected
+
+    def test_july_work_issued_on_the_31st_is_all_of_july_at_the_30th_rate(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+
+        snapshot = self._build(fx_conn)
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-31"]}
+        assert snapshot["fx"]["basis_date"] == "2027-07-31"
+        assert snapshot["fx"]["rate_date"] == "2027-07-30"
+
+    def test_the_fx_basis_is_the_period_end_when_it_is_before_the_issue(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES + [("USD", date(2027, 8, 2), "4.2000", "148/A/NBP/2027")])
+
+        snapshot = self._build(fx_conn, issue=date(2027, 8, 3))
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-31"]}
+        assert snapshot["fx"]["basis_date"] == "2027-07-31"
+        assert snapshot["fx"]["rate_date"] == "2027-07-30"
+        assert snapshot["fx"]["ref"] == "146/A/NBP/2027"
+
+    def test_an_issue_mid_month_caps_the_period_end(self, fx_conn):
+        _store_rates(fx_conn, [("USD", date(2027, 7, 14), "4.1100", "136/A/NBP/2027")])
+        entries = _july_entries()
+        entries[1].date = date(2027, 7, 10)
+
+        snapshot = self._build(fx_conn, entries=entries, issue=date(2027, 7, 15))
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-15"]}
+        assert snapshot["fx"]["basis_date"] == "2027-07-15"
+        assert snapshot["fx"]["rate_date"] == "2027-07-14"
+
+    def test_work_across_months_spans_both_calendar_months(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+        entries = _july_entries()
+        entries[0].date = date(2027, 6, 20)
+
+        snapshot = self._build(fx_conn, entries=entries)
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-06-01", "2027-07-31"]}
+
+    def test_the_generated_period_month_is_the_sale_period(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES + [("USD", date(2027, 8, 2), "4.2000", "148/A/NBP/2027")])
+        entries = _july_entries()
+        entries[0].date = date(2027, 6, 28)
+
+        snapshot = self._build(fx_conn, entries=entries, issue=date(2027, 8, 3), period="2027-07")
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-06-01", "2027-07-31"]}
+        assert snapshot["fx"]["rate_date"] == "2027-07-30"
+
+    def test_unbilled_work_before_the_period_month_reaches_back_to_its_month(self, fx_conn):
+        """Generation bills every unbilled entry up to the period's end, earlier months too."""
+        _store_rates(fx_conn, _JULY_RATES)
+        entries = _july_entries()
+        entries[0].date = date(2027, 6, 10)
+        entries[1].date = date(2027, 6, 20)
+
+        snapshot = self._build(fx_conn, entries=entries, issue=date(2027, 7, 31), period="2027-07")
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-06-01", "2027-07-31"]}
+        assert snapshot["fx"]["rate_date"] == "2027-07-30"
+
+    def test_work_on_one_day_is_a_sale_date(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+        entries = _july_entries()[:1]
+        entries[0].date = date(2027, 7, 30)
+
+        snapshot = self._build(fx_conn, entries=entries)
+
+        assert snapshot["sale"] == {"date": "2027-07-30", "period": None}
+        assert snapshot["fx"]["rate_date"] == "2027-07-29"
+
+    def test_an_invoice_in_pln_has_no_fx_block(self, fx_conn):
+        config = _pl_config(client=_pl_client(currency="PLN"))
+        snapshot = self._build(fx_conn, config=config)
+        assert snapshot["currency"] == "PLN"
+        assert snapshot["fx"] is None
+
+    def test_an_entity_without_a_jurisdiction_has_no_snapshot(self, fx_conn):
+        config = _pl_config(entity=_pl_entity(jurisdiction=""))
+        assert self._build(fx_conn, config=config) == {}
+
+    def test_a_polish_buyer_of_an_exempt_seller_gets_zw_and_the_exemption(self, fx_conn):
+        config = _pl_config(client=_pl_client(country="PL", tax_id="1234563218", currency="PLN"))
+        snapshot = self._build(fx_conn, config=config)
+        assert {line["rate_code"] for line in snapshot["lines"]} == {"zw"}
+        assert snapshot["annotations"] == {
+            "reverse_charge": False, "exemption": "art. 113 ust. 1 ustawy o VAT",
+            "np_basis": None,
+        }
+
+    def test_a_manual_line_carries_what_was_entered_on_it(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+        manual = WorkEntry(date=date(2027, 7, 30), client="alpine", service="_manual",
+                           amount=300, description="Travel", uid="m1")
+
+        snapshot = self._build(fx_conn, entries=[manual], line_overrides={
+            "m1": {"unit": "km", "pkwiu": "49.32", "ryczalt_rate": "8.5"},
+        })
+
+        (line,) = snapshot["lines"]
+        assert (line["description"], line["unit"], line["pkwiu"], line["ryczalt_rate"]) == (
+            "Travel", "km", "49.32", "8.5",
+        )
+        assert (line["net"], line["service"], line["rate_code"]) == ("300.00", "", "np_I")
+
+    def test_a_bare_manual_line_has_no_pkwiu_or_ryczalt_rate(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+        manual = WorkEntry(date=date(2027, 7, 30), client="alpine", service="_manual",
+                           amount=300, description="Travel", uid="m1")
+        (line,) = self._build(fx_conn, entries=[manual])["lines"]
+        assert (line["unit"], line["pkwiu"], line["ryczalt_rate"]) == ("szt.", "", "")
+
+
+class TestIssueTimeRefusals:
+    def _refusal(self, conn, **kwargs):
+        from istota.money.core import vat
+
+        with pytest.raises(vat.InvoiceTaxError) as caught:
+            TestTaxSnapshot()._build(conn, **kwargs)
+        return caught.value
+
+    def test_an_entity_with_no_nip(self, fx_conn):
+        error = self._refusal(fx_conn, config=_pl_config(entity=_pl_entity(tax_id="")))
+        assert error.code == "seller_tax_id_missing"
+
+    def test_a_polish_business_with_no_nip(self, fx_conn):
+        config = _pl_config(client=_pl_client(country="PL", tax_id="", currency="PLN"))
+        assert self._refusal(fx_conn, config=config).code == "buyer_tax_id_missing"
+
+    def test_an_eu_business_with_no_vat_numbers(self, fx_conn):
+        config = _pl_config(client=_pl_client(country="DE", tax_id=""))
+        assert self._refusal(fx_conn, config=config).code == "seller_vat_id_missing"
+
+    def test_a_consumer_abroad_with_no_treatment(self, fx_conn):
+        config = _pl_config(client=_pl_client(is_business=False))
+        assert self._refusal(fx_conn, config=config).code == "consumer_abroad"
+
+    def test_work_dated_after_the_issue_is_an_advance_invoice(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+        entries = _july_entries()
+        entries[1].date = date(2027, 8, 2)
+        error = self._refusal(fx_conn, entries=entries)
+        assert error.code == "advance_invoice"
+        assert "Advance invoices are not supported yet" in error.message
+
+    def test_no_rate_refuses_with_the_rate_message(self, fx_conn, monkeypatch):
+        _no_fetch(monkeypatch)
+        error = self._refusal(fx_conn)
+        assert error.code == "fx_rate_unavailable"
+        assert "NBP table A has no USD rate" in error.message
+
+    def test_a_treatment_that_charges_vat_is_refused(self, fx_conn):
+        config = _pl_config(
+            entity=_pl_entity(vat_status="registered"),
+            client=_pl_client(country="PL", tax_id="1234563218", currency="PLN"),
+        )
+        assert self._refusal(fx_conn, config=config).code == "vat_charged_unsupported"
+
+
+def _snapshot_invoice(**tax_overrides) -> Invoice:
+    import json
+
+    tax = json.loads((_GOLDEN_DIR / "tax_snapshot_happy_path.json").read_text())
+    tax.update(tax_overrides)
+    config = _pl_config()
+    return Invoice(
+        number="INV-000007", date=date(2027, 7, 31), due_date=date(2027, 8, 30),
+        client=config.clients["alpine"], company=config.companies["jdg"],
+        items=[], total=5000, currency="USD", tax=tax,
+    )
+
+
+class TestPolishInvoiceHtml:
+    def test_it_prints_both_tax_ids_the_annotations_and_the_nbp_rate(self):
+        html = generate_invoice_html(_snapshot_invoice())
+        assert "5260000005" in html
+        assert "CHE-100.200.300" in html
+        assert "Odwrotne obciążenie / Reverse charge" in html
+        assert (
+            "Usługa niepodlegająca opodatkowaniu w Polsce (art. 28b ustawy o VAT) / "
+            "Not subject to Polish VAT, place of supply outside Poland (Art. 28b)"
+        ) in html
+        assert "Kurs NBP 146/A/NBP/2027 z 30.07.2027: 1 USD = 4,1458 PLN" in html
+        assert "VAT w PLN" not in html
+
+    def test_pl_en_labels(self):
+        html = generate_invoice_html(_snapshot_invoice())
+        assert "Faktura / Invoice" in html
+        assert "Data wystawienia / Date of issue" in html
+        assert "01.07.2027 - 31.07.2027" in html
+        assert "PKWiU" in html and "62.02.30.0" in html
+        assert ">np<" in html
+
+    def test_amounts_are_formatted_for_the_language(self):
+        html = generate_invoice_html(_snapshot_invoice())
+        assert "5\xa0000,00\xa0USD" in html
+        english = generate_invoice_html(_snapshot_invoice(language="en"))
+        assert "$5,000.00" in english
+        assert "Faktura" not in english
+
+    def test_the_bank_account_is_printed(self):
+        tax_seller = dict(_snapshot_invoice().tax["seller"])
+        tax_seller.update(bank_iban="PL00123456780000000000000000", bank_swift="ABCDPLPW")  # private-data-ok
+        html = generate_invoice_html(_snapshot_invoice(seller=tax_seller))
+        assert "PL00123456780000000000000000" in html  # private-data-ok
+        assert "ABCDPLPW" in html
+
+    def test_an_exempt_domestic_invoice_prints_the_basis_and_no_rate(self):
+        html = generate_invoice_html(_snapshot_invoice(
+            currency="PLN", fx=None,
+            annotations={"reverse_charge": False, "exemption": "art. 113 ust. 1 ustawy o VAT",
+                         "np_basis": None},
+        ))
+        assert "art. 113 ust. 1 ustawy o VAT" in html
+        assert "Kurs NBP" not in html
+        assert "Odwrotne obciążenie" not in html
+
+    def test_charged_vat_prints_the_vat_in_pln(self):
+        html = generate_invoice_html(_snapshot_invoice(
+            totals=[{"rate_code": "23", "net": "5000.00", "vat": "1150.00", "vat_pln": "4767.67"}],
+            vat_total="1150.00", gross_total="6150.00",
+        ))
+        assert "VAT w PLN / VAT in PLN: 4\xa0767,67\xa0zł" in html
+
+    def test_text_in_the_snapshot_is_escaped(self):
+        buyer = dict(_snapshot_invoice().tax["buyer"], name="<b>Acme & Co</b>")
+        html = generate_invoice_html(_snapshot_invoice(buyer=buyer))
+        assert "<b>Acme" not in html
+        assert "&lt;b&gt;Acme &amp; Co&lt;/b&gt;" in html
+
+
+_PL_TOML = (
+    'invoice_output = "invoices"\n'
+    'next_invoice_number = 1\n'
+    'default_entity = "jdg"\n\n'
+    '[companies.jdg]\nname = "Jan Testowy Consulting"\ncurrency = "PLN"\n'
+    f'jurisdiction = "PL"\ntax_id = "{_NIP}"\nvat_status = "exempt_subjective"\n\n'
+    '[clients.alpine]\nname = "Alpine Research Foundation"\nterms = 30\n'
+    'country = "CH"\ntax_id = "CHE-100.200.300"\ncurrency = "USD"\n'
+    'invoice_language = "pl-en"\n\n'
+    '[clients.beta]\nname = "Beta GmbH"\nterms = 30\ncountry = "DE"\n'
+    'currency = "EUR"\n\n'
+    '[services.consulting]\ndisplay_name = "Infrastructure consulting"\nrate = 125\n'
+    'type = "hours"\nunit = "h"\npkwiu = "62.02.30.0"\nryczalt_rate = "12"\n'
+)
+
+
+class TestPolishGeneration:
+    """Generation and manual creation store the snapshot and render from it."""
+
+    def _setup(self, tmp_path, monkeypatch):
+        from datetime import timedelta
+
+        from istota.money import db
+        from istota.money.core import invoicing as invoicing_mod
+        from istota.money.work import ensure_store
+
+        config_file = tmp_path / "invoicing.toml"
+        config_file.write_text(f'accounting_path = "{tmp_path}"\n' + _PL_TOML)
+        rendered: list[str] = []
+
+        def fake_pdf(html, output_path, **kwargs):
+            rendered.append(html)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"%PDF-1.4")
+
+        monkeypatch.setattr(invoicing_mod, "generate_invoice_pdf", fake_pdf)
+        _no_fetch(monkeypatch)
+        today = date.today()
+        with db.get_db(ensure_store(tmp_path)) as conn:
+            _store_rates(conn, [
+                ("USD", today - timedelta(days=n), "4.0000", f"{n}/A/NBP/X") for n in range(1, 12)
+            ])
+        return config_file, parse_invoicing_config(config_file), rendered
+
+    def _add(self, tmp_path, client, days_ago, qty=8):
+        from datetime import timedelta
+
+        from istota.money.work import add_work_entry
+
+        day = (date.today() - timedelta(days=days_ago)).isoformat()
+        add_work_entry(tmp_path, day, client, "consulting", qty=qty)
+
+    def test_a_generated_invoice_stores_and_prints_its_snapshot(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import get_invoice
+
+        config_file, config, rendered = self._setup(tmp_path, monkeypatch)
+        self._add(tmp_path, "alpine", 3)
+        self._add(tmp_path, "alpine", 2)
+
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, client_filter="alpine",
+        )
+
+        record = get_invoice(tmp_path, "INV-000001")
+        assert record.tax["jurisdiction"] == "PL"
+        assert record.tax["gross_total"] == f"{record.total:.2f}" == "2000.00"
+        assert record.tax["fx"]["rate"] == "4.0000"
+        assert record.currency == record.tax["currency"] == "USD"
+        assert "Faktura / Invoice" in rendered[0]
+        assert _NIP in rendered[0]
+
+    def test_the_period_month_of_a_run_is_the_sale_period(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
+        self._add(tmp_path, "alpine", 3)
+        self._add(tmp_path, "alpine", 2)
+        today = date.today()
+
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, client_filter="alpine", period=today.strftime("%Y-%m"),
+        )
+
+        sale = get_invoice(tmp_path, "INV-000001").tax["sale"]
+        assert sale == {"date": None, "period": [today.replace(day=1).isoformat(), today.isoformat()]}
+
+    def test_a_refused_client_is_skipped_and_the_others_issue(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
+        from istota.money.work import get_invoice, list_invoices
+
+        config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
+        self._add(tmp_path, "alpine", 3)
+        self._add(tmp_path, "beta", 3)
+
+        with pytest.raises(InvoicesRefused) as caught:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path,
+            )
+
+        error = caught.value
+        assert error.code == "seller_vat_id_missing"
+        assert [r["client_key"] for r in error.refused] == ["beta"]
+        assert [r["invoice_number"] for r in error.issued] == ["INV-000001"]
+        assert [r.client for r in list_invoices(tmp_path)] == ["alpine"]
+        assert get_invoice(tmp_path, "INV-000001").tax["buyer"]["country"] == "CH"
+        assert parse_invoicing_config(config_file).next_invoice_number == 2
+
+    def test_the_dry_run_builds_no_snapshot(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+
+        config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
+        self._add(tmp_path, "beta", 3)
+        results = generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, dry_run=True,
+        )
+        assert [r["client_key"] for r in results] == ["beta"]
+
+    def test_an_entity_without_a_jurisdiction_stores_no_snapshot(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, get_invoice
+
+        config_file, config = TestTransactionalGeneration()._setup(tmp_path, monkeypatch)
+        add_work_entry(tmp_path, "2026-03-10", "acme", "dev", qty=8)
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path,
+        )
+        record = get_invoice(tmp_path, "INV-000001")
+        assert record.tax == {}
+        assert record.tax_json == "{}"
+
+    def test_a_manual_invoice_stores_the_line_fields(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, rendered = self._setup(tmp_path, monkeypatch)
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="alpine",
+            lines=[
+                {"service": "consulting", "qty": 2, "description": "Review"},
+                {"description": "Licence", "amount": 300, "unit": "szt.",
+                 "pkwiu": "58.29", "ryczalt_rate": "8.5"},
+            ],
+            config_path=config_file,
+        )
+        lines = get_invoice(tmp_path, "INV-000001").tax["lines"]
+        assert [(line["description"], line["pkwiu"], line["ryczalt_rate"]) for line in lines] == [
+            ("Infrastructure consulting", "62.02.30.0", "12"),
+            ("Licence", "58.29", "8.5"),
+        ]
+        assert "58.29" in rendered[0]
+
+    def test_a_refused_manual_invoice_writes_nothing(self, tmp_path, monkeypatch):
+        from istota.money.core import vat
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import list_invoices, load_work_entries
+
+        config_file, config, rendered = self._setup(tmp_path, monkeypatch)
+        with pytest.raises(vat.InvoiceTaxError) as caught:
+            create_manual_invoice(
+                config=config, data_dir=tmp_path, accounting_path=tmp_path,
+                invoice_output_dir=tmp_path / "invoices", client_key="beta",
+                lines=[{"description": "Licence", "amount": 300}], config_path=config_file,
+            )
+        assert caught.value.code == "seller_vat_id_missing"
+        assert rendered == []
+        assert list_invoices(tmp_path) == []
+        assert load_work_entries(tmp_path) == []
+
+    @pytest.mark.parametrize("extra, message", [
+        ({"pkwiu": "62-02"}, "PKWiU"),
+        ({"ryczalt_rate": "11"}, "ryczałt"),
+        ({"unit": "x" * 17}, "unit"),
+        ({"unit": 3}, "unit"),
+    ])
+    def test_a_bad_manual_line_field_is_refused(self, tmp_path, monkeypatch, extra, message):
+        from istota.money.core.invoicing import create_manual_invoice
+
+        config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match=message):
+            create_manual_invoice(
+                config=config, data_dir=tmp_path, accounting_path=tmp_path,
+                invoice_output_dir=tmp_path / "invoices", client_key="alpine",
+                lines=[{"description": "Licence", "amount": 300, **extra}],
+                config_path=config_file,
+            )
+
+    def test_a_service_line_takes_its_fields_from_the_service(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+
+        config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="from the service"):
+            create_manual_invoice(
+                config=config, data_dir=tmp_path, accounting_path=tmp_path,
+                invoice_output_dir=tmp_path / "invoices", client_key="alpine",
+                lines=[{"service": "consulting", "qty": 1, "pkwiu": "62.01"}],
+                config_path=config_file,
+            )
+
+    def test_work_cannot_be_added_by_hand_to_an_invoice_with_a_snapshot(
+        self, tmp_path, monkeypatch,
+    ):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import assign_invoice_number_by_uids, load_work_entries
+
+        config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
+        self._add(tmp_path, "alpine", 3)
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, client_filter="alpine",
+        )
+        self._add(tmp_path, "alpine", 1, qty=2)
+        (later,) = [e for e in load_work_entries(tmp_path) if not e.invoice]
+        with pytest.raises(ValueError, match="tax content"):
+            assign_invoice_number_by_uids(tmp_path, [later.uid], "INV-000001")
+
+
+# =============================================================================
+# Number series (spec money-currencies-and-eu-invoice-content, section 6)
+# =============================================================================
+
+
+class TestNumberPattern:
+    @pytest.mark.parametrize("pattern", [
+        "FV/{seq}/{yyyy}",
+        "{yyyy}-{mm}/{seq:4}",
+        "A.B_C-{seq}",
+        "{seq}",
+    ])
+    def test_a_usable_pattern_has_no_error(self, pattern):
+        from istota.money.core import number_series
+
+        assert number_series.pattern_error(pattern) is None
+
+    @pytest.mark.parametrize("pattern, reason", [
+        ("FV/{yyyy}", "exactly once"),
+        ("{seq}/{seq}", "exactly once"),
+        ("FV/{dd}/{seq}", "{dd} is not a token"),
+        ("FV {seq}", "not allowed"),
+        ("FV#{seq}", "not allowed"),
+        ("FV/{seq", "no closing"),
+        ("FV}/{seq}", "no opening"),
+        ("{seq:0}", "1 to 20 digits"),
+        ("FV/{seq}/{mm}", "{mm} needs {yyyy}"),
+        ("INV-{seq}", "INV- begins"),
+        ("A" * 250 + "{seq}", "longer than 256"),
+    ])
+    def test_a_bad_pattern_says_why(self, pattern, reason):
+        from istota.money.core import number_series
+
+        assert reason in number_series.pattern_error(pattern)
+
+    def test_render_and_series_key(self):
+        from istota.money.core import number_series
+
+        day = date(2027, 7, 31)
+        assert number_series.render("FV/{seq}/{yyyy}", day, 7) == "FV/7/2027"
+        assert number_series.render("{yyyy}{mm}-{seq:3}", day, 7) == "202707-007"
+        assert number_series.series_key("jdg", "FV/{seq}/{yyyy}", day) == "jdg:2027"
+        assert number_series.series_key("jdg", "{yyyy}{mm}-{seq}", day) == "jdg:2027-07"
+        assert number_series.series_key("jdg", "FV/{seq}", day) == "jdg"
+
+    def test_seq_of_reads_a_number_back_only_on_its_own_date(self):
+        from istota.money.core import number_series
+
+        assert number_series.seq_of("FV/{seq}/{yyyy}", "FV/7/2027", date(2027, 3, 1)) == 7
+        assert number_series.seq_of("FV/{seq}/{yyyy}", "FV/7/2027", date(2028, 3, 1)) is None
+        assert number_series.seq_of("FV/{seq:3}/{yyyy}", "FV/7/2027", date(2027, 3, 1)) is None
+        assert number_series.seq_of("FV/{seq}/{yyyy}", "INV-000007", date(2027, 3, 1)) is None
+
+
+_SERIES_TOML = (
+    'invoice_output = "invoices"\n'
+    'next_invoice_number = 5\n'
+    'default_entity = "main"\n\n'
+    '[companies.main]\nname = "Main Co"\n\n'
+    '[companies.jdg]\nname = "JDG"\nnumber_pattern = "FV/{seq}/{yyyy}"\n\n'
+    '[clients.acme]\nname = "Acme"\nterms = 30\n\n'
+    '[clients.alpine]\nname = "Alpine"\nterms = 30\nentity = "jdg"\n\n'
+    '[services.dev]\ndisplay_name = "Dev"\nrate = 100\ntype = "hours"\n'
+)
+
+
+def _series_setup(tmp_path, monkeypatch):
+    from istota.money.core import invoicing as invoicing_mod
+
+    config_file = tmp_path / "invoicing.toml"
+    config_file.write_text(f'accounting_path = "{tmp_path}"\n' + _SERIES_TOML)
+
+    def fake_pdf(html, output_path, **kwargs):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"%PDF-1.4")
+
+    monkeypatch.setattr(invoicing_mod, "generate_invoice_html", lambda *a, **k: "<html></html>")
+    monkeypatch.setattr(invoicing_mod, "generate_invoice_pdf", fake_pdf)
+    return config_file, parse_invoicing_config(config_file)
+
+
+def _series_row(tmp_path, number, issue, key="", seq=None, *, voided=False, entity="jdg"):
+    from istota.money.work import create_invoice, write_transaction
+
+    with write_transaction(tmp_path) as conn:
+        create_invoice(
+            conn, number=number, client="alpine", entity=entity, group_name="",
+            issue_date=issue, total=1.0, entry_uids=[], pdf_path="",
+            series_key=key, series_seq=seq,
+        )
+        if voided:
+            conn.execute("UPDATE invoices SET status = 'voided' WHERE number = ?", (number,))
+
+
+def _allocate(tmp_path, config, entity, issue, **kwargs):
+    from istota.money.core.invoicing import allocate_number
+    from istota.money.work import _reading
+
+    with _reading(tmp_path) as conn:
+        return allocate_number(
+            conn, config, config.companies[entity], issue, data_dir=tmp_path, **kwargs,
+        )
+
+
+def _series_db(tmp_path, monkeypatch):
+    """The series config saved in the store beside the work log, as in istota."""
+    from istota.money import config_store
+    from istota.money.work import ensure_store
+
+    _, config = _series_setup(tmp_path, monkeypatch)
+    db_path = ensure_store(tmp_path)
+    config_store.save_invoicing(db_path, config)
+    return db_path, config
+
+
+class TestAllocateNumber:
+    def test_a_series_starts_at_one_and_counts_voided_numbers(self, tmp_path, monkeypatch):
+        _, config = _series_setup(tmp_path, monkeypatch)
+
+        assert _allocate(tmp_path, config, "jdg", date(2027, 7, 31)) == ("FV/1/2027", "jdg:2027", 1)
+        _series_row(tmp_path, "FV/1/2027", "2027-07-31", "jdg:2027", 1)
+        _series_row(tmp_path, "FV/2/2027", "2027-08-31", "jdg:2027", 2, voided=True)
+
+        assert _allocate(tmp_path, config, "jdg", date(2027, 9, 30)) == ("FV/3/2027", "jdg:2027", 3)
+
+    def test_the_series_resets_yearly_and_a_backdated_issue_continues_its_year(
+        self, tmp_path, monkeypatch,
+    ):
+        _, config = _series_setup(tmp_path, monkeypatch)
+        for seq in range(1, 8):
+            _series_row(tmp_path, f"FV/{seq}/2027", "2027-07-31", "jdg:2027", seq)
+
+        assert _allocate(tmp_path, config, "jdg", date(2028, 1, 5)) == ("FV/1/2028", "jdg:2028", 1)
+        _series_row(tmp_path, "FV/1/2028", "2028-01-05", "jdg:2028", 1)
+        assert _allocate(tmp_path, config, "jdg", date(2027, 12, 30)) == ("FV/8/2027", "jdg:2027", 8)
+
+    def test_a_number_taken_outside_the_series_is_skipped(self, tmp_path, monkeypatch):
+        _, config = _series_setup(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/1/2027", "2027-01-10")
+
+        assert _allocate(tmp_path, config, "jdg", date(2027, 7, 31)) == ("FV/2/2027", "jdg:2027", 2)
+
+    def test_a_legacy_entity_takes_inv_numbers_above_the_counter(self, tmp_path, monkeypatch):
+        _, config = _series_setup(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/99/2027", "2027-01-10", "jdg:2027", 99)
+
+        assert _allocate(tmp_path, config, "main", date(2027, 7, 31)) == ("INV-000005", "", None)
+        _series_row(tmp_path, "INV-000009", "2027-01-10")
+        assert _allocate(tmp_path, config, "main", date(2027, 7, 31)) == ("INV-000010", "", None)
+
+    def test_reserved_numbers_are_passed_over(self, tmp_path, monkeypatch):
+        _, config = _series_setup(tmp_path, monkeypatch)
+
+        assert _allocate(
+            tmp_path, config, "jdg", date(2027, 7, 31), reserved={"jdg:2027": 4},
+        )[0] == "FV/5/2027"
+        assert _allocate(tmp_path, config, "main", date(2027, 7, 31), reserved={"": 7})[0] == (
+            "INV-000008"
+        )
+
+    def test_the_series_position_is_unique_in_the_store(self, tmp_path, monkeypatch):
+        _series_setup(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/1/2027", "2027-07-31", "jdg:2027", 1)
+
+        with pytest.raises(sqlite3.IntegrityError):
+            _series_row(tmp_path, "FV/01/2027", "2027-07-31", "jdg:2027", 1)
+        # Legacy rows carry no position and never collide on it.
+        _series_row(tmp_path, "INV-000001", "2027-07-31")
+        _series_row(tmp_path, "INV-000002", "2027-07-31")
+
+    def test_an_existing_database_gains_the_columns_and_the_index(self, tmp_path):
+        from istota.money import db
+
+        path = tmp_path / "money.db"
+        db.init_db(path)
+        with sqlite3.connect(path) as conn:
+            columns = ", ".join(
+                row[1] for row in conn.execute("PRAGMA table_info(invoices)")
+                if row[1] not in ("series_key", "series_seq")
+            )
+            conn.execute(f"CREATE TABLE invoices_before AS SELECT {columns} FROM invoices")
+            conn.execute("DROP TABLE invoices")
+            conn.execute("ALTER TABLE invoices_before RENAME TO invoices")
+            conn.execute(
+                "INSERT INTO invoices (number, client, entity, issue_date, total, status, "
+                "created_at) VALUES ('INV-000001', 'acme', 'co', '2026-03-31', 800, 'open', "
+                "'2026-03-31T00:00:00')"
+            )
+        db.init_db(path)
+        with sqlite3.connect(path) as conn:
+            assert conn.execute("SELECT series_key, series_seq FROM invoices").fetchone() == (
+                "", None,
+            )
+            indexes = [row[1] for row in conn.execute("PRAGMA index_list(invoices)")]
+            assert "idx_invoices_series" in indexes
+
+
+class TestSeriesIssuing:
+    def test_generation_numbers_each_entity_in_its_own_series(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, get_invoice
+
+        config_file, config = _series_setup(tmp_path, monkeypatch)
+        add_work_entry(tmp_path, "2026-03-10", "acme", "dev", qty=1)
+        add_work_entry(tmp_path, "2026-03-10", "alpine", "dev", qty=2)
+        add_work_entry(tmp_path, "2026-03-11", "alpine", "dev", qty=3, separate=True)
+
+        results = generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path, data_dir=tmp_path,
+        )
+
+        year = date.today().year
+        numbers = sorted(r["invoice_number"] for r in results)
+        assert numbers == sorted(["INV-000005", f"FV/1/{year}", f"FV/2/{year}"])
+        record = get_invoice(tmp_path, f"FV/2/{year}")
+        assert (record.series_key, record.series_seq) == (f"jdg:{year}", 2)
+        assert Path(record.pdf_path).name.startswith(f"Invoice-FV_2_{year}-")
+        legacy = get_invoice(tmp_path, "INV-000005")
+        assert (legacy.series_key, legacy.series_seq) == ("", None)
+        assert Path(legacy.pdf_path).name.startswith("Invoice-000005-")
+        assert parse_invoicing_config(config_file).next_invoice_number == 6
+
+        import json
+
+        from istota.money import work_export
+
+        exported = json.loads(work_export.render(work_export.collect(tmp_path), "json"))
+        places = {i["number"]: (i["series_key"], i["series_seq"]) for i in exported["invoices"]}
+        assert places[f"FV/2/{year}"] == (f"jdg:{year}", 2)
+        assert places["INV-000005"] == ("", None)
+
+    def test_a_series_only_run_leaves_the_legacy_counter(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry
+
+        config_file, config = _series_setup(tmp_path, monkeypatch)
+        add_work_entry(tmp_path, "2026-03-10", "alpine", "dev", qty=2)
+
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path, data_dir=tmp_path,
+        )
+        assert parse_invoicing_config(config_file).next_invoice_number == 5
+
+    def test_a_dry_run_previews_consecutive_series_numbers(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, list_invoices
+
+        config_file, config = _series_setup(tmp_path, monkeypatch)
+        add_work_entry(tmp_path, "2026-03-10", "alpine", "dev", qty=2)
+        add_work_entry(tmp_path, "2026-03-11", "alpine", "dev", qty=3, separate=True)
+
+        results = generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, dry_run=True,
+        )
+        year = date.today().year
+        assert sorted(r["invoice_number"] for r in results) == [f"FV/1/{year}", f"FV/2/{year}"]
+        assert list_invoices(tmp_path) == []
+
+    def test_concurrent_manual_issues_take_distinct_numbers(self, tmp_path, monkeypatch):
+        import threading
+
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import list_invoices
+
+        config_file, config = _series_setup(tmp_path, monkeypatch)
+        results: list = []
+        errors: list = []
+        start = threading.Barrier(2)
+
+        def issue():
+            start.wait()
+            try:
+                results.append(create_manual_invoice(
+                    config=config, data_dir=tmp_path, accounting_path=tmp_path,
+                    invoice_output_dir=tmp_path / "invoices", client_key="alpine",
+                    lines=[{"description": "x", "amount": 10}], config_path=config_file,
+                ))
+            except Exception as exc:  # surfaced by the assertion below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=issue) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        year = date.today().year
+        assert errors == []
+        assert sorted(r["invoice_number"] for r in results) == [f"FV/1/{year}", f"FV/2/{year}"]
+        assert sorted(r.series_seq for r in list_invoices(tmp_path)) == [1, 2]
+        assert parse_invoicing_config(config_file).next_invoice_number == 5
+
+    def test_a_hand_assigned_number_that_fits_the_pattern_holds_its_place(
+        self, tmp_path, monkeypatch,
+    ):
+        from istota.money.work import add_work_entry, get_invoice
+
+        _, config = _series_db(tmp_path, monkeypatch)
+        add_work_entry(
+            tmp_path, "2027-03-10", "alpine", "dev", qty=1,
+            invoice="FV/4/2027", invoice_date="2027-03-31",
+        )
+        add_work_entry(
+            tmp_path, "2027-03-10", "alpine", "dev", qty=1,
+            invoice="FV-odd", invoice_date="2027-03-31",
+        )
+
+        held = get_invoice(tmp_path, "FV/4/2027")
+        assert (held.series_key, held.series_seq) == ("jdg:2027", 4)
+        assert get_invoice(tmp_path, "FV-odd").series_key == ""
+        assert _allocate(tmp_path, config, "jdg", date(2027, 4, 30))[0] == "FV/5/2027"
+
+
+class TestNumberPatternStore:
+    def test_a_bad_pattern_is_refused(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="invalid number_pattern.*exactly once"):
+            config_store.upsert_company(db_path, "main", number_pattern="FV/{yyyy}")
+
+    def test_another_entitys_pattern_is_refused(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="entity 'jdg' already numbers"):
+            config_store.upsert_company(db_path, "main", number_pattern="FV/{seq}/{yyyy}")
+
+    def test_a_pattern_that_could_give_another_entitys_number_is_refused(
+        self, tmp_path, monkeypatch,
+    ):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/12/2027", "2027-07-31", "jdg:2027", 12)
+
+        with pytest.raises(ValueError, match="FV/12/2027"):
+            config_store.upsert_company(db_path, "main", number_pattern="FV/{seq:2}/{yyyy}")
+        # Saving the pattern the numbers came from is not a change of pattern.
+        _, state = config_store.upsert_company(
+            db_path, "jdg", number_pattern="FV/{seq}/{yyyy}", name="JDG renamed",
+        )
+        assert state == "updated"
+        config_store.upsert_company(db_path, "jdg", number_pattern="F/{seq}/{yyyy}")
+
+    def test_an_entitys_own_number_outside_its_series_still_refuses(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        _series_row(tmp_path, "X/5/2027", "2027-07-31")
+
+        with pytest.raises(ValueError, match="X/5/2027"):
+            config_store.upsert_company(db_path, "jdg", number_pattern="X/{seq}/{yyyy}")
+
+    def test_switching_back_to_the_pattern_of_the_entitys_own_series(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, config = _series_db(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/1/2027", "2027-07-31", "jdg:2027", 1)
+
+        config_store.upsert_company(db_path, "jdg", number_pattern="F/{seq}/{yyyy}")
+        config_store.upsert_company(db_path, "jdg", number_pattern="FV/{seq}/{yyyy}")
+
+        assert config_store.load_invoicing(db_path).companies["jdg"].number_pattern == (
+            "FV/{seq}/{yyyy}"
+        )
+        # The series goes on past the number it already holds.
+        assert _allocate(tmp_path, config, "jdg", date(2027, 8, 31))[0] == "FV/2/2027"
+
+    def test_a_whole_config_save_holds_the_same_rules(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        config = config_store.load_invoicing(db_path)
+        config.companies["main"].number_pattern = "FV/{seq}/{yyyy}"
+        with pytest.raises(ValueError, match="already numbers"):
+            config_store.save_invoicing(db_path, config)
+        config.companies["main"].number_pattern = "{seq"
+        with pytest.raises(ValueError, match="no closing"):
+            config_store.save_invoicing(db_path, config)
+        assert config_store.load_invoicing(db_path).companies["main"].number_pattern == ""

@@ -193,6 +193,41 @@ class TestAdd:
         assert code == 1
         assert body["status"] == "error"
 
+    def test_a_standard_csv_account_keeps_its_currency(self, ctx, run):
+        body, code = run(
+            "import-accounts", "add", "--source", "standard-csv",
+            "--source-account", "PKO 0042", "--currency", "pln",
+            "--ledger-account", f"household={OTHER_CONTRA}",
+        )
+        assert code == 0, body
+        account = body["import_account"]
+        assert account["currency"] == "PLN"
+        (stored_account,) = config_store.list_import_accounts(ctx.db_path, source="standard-csv")
+        assert stored_account["currency"] == "PLN"
+
+        body, code = run("import-accounts", "update", "--id", str(account["id"]), "--label", "PKO")
+        assert code == 0, body
+        assert body["import_account"]["currency"] == "PLN"
+        body, code = run("import-accounts", "update", "--id", str(account["id"]), "--currency", "")
+        assert code == 0, body
+        assert body["import_account"]["currency"] == ""
+
+    def test_a_currency_is_refused_on_another_source_or_when_not_a_code(self, ctx, run, waiting):
+        body, code = run(
+            "import-accounts", "add", "--from-row", str(waiting["m-1"]), "--currency", "EUR",
+            "--ledger-account", f"household={OTHER_CONTRA}",
+        )
+        assert code == 1
+        assert body["field"] == "currency"
+        body, code = run(
+            "import-accounts", "add", "--source", "standard-csv",
+            "--source-account", "PKO 0042", "--currency", "zł",
+            "--ledger-account", f"household={OTHER_CONTRA}",
+        )
+        assert code == 1
+        assert body["field"] == "currency"
+        assert config_store.list_import_accounts(ctx.db_path, source="standard-csv") == []
+
     def test_there_is_no_business_flag(self, ctx, run, waiting):
         _body, code = run(
             "import-accounts", "add", "--from-row", str(waiting["m-1"]), "--business",

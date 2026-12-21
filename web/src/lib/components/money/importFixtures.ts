@@ -6,6 +6,7 @@ export function previewRow(over: Partial<PreviewRow> & { n: number }): PreviewRo
     date: '2026-12-03',
     description: 'EXAMPLE MERCHANT',
     amount: '-12.50',
+    currency: 'USD',
     source_account: 'Daily Card (Example Bank)',
     src_category: 'Food & Dining',
     src_subcategory: 'Groceries',

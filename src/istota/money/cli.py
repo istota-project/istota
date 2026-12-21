@@ -35,6 +35,9 @@ class UserContext:
     # autoclass_lookup). Resolved from istota config at context-build time,
     # so both the web routes and the CLI honour one switch.
     autoclass_lookup: bool = True
+    # `[money] fx_sources`, resolved the same way. Empty on a context not built
+    # by `resolve_for_user`, so a hand-built one fetches no rates.
+    fx_sources: tuple[str, ...] = ()
     # `{mount}/Users/{user_id}`, the one component a no-follow walk to a file
     # under `data_dir` may start from (see `money.invoice_files`). None outside
     # `resolve_for_user`, and the web invoice-file paths then refuse.
@@ -67,6 +70,7 @@ class Context:
         self.users: dict[str, UserContext] = {}
         self.active_user: str | None = None
         self.autoclass_lookup: bool = True
+        self.fx_sources: tuple[str, ...] = ()
         self.user_root: Path | None = None
 
     @property
@@ -90,6 +94,7 @@ class Context:
         self.tax_config_path = uctx.tax_config_path
         self.db_path = uctx.db_path
         self.autoclass_lookup = uctx.autoclass_lookup
+        self.fx_sources = uctx.fx_sources
         self.user_root = uctx.user_root
         if uctx.data_dir is not None:
             from istota.money.work import bind_db_path  # noqa: PLC0415
@@ -1056,6 +1061,8 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
                 account=row.get("account", ""), ledger=sync_result.get("ledger", ""),
                 income_account=row.get("income_account", ""),
                 monarch_id=row.get("monarch_id", ""), profile=sync_result.get("name", ""),
+                # The legacy profile sync books USD only and names no currency.
+                currency=row.get("currency") or "USD",
             ))
 
     run = match_payments(
@@ -1219,8 +1226,14 @@ def invoice(click_ctx):
 @click.option("--dry-run", is_flag=True, help="Preview without generating files")
 @pass_ctx
 def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
-    """Generate invoices for uninvoiced work entries."""
+    """Generate invoices for uninvoiced work entries.
+
+    A client refused on tax grounds (a Polish entity's invoice that cannot be
+    issued as it stands) is skipped; the run exits 1 naming it, with the
+    invoices it did issue.
+    """
     from istota.money.core.invoicing import generate_invoices_for_period
+    from istota.money.core.vat import InvoiceTaxError
 
     try:
         config, accounting_path, invoice_output_dir = _load_invoicing_config(ctx)
@@ -1241,6 +1254,17 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
             db_path=ctx.db_path, record_schedule=True,
             entry_uids=list(entry_uids) or None, user_root=ctx.user_root,
         )
+    except InvoiceTaxError as e:
+        issued = getattr(e, "issued", [])
+        _publish_exempt_limit(ctx, config, issued)
+        for invoice_result in issued:
+            for web_only in ("client_key", "entry_uids", "entry_descriptions"):
+                invoice_result.pop(web_only, None)
+        _output({
+            "status": "error", "error": e.message, "code": e.code,
+            "refused": getattr(e, "refused", []), "invoices": issued,
+        })
+        return
     except Exception as e:
         _output({"status": "error", "error": str(e)})
         return
@@ -1264,6 +1288,7 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
         for web_only in ("client_key", "entry_uids", "entry_descriptions"):
             invoice_result.pop(web_only, None)
     if not dry_run:
+        _publish_exempt_limit(ctx, config, results)
         matching = _match_after_change(ctx, config)
         if matching:
             result["invoice_matching"] = matching
@@ -1312,8 +1337,8 @@ def invoice_list(ctx, client, show_all, active):
 def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
     """Record payment for an invoice."""
     from istota.money.core.invoicing import (
-        client_config_for, create_income_posting, invoice_income_lines,
-        resolve_bank_account, resolve_currency, resolve_invoice_entity,
+        client_config_for, create_income_posting, invoice_currency, invoice_income_lines,
+        resolve_bank_account, resolve_invoice_entity,
     )
     from istota.money.core.transactions import append_to_ledger_checked
     from istota.money.work import (
@@ -1361,7 +1386,7 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
         )})
         return
     bank_account = bank or resolve_bank_account(entity, config)
-    currency = resolve_currency(entity, config)
+    currency = invoice_currency(record.currency if record is not None else "", entity, config)
     income_lines = dict(record.income_lines) if record is not None else {}
     if not income_lines and record is not None:
         income_lines = invoice_income_lines(entries, config.services, record.total)
@@ -1436,6 +1461,7 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
     visible to 'invoice list' and 'invoice paid'.
     """
     from istota.money.core.invoicing import create_manual_invoice
+    from istota.money.core.vat import InvoiceTaxError
 
     try:
         config, accounting_path, invoice_output_dir = _load_invoicing_config(ctx)
@@ -1466,6 +1492,9 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
             db_path=ctx.db_path, config_path=ctx.invoicing_config_path,
             user_root=ctx.user_root,
         )
+    except InvoiceTaxError as e:
+        _output({"status": "error", "error": e.message, "code": e.code})
+        return
     except Exception as e:
         _output({"status": "error", "error": str(e)})
         return
@@ -1478,10 +1507,53 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
         "due_date": result["due_date"],
         "file": result["file"],
     }
+    if result.get("exempt_limit"):
+        out["exempt_limit"] = result["exempt_limit"]
+        _publish_exempt_limit(ctx, config, [result])
     matching = _match_after_change(ctx, config)
     if matching:
         out["invoice_matching"] = matching
     _output(out)
+
+
+def _exempt_limit_statuses(config, data_dir, today) -> list[dict]:
+    """This year's exemption status of every exempt Polish entity, as bell input.
+
+    Best-effort: the daily run's bell is a reminder, and a store it cannot
+    read costs the reminder, never the run.
+    """
+    from istota.money import db
+    from istota.money.core import vat
+    from istota.money.work import ensure_store
+
+    try:
+        with db.get_db(ensure_store(data_dir)) as conn:
+            statuses = [
+                vat.exempt_limit_status(conn, company, today.year)
+                for company in config.companies.values()
+            ]
+    except Exception:  # noqa: BLE001
+        logging.getLogger("istota.money.cli").warning(
+            "exemption limit not checked", exc_info=True,
+        )
+        return []
+    return [{"exempt_limit": s.as_dict()} for s in statuses if s is not None]
+
+
+def _publish_exempt_limit(ctx, config, summaries: list[dict]) -> None:
+    """Raise the VAT exemption bell for the newest status each issued invoice carried."""
+    from istota.notifications.resolvers import money_vat_limit
+
+    latest = {}
+    for summary in summaries:
+        status = summary.get("exempt_limit")
+        if status:
+            latest[(status["entity"], status["year"])] = status
+    if latest:
+        money_vat_limit.publish(
+            ctx.framework_config, ctx.framework_db_path, ctx.active_user, list(latest.values()),
+            entity_names={key: company.name for key, company in config.companies.items()},
+        )
 
 
 @invoice.group("review")
@@ -1690,17 +1762,25 @@ def invoice_record_void(ctx, invoice_number, client_key, issue_date, total, void
         format_invoice_number, parse_invoice_number, record_past_void,
     )
 
-    number = parse_invoice_number(invoice_number)
-    if number is None and invoice_number.strip().isdigit():
-        number = int(invoice_number)
-    if number is None:
-        _output({"status": "error", "error": f"Invalid invoice number: {invoice_number}"})
-        return
+    from istota.money.work import get_invoice
+
+    # A number the store already holds is taken as written, so it is refused
+    # as existing rather than read as INV-<n> (a series number has slashes).
+    if get_invoice(_require_data_dir(ctx), invoice_number) is not None:
+        wanted = invoice_number
+    else:
+        number = parse_invoice_number(invoice_number)
+        if number is None and invoice_number.strip().isdigit():
+            number = int(invoice_number)
+        if number is None:
+            _output({"status": "error", "error": f"Invalid invoice number: {invoice_number}"})
+            return
+        wanted = format_invoice_number(number)
     try:
         config, _, invoice_output_dir = _load_invoicing_config(ctx)
         with _invoice_output_tree(ctx, config) as tree:
             recorded = record_past_void(
-                config, _require_data_dir(ctx), format_invoice_number(number),
+                config, _require_data_dir(ctx), wanted,
                 invoice_output_dir=invoice_output_dir, client_key=client_key,
                 issue_date=issue_date.date(), total=total, voided_on=voided_on.date(),
                 entity=entity, reason=reason, replaced_by=replaced_by.split(","),
@@ -1779,21 +1859,223 @@ def _sweep_import_staging(ctx) -> int | None:
         conn.close()
 
 
+def _attach_fx(out: dict, fx_result: dict | None) -> None:
+    """The FX step's answer under ``fx``; a failed one marks the run partial, never failed."""
+    if fx_result is None:
+        return
+    out["fx"] = fx_result
+    if fx_result.get("status") in ("error", "partial_error") and out.get("status") == "ok":
+        out["status"] = "partial_error"
+
+
 def _attach_sweep(out: dict, swept: int | None) -> None:
     if swept:
         out["import_staging_swept"] = swept
 
 
+def _run_fx_sync(ctx: Context, *, backfill_days: int | None = None) -> dict:
+    """Fetch the exchange rates the user's ledgers need and write their prices.
+
+    Never raises: a failure is the answer's ``status: error``, so the daily
+    run still does its invoicing. Fetch errors are in ``errors`` and in one
+    bell row per source per day.
+    """
+    from datetime import date
+
+    from istota.money import config_store
+    from istota.money.core import fx
+
+    if not ctx.fx_sources:
+        return {"status": "skipped", "reason": "[money] fx_sources is empty"}
+    if ctx.db_path is None:
+        return {"status": "error", "error": "No database configured"}
+    today = date.today()
+    conn = None
+    try:
+        import_accounts = config_store.list_import_accounts(ctx.db_path)
+        entity_currencies = fx.pl_billing_currencies(
+            config_store.load_invoicing(ctx.db_path), import_accounts,
+        )
+        conn = _require_db(ctx)
+        out = fx.run_sync(
+            conn, ledgers=ctx.ledgers, fx_sources=ctx.fx_sources,
+            import_accounts=import_accounts, today=today,
+            backfill_days=fx.BACKFILL_DAYS if backfill_days is None else backfill_days,
+            entity_currencies=entity_currencies,
+        )
+    except Exception as exc:  # noqa: BLE001 - the FX step never stops the run
+        logging.getLogger("istota.money.cli").warning("fx sync failed", exc_info=True)
+        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if conn is not None:
+            conn.close()
+    failed_files = any("error" in f for f in out["price_files"])
+    failed_includes = any(i.get("errors") for i in out["includes"])
+    out["status"] = (
+        "partial_error"
+        if out["errors"] or failed_files or failed_includes or out.get("ledger_errors")
+        else "ok"
+    )
+    if out["errors"]:
+        from istota.notifications.resolvers import money_fx
+
+        money_fx.publish(
+            ctx.framework_config, ctx.framework_db_path, ctx.active_user,
+            errors=out["errors"], day=today.isoformat(),
+        )
+    return out
+
+
+@cli.command("revenue-register")
+@click.option("--entity", "-e", required=True, help="Entity key (jurisdiction PL)")
+@click.option("--year", "-y", type=click.IntRange(2000, 2999), default=None,
+              help="Tax year (default: this year)")
+@click.option("--format", "fmt", type=click.Choice(["json", "table", "csv"]), default="json",
+              show_default=True, help="csv is JPK_EWP's column order")
+@pass_ctx
+def revenue_register(ctx, entity, year, fmt):
+    """The ryczałt revenue register (ewidencja przychodów) of a Polish entity.
+
+    Derived from its invoices on each read, at the NBP rate of the last
+    working day before each revenue date, and split by ryczałt rate.
+    """
+    from datetime import date
+
+    from istota.money import db
+    from istota.money.core import revenue_register as register
+    from istota.money.work import ensure_store
+
+    try:
+        config, _accounting_path, _output_dir = _load_invoicing_config(ctx)
+    except click.ClickException as e:
+        _output({"status": "error", "error": str(e)})
+        return
+    year = year or date.today().year
+    data_dir = _require_data_dir(ctx)
+    try:
+        register.register_entity(config, entity)
+    except KeyError:
+        _output({"status": "error", "error": f"Unknown entity: {entity}"})
+        return
+    except ValueError as e:
+        _output({"status": "error", "error": str(e)})
+        return
+    with db.get_db(ensure_store(data_dir)) as conn:
+        if fmt == "csv":
+            click.echo(register.register_csv(register.register_for(conn, config, entity, year)),
+                       nl=False)
+            return
+        view = register.register_view(conn, config, entity, year)
+    if fmt == "table":
+        click.echo(_register_table(view))
+        return
+    _output({"status": "ok", **view})
+
+
+def _register_table(view: dict) -> str:
+    lines = [f"Revenue register {view['year']}: {view['entity_name']} ({view['entity']})"]
+    header = f"{'Lp':>3}  {'Revenue':10}  {'Document':16}  {'Amount':>14}  {'PLN':>12}  Rates"
+    lines += [header, "-" * len(header)]
+    for row in view["rows"]:
+        rates = ", ".join(f"{k}%: {v}" if k != "?" else f"?: {v}" for k, v in row["by_rate"].items())
+        lines.append(
+            f"{row['lp']:>3}  {row['revenue_date']:10}  {row['document'][:16]:16}  "
+            f"{row['amount'] + ' ' + row['currency']:>14}  {row['amount_pln'] or '-':>12}  {rates}"
+            + (f"  [{row['note']}]" if row["note"] else "")
+        )
+    totals = view["totals"]
+    lines.append("")
+    for key, value in totals["by_rate"].items():
+        lines.append(f"{key + '%' if key != '?' else 'no rate':>8}: {value} PLN")
+    lines.append(f"{'total':>8}: {totals['total']} PLN")
+    limit = view.get("exempt_limit")
+    if limit:
+        lines.append(
+            f"VAT exemption: {limit['used']} of {limit['limit']} PLN used "
+            f"({limit['percent']}%)"
+        )
+    return "\n".join(lines)
+
+
+@cli.group("fx")
+def fx_group():
+    """Exchange rates from NBP and the ECB, stored as published."""
+
+
+@fx_group.command("sync")
+@click.option("--backfill-days", type=click.IntRange(1, 366), default=None,
+              help="Days back a currency with no stored rate starts from (default 10)")
+@pass_ctx
+def fx_sync(ctx, backfill_days):
+    """Fetch the rates the ledgers need, append them to fx-prices.beancount,
+    and include that file in each ledger that holds a foreign currency."""
+    out = _run_fx_sync(ctx, backfill_days=backfill_days)
+    _output(out)
+
+
+@fx_group.command("show")
+@click.option("--source", type=click.Choice(["NBP", "ECB"], case_sensitive=False),
+              default="NBP", show_default=True)
+@click.option("--currency", help="The foreign currency, e.g. USD (default: every stored one)")
+@click.option("--date", "day", help="YYYY-MM-DD: the rate on or before it, and the one before it")
+@pass_ctx
+def fx_show(ctx, source, currency, day):
+    """Show stored rates. Reads the store only; fetches nothing."""
+    from datetime import date
+
+    from istota.money.core import fx
+    from istota.money.core.importers.base import read_currency
+
+    source = source.upper()
+    codes: list[str] | None = None
+    if currency:
+        code = read_currency(currency)
+        if not code or code == fx.QUOTE_CURRENCY[source]:
+            _output({"status": "error", "error": f"{source} quotes no rate for {currency!r}"})
+            return
+        codes = [code]
+    when = None
+    if day:
+        try:
+            when = date.fromisoformat(day)
+        except ValueError:
+            _output({"status": "error", "error": "--date is YYYY-MM-DD"})
+            return
+    conn = _require_db(ctx)
+    try:
+        if codes is None:
+            column = "base" if source == "NBP" else "quote"
+            codes = sorted({getattr(r, column) for r in fx.stored_rates(conn, source=source)})
+        rates = []
+        for code in codes:
+            base, quote = fx.pair_for(source, code)
+            if when is None:
+                latest = fx.rate_on_or_before(conn, source, base, quote, date.max)
+                rates.append({"currency": code, "latest": latest.as_dict() if latest else None})
+                continue
+            on = fx.rate_on_or_before(conn, source, base, quote, when)
+            before = fx.rate_before(conn, source, base, quote, when, fetch=False)
+            rates.append({
+                "currency": code,
+                "on_or_before": on.as_dict() if on else None,
+                "before": before.as_dict() if before else None,
+            })
+    finally:
+        conn.close()
+    _output({"status": "ok", "source": source, "date": day, "rates": rates})
+
+
 @cli.command("run-scheduled")
 @click.option("--dry-run", is_flag=True, help="Preview without generating files")
 @click.option("--skip-monarch", is_flag=True, help="Skip the monarch sync step")
+@click.option("--skip-fx", is_flag=True, help="Skip the exchange-rate sync step")
 @click.option("--match-invoices/--no-match-invoices", default=True,
               help="Mark an open invoice paid when a synced credit uniquely fits it")
 @click.option("--tolerance", type=float, default=0.0, show_default=True,
               help="Dollar slack allowed between a credit and an invoice total")
 @pass_ctx
-def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
-    """Run periodic money tasks: monarch sync (if configured) + invoice schedule check.
+def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance):
+    """Run periodic money tasks: monarch sync (if configured), exchange rates, invoice schedule check.
 
     It also deletes staged transaction imports older than a day, except on
     ``--dry-run``.
@@ -1805,6 +2087,10 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
     half is optional — users with only one feature configured get only
     that step.
 
+    The exchange-rate sync runs between them (not on ``--dry-run`` or with
+    ``--skip-fx``), so an invoice issued today finds today's rates. Its
+    failures go in ``fx`` and the bell and never stop the invoicing.
+
     This is the unattended path, so it carries the same auto-matching
     controls as ``sync-monarch``: ``--no-match-invoices`` turns off marking
     invoices paid without also skipping the ledger sync, which is what
@@ -1812,7 +2098,8 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
     """
     from istota.money import config_store
     from istota.money.core.invoicing import (
-        InvoiceRecordError, check_scheduled_invoices, generate_invoices_for_period,
+        InvoiceRecordError, InvoicesRefused, check_scheduled_invoices,
+        generate_invoices_for_period,
     )
     from datetime import date
 
@@ -1840,6 +2127,8 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
             match_invoices=match_invoices, tolerance=tolerance, deliver_reviews=True,
         )
 
+    fx_result = None if (dry_run or skip_fx) else _run_fx_sync(ctx)
+
     try:
         config, accounting_path, invoice_output_dir = _load_invoicing_config(ctx)
     except click.ClickException:
@@ -1848,6 +2137,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
         if monarch_result is not None:
             out["monarch"] = monarch_result
         _apply_monarch_status(out, monarch_result)
+        _attach_fx(out, fx_result)
         _attach_sweep(out, swept)
         _output(out)
         return
@@ -1879,9 +2169,11 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
                 )
                 # Invoices recorded before the failure are issued; they are
                 # reported like any other.
-                issued = exc.issued if isinstance(exc, InvoiceRecordError) else []
+                issued = exc.issued if isinstance(exc, (InvoiceRecordError, InvoicesRefused)) else []
                 all_results.extend(issued)
-                failed.append((client_key, f"{type(exc).__name__}: {exc}", bool(issued)))
+                # A tax refusal's message is already written for the user.
+                reason = str(exc) if isinstance(exc, InvoicesRefused) else f"{type(exc).__name__}: {exc}"
+                failed.append((client_key, reason, bool(issued)))
                 continue
             all_results.extend(results)
         for invoice_result in all_results:
@@ -1910,6 +2202,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
                 ctx, config, db_conn, today, generated=all_results, failed=failed,
                 reminders=reminders, overdue=overdue, closed=closed,
             )
+            _publish_exempt_limit(ctx, config, _exempt_limit_statuses(config, data_dir, today))
 
         if not due_clients:
             out = {
@@ -1955,6 +2248,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
         # The scheduler reads only the top-level status, as for Monarch.
         if notice_errors and out["status"] == "ok":
             out["status"] = "partial_error"
+        _attach_fx(out, fx_result)
         _attach_sweep(out, swept)
         _output(out)
     finally:

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import ImportPreview from './ImportPreview.svelte';
-import { preview } from './importFixtures';
+import { preview, previewRow } from './importFixtures';
 
 // The component reads nothing from the API; the mocks keep it that way.
 vi.mock('$lib/money/api', async (importOriginal) => ({
@@ -47,6 +47,20 @@ describe('ImportPreview', () => {
     expect(within(noneRow).getByText('uncategorized')).toBeTruthy();
     expect(within(dupRow).getByText('Possible duplicate')).toBeTruthy();
     expect(within(heldRow).getByText('studio · needs review')).toBeTruthy();
+  });
+
+  it('writes the currency after an amount that is not in dollars', () => {
+    render(ImportPreview, {
+      preview: preview({
+        rows: [
+          previewRow({ n: 1, amount: '-40.00', currency: 'PLN' }),
+          previewRow({ n: 2, amount: '-12.50' }),
+        ],
+      }),
+    });
+    const [zloty, dollar] = bodyRows();
+    expect(within(zloty).getByText('-40.00 PLN')).toBeTruthy();
+    expect(within(dollar).getByText('-12.50')).toBeTruthy();
   });
 
   it('filters the rows by state', async () => {

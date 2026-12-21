@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -24,6 +25,7 @@ from istota.money.core.importers.standard_csv import (
     StandardCsvParseError,
     detect_standard_csv,
     parse_standard_csv,
+    parse_standard_csv_text,
     write_standard_csv,
 )
 
@@ -147,7 +149,7 @@ class TestParse:
             f"2026-11-07,-3.125,Example Snacks,{CARD},\n"
             "2026-11-08,-2.00,Example Bus,,\n"
             f"2026-11-09,-7.00,   ,{CARD},\n"
-            f"2026-11-10,-8.00,Example Hotel,{CARD},EUR\n"
+            f"2026-11-10,-8.00,Example Hotel,{CARD},ZL\n"
         ))
         parsed = parse_standard_csv(path)
         assert [r.description for r in parsed.rows] == ["Example Coffee"]
@@ -156,7 +158,7 @@ class TestParse:
             (7, "account"), (8, "description"), (9, "currency"),
         ]
         shown = json.dumps([e.message for e in parsed.errors])
-        for value in ("11/04/2026", "1,234.00", "9.99", "3.125", "EUR"):
+        for value in ("11/04/2026", "1,234.00", "9.99", "3.125", "ZL"):
             assert value not in shown
 
     def test_a_bad_posted_date_is_an_error_for_that_row(self, tmp_path):
@@ -263,10 +265,61 @@ class TestDetect:
         assert "import-file" in str(exc.value)
 
 
+class TestCurrency:
+    def test_any_iso_code_is_read_in_any_case_and_an_empty_cell_is_usd(self, tmp_path):
+        path = write(tmp_path, (
+            "date,amount,description,account,currency\n"
+            f"2026-11-03,-4.50,Example Coffee,{CARD},pln\n"
+            f"2026-11-04,-5.25,Example Bakery,{CARD}, EUR \n"
+            f"2026-11-05,-6.00,Example Books,{CARD},\n"
+        ))
+        parsed = parse_standard_csv(path)
+        assert parsed.errors == []
+        assert [r.currency for r in parsed.rows] == ["PLN", "EUR", "USD"]
+
+    @pytest.mark.parametrize("cell", ["zł", "ZL", "$", "EURO", "XYZ"])
+    def test_anything_but_an_iso_code_is_a_row_error_naming_the_column(self, tmp_path, cell):
+        path = write(tmp_path, (
+            "date,amount,description,account,currency\n"
+            f"2026-11-03,-4.50,Example Coffee,{CARD},{cell}\n"
+        ))
+        parsed = parse_standard_csv(path)
+        assert parsed.rows == []
+        assert [(e.line, e.column, e.message) for e in parsed.errors] == [
+            (2, "currency", "Not an ISO 4217 currency code"),
+        ]
+
+    def test_an_account_currency_fills_an_empty_cell_and_refuses_another(self, tmp_path):
+        other = "Example Checking 0042"
+        path = write(tmp_path, (
+            "date,amount,description,account,currency\n"
+            f"2026-11-03,-4.50,Example Coffee,{CARD},\n"
+            f"2026-11-04,-5.25,Example Bakery,{CARD},pln\n"
+            f"2026-11-05,-6.00,Example Books,{CARD},EUR\n"
+            f"2026-11-06,-7.00,Example Hotel,{other},EUR\n"
+            f"2026-11-07,-8.00,Example Taxi,{other},\n"
+        ))
+        parsed = parse_standard_csv(path, account_currencies={CARD: "PLN"})
+        assert [(r.description, r.currency) for r in parsed.rows] == [
+            ("Example Coffee", "PLN"), ("Example Bakery", "PLN"),
+            ("Example Hotel", "EUR"), ("Example Taxi", "USD"),
+        ]
+        assert [(e.line, e.column, e.message) for e in parsed.errors] == [
+            (4, "currency", "This account is set to PLN; the row is in EUR"),
+        ]
+
+    def test_text_read_without_accounts_keeps_an_unstated_currency(self):
+        parsed = parse_standard_csv_text(minimal(f"2026-11-03,-4.50,Example Coffee,{CARD}"))
+        (row,) = parsed.rows
+        assert row.currency == ""
+
+
 def txn(**fields):
+    # A converter's row: it states no currency unless the statement did.
     base = {
         "date": date(2026, 11, 3), "amount": Decimal("-4.50"),
         "payee": "Example Coffee", "description": "Example Coffee", "account_name": CARD,
+        "currency": "",
     }
     base.update(fields)
     return NormalizedTransaction(**base)
@@ -300,12 +353,28 @@ class TestWrite:
         assert parsed.errors == []
         first, second = parsed.rows
         assert first.description == 'EXAMPLE "DINER", 12 MAIN ST'
+        # Staging reads an unstated currency as USD.
         assert first == txn(
             description='EXAMPLE "DINER", 12 MAIN ST', payee="Example Diner",
             category="Food", subcategory="Restaurants", txn_type="debit",
             notes="team lunch", raw={"reference": "FIT-9", "posted_date": "2026-11-04"},
+            currency="USD",
         )
-        assert second == rows[1]
+        assert second == replace(rows[1], currency="USD")
+
+    def test_a_stated_currency_is_written_and_reads_back(self, tmp_path):
+        rows = [txn(currency="PLN"), txn(currency="USD"), txn()]
+        out = io.StringIO()
+        write_standard_csv(rows, out)
+        assert out.getvalue().splitlines()[0] == "date,amount,description,account,currency"
+        parsed = parse_standard_csv_text(out.getvalue())
+        assert [r.currency for r in parsed.rows] == ["PLN", "USD", ""]
+        # Staged into an account fixed to PLN, the stated USD row is refused
+        # rather than taken as PLN.
+        path = write(tmp_path, out.getvalue())
+        staged = parse_standard_csv(path, account_currencies={CARD: "PLN"})
+        assert [r.currency for r in staged.rows] == ["PLN", "PLN"]
+        assert [(e.line, e.column) for e in staged.errors] == [(3, "currency")]
 
     def test_columns_follow_the_documented_order(self):
         out = io.StringIO()

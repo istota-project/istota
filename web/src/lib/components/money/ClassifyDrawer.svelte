@@ -29,6 +29,7 @@
     type Tag,
   } from '$lib/money/api';
   import { fieldError, groupNames } from '$lib/money/categories';
+  import { currencySuffix } from '$lib/money/currency';
   import { heldReasonText } from '$lib/money/review';
   import {
     businessShare,
@@ -380,7 +381,7 @@
 <FormModal
   bind:open
   title="Classify transaction"
-  description="{row.date} · {row.description} · {row.amount}"
+  description="{row.date} · {row.description} · {row.amount}{currencySuffix(row.currency) ?? ''}"
   width="640px"
   submitLabel="Save"
   canSubmit={draft.dirty}

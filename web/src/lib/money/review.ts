@@ -227,6 +227,8 @@ export function heldReasonText(reason: BookingReason, ledger: string): string {
       return `may already be in ${ledger}`;
     case 'model_tag':
       return 'proposed by the classifier';
+    case 'currency_not_allowed':
+      return `in a currency an account in ${ledger} is not opened for`;
     default:
       return 'waiting for you';
   }
@@ -241,17 +243,36 @@ function bookedReasonText(reason: BookingReason, ledger: string): string {
       return 'the old Monarch sync may have booked it there already';
     case 'model_tag':
       return 'only the classifier sent it there';
+    case 'currency_not_allowed':
+      return `an account in ${ledger} is no longer opened for its currency`;
     default:
       return 'it needs a look';
   }
 }
 
-/** The line under a row for one of its `heldBookings`. */
-export function heldLine(booking: ImportedBooking): string {
+/**
+ * A currency hold with its detail: which account's `open` leaves the row's
+ * currency out, and what widening it takes. Null without the detail.
+ */
+function currencyHoldText(booking: ImportedBooking, row?: ImportedTransaction): string | null {
+  if (booking.reason !== 'currency_not_allowed') return null;
+  const refusal = row?.review_detail?.currency_not_allowed?.[booking.ledger];
+  if (!refusal) return null;
+  const allowed = refusal.allowed.join(', ');
   if (booking.state === 'booked') {
-    return `Booked in ${booking.ledger}, though ${bookedReasonText(booking.reason, booking.ledger)}.`;
+    return `${refusal.account} is now opened for ${allowed} only and the row is in ${refusal.currency}`;
   }
-  return `Held for ${booking.ledger}: ${heldReasonText(booking.reason, booking.ledger)}.`;
+  return `${refusal.account} is opened for ${allowed} only and the row is in ${refusal.currency}. Add ${refusal.currency} to its open directive, then Accept books it`;
+}
+
+/** The line under a row for one of its `heldBookings`. */
+export function heldLine(booking: ImportedBooking, row?: ImportedTransaction): string {
+  const currency = currencyHoldText(booking, row);
+  if (booking.state === 'booked') {
+    const why = currency ?? bookedReasonText(booking.reason, booking.ledger);
+    return `Booked in ${booking.ledger}, though ${why}.`;
+  }
+  return `Held for ${booking.ledger}: ${currency ?? heldReasonText(booking.reason, booking.ledger)}.`;
 }
 
 function joinAccounts(accounts: string[]): string {

@@ -17,6 +17,7 @@ export function importedRow(over: Partial<ImportedTransaction> = {}): ImportedTr
     account_label: 'Daily card',
     date: '2026-12-03',
     amount: '-12.50',
+    currency: 'USD',
     description: 'EXAMPLE MERCHANT',
     src_payee: '',
     src_category: 'Food & Dining',

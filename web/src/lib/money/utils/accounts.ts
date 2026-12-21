@@ -5,6 +5,9 @@ export interface AccountNode {
   name: string;
   fullName: string;
   balance: string;
+  /** The account's own figure in the operating currency, when the answer carries one. */
+  converted: string | null;
+  unconverted: string[];
   children: AccountNode[];
   depth: number;
 }
@@ -26,6 +29,8 @@ export function buildTree(rows: AccountRow[]): AccountNode[] {
           name: parts[i],
           fullName: path,
           balance: '',
+          converted: null,
+          unconverted: [],
           children: [],
           depth: i,
         };
@@ -34,6 +39,8 @@ export function buildTree(rows: AccountRow[]): AccountNode[] {
       }
       if (i === parts.length - 1) {
         node.balance = row['sum(position)'] || '';
+        node.converted = row.converted ?? null;
+        node.unconverted = row.unconverted ?? [];
       }
       current = node.children;
     }
@@ -102,6 +109,30 @@ export function sumBalances(rows: AccountRow[]): { total: number; currency: stri
     }
   }
   return { total, currency };
+}
+
+/** The raw sum, in ledger sign, of the rows' figures in the operating currency. */
+export function sumConverted(rows: AccountRow[]): number {
+  let total = 0;
+  for (const row of rows) {
+    if (row.converted != null) total += Number(row.converted);
+  }
+  return total;
+}
+
+/** A row's figure in the operating currency, signed as `displayBalance` signs the native one. */
+export function displayConverted(converted: string, account: string): number {
+  const value = Number(converted);
+  return shouldInvert(account) ? -value : value;
+}
+
+/** Each account's native amounts the conversion left out, as `Account: amount` lines. */
+export function unconvertedLines(rows: AccountRow[]): string[] {
+  const lines: string[] = [];
+  for (const row of rows) {
+    for (const amount of row.unconverted ?? []) lines.push(`${row.account}: ${amount}`);
+  }
+  return lines;
 }
 
 // Lives in `$lib/format` now, beside the bare `formatDecimal` the six

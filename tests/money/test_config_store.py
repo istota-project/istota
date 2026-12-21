@@ -4846,6 +4846,7 @@ class TestImportAccounts:
             "ends_on": None,
             "monarch_account": "Everyday Card",
             "enabled": True,
+            "currency": "",
             "tags": [],
             "ledgers": {"household": "Liabilities:Example:Everyday"},
         }
@@ -6206,3 +6207,203 @@ class TestFidelityRepointAfterConversion:
         # An edited seed rule is the user's, and is left alone.
         kept = self._fidelity_rule(db_path, "Home", "Mortgage & Rent")
         assert (kept["origin"], kept["actions"]) == ("user", mortgage["actions"])
+
+
+# =============================================================================
+# Tax identity and VAT fields (money-currencies-and-eu-invoice-content, Stage 6)
+# =============================================================================
+
+
+PL_NIP = "5260000005"  # checksum-valid, made up
+PL_TOML = """\
+default_entity = "jdg"
+
+[companies.jdg]
+name = "JDG Sample"
+jurisdiction = "PL"
+tax_id = 5260000005
+vat_id = "PL5260000005"
+vat_status = "exempt_subjective"
+exemption_basis = "art. 113 ust. 1 ustawy o VAT"
+number_pattern = "FV/{seq}/{yyyy}"
+bank_iban = "PL00123456780000000000000000"  # fabricated, check digits 00: private-data-ok
+bank_swift = "ABCDPLPW"
+business_start = "2027-06-01"
+
+[clients.alpine]
+name = "Sample Foundation"
+country = "CH"
+tax_id = "CHE-123.456.789"
+is_business = true
+currency = "USD"
+invoice_language = "pl-en"
+
+[clients.home]
+name = "Home Client"
+country = "PL"
+tax_id = "1234563218"
+is_business = false
+vat_treatment = "zw"
+
+[services.consulting]
+display_name = "Consulting"
+rate = 125.0
+vat_rate = "23"
+unit = "h"
+pkwiu = "62.02.30.0"
+ryczalt_rate = 12
+"""
+
+
+def _pl_cfg():
+    return cs.invoicing_config_from_toml_dict(tomli.loads(PL_TOML))
+
+
+class TestTaxIdentityRoundTrip:
+    def test_every_field_survives_save_and_load(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.save_invoicing(db_path, _pl_cfg())
+        cfg = cs.load_invoicing(db_path)
+        jdg = cfg.companies["jdg"]
+        assert (jdg.jurisdiction, jdg.tax_id, jdg.vat_id, jdg.vat_status) == (
+            "PL", PL_NIP, "PL5260000005", "exempt_subjective",
+        )
+        assert jdg.exemption_basis == "art. 113 ust. 1 ustawy o VAT"
+        assert jdg.number_pattern == "FV/{seq}/{yyyy}"
+        assert (jdg.bank_iban, jdg.bank_swift) == ("PL00123456780000000000000000", "ABCDPLPW")  # private-data-ok
+        assert jdg.business_start == "2027-06-01"
+        alpine = cfg.clients["alpine"]
+        assert (alpine.country, alpine.tax_id, alpine.vat_id, alpine.is_business) == (
+            "CH", "CHE-123.456.789", "", True,
+        )
+        assert (alpine.currency, alpine.vat_treatment, alpine.invoice_language) == ("USD", "", "pl-en")
+        home = cfg.clients["home"]
+        assert (home.is_business, home.vat_treatment, home.invoice_language) == (False, "zw", "en")
+        svc = cfg.services["consulting"]
+        assert (svc.vat_rate, svc.unit, svc.pkwiu, svc.ryczalt_rate) == ("23", "h", "62.02.30.0", "12")
+
+    def test_toml_export_round_trips_and_omits_defaults(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.save_invoicing(db_path, _pl_cfg())
+        out = cs.invoicing_to_toml_dict(cs.load_invoicing(db_path))
+        assert out["companies"]["jdg"]["tax_id"] == PL_NIP
+        assert out["clients"]["home"]["is_business"] is False
+        assert "is_business" not in out["clients"]["alpine"]
+        assert "invoice_language" not in out["clients"]["home"]
+        assert out["services"]["consulting"]["ryczalt_rate"] == "12"
+        again = cs.invoicing_to_toml_dict(cs.invoicing_config_from_toml_dict(out))
+        assert again == out
+
+    def test_an_entity_without_the_fields_exports_as_before(self):
+        cfg = cs.invoicing_config_from_toml_dict(tomli.loads(INVOICING_TOML))
+        out = cs.invoicing_to_toml_dict(cfg)
+        for name in ("jurisdiction", "tax_id", "number_pattern", "business_start"):
+            assert name not in out["companies"]["ochotona"]
+        for name in ("country", "is_business", "invoice_language", "currency"):
+            assert name not in out["clients"]["acme"]
+        for name in ("vat_rate", "unit", "pkwiu", "ryczalt_rate"):
+            assert name not in out["services"]["consulting"]
+
+    def test_the_legacy_toml_parser_reads_them_too(self, tmp_path):
+        from istota.money.core.invoicing import parse_invoicing_config
+
+        path = tmp_path / "invoicing.toml"
+        path.write_text(PL_TOML)
+        cfg = parse_invoicing_config(path)
+        assert cfg.companies["jdg"].tax_id == PL_NIP
+        assert cfg.clients["home"].is_business is False
+        assert cfg.services["consulting"].ryczalt_rate == "12"
+
+    def test_an_old_database_gains_the_columns_with_defaults(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("""CREATE TABLE invoicing_clients (
+                key TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT, email TEXT,
+                terms TEXT, ar_account TEXT, entity TEXT,
+                schedule TEXT NOT NULL DEFAULT 'on-demand',
+                schedule_day INTEGER NOT NULL DEFAULT 1,
+                reminder_days INTEGER NOT NULL DEFAULT 3, notifications TEXT,
+                days_until_overdue INTEGER NOT NULL DEFAULT 0,
+                ledger_posting INTEGER NOT NULL DEFAULT 1,
+                bundles_json TEXT NOT NULL DEFAULT '[]',
+                separate_json TEXT NOT NULL DEFAULT '[]'
+            )""")
+            conn.execute("INSERT INTO invoicing_clients(key, name) VALUES ('acme', 'Acme')")
+        client = cs.load_invoicing(db_path).clients["acme"]
+        assert (client.is_business, client.invoice_language, client.currency) == (True, "en", "")
+
+
+class TestTaxIdentityGranular:
+    def test_upsert_writes_and_reports_noop(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        comp, state = cs.upsert_company(
+            db_path, "jdg", name="JDG", jurisdiction="pl", tax_id="526-000-00-05",
+            vat_status="exempt_subjective",
+        )
+        assert state == "created"
+        assert (comp.jurisdiction, comp.tax_id) == ("PL", PL_NIP)
+        assert cs.upsert_company(db_path, "jdg", tax_id=PL_NIP)[1] == "noop"
+        assert cs.upsert_company(db_path, "jdg", bank_swift="ABCDPLPW")[1] == "updated"
+
+        client, _ = cs.upsert_client(db_path, "alpine", name="S", country="ch", currency="usd",
+                                     is_business=False, invoice_language="pl")
+        assert (client.country, client.currency, client.is_business) == ("CH", "USD", False)
+        assert cs.upsert_client(db_path, "alpine", is_business=False)[1] == "noop"
+        assert cs.load_invoicing(db_path).clients["alpine"].is_business is False
+
+        svc, _ = cs.upsert_service(db_path, "consulting", display_name="C", rate=1,
+                                   pkwiu="62.02.30.0", ryczalt_rate="8.5", vat_rate="8")
+        assert (svc.pkwiu, svc.ryczalt_rate, svc.vat_rate) == ("62.02.30.0", "8.5", "8")
+
+    @pytest.mark.parametrize("fields,where", [
+        ({"jurisdiction": "DE"}, "jurisdiction"),
+        ({"jurisdiction": "PL", "tax_id": "5260000000"}, "tax_id"),
+        ({"vat_status": "exempt"}, "vat_status"),
+        ({"vat_id": "PL5260000000"}, "vat_id"),
+        ({"business_start": "2027-13-01"}, "business_start"),
+        ({"bank_iban": 12}, "bank_iban"),
+    ])
+    def test_entity_refusals(self, tmp_path, fields, where):
+        with pytest.raises(ValueError, match=where):
+            cs.upsert_company(tmp_path / "money.db", "jdg", name="JDG", **fields)
+
+    def test_a_nip_is_checked_only_for_a_polish_entity(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        comp, _ = cs.upsert_company(db_path, "llc", name="LLC", tax_id="12-3456789")
+        assert comp.tax_id == "12-3456789"
+        with pytest.raises(ValueError, match="tax_id"):
+            cs.upsert_company(db_path, "llc", jurisdiction="PL")
+
+    @pytest.mark.parametrize("fields,where", [
+        ({"country": "EU"}, "country"),
+        ({"country": "PL", "tax_id": "1234563210"}, "tax_id"),
+        ({"vat_id": "DE1"}, "vat_id"),
+        ({"is_business": 1}, "is_business"),
+        ({"currency": "ZL"}, "currency"),
+        ({"vat_treatment": "np"}, "vat_treatment"),
+        ({"invoice_language": "de"}, "invoice_language"),
+    ])
+    def test_client_refusals(self, tmp_path, fields, where):
+        with pytest.raises(ValueError, match=where):
+            cs.upsert_client(tmp_path / "money.db", "acme", name="Acme", **fields)
+
+    def test_a_foreign_tax_id_is_free_text(self, tmp_path):
+        client, _ = cs.upsert_client(tmp_path / "money.db", "alpine", name="S", country="CH",
+                                     tax_id="CHE-123.456.789")
+        assert client.tax_id == "CHE-123.456.789"
+
+    @pytest.mark.parametrize("fields,where", [
+        ({"vat_rate": "7"}, "vat_rate"),
+        ({"pkwiu": "62-02"}, "pkwiu"),
+        ({"ryczalt_rate": "13"}, "ryczalt_rate"),
+        ({"unit": "x" * 40}, "unit"),
+    ])
+    def test_service_refusals(self, tmp_path, fields, where):
+        with pytest.raises(ValueError, match=where):
+            cs.upsert_service(tmp_path / "money.db", "svc", display_name="S", rate=1, **fields)
+
+    def test_the_bulk_save_refuses_an_invalid_nip(self, tmp_path):
+        cfg = _pl_cfg()
+        cfg.companies["jdg"].tax_id = "5260000000"
+        with pytest.raises(ValueError, match="tax_id"):
+            cs.save_invoicing(tmp_path / "money.db", cfg)

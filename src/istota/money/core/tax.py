@@ -1182,25 +1182,28 @@ def payment_quarter_from_date(today: date, tax_year: int | None = None) -> int:
 
 
 # Grouped by the posting's own currency and by what convert() made of it. A
-# USD posting counts as posted, even with a price in another currency.
-# convert() hands back a posting it has no rate for in the currency it started
-# from, and the group finds those even when they net to zero, which a sum over
-# the span would hide. BQL has no CASE.
-_IN_USD = f"convert(weight, '{TAX_CURRENCY}', date)"
-_USD_COLUMNS = (
-    f"currency(units(position)) AS posted, currency({_IN_USD}) AS converted, "
-    f"sum(number(units(position))) AS posted_total, "
-    f"sum(number({_IN_USD})) AS converted_total"
-)
+# posting already in the target currency counts as posted, even with a price
+# in another currency. convert() hands back a posting it has no rate for in
+# the currency it started from, and the group finds those even when they net
+# to zero, which a sum over the span would hide. BQL has no CASE. The
+# statements (`ledger.converted_figures`) read the same columns.
+def _converted_columns(currency: str, date_expr: str, amount: str = "weight") -> str:
+    """The grouped `posted`/`converted` columns `_fold_converted_row` reads."""
+    converted = f"convert({amount}, '{currency}', {date_expr})"
+    return (
+        f"currency(units(position)) AS posted, currency({converted}) AS converted, "
+        f"sum(number(units(position))) AS posted_total, "
+        f"sum(number({converted})) AS converted_total"
+    )
 
 
-def _fold_usd_row(row: dict, unconverted: set[str]) -> Decimal:
-    """One `_USD_COLUMNS` group in USD, or 0 with its currency added to `unconverted`."""
+def _fold_converted_row(row: dict, currency: str, unconverted: set[str]) -> Decimal:
+    """One `_converted_columns` group in `currency`, or 0 with its currency added to `unconverted`."""
     posted = row["posted"].strip()
     converted = row["converted"].strip()
-    if posted == TAX_CURRENCY:
+    if posted == currency:
         return Decimal(row["posted_total"].strip())
-    if converted == TAX_CURRENCY:
+    if converted == currency:
         return Decimal(row["converted_total"].strip())
     if converted == posted:
         unconverted.add(posted)
@@ -1275,7 +1278,7 @@ def se_accounts_view(ledger_path: Path, config: TaxConfig, year: int) -> dict:
     ]
     rows = run_bean_query(
         ledger_path,
-        f"SELECT account, {_USD_COLUMNS} "
+        f"SELECT account, {_converted_columns(TAX_CURRENCY, 'date')} "
         f"WHERE ({' OR '.join(matches)}) AND year = {int(year)} "
         f"GROUP BY account, posted, converted",
     )
@@ -1284,7 +1287,7 @@ def se_accounts_view(ledger_path: Path, config: TaxConfig, year: int) -> dict:
     for row in rows:
         account = row["account"].strip()
         missing = unconverted.setdefault(account, set())
-        totals[account] = totals.get(account, Decimal(0)) + _fold_usd_row(row, missing)
+        totals[account] = totals.get(account, Decimal(0)) + _fold_converted_row(row, TAX_CURRENCY, missing)
     posted = set(totals)
     # Open at some point in the year: opened before it ends, not closed before it starts.
     entries, _errors, _options = load_ledger(ledger_path)
@@ -1372,7 +1375,7 @@ def query_se_income(
         )
         rows = run_bean_query(
             ledger_path,
-            f"SELECT {_USD_COLUMNS} "
+            f"SELECT {_converted_columns(TAX_CURRENCY, 'date')} "
             f"WHERE ({matches}) "
             f"AND year = {year} AND month >= {int(from_month)} AND month <= {end_month} "
             f"GROUP BY posted, converted",
@@ -1380,7 +1383,7 @@ def query_se_income(
         amount = Decimal(0)
         unconverted: set[str] = set()
         for row in rows:
-            amount += _fold_usd_row(row, unconverted)
+            amount += _fold_converted_row(row, TAX_CURRENCY, unconverted)
         if unconverted:
             names = ", ".join(sorted(unconverted))
             raise UnconvertedCurrencyError(

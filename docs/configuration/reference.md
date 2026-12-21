@@ -742,6 +742,7 @@ Money is a **module** (on by default; opt out per user via `disabled_modules = [
 | `statement_model` | `"general"` | Role alias or model id for statement conversion |
 | `statement_timeout_seconds` | `120.0` | Seconds one conversion call may take |
 | `statement_max_pages` | `30` | The longest PDF statement accepted, in pages |
+| `fx_sources` | `["NBP"]` | Exchange-rate sources the daily money job fetches from: `"NBP"` (`api.nbp.pl`, table A mid rates in PLN) and `"ECB"` (`data-api.ecb.europa.eu`, reference rates per euro). The fetch runs host-side in the scheduler's money job, outside the CONNECT allowlist, as the Monarch sync does, and a request names only a currency and a date range. It runs for a user whose ledger holds a currency other than its operating currency or has an import account in one; that ledger takes its rates from NBP when named, else the ECB, written as `price` directives to `fx-prices.beancount` beside the ledgers, which the ledger then includes. Rates are stored as published, with the table reference. An empty list turns the fetch off |
 
 The bot auto-discovers `*.beancount` files at the top level of `{user_workspace}/ledgers/` — no per-resource path is required. Monarch credentials are a cookie pair in the encrypted `secrets` table — provision both keys (`session_id` and `csrftoken`) via the CLI or the web settings UI:
 

@@ -175,6 +175,48 @@ class TestAccountsRoute:
         client = make_client(_seed_balances)
         assert client.get("/api/money/accounts?year=9999").status_code == 400
 
+    def test_a_single_currency_answer_is_todays_plus_the_operating_currency(self, make_client):
+        def seed(path):
+            _seed_balances(path)
+            path.write_text('option "operating_currency" "USD"\n' + path.read_text())
+
+        client = make_client(seed)
+        for query in ("?year=2026", ""):
+            data = client.get(f"/api/money/accounts{query}").json()
+            assert set(data) == {"status", "accounts", "operating_currency"}
+            assert data["operating_currency"] == "USD"
+            assert all(set(row) == {"account", "sum(position)"} for row in data["accounts"])
+
+    def test_a_ledger_holding_another_currency_gets_converted_figures(self, make_client, monkeypatch):
+        import datetime as dt
+
+        from istota.money import routes
+
+        monkeypatch.setattr(routes, "_resolve_today", lambda request, username: dt.date(2026, 7, 1))
+
+        def seed(path):
+            path.write_text(
+                'option "operating_currency" "PLN"\n'
+                '2026-01-01 open Assets:USD\n'
+                '2026-01-01 open Income:Consulting\n'
+                '2026-03-01 price USD 4.00 PLN\n'
+                '2026-06-01 price USD 4.20 PLN\n'
+                '2026-03-02 * "Paid"\n'
+                '  Assets:USD          1000.00 USD\n'
+                '  Income:Consulting  -1000.00 USD\n'
+            )
+
+        client = make_client(seed)
+        for query, rate_date in (("?year=2026", "2026-07-01"), ("", "2026-07-01")):
+            data = client.get(f"/api/money/accounts{query}").json()
+            assert data["operating_currency"] == "PLN"
+            assert data["rate_date"] == rate_date
+            rows = {r["account"]: r for r in data["accounts"]}
+            assert float(rows["Assets:USD"]["converted"]) == 4200
+            assert rows["Assets:USD"]["unconverted"] == []
+            assert float(data["translation"]) == -200
+            assert data["translation_unavailable"] == []
+
     def test_results_sorted_by_account(self, make_client):
         client = make_client(_seed_empty_ledger)
         resp = client.get("/api/money/accounts")

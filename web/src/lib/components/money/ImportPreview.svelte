@@ -10,6 +10,7 @@
     ToggleGroup,
   } from '@minot/ui';
   import type { ImportPreview, PreviewRow } from '$lib/money/api';
+  import { currencySuffix } from '$lib/money/currency';
 
   /**
    * What committing a staged import would do: the counts, then every row it
@@ -169,7 +170,13 @@
             <tr class:is-warn={row.state === 'possible_duplicate'}>
               <td>{row.date}</td>
               <td class="cell-wrap">{row.description}</td>
-              <td class="num"><SignedValue value={Number(row.amount)} signed={false} /></td>
+              <td class="num"
+                ><SignedValue
+                  value={Number(row.amount)}
+                  signed={false}
+                  suffix={currencySuffix(row.currency)}
+                /></td
+              >
               <td class="cell-wrap">
                 {#if row.state === 'possible_duplicate'}
                   <Badge size="sm" variant="warn">Possible duplicate</Badge>

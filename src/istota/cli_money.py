@@ -18,6 +18,7 @@ from typing import Any
 from istota.money import config_store, rule_clauses
 from istota.money.core import categories as category_model
 from istota.money.core import rules as rule_engine
+from istota.money.core import vat
 from istota.money.db import COVERAGE_FIELDS
 
 
@@ -142,6 +143,8 @@ _OPERATIONAL_COMMANDS = {
     "sync-monarch": "Sync transactions from Monarch Money",
     "debug-monarch": "Health-check Monarch credentials",
     "run-scheduled": "Run the periodic sync + invoice scheduler",
+    "fx": "Exchange rates (sync/show)",
+    "revenue-register": "Ryczałt revenue register of a Polish entity (json/table/csv)",
     "users": "List users visible to the money CLI",
     "invoice": "Invoice management (generate/list/paid/create/void)",
     "work": "Work-entry tracking (list/add/update/remove)",
@@ -446,15 +449,19 @@ _INVOICING_COMPANY_KEYS = {
     "ar_account", "bank_account", "currency",
     "payment_detection_enabled", "payment_detection_ledger",
     "payment_detection_income_account",
+    *vat.ENTITY_TAX_FIELDS,
 }
 _INVOICING_CLIENT_KEYS = {
     "name", "address", "email", "terms", "ar_account", "entity", "invoicing",
+    *vat.CLIENT_TAX_FIELDS,
 }
 _INVOICING_CLIENT_INVOICING_KEYS = {
     "schedule", "day", "ledger_posting", "reminder_days", "notifications",
     "days_until_overdue", "bundles", "separate",
 }
-_INVOICING_SERVICE_KEYS = {"display_name", "rate", "type", "income_account"}
+_INVOICING_SERVICE_KEYS = {
+    "display_name", "rate", "type", "income_account", *vat.SERVICE_TAX_FIELDS,
+}
 
 _TAX_TOP_KEYS = {
     "filing_status", "tax_year", "state",
@@ -697,7 +704,7 @@ def _company_eq(a, b) -> bool:
         "name", "address", "email", "payment_instructions", "logo",
         "ar_account", "bank_account", "currency",
         "payment_detection_enabled", "payment_detection_ledger",
-        "payment_detection_income_account",
+        "payment_detection_income_account", *vat.ENTITY_TAX_FIELDS,
     ))
 
 
@@ -706,12 +713,13 @@ def _client_eq(a, b) -> bool:
         "name", "address", "email", "terms", "ar_account", "entity",
         "schedule", "schedule_day", "reminder_days", "notifications",
         "days_until_overdue", "ledger_posting", "bundles", "separate",
+        *vat.CLIENT_TAX_FIELDS,
     ))
 
 
 def _service_eq(a, b) -> bool:
     return all(getattr(a, k) == getattr(b, k) for k in (
-        "display_name", "rate", "type", "income_account",
+        "display_name", "rate", "type", "income_account", *vat.SERVICE_TAX_FIELDS,
     ))
 
 
@@ -2585,6 +2593,9 @@ def _add_import_accounts(sub) -> None:
                             "that account's --ends-on is set to the same date")
         a.add_argument("--monarch-account",
                        help="The Monarch account this replaces from --starts-on")
+        a.add_argument("--currency", metavar="CODE",
+                       help="A standard CSV account's one currency (ISO 4217, e.g. PLN); "
+                            "'' takes each row's own, USD when a row names none")
         tags = a.add_mutually_exclusive_group()
         tags.add_argument("--tag", dest="tags", action="append", metavar="NAME",
                           help="Tag every row of this account, with a rule (repeatable); "
@@ -2604,7 +2615,7 @@ def _add_import_accounts(sub) -> None:
 def _import_account_fields(args) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for key in ("source", "source_account", "label", "starts_on", "ends_on", "monarch_account",
-                "enabled", "replaces", "tags"):
+                "enabled", "replaces", "tags", "currency"):
         value = getattr(args, key, None)
         if value is not None:
             fields[key] = value

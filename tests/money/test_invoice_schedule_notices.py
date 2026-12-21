@@ -119,6 +119,29 @@ def test_failed_generation_leaves_a_warning_row(setup):
     assert "tries again on its next run" in rows[0]["body"]
 
 
+@patch("istota.money.core.invoicing.generate_invoice_pdf")
+def test_a_tax_refusal_goes_in_the_failure_notice(mock_pdf, setup):
+    config, ctx = setup
+    cfg = config_store.load_invoicing(ctx.db_path)
+    # A Polish entity billing a business in another EU country, with no VAT-UE
+    # number (fabricated, checksum-valid NIP).
+    entity = cfg.companies[cfg.default_entity]
+    entity.jurisdiction, entity.tax_id, entity.vat_status = "PL", "5260000005", "exempt_subjective"
+    entity.currency = "PLN"
+    cfg.clients["acme"].country = "DE"
+    config_store.save_invoicing(ctx.db_path, cfg)
+    _set_day(ctx, 1, reminder_days=0)
+    _add_work(ctx, date.today())
+    with patch("istota.notifications.delivery.send_notification", return_value=True):
+        result = _run(ctx, "run-scheduled")
+    assert result.exit_code == 1, result.output
+    (row,) = _rows(config)
+    assert row["title"] == "Scheduled invoice for Acme Corp was not generated"
+    assert "Acme Corp: Set this entity's VAT-UE number" in row["body"]
+    assert "InvoicesRefused" not in row["body"]
+    mock_pdf.assert_not_called()
+
+
 def test_invoices_issued_before_a_failure_are_reported(setup):
     from istota.money import work
     from istota.money.core.invoicing import check_scheduled_invoices

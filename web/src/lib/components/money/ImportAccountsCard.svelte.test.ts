@@ -61,6 +61,7 @@ const CARD: ImportAccount = {
   ends_on: null,
   monarch_account: 'Example Travel Card',
   enabled: true,
+  currency: '',
   tags: [],
   ledgers: { main: 'Liabilities:Card:Travel', gone: 'Liabilities:Old' },
   missing_ledgers: ['gone'],
@@ -75,6 +76,7 @@ const MONARCH_CARD: ImportAccount = {
   ends_on: '2027-01-01',
   monarch_account: '',
   enabled: true,
+  currency: '',
   tags: ['business'],
   ledgers: { main: 'Liabilities:Card:Travel' },
   missing_ledgers: [],
@@ -114,6 +116,7 @@ const SKIPPED: ImportAccount = {
   ends_on: null,
   monarch_account: '',
   enabled: false,
+  currency: '',
   tags: [],
   ledgers: {},
   missing_ledgers: [],
@@ -178,7 +181,60 @@ async function menuItem(name: string, label: string) {
   return screen.findByRole('menuitem', { name: label });
 }
 
+const PKO: ImportAccount = {
+  id: 7,
+  source: 'standard-csv',
+  source_account: 'PKO 0042',
+  label: 'PKO',
+  starts_on: null,
+  ends_on: null,
+  monarch_account: '',
+  enabled: true,
+  currency: 'PLN',
+  tags: [],
+  ledgers: { main: 'Assets:PKO' },
+  missing_ledgers: [],
+};
+
 describe('ImportAccountsCard', () => {
+  it('offers a currency only for a statement account, and sends the one chosen', async () => {
+    await mount();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add import account' });
+    // A Fidelity export is in dollars: no currency to choose.
+    expect(within(dialog).queryByText('Currency')).toBeNull();
+    await pick(dialog, /Source/, 'Statements');
+    await fireEvent.input(within(dialog).getByLabelText(/^Source account/), {
+      target: { value: 'PKO 0042' },
+    });
+    await pick(dialog, /Currency/, 'PLN');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add account' }));
+    await waitFor(() => expect(createImportAccount).toHaveBeenCalled());
+    expect(vi.mocked(createImportAccount).mock.calls[0][0]).toMatchObject({
+      source: 'standard-csv',
+      source_account: 'PKO 0042',
+      currency: 'PLN',
+    });
+  });
+
+  it('shows a fixed currency and sends a change to it alone', async () => {
+    vi.mocked(getImportAccounts).mockResolvedValue({
+      status: 'ok',
+      import_accounts: [CARD, PKO],
+      overlaps: [],
+    });
+    await mount();
+    expect(within(rowOf('PKO')).getAllByRole('cell')[0].textContent).toMatch(
+      /Statements · PKO 0042\s*· only PLN/,
+    );
+    await fireEvent.click(await menuItem('PKO', 'Edit'));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit PKO' });
+    await pick(dialog, /Currency/, "Each row's own");
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(updateImportAccount).toHaveBeenCalled());
+    expect(vi.mocked(updateImportAccount).mock.calls[0]).toEqual([7, { currency: '' }]);
+  });
+
   it('lists each account in a row, with a column per ledger and its dates', async () => {
     await mount();
     expect(screen.getByRole('columnheader', { name: 'main' })).toBeTruthy();

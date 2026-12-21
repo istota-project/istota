@@ -21,9 +21,16 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterable, TextIO
+from typing import Iterable, Mapping, TextIO
 
-from .base import NormalizedTransaction, ParseError, to_cents
+from .base import (
+    NOT_ISO_CURRENCY,
+    NormalizedTransaction,
+    ParseError,
+    account_currency_mismatch,
+    read_currency,
+    to_cents,
+)
 
 SOURCE_NAME = "standard-csv"
 
@@ -76,7 +83,10 @@ def _one_line(text: str) -> str:
 
 
 def _read_row(
-    cells: dict[str, str], *, require_account: bool = True,
+    cells: dict[str, str],
+    *,
+    require_account: bool = True,
+    account_currencies: Mapping[str, str] | None = None,
 ) -> tuple[NormalizedTransaction | None, list[tuple[str, str]]]:
     """One row's cells by column name, as a transaction or its errors.
 
@@ -85,6 +95,12 @@ def _read_row(
     never holds the cell. With ``require_account`` false an empty account is
     not an error: a conversion keeps its rows that way until the user names
     the account.
+
+    ``account_currencies`` (source account -> the import account's currency,
+    set ones only) is given when staging: an empty currency cell takes the
+    account's currency, else USD, and a cell naming another currency than a
+    set one is an error. Without it an empty cell stays '' (stated nowhere),
+    so a converted statement written and read back keeps that.
     """
     errors: list[tuple[str, str]] = []
     txn_date = _parse_date(cells.get("date", ""))
@@ -106,9 +122,15 @@ def _read_row(
             errors.append(("account", "The account is empty"))
     elif "\n" in account or "\r" in account:
         errors.append(("account", "The account must be one line"))
-    currency = cells.get("currency", "").strip()
-    if currency and currency.upper() != "USD":
-        errors.append(("currency", "Only USD is supported"))
+    currency = read_currency(cells.get("currency", ""))
+    if currency is None:
+        errors.append(("currency", NOT_ISO_CURRENCY))
+    elif account_currencies is not None:
+        fixed = account_currencies.get(account, "")
+        if not currency:
+            currency = fixed or "USD"
+        elif fixed and currency != fixed:
+            errors.append(("currency", account_currency_mismatch(fixed, currency)))
     posted_date = cells.get("posted_date", "").strip()
     if posted_date and _parse_date(posted_date) is None:
         errors.append(("posted_date", "Not a date in YYYY-MM-DD form"))
@@ -132,6 +154,7 @@ def _read_row(
         description=description,
         subcategory=cells.get("subcategory", "").strip(),
         txn_type=cells.get("type", "").strip().lower(),
+        currency=currency,
     ), []
 
 
@@ -198,17 +221,24 @@ def detect_standard_csv(file_path: Path) -> bool:
     return False
 
 
-def parse_standard_csv(file_path: Path) -> StandardCsvParse:
-    """Parse one standard CSV.
+def parse_standard_csv(
+    file_path: Path, *, account_currencies: Mapping[str, str] | None = None,
+) -> StandardCsvParse:
+    """Parse one standard CSV, as staging reads it.
 
     A blank line is skipped. A row with a bad date, amount, currency or
     posted date, or an empty description or account, goes into ``errors`` by
     line and column and the rest import; so does a row with more non-empty
     cells than the header. A short row reads its missing cells as empty.
+    Every row comes back with a currency: its cell's, else its import
+    account's from ``account_currencies``, else USD; a cell that differs from
+    the import account's currency is an error.
     """
     try:
         with open(file_path, encoding="utf-8-sig", newline="") as fh:
-            return _parse(fh, default_account="")
+            return _parse(
+                fh, default_account="", account_currencies=account_currencies or {},
+            )
     except (OSError, UnicodeDecodeError) as exc:
         raise StandardCsvParseError(
             f"Cannot read the file as a standard CSV ({type(exc).__name__})"
@@ -231,7 +261,13 @@ def parse_standard_csv_text(
     )
 
 
-def _parse(fh: TextIO, *, default_account: str, require_account: bool = True) -> StandardCsvParse:
+def _parse(
+    fh: TextIO,
+    *,
+    default_account: str,
+    require_account: bool = True,
+    account_currencies: Mapping[str, str] | None = None,
+) -> StandardCsvParse:
     result = StandardCsvParse()
     try:
         reader = csv.reader(fh)
@@ -256,7 +292,10 @@ def _parse(fh: TextIO, *, default_account: str, require_account: bool = True) ->
             by_name = _cells_by_name(cells, columns)
             if default_account and not by_name["account"].strip():
                 by_name["account"] = default_account
-            txn, errors = _read_row(by_name, require_account=require_account)
+            txn, errors = _read_row(
+                by_name, require_account=require_account,
+                account_currencies=account_currencies,
+            )
             for column, message in errors:
                 result.errors.append(ParseError(line, column, message))
             if txn is not None:
@@ -289,7 +328,7 @@ def _row_cells(txn: NormalizedTransaction) -> dict[str, str]:
         "subcategory": txn.subcategory,
         "type": txn.txn_type,
         "notes": txn.notes,
-        "currency": "",
+        "currency": txn.currency,
         "reference": str(raw.get("reference") or ""),
         "posted_date": str(raw.get("posted_date") or ""),
     }

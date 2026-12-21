@@ -184,6 +184,7 @@
   let clients: ClientRow[] = $state([]);
   let entities: EntityRow[] = $state([]);
   let services: ServiceRow[] = $state([]);
+  let defaultEntity = $state('');
 
   async function loadConfig() {
     // Best-effort: the list works without it, only the dialogs' pickers are empty.
@@ -192,6 +193,7 @@
       clients = clientResp.clients;
       entities = settingsResp.entities;
       services = settingsResp.services;
+      defaultEntity = settingsResp.defaults?.default_entity ?? '';
     } catch {
       clients = [];
       entities = [];
@@ -517,6 +519,7 @@
     {clients}
     {entities}
     {services}
+    {defaultEntity}
     onCreated={afterCreate}
     onCancel={() => (manualOpen = false)}
   />

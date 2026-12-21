@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "jurisdiction": "PL",
+  "language": "pl-en",
+  "seller": {
+    "name": "Jan Testowy Consulting",
+    "address": "ul. Przykładowa 1\n00-001 Warszawa",
+    "country": "PL",
+    "nip": "5260000005",
+    "vat_id": "",
+    "vat_status": "exempt_subjective",
+    "exemption_basis": "art. 113 ust. 1 ustawy o VAT",
+    "bank_iban": "",
+    "bank_swift": ""
+  },
+  "buyer": {
+    "name": "Alpine Research Foundation",
+    "address": "Beispielweg 1\n8000 Zürich",
+    "country": "CH",
+    "tax_id": "CHE-100.200.300",
+    "vat_id": "",
+    "is_business": true
+  },
+  "issue_date": "2027-07-31",
+  "sale": {"date": null, "period": ["2027-07-01", "2027-07-31"]},
+  "currency": "USD",
+  "lines": [
+    {"n": 1, "description": "Infrastructure consulting", "detail": "Platform work",
+     "unit": "h", "quantity": "20.000000", "unit_price": "125.00", "discount": "0.00",
+     "net": "2500.00", "rate_code": "np_I", "pkwiu": "62.02.30.0",
+     "ryczalt_rate": "12", "service": "consulting"},
+    {"n": 2, "description": "Infrastructure consulting", "detail": "",
+     "unit": "h", "quantity": "20.000000", "unit_price": "125.00", "discount": "0.00",
+     "net": "2500.00", "rate_code": "np_I", "pkwiu": "62.02.30.0",
+     "ryczalt_rate": "12", "service": "consulting"}
+  ],
+  "totals": [{"rate_code": "np_I", "net": "5000.00", "vat": "0.00", "vat_pln": null}],
+  "net_total": "5000.00",
+  "vat_total": "0.00",
+  "gross_total": "5000.00",
+  "annotations": {"reverse_charge": true, "exemption": null, "np_basis": "art. 28b ustawy o VAT"},
+  "fx": {"source": "NBP", "base": "USD", "quote": "PLN", "rate": "4.1458",
+         "rate_date": "2027-07-30", "ref": "146/A/NBP/2027", "basis_date": "2027-07-31"}
+}

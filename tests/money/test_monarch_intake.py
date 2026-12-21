@@ -242,7 +242,7 @@ class TestSyncToStore:
         credit = next(row for row in household["imported"] if row["amount"] > 0)
         assert set(credit) == {
             "ledger", "date", "amount", "payee", "account", "income_account",
-            "ledger_txn_id", "monarch_id",
+            "ledger_txn_id", "monarch_id", "currency",
         }
         assert credit["ledger"] == "Household"
         assert credit["date"] == days_ago(3)
@@ -250,6 +250,7 @@ class TestSyncToStore:
         assert credit["payee"] == "Example Client"
         assert credit["account"] == HOUSEHOLD_CONTRA
         assert credit["monarch_id"] == "m-2"
+        assert credit["currency"] == "USD"
         entry = by_id[credit["ledger_txn_id"]]
         assert credit["income_account"] in {p.account for p in entry.postings}
         debit = next(row for row in household["imported"] if row["amount"] < 0)
@@ -400,8 +401,8 @@ class TestBookedList:
         ids = {r["source_id"]: r["id"] for r in stored(db_path)}
         assert (newest["id"], older["id"]) == (ids["m-2"], ids["m-1"])
         assert set(newest) == {
-            "id", "batch_id", "date", "payee", "description", "amount", "account",
-            "tags", "review_flags", "bookings",
+            "id", "batch_id", "date", "payee", "description", "amount", "currency",
+            "account", "tags", "review_flags", "bookings",
         }
         assert newest["batch_id"] == result["ingest"]["batch_id"]
         assert newest["date"] == days_ago(3)

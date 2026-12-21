@@ -2664,6 +2664,13 @@ class MoneyModuleConfig:
     files with a saved layout convert, and nothing is sent. ``statement_model`` is a role alias or model
     id, ``statement_timeout_seconds`` bounds one call, and
     ``statement_max_pages`` is the longest PDF statement accepted.
+
+    ``fx_sources`` names the exchange-rate sources the daily money job fetches
+    from, ``NBP`` (api.nbp.pl) and ``ECB`` (data-api.ecb.europa.eu), host-side
+    and outside the CONNECT allowlist, as the Monarch sync is. A request names
+    only a currency and a date range. A ledger holding a currency other than
+    its own takes its rates from NBP when named, else the ECB. Empty turns the
+    fetch off.
     """
     autoclass_lookup: bool = True
     classifier: bool = True
@@ -2674,6 +2681,7 @@ class MoneyModuleConfig:
     statement_model: str = "general"
     statement_timeout_seconds: float = 120.0
     statement_max_pages: int = 30
+    fx_sources: list[str] = field(default_factory=lambda: ["NBP"])
 
 
 @dataclass
@@ -5273,6 +5281,36 @@ def _thread_grant_idle_days(raw: object, key: str) -> object:
     return value
 
 
+FX_SOURCES = ("NBP", "ECB")
+
+
+def _fx_sources(raw: object, key: str) -> object:
+    """``[money] fx_sources``: known sources, upper-cased, each once.
+
+    An unknown name is dropped as a `discarded` problem rather than kept, since
+    it would match no source and fetch nothing without saying why.
+    """
+    if not isinstance(raw, list):
+        report_problem(
+            "discarded", key_path(key),
+            "[config] %s must be a list of source names; keeping the default", key,
+        )
+        return _KEEP
+    sources: list[str] = []
+    for entry in raw:
+        name = entry.strip().upper() if isinstance(entry, str) else entry
+        if name not in FX_SOURCES:
+            report_problem(
+                "discarded", key_path(key),
+                "[config] %s entry %s is not a known source (expected %s); ignoring it",
+                key, Value(entry), " or ".join(repr(v) for v in FX_SOURCES),
+            )
+            continue
+        if name not in sources:
+            sources.append(name)
+    return sources
+
+
 def _i18n_languages(raw: object, key: str) -> object:
     """``[i18n] languages``, each entry normalized; one Babel cannot parse fails the load.
 
@@ -6212,6 +6250,7 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "email.draft_reply_decision_retention_days": _non_negative_int,
     "email.thread_grant_idle_days": _thread_grant_idle_days,
     "i18n.languages": _i18n_languages,
+    "money.fx_sources": _fx_sources,
     "i18n.batch_size": _between(*I18N_BATCH_SIZE_RANGE),
     "i18n.timeout_seconds": _float_at_least(I18N_TIMEOUT_MIN),
     # 0 is the off switch for new translation, so only a negative count is refused.

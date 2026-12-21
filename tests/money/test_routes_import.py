@@ -374,8 +374,11 @@ class TestCommit:
         map_everyday(ctx)
         household = ctx.data_dir / "ledgers" / "household.beancount"
         good = household.read_text()
-        # A currency constraint the entry breaks: bean-check refuses the append.
-        household.write_text(good + f"2000-01-01 open {HOUSEHOLD_CONTRA} EUR\n")
+        # A balance assertion the entry breaks: bean-check refuses the append.
+        household.write_text(
+            good + f"2000-01-01 open {HOUSEHOLD_CONTRA}\n"
+            f"2100-01-01 balance {HOUSEHOLD_CONTRA} 0.00 USD\n"
+        )
         batch_id, body = stage_and_commit(client, [coffee()])
         assert list(body["result"]["booking"]["failed"]) == ["household"]
         assert "import-ref:" not in household.read_text()

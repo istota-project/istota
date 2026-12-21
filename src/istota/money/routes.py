@@ -359,48 +359,31 @@ async def api_accounts(
     and income and expenses the year's total (ISSUE-1233). ``year_totals``
     sums only the year's postings instead, for every account, and lists only
     accounts posted to: what the taxes settings preview matches against.
+    The statements' answer also carries each account in the ledger's
+    operating currency when it holds another (`ledger.account_statement`).
     """
-    from istota.money.core.ledger import (
-        YearOutOfRange, account_rows_for_year, list_open_accounts, run_bean_query,
-    )
+    from istota.money.core.ledger import YearOutOfRange, account_statement, run_bean_query
 
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
     if not ledger_path:
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
-    if year and not year_totals:
+    if year and year_totals:
+        bql = f"SELECT account, sum(position) WHERE year = {int(year)} GROUP BY account ORDER BY account"
         try:
-            rows = account_rows_for_year(
-                ledger_path, year, today=_resolve_today(request, user["username"]),
-            )
-        except YearOutOfRange as e:
-            return JSONResponse({"status": "error", "error": str(e)}, status_code=400)
+            rows = run_bean_query(ledger_path, bql)
         except ValueError as e:
             return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
         return {"status": "ok", "accounts": rows}
 
-    where = f" WHERE year = {int(year)}" if year else ""
-    bql = f"SELECT account, sum(position){where} GROUP BY account ORDER BY account"
-
     try:
-        rows = run_bean_query(ledger_path, bql)
+        return account_statement(
+            ledger_path, year or None, today=_resolve_today(request, user["username"]),
+        )
+    except YearOutOfRange as e:
+        return JSONResponse({"status": "error", "error": str(e)}, status_code=400)
     except ValueError as e:
         return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
-
-    # On the all-time view, surface accounts that have been opened but
-    # not yet posted to. Without this, a freshly-seeded ledger renders
-    # as "No accounts found" because BQL aggregates over postings only.
-    if year is None:
-        seen = {r["account"] for r in rows}
-        try:
-            extra = list_open_accounts(ledger_path)
-        except Exception:
-            extra = []
-        for acct in extra:
-            if acct not in seen:
-                rows.append({"account": acct, "sum(position)": ""})
-        rows.sort(key=lambda r: r["account"])
-    return {"status": "ok", "accounts": rows}
 
 
 @router.get("/transactions")
@@ -552,9 +535,11 @@ async def api_transaction_update(
 
 @router.get("/report/{report_type}")
 async def api_report(
+    request: Request,
     report_type: str,
     ledger: str | None = None,
     year: int | None = None,
+    user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
 ):
     from istota.money.core.ledger import report
@@ -567,7 +552,9 @@ async def api_report(
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
     try:
-        return report(ledger_path, report_type, year)
+        return report(
+            ledger_path, report_type, year, today=_resolve_today(request, user["username"]),
+        )
     except ValueError as e:
         return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
 
@@ -671,7 +658,7 @@ def _invoice_pdf_flags(records, tree) -> dict[str, bool]:
         if stored is not None:
             flags[record.number] = stored in names
             continue
-        number = parse_invoice_number(record.number)
+        number = None if record.series_key else parse_invoice_number(record.number)
         prefix = f"Invoice-{number:06d}-" if number is not None else None
         flags[record.number] = prefix is not None and any(
             name.startswith(prefix) for _, name in names
@@ -758,28 +745,8 @@ async def api_business_settings(user_ctx: UserContext = Depends(get_user_config)
         # empty-state branch could never fire.
         return {"status": "ok", "entities": [], "services": [], "defaults": None}
 
-    entities = [{
-        "key": key,
-        "name": c.name,
-        "address": c.address,
-        "email": c.email,
-        "payment_instructions": c.payment_instructions,
-        "logo": c.logo,
-        "ar_account": c.ar_account,
-        "bank_account": c.bank_account,
-        "currency": c.currency,
-        "payment_detection_enabled": c.payment_detection_enabled,
-        "payment_detection_ledger": c.payment_detection_ledger,
-        "payment_detection_income_account": c.payment_detection_income_account,
-    } for key, c in config.companies.items()]
-
-    services = [{
-        "key": key,
-        "display_name": s.display_name,
-        "rate": s.rate,
-        "type": s.type,
-        "income_account": s.income_account,
-    } for key, s in config.services.items()]
+    entities = [{**_company_to_dict(c), "key": key} for key, c in config.companies.items()]
+    services = [{**_service_to_dict(s), "key": key} for key, s in config.services.items()]
 
     defaults = {
         "currency": config.currency,
@@ -876,7 +843,7 @@ async def api_invoice_review_settle(
     return result
 
 
-@router.get("/invoices/{invoice_number}/payment-candidates")
+@router.get("/invoices/{invoice_number:path}/payment-candidates")
 async def api_invoice_payment_candidates(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
@@ -897,7 +864,7 @@ async def api_invoice_payment_candidates(
         return _error(str(exc), 409)
 
 
-@router.post("/invoices/{invoice_number}/match")
+@router.post("/invoices/{invoice_number:path}/match")
 async def api_invoice_match(
     invoice_number: str,
     request: Request,
@@ -977,7 +944,7 @@ async def api_invoice_review_dismiss(
     return result
 
 
-@router.post("/invoices/{invoice_number}/mark-paid")
+@router.post("/invoices/{invoice_number:path}/mark-paid")
 async def api_invoice_mark_paid(
     invoice_number: str,
     request: Request,
@@ -1019,7 +986,7 @@ async def api_invoice_mark_paid(
     }
 
 
-@router.post("/invoices/{invoice_number}/mark-pending")
+@router.post("/invoices/{invoice_number:path}/mark-pending")
 async def api_invoice_mark_pending(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
@@ -1042,7 +1009,7 @@ async def api_invoice_mark_pending(
     return {"status": "ok", "invoice_number": invoice_number, "count": count}
 
 
-@router.get("/invoices/{invoice_number}/pdf")
+@router.get("/invoices/{invoice_number:path}/pdf")
 async def api_invoice_pdf(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
@@ -1083,15 +1050,19 @@ def _open_invoice_pdf(user_ctx: UserContext, config, invoice_number: str) -> tup
     from istota.money.core.invoicing import parse_invoice_number
     from istota.money.work import get_invoice
 
-    number = parse_invoice_number(invoice_number)
-    if number is None:
-        return None
     try:
         record = get_invoice(user_ctx.data_dir, invoice_number)
     except Exception:
         logger.warning("invoice pdf: could not read the invoice row", exc_info=True)
         record = None
     stored = record.pdf_path if record is not None else None
+    # The exact number first (a series number has no by-name lookup), then
+    # the legacy INV- lookup for a row that names no PDF.
+    number = parse_invoice_number(invoice_number)
+    if record is not None and record.series_key:
+        number = None
+    if number is None and not stored:
+        return None
     with _output_tree(user_ctx, config) as tree:
         if tree is None:
             return None
@@ -1185,6 +1156,7 @@ async def api_invoices_generate(
         generate_invoices_for_period,
         invoice_issue_lock,
     )
+    from istota.money.core.vat import InvoiceTaxError
     from istota.money.work import ensure_store, entry_etag, load_work_entries
 
     data_dir = user_ctx.data_dir
@@ -1236,6 +1208,15 @@ async def api_invoices_generate(
         return _error(str(exc), 404 if exc.code == "not_found" else 409)
     except InvoiceIssueBusy as exc:
         return _error(str(exc), 503)
+    except InvoiceTaxError as exc:
+        issued = getattr(exc, "issued", [])
+        _publish_exempt_limit(request, user, config, issued)
+        for summary in issued:
+            summary.pop("file", None)
+        return _error(
+            exc.code, 422, detail=exc.message, refused=getattr(exc, "refused", []),
+            invoices=issued,
+        )
     except InvoiceRecordError as exc:
         return _error(str(exc), 500)
     if isinstance(results, JSONResponse):
@@ -1252,13 +1233,14 @@ async def api_invoices_generate(
         "notifications": "none",
     }
     if results and not fields["dry_run"]:
+        _publish_exempt_limit(request, user, config, results)
         matching = _match_after_change(request, user, user_ctx)
         if matching:
             out["invoice_matching"] = matching
     return out
 
 
-@router.post("/invoices/{invoice_number}/void")
+@router.post("/invoices/{invoice_number:path}/void")
 async def api_invoice_void(
     invoice_number: str,
     request: Request,
@@ -1332,6 +1314,7 @@ async def api_invoice_create(
         InvoiceRecordError,
         create_manual_invoice,
     )
+    from istota.money.core.vat import InvoiceTaxError
     from istota.money.work import ensure_store
 
     data_dir = user_ctx.data_dir
@@ -1376,16 +1359,21 @@ async def api_invoice_create(
         result = await asyncio.to_thread(run)
     except InvoiceIssueBusy as exc:
         return _error(str(exc), 503)
+    except InvoiceTaxError as exc:
+        return _error(exc.code, 422, detail=exc.message)
     except InvoiceRecordError as exc:
         return _error(str(exc), 500)
     except ValueError as exc:
         return _error(str(exc), 400)
 
+    _publish_exempt_limit(request, user, config, [result])
     matching = _match_after_change(request, user, user_ctx)
     out = {
         "status": "ok",
         "invoice": _invoice_row(user_ctx, result["invoice_number"], config),
     }
+    if result.get("exempt_limit"):
+        out["exempt_limit"] = result["exempt_limit"]
     if matching:
         out["invoice_matching"] = matching
     return out
@@ -1706,6 +1694,67 @@ async def api_work_export(
     )
 
 
+@router.get("/revenue-register")
+async def api_revenue_register(
+    request: Request,
+    entity: str = Query(..., min_length=1, max_length=64),
+    year: int | None = Query(default=None, ge=2000, le=2999),
+    format: str = "json",
+    user_ctx: UserContext = Depends(get_user_config),
+    user: dict = Depends(require_auth),
+):
+    """A Polish entity's ryczałt revenue register, as JSON or as CSV in JPK_EWP's order.
+
+    The same reading as ``istota money revenue-register``
+    (``core/revenue_register.register_view``), except that it reads stored
+    NBP rates only, where the CLI fetches a missing one. 404 for an unknown
+    entity, 400 for one without the ``PL`` jurisdiction.
+    """
+    from istota.money import db
+    from istota.money.core import revenue_register as register
+    from istota.money.work import ensure_store
+
+    if format not in ("json", "csv"):
+        return _error("unknown format — expected json or csv", 400)
+    data_dir = user_ctx.data_dir
+    if not data_dir:
+        return _error("no data dir", 404)
+    try:
+        config = _load_invoicing_config(user_ctx)
+    except Exception as exc:
+        return _error(str(exc), 500)
+    if config is None:
+        return _error("no invoicing config", 400)
+    try:
+        register.register_entity(config, entity)
+    except KeyError:
+        return _error("unknown entity", 404)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    year = year or _resolve_today(request, user["username"]).year
+
+    def read():
+        with db.get_db(ensure_store(data_dir)) as conn:
+            if format == "csv":
+                return register.register_csv(
+                    register.register_for(conn, config, entity, year, fetch=False),
+                )
+            return register.register_view(conn, config, entity, year, fetch=False)
+
+    result = await asyncio.to_thread(read)
+    if format == "csv":
+        return Response(
+            result, media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition":
+                    f'attachment; filename="revenue-register-{entity}-{year}.csv"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    return {"status": "ok", **result}
+
+
 @router.post("/work")
 async def api_work_create(
     request: Request,
@@ -1926,7 +1975,13 @@ async def api_tax_estimate_recalculate(
 # =============================================================================
 
 
+def _tax_fields(obj, defaults: dict) -> dict:
+    return {name: getattr(obj, name) for name in defaults}
+
+
 def _client_to_dict(c) -> dict:
+    from istota.money.core import vat
+
     return {
         "key": c.key, "name": c.name, "address": c.address, "email": c.email,
         "terms": c.terms, "ar_account": c.ar_account, "entity": c.entity,
@@ -1935,10 +1990,13 @@ def _client_to_dict(c) -> dict:
         "days_until_overdue": c.days_until_overdue,
         "ledger_posting": c.ledger_posting,
         "bundles": c.bundles, "separate": c.separate,
+        **_tax_fields(c, vat.CLIENT_TAX_FIELDS),
     }
 
 
 def _company_to_dict(c) -> dict:
+    from istota.money.core import vat
+
     return {
         "key": c.key, "name": c.name, "address": c.address, "email": c.email,
         "payment_instructions": c.payment_instructions, "logo": c.logo,
@@ -1947,13 +2005,17 @@ def _company_to_dict(c) -> dict:
         "payment_detection_enabled": c.payment_detection_enabled,
         "payment_detection_ledger": c.payment_detection_ledger,
         "payment_detection_income_account": c.payment_detection_income_account,
+        **_tax_fields(c, vat.ENTITY_TAX_FIELDS),
     }
 
 
 def _service_to_dict(s) -> dict:
+    from istota.money.core import vat
+
     return {
         "key": s.key, "display_name": s.display_name, "rate": s.rate,
         "type": s.type, "income_account": s.income_account,
+        **_tax_fields(s, vat.SERVICE_TAX_FIELDS),
     }
 
 
@@ -1970,14 +2032,19 @@ def _service_to_dict(s) -> dict:
 # check them uniformly. Mirrors `config_store`'s allowed sets.
 _CLIENT_TEXT_FIELDS = (
     "name", "address", "email", "ar_account", "entity", "schedule", "notifications",
+    "country", "tax_id", "vat_id", "currency", "vat_treatment", "invoice_language",
 )
 _CLIENT_INT_FIELDS = ("schedule_day", "reminder_days", "days_until_overdue")
 _ENTITY_TEXT_FIELDS = (
     "name", "address", "email", "payment_instructions", "logo",
     "ar_account", "bank_account", "currency",
     "payment_detection_ledger", "payment_detection_income_account",
+    "jurisdiction", "tax_id", "vat_id", "vat_status", "exemption_basis",
+    "number_pattern", "bank_iban", "bank_swift", "business_start",
 )
-_SERVICE_TEXT_FIELDS = ("display_name", "type", "income_account")
+_SERVICE_TEXT_FIELDS = (
+    "display_name", "type", "income_account", "vat_rate", "unit", "pkwiu", "ryczalt_rate",
+)
 
 
 def _coerce_text_fields(body: dict, names: tuple[str, ...]) -> tuple[dict, str | None]:
@@ -2019,7 +2086,7 @@ def _coerce_client_fields(body: dict) -> tuple[dict, str | None]:
     """
     allowed = (
         set(_CLIENT_TEXT_FIELDS) | set(_CLIENT_INT_FIELDS)
-        | {"terms", "ledger_posting", "bundles", "separate"}
+        | {"terms", "ledger_posting", "is_business", "bundles", "separate"}
     )
     unknown = set(body) - allowed
     if unknown:
@@ -2042,10 +2109,11 @@ def _coerce_client_fields(body: dict) -> tuple[dict, str | None]:
             return {}, "invalid terms — control characters are not allowed"
         fields["terms"] = terms
 
-    if "ledger_posting" in body:
-        if not isinstance(body["ledger_posting"], bool):
-            return {}, "invalid ledger_posting — expected true or false"
-        fields["ledger_posting"] = body["ledger_posting"]
+    for name in ("ledger_posting", "is_business"):
+        if name in body:
+            if not isinstance(body[name], bool):
+                return {}, f"invalid {name} — expected true or false"
+            fields[name] = body[name]
 
     if "separate" in body:
         value = body["separate"]
@@ -2091,6 +2159,28 @@ def _validate_entity_detection(user_ctx: UserContext, key: str, fields: dict) ->
     )
     return turns_detection_on(
         replace(company, payment_detection_ledger=fields["payment_detection_ledger"]), previous,
+    )
+
+
+def _publish_exempt_limit(request: Request, user: dict, config, summaries: list[dict]) -> None:
+    """The VAT exemption bell for the newest status the issued invoices carried.
+
+    Written here and handed to the daemon for delivery (``web=True``)."""
+    from istota.notifications.resolvers import money_vat_limit
+
+    latest = {}
+    for summary in summaries:
+        status = summary.get("exempt_limit")
+        if status:
+            latest[(status["entity"], status["year"])] = status
+    if not latest:
+        return
+    istota_config = getattr(request.app.state, "istota_config", None)
+    money_vat_limit.publish(
+        istota_config, getattr(istota_config, "db_path", None), user["username"],
+        list(latest.values()),
+        entity_names={key: company.name for key, company in config.companies.items()},
+        web=True,
     )
 
 

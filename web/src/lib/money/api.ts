@@ -17,7 +17,12 @@ class ApiError extends Error {
   payload: any;
 
   constructor(status: number, payload: any) {
-    super(payload?.error || `API error: ${status}`);
+    // A refusal that names a code in `error` words it for people in `detail`.
+    super(
+      (typeof payload?.detail === 'string' && payload.detail) ||
+        payload?.error ||
+        `API error: ${status}`,
+    );
     this.name = 'ApiError';
     this.status = status;
     this.payload = payload;
@@ -46,11 +51,21 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 export interface AccountRow {
   account: string;
   'sum(position)': string;
+  /** The account in the ledger's operating currency, a decimal string; null when nothing in it converted. Present only when the ledger holds another currency. */
+  converted?: string | null;
+  /** Native amounts left out of `converted` for want of a rate or a cost. */
+  unconverted?: string[];
 }
 
 export interface AccountsResponse {
   status: string;
   accounts: AccountRow[];
+  operating_currency?: string | null;
+  /** The date balance-sheet accounts convert at; present when the conversion ran. */
+  rate_date?: string;
+  /** The unrealized currency translation, in ledger sign (a gain is negative). */
+  translation?: string | null;
+  translation_unavailable?: string[];
 }
 
 export interface TransactionRow {
@@ -220,6 +235,19 @@ export interface EntityRow {
   ar_account: string;
   bank_account: string;
   currency: string;
+  /** `''` or `'PL'`, the one jurisdiction implemented. */
+  jurisdiction: string;
+  /** The NIP for a PL entity. */
+  tax_id: string;
+  vat_id: string;
+  /** `''`, `'registered'` or `'exempt_subjective'`. */
+  vat_status: string;
+  exemption_basis: string;
+  number_pattern: string;
+  bank_iban: string;
+  bank_swift: string;
+  /** `YYYY-MM-DD`, or `''`. */
+  business_start: string;
 }
 
 export interface ServiceRow {
@@ -228,6 +256,12 @@ export interface ServiceRow {
   rate: number;
   type: string;
   income_account: string;
+  /** A registered PL seller's domestic rate: `'23'`, `'8'`, `'5'`, `'0'`; `''` is 23. */
+  vat_rate: string;
+  /** `''` follows the type: h, d, szt. */
+  unit: string;
+  pkwiu: string;
+  ryczalt_rate: string;
 }
 
 export interface BusinessDefaults {
@@ -305,6 +339,17 @@ export interface ClientConfigRow {
   ledger_posting: boolean;
   bundles: Record<string, unknown>[];
   separate: string[];
+  /** ISO 3166 alpha-2. */
+  country: string;
+  tax_id: string;
+  vat_id: string;
+  is_business: boolean;
+  /** The currency the client is billed in; `''` is the entity's. */
+  currency: string;
+  /** `''` is automatic, else a rate code forced on every line. */
+  vat_treatment: string;
+  /** `'en'`, `'pl'` or `'pl-en'`. */
+  invoice_language: string;
 }
 
 export type ClientInput = Partial<Omit<ClientConfigRow, 'key' | 'bundles' | 'separate'>>;
@@ -664,6 +709,72 @@ export interface GeneratedInvoice {
   entity?: string;
   entry_uids: string[];
   entry_descriptions: string[];
+  /** An exempt PL entity's VAT exemption limit after this invoice; a preview's is a running total. */
+  exempt_limit?: ExemptLimitStatus | null;
+}
+
+/** `core/vat.ExemptLimitStatus.as_dict`: amounts are PLN decimal strings. */
+export interface ExemptLimitStatus {
+  entity: string;
+  year: number;
+  limit: string;
+  full_limit: string;
+  prorated: boolean;
+  used: string;
+  /** What the preview or the caller is about to issue. */
+  pending: string;
+  total: string;
+  percent: string;
+  level: 'ok' | 'warning' | 'over';
+  limit_year: number;
+  /** The data file had no limit for `year`; `limit_year`'s was used. */
+  fallback: boolean;
+  source: string;
+  checked: string;
+  /** A preview invoice in a currency with no stored NBP rate, left out of `pending`. */
+  unpriced?: boolean;
+}
+
+export interface RevenueRegisterRow {
+  lp: number;
+  revenue_date: string;
+  entry_date: string;
+  document: string;
+  client: string;
+  currency: string;
+  amount: string;
+  rate: { rate: string; ref: string; rate_date: string } | null;
+  /** null when no NBP rate could be found. */
+  amount_pln: string | null;
+  /** Ryczałt rate to PLN; `?` for lines with no rate. */
+  by_rate: Record<string, string>;
+  note: string;
+  /** A line with no ryczałt rate, or no PLN amount: shown first. */
+  flagged: boolean;
+}
+
+export interface RevenueRegisterResponse {
+  status: string;
+  entity: string;
+  entity_name: string;
+  year: number;
+  rates: string[];
+  rows: RevenueRegisterRow[];
+  totals: { by_rate: Record<string, string>; total: string; unconverted: number };
+  exempt_limit: ExemptLimitStatus | null;
+}
+
+export async function getRevenueRegister(
+  entity: string,
+  year: number,
+): Promise<RevenueRegisterResponse> {
+  const params = new URLSearchParams({ entity, year: String(year) });
+  return apiFetch<RevenueRegisterResponse>(`/revenue-register?${params.toString()}`);
+}
+
+export function revenueRegisterCsvUrl(entity: string, year: number): string {
+  const params = new URLSearchParams({ entity, year: String(year), format: 'csv' });
+  return `${base}/api/money/revenue-register?${params.toString()}`;
 }
 
 export interface GenerateInvoicesResponse {
@@ -725,6 +836,10 @@ export interface ManualInvoiceItem {
   qty?: number;
   amount?: number;
   description: string;
+  /** A manual amount line on a Polish entity's invoice; a service line takes these from its service. */
+  unit?: string;
+  pkwiu?: string;
+  ryczalt_rate?: string;
 }
 
 export interface CreateInvoiceRequest {
@@ -2270,7 +2385,12 @@ export type BookingState = 'booked' | 'held' | 'removed' | 'diverged' | 'legacy'
 
 /** Why a booking is held or excluded, or `accepted` on a diverged one whose hand edit was accepted; '' otherwise. */
 export type BookingReason =
-  '' | 'model_tag' | 'before_books_from' | 'possible_legacy_duplicate' | 'accepted';
+  | ''
+  | 'model_tag'
+  | 'before_books_from'
+  | 'possible_legacy_duplicate'
+  | 'currency_not_allowed'
+  | 'accepted';
 
 export interface LedgerSettingsRow {
   name: string;
@@ -2407,6 +2527,8 @@ export interface ImportAccountInput {
   /** The Monarch account this one replaces from `starts_on`. */
   monarch_account?: string;
   enabled?: boolean;
+  /** A standard CSV account's one ISO 4217 code; '' takes each row's own. */
+  currency?: string;
   /** Contra account per ledger; on an update the whole map is replaced. */
   ledgers?: Record<string, string>;
   /**
@@ -2430,6 +2552,11 @@ export interface ImportAccount {
   ends_on: string | null;
   monarch_account: string;
   enabled: boolean;
+  /**
+   * The one currency every row must be in (a standard CSV account only);
+   * '' takes each row's own, USD when the row names none.
+   */
+  currency: string;
   /** The tags the enabled rules on this account (`account exact`) add to every row. */
   tags: string[];
   ledgers: Record<string, string>;
@@ -2859,6 +2986,8 @@ export interface PreviewRow {
   description: string;
   /** Decimal string, expenses negative. */
   amount: string;
+  /** The ISO 4217 code the amount is in. */
+  currency: string;
   source_account: string;
   src_category: string;
   src_subcategory: string;
@@ -3223,6 +3352,11 @@ export interface ReviewDetail {
   possible_duplicate?: { kind: 'replaced'; id: number };
   /** The transaction's amount and what the split's parts before `rest` take, unsigned. */
   split_unfit?: { total: string; fixed: string };
+  /**
+   * By ledger, the account whose `open` does not take the row's currency and
+   * the currencies it does; with the `held` flag.
+   */
+  currency_not_allowed?: Record<string, { account: string; currency: string; allowed: string[] }>;
 }
 
 export interface ImportedTransaction {
@@ -3235,6 +3369,8 @@ export interface ImportedTransaction {
   account_label: string;
   date: string;
   amount: string;
+  /** The ISO 4217 code the amount is in. */
+  currency: string;
   description: string;
   /** The payee the source gave (Monarch's merchant), apart from any rename; may be ''. */
   src_payee: string;

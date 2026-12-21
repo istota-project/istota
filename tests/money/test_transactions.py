@@ -539,6 +539,32 @@ class TestFormatSplitEntry:
         assert run_bean_check(ledger) == (True, [])
 
 
+class TestEntryInAnotherCurrency:
+    """A row in PLN books in PLN on both legs; nothing converts at booking."""
+
+    def test_both_legs_post_in_the_rows_currency(self, tmp_path):
+        from istota.money.core.bean_guard import load_ledger
+        from beancount.core.data import Transaction
+
+        entry = format_split_entry(
+            date(2026, 12, 2), "Corner Grocer", "Groceries",
+            [("Expenses:Food", Decimal("100.00"))], "Assets:Bank:Zloty", currency="PLN",
+        )
+        assert entry.splitlines()[1:] == ["  Expenses:Food  100.00 PLN", "  Assets:Bank:Zloty"]
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2026-01-01 open Assets:Bank:Zloty PLN\n2026-01-01 open Expenses:Food\n\n"
+            f"{entry}\n"
+        )
+        assert run_bean_check(ledger) == (True, [])
+        entries, errors, _ = load_ledger(ledger)
+        (txn,) = [e for e in entries if isinstance(e, Transaction)]
+        assert {(p.account, str(p.units)) for p in txn.postings} == {
+            ("Expenses:Food", "100.00 PLN"), ("Assets:Bank:Zloty", "-100.00 PLN"),
+        }
+
+
 class TestConfigParsing:
     def test_parse_monarch_config(self, tmp_path):
         config_file = tmp_path / "monarch.toml"

@@ -7,7 +7,7 @@ and refuses to guess at everything else.
 
 The rule is deliberately narrow. A payment settles an invoice only when
 **exactly one** open invoice fits it: same amount (to the cent, or within an
-explicit tolerance), the same bank account, and issued no later than the payment. Two invoices that fit
+explicit tolerance), in the same currency, the same bank account, and issued no later than the payment. Two invoices that fit
 one payment, or two payments that fit one invoice, are reported for review
 rather than resolved — a wrong auto-match is a money error, and the cost of
 asking is one line of output.
@@ -32,7 +32,8 @@ class Payment:
     Debits are filtered out by the matcher rather than by the caller.
     ``backfill`` marks a credit booked before this run (ISSUE-1285): one that
     predates every invoice at its amount is no match rather than a review,
-    since the ledger holds years of such credits.
+    since the ledger holds years of such credits. ``currency`` is the
+    currency the credit was booked in.
     """
     date: date
     amount: float
@@ -41,6 +42,7 @@ class Payment:
     ledger: str = ""
     income_account: str = ""
     backfill: bool = False
+    currency: str = "USD"
 
 
 @dataclass
@@ -53,6 +55,7 @@ class OpenInvoice:
     date itself — see ``work.invoice_issue_date`` and ``invoice_review.open_invoice``,
     the only thing that builds these. The matcher treats the value as "the
     invoice cannot have existed before this", which both readings support.
+    ``currency`` is the one it was issued in (``invoicing.invoice_currency``).
     """
     number: str
     client: str
@@ -61,6 +64,7 @@ class OpenInvoice:
     bank_account: str = ""
     ledger: str = ""
     income_account: str = ""
+    currency: str = "USD"
 
 
 @dataclass
@@ -137,6 +141,7 @@ def match_payments_to_invoices(
             if payment.account and inv.bank_account == payment.account
             and payment.ledger and inv.ledger == payment.ledger
             and payment.income_account and inv.income_account == payment.income_account
+            and inv.currency == payment.currency
             and abs(_cents(inv.total) - paid) <= slack
         ]
         # An invoice issued after the money arrived did not cause it.

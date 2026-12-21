@@ -137,7 +137,17 @@ CREATE TABLE IF NOT EXISTS invoices (
     manual INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     -- {income account: amount} at issue, summing to total; payment posts this.
-    income_lines TEXT NOT NULL DEFAULT '{}'
+    income_lines TEXT NOT NULL DEFAULT '{}',
+    -- The currency at issue. Empty only on a row issued before it was
+    -- stored, which falls back to the entity currency as configured now.
+    currency TEXT NOT NULL DEFAULT '',
+    -- The tax snapshot frozen at issue (core/vat.build_tax_snapshot); '{}'
+    -- for an entity without a jurisdiction. Never recomputed.
+    tax_json TEXT NOT NULL DEFAULT '{}',
+    -- The entity's number series this number belongs to and its place in
+    -- it (core/number_series.py); '' and NULL on a legacy INV- number.
+    series_key TEXT NOT NULL DEFAULT '',
+    series_seq INTEGER
 );
 
 -- An entry is invoiced while it has an active line. The partial unique index
@@ -219,6 +229,8 @@ CREATE TABLE IF NOT EXISTS money_transactions (
     review_detail_json TEXT NOT NULL DEFAULT '{}',
     -- The split's parts as classified (`core/splits.py`); '[]' is unsplit.
     splits_json        TEXT NOT NULL DEFAULT '[]',
+    -- The ISO 4217 code the amount is in; both legs of its entries post in it.
+    currency           TEXT NOT NULL DEFAULT 'USD',
     UNIQUE (fingerprint, occurrence)
 );
 CREATE INDEX IF NOT EXISTS idx_money_transactions_account_date
@@ -235,7 +247,8 @@ CREATE TABLE IF NOT EXISTS money_bookings (
     state           TEXT NOT NULL,
     booked_at       TEXT,
     updated_at      TEXT NOT NULL,
-    -- Why it is held or excluded: model_tag | before_books_from | possible_legacy_duplicate
+    -- Why it is held or excluded: model_tag | before_books_from |
+    -- possible_legacy_duplicate | currency_not_allowed
     reason          TEXT NOT NULL DEFAULT '',
     -- A split row's merged postings as written, signed as the posting lines
     -- are; NULL for an unsplit row. `posting_account` holds the largest.
@@ -280,6 +293,18 @@ CREATE TABLE IF NOT EXISTS money_import_layouts (
     last_used_at   TEXT,
     use_count      INTEGER NOT NULL DEFAULT 0
 );
+-- Exchange rates as their source published them (`core/fx.py`): NBP as PLN
+-- per one `base`, the ECB as `quote` per one euro. Never updated or deleted.
+CREATE TABLE IF NOT EXISTS money_fx_rates (
+    source     TEXT NOT NULL,
+    base       TEXT NOT NULL,
+    quote      TEXT NOT NULL,
+    rate_date  TEXT NOT NULL,
+    rate       TEXT NOT NULL,
+    ref        TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (source, base, quote, rate_date)
+);
 """
 )
 
@@ -318,8 +343,20 @@ def init_db(db_path: Path | str) -> None:
             commit=True,
         )
         sqlite_util.add_columns(
-            conn, "invoices", {"income_lines": "TEXT NOT NULL DEFAULT '{}'"}, commit=True,
+            conn, "invoices",
+            {"income_lines": "TEXT NOT NULL DEFAULT '{}'",
+             "currency": "TEXT NOT NULL DEFAULT ''",
+             "tax_json": "TEXT NOT NULL DEFAULT '{}'",
+             "series_key": "TEXT NOT NULL DEFAULT ''",
+             "series_seq": "INTEGER"},
+            commit=True,
         )
+        # After the columns, which an older table gains only above.
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_series "
+            "ON invoices(series_key, series_seq) WHERE series_key != ''"
+        )
+        conn.commit()
         sqlite_util.add_columns(conn, "invoice_lines", {"line": "TEXT"}, commit=True)
         _migrate_store_source_columns(conn)
         # Portfolio schema family (runtime import: portfolio pulls in the
@@ -576,6 +613,9 @@ def _migrate_store_source_columns(conn: sqlite3.Connection) -> None:
         conn, "money_transactions", {"splits_json": "TEXT NOT NULL DEFAULT '[]'"}, commit=True,
     )
     sqlite_util.add_columns(conn, "money_bookings", {"postings_json": "TEXT"}, commit=True)
+    sqlite_util.add_columns(
+        conn, "money_transactions", {"currency": "TEXT NOT NULL DEFAULT 'USD'"}, commit=True,
+    )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_money_transactions_source_id"
         " ON money_transactions(source, source_id) WHERE source_id != ''"

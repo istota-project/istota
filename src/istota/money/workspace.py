@@ -64,16 +64,20 @@ def _config_search_dirs(
 def _discover_ledgers(ledgers_dir: Path) -> list[dict]:
     """Return all top-level ``*.beancount`` files in ``ledgers_dir``.
 
-    Subdirectories (``backups/``, ``imports/``) are intentionally skipped.
-    The list is sorted by filename for deterministic ordering — routes that
-    don't pass a ledger name fall back to ``ledgers[0]``.
+    Subdirectories (``backups/``, ``imports/``) are intentionally skipped,
+    and so is the exchange-rate file the ledgers include
+    (``core.fx.PRICE_FILE_NAME``), which is not a ledger. The list is sorted
+    by filename for deterministic ordering — routes that don't pass a ledger
+    name fall back to ``ledgers[0]``.
     """
+    from .core.fx import PRICE_FILE_NAME
+
     if not ledgers_dir.is_dir():
         return []
     return [
         {"name": p.stem, "path": p}
         for p in sorted(ledgers_dir.glob("*.beancount"))
-        if p.is_file()
+        if p.is_file() and p.name != PRICE_FILE_NAME
     ]
 
 

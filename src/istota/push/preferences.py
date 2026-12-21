@@ -23,6 +23,8 @@ _CATEGORY_LABELS = {
     "group_briefing": "Group briefings",
     "invoice_match": "Invoice matches",
     "invoice_schedule": "Scheduled invoicing",
+    "money_fx": "Exchange rates",
+    "money_vat_limit": "VAT exemption limit",
     "assignment": "Assignments",
 }
 

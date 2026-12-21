@@ -581,6 +581,60 @@ class TestEditTransaction:
         assert ledger.read_text() == before
 
 
+class TestEditAnEntryInPln:
+    def _ledger(self, tmp_path: Path) -> Path:
+        from decimal import Decimal
+
+        from istota.money.core.transactions import format_split_entry
+
+        ledger = tmp_path / "main.beancount"
+        entry = format_split_entry(
+            date(2026, 12, 2), "Corner Grocer", "Groceries",
+            [("Expenses:Food", Decimal("100.00"))], "Assets:Bank:Zloty",
+            currency="PLN", metadata={"id": "txn-pln"},
+        )
+        ledger.write_text(
+            "2026-01-01 open Assets:Bank:Zloty PLN\n"
+            "2026-01-01 open Expenses:Food PLN\n"
+            "2026-01-01 open Expenses:Home PLN\n\n"
+            f"{entry}\n"
+        )
+        return ledger
+
+    def test_account_and_amount_edits_keep_the_currency(self, tmp_path):
+        from istota.money.core.edit import edit_transaction, read_entries
+        from istota.money.core.ledger import run_bean_check
+
+        ledger = self._ledger(tmp_path)
+        result = edit_transaction(
+            ledger, "txn-pln",
+            old_account="Expenses:Food", old_position="100.00 PLN",
+            new_account="Expenses:Home", new_position="120.50 PLN",
+        )
+
+        assert result["status"] == "ok", result
+        block = _block_for_id(ledger, "txn-pln")
+        assert "Expenses:Home" in block and "120.50 PLN" in block
+        assert run_bean_check(ledger) == (True, [])
+        assert read_entries(ledger, ["txn-pln"])["txn-pln"]["accounts"] == [
+            "Expenses:Home", "Assets:Bank:Zloty",
+        ]
+
+    def test_the_old_position_must_name_the_currency_it_is_in(self, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        ledger = self._ledger(tmp_path)
+        before = ledger.read_bytes()
+        result = edit_transaction(
+            ledger, "txn-pln",
+            old_account="Expenses:Food", old_position="100.00 USD",
+            new_position="120.50 PLN",
+        )
+
+        assert result["status"] != "ok"
+        assert ledger.read_bytes() == before
+
+
 class TestEditHoldsLockAcrossRead:
     def test_append_during_edit_is_not_lost(self, tmp_path, monkeypatch):
         # The edit read the file outside the lock, so an append landing

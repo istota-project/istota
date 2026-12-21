@@ -7,6 +7,7 @@
     type ManualInvoiceItem,
     type ServiceRow,
   } from '$lib/money/api';
+  import { RYCZALT_RATE_OPTIONS, pkwiuError } from '$lib/money/vatOptions';
   import { quantityFieldFor } from '$lib/money/workEntryPayload';
   import {
     Button,
@@ -23,11 +24,20 @@
     clients?: ClientRow[];
     entities?: EntityRow[];
     services?: ServiceRow[];
+    /** The entity a client with none of its own bills under. */
+    defaultEntity?: string;
     onCreated: (result: CreateInvoiceResponse) => void;
     onCancel: () => void;
   }
 
-  let { clients = [], entities = [], services = [], onCreated, onCancel }: Props = $props();
+  let {
+    clients = [],
+    entities = [],
+    services = [],
+    defaultEntity = '',
+    onCreated,
+    onCancel,
+  }: Props = $props();
 
   interface Line {
     id: number;
@@ -36,11 +46,24 @@
     qty: string;
     amount: string;
     description: string;
+    /** What an amount line states for a Polish invoice; a service line takes these from the service. */
+    unit: string;
+    pkwiu: string;
+    ryczaltRate: string;
   }
 
   let nextId = 1;
   function blankLine(): Line {
-    return { id: nextId++, service: '', qty: '', amount: '', description: '' };
+    return {
+      id: nextId++,
+      service: '',
+      qty: '',
+      amount: '',
+      description: '',
+      unit: '',
+      pkwiu: '',
+      ryczaltRate: '',
+    };
   }
 
   let open = $state(true);
@@ -67,6 +90,13 @@
       .map((s) => ({ value: s.key, label: s.display_name || s.key })),
   ]);
 
+  // The entity this invoice is issued by: the one picked, else the client's, else the default.
+  const billingEntity = $derived.by(() => {
+    const key = entity || clients.find((c) => c.key === client)?.entity || defaultEntity;
+    return entities.find((e) => e.key === key);
+  });
+  const polish = $derived(billingEntity?.jurisdiction === 'PL');
+
   function serviceOf(line: Line): ServiceRow | undefined {
     return services.find((s) => s.key === line.service);
   }
@@ -82,7 +112,14 @@
     const description = line.description.trim();
     if (!line.service) {
       const amount = num(line.amount);
-      return amount == null ? null : { description, amount };
+      if (amount == null || (polish && pkwiuError(line.pkwiu))) return null;
+      const item: ManualInvoiceItem = { description, amount };
+      if (polish) {
+        if (line.unit.trim()) item.unit = line.unit.trim();
+        if (line.pkwiu.trim()) item.pkwiu = line.pkwiu.trim();
+        if (line.ryczaltRate) item.ryczalt_rate = line.ryczaltRate;
+      }
+      return item;
     }
     if (quantityFieldFor(serviceOf(line)?.type) === 'none') {
       return { service: line.service, description };
@@ -134,7 +171,10 @@
   <span class="micro-label">Lines</span>
   {#each lines as line, i (line.id)}
     {@const wants = line.service ? quantityFieldFor(serviceOf(line)?.type) : 'amount'}
-    <div class="line">
+    {@const taxed = polish && wants === 'amount'}
+    {@const pkwiuProblem = taxed ? pkwiuError(line.pkwiu) : ''}
+    <!-- One grid for the line and its Polish fields, so their columns and edges match. -->
+    <div class="line" class:removable={lines.length > 1} class:taxed>
       <Field label="Bill by">
         <Select
           bind:value={line.service}
@@ -158,7 +198,31 @@
         <Input bind:value={line.description} placeholder="Optional" />
       </Field>
       {#if lines.length > 1}
-        <IconButton label="Remove line {i + 1}" onclick={() => removeLine(line.id)} icon={X} />
+        <span class="line-remove">
+          <IconButton label="Remove line {i + 1}" onclick={() => removeLine(line.id)} icon={X} />
+        </span>
+      {/if}
+      {#if taxed}
+        <Field label="Unit" class="line-unit">
+          <Input bind:value={line.unit} placeholder="szt." />
+        </Field>
+        <Field label="PKWiU" error={pkwiuProblem} class="line-pkwiu">
+          <Input
+            bind:value={line.pkwiu}
+            placeholder="Optional"
+            monospace
+            invalid={!!pkwiuProblem}
+            autocomplete="off"
+          />
+        </Field>
+        <Field label="Ryczałt rate" class="line-rate">
+          <Select
+            bind:value={line.ryczaltRate}
+            options={RYCZALT_RATE_OPTIONS}
+            fullWidth
+            ariaLabel="Ryczałt rate, line {i + 1}"
+          />
+        </Field>
       {/if}
     </div>
   {/each}
@@ -166,6 +230,12 @@
     <Button variant="secondary" size="sm" onclick={addLine}>Add line</Button>
   </div>
 
+  {#if polish}
+    <p class="caption">
+      Unit, PKWiU and ryczałt rate go on the Polish invoice. A service line takes them from the
+      service.
+    </p>
+  {/if}
   <p class="caption">No email is sent to clients.</p>
 </FormModal>
 
@@ -179,10 +249,51 @@
 
   .line {
     display: grid;
-    grid-template-columns: 8rem 6rem minmax(0, 1fr) auto;
+    grid-template-columns: 8rem 6rem minmax(0, 1fr) 8rem;
     gap: var(--space-2);
     align-items: end;
     margin-top: var(--space-2);
+  }
+
+  .line.removable {
+    grid-template-columns: 8rem 6rem minmax(0, 1fr) 8rem auto;
+  }
+
+  .line :global(.line-description) {
+    grid-column: 3 / 5;
+  }
+
+  .line-remove {
+    grid-column: 5;
+    grid-row: 1;
+  }
+
+  /* The Polish fields: a second row, top-aligned so a PKWiU error moves nothing. */
+  .line :global(.line-unit),
+  .line :global(.line-pkwiu),
+  .line :global(.line-rate) {
+    grid-row: 2;
+    align-self: start;
+  }
+
+  .line :global(.line-unit) {
+    grid-column: 1;
+  }
+
+  .line :global(.line-pkwiu) {
+    grid-column: 2 / 4;
+  }
+
+  .line :global(.line-rate) {
+    grid-column: 4;
+  }
+
+  /* Two rows a line: a rule says where the next line starts. */
+  .line.taxed + .line,
+  .line + .line.taxed {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border-subtle);
   }
 
   .flat {
@@ -199,11 +310,29 @@
       grid-template-columns: 1fr;
     }
     .line {
+      grid-template-columns: 1fr 1fr;
+    }
+    .line.removable {
       grid-template-columns: 1fr 1fr auto;
     }
     .line :global(.line-description) {
       grid-column: 1 / -1;
       grid-row: 2;
+    }
+    .line-remove {
+      grid-column: -2;
+    }
+    .line :global(.line-unit) {
+      grid-column: 1;
+      grid-row: 3;
+    }
+    .line :global(.line-rate) {
+      grid-column: 2 / -1;
+      grid-row: 3;
+    }
+    .line :global(.line-pkwiu) {
+      grid-column: 1 / -1;
+      grid-row: 4;
     }
   }
 </style>

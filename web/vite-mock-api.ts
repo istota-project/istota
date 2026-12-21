@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { ROOM_COLORS } from './src/lib/roomColors';
 import { patternMatches } from './src/lib/money/taxPatterns';
 import { formatCents, partsToForm, shareCents } from './src/lib/money/splits';
+import { numberPatternCouldRender, numberPatternError } from './src/lib/money/numberPattern';
 
 /**
  * The dev server's vault state, mutated by the two write routes below.
@@ -3870,6 +3871,65 @@ const accountsResp = {
     { account: 'Liabilities:Card:Travel', balance: '0.00 USD' },
   ],
 };
+
+/**
+ * `GET /money/accounts` per ledger. `main` is one currency (no conversion
+ * fields); `business` is a USD ledger holding CHF and PLN, fully converted, so
+ * its figures tie: the balance-sheet rows, the income and expenses and the
+ * translation sum to zero in USD. `pl` is a PLN ledger with a commodity that
+ * has no cost, which leaves the translation unavailable.
+ */
+function mockStatementAccounts(ledger: string | null) {
+  const row = (
+    account: string,
+    native: string,
+    converted?: string | null,
+    unconverted?: string[],
+  ) => ({
+    account,
+    balance: native,
+    'sum(position)': native,
+    ...(converted !== undefined ? { converted, unconverted: unconverted ?? [] } : {}),
+  });
+  if (ledger === 'business') {
+    return {
+      status: 'ok',
+      operating_currency: 'USD',
+      rate_date: '2026-12-18',
+      translation: '-412.35',
+      translation_unavailable: [],
+      accounts: [
+        row('Assets:Bank:PKO', '18500.00 PLN', '5080.10'),
+        row('Assets:Bank:Wise-CHF', '9800.00 CHF', '11083.80'),
+        row('Assets:Checking', '22140.50 USD', '22140.50'),
+        row('Liabilities:CreditCard', '-1240.00 USD', '-1240.00'),
+        row('Equity:Owner-Draws', '20927.55 USD', '20927.55'),
+        row('Income:Consulting', '-42000.00 USD', '-42000.00'),
+        row('Income:Consulting:Swiss', '-18000.00 CHF', '-20412.00'),
+        row('Expenses:Office', '6400.00 PLN', '1712.40'),
+        row('Expenses:Software', '3120.00 USD', '3120.00'),
+      ],
+    };
+  }
+  if (ledger === 'pl') {
+    return {
+      status: 'ok',
+      operating_currency: 'PLN',
+      rate_date: '2026-12-18',
+      translation: null,
+      translation_unavailable: ['GIFTPTS'],
+      accounts: [
+        row('Assets:Bank:PKO', '24300.00 PLN', '24300.00'),
+        row('Assets:Bank:PKO-USD', '3150.00 USD', '11535.30'),
+        row('Assets:Wallet:Gift', '120 GIFTPTS', null, ['120 GIFTPTS']),
+        row('Equity:Opening-Balances', '-5000.00 PLN', '-5000.00'),
+        row('Income:Consulting', '-12000.00 USD', '-44280.00'),
+        row('Expenses:Social-Insurance', '1773.96 PLN', '1773.96'),
+      ],
+    };
+  }
+  return { status: 'ok', operating_currency: 'USD', ...accountsResp };
+}
 
 let nextPlaceId = mockPlaces.places.length + 1;
 let nextDismissedId = mockDismissed.dismissed.length + 1;
@@ -12875,7 +12935,11 @@ const handlers: MockHandler[] = [
   ({ url }) => (url.startsWith('/istota/api/location/day-summary') ? mockDay : undefined),
   ({ url }) => (url.startsWith('/istota/api/money/ledgers') ? ledgers : undefined),
   ({ url }) => (url.startsWith('/istota/api/money/check') ? checkResp : undefined),
-  ({ url }) => (url.startsWith('/istota/api/money/accounts') ? accountsResp : undefined),
+  ({ url }) => {
+    if (!url.startsWith('/istota/api/money/accounts')) return undefined;
+    const ledger = new URLSearchParams(url.split('?')[1] ?? '').get('ledger');
+    return mockStatementAccounts(ledger);
+  },
 
   // Money reports (income statement / balance sheet / cash flow). The three
   // Reports tabs 404'd against the mock while working fine against the real
@@ -12964,7 +13028,41 @@ const handlers: MockHandler[] = [
     const today = () => new Date().toISOString().slice(0, 10);
 
     // --- Invoicing config (mutable) ---
-    interface Entity {
+    // The tax fields (spec money-currencies-and-eu-invoice-content, section
+    // 4) with their store defaults, so a created record carries every field.
+    const ENTITY_TAX = {
+      jurisdiction: '',
+      tax_id: '',
+      vat_id: '',
+      vat_status: '',
+      exemption_basis: '',
+      number_pattern: '',
+      bank_iban: '',
+      bank_swift: '',
+      business_start: '',
+    };
+    const CLIENT_TAX = {
+      country: '',
+      tax_id: '',
+      vat_id: '',
+      is_business: true,
+      currency: '',
+      vat_treatment: '',
+      invoice_language: 'en',
+    };
+    const SERVICE_TAX = { vat_rate: '', unit: '', pkwiu: '', ryczalt_rate: '' };
+    function pickTax<T extends Record<string, unknown>>(defaults: T, body: any): T {
+      const out = { ...defaults };
+      for (const name of Object.keys(defaults) as (keyof T)[]) {
+        if (body?.[name] !== undefined) out[name] = body[name];
+      }
+      return out;
+    }
+    type EntityTax = typeof ENTITY_TAX;
+    type ClientTax = typeof CLIENT_TAX;
+    type ServiceTax = typeof SERVICE_TAX;
+
+    interface Entity extends EntityTax {
       key: string;
       name: string;
       address: string;
@@ -12975,14 +13073,14 @@ const handlers: MockHandler[] = [
       bank_account: string;
       currency: string;
     }
-    interface ServiceCfg {
+    interface ServiceCfg extends ServiceTax {
       key: string;
       display_name: string;
       rate: number;
       type: string;
       income_account: string;
     }
-    interface ClientCfg {
+    interface ClientCfg extends ClientTax {
       key: string;
       name: string;
       address: string;
@@ -13011,6 +13109,28 @@ const handlers: MockHandler[] = [
         ar_account: 'Assets:AR:Acme',
         bank_account: 'Assets:Checking',
         currency: 'EUR',
+        ...ENTITY_TAX,
+      },
+      {
+        key: 'jdg',
+        name: 'Jan Kowalski Consulting',
+        address: 'ul. Przykładowa 1, 00-001 Warszawa',
+        email: 'faktury@example.com',
+        payment_instructions: 'Przelew na rachunek bankowy',
+        logo: '',
+        ar_account: 'Assets:PL:Receivable',
+        bank_account: 'Assets:PL:Bank',
+        currency: 'PLN',
+        ...ENTITY_TAX,
+        jurisdiction: 'PL',
+        tax_id: '5260000005',
+        vat_id: 'PL5260000005',
+        vat_status: 'exempt_subjective',
+        exemption_basis: 'art. 113 ust. 1 ustawy o VAT',
+        number_pattern: 'FV/{seq}/{yyyy}',
+        bank_iban: 'PL00123456780000000000000000', // fabricated, check digits 00: private-data-ok
+        bank_swift: 'ABCDPLPW',
+        business_start: '2027-06-01',
       },
     ];
 
@@ -13021,6 +13141,10 @@ const handlers: MockHandler[] = [
         rate: 150,
         type: 'hours',
         income_account: 'Income:Consulting',
+        ...SERVICE_TAX,
+        unit: 'h',
+        pkwiu: '62.02.30.0',
+        ryczalt_rate: '12',
       },
       {
         key: 'design',
@@ -13028,6 +13152,7 @@ const handlers: MockHandler[] = [
         rate: 1200,
         type: 'days',
         income_account: 'Income:Design',
+        ...SERVICE_TAX,
       },
       {
         key: 'retainer',
@@ -13035,6 +13160,7 @@ const handlers: MockHandler[] = [
         rate: 2000,
         type: 'flat',
         income_account: 'Income:Retainer',
+        ...SERVICE_TAX,
       },
       {
         key: 'expenses',
@@ -13042,6 +13168,7 @@ const handlers: MockHandler[] = [
         rate: 0,
         type: 'other',
         income_account: 'Income:Reimbursements',
+        ...SERVICE_TAX,
       },
     ];
 
@@ -13061,6 +13188,7 @@ const handlers: MockHandler[] = [
         ledger_posting: true,
         bundles: [],
         separate: [],
+        ...CLIENT_TAX,
         ...over,
       };
     }
@@ -13093,6 +13221,18 @@ const handlers: MockHandler[] = [
         schedule: 'monthly',
         schedule_day: 15,
         ar_account: 'Assets:AR:Hooli',
+      }),
+      newClient({
+        key: 'alpine',
+        name: 'Alpine Research Foundation',
+        email: 'finance@alpine.example',
+        address: 'Musterstrasse 1, 8000 Zürich',
+        entity: 'jdg',
+        schedule: 'monthly',
+        country: 'CH',
+        tax_id: 'CHE-123.456.789',
+        currency: 'USD',
+        invoice_language: 'pl-en',
       }),
     ];
 
@@ -13529,6 +13669,26 @@ const handlers: MockHandler[] = [
           return `invalid logo: ${JSON.stringify(fields.logo)} — expected a path inside the accounting folder, like invoices/logo.png`;
         }
       }
+      if (kind === 'company' && changed('number_pattern') && fields.number_pattern) {
+        // config_store._check_entity_tax and _check_number_pattern_in_store.
+        const pattern = String(fields.number_pattern).trim();
+        const label = `invalid number_pattern: ${JSON.stringify(pattern)}`;
+        const problem = numberPatternError(pattern);
+        if (problem) return `${label} — ${problem}`;
+        const other = entities.find(
+          (e) => e.key !== current?.key && (e.number_pattern ?? '') === pattern,
+        );
+        if (other) {
+          return `${label} — entity '${other.key}' already numbers its invoices with it; add text that tells the two apart`;
+        }
+        const issued = invoices
+          .map((i) => i.invoice_number)
+          .sort()
+          .find((number) => numberPatternCouldRender(pattern, number));
+        if (issued) {
+          return `${label} — it could give ${issued}, which is already an invoice number`;
+        }
+      }
       return null;
     }
 
@@ -13643,6 +13803,7 @@ const handlers: MockHandler[] = [
         ar_account: body?.ar_account ?? '',
         bank_account: body?.bank_account ?? '',
         currency: body?.currency ?? '',
+        ...pickTax(ENTITY_TAX, body),
       }),
       // Strict: a client whose entity vanished silently bills under a
       // different legal entity on the next generated PDF. Four ways to depend
@@ -13690,6 +13851,7 @@ const handlers: MockHandler[] = [
         rate: Number(body?.rate ?? 0),
         type: body?.type ?? 'hours',
         income_account: body?.income_account ?? '',
+        ...pickTax(SERVICE_TAX, body),
       }),
       // Strictest: deletion unbills future work *and* re-renders every past
       // invoice containing such an entry short.
@@ -13711,6 +13873,30 @@ const handlers: MockHandler[] = [
       const parsed = new URL(url, 'http://mock');
       const path = parsed.pathname.slice(PREFIX.length); // e.g. /transactions
       const q = parsed.searchParams;
+
+      // --- Revenue register (a PL entity's ewidencja przychodów) ---
+      if (path === '/revenue-register' && method === 'GET') {
+        const key = q.get('entity') ?? '';
+        const found = entities.find((e) => e.key === key);
+        if (!found) return { __status: 404, status: 'error', error: 'unknown entity' };
+        if (found.jurisdiction !== 'PL') {
+          return {
+            __status: 400,
+            status: 'error',
+            error: `${key} has no Polish jurisdiction, so it keeps no revenue register`,
+          };
+        }
+        const year = Number(q.get('year')) || new Date().getFullYear();
+        const register = mockRevenueRegister(found, year);
+        if (q.get('format') === 'csv') {
+          return {
+            __raw: mockRevenueRegisterCsv(register.rows),
+            __contentType: 'text/csv; charset=utf-8',
+            __disposition: `attachment; filename="revenue-register-${key}-${year}.csv"`,
+          };
+        }
+        return { status: 'ok', ...register };
+      }
 
       // --- Invoicing config CRUD ---
       const configPath = path.match(/^\/config\/(clients|companies|services)(?:\/([^/]+))?$/);
@@ -14004,8 +14190,46 @@ const handlers: MockHandler[] = [
       if (path === '/invoices' && method === 'POST') {
         const client = findClient(body?.client);
         if (!client) return { __status: 400, status: 'error', error: 'unknown client' };
-        const items: { service?: string; qty?: number; amount?: number }[] = body?.items ?? [];
+        const items: {
+          service?: string;
+          qty?: number;
+          amount?: number;
+          description?: string;
+          unit?: string;
+          pkwiu?: string;
+          ryczalt_rate?: string;
+        }[] = body?.items ?? [];
         if (!items.length) return { __status: 400, status: 'error', error: 'no line items' };
+        // A manual line's Polish fields, checked as `invoicing._manual_line_tax_fields` does.
+        for (const item of items) {
+          if (item.service && (item.unit || item.pkwiu || item.ryczalt_rate)) {
+            return {
+              __status: 400,
+              status: 'error',
+              error: `Service '${item.service}' sets its own unit, PKWiU and ryczałt rate`,
+            };
+          }
+          if (item.pkwiu && !/^\d{2}(\.\d{1,2}){0,3}(\.\d)?$/.test(item.pkwiu)) {
+            return {
+              __status: 400,
+              status: 'error',
+              error: `Not a PKWiU code (e.g. 62.02.30.0): ${item.pkwiu}`,
+            };
+          }
+        }
+        // The Polish entity refuses a consumer abroad with no VAT treatment, as
+        // `vat.determine_treatment` does; the mock has no such client, so a
+        // line described "consumer" stands in for one to show the 422.
+        const entityKey = body?.entity || client.entity || defaults.default_entity;
+        if (entityKey === 'jdg' && items.some((item) => item.description === 'consumer')) {
+          return {
+            __status: 422,
+            status: 'error',
+            error: 'consumer_abroad',
+            detail:
+              'Set a VAT treatment on this client; consumer services abroad are not determined automatically',
+          };
+        }
         const total = items.reduce((s, item) => {
           const svc = item.service ? findService(item.service) : undefined;
           return s + (svc ? (item.qty ?? 0) * svc.rate : (item.amount ?? 0));
@@ -19550,7 +19774,7 @@ const handlers: MockHandler[] = [
       /** The one ledger tax calculations read. */
       tax_ledger?: boolean;
     };
-    const files = ['main', 'business', 'archive-2024'];
+    const files = ['main', 'business', 'pl', 'archive-2024'];
     const settings: Record<string, Settings> = {
       main: {
         takes: 'all',
@@ -19568,6 +19792,14 @@ const handlers: MockHandler[] = [
         tax_ledger: true,
         books_from: '2026-12-01',
         adopts_profile: 'business',
+      },
+      // A PLN ledger: its statements carry a commodity with no cost or rate.
+      pl: {
+        takes: 'none',
+        tag: '',
+        default_contra: '',
+        hold_model_routing: true,
+        archived_at: null,
       },
       'archive-2024': {
         takes: 'none',
@@ -19603,6 +19835,7 @@ const handlers: MockHandler[] = [
       enabled: boolean;
       tags: string[];
       ledgers: Record<string, string>;
+      currency?: string;
     };
     const accounts: Account[] = [
       {
@@ -19689,6 +19922,7 @@ const handlers: MockHandler[] = [
         source: 'standard-csv',
         source_account: 'Example Bank …0042',
         label: 'Example checking',
+        currency: 'PLN',
         starts_on: null,
         ends_on: null,
         monarch_account: '',
@@ -19711,6 +19945,7 @@ const handlers: MockHandler[] = [
     ];
     let nextAccountId = accounts.length + 1;
     const accountView = (a: Account) => ({
+      currency: '',
       ...a,
       missing_ledgers: Object.keys(a.ledgers).filter((l) => !files.includes(l)),
     });
@@ -21575,6 +21810,7 @@ const handlers: MockHandler[] = [
           enabled: body?.enabled ?? true,
           tags: body?.tags ?? [],
           ledgers: body?.ledgers ?? {},
+          currency: body?.currency ?? '',
         };
         accounts.push(account);
         const waiting = mockImportedRows.filter(
@@ -23666,4 +23902,172 @@ export function mockApi(): Plugin {
       });
     },
   };
+}
+
+// The revenue register of a PL entity: rows across two ryczałt rates, one PLN
+// and one USD row, one row with a line that has no ryczałt rate, and the VAT
+// exemption limit near 80%. Names are fabricated.
+function mockRevenueRegister(
+  entity: { key: string; name: string; business_start?: string },
+  year: number,
+) {
+  const usdRate = {
+    source: 'NBP',
+    base: 'USD',
+    quote: 'PLN',
+    rate: '4.0712',
+    ref: `020/A/NBP/${year}`,
+    rate_date: `${year}-01-30`,
+  };
+  const rows = [
+    {
+      lp: 1,
+      revenue_date: `${year}-01-31`,
+      entry_date: `${year}-01-31`,
+      document: `FV/1/${year}`,
+      client: 'Alpine Research Foundation',
+      currency: 'USD',
+      amount: '5000.00',
+      rate: usdRate,
+      amount_pln: '20356.00',
+      by_rate: { '12': '20356.00' } as Record<string, string>,
+      note: '',
+      flagged: false,
+    },
+    {
+      lp: 2,
+      revenue_date: `${year}-02-12`,
+      entry_date: `${year}-02-28`,
+      document: `FV/2/${year}`,
+      client: 'Krakowska Pracownia sp. z o.o.',
+      currency: 'PLN',
+      amount: '18000.00',
+      rate: null,
+      amount_pln: '18000.00',
+      by_rate: { '12': '12000.00', '8.5': '6000.00' } as Record<string, string>,
+      note: '',
+      flagged: false,
+    },
+    {
+      lp: 3,
+      revenue_date: `${year}-03-31`,
+      entry_date: `${year}-03-31`,
+      document: `FV/3/${year}`,
+      client: 'Krakowska Pracownia sp. z o.o.',
+      currency: 'PLN',
+      amount: '9500.00',
+      rate: null,
+      amount_pln: '9500.00',
+      by_rate: { '8.5': '7000.00', '?': '2500.00' } as Record<string, string>,
+      note: 'missing ryczałt rate',
+      flagged: true,
+    },
+    {
+      lp: 4,
+      revenue_date: `${year}-04-30`,
+      entry_date: `${year}-04-30`,
+      document: `FV/4/${year}`,
+      client: 'Krakowska Pracownia sp. z o.o.',
+      currency: 'PLN',
+      amount: '12400.00',
+      rate: null,
+      amount_pln: '12400.00',
+      by_rate: { '12': '12400.00' } as Record<string, string>,
+      note: '',
+      flagged: false,
+    },
+  ];
+  const byRate: Record<string, number> = {};
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row.by_rate)) {
+      byRate[key] = (byRate[key] ?? 0) + Number(value);
+    }
+  }
+  const order = ['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3', '?'];
+  const total = Object.values(byRate).reduce((s, v) => s + v, 0);
+
+  // Pro rata by days in the year business started, as core/vat.py does.
+  const full = 240000;
+  const day = 86400000;
+  const yearStart = Date.UTC(year, 0, 1);
+  const nextYear = Date.UTC(year + 1, 0, 1);
+  const start = entity.business_start
+    ? Date.parse(`${entity.business_start}T00:00:00Z`)
+    : Number.NaN;
+  const prorated = start > yearStart && start < nextYear;
+  const limit = prorated
+    ? Math.round(((full * ((nextYear - start) / day)) / ((nextYear - yearStart) / day)) * 100) / 100
+    : full;
+  const used = Math.round(limit * 0.804 * 100) / 100;
+  return {
+    entity: entity.key,
+    entity_name: entity.name,
+    year,
+    rates: order.slice(0, -1),
+    rows,
+    totals: {
+      by_rate: Object.fromEntries(
+        order.filter((k) => k in byRate).map((k) => [k, byRate[k].toFixed(2)]),
+      ),
+      total: total.toFixed(2),
+      unconverted: 0,
+    },
+    exempt_limit: {
+      entity: entity.key,
+      year,
+      limit: limit.toFixed(2),
+      full_limit: String(full),
+      prorated,
+      used: used.toFixed(2),
+      pending: '0.00',
+      total: used.toFixed(2),
+      percent: ((used / limit) * 100).toFixed(1),
+      level: 'warning',
+      limit_year: Math.min(year, 2027),
+      fallback: year > 2027,
+      source: 'art. 113 ust. 1, Act of 24 June 2025',
+      checked: '2026-12-21',
+    },
+  };
+}
+
+function mockRevenueRegisterCsv(rows: ReturnType<typeof mockRevenueRegister>['rows']): string {
+  const rates = ['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3'];
+  const header = [
+    'Lp',
+    'data wpisu',
+    'data uzyskania przychodu',
+    'nr dowodu',
+    'kontrahent',
+    'waluta',
+    'kwota w walucie',
+    'kurs',
+    'tabela NBP',
+    ...rates.map((r) => `${r}%`),
+    'razem',
+    'uwagi',
+  ];
+  const cell = (value: string | number) => {
+    const text = String(value);
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const lines = rows.map((row) =>
+    [
+      row.lp,
+      row.entry_date,
+      row.revenue_date,
+      row.document,
+      row.client,
+      row.currency,
+      row.amount,
+      row.rate?.rate ?? '',
+      row.rate?.ref ?? '',
+      ...rates.map((r) => row.by_rate[r] ?? ''),
+      row.amount_pln ?? '',
+      row.note,
+    ]
+      .map(cell)
+      .join(','),
+  );
+  return [header.join(','), ...lines].join('\n') + '\n';
 }

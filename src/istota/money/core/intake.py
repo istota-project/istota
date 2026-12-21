@@ -63,6 +63,7 @@ from .categories import (
 from .ids import new_txn_id
 from .importers import IMPORT_SOURCES, detect_source
 from .importers.base import NormalizedTransaction
+from .ledger import open_account_currencies
 from .splits import (
     ResolvedPart,
     SplitPart,
@@ -103,22 +104,23 @@ _CENTS = Decimal("0.01")
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
-def _parse_fidelity_fullview(path: Path):
+def _parse_fidelity_fullview(path: Path, account_currencies: Mapping[str, str]):
     from .importers.fidelity_fullview import parse_fidelity_fullview_csv
 
     return parse_fidelity_fullview_csv(path)
 
 
-def _parse_standard_csv(path: Path):
+def _parse_standard_csv(path: Path, account_currencies: Mapping[str, str]):
     from .importers.standard_csv import parse_standard_csv
 
-    return parse_standard_csv(path)
+    return parse_standard_csv(path, account_currencies=account_currencies)
 
 
 # The sources this intake reads, and the name a message gives each. A parser
-# returns an object with `rows`, `errors`, `renamed_by_fidelity` and `title`,
-# and optionally `ignored_columns`, and raises `ValueError` for a file it
-# cannot read at all.
+# takes the path and the source's import account currencies (only a format
+# with a currency column reads them), returns an object with `rows`,
+# `errors`, `renamed_by_fidelity` and `title`, and optionally
+# `ignored_columns`, and raises `ValueError` for a file it cannot read at all.
 _PARSERS = {
     "fidelity-fullview-csv": _parse_fidelity_fullview,
     "standard-csv": _parse_standard_csv,
@@ -291,10 +293,12 @@ def _amount_text(amount: Any) -> str:
 
 
 def fingerprint(txn: NormalizedTransaction, source: str) -> str:
-    """sha256 over source, source account, date, cents and the normalized description.
+    """sha256 over source, source account, date, cents and the normalized
+    description, plus the currency when it is not USD.
 
     The fields are hashed as a JSON list, so a separator inside one field
-    cannot make two different rows collide.
+    cannot make two different rows collide. USD adds nothing, so every
+    fingerprint stored before rows had a currency still matches.
     """
     description = txn.description or txn.payee
     key = [
@@ -304,6 +308,8 @@ def fingerprint(txn: NormalizedTransaction, source: str) -> str:
         amount_cents(txn.amount),
         normalize_description(description),
     ]
+    if txn.currency != "USD":
+        key.append(txn.currency)
     encoded = json.dumps(key, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -569,6 +575,7 @@ def _txn_to_json(txn: NormalizedTransaction) -> str:
         "account_name": txn.account_name,
         "notes": txn.notes,
         "raw": txn.raw,
+        "currency": txn.currency,
     }, ensure_ascii=False)
 
 
@@ -585,11 +592,30 @@ def _txn_from_json(text: str) -> NormalizedTransaction:
         description=data.get("description", ""),
         subcategory=data.get("subcategory", ""),
         txn_type=data.get("txn_type", ""),
+        currency=data.get("currency", "USD"),
     )
 
 
 def _readable_sources() -> str:
     return ", ".join(sorted(_PARSERS))
+
+
+def _account_currencies(conn: sqlite3.Connection, source: str) -> dict[str, str]:
+    """`source`'s import accounts that fix a currency, by source account.
+
+    Read at staging, so an account's currency set after a file is staged
+    reaches only the next upload of it. Empty when the config store's table
+    is not there yet (a database no config call has opened).
+    """
+    try:
+        rows = conn.execute(
+            "SELECT source_account, currency FROM import_accounts"
+            " WHERE source = ? AND currency != ''",
+            (source,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    return {row[0]: row[1] for row in rows}
 
 
 def stage_file(
@@ -628,7 +654,7 @@ def stage_file(
             f"(it reads: {_readable_sources()})"
         )
     try:
-        parsed = _PARSERS[source](path)
+        parsed = _PARSERS[source](path, _account_currencies(conn, source))
     except ValueError as exc:
         raise StagingError(str(exc)) from exc
 
@@ -1065,9 +1091,11 @@ def _preview_ledgers(
     ledgers: list,
     accounts: Mapping[tuple, dict],
     categories: Mapping[int, Category],
+    opens: dict[str, Mapping[str, frozenset[str]]],
 ) -> list[dict]:
     """The ledgers a planned row would book into once stored, each with the
     state it would take there (`book`, `held`, `excluded` or `legacy`) and why.
+    `opens` is the preview's `_ledger_opens` cache.
 
     A possible duplicate books nowhere until it is decided; its row's `state`
     says so, and this names where it would go. A split that does not fit the
@@ -1090,10 +1118,13 @@ def _preview_ledgers(
         "book_into_json": "[]", "confirmed_at": None, "class_method": row.class_method,
     }
     account = accounts.get((source, row.txn.account_name))
+    paths = _ledger_paths(ledgers)
     out: list[dict] = []
     for route in targets.routes:
         gate = _booking_gate(
             conn, unstored, cls, row.txn, route, account, categories, rule_tags,
+            parts=targets.parts[route["ledger"]],
+            opens=_ledger_opens(opens, paths, route["ledger"]),
         )
         out.append({
             "ledger": route["ledger"],
@@ -1119,6 +1150,7 @@ def preview(
     batch = _load_batch(conn, batch_id)
     plan = _plan(conn, batch, ledgers=ledgers, routes=routes, accounts=accounts, rules=rules)
     by_account = _accounts_by_key(accounts)
+    opens: dict[str, Mapping[str, frozenset[str]]] = {}
     stage_counts = batch["counts"]
     parse_errors = list(stage_counts.get("parse_errors") or [])
     renamed = int(stage_counts.get("renamed_by_fidelity") or 0)
@@ -1135,6 +1167,7 @@ def preview(
             "date": row.txn.date.isoformat(),
             "description": row.txn.description,
             "amount": _amount_text(row.txn.amount),
+            "currency": row.txn.currency,
             "source_account": row.txn.account_name,
             "src_category": row.txn.category,
             "src_subcategory": row.txn.subcategory,
@@ -1144,7 +1177,7 @@ def preview(
             "classification": _classification_view(row, categories),
             "ledgers": _preview_ledgers(
                 conn, batch["source"], row, routes=routes, ledgers=ledgers,
-                accounts=by_account, categories=categories or {},
+                accounts=by_account, categories=categories or {}, opens=opens,
             ),
         }
         for row in plan if row.state in _STORED_STATES
@@ -1219,9 +1252,9 @@ def _insert_transaction(
         " source_id, src_payee, src_notes, src_tags_json, fingerprint, occurrence,"
         " payee, category_id, notes, tags_json, rule_tags_json, skip, skip_ledgers_json,"
         " book_json, splits_json, class_method, rule_ids_json, firm_slots_json, model_state,"
-        " review_flags_json, review_detail_json, created_at, updated_at"
+        " review_flags_json, review_detail_json, created_at, updated_at, currency"
         ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-        " ?, ?, ?, ?, ?, ?, ?, ?)",
+        " ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             batch["id"], batch["source"], src["source_account"], src["txn_date"],
             src["amount"], src["description"],
@@ -1234,7 +1267,7 @@ def _insert_transaction(
             json.dumps(sorted(cls.skip_ledgers)), json.dumps(_book_dict(cls)),
             parts_to_json(cls.splits),
             row.class_method, json.dumps(_rule_ids(cls)), json.dumps(row.firm_slots),
-            model_state, json.dumps(flags), json.dumps(detail), now, now,
+            model_state, json.dumps(flags), json.dumps(detail), now, now, txn.currency,
         ),
     )
     return cur.lastrowid if cur.rowcount > 0 else None
@@ -1544,8 +1577,11 @@ def ingest_preview(
 # `books_from` to hold for review; booked only when released. Mirrored in
 # `config_store._BOOKING_STATES`.
 BOOKING_STATES = ("booked", "held", "removed", "diverged", "legacy", "excluded")
-# Why a booking is held (the first three) or excluded (`before_books_from`).
-HELD_REASONS = ("model_tag", "before_books_from", "possible_legacy_duplicate")
+# Why a booking is held or excluded (`before_books_from`). `currency_not_allowed`:
+# an account's `open` excludes the row's currency, which beancount would refuse.
+HELD_REASONS = (
+    "model_tag", "before_books_from", "possible_legacy_duplicate", "currency_not_allowed",
+)
 # A diverged booking's reason once the user accepted the hand edit: the
 # booking stays diverged, and stops raising the `diverged` review flag.
 ACCEPTED_EDIT = "accepted"
@@ -1765,6 +1801,7 @@ def _row_txn(row: Mapping, ledger_account: str = "") -> NormalizedTransaction:
         subcategory=row["src_subcategory"],
         txn_type=row["src_type"],
         ledger_account=ledger_account,
+        currency=row["currency"],
     )
 
 
@@ -1809,6 +1846,8 @@ class _Gate:
     reason: str = ""
     posting: str | None = None
     contra: str | None = None
+    # `currency_not_allowed`: the account, the row's currency and what its `open` allows.
+    detail: dict | None = None
 
 
 def _legacy_booking(conn: sqlite3.Connection, row: Mapping, profile: str):
@@ -1869,31 +1908,41 @@ def _booking_gate(
     account: Mapping | None,
     categories: Mapping[int, Category],
     rule_tags: set[str],
+    *,
+    parts: Sequence[ResolvedPart],
+    opens: Mapping[str, frozenset[str]],
 ) -> _Gate | None:
     """Why a row routed into this ledger is not booked there, or None to book it.
 
     In order: the legacy sync's own entry for this Monarch id (any date);
-    released by the user (`book_into_json`), which books; dated before the
-    ledger's `books_from`, held within the grace (the adopted profile's
-    lookback plus the duplicate window) and excluded before it; a row near a
-    legacy entry (a Fidelity row, or a Monarch id the legacy sync never
-    booked, which is how a transaction Monarch re-created looks); the
-    model's routing tag. The first four
-    do not read `class_method` or `confirmed_at`, so a reclassify or an
-    accept releases none of them.
+    dated before the ledger's `books_from`, held within the grace (the
+    adopted profile's lookback plus the duplicate window) and excluded
+    before it, unless the user released the row (`book_into_json`); an
+    account whose `open` in this ledger (`opens`, from `_ledger_opens`)
+    excludes the row's currency, which no release passes, since beancount
+    would refuse the entry; released, which books; a row near a legacy
+    entry (a Fidelity row, or a Monarch id the legacy sync never booked,
+    which is how a transaction Monarch re-created looks); the model's
+    routing tag. Only the last reads `class_method` or `confirmed_at`, so a
+    reclassify or an accept releases none of the others. `parts` are the
+    ledger's (`ledger_parts`), for the accounts a split posts to.
     """
     ledger = route["ledger"]
     profile = str(route.get("adopts_profile") or "")
     legacy = _legacy_booking(conn, row, profile)
     if legacy is not None:
         return _Gate("legacy", "", legacy[0], legacy[1])
-    if ledger in {str(name).lower() for name in _json_list(row["book_into_json"])}:
-        return None
+    released = ledger in {str(name).lower() for name in _json_list(row["book_into_json"])}
     books_from = route.get("books_from")
-    if books_from and row["txn_date"] < books_from:
+    if not released and books_from and row["txn_date"] < books_from:
         grace_start = date.fromisoformat(books_from) - timedelta(days=_grace_days(route))
         state = "held" if row["txn_date"] >= grace_start.isoformat() else "excluded"
         return _Gate(state, "before_books_from")
+    refusal = _currency_refusal(cls, txn, route, account, categories, parts, opens)
+    if refusal is not None:
+        return _Gate("held", "currency_not_allowed", detail=refusal)
+    if released:
+        return None
     if profile:
         fallback = (
             ((account or {}).get("ledgers") or {}).get(ledger) or route.get("default_contra") or ""
@@ -1908,9 +1957,47 @@ def _booking_gate(
     return None
 
 
+def _currency_refusal(
+    cls: rule_engine.Classification,
+    txn: NormalizedTransaction,
+    route: Mapping,
+    account: Mapping | None,
+    categories: Mapping[int, Category],
+    parts: Sequence[ResolvedPart],
+    opens: Mapping[str, frozenset[str]],
+) -> dict | None:
+    """The first account of the entry whose `open` names currencies and not
+    the row's, as `{account, currency, allowed}`; None when every one takes it.
+
+    An account the ledger does not open yet is opened unconstrained when the
+    entry is written, so it takes any currency.
+    """
+    if not opens:
+        return None
+    postings, contra = _entry_postings(cls, txn, route, account, categories, parts)
+    for name in [*(posting for posting, _amount in postings), contra]:
+        allowed = opens.get(name)
+        if allowed and txn.currency not in allowed:
+            return {"account": name, "currency": txn.currency, "allowed": sorted(allowed)}
+    return None
+
+
+def _ledger_opens(
+    cache: dict[str, Mapping[str, frozenset[str]]], paths: Mapping[str, Path], ledger: str,
+) -> Mapping[str, frozenset[str]]:
+    """A ledger's `open` currencies (`ledger.open_account_currencies`), read
+    once per pass into `cache`; nothing for a ledger with no file."""
+    if ledger not in cache:
+        path = paths.get(ledger)
+        cache[ledger] = open_account_currencies(path) if path is not None and path.is_file() else {}
+    return cache[ledger]
+
+
 def _booked_reason(gate: _Gate) -> str:
-    """The review reason for a booked entry the gate would not book now. A
-    legacy entry for its Monarch id means the ledger may hold it twice."""
+    """The review reason for a booked entry the gate would not book now: the
+    gate's own, `currency_not_allowed` included (an `open` narrowed after the
+    entry was written). A legacy entry for its Monarch id means the ledger
+    may hold it twice."""
     return gate.reason or "possible_legacy_duplicate"
 
 
@@ -1935,6 +2022,7 @@ class _Entry:
     postings: list[tuple[str, Decimal]] = field(default_factory=list)
     # Whether the row is split, which is what records `postings_json`.
     split: bool = False
+    currency: str = "USD"
 
 
 @dataclass
@@ -2067,13 +2155,14 @@ def _build_entry(
     amount = -sum((value for _name, value in postings), Decimal(0))
     metadata = {"id": entry_id, "import-ref": _import_ref(row)}
     if amount != txn.amount:
-        metadata["full-amount"] = f"{-txn.amount:.2f} USD"
+        metadata["full-amount"] = f"{-txn.amount:.2f} {txn.currency}"
     text = format_split_entry(
         txn_date=txn.date,
         payee=payee,
         narration=narration,
         postings=postings,
         contra_account=contra,
+        currency=txn.currency,
         metadata=metadata,
         tags=_entry_tags(cls, parts),
     )
@@ -2081,6 +2170,7 @@ def _build_entry(
         row["id"], _import_ref(row), entry_id, text, _main_posting(postings), contra,
         txn_date=txn.date.isoformat(), amount=amount, payee=payee,
         source_id=row["source_id"] or "", postings=postings, split=bool(cls.splits),
+        currency=txn.currency,
     )
 
 
@@ -2233,23 +2323,30 @@ def _cents_text(cents: int) -> str:
     return f"{Decimal(cents).scaleb(-2):.2f}"
 
 
-def _note_split_unfit(
-    conn: sqlite3.Connection, txn_id: int, note: dict | None, now: str,
+def _note_detail(
+    conn: sqlite3.Connection, txn_id: int, key: str, note: dict | None, now: str, *, flag: bool,
 ) -> None:
-    """Raise a row's `split_unfit` flag with `note` (`{total, fixed}`), or
-    clear the flag and its detail with None."""
+    """Write `note` under `key` in a row's review detail, or drop it with None.
+
+    With `flag`, the review flag named `key` follows the note: `split_unfit`
+    (`{total, fixed}`). Without, another flag covers the row:
+    `currency_not_allowed` (by ledger) is a booking reason, so `held` says so.
+    """
     found = conn.execute(
         "SELECT review_flags_json, review_detail_json FROM money_transactions WHERE id = ?",
         (txn_id,),
     ).fetchone()
     if found is None:
         return
-    flags = [flag for flag in _json_list(found[0]) if flag != "split_unfit"]
+    flags = _json_list(found[0])
+    if flag:
+        flags = [name for name in flags if name != key]
     detail = _json_object(found[1])
-    detail.pop("split_unfit", None)
+    detail.pop(key, None)
     if note is not None:
-        flags.append("split_unfit")
-        detail["split_unfit"] = note
+        if flag:
+            flags.append(key)
+        detail[key] = note
     if flags == _json_list(found[0]) and detail == _json_object(found[1]):
         return
     conn.execute(
@@ -2290,7 +2387,7 @@ def _record_outcome(
                 "ledger": ledger, "date": entry.txn_date, "amount": float(entry.amount),
                 "payee": entry.payee, "account": entry.contra,
                 "income_account": entry.posting, "ledger_txn_id": entry_id,
-                "source_id": entry.source_id,
+                "source_id": entry.source_id, "currency": entry.currency,
             })
         elif entry.ref in adopted:
             entry_id = adopted[entry.ref]
@@ -2383,6 +2480,9 @@ def _sync(
     unwritten: list[tuple[int, str, str, str, str | None, str | None, str | None]] = []
     # `split_unfit` notes to raise (a detail) or clear (None), by row.
     split_notes: dict[int, dict | None] = {}
+    # `currency_not_allowed` details by ledger to write, or None to clear, by row.
+    currency_notes: dict[int, dict | None] = {}
+    opens: dict[str, Mapping[str, frozenset[str]]] = {}
     touched: list[int] = []
 
     for row in rows:
@@ -2417,13 +2517,19 @@ def _sync(
         account = by_account.get((row["source"], row["source_account"]))
         current = existing.get(row["id"], {})
         desired = {route["ledger"]: route for route in targets.routes}
+        refused: dict[str, dict] = {}
 
         for ledger, route in desired.items():
             booking = current.get(ledger)
             state = booking["state"] if booking else None
             if state in ("diverged", "legacy"):
                 continue
-            gate = _booking_gate(conn, row, cls, txn, route, account, categories, rule_tags)
+            gate = _booking_gate(
+                conn, row, cls, txn, route, account, categories, rule_tags,
+                parts=targets.parts[ledger], opens=_ledger_opens(opens, paths, ledger),
+            )
+            if gate is not None and gate.detail is not None:
+                refused[ledger] = gate.detail
             # A booked entry stays booked: only the routes no longer taking it
             # or the user's Leave out takes it out of a ledger. One the gate
             # would not book now keeps its entry and carries the reason, for
@@ -2467,6 +2573,10 @@ def _sync(
             else:
                 plan.append.append(entry)
 
+        stored_note = _json_object(row["review_detail_json"]).get("currency_not_allowed")
+        if (refused or None) != stored_note:
+            currency_notes[row["id"]] = refused or None
+
         passed_over = set(targets.archived) | set(targets.missing)
         for ledger, booking in current.items():
             if ledger in desired or ledger in passed_over:
@@ -2487,9 +2597,11 @@ def _sync(
                     continue
                 plans.setdefault(ledger, _LedgerPlan(path)).remove[booking["entry_id"]] = row["id"]
 
-    if unwritten or split_notes:
+    if unwritten or split_notes or currency_notes:
         with _write_txn(conn):
-            frozen = _frozen_rows(conn, [*(txn_id for txn_id, *_ in unwritten), *split_notes])
+            frozen = _frozen_rows(
+                conn, [*(txn_id for txn_id, *_ in unwritten), *split_notes, *currency_notes],
+            )
             for txn_id, ledger, state, reason, posting, contra, postings_json in unwritten:
                 if txn_id in frozen:
                     continue
@@ -2500,7 +2612,10 @@ def _sync(
                 )
             for txn_id, note in split_notes.items():
                 if txn_id not in frozen:
-                    _note_split_unfit(conn, txn_id, note, now)
+                    _note_detail(conn, txn_id, "split_unfit", note, now, flag=True)
+            for txn_id, note in currency_notes.items():
+                if txn_id not in frozen:
+                    _note_detail(conn, txn_id, "currency_not_allowed", note, now, flag=False)
 
     # The ledger is written first and the booking rows after, so a crash in
     # between leaves an entry with no row, which the next pass adopts.
@@ -2607,6 +2722,8 @@ def preview_resync(
     ledgers = list(ledgers)
     categories = categories or {}
     by_account = {(a.get("source"), a.get("source_account")): a for a in accounts}
+    paths = _ledger_paths(ledgers)
+    opens: dict[str, Mapping[str, frozenset[str]]] = {}
     ids = [r[0] for r in conn.execute("SELECT id FROM money_transactions ORDER BY id")]
     rows = _fetch_rows(conn, ids)
     frozen = _frozen_rows(conn, ids)
@@ -2634,7 +2751,10 @@ def preview_resync(
             state = mine[ledger]["state"] if ledger in mine else None
             if state in ("diverged", "legacy"):
                 continue
-            gate = _booking_gate(conn, row, cls, txn, route, account, categories, rule_tags)
+            gate = _booking_gate(
+                conn, row, cls, txn, route, account, categories, rule_tags,
+                parts=targets.parts[ledger], opens=_ledger_opens(opens, paths, ledger),
+            )
             counts = would.setdefault(ledger, {})
             if gate is None:
                 if state != "booked":
@@ -3838,6 +3958,7 @@ def _row_view(
         "account_label": (account or {}).get("label") or "",
         "date": row["txn_date"],
         "amount": row["amount"],
+        "currency": row["currency"],
         "description": row["description"],
         "src_payee": row["src_payee"],
         "src_category": row["src_category"],
@@ -3860,7 +3981,7 @@ def _row_view(
         # Only what the flags it carries say; a dismissed flag's note stays behind.
         "review_detail": {
             flag: note for flag, note in _json_object(row["review_detail_json"]).items()
-            if flag in flags
+            if flag in flags or (flag == "currency_not_allowed" and "held" in flags)
         },
         "confirmed_at": row["confirmed_at"],
         "created_at": row["created_at"],
@@ -4003,6 +4124,7 @@ def booked_row(view: Mapping) -> dict:
         "payee": _entry_payee(view["payee"], view["src_payee"], view["description"]),
         "description": view["description"],
         "amount": view["amount"],
+        "currency": view["currency"],
         "account": view["account_label"] or view["source_account_name"] or view["source_account"],
         "tags": view["tags"],
         "review_flags": view["review_flags"],
@@ -4184,6 +4306,8 @@ def preview_reclassify(
     account = _accounts_by_key(accounts).get((row["source"], row["source_account"]))
     category = categories.get(cls.category_id) if cls.category_id is not None else None
     rule_tags = {str(tag).lower() for tag in _json_list(row["rule_tags_json"])}
+    paths = _ledger_paths(ledgers)
+    opens: dict[str, Mapping[str, frozenset[str]]] = {}
     out_ledgers: list[dict] = []
     for route in targets.routes:
         ledger = route["ledger"]
@@ -4198,6 +4322,7 @@ def preview_reclassify(
             continue
         gate = None if state == "booked" else _booking_gate(
             conn, row, cls, txn, route, account, categories, rule_tags,
+            parts=targets.parts[ledger], opens=_ledger_opens(opens, paths, ledger),
         )
         if gate is not None:
             legacy = gate.state == "legacy"
@@ -4474,7 +4599,11 @@ def preview_reset(
                 view["reason"] = "no_contra"
                 continue
             if status == "missing":
-                gate = _booking_gate(conn, row, cls, txn, route, account, categories, rule_tags)
+                gate = _booking_gate(
+                    conn, row, cls, txn, route, account, categories, rule_tags,
+                    parts=targets.parts[ledger],
+                    opens=_ledger_opens({}, _ledger_paths(ledgers), ledger),
+                )
                 if gate is not None:
                     view["action"], view["reason"] = gate.state, gate.reason
                     continue

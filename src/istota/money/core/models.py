@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -124,6 +125,17 @@ class CompanyConfig:
     payment_detection_enabled: bool = False
     payment_detection_ledger: str = ""
     payment_detection_income_account: str = ""
+    # Tax identity (core/vat.py). `number_pattern` names the invoice number
+    # series, `business_start` dates the first year's exemption pro rata.
+    jurisdiction: str = ""  # "" or "PL"
+    tax_id: str = ""  # the NIP for PL
+    vat_id: str = ""  # VAT-UE, e.g. PL5260000005
+    vat_status: str = ""  # "registered" | "exempt_subjective"
+    exemption_basis: str = ""  # "" prints vat.DEFAULT_EXEMPTION_BASIS
+    number_pattern: str = ""
+    bank_iban: str = ""
+    bank_swift: str = ""
+    business_start: str = ""  # YYYY-MM-DD
 
 
 @dataclass
@@ -143,6 +155,13 @@ class ClientConfig:
     ledger_posting: bool = True  # post income to ledger on payment
     bundles: list[dict] = field(default_factory=list)
     separate: list[str] = field(default_factory=list)
+    country: str = ""  # ISO 3166 alpha-2
+    tax_id: str = ""
+    vat_id: str = ""
+    is_business: bool = True
+    currency: str = ""  # billed in; "" is the entity's currency
+    vat_treatment: str = ""  # "" is automatic, else a rate code forced on every line
+    invoice_language: str = "en"  # "en" | "pl" | "pl-en"
 
 
 @dataclass
@@ -152,6 +171,10 @@ class ServiceConfig:
     rate: float
     type: str = "hours"  # "hours" | "days" | "flat" | "other"
     income_account: str = ""
+    vat_rate: str = ""  # a registered seller's domestic rate; "" is 23
+    unit: str = ""  # "" follows the type (vat.service_unit)
+    pkwiu: str = ""
+    ryczalt_rate: str = ""
 
 
 @dataclass
@@ -206,7 +229,11 @@ class InvoiceRecord:
     ``income_lines`` is that total split by income account at issue, which a
     payment posts. ``entry_uids`` lists every entry the invoice covered,
     voided lines included. ``issued_lines`` is each entry's line as issued, by
-    uid; an invoice issued before line snapshots has none.
+    uid; an invoice issued before line snapshots has none. ``currency`` is
+    the currency it was issued in, ``''`` on a row from before that was
+    stored (``invoicing.invoice_currency`` resolves it). ``series_key`` and
+    ``series_seq`` place the number in its entity's series
+    (``core/number_series.py``); ``''`` and None for a legacy ``INV-`` number.
     """
     number: str
     client: str
@@ -226,6 +253,25 @@ class InvoiceRecord:
     entry_uids: list[str] = field(default_factory=list)
     income_lines: dict[str, float] = field(default_factory=dict)
     issued_lines: dict[str, dict] = field(default_factory=dict)
+    currency: str = ""
+    tax_json: str = "{}"
+    series_key: str = ""
+    series_seq: int | None = None
+
+    @property
+    def tax(self) -> dict:
+        """The tax snapshot frozen at issue (``core/vat.build_tax_snapshot``), ``{}`` for none.
+
+        Parsed on each read and never leniently: a snapshot that does not
+        parse raises rather than reading as an invoice without its legal content.
+        """
+        try:
+            value = json.loads(self.tax_json or "{}")
+        except ValueError as exc:
+            raise ValueError(f"{self.number}: its tax snapshot is not valid JSON") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{self.number}: its tax snapshot is not an object")
+        return value
 
 
 @dataclass
@@ -249,6 +295,7 @@ class Invoice:
     total: float
     currency: str  # resolve_currency's answer for the entity; no default, so none is forgotten
     group_name: str = ""
+    tax: dict = field(default_factory=dict)  # the tax snapshot; a non-empty one is what prints
 
 
 # =============================================================================

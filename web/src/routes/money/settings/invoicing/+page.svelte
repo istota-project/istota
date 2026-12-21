@@ -557,6 +557,7 @@
 {#if serviceFormOpen}
   <ServiceForm
     service={editingService}
+    polish={entities.some((e) => e.jurisdiction === 'PL')}
     onSave={saveService}
     onCancel={() => {
       serviceFormOpen = false;
