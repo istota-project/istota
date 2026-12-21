@@ -561,6 +561,82 @@ class TestReview:
         assert resp.status_code == 400
 
 
+class TestSplits:
+    """A split through PATCH and preview: the business half into the tagged ledger."""
+
+    BUSINESS_HALF = [{"percent": "50", "tags": ["business"]}, {"rest": True}]
+
+    @pytest.fixture
+    def txn_id(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        return stored(ctx)[0]["id"]
+
+    def test_patch_books_the_share_and_answers_the_split(self, ctx, client, txn_id):
+        resp = client.patch(
+            f"{API}/transactions/imported/{txn_id}", json={"splits": self.BUSINESS_HALF},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["transaction"]["splits"] == self.BUSINESS_HALF
+        assert body["booking"]["appended"] == 1
+        by_ledger = {b["ledger"]: b for b in body["transaction"]["bookings"]}
+        assert by_ledger["studio"]["amount"] == "3.50"
+        assert by_ledger["household"]["amount"] == "7.00"
+        assert 'full-amount: "7.00 USD"' in ledger_text(ctx, "studio")
+        assert BUSINESS_CONTRA in ledger_text(ctx, "studio")
+
+        cleared = client.patch(f"{API}/transactions/imported/{txn_id}", json={"splits": []})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["transaction"]["splits"] == []
+        assert cleared.json()["booking"]["removed"] == 1
+
+    def test_preview_shows_each_ledgers_share_and_writes_nothing(self, ctx, client, txn_id):
+        before = (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx))
+        resp = client.post(
+            f"{API}/transactions/imported/{txn_id}/preview", json={"splits": self.BUSINESS_HALF},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["classification"]["splits"] == self.BUSINESS_HALF
+        by_ledger = {entry["ledger"]: entry for entry in body["ledgers"]}
+        assert by_ledger["studio"]["action"] == "append"
+        assert "3.50 USD" in by_ledger["studio"]["entry"]
+        assert "#business" in by_ledger["studio"]["entry"]
+        assert (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx)) == before
+
+    def test_fixed_amounts_over_the_amount_are_400_on_the_first_fixed_part(
+        self, ctx, client, txn_id,
+    ):
+        before = (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx))
+        too_much = [{"amount": "9.00", "tags": ["business"]}, {"rest": True}]
+        for resp in (
+            client.patch(f"{API}/transactions/imported/{txn_id}", json={"splits": too_much}),
+            client.post(
+                f"{API}/transactions/imported/{txn_id}/preview", json={"splits": too_much},
+            ),
+        ):
+            assert resp.status_code == 400
+            body = resp.json()
+            assert body["field"] == "splits[0].amount"
+            assert body["error"] == "the fixed amounts add up to more than the transaction"
+        assert (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx)) == before
+
+    def test_a_bad_part_is_400_with_its_path(self, client, txn_id):
+        resp = client.patch(
+            f"{API}/transactions/imported/{txn_id}",
+            json={"splits": [{"percent": "120", "tags": ["business"]}, {"rest": True}]},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "splits[0].percent"
+        unknown_tag = client.patch(
+            f"{API}/transactions/imported/{txn_id}",
+            json={"splits": [{"percent": "50", "tags": ["nope"]}, {"rest": True}]},
+        )
+        assert unknown_tag.status_code == 400
+        assert unknown_tag.json()["field"] == "splits[0].tags[0]"
+
+
 class TestLedgerRelease:
     """Book into and Leave out: the per-ledger decisions on a held row."""
 
@@ -1106,6 +1182,34 @@ class TestTagRename:
         assert config_store.get_tag_by_name(ctx.db_path, "business") is None
         # Both entries carry the tag: household's and studio's.
         assert resp.json()["entries"] == {"rebooked": 2, "in_place": 0, "left": []}
+
+    def test_a_rename_follows_the_tag_into_a_split_part_and_rebooks_its_row(
+        self, ctx, client,
+    ):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        resp = client.patch(f"{API}/transactions/imported/{txn_id}", json={
+            "splits": [{"percent": "50", "tags": ["business"]}, {"rest": True}],
+        })
+        assert resp.status_code == 200, resp.text
+        assert "#business" in ledger_text(ctx, "studio")
+
+        resp = self._rename(ctx, client, "studio-work")
+
+        assert resp.status_code == 200, resp.text
+        after = next(r for r in stored(ctx) if r["id"] == txn_id)
+        assert json.loads(after["splits_json"]) == [
+            {"percent": "50", "tags": ["studio-work"]}, {"rest": True},
+        ]
+        assert json.loads(after["tags_json"]) == []
+        assert bookings(ctx, txn_id)["studio"]["state"] == "booked"
+        studio = ledger_text(ctx, "studio")
+        assert "#studio-work" in studio
+        assert "#business" not in studio
+        # The booking pass rewrote the studio entry; the household entry
+        # carries no part's tag and is unchanged.
+        assert resp.json()["entries"] == {"rebooked": 1, "in_place": 0, "left": []}
 
     def _booked_software(self, ctx, client):
         map_everyday(ctx)

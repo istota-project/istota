@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import {
     Alert,
     Badge,
@@ -30,8 +30,17 @@
   } from '$lib/money/api';
   import { fieldError, groupNames } from '$lib/money/categories';
   import { heldReasonText } from '$lib/money/review';
+  import {
+    businessShare,
+    formToParts,
+    newSplit,
+    partsToForm,
+    unsignedAmount,
+    type SplitPartForm,
+  } from '$lib/money/splits';
   import CategoryForm from './CategoryForm.svelte';
   import CategoryPicker from './CategoryPicker.svelte';
+  import SplitPartsEditor from './SplitPartsEditor.svelte';
 
   /**
    * Change one imported transaction's classification: payee, category, tags,
@@ -49,6 +58,11 @@
    *
    * With `onMakeRule`, a second button saves the change and hands the saved row
    * on, so the caller can open "Always do this" with it (`RuleFromRow`).
+   *
+   * Split divides the transaction into parts, each booked with its own
+   * category, tags and ledgers (`SplitPartsEditor`); the preview then shows
+   * each ledger's share. With `businessTag`, "Business share" fills a split of
+   * N% carrying that tag and the rest.
    */
   interface Props {
     transaction: ImportedTransaction;
@@ -56,6 +70,8 @@
     tags: Tag[];
     /** The ledgers the user can book into, as configured. */
     ledgers: string[];
+    /** The tax ledger's route tag when it takes tagged transactions (`taxLedgerTag`). */
+    businessTag?: string | null;
     onSaved: (transaction: ImportedTransaction) => void;
     onCancel: () => void;
     onCategoryCreated?: (category: Category) => void;
@@ -73,6 +89,7 @@
     categories,
     tags,
     ledgers,
+    businessTag = null,
     onSaved,
     onCancel,
     onCategoryCreated,
@@ -90,6 +107,7 @@
     notes: string;
     skip: boolean;
     skip_ledgers: string[];
+    splits: SplitPartForm[];
   }
 
   const row = untrack(() => transaction);
@@ -102,6 +120,7 @@
     notes: row.notes ?? '',
     skip: row.skip,
     skip_ledgers: [...row.skip_ledgers].sort(),
+    splits: partsToForm(row.splits ?? []),
   });
 
   let open = $state(true);
@@ -124,7 +143,9 @@
     diverged: 'warn',
   } as const;
   let localCategories: Category[] = $state(untrack(() => [...categories]));
-  let creatingCategory = $state(false);
+  // The category "New category…" fills once saved: the row's, or a split part's.
+  let creatingFor: 'row' | number | null = $state(null);
+  let splitEditor: SplitPartsEditor | undefined = $state();
   let errors: Record<string, string> = $state({});
   let preview: ReclassifyPreview | null = $state(null);
   let previewFailed = $state(false);
@@ -161,6 +182,7 @@
     if ('notes' in diff) out.notes = draft.value.notes.trim() || null;
     if ('skip' in diff) out.skip = draft.value.skip;
     if ('skip_ledgers' in diff) out.skip_ledgers = draft.value.skip_ledgers;
+    if ('splits' in diff) out.splits = formToParts(draft.value.splits);
     return out;
   }
 
@@ -201,10 +223,51 @@
   async function saveCategory(input: CategoryInput) {
     const resp = await createCategory(input);
     localCategories = [...localCategories, resp.category];
-    draft.value.category_id = resp.category.id;
-    creatingCategory = false;
+    if (typeof creatingFor === 'number') {
+      const part = draft.value.splits[creatingFor];
+      if (part) part.category_id = resp.category.id;
+    } else {
+      draft.value.category_id = resp.category.id;
+    }
+    creatingFor = null;
     onCategoryCreated?.(resp.category);
   }
+
+  function startSplit() {
+    draft.value.splits = newSplit();
+    void focusFirstShare();
+  }
+
+  function fillBusinessShare() {
+    if (!businessTag) return;
+    draft.value.splits = businessShare(businessTag);
+    void focusFirstShare();
+  }
+
+  async function focusFirstShare() {
+    await tick();
+    splitEditor?.focusShare(0);
+  }
+
+  // Server paths for a split's parts start with `splits`; the editor shows them.
+  function isFormField(field: string): boolean {
+    return field in draft.value || field.startsWith('splits');
+  }
+
+  const split = $derived(draft.value.splits.length > 0);
+
+  // A ledger no part of the split reaches gets no entry and is named nowhere
+  // else in the preview, so the preview says so.
+  const noEntryIn = $derived.by(() => {
+    if (!preview || !split) return [];
+    const named = new Set([
+      ...preview.ledgers.map((l) => l.ledger),
+      ...preview.removed_from,
+      ...preview.archived,
+      ...preview.missing,
+    ]);
+    return ledgerNames.filter((l) => !named.has(l));
+  });
 
   function setLedgerSkipped(ledger: string, skipped: boolean) {
     const rest = draft.value.skip_ledgers.filter((l) => l !== ledger);
@@ -253,7 +316,7 @@
       return resp.transaction;
     } catch (e) {
       const refusal = fieldError(e);
-      if (refusal && refusal.field in draft.value) {
+      if (refusal && isFormField(refusal.field)) {
         errors = { [refusal.field]: refusal.message };
         return false;
       }
@@ -366,10 +429,49 @@
           selectedId={draft.value.category_id}
           invalid={!!errors.category_id}
           onChange={(id) => (draft.value.category_id = id)}
-          onNew={() => (creatingCategory = true)}
+          onNew={() => (creatingFor = 'row')}
         />
       </div>
     </Field>
+
+    {#if split}
+      <section class="split" aria-labelledby="classify-split">
+        <div class="hstack wrap split-head">
+          <h3 class="title-card" id="classify-split">Split</h3>
+          <div class="hstack split-actions">
+            {#if businessTag}
+              <Button size="sm" variant="secondary" onclick={fillBusinessShare}
+                >Business share</Button
+              >
+            {/if}
+            <Button size="sm" variant="secondary" onclick={() => (draft.value.splits = [])}
+              >Remove split</Button
+            >
+          </div>
+        </div>
+        <p class="caption">
+          Each part books its share of {unsignedAmount(row.amount)}. A part with no category takes
+          the transaction's, and its tags add to the transaction's.
+        </p>
+        <SplitPartsEditor
+          bind:this={splitEditor}
+          bind:parts={draft.value.splits}
+          categories={localCategories}
+          {tagOptions}
+          ledgers={ledgerNames}
+          amount={row.amount}
+          {errors}
+          onNewCategory={(i) => (creatingFor = i)}
+        />
+      </section>
+    {:else}
+      <div class="hstack wrap split-actions">
+        <Button size="sm" variant="secondary" onclick={startSplit}>Split</Button>
+        {#if businessTag}
+          <Button size="sm" variant="secondary" onclick={fillBusinessShare}>Business share</Button>
+        {/if}
+      </div>
+    {/if}
 
     <Field
       label="Tags"
@@ -382,7 +484,7 @@
         bind:value={draft.value.tags}
         options={tagOptions}
         placeholder="Add a tag"
-        emptyLabel="No tags match"
+        chips="below"
       />
     </Field>
 
@@ -484,6 +586,11 @@
             Not booked in {preview.missing.join(', ')}: no such ledger any more.
           </p>
         {/if}
+        {#if noEntryIn.length > 0 && preview.ledgers.length > 0}
+          <p class="caption">
+            No entry in {noEntryIn.join(', ')}: no part of the split goes there.
+          </p>
+        {/if}
         {#if preview.ledgers.length === 0 && !preview.waiting_duplicate}
           <p class="caption">Booked in no ledger.</p>
         {/if}
@@ -503,13 +610,13 @@
   >
 {/snippet}
 
-{#if creatingCategory}
+{#if creatingFor !== null}
   <CategoryForm
     category={null}
     groups={groupNames(localCategories)}
     {ledgers}
     onSave={saveCategory}
-    onCancel={() => (creatingCategory = false)}
+    onCancel={() => (creatingFor = null)}
   />
 {/if}
 
@@ -520,6 +627,25 @@
   }
 
   .present {
+    --hstack-gap: var(--space-2);
+  }
+
+  .split-actions {
+    --hstack-gap: var(--space-2);
+  }
+
+  .split {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .split p {
+    margin: 0;
+  }
+
+  .split-head {
+    justify-content: space-between;
     --hstack-gap: var(--space-2);
   }
 

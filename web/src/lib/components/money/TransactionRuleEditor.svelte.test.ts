@@ -460,3 +460,83 @@ describe('a ledger account condition', () => {
     expect(screen.queryByRole('option', { name: 'Expenses:Food' })).toBeNull();
   });
 });
+
+describe('a split action', () => {
+  const part = (name: string) => screen.getByRole('group', { name });
+
+  it('adds a split, fills a part and saves it after the other actions', async () => {
+    vi.mocked(createTransactionRule).mockResolvedValue({ status: 'ok', rule: stored() });
+    mount();
+    await type('Keyword', 'LANTERN MOBILE');
+    await type(/^Rename payee to/, 'Lantern Mobile');
+    await fireEvent.click(screen.getByRole('button', { name: 'Split' }));
+    expect(within(part('The rest')).getByText('What is left')).toBeTruthy();
+    await fireEvent.input(within(part('Part 1')).getByLabelText('Part 1 share'), {
+      target: { value: '50' },
+    });
+    const partCategory = within(part('Part 1')).getByRole('combobox', { name: 'Part 1 category' });
+    await fireEvent.focus(partCategory);
+    await fireEvent.input(partCategory, { target: { value: 'soft' } });
+    await fireEvent.mouseDown(await screen.findByRole('option', { name: 'Business › Software' }));
+    await save();
+
+    await waitFor(() => expect(createTransactionRule).toHaveBeenCalled());
+    expect(vi.mocked(createTransactionRule).mock.calls[0][0].actions).toEqual([
+      { type: 'rename', payee: 'Lantern Mobile' },
+      { type: 'split', parts: [{ percent: '50', category_id: 4 }, { rest: true }] },
+    ]);
+  });
+
+  it('disables "Suggestion only" while the rule splits', async () => {
+    mount();
+    const hint = () => screen.getByRole('checkbox', { name: /^Suggestion only/ });
+    expect(hint()).toHaveProperty('disabled', false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Split' }));
+    expect(hint()).toHaveProperty('disabled', true);
+    expect(screen.getByText(/Not for a rule that splits/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove split' }));
+    expect(hint()).toHaveProperty('disabled', false);
+  });
+
+  it('leaves a suggestion that gained a split able to be turned off, and says why', async () => {
+    mount({
+      rule: stored({
+        hint: true,
+        conditions: [{ field: 'description', op: 'contains', value: 'ACME' }],
+        actions: [{ type: 'rename', payee: 'Acme' }],
+      }),
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Split' }));
+    const hint = screen.getByRole('checkbox', { name: /^Suggestion only/ });
+    expect(hint).toHaveProperty('disabled', false);
+    expect(screen.getByText(/A rule that splits cannot be a suggestion/)).toBeTruthy();
+  });
+
+  it('opens a stored split and puts a refusal beside the part it names', async () => {
+    vi.mocked(updateTransactionRule).mockRejectedValue(
+      new ApiError(400, {
+        status: 'error',
+        error: 'the percentages add up to more than 100',
+        field: 'actions[1].parts[0].percent',
+      }),
+    );
+    mount({
+      rule: stored({
+        conditions: [{ field: 'description', op: 'contains', value: 'ACME' }],
+        actions: [
+          { type: 'rename', payee: 'Acme' },
+          { type: 'split', parts: [{ percent: '50', tags: ['business'] }, { rest: true }] },
+        ],
+      }),
+    });
+    const share = within(part('Part 1')).getByLabelText('Part 1 share') as HTMLInputElement;
+    expect(share.value).toBe('50');
+    await save();
+
+    expect(
+      await within(part('Part 1')).findByText('the percentages add up to more than 100'),
+    ).toBeTruthy();
+    expect(share.getAttribute('aria-invalid')).toBe('true');
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+});

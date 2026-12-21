@@ -21,6 +21,7 @@ export function previewRow(over: Partial<PreviewRow> & { n: number }): PreviewRo
       notes: null,
       skip: false,
       skip_ledgers: [],
+      splits: [],
       rule_ids: [],
     },
     ledgers: [{ ledger: 'main', held: false }],
@@ -42,6 +43,7 @@ export const PREVIEW_ROWS: PreviewRow[] = [
       notes: null,
       skip: false,
       skip_ledgers: [],
+      splits: [],
       rule_ids: [4],
     },
     ledgers: [
@@ -64,6 +66,7 @@ export const PREVIEW_ROWS: PreviewRow[] = [
       notes: null,
       skip: false,
       skip_ledgers: [],
+      splits: [],
       rule_ids: [],
     },
   }),

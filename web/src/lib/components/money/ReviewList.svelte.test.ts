@@ -488,3 +488,62 @@ describe('ReviewList', () => {
     expect(handlers.onLeaveOut).toHaveBeenLastCalledWith([21], 'studio');
   });
 });
+
+describe('ReviewList splits', () => {
+  const booked = (ledger: string, account: string, amount: string) => ({
+    ledger,
+    state: 'booked' as const,
+    reason: '' as const,
+    entry_id: `entry-${ledger}`,
+    posting_account: account,
+    contra_account: 'Liabilities:Card:Daily',
+    booked_at: '2026-12-03T10:00:00Z',
+    postings: [{ account, amount }],
+    amount,
+  });
+
+  it('marks a split row and says how much of the whole a ledger taking a share books', () => {
+    const phone = importedRow({
+      id: 31,
+      description: 'BRIGHTLINE WIRELESS 0112',
+      amount: '-80.00',
+      review_flags: ['model'],
+      category_label: 'Bills › Phone',
+      splits: [{ percent: '50', tags: ['business'] }, { rest: true }],
+      bookings: [
+        booked('main', 'Expenses:Bills:Phone', '80.00'),
+        booked('studio', 'Expenses:Phone', '40.00'),
+      ],
+    });
+    render(ReviewList, { rows: [phone], ...handlers });
+    expect(screen.getByText('Split')).toBeTruthy();
+    expect(screen.getByText('studio: 40.00 of 80.00')).toBeTruthy();
+    expect(screen.queryByText(/^main: /)).toBeNull();
+    expect(screen.queryByText(/Expenses:/)).toBeNull();
+  });
+
+  it('shows no split marks on a row booked whole', () => {
+    render(ReviewList, { rows: [ROWS[0]], ...handlers });
+    expect(screen.queryByText('Split')).toBeNull();
+    expect(screen.queryByText(/^main: /)).toBeNull();
+  });
+
+  it('groups a split that no longer fits and opens it to change the split', async () => {
+    const outgrown = importedRow({
+      id: 32,
+      description: 'HARBORLINE WAREHOUSE 0466',
+      amount: '-35.00',
+      review_flags: ['split_unfit'],
+      review_detail: { split_unfit: { total: '35.00', fixed: '40.00' } },
+      splits: [{ amount: '40.00', category_id: 1 }, { rest: true }],
+    });
+    render(ReviewList, { rows: [outgrown, ROWS[0]], ...handlers });
+    const group = section('Split does not fit');
+    expect(
+      within(group).getByText("The split's shares take 40.00 of a 35.00 transaction."),
+    ).toBeTruthy();
+    expect(within(group).queryByRole('checkbox')).toBeNull();
+    await fireEvent.click(within(group).getByRole('button', { name: 'Change the split' }));
+    expect(handlers.onChange).toHaveBeenLastCalledWith(outgrown);
+  });
+});

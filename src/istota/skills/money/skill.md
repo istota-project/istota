@@ -71,6 +71,7 @@ istota-skill money monarch-category-map set (--global | --profile NAME) --catego
 istota-skill money transaction-rules list [--source monarch-api] [--origin user] [--search TEXT] [--enabled-only]
 istota-skill money transaction-rules set --source "" --when description:contains:GITHUB --then rename:GitHub --then "category:Business › Software" --then tags:business
 istota-skill money transaction-rules set --id 7 --then book:business:posting:Expenses:Business:Tools
+istota-skill money transaction-rules set --source "" --when description:contains:VERIZON --then "split:50%;tags=business|rest"
 istota-skill money transaction-rules delete --id 7
 istota-skill money transaction-rules test --ledger personal --source monarch-api [--description TEXT] [--payee NAME] [--category NAME] [--subcategory NAME] [--type TYPE] [--account NAME] [--ledger-account ACCOUNT] [--notes TEXT] [--amount -12.00] [--tag TAG]
 istota-skill money transaction-rules preview --source "" --when description:contains:GITHUB [--when ...] [--since YYYY-MM-DD] [--limit N] [--offset N]
@@ -101,7 +102,7 @@ istota-skill money import-accounts add (--from-row ID | --source SOURCE --source
 istota-skill money import-accounts update --id N [--source-account ACCOUNT] [--label TEXT] [--ledger-account LEDGER=ACCOUNT] [--clear-ledger-account LEDGER] [--starts-on ...] [--ends-on ...] [--replaces ID] [--monarch-account NAME] [--tag NAME ... | --no-tags] [--enabled|--disabled]
 
 # Imported transactions waiting for review: the web Review page's actions
-istota-skill money review list [--flag any|possible_duplicate|unmapped_account|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--ledger NAME] [--limit 50] [--offset 0]
+istota-skill money review list [--flag any|possible_duplicate|unmapped_account|split_unfit|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--ledger NAME] [--limit 50] [--offset 0]
 istota-skill money review summary
 istota-skill money review show ID
 istota-skill money review accept ID [ID ...]
@@ -110,7 +111,7 @@ istota-skill money review leave-out ID [ID ...] --ledger NAME
 istota-skill money review duplicate ID --decision book|discard|replace
 istota-skill money review reset ID --to ledger|rules
 istota-skill money review classify-again
-istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b] [--payee NAME] [--notes TEXT] [--skip|--no-skip] [--skip-ledger NAME] [--dry-run]
+istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b] [--payee NAME] [--notes TEXT] [--skip|--no-skip] [--skip-ledger NAME] [--split PART --split PART ...|--no-split] [--dry-run]
 
 # Imports already committed: list, retry a refused booking, undo a file import
 istota-skill money import-batch list [--limit 20]
@@ -171,7 +172,16 @@ istota-skill money transaction-rules test --ledger personal --source monarch-api
 
 **Conditions** are `--when FIELD:OP:VALUE`, repeatable. Text fields are `description` (the original statement text), `payee`, `category`, `subcategory`, `type`, `account`, `notes` and `tag` (any of the transaction's tags), with `exact` (case-sensitive), `iexact`, `contains` or `starts_with`. `amount` compares the absolute value with `eq`, `gt`, `gte`, `lt`, `lte`, or `between` written `amount:between:10..50`; `direction:is:debit` or `direction:is:credit` gives the sign. `ledger_account` is the account the row books against in the household ledger (the ledger that takes everything): its import account's mapping there, else the route's default contra, the same whichever source sent the row. `ledger_account:starts_with:Assets:Example-Bank:` covers every account at that bank from Monarch and Fidelity at once, where `account` would need one rule per source account id. Remapping an import account changes what it matches. Conditions always see the source's values, never another rule's rename.
 
-**Actions** are `--then`, repeatable: `rename:PAYEE`, `category:LABEL`, `tags:A,B`, `notes:TEXT` (the entry's narration), `skip` (not booked anywhere), `skip:LEDGER` (not booked into that ledger), and `book:[LEDGER:]posting|contra:ACCOUNT`, an explicit account that beats the category's. A category is named by its label from `categories list`, `Group › Name` (`>` works for `›`), or by its name alone when only one category has it; an ambiguous name is refused with the ids it could mean. A new tag name creates the tag. An account must be one beancount accepts, as for the category map.
+**Actions** are `--then`, repeatable: `rename:PAYEE`, `category:LABEL`, `tags:A,B`, `notes:TEXT` (the entry's narration), `skip` (not booked anywhere), `skip:LEDGER` (not booked into that ledger), `book:[LEDGER:]posting|contra:ACCOUNT`, an explicit account that beats the category's, and `split:PART|PART...`. A category is named by its label from `categories list`, `Group › Name` (`>` works for `›`), or by its name alone when only one category has it; an ambiguous name is refused with the ids it could mean. A new tag name creates the tag, in a split part too. An account must be one beancount accepts, as for the category map.
+
+**Split rules.** `--then split:` takes the parts `classify --split` takes (see Splits under Review below), separated by `|`, so a recurring bill splits itself on every import:
+
+```bash
+# Half of every phone bill into the business ledger, through that ledger's route tag
+istota-skill money transaction-rules set --source "" --when description:contains:VERIZON --then "split:50%;tags=business|rest"
+```
+
+The first matching rule with a split decides it, as for a category. A split rule is always firm: `--hint` with a split is refused, and a shipped or suggestion-only rule never splits a row. A `category` action on the same rule sets the row's category, which parts with none of their own take; a `book` posting for a ledger puts every part in that ledger on that one account. A rule whose fixed amounts add up to more than a charge leaves that row booked nowhere new, flagged `split_unfit`. `test` shows each ledger's share under `shares`, against the `--amount` given or a made-up -100.00 when it is 0. Set a split rule only when the user asked for one, as for `classify --split`, and run `test` and `preview` first. A refusal about a part names the action and the part (`--then 2, part 1: ...`).
 
 **Suggestions.** `--hint` makes a rule a suggestion: when it is confident, the background classifier may replace its category or payee and add tags. Rules are firm by default and `--no-hint` makes one firm again; `set --id` keeps the stored value when neither is given. Use `--hint` for a rule keyed only on the source's category, and leave a merchant, description or account rule firm. `list` shows `hint` on each rule (shipped rules are always hints) and `test` marks each hit with `hint`.
 
@@ -216,9 +226,20 @@ istota-skill money import-file /path/to/Transactions.csv --map "Everyday Card (E
 
 Run it without `--yes` first. That imports nothing and answers with a preview: how many rows are new, already imported, possible duplicates or before an account's start date, the accounts the file names that are not mapped yet, and one page of rows with the classification each would get, beside `total`, `offset` and `limit`. The page is 20 rows unless `--limit` says otherwise (at most 500). While `offset + limit` is below `total`, page through the rest with `--offset` before asking the user to confirm, so nothing they approve went unseen. Show the user that preview and ask before running it again with `--yes`. An account not mapped yet must be given with `--map ACCOUNT=ACCOUNT`, the account exactly as the file names it and the beancount account it is booked against in the ledger that takes everything; a commit with an unmapped account is refused and names it. Per-ledger accounts, start dates and accounts not to import are set with `import-accounts` (below) or on the web Ledgers settings page.
 
-A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>` (`Income:Uncategorized:<slug>` for money coming in), and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided with `review duplicate` or on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped with `import-accounts add`), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed).
+A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>` (`Income:Uncategorized:<slug>` for money coming in), and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided with `review duplicate` or on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped with `import-accounts add`), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed). `split_unfit` means the row's split has fixed amounts that add up to more than the transaction (the amount changed, or a rule's fixed part is larger than this charge); the row is booked nowhere new and its existing entries stay as they are until the split fits. `review show ID` has the total and the fixed sum under `review_detail.split_unfit`; fix it with `classify ID --split ...` or `--no-split`.
 
 `review list` reads those rows, newest first, with their bookings per ledger. `classify ID` sets the user's own classification of one row and rewrites, adds or removes its entry in every ledger to match; rules and the classifier leave it alone from then on. `--category` takes a label from `categories list`, an id, or `none`; `--tags ""` clears the tags; `--skip` books it nowhere. A recurring merchant is better handled by a rule (`transaction-rules set --source fidelity-fullview-csv ...`, `--source standard-csv` for a standard CSV's rows, or `--source ""` for both) than by classifying each row. `classify ID ... --dry-run` answers with the entry each ledger would get and writes nothing.
+
+**Splits.** `--split PART`, given two or more times, books parts of one transaction differently; it replaces the row's split, and `--no-split` books the whole amount again. A part is its share, then optional `;KEY=VALUE` items: the share is a percentage of the whole (`50%`), a fixed amount written positive (`40.00`), or `rest`, and exactly one part is `rest`, which takes what is left and every odd cent. `category=` takes a label or an id, `tags=` adds comma-separated tags to the row's for that part, `skip=` keeps that part out of the comma-separated ledgers. A part with none of these is booked as the row is. Each ledger books the parts its route takes as one entry, so a part tagged with a tagged ledger's route tag puts that share alone into that ledger:
+
+```bash
+# Half the phone bill is a business cost: the business ledger books 50%, the household ledger the whole
+istota-skill money classify 412 --split "50%;tags=business" --split rest --dry-run
+# One receipt, three categories
+istota-skill money classify 413 --split "62.40;category=Food › Groceries" --split "18.99;category=Home › Supplies" --split "rest;category=Shopping › Electronics" --dry-run
+```
+
+Set a split only when the user asked for one: a share booked into the tax ledger is an amount they report. Run it with `--dry-run` first, show the user each ledger's entry, and run it again without `--dry-run` once they agree. Fixed amounts that add up to more than the transaction are refused, and a refusal about a part names it (`--split 2: ...`).
 
 The other actions are the web Review page's, with the same results. Each bulk verb takes several ids, so "select all and accept" is `review list --flag held --limit 500`, then `review accept` with every id it returned; a bulk answer lists each row's flags and per-ledger bookings in short form, and `review show ID` gives the whole row. Read `booking.failed` in every write's answer: a ledger named there refused its write (a failed bean-check), and `import-batch retry BATCH` books that batch again once the ledger is fixed.
 

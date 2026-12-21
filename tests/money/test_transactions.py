@@ -4,6 +4,7 @@ import json
 import os
 import re
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,6 +35,7 @@ from istota.money.core.transactions import (
     run_rule_test,
     format_beancount_transaction,
     format_category_change_entry,
+    format_split_entry,
     format_recategorization_entry,
     import_csv,
     map_monarch_category,
@@ -49,6 +51,7 @@ from istota.money.core.transactions import (
     append_to_ledger,
 )
 from istota.money.core.bean_guard import load_ledger
+from istota.money.core.ledger import run_bean_check
 from istota.money.db import MonarchSyncedTransaction
 
 
@@ -450,6 +453,90 @@ class TestBeancountFormatting:
         )
         assert "Expenses:Food:Groceries  -25.00 USD" in result
         assert "Income:Sales  25.00 USD" in result
+
+
+class TestFormatSplitEntry:
+    """`format_split_entry`: one posting is today's entry, more balance on the contra."""
+
+    HEADER = dict(
+        txn_date=date(2026, 3, 2), payee='Phone "Co"', narration="Monthly bill",
+        metadata={"id": "abc123", "import-ref": "store:42"}, tags=("business",),
+    )
+
+    @pytest.mark.parametrize("amount", ["-80.00", "80.00", "-0.01", "1234.50"])
+    def test_one_posting_is_byte_identical_to_the_single_formatter(self, amount):
+        # The posting carries the negated transaction amount: positive for an expense.
+        posting = -Decimal(amount)
+        split = format_split_entry(
+            **self.HEADER, postings=[("Expenses:Phone", posting)],
+            contra_account="Liabilities:Card:Personal",
+        )
+        single = format_beancount_transaction(
+            **self.HEADER, posting_account="Expenses:Phone",
+            contra_account="Liabilities:Card:Personal", amount=float(amount),
+        )
+        assert split == single
+
+    def test_one_posting_without_metadata_or_tags(self):
+        split = format_split_entry(
+            date(2026, 3, 2), "Shop", "Things", [("Expenses:Food", Decimal("12.30"))],
+            "Assets:Bank:Checking",
+        )
+        assert split == format_beancount_transaction(
+            date(2026, 3, 2), "Shop", "Things", "Expenses:Food", "Assets:Bank:Checking", -12.30,
+        )
+
+    def test_several_postings_for_a_charge(self):
+        result = format_split_entry(
+            **self.HEADER,
+            postings=[("Expenses:Food:Groceries", Decimal("62.40")), ("Expenses:Home", Decimal("18.99"))],
+            contra_account="Liabilities:Card:Personal",
+        )
+        assert result.splitlines() == [
+            '2026-03-02 * "Phone \\"Co\\"" "Monthly bill" #business',
+            '  id: "abc123"',
+            '  import-ref: "store:42"',
+            "  Expenses:Food:Groceries  62.40 USD",
+            "  Expenses:Home  18.99 USD",
+            "  Liabilities:Card:Personal",
+        ]
+
+    def test_several_postings_for_a_refund(self):
+        result = format_split_entry(
+            date(2026, 3, 2), "Shop", "Refund",
+            [("Expenses:Food", Decimal("-30.00")), ("Expenses:Home", Decimal("-5.25"))],
+            "Assets:Bank:Checking", currency="EUR",
+        )
+        assert result.splitlines()[1:] == [
+            "  Expenses:Food  -30.00 EUR",
+            "  Expenses:Home  -5.25 EUR",
+            "  Assets:Bank:Checking",
+        ]
+
+    def test_no_postings_is_refused(self):
+        with pytest.raises(ValueError):
+            format_split_entry(date(2026, 3, 2), "Shop", "x", [], "Assets:Bank:Checking")
+
+    def test_several_postings_pass_bean_check(self, tmp_path):
+        charge = format_split_entry(
+            **self.HEADER,
+            postings=[("Expenses:Food", Decimal("62.40")), ("Expenses:Home", Decimal("18.99")), ("Expenses:Phone", Decimal("0.01"))],
+            contra_account="Liabilities:Card:Personal",
+        )
+        refund = format_split_entry(
+            date(2026, 3, 3), "Shop", "Refund",
+            [("Expenses:Food", Decimal("-30.00")), ("Expenses:Home", Decimal("-5.25"))],
+            "Liabilities:Card:Personal", metadata={"id": "def456"},
+        )
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            "2026-01-01 open Liabilities:Card:Personal\n"
+            "2026-01-01 open Expenses:Food\n"
+            "2026-01-01 open Expenses:Home\n"
+            "2026-01-01 open Expenses:Phone\n\n"
+            f"{charge}\n\n{refund}\n"
+        )
+        assert run_bean_check(ledger) == (True, [])
 
 
 class TestConfigParsing:
@@ -3531,6 +3618,35 @@ class TestLoadImportRulesV2:
         assert (hits[firm["id"]], hits[hint["id"]]) == (False, True)
         trace = {line["rule_id"]: line["hint"] for line in report["trace"]}
         assert (trace[firm["id"]], trace[hint["id"]]) == (False, True)
+
+    def test_the_rule_test_shows_each_ledgers_share_of_a_split(self, tmp_path):
+        """The stored routes decide which ledger takes which part."""
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        config_store.replace_ledger_routes(db_path, [
+            {"ledger": "main", "takes": "all"},
+            {"ledger": "studio", "takes": "tagged", "tag": "business",
+             "default_contra": "Equity:Owner-Contributions"},
+        ], known_ledgers=["main", "studio"])
+        config_store.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "description", "op": "contains", "value": "GITHUB"}],
+            actions=[{"type": "category", "category_id": software["id"]},
+                     {"type": "split", "parts": [
+                         {"percent": "25", "tags": ["business"]}, {"rest": True},
+                     ]}],
+        )
+        txn = rule_engine.rule_test_transaction({
+            "description": "GITHUB *SPONSORS", "amount": "-12",
+        })
+        report = run_rule_test(
+            db_path, txn, ledger="main", source="monarch-api", ledgers=["main", "studio"],
+        )
+        shares = report["shares"]
+        assert (shares["amount"], shares["amount_assumed"]) == ("-12.00", False)
+        assert [(entry["ledger"], entry["amount"]) for entry in shares["ledgers"]] == [
+            ("main", "12.00"), ("studio", "3.00"),
+        ]
 
     def test_the_rule_test_refuses_while_imports_run_v1(self, tmp_path):
         db_path = _v2_db(tmp_path)

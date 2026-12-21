@@ -4724,11 +4724,24 @@ def _category_ids(conn: sqlite3.Connection) -> set[int]:
 
 
 def _rule_tags(actions: list[dict]) -> list[str]:
+    """The tags a validated rule's actions add: its `tags` actions' and its split parts'."""
     names: list[str] = []
     for action in actions:
         if action.get("type") == "tags":
             names.extend(name for name in action["add"] if name not in names)
+        for part in _split_parts(action):
+            names.extend(name for name in part.get("tags", []) if name not in names)
     return names
+
+
+def _split_parts(action: Any) -> list[dict]:
+    """A `split` action's parts, read leniently: `[]` for any other action or shape."""
+    if not isinstance(action, dict) or action.get("type") != "split":
+        return []
+    parts = action.get("parts")
+    if not isinstance(parts, list):
+        return []
+    return [part for part in parts if isinstance(part, dict)]
 
 
 # --- Migration and seed -------------------------------------------------------
@@ -5509,29 +5522,33 @@ def _add_reference(refs: dict, key: Any, rule_id: int) -> None:
 
 
 def _category_references(conn: sqlite3.Connection) -> dict[int, list[int]]:
+    """Rule ids per category a `category` action or a split part names."""
     refs: dict[int, list[int]] = {}
     for rule_id, actions in _rule_v2_actions(conn):
         for action in actions:
-            category_id = action.get("category_id")
-            if (
-                action.get("type") == "category"
-                and isinstance(category_id, int)
-                and not isinstance(category_id, bool)
-            ):
-                _add_reference(refs, category_id, rule_id)
+            named = [part.get("category_id") for part in _split_parts(action)]
+            if action.get("type") == "category":
+                named.append(action.get("category_id"))
+            for category_id in named:
+                if isinstance(category_id, int) and not isinstance(category_id, bool):
+                    _add_reference(refs, category_id, rule_id)
     return refs
 
 
 def _tag_references(conn: sqlite3.Connection) -> dict[str, list[int]]:
+    """Rule ids per tag a `tags` action or a split part adds."""
     refs: dict[str, list[int]] = {}
     for rule_id, actions in _rule_v2_actions(conn):
         for action in actions:
-            names = action.get("add")
-            if action.get("type") != "tags" or not isinstance(names, list):
-                continue
-            for name in names:
-                if isinstance(name, str):
-                    _add_reference(refs, name.lower(), rule_id)
+            lists = [part.get("tags") for part in _split_parts(action)]
+            if action.get("type") == "tags":
+                lists.append(action.get("add"))
+            for names in lists:
+                if not isinstance(names, list):
+                    continue
+                for name in names:
+                    if isinstance(name, str):
+                        _add_reference(refs, name.lower(), rule_id)
     return refs
 
 
@@ -5978,9 +5995,10 @@ def _renamed_tag_list(names: Any, old: str, new: str) -> list | None:
 def _rename_tag_refs(conn: sqlite3.Connection, old: str, new: str) -> None:
     """Every stored mention of tag `old` renamed to `new`, in the caller's transaction.
 
-    A rule's `tags` action, a `tagged` route, and a stored transaction's
-    `tags_json` and `rule_tags_json` (`updated_at` bumped, so a reclassify
-    or source-change pass that read the row first fails its guarded update).
+    A rule's `tags` action and split parts, a `tagged` route, and a stored
+    transaction's `tags_json`, `rule_tags_json` and split parts in
+    `splits_json` (`updated_at` bumped, so a reclassify or source-change
+    pass that read the row first fails its guarded update).
     A rule condition on `tag` reads the source's own tags, not these, and is
     left alone, as is the legacy sync's `tags_out` record of what it booked.
     """
@@ -5997,12 +6015,12 @@ def _rename_tag_refs(conn: sqlite3.Connection, old: str, new: str) -> None:
                 continue
             changed = False
             for action in actions:
-                if not isinstance(action, dict) or action.get("type") != "tags":
-                    continue
-                renamed = _renamed_tag_list(action.get("add"), old, new)
-                if renamed is not None:
-                    action["add"] = renamed
-                    changed = True
+                if isinstance(action, dict) and action.get("type") == "tags":
+                    renamed = _renamed_tag_list(action.get("add"), old, new)
+                    if renamed is not None:
+                        action["add"] = renamed
+                        changed = True
+                changed = _rename_part_tags(_split_parts(action), old, new) or changed
             if changed:
                 conn.execute(
                     "UPDATE transaction_rules_v2 SET actions_json = ?, updated_at = ? "
@@ -6015,21 +6033,46 @@ def _rename_tag_refs(conn: sqlite3.Connection, old: str, new: str) -> None:
     from istota.money.core.intake import _now as store_now
 
     stamp = store_now()
+    # A split row is read in Python: `splits_json` may hold a hand-edited
+    # value `json_each` would raise on, and split rows are few.
     for row in conn.execute(
-        "SELECT id, tags_json, rule_tags_json FROM money_transactions t WHERE "
+        "SELECT id, tags_json, rule_tags_json, splits_json FROM money_transactions t WHERE "
         "EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE lower(value) = ?) OR "
-        "EXISTS (SELECT 1 FROM json_each(t.rule_tags_json) WHERE lower(value) = ?)",
+        "EXISTS (SELECT 1 FROM json_each(t.rule_tags_json) WHERE lower(value) = ?) OR "
+        "t.splits_json != '[]'",
         (old, old),
     ).fetchall():
         tags = json.loads(row["tags_json"])
         rule_tags = json.loads(row["rule_tags_json"])
+        renamed_tags = _renamed_tag_list(tags, old, new)
+        renamed_rule_tags = _renamed_tag_list(rule_tags, old, new)
+        try:
+            parts = json.loads(row["splits_json"])
+        except (TypeError, ValueError):
+            parts = None
+        part_dicts = [p for p in parts if isinstance(p, dict)] if isinstance(parts, list) else []
+        parts_renamed = _rename_part_tags(part_dicts, old, new)
+        if renamed_tags is None and renamed_rule_tags is None and not parts_renamed:
+            continue
         conn.execute(
             "UPDATE money_transactions SET tags_json = ?, rule_tags_json = ?, "
-            "updated_at = ? WHERE id = ?",
-            (json.dumps(_renamed_tag_list(tags, old, new) or tags),
-             json.dumps(_renamed_tag_list(rule_tags, old, new) or rule_tags),
+            "splits_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(renamed_tags or tags),
+             json.dumps(renamed_rule_tags or rule_tags),
+             json.dumps(parts) if parts_renamed else row["splits_json"],
              stamp, row["id"]),
         )
+
+
+def _rename_part_tags(parts: list[dict], old: str, new: str) -> bool:
+    """Rename `old` in each part's `tags`, in place; whether any part named it."""
+    changed = False
+    for part in parts:
+        renamed = _renamed_tag_list(part.get("tags"), old, new)
+        if renamed is not None:
+            part["tags"] = renamed
+            changed = True
+    return changed
 
 
 def delete_tag(db_path: Path | str, tag_id: int) -> bool:

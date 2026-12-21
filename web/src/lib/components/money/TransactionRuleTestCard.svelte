@@ -11,12 +11,14 @@
     testTransactionRule,
     type Category,
     type RuleTestReport,
+    type RuleTestShares,
     type RuleTraceEntry,
     type Tag,
     type TransactionRule,
   } from '$lib/money/api';
   import { fieldError } from '$lib/money/categories';
-  import { describeRule, ledgersInRules, slotLabel } from '$lib/money/rules';
+  import { describeRule, describeSplitPart, ledgersInRules, slotLabel } from '$lib/money/rules';
+  import { unsignedAmount } from '$lib/money/splits';
   import { KNOWN_SOURCES, ledgerScopeOptions, sourceScopeOptions } from '$lib/money/ruleScopes';
   import RuleSentence from './RuleSentence.svelte';
 
@@ -146,8 +148,20 @@
       .map((s) =>
         s.outcome === 'shadowed'
           ? `${slotLabel(s.slot)}: rule ${s.shadowed_by ?? '?'} already filled it`
-          : `${slotLabel(s.slot)}: not an action this release knows`,
+          : s.reason === 'hint'
+            ? `${slotLabel(s.slot)}: ignored, since a suggestion rule cannot split`
+            : `${slotLabel(s.slot)}: not an action this release knows`,
       );
+  }
+
+  /** Configured ledgers the shares name nowhere: no part of the transaction goes there. */
+  function untouched(shares: RuleTestShares): string[] {
+    const named = new Set(
+      [...shares.ledgers.map((l) => l.ledger), ...shares.archived, ...shares.missing].map((l) =>
+        l.toLowerCase(),
+      ),
+    );
+    return ledgers.filter((l) => !named.has(l.toLowerCase()));
   }
 
   function outcomeDetail(entry: RuleTraceEntry): string {
@@ -284,6 +298,10 @@
               <dt>Not booked into</dt>
               <dd>{cls.skip_ledgers.join(', ')}</dd>
             {/if}
+            {#if cls.splits && cls.splits.length > 0}
+              <dt>Split</dt>
+              <dd>{cls.splits.map((p) => describeSplitPart(p, categories)).join(', ')}</dd>
+            {/if}
           </dl>
 
           <h4 class="micro-label">Booking in {ledger || 'any ledger'}</h4>
@@ -302,6 +320,57 @@
             </dl>
           {:else}
             <p class="skip-line">Skipped in this ledger, so nothing is booked here.</p>
+          {/if}
+
+          {#if report.shares && cls.splits && cls.splits.length > 0}
+            {@const shares = report.shares}
+            {@const whole = unsignedAmount(shares.amount)}
+            <h4 class="micro-label">Each ledger's share</h4>
+            {#if shares.split_unfit}
+              <Alert appearance="inline" variant="warn">
+                The split's fixed amounts add up to more than {whole}, so an import would book this
+                transaction nowhere until the split fits.
+              </Alert>
+            {:else}
+              {#if shares.amount_assumed}
+                <p class="caption share-note">
+                  Worked out on {whole}, since the test has no amount.
+                </p>
+              {/if}
+              <dl class="kv shares">
+                {#each shares.ledgers as share (share.ledger)}
+                  {@const part = unsignedAmount(share.amount)}
+                  <dt>{share.ledger}</dt>
+                  <dd class="share">
+                    {#each share.postings as posting, i (i)}
+                      <span class="share-line"
+                        ><code class="code-chip">{posting.account}</code>
+                        <span class="num">{unsignedAmount(posting.amount)}</span></span
+                      >
+                    {/each}
+                    {#if part !== whole}
+                      <span class="caption">{part} of {whole}</span>
+                    {/if}
+                    <span class="caption">
+                      {#if share.contra}against <code class="code-chip">{share.contra}</code
+                        >{:else}against the import's default account{/if}
+                    </span>
+                  </dd>
+                {/each}
+                {#each shares.archived as name (name)}
+                  <dt>{name}</dt>
+                  <dd class="muted">archived, so nothing is booked</dd>
+                {/each}
+                {#each shares.missing as name (name)}
+                  <dt>{name}</dt>
+                  <dd class="muted">no ledger file, so nothing is booked</dd>
+                {/each}
+                {#each untouched(shares) as name (name)}
+                  <dt>{name}</dt>
+                  <dd class="muted">no entry: no part goes there</dd>
+                {/each}
+              </dl>
+            {/if}
           {/if}
         {/if}
         <p class="caption">{cls.considered} rules evaluated.</p>
@@ -381,6 +450,23 @@
 
   .tag-row {
     gap: var(--space-1);
+  }
+
+  .share-note {
+    margin: 0 0 var(--space-2);
+  }
+
+  .share {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .share-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2);
   }
 
   .missing {

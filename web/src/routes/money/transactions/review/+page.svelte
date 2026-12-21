@@ -38,6 +38,7 @@
     unmappedSourceAccounts,
   } from '$lib/money/importAccounts';
   import { categoryLink, heldLedgers, resetLine } from '$lib/money/review';
+  import { taxLedgerTag } from '$lib/money/splits';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import ReviewList from '$lib/components/money/ReviewList.svelte';
   import RuleFromRow from '$lib/components/money/RuleFromRow.svelte';
@@ -63,6 +64,8 @@
   let categories: Category[] = $state([]);
   let tags: Tag[] = $state([]);
   let ledgers: string[] = $state([]);
+  // What "Business share" in the classify dialog tags; null hides it.
+  let businessTag: string | null = $state(null);
 
   // For mapping an account rows wait on; loaded only when some row does.
   let ledgerSettings: LedgerSettingsRow[] = $state([]);
@@ -171,6 +174,7 @@
     ledgerFilter = filterSel.current()?.ledger ?? '';
     filterReady = true;
     void load();
+    void loadBusinessTag();
     // The classify dialog and the rule editor work without these: no category
     // or tag names to pick from, no ledgers to keep a row out of.
     const [categoryResp, tagResp, ledgerResp] = await Promise.allSettled([
@@ -182,6 +186,14 @@
     if (tagResp.status === 'fulfilled') tags = tagResp.value.tags;
     if (ledgerResp.status === 'fulfilled') ledgers = ledgerResp.value;
   });
+
+  async function loadBusinessTag() {
+    try {
+      businessTag = taxLedgerTag((await getLedgerSettings()).ledgers);
+    } catch {
+      businessTag = null;
+    }
+  }
 
   function warnRefused(booking: BookingResult | null | undefined) {
     const failed = Object.keys(booking?.failed ?? {});
@@ -441,6 +453,7 @@
     {categories}
     {tags}
     {ledgers}
+    {businessTag}
     onSaved={classified}
     onCancel={() => (classifying = null)}
     onCategoryCreated={(c) => (categories = [...categories, c])}

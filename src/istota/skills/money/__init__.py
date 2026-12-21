@@ -474,7 +474,9 @@ def cmd_transaction_rules_test(args):
 
     try:
         txn = rule_engine.rule_test_transaction(rule_clauses.rule_test_fields(args))
-        report = run_rule_test(ctx.db_path, txn, ledger=args.ledger, source=args.source)
+        report = run_rule_test(
+            ctx.db_path, txn, ledger=args.ledger, source=args.source, ledgers=ctx.ledgers or (),
+        )
     except ValueError as exc:
         _output({"status": "error", "error": str(exc)})
         return
@@ -1387,7 +1389,46 @@ def _classify_changes(ctx, args) -> dict:
         changes["skip"] = args.skip
     if args.skip_ledger is not None:
         changes["skip_ledgers"] = args.skip_ledger
+    if args.no_split:
+        changes["splits"] = []
+    elif args.split:
+        from istota.money import config_store, rule_clauses
+
+        categories = list(config_store.load_categories(ctx.db_path).values())
+        changes["splits"] = [
+            rule_clauses.parse_split_part(text, i, categories) for i, text in enumerate(args.split)
+        ]
     return changes
+
+
+def _split_refusals(fn, *, sent: bool = True):
+    """`fn`, with a refusal about a split part pointed at its flag (`--split 2: ...`).
+
+    With no `--split` given (`sent` false) an unfit split is the row's stored
+    one, so the refusal names the flags that change it rather than a `--split`
+    the user never passed.
+    """
+    from istota.money import rule_clauses
+    from istota.money.core.splits import SplitUnfit
+
+    def call(*args):
+        try:
+            return fn(*args)
+        except SplitUnfit as exc:
+            if sent:
+                raise ValueError(rule_clauses.clause_message(
+                    exc, when=False, then=False, splits=True,
+                )) from exc
+            raise ValueError(
+                f"the row's split does not fit: {exc}; change it with --split or clear it with --no-split"
+            ) from exc
+        except ValueError as exc:
+            message = rule_clauses.clause_message(exc, when=False, then=False, splits=True)
+            if message == str(exc):
+                raise
+            raise ValueError(message) from exc
+
+    return call
 
 
 def cmd_classify(args):
@@ -1397,14 +1438,14 @@ def cmd_classify(args):
     if err:
         _output(err)
         return
-    changes = _intake(_classify_changes, ctx, args)
+    changes = _intake(_split_refusals(_classify_changes), ctx, args)
     if changes is None:
         return
     if not changes:
         _output({"status": "error", "error": "name at least one field to change"})
         return
     fn = intake_ops.preview_reclassify if args.dry_run else intake_ops.reclassify
-    answer = _intake(fn, ctx, args.id, changes)
+    answer = _intake(_split_refusals(fn, sent=bool(args.split)), ctx, args.id, changes)
     if answer is not None:
         _output({"status": "ok", **answer})
 
@@ -2265,6 +2306,15 @@ def build_parser():
     classify_skip.add_argument("--no-skip", dest="skip", action="store_false")
     p_classify.add_argument("--skip-ledger", action="append", metavar="LEDGER",
                             help="Don't book it in this ledger (repeatable; replaces the list)")
+    classify_split = p_classify.add_mutually_exclusive_group()
+    classify_split.add_argument(
+        "--split", action="append", metavar="PART",
+        help="A part of a split, SHARE(;KEY=VALUE)*: 50%%;tags=business, "
+             "40.00;category=Food › Groceries, rest. Repeatable, two or more with "
+             "exactly one rest; replaces the row's split",
+    )
+    classify_split.add_argument("--no-split", action="store_true",
+                                help="Book the whole amount again, without a split")
     p_classify.add_argument("--dry-run", action="store_true",
                             help="Show the entry each ledger would get; writes nothing")
 

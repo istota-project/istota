@@ -1999,7 +1999,9 @@ def _rules_dispatch(args, istota_config) -> int:
         from istota.money.core.transactions import run_rule_test
 
         txn = rule_engine.rule_test_transaction(rule_clauses.rule_test_fields(args))
-        report = run_rule_test(ctx.db_path, txn, ledger=args.ledger, source=args.source)
+        report = run_rule_test(
+            ctx.db_path, txn, ledger=args.ledger, source=args.source, ledgers=ctx.ledgers or (),
+        )
         print(json.dumps({"status": "ok", **report}, indent=2, ensure_ascii=False))
         return 0
 

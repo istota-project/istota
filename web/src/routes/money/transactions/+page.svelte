@@ -7,6 +7,7 @@
     getAccounts,
     getCategories,
     getImportedTransaction,
+    getLedgerSettings,
     getLedgers,
     getTags,
     updateTransaction,
@@ -36,6 +37,7 @@
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import { tagColor } from '$lib/money/categories';
+  import { taxLedgerTag } from '$lib/money/splits';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import RuleFromRow from '$lib/components/money/RuleFromRow.svelte';
   import TransactionForm from '$lib/components/money/TransactionForm.svelte';
@@ -99,7 +101,12 @@
   // "Classify…" on an entry booked from an imported transaction: the stored
   // row, and what the dialog picks from, read when it is first opened.
   let classifying: ImportedTransaction | null = $state(null);
-  let pickLists: { categories: Category[]; tags: Tag[]; ledgers: string[] } | null = $state(null);
+  let pickLists: {
+    categories: Category[];
+    tags: Tag[];
+    ledgers: string[];
+    businessTag: string | null;
+  } | null = $state(null);
 
   // The configured tags, read once for the badges' colours; without them every badge is grey.
   let tagList: Tag[] = $state([]);
@@ -128,7 +135,21 @@
       getTags(),
       getLedgers(),
     ]);
-    return { categories: categoryResp.categories, tags: tagResp.tags, ledgers };
+    return {
+      categories: categoryResp.categories,
+      tags: tagResp.tags,
+      ledgers,
+      businessTag: await loadBusinessTag(),
+    };
+  }
+
+  // What "Business share" tags; without it the dialog offers Split alone.
+  async function loadBusinessTag(): Promise<string | null> {
+    try {
+      return taxLedgerTag((await getLedgerSettings()).ledgers);
+    } catch {
+      return null;
+    }
   }
 
   async function classified() {
@@ -461,6 +482,7 @@
     categories={pickLists.categories}
     tags={pickLists.tags}
     ledgers={pickLists.ledgers}
+    businessTag={pickLists.businessTag}
     onSaved={classified}
     onCancel={() => (classifying = null)}
     onCategoryCreated={(c) => {

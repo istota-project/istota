@@ -161,7 +161,7 @@ export const NEW_CATEGORY = '\u0000new';
  */
 export function categorySelectOptions(
   categories: Category[],
-  opts: { selectedId: number | null; kind?: '' | CategoryKind },
+  opts: { selectedId: number | null; kind?: '' | CategoryKind; noneLabel?: string },
 ): SelectOption[] {
   const kind = opts.kind ?? '';
   const offered: SelectOption[] = categories
@@ -171,7 +171,7 @@ export function categorySelectOptions(
     offered.unshift({ value: String(opts.selectedId), label: 'missing category' });
   }
   return [
-    { value: '', label: 'No category' },
+    { value: '', label: opts.noneLabel ?? 'No category' },
     ...offered,
     { value: NEW_CATEGORY, label: 'New category…' },
   ];
@@ -191,7 +191,7 @@ export interface CategoryChoices {
 
 export function categoryChoices(
   categories: Category[],
-  opts: { selectedId: number | null; kind?: '' | CategoryKind },
+  opts: { selectedId: number | null; kind?: '' | CategoryKind; noneLabel?: string },
 ): CategoryChoices {
   const options = categorySelectOptions(categories, opts);
   const uses = new Map<string, number>();

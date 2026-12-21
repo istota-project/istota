@@ -12,10 +12,35 @@ import {
   ruleProposal,
   sourceChangeLines,
   sourceChangeReasons,
+  splitShareLine,
 } from './review';
 import { DEFAULT_PRIORITY } from './rules';
 import { importedRow } from '$lib/components/money/reviewFixtures';
 import type { ResetPreviewLedger, TransactionRule } from './api';
+
+describe('splitShareLine', () => {
+  const row = importedRow({ amount: '-80.00', splits: [{ percent: '50' }, { rest: true }] });
+  const booking = (ledger: string, amount: string | null) => ({
+    ...row.bookings[0],
+    ledger,
+    postings: amount
+      ? [{ account: 'Expenses:Business:Phone', amount: amount.replace('-', '') }]
+      : null,
+    amount,
+  });
+
+  it('says how much of the whole a ledger that takes a share books', () => {
+    expect(splitShareLine(row, booking('business', '-40.00'))).toBe('business: 40.00 of 80.00');
+  });
+
+  it('is nothing for a ledger that books the whole amount', () => {
+    expect(splitShareLine(row, booking('main', '-80.00'))).toBeNull();
+  });
+
+  it('is nothing for a booking of a row booked whole', () => {
+    expect(splitShareLine(row, booking('main', null))).toBeNull();
+  });
+});
 
 describe('groupReviewRows', () => {
   it('puts each row in the first group its flags reach, in the page order', () => {
@@ -59,6 +84,7 @@ describe('groupReviewRows', () => {
       'Possible duplicates',
       'Replaced by Monarch',
       'Unmapped account',
+      'Split does not fit',
       'Changed in Monarch',
       'Missing from Monarch',
       'Held for a ledger',
@@ -94,6 +120,15 @@ describe('ruleDraftFromRow', () => {
       { type: 'rename', payee: 'Codehost' },
       { type: 'category', category_id: 12 },
       { type: 'tags', add: ['business'] },
+    ]);
+  });
+
+  it("carries the row's split as a split action", () => {
+    const splits = [{ percent: '50', tags: ['business'] }, { rest: true as const }];
+    const rule = ruleDraftFromRow(importedRow({ category_id: 12, splits }));
+    expect(rule.actions).toEqual([
+      { type: 'category', category_id: 12 },
+      { type: 'split', parts: splits },
     ]);
   });
 
@@ -548,5 +583,44 @@ describe('categoryLink', () => {
     expect(none({ category_id: 7, skip: true })).toBeNull();
     expect(none({ category_id: 99 })).toBeNull();
     expect(none({ category_id: 7 }, '')).toBeNull();
+  });
+});
+
+describe('ruleProposal with a split row', () => {
+  const splits = [{ amount: '40.00', category_id: 7 }, { rest: true as const }];
+  const row = importedRow({
+    source: 'monarch-api',
+    description: 'POS PURCHASE 03/14 #4417',
+    src_payee: 'Riverside Coffee',
+    category_id: 12,
+    rule_ids: [30],
+    splits,
+  });
+  const match = {
+    source: 'monarch-api',
+    conditions: [{ field: 'payee', op: 'iexact', value: 'Riverside Coffee' }],
+  };
+
+  it("puts the row's split in place of the deciding rule's", () => {
+    const own = rule({
+      id: 30,
+      ...match,
+      actions: [
+        { type: 'category', category_id: 9 },
+        { type: 'split', parts: [{ percent: '10', tags: ['gift'] }, { rest: true }] },
+      ],
+    });
+    expect(ruleProposal(row, [own]).rule.actions).toEqual([
+      { type: 'category', category_id: 12 },
+      { type: 'split', parts: splits },
+    ]);
+  });
+
+  it('adds the split to a deciding rule that had none', () => {
+    const own = rule({ id: 30, ...match, actions: [{ type: 'category', category_id: 9 }] });
+    expect(ruleProposal(row, [own]).rule.actions).toEqual([
+      { type: 'category', category_id: 12 },
+      { type: 'split', parts: splits },
+    ]);
   });
 });

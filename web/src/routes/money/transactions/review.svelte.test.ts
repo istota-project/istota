@@ -141,6 +141,7 @@ beforeEach(() => {
       notes: null,
       skip: false,
       skip_ledgers: [],
+      splits: [],
     },
     waiting_duplicate: false,
     ledgers: [],

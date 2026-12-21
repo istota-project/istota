@@ -13,6 +13,7 @@ import {
   previewConditions,
   ruleToForm,
   slotLabel,
+  splitErrorPath,
 } from './rules';
 
 function category(overrides: Partial<Category> = {}): Category {
@@ -168,6 +169,30 @@ describe('describeRule', () => {
     );
   });
 
+  it('reads a split as its parts, in order', () => {
+    const d = describeRule(
+      rule(
+        [],
+        [
+          {
+            type: 'split',
+            parts: [
+              { percent: '50', tags: ['business'] },
+              { amount: '18.9', category_id: 4, skip_ledgers: ['business'] },
+              { rest: true, category_id: 77 },
+            ],
+          },
+        ],
+      ),
+      CATEGORIES,
+    );
+    expect(texts(d.actions)).toEqual([
+      'Split it: 50% tagged business, $18.90 to Business › Software kept out of business, ' +
+        'the rest to a missing category',
+    ]);
+    expect(d.actions[0].style).toBe('prose');
+  });
+
   it('says skip everywhere plainly', () => {
     const d = describeRule(rule([], [{ type: 'skip', ledger: '' }]), CATEGORIES);
     expect(texts(d.actions)).toEqual(['Skip']);
@@ -192,8 +217,8 @@ describe('describeRule', () => {
   });
 
   it('renders an action it does not know as its type rather than dropping it', () => {
-    const d = describeRule(rule([], [{ type: 'split' } as unknown as RuleAction]), CATEGORIES);
-    expect(texts(d.actions)).toEqual(['split']);
+    const d = describeRule(rule([], [{ type: 'share' } as unknown as RuleAction]), CATEGORIES);
+    expect(texts(d.actions)).toEqual(['share']);
     expect(d.actions[0].tone).toBe('warn');
   });
 });
@@ -325,6 +350,55 @@ describe('the editor form', () => {
     expect(errorKey('conditions[9].value', conditionKeys, actionKeys)).toBeNull();
   });
 
+  it('round-trips a split and sends it after the notes', () => {
+    const parts = [
+      { percent: '50', tags: ['business'] },
+      { rest: true as const, category_id: 4 },
+    ];
+    const form = ruleToForm(
+      rule(
+        [{ field: 'description', op: 'contains', value: 'VERIZON' }],
+        [
+          { type: 'split', parts },
+          { type: 'notes', notes: 'Phone' },
+        ],
+      ),
+      CATEGORIES,
+      [],
+    );
+    expect(form.split.map((p) => p.kind)).toEqual(['percent', 'rest']);
+    expect(form.extraActions).toEqual([]);
+    const built = formToRule(form);
+    expect(built.input.actions).toEqual([
+      { type: 'notes', notes: 'Phone' },
+      { type: 'split', parts },
+    ]);
+    expect(built.actionKeys).toEqual(['notes', 'split']);
+    expect(errorKey('actions[1].parts[0].percent', built.conditionKeys, built.actionKeys)).toBe(
+      'split',
+    );
+  });
+
+  it('keeps a second split action as it came', () => {
+    const second = { type: 'split' as const, parts: [{ percent: '10' }, { rest: true as const }] };
+    const form = ruleToForm(
+      rule(
+        [],
+        [{ type: 'split', parts: [{ percent: '50', tags: ['a'] }, { rest: true }] }, second],
+      ),
+      CATEGORIES,
+      [],
+    );
+    expect(form.extraActions).toEqual([second]);
+  });
+
+  it('points a refusal inside a split at the part it names', () => {
+    expect(splitErrorPath('actions[2].parts[1].percent')).toBe('split[1].percent');
+    expect(splitErrorPath('actions[2].parts[0]')).toBe('split[0]');
+    expect(splitErrorPath('actions[2].parts')).toBe('split');
+    expect(splitErrorPath('actions[2]')).toBe('split');
+  });
+
   it('previews only the complete conditions', () => {
     const form = emptyForm();
     form.keyword = 'x';
@@ -339,6 +413,10 @@ describe('the editor form', () => {
 });
 
 describe('slotLabel', () => {
+  it('names the split slot', () => {
+    expect(slotLabel('split')).toBe('Split');
+  });
+
   it('names every slot the trace reports', () => {
     expect(slotLabel('payee')).toBe('Payee');
     expect(slotLabel('category')).toBe('Category');
@@ -377,6 +455,14 @@ describe('the list helpers', () => {
 
   it('lists the ledgers rules name', () => {
     expect(ledgersInRules(rules)).toEqual(['business']);
+  });
+
+  it("lists a ledger a split's part is kept out of", () => {
+    const split = rule(
+      [],
+      [{ type: 'split', parts: [{ percent: '20', skip_ledgers: ['Studio'] }, { rest: true }] }],
+    );
+    expect(ledgersInRules([...rules, split])).toEqual(['business', 'studio']);
   });
 });
 

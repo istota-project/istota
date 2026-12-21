@@ -476,7 +476,9 @@ def load_import_rules(
     ), dropped
 
 
-def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: str) -> dict:
+def run_rule_test(
+    db_path, txn: NormalizedTransaction, *, ledger: str, source: str, ledgers=(),
+) -> dict:
     """Score a made-up transaction against the rules one import run would use.
 
     The one loader behind the HTTP rule test, `istota money rules test` and
@@ -488,6 +490,10 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
     The account is matched as the run would see it: once Monarch feeds the
     store, a `monarch-api` row carries the account id, so a display name is
     resolved to it, and `account` in the report says what it was matched as.
+
+    `shares` books the transaction into every ledger its routes take, from
+    the stored routes and `ledgers` (the caller's ledger files), so a split's
+    share per ledger shows.
     """
     from istota.money import config_store
     from . import rules as rule_engine
@@ -498,6 +504,7 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
         txn.account_name = config_store.resolve_rule_account(db_path, source, given)
     report = rule_engine.rule_test_report(
         txn, loaded.rules, categories=loaded.categories, ledger=ledger, dropped=dropped,
+        routes=config_store.list_ledger_settings(db_path), ledgers=ledgers,
     )
     if given:
         report["account"] = {"given": given, "matched_as": txn.account_name}
@@ -900,7 +907,7 @@ def format_beancount_transaction(
     narration: str,
     posting_account: str,
     contra_account: str,
-    amount: float,
+    amount: float | Decimal,
     currency: str = "USD",
     metadata: dict[str, str] | None = None,
     tags: Sequence[str] = (),
@@ -912,15 +919,7 @@ def format_beancount_transaction(
     ``tags`` render after the narration as ``#a #b``. They are `money_tags`
     names, validated as beancount tag names when the rule was saved.
     """
-    header = f'{txn_date.isoformat()} * {quote_string(payee)} {quote_string(narration)}'
-    if tags:
-        header += " " + " ".join(f"#{tag}" for tag in tags)
-    lines = [header]
-
-    if metadata:
-        for key, value in metadata.items():
-            lines.append(f'  {key}: {quote_string(value)}')
-
+    lines = _entry_head(txn_date, payee, narration, metadata, tags)
     if amount < 0:
         lines.append(f'  {posting_account}  {abs(amount):.2f} {currency}')
         lines.append(f'  {contra_account}')
@@ -928,6 +927,64 @@ def format_beancount_transaction(
         lines.append(f'  {contra_account}  {amount:.2f} {currency}')
         lines.append(f'  {posting_account}')
 
+    return "\n".join(lines)
+
+
+def _entry_head(
+    txn_date: date,
+    payee: str,
+    narration: str,
+    metadata: dict[str, str] | None,
+    tags: Sequence[str],
+) -> list[str]:
+    """The header and metadata lines both entry formatters write."""
+    header = f'{txn_date.isoformat()} * {quote_string(payee)} {quote_string(narration)}'
+    if tags:
+        header += " " + " ".join(f"#{tag}" for tag in tags)
+    lines = [header]
+    if metadata:
+        for key, value in metadata.items():
+            lines.append(f'  {key}: {quote_string(value)}')
+    return lines
+
+
+def format_split_entry(
+    txn_date: date,
+    payee: str,
+    narration: str,
+    postings: Sequence[tuple[str, Decimal]],
+    contra_account: str,
+    currency: str = "USD",
+    metadata: dict[str, str] | None = None,
+    tags: Sequence[str] = (),
+) -> str:
+    """Format an entry of one or more postings against one contra.
+
+    `postings` are `(account, amount)` with the amount signed as the posting
+    line carries it: positive for an expense, negative for a refund. One
+    posting goes through `format_beancount_transaction`, so its entry is
+    byte-for-byte today's. With several, each posting carries its amount and
+    the contra carries none, so beancount balances it. Amounts stay `Decimal`.
+    """
+    if not postings:
+        raise ValueError("an entry needs at least one posting")
+    if len(postings) == 1:
+        account, posting_amount = postings[0]
+        return format_beancount_transaction(
+            txn_date=txn_date,
+            payee=payee,
+            narration=narration,
+            posting_account=account,
+            contra_account=contra_account,
+            amount=-posting_amount,
+            currency=currency,
+            metadata=metadata,
+            tags=tags,
+        )
+    lines = _entry_head(txn_date, payee, narration, metadata, tags)
+    for account, posting_amount in postings:
+        lines.append(f'  {account}  {posting_amount:.2f} {currency}')
+    lines.append(f'  {contra_account}')
     return "\n".join(lines)
 
 

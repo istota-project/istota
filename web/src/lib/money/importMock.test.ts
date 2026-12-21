@@ -328,3 +328,47 @@ it('applies a rule to the stored rows it would change, dry run first', async () 
   const after = await request('POST', `/config/transaction-rules/${id}/apply`, { dry_run: true });
   expect(after.body.changed).toBe(0);
 });
+
+it("keeps split rows with each ledger's postings, and one whose split no longer fits", async () => {
+  const phone = await storedRow('BRIGHTLINE WIRELESS 0112');
+  expect(phone.splits).toEqual([{ percent: '50', tags: ['business'] }, { rest: true }]);
+  const business = phone.bookings.find((b) => b.ledger === 'business')!;
+  expect([business.postings, business.amount]).toEqual([
+    [{ account: 'Expenses:Business:Internet', amount: '40.00' }],
+    '40.00',
+  ]);
+  expect(phone.bookings.find((b) => b.ledger === 'main')!.amount).toBe('80.00');
+  const receipt = await storedRow('HARBORLINE WAREHOUSE 0457');
+  expect(receipt.bookings[0].postings?.map((p) => p.amount)).toEqual(['62.40', '18.99', '38.61']);
+  const outgrown = await storedRow('HARBORLINE WAREHOUSE 0466');
+  expect(outgrown.review_flags).toEqual(['split_unfit']);
+  expect((await request('GET', '/transactions/imported/summary')).body.counts.split_unfit).toBe(1);
+});
+
+it('previews and saves a split as the server does, and refuses one that does not fit', async () => {
+  const row = await storedRow('METRO TRANSIT FARE');
+  const splits = [{ percent: '50', tags: ['business'] }, { rest: true }];
+  const preview = await request('POST', `/transactions/imported/${row.id}/preview`, { splits });
+  expect(preview.body.classification.splits).toEqual(splits);
+  const business = preview.body.ledgers.find((l: { ledger: string }) => l.ledger === 'business');
+  expect(business.entry).toContain('full-amount:');
+  expect(business.entry).toContain('#business');
+
+  const unfit = await request('POST', `/transactions/imported/${row.id}/preview`, {
+    splits: [{ amount: '999.00', category_id: 1 }, { rest: true }],
+  });
+  expect([unfit.status, unfit.body.field]).toEqual([400, 'splits[0].amount']);
+  const plain = await request('PATCH', `/transactions/imported/${row.id}`, {
+    splits: [{ percent: '10' }, { rest: true }],
+  });
+  expect([plain.status, plain.body.field]).toEqual([400, 'splits[1]']);
+
+  const saved = await request('PATCH', `/transactions/imported/${row.id}`, { splits });
+  expect(saved.body.transaction.bookings.map((b: { ledger: string }) => b.ledger)).toEqual([
+    'main',
+    'business',
+  ]);
+  const cleared = await request('PATCH', `/transactions/imported/${row.id}`, { splits: [] });
+  const states = cleared.body.transaction.bookings.map((b: { state: string }) => b.state);
+  expect(states).toEqual(['booked', 'removed']);
+});

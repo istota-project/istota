@@ -3601,7 +3601,9 @@ async def api_transaction_rules_test(
 
     ledger, source = scope
     try:
-        report = run_rule_test(user_ctx.db_path, txn, ledger=ledger, source=source)
+        report = run_rule_test(
+            user_ctx.db_path, txn, ledger=ledger, source=source, ledgers=user_ctx.ledgers or (),
+        )
     except config_store.RulesNotMigratedError:
         return _error(_NOT_MIGRATED, 409)
     except ValueError as exc:

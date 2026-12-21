@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import {
     AutocompleteInput,
     Button,
@@ -53,12 +53,15 @@
     opOptions,
     previewConditions,
     ruleToForm,
+    splitErrorPath,
     type EffectKind,
     type RuleForm,
   } from '$lib/money/rules';
+  import { newSplit } from '$lib/money/splits';
   import { ledgerScopeOptions, sourceScopeOptions } from '$lib/money/ruleScopes';
   import CategoryForm from './CategoryForm.svelte';
   import CategoryPicker from './CategoryPicker.svelte';
+  import SplitPartsEditor from './SplitPartsEditor.svelte';
   import TagPicker from './TagPicker.svelte';
 
   /**
@@ -72,6 +75,10 @@
    * The preview at the bottom runs the unsaved conditions over recent
    * imports, 300 ms after the last edit. A refusal naming a field is shown
    * beside it; any other is the dialog's form error.
+   *
+   * A split is firm-only (`validate_rule_v2` refuses a hint with one), so
+   * "Suggestion only" is disabled while the rule splits, unless it is already
+   * on, when it stays enabled to be turned off.
    */
   interface Props {
     /** The rule to edit, or to copy when `mode` is `new`; null for a blank rule. */
@@ -111,7 +118,9 @@
   );
   let errors: Record<string, string> = $state({});
   let settingsOpen = $state(untrack(() => hasRuleSettings(form)));
-  let creatingCategory = $state(false);
+  // The category "New category…" fills once saved: the rule's, or a split part's.
+  let creatingFor: 'rule' | number | null = $state(null);
+  let splitEditor: SplitPartsEditor | undefined = $state();
   let accountSuggestions: string[] = $state([]);
   /** The household ledger's accounts, for a `ledger_account` condition; loaded on first use. */
   let ledgerAccounts: string[] = $state([]);
@@ -146,6 +155,27 @@
 
   const sourceOptions = $derived(sourceScopeOptions(rules, { keep: form.source }));
   const ruleLedgers = $derived(ledgersInRules(rules));
+
+  const splits = $derived(form.split.length > 0);
+  const hintBlocked = $derived(splits && !form.hint);
+  const tagOptions = $derived.by((): SelectOption[] => {
+    const inSplit = new Set(form.split.flatMap((p) => p.tags));
+    return tags
+      .filter((t) => !t.archived || inSplit.has(t.name))
+      .map((t) => ({
+        value: t.name,
+        label: `#${t.name}`,
+        description: t.description || undefined,
+      }));
+  });
+  // Stored ledgers are lowercased; a part's skip names them that way.
+  const splitLedgers = $derived.by(() => {
+    const names = ledgers.map((l) => l.toLowerCase());
+    for (const part of form.split) {
+      for (const l of part.skip_ledgers) if (!names.includes(l)) names.push(l);
+    }
+    return names;
+  });
 
   function effectLedgerOptions(ledger: string): SelectOption[] {
     return ledgerScopeOptions(ledgers, ruleLedgers, { keep: ledger, anyLabel: 'Every ledger' });
@@ -231,10 +261,21 @@
   async function saveCategory(input: CategoryInput) {
     const resp = await createCategory(input);
     localCategories = [...localCategories, resp.category];
-    form.categoryId = resp.category.id;
-    if (form.kind && form.kind !== resp.category.kind) form.kind = resp.category.kind;
-    creatingCategory = false;
+    if (typeof creatingFor === 'number') {
+      const part = form.split[creatingFor];
+      if (part) part.category_id = resp.category.id;
+    } else {
+      form.categoryId = resp.category.id;
+      if (form.kind && form.kind !== resp.category.kind) form.kind = resp.category.kind;
+    }
+    creatingFor = null;
     onCategoryCreated?.(resp.category);
+  }
+
+  async function startSplit() {
+    form.split = newSplit();
+    await tick();
+    splitEditor?.focusShare(0);
   }
 
   function tagError(message: string | null) {
@@ -288,6 +329,10 @@
       const refusal = fieldError(e);
       if (refusal) {
         const key = errorKey(refusal.field, sent.conditionKeys, sent.actionKeys);
+        if (key === 'split') {
+          errors = { [splitErrorPath(refusal.field)]: refusal.message };
+          return false;
+        }
         if (key) {
           errors = { [key]: refusal.message };
           if (isRuleSettingKey(key)) settingsOpen = true;
@@ -516,7 +561,7 @@
               invalid={!!errors.category}
               ariaLabel="Category"
               onChange={(id) => (form.categoryId = id)}
-              onNew={() => (creatingCategory = true)}
+              onNew={() => (creatingFor = 'rule')}
             />
           </div>
         </Field>
@@ -546,6 +591,35 @@
         >
           <Input bind:value={form.notes} autocomplete="off" invalid={!!errors.notes} />
         </Field>
+
+        {#if splits}
+          <section class="split" aria-labelledby="rule-split">
+            <div class="hstack wrap split-head">
+              <h4 class="split-title" id="rule-split">Split</h4>
+              <Button size="sm" variant="secondary" onclick={() => (form.split = [])}
+                >Remove split</Button
+              >
+            </div>
+            <p class="caption">
+              Each part books its share of the transaction. A part with no category takes the
+              transaction's, and its tags add to the transaction's.
+            </p>
+            <SplitPartsEditor
+              bind:this={splitEditor}
+              bind:parts={form.split}
+              categories={localCategories}
+              {tagOptions}
+              ledgers={splitLedgers}
+              {errors}
+              prefix="split"
+              onNewCategory={(i) => (creatingFor = i)}
+            />
+          </section>
+        {:else}
+          <div>
+            <Button variant="secondary" size="sm" onclick={startSplit}>Split</Button>
+          </div>
+        {/if}
 
         {#each form.effects as effect, i (i)}
           <Field
@@ -630,9 +704,14 @@
             label="Suggestion only"
             checkbox
             error={errors.hint}
-            description="When it is confident, the classifier may replace this rule's category or payee and add tags. Leave off for a rule that should always win."
+            warning={splits && form.hint
+              ? 'A rule that splits cannot be a suggestion. Turn this off to save it.'
+              : undefined}
+            description={hintBlocked
+              ? 'Not for a rule that splits: a split comes only from a rule that always wins.'
+              : "When it is confident, the classifier may replace this rule's category or payee and add tags. Leave off for a rule that should always win."}
           >
-            <Checkbox bind:checked={form.hint} />
+            <Checkbox bind:checked={form.hint} disabled={hintBlocked} />
           </Field>
         </div>
       </Disclosure>
@@ -671,13 +750,13 @@
   </div>
 </FormModal>
 
-{#if creatingCategory}
+{#if creatingFor !== null}
   <CategoryForm
     category={null}
     groups={groupNames(localCategories)}
     {ledgers}
     onSave={saveCategory}
-    onCancel={() => (creatingCategory = false)}
+    onCancel={() => (creatingFor = null)}
   />
 {/if}
 
@@ -734,6 +813,26 @@
 
   .rule-settings {
     padding-top: var(--space-3);
+  }
+
+  .split {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .split p {
+    margin: 0;
+  }
+
+  .split-head {
+    justify-content: space-between;
+    --hstack-gap: var(--space-2);
+  }
+
+  .split-title {
+    font-size: var(--text-sm);
+    color: var(--text-primary);
   }
 
   /* minot caps a full-width Select at 26.4rem; in this dialog every control in

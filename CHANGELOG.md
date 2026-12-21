@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Split a transaction.** An imported transaction can be split into parts, so the business ledger books only the business half of a phone bill, or one receipt books to several categories. Split it in the Classify dialog, through the assistant, or by rule. See docs/features/money.md.
+
 ### Removed
 
 - **The earlier transaction rule tables.** Once a database's rules are on the current format, startup drops the old rules table and the Monarch account and category map tables, which nothing read any more. Monarch include tags stay where they were. A database whose rule migration has not completed keeps those tables, and imports and rule editing are refused there until it does, rather than running on the earlier rules.

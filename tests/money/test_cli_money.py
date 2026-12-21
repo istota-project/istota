@@ -847,6 +847,34 @@ class TestTransactionRules:
             "Acme software", 40, "why", False,
         )
 
+    def test_a_split_action_is_written_and_its_part_tags_created(self, patched_loader):
+        rc, out, err = self._add([
+            "--when", "description:contains:VERIZON",
+            "--then", "split:50%;tags=Studio-Work|rest;category=Food › Groceries",
+        ])
+        assert rc == 0, err
+        (rule,) = self._user_rules(patched_loader)
+        assert rule["actions"] == [{"type": "split", "parts": [
+            {"percent": "50", "tags": ["studio-work"]},
+            {"rest": True, "category_id": self._groceries_id(patched_loader)},
+        ]}]
+        assert "actions=split(2)" in out
+        assert "VERIZON" not in out
+        tags = {t["name"]: t for t in config_store.list_tags(patched_loader.db_path)}
+        assert tags["studio-work"]["rule_count"] == 1
+
+    def test_a_bad_split_part_is_named_by_action_and_part(self, patched_loader):
+        rc, out, err = self._add([
+            "--when", "description:contains:VERIZON",
+            "--then", "rename:Phone",
+            "--then", "split:rest|150%",
+        ])
+        assert rc == 2
+        assert "--then 2, part 2: a percent is at most 100" in err
+        assert "150" not in err.replace("--then 2, part 2", "")
+        assert out.strip() == ""
+        assert self._user_rules(patched_loader) == []
+
     def test_a_malformed_when_is_named_by_position(self, patched_loader):
         rc, out, err = self._add([
             "--when", "description:contains:GITHUB",

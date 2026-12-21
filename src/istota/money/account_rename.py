@@ -94,13 +94,40 @@ def rename_in_text(text: str, old: str, new: str) -> tuple[str, int]:
     return pattern.sub(replace, text), count
 
 
+def _renamed_postings(text, old: str, new: str) -> str | None:
+    """A split booking's `postings_json`, `[{account, amount}]`, renamed; None
+    when no posting names ``old``. Two postings a merge folds onto one account
+    stay two, as the ledger text holds them; the next pass writes them merged."""
+    try:
+        postings = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+    if not isinstance(postings, list):
+        return None
+    touched = False
+    for posting in postings:
+        if not isinstance(posting, dict):
+            continue
+        value = renamed_account(posting.get("account"), old, new)
+        if value is not None:
+            posting["account"] = value
+            touched = True
+    return json.dumps(postings) if touched else None
+
+
+# Columns holding JSON rather than one account name, each with its rewriter.
+_JSON_COLUMNS = {("money_bookings", "postings_json"): _renamed_postings}
+
 # (table, columns, scope, neutral). A scoped row runs once per renamed ledger,
 # with `:ledger` lowercased; a neutral one runs once and applies to every ledger.
 _COLUMNS: tuple[tuple[str, tuple[str, ...], str, bool], ...] = (
     ("import_account_ledgers", ("account",), "lower(ledger) = :ledger", False),
     ("category_ledger_accounts", ("account",), "lower(ledger) = :ledger", False),
     ("ledger_routes", ("default_contra",), "lower(ledger) = :ledger", False),
-    ("money_bookings", ("posting_account", "contra_account"), "lower(ledger) = :ledger", False),
+    (
+        "money_bookings", ("posting_account", "contra_account", "postings_json"),
+        "lower(ledger) = :ledger", False,
+    ),
     ("invoice_payment_matches", ("account", "income_account"), "lower(ledger) = :ledger", False),
     (
         "monarch_profiles", ("default_account", "recategorize_account"),
@@ -145,7 +172,8 @@ def _rename_columns(conn, table, columns, scope, ledger, old, new) -> int:
     for row in rows:
         sets = {}
         for column in columns:
-            value = renamed_account(row[column], old, new)
+            rename = _JSON_COLUMNS.get((table, column), renamed_account)
+            value = rename(row[column], old, new)
             if value is not None:
                 sets[column] = value
         if not sets:

@@ -18,7 +18,9 @@ replace a hint's category, payee, or the posting account a hint booked in
 place of a category. Below `CONFIDENCE_FLOOR` only an empty payee is filled.
 Model tags go into `tags_json`
 alone, never `rule_tags_json`, which is what holds a booking into a tagged
-ledger until the user confirms it (`intake._is_held`).
+ledger until the user confirms it (`intake._is_held`). A split is never the
+model's: nothing here writes `splits_json`, and a row whose split names a
+category on every part has no open category (`intake.category_open`).
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from .core.intake import (
     _write_txn,
     category_open,
     firm_slots_of,
+    row_splits,
     wants_model,
 )
 
@@ -461,7 +464,7 @@ def _applied(
     payee = row["payee"]
     book_json = row["book_json"]
     if answer.confidence >= CONFIDENCE_FLOOR:
-        if answer.category_id is not None and category_open(firm):
+        if answer.category_id is not None and category_open(firm, row_splits(row)):
             category_id = answer.category_id
             book_json = _without_posting_books(book_json, firm)
         if "tags" not in firm and "skip" not in firm:
@@ -520,7 +523,9 @@ def apply_answers(
                 )
                 continue
             model_json = json.dumps(answer.as_dict())
-            if not wants_model(row["class_method"], firm_slots_of(row)) or row["confirmed_at"]:
+            if not wants_model(
+                row["class_method"], firm_slots_of(row), row_splits(row),
+            ) or row["confirmed_at"]:
                 result.skipped += 1
                 conn.execute(
                     "UPDATE money_transactions SET model_state = 'done', model_json = ?,"

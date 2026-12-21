@@ -13,6 +13,7 @@ import type {
   TransactionRule,
 } from './api';
 import { DEFAULT_PRIORITY, MIN_PRIORITY } from './rules';
+import { unsignedAmount } from './splits';
 
 /**
  * A review group is a flag, except `replaced`: the possible duplicates that
@@ -41,6 +42,11 @@ export const REVIEW_GROUPS: { key: ReviewGroupKey; title: string; note: string }
     key: 'unmapped_account',
     title: 'Unmapped account',
     note: 'These came from a Monarch account no import account maps yet. They are stored and booked nowhere until you map the account.',
+  },
+  {
+    key: 'split_unfit',
+    title: 'Split does not fit',
+    note: 'The fixed amounts in these splits add up to more than the transaction, so nothing new is booked for them and their entries stay as they were. Change or remove the split, or change the rule that set it.',
   },
   {
     key: 'source_changed',
@@ -122,10 +128,11 @@ export function groupReviewRows(rows: ImportedTransaction[]): ReviewGroup[] {
 /**
  * Groups whose rows can be accepted together. A duplicate or a replacement
  * is decided one at a time, and accepting a row on an unmapped account
- * changes nothing until the account is mapped.
+ * changes nothing until the account is mapped, as accepting a split that does
+ * not fit changes nothing until the split does.
  */
 export const SELECTABLE_GROUPS: ReviewGroupKey[] = REVIEW_GROUPS.map((g) => g.key).filter(
-  (key) => !['possible_duplicate', 'replaced', 'unmapped_account'].includes(key),
+  (key) => !['possible_duplicate', 'replaced', 'unmapped_account', 'split_unfit'].includes(key),
 );
 
 /** The classification as short labels, for the row's chips. */
@@ -136,6 +143,27 @@ export function classificationChips(row: ImportedTransaction): string[] {
   chips.push(row.category_label ?? 'No category');
   for (const tag of row.tags) chips.push(`#${tag}`);
   return chips;
+}
+
+/** Why a row's split waits: what its fixed parts take against the whole, or null. */
+export function splitUnfitLine(row: ImportedTransaction): string | null {
+  const detail = row.review_detail?.split_unfit;
+  if (!detail) return null;
+  return `The split's shares take ${unsignedAmount(detail.fixed)} of a ${unsignedAmount(detail.total)} transaction.`;
+}
+
+/**
+ * How much of a split row one ledger books, when that is less than the whole
+ * (`business: 40.00 of 80.00`). Null for a ledger that books the whole
+ * amount, and for a row booked whole: the full entries are in the Classify
+ * dialog's preview, and account names in a list cell wrap mid-word.
+ */
+export function splitShareLine(row: ImportedTransaction, booking: ImportedBooking): string | null {
+  if (!booking.postings || booking.postings.length === 0 || !booking.amount) return null;
+  const whole = unsignedAmount(row.amount);
+  const share = unsignedAmount(booking.amount);
+  if (share === whole) return null;
+  return `${booking.ledger}: ${share} of ${whole}`;
 }
 
 /** Where a row's category lists its transactions: a ledger account and a year. */
@@ -416,8 +444,9 @@ function draftCondition(row: ImportedTransaction): RuleCondition {
 
 /**
  * A new rule drawn from a reviewed row, for "Always do this": `draftCondition`
- * as the match, and the row's payee, category and tags as what the rule sets.
- * The editor opens it, so nothing here is saved until the user saves it.
+ * as the match, and the row's payee, category, tags and split as what the
+ * rule sets. The editor opens it, so nothing here is saved until the user
+ * saves it.
  */
 export function ruleDraftFromRow(row: ImportedTransaction): TransactionRule {
   const actions: TransactionRule['actions'] = [];
@@ -425,6 +454,9 @@ export function ruleDraftFromRow(row: ImportedTransaction): TransactionRule {
   if (payee) actions.push({ type: 'rename', payee });
   if (row.category_id !== null) actions.push({ type: 'category', category_id: row.category_id });
   if (row.tags.length > 0) actions.push({ type: 'tags', add: [...row.tags] });
+  if (row.splits && row.splits.length > 0) {
+    actions.push({ type: 'split', parts: row.splits.map((p) => ({ ...p })) });
+  }
   return {
     id: 0,
     name: '',
@@ -471,15 +503,18 @@ function sameMatch(a: TransactionRule, b: TransactionRule): boolean {
 /**
  * The deciding rule's actions changed the way the row was: its category, its
  * rename where it already renames (a row's payee may be another rule's rename),
- * and the row's tags added to what it tags.
+ * the row's tags added to what it tags, and the row's split in place of the
+ * rule's.
  */
 function mergedActions(rule: TransactionRule, draft: TransactionRule): RuleAction[] {
   const category = draft.actions.find((a) => a.type === 'category');
   const rename = draft.actions.find((a) => a.type === 'rename');
   const tags = draft.actions.find((a) => a.type === 'tags');
+  const split = draft.actions.find((a) => a.type === 'split');
   const out: RuleAction[] = rule.actions.map((a) => {
     if (a.type === 'category' && category) return category;
     if (a.type === 'rename' && rename) return rename;
+    if (a.type === 'split' && split) return split;
     if (a.type === 'tags' && tags?.type === 'tags') {
       return { type: 'tags', add: [...new Set([...a.add, ...tags.add])] };
     }
@@ -487,6 +522,7 @@ function mergedActions(rule: TransactionRule, draft: TransactionRule): RuleActio
   });
   if (category && !out.some((a) => a.type === 'category')) out.push(category);
   if (tags && !out.some((a) => a.type === 'tags')) out.push(tags);
+  if (split && !out.some((a) => a.type === 'split')) out.push(split);
   return out;
 }
 

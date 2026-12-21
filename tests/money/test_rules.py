@@ -376,6 +376,7 @@ def mkv2(
     name="",
     origin="user",
     note="",
+    hint=False,
 ) -> RuleV2:
     return RuleV2(
         id=id,
@@ -389,6 +390,7 @@ def mkv2(
             c if isinstance(c, Condition) else Condition(*c) for c in conditions
         ),
         actions=tuple(actions),
+        hint=hint,
     )
 
 
@@ -436,7 +438,7 @@ class TestV2Vocabulary:
         )
         assert STRING_OPS == ("exact", "iexact", "contains", "starts_with")
         assert AMOUNT_OPS == ("eq", "gt", "gte", "lt", "lte", "between")
-        assert ACTION_TYPES == ("skip", "rename", "category", "notes", "tags", "book")
+        assert ACTION_TYPES == ("skip", "rename", "category", "notes", "tags", "book", "split")
         assert BOOK_SLOTS == ("posting", "contra")
         assert DIRECTIONS == ("debit", "credit")
 
@@ -1078,7 +1080,7 @@ class TestValidateRuleV2:
     @pytest.mark.parametrize(
         "action,path",
         [
-            ({"type": "split"}, "actions[0].type"),
+            ({"type": "share"}, "actions[0].type"),
             ({"type": "rename", "payee": ""}, "actions[0].payee"),
             ({"type": "rename", "payee": "x" * 121}, "actions[0].payee"),
             ({"type": "rename", "payee": "a\nb"}, "actions[0].payee"),
@@ -1491,3 +1493,231 @@ class TestTheV1RowShape:
             "conditions": [{"field": "category", "op": "iexact", "value": "Software"}],
             "actions": [{"type": "category", "category_id": 1}],
         }) is None
+
+
+# -----------------------------------------------------------------------------
+# Splits in rules
+# -----------------------------------------------------------------------------
+
+BUSINESS_HALF = [{"percent": "50", "tags": ["business"]}, {"rest": True}]
+SPLIT_ROUTES = [
+    {"ledger": "household", "takes": "all", "tag": "", "default_contra": ""},
+    {"ledger": "studio", "takes": "tagged", "tag": "business",
+     "default_contra": "Equity:Owner-Contributions"},
+]
+SPLIT_LEDGERS = ["household", "studio"]
+
+
+def split_categories():
+    return {
+        4: mkcategory(4, name="Phone", group_name="Utilities", account="Expenses:Utilities:Phone",
+                      ledger_accounts={"studio": "Expenses:Phone"}),
+        5: mkcategory(5, name="Groceries", group_name="Food", account="Expenses:Food:Groceries"),
+        6: mkcategory(6, name="Supplies", group_name="Home", account="Expenses:Home:Supplies"),
+    }
+
+
+def phone_rule(*, id=1, priority=100, parts=None, hint=False, origin="user", extra=()):
+    return c2(
+        id=id, priority=priority, hint=hint, origin=origin,
+        conditions=[("payee", "contains", "phone")],
+        actions=[{"type": "category", "category_id": 4},
+                 {"type": "split", "parts": parts or BUSINESS_HALF}, *extra],
+    )
+
+
+class TestSplitAction:
+    def _fields(self, actions, **kw):
+        return {
+            "conditions": [{"field": "description", "op": "contains", "value": "PHONE"}],
+            "actions": actions,
+            **kw,
+        }
+
+    def test_it_validates_with_the_split_checks_and_normalizes(self):
+        out = validate_rule_v2(self._fields([{"type": "split", "parts": [
+            {"percent": "50", "tags": ["Business", "business"], "category_id": 4},
+            {"rest": True, "skip_ledgers": ["Studio"]},
+        ]}]), category_ids={4})
+        assert out["actions"] == [{"type": "split", "parts": [
+            {"percent": "50", "category_id": 4, "tags": ["business"]},
+            {"rest": True, "skip_ledgers": ["studio"]},
+        ]}]
+
+    def test_a_part_error_names_its_path_inside_the_action(self):
+        cases = [
+            ([{"percent": "50", "tags": ["x"]}, {"percent": "1.234", "tags": ["y"]}, {"rest": True}],
+             "actions[0].parts[1].percent"),
+            ([{"percent": "50", "category_id": 99}, {"rest": True}], "actions[0].parts[0].category_id"),
+            ([{"percent": "50", "tags": ["x"]}], "actions[0].parts"),
+            ("50%", "actions[0].parts"),
+        ]
+        for parts, field in cases:
+            with pytest.raises(ValueError) as exc:
+                validate_rule_v2(self._fields([{"type": "split", "parts": parts}]), category_ids={4})
+            assert exc.value.field == field, (parts, exc.value)
+            assert "1.234" not in str(exc.value)
+        with pytest.raises(ValueError) as exc:
+            validate_rule_v2(self._fields([{"type": "split"}]), category_ids={4})
+        assert exc.value.field == "actions[0].parts"
+
+    def test_two_split_actions_in_one_rule_are_refused(self):
+        with pytest.raises(ValueError) as exc:
+            validate_rule_v2(self._fields([
+                {"type": "split", "parts": BUSINESS_HALF},
+                {"type": "split", "parts": BUSINESS_HALF},
+            ]), category_ids=set())
+        assert exc.value.field == "actions[1]"
+
+    def test_a_rule_with_a_split_cannot_be_a_hint(self):
+        with pytest.raises(ValueError) as exc:
+            validate_rule_v2(
+                self._fields([{"type": "split", "parts": BUSINESS_HALF}], hint=True),
+                category_ids=set(),
+            )
+        assert exc.value.field == "hint"
+        # The same rule, firm, is fine.
+        assert validate_rule_v2(
+            self._fields([{"type": "split", "parts": BUSINESS_HALF}]), category_ids=set(),
+        )["hint"] is False
+
+    def test_a_stored_split_the_checks_refuse_drops_the_rule_at_compile(self):
+        good = mkv2(id=1, conditions=[("payee", "contains", "phone")],
+                    actions=[{"type": "split", "parts": BUSINESS_HALF}])
+        bad = mkv2(id=2, conditions=[("payee", "contains", "phone")],
+                   actions=[{"type": "split", "parts": [{"rest": True}, {"rest": True}]}])
+        compiled, dropped = compile_rules_v2_reporting([good, bad])
+        assert [c.id for c in compiled] == [1]
+        assert dropped == [2]
+
+    def test_the_split_slot_is_first_fill_wins(self):
+        other = [{"percent": "25", "tags": ["business"]}, {"rest": True}]
+        rules = [phone_rule(id=1, priority=10), phone_rule(id=2, priority=20, parts=other)]
+        cls = classify(mktxn(payee="Example Phone Co"), rules)
+        assert [(part.kind, part.value, part.tags) for part in cls.splits] == [
+            ("percent", Decimal("50"), ("business",)), ("rest", None, ()),
+        ]
+        assert SlotHit(1, "split", BUSINESS_HALF) in cls.hits
+        assert not any(hit.rule_id == 2 and hit.slot == "split" for hit in cls.hits)
+
+    def test_a_hints_split_is_ignored_and_a_later_firm_split_fills_the_slot(self):
+        later = [{"percent": "30", "tags": ["business"]}, {"rest": True}]
+        for hint_rule in (phone_rule(id=1, priority=10, hint=True),
+                          phone_rule(id=1, priority=10, origin="seed")):
+            cls = classify(mktxn(payee="Example Phone Co"), [hint_rule])
+            assert cls.splits == ()
+            # Its other actions still apply.
+            assert cls.category_id == 4
+            assert not any(hit.slot == "split" for hit in cls.hits)
+
+            cls = classify(
+                mktxn(payee="Example Phone Co"),
+                [hint_rule, phone_rule(id=2, priority=20, parts=later)],
+            )
+            assert cls.splits[0].value == Decimal("30")
+            assert SlotHit(2, "split", later) in cls.hits
+
+    def test_a_skip_everywhere_clears_a_split(self):
+        rules = [
+            phone_rule(id=1, priority=10),
+            c2(id=2, priority=20, conditions=[("payee", "contains", "phone")],
+               actions=[{"type": "skip", "ledger": ""}]),
+        ]
+        cls = classify(mktxn(payee="Example Phone Co"), rules)
+        assert cls.skip is True and cls.splits == ()
+
+
+class TestRuleTestReportSplits:
+    def _report(self, rules, *, amount="-80.00", **kw):
+        from istota.money.core.rules import rule_test_report, rule_test_transaction
+
+        txn = rule_test_transaction({"payee": "Example Phone Co", "amount": amount})
+        return rule_test_report(
+            txn, rules, categories=split_categories(), ledger="household", dropped=[],
+            routes=SPLIT_ROUTES, ledgers=SPLIT_LEDGERS, **kw,
+        )
+
+    def test_each_ledger_shows_its_share_of_the_amount(self):
+        report = self._report([phone_rule()])
+        assert report["classification"]["splits"] == BUSINESS_HALF
+        shares = report["shares"]
+        assert shares["amount"] == "-80.00"
+        assert shares["amount_assumed"] is False
+        assert shares["split_unfit"] is False
+        by_ledger = {entry["ledger"]: entry for entry in shares["ledgers"]}
+        assert by_ledger["household"]["postings"] == [
+            {"account": "Expenses:Utilities:Phone", "amount": "80.00"},
+        ]
+        assert by_ledger["household"]["amount"] == "80.00"
+        assert by_ledger["studio"]["postings"] == [{"account": "Expenses:Phone", "amount": "40.00"}]
+        assert by_ledger["studio"]["amount"] == "40.00"
+        # The contra is the import's unless a rule booked one, as `booking` says.
+        assert by_ledger["studio"]["contra"] is None
+        assert by_ledger["studio"]["contra_source"] == "import_default"
+
+    def test_a_test_with_no_amount_is_figured_on_a_made_up_one(self):
+        report = self._report([phone_rule()], amount="0")
+        shares = report["shares"]
+        assert shares["amount_assumed"] is True
+        assert shares["amount"] == "-100.00"
+        by_ledger = {entry["ledger"]: entry for entry in shares["ledgers"]}
+        assert by_ledger["studio"]["amount"] == "50.00"
+
+    def test_a_book_posting_merges_every_part_in_its_ledger_only(self):
+        parts = [
+            {"amount": "20.00", "category_id": 5},
+            {"amount": "10.00", "category_id": 6, "tags": ["business"]},
+            {"rest": True, "tags": ["business"]},
+        ]
+        book = {"type": "book", "ledger": "household", "slot": "posting",
+                "account": "Expenses:Household:Mixed"}
+        report = self._report([phone_rule(parts=parts, extra=[book])])
+        by_ledger = {entry["ledger"]: entry for entry in report["shares"]["ledgers"]}
+        assert by_ledger["household"]["postings"] == [
+            {"account": "Expenses:Household:Mixed", "amount": "80.00"},
+        ]
+        assert by_ledger["studio"]["postings"] == [
+            {"account": "Expenses:Home:Supplies", "amount": "10.00"},
+            {"account": "Expenses:Phone", "amount": "50.00"},
+        ]
+        assert by_ledger["studio"]["amount"] == "60.00"
+
+    def test_a_split_that_does_not_fit_says_so_and_shows_no_ledger(self):
+        parts = [{"amount": "90.00", "tags": ["business"]}, {"rest": True}]
+        shares = self._report([phone_rule(parts=parts)])["shares"]
+        assert shares["split_unfit"] is True
+        assert shares["ledgers"] == []
+
+    def test_an_unsplit_classification_books_the_whole_where_it_routes(self):
+        rule = c2(conditions=[("payee", "contains", "phone")],
+                  actions=[{"type": "category", "category_id": 4}])
+        shares = self._report([rule])["shares"]
+        assert [entry["ledger"] for entry in shares["ledgers"]] == ["household"]
+        assert shares["ledgers"][0]["postings"] == [
+            {"account": "Expenses:Utilities:Phone", "amount": "80.00"},
+        ]
+
+    def test_the_trace_says_a_hints_split_was_ignored(self):
+        report = self._report([phone_rule(hint=True)])
+        (line,) = report["trace"]
+        assert line["slots"] == [
+            {"slot": "category", "outcome": "applied", "shadowed_by": None},
+            {"slot": "split", "outcome": "ignored", "shadowed_by": None, "reason": "hint"},
+        ]
+        assert line["outcome"] == "partly_applied"
+        assert report["classification"]["splits"] == []
+
+    def test_a_second_split_rule_is_traced_as_shadowed(self):
+        other = [{"percent": "25", "tags": ["business"]}, {"rest": True}]
+        report = self._report([phone_rule(id=1, priority=10), phone_rule(id=2, priority=20, parts=other)])
+        second = report["trace"][1]
+        assert {"slot": "split", "outcome": "shadowed", "shadowed_by": 1} in second["slots"]
+
+    def test_without_routes_there_are_no_shares(self):
+        from istota.money.core.rules import rule_test_report, rule_test_transaction
+
+        txn = rule_test_transaction({"payee": "Example Phone Co", "amount": "-80.00"})
+        report = rule_test_report(
+            txn, [phone_rule()], categories=split_categories(), ledger="household", dropped=[],
+        )
+        assert report["shares"] is None
