@@ -493,28 +493,41 @@ def consume_declared_ask(config: Config, task: db.Task) -> str | None:
 
     ``None`` when the attempt declared no ask. Otherwise the last entry's
     action, or ``""`` when the marker is there but unusable: the file shows the
-    model meant to ask, so it fails toward parking. Never raises; the retry
-    purge is the backstop for a marker that will not unlink.
+    model meant to ask, so it fails toward parking. Only a regular file seen to
+    exist can park, and only once it is removed: one that will not unlink cannot
+    be told from one already consumed, and would park every later attempt, so
+    the task could never be confirmed through. Never raises.
     """
     from .executor import task_deferred_dir
 
     path = task_deferred_dir(config, task) / f"task_{task.id}_confirmation_ask.json"
-    data = None
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        logger.warning("Task %d: approval ask marker could not be checked: %s",
+                       task.id, type(e).__name__)
+        return None
+    if not stat.S_ISREG(mode):
+        logger.warning("Task %d: approval ask marker is not a regular file", task.id)
+        return None
     try:
         data = deferred.read_json(path, missing=deferred.MISSING)
     except (OSError, ValueError, RecursionError, UnicodeDecodeError) as e:
         logger.warning("Task %d: unreadable approval ask marker: %s",
                        task.id, type(e).__name__)
-        return ""
-    finally:
-        if data is not deferred.MISSING:
-            try:
-                deferred.unlink(path)
-            except OSError as e:
-                logger.warning("Task %d: could not remove the approval ask marker: %s",
-                               task.id, type(e).__name__)
+        data = None
+    try:
+        deferred.unlink(path)
+    except OSError as e:
+        logger.warning("Task %d: could not remove the approval ask marker, so it "
+                       "parks nothing: %s", task.id, type(e).__name__)
+        return None
     if data is deferred.MISSING:
         return None
+    if data is None:
+        return ""
     entries = [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
     action = entries[-1].get("action") if entries else None
     if isinstance(action, str) and action.strip():
@@ -543,8 +556,24 @@ def approval_question_candidate(result: str) -> str | None:
     for paragraph in paragraphs[-2:]:
         for question in _question_sentences(paragraph):
             if _CANDIDATE_ACTION_RE.search(question):
-                return "\n\n".join(paragraphs)[-_CONFIRMATION_CLASSIFIER_CHARS:]
+                return _classifier_window(paragraphs, question)
     return None
+
+
+def _classifier_window(paragraphs: list[str], question: str) -> str:
+    """The answer's capped end, with the question that chose it kept in view.
+
+    A question ending the second-to-last paragraph can sit further back than the
+    cap when the last paragraph is long, and the classifier would then judge an
+    answer without the question that made it a candidate.
+    """
+    text = "\n\n".join(paragraphs)
+    tail = text[-_CONFIRMATION_CLASSIFIER_CHARS:]
+    if question in tail:
+        return tail
+    lead = question[:_CONFIRMATION_CLASSIFIER_CHARS // 3]
+    gap = "\n\n[...]\n\n"
+    return lead + gap + text[-(_CONFIRMATION_CLASSIFIER_CHARS - len(lead) - len(gap)):]
 
 
 def _confirmation_classifier_prompt(text: str) -> str:
@@ -4314,6 +4343,7 @@ def _process_one_task(
     # command, and brain paths; stops on exit even if execution raises.
     attempt_trace: str | None = None
     declared_ask: str | None = None
+    ran_model = False
     with _task_heartbeat(config, task_id):
         held_failure = None
         if not task.skill and not task.command:
@@ -4427,10 +4457,7 @@ def _process_one_task(
             success, result, actions_taken, execution_trace = execute_task(
                 task, config, user_resources, dry_run=dry_run, event_writer=event_writer,
             )
-            # Consumed before anything else, failure included: the drain is
-            # skipped on a park, so a marker left to it would re-park the
-            # confirmed re-run, and a failed attempt's would reach its retry.
-            declared_ask = consume_declared_ask(config, task)
+            ran_model = True
             # A confirmed re-run keeps the parked attempt's work ahead of its
             # own, so the turn reads the same reloaded as it did live (ISSUE-592).
             # The park takes the attempt's own trace: merging the merged one
@@ -4479,6 +4506,14 @@ def _process_one_task(
                 _finish_precheck(config, task, outcome)
                 return (task_id, True)
             success, result = False, outcome
+
+    # Consumed here, failure included, and before anything else reads it: the
+    # drain is skipped on a park, so a marker left to it would re-park the
+    # confirmed re-run, and a failed attempt's would reach its retry. After the
+    # supersede guard, because a superseded worker shares the marker's name and
+    # would take the live attempt's ask.
+    if ran_model:
+        declared_ask = consume_declared_ask(config, task)
 
     # Resolve the delivery plan: the single source of truth for where this
     # task's result goes. Replaces the hardcoded output_target fan-out — the

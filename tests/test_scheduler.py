@@ -4731,6 +4731,48 @@ class TestDeclaredAsk:
 
     @patch("istota.scheduler._drain_deferred_ops")
     @patch("istota.scheduler.run_coro", return_value=None)
+    def test_a_marker_that_cannot_be_removed_parks_nothing(self, _rc, _drain, db_path, tmp_path):
+        """A directory under the marker's name survives every unlink; parking on
+        it would park each re-run in turn, so the task could never finish."""
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        def fake_exec(task, config, user_resources, **kw):
+            self._marker(config, task).mkdir(parents=True)
+            return (True, "Done: the list is tidied.", None, None)
+
+        with patch("istota.scheduler.execute_task", side_effect=fake_exec):
+            process_one_task(config)
+
+        task, _ = self._task(db_path, task_id)
+        assert task.status == "completed"
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_a_superseded_worker_leaves_the_live_attempts_marker(
+        self, _rc, _drain, db_path, tmp_path,
+    ):
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+        inner = self._exec(_UNRECOGNISED_ASK)
+
+        def fake_exec(task, config, user_resources, **kw):
+            out = inner(task, config, user_resources, **kw)
+            with db.get_db(config.db_path) as conn:
+                conn.execute(
+                    "UPDATE tasks SET attempt_count = attempt_count + 1 WHERE id = ?",
+                    (task.id,),
+                )
+            return out
+
+        with patch("istota.scheduler.execute_task", side_effect=fake_exec):
+            assert process_one_task(config) == (task_id, False)
+
+        task, _ = self._task(db_path, task_id)
+        assert self._marker(config, task).exists()
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
     def test_a_declared_ask_parks_a_web_task(self, _rc, mock_drain, db_path, tmp_path):
         config = self._make_config(db_path, tmp_path)
         task_id = self._web_task(db_path)
@@ -4935,6 +4977,48 @@ class TestConsumeDeclaredAsk:
         path.write_text(raw)
         assert consume_declared_ask(config, task) == ""
         assert not path.exists()
+
+    def test_a_marker_that_is_not_a_file_declares_nothing(self, tmp_path):
+        from istota.scheduler import consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.mkdir()
+        assert consume_declared_ask(config, task) is None
+        assert consume_declared_ask(config, task) is None
+
+    def test_a_marker_that_will_not_unlink_declares_nothing(self, tmp_path):
+        """It cannot be told apart from one already consumed, so it must not
+        park the next attempt as well."""
+        from istota.scheduler import consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.write_text(json.dumps([{"action": "Delete x"}]))
+        with patch("istota.sandbox.deferred.unlink", side_effect=PermissionError):
+            assert consume_declared_ask(config, task) is None
+
+    def test_a_directory_that_cannot_be_opened_is_no_ask(self, tmp_path):
+        """Only a marker seen to exist fails toward parking; a broken temp
+        directory would otherwise park every task."""
+        from istota.scheduler import consume_declared_ask
+        (tmp_path / "real").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+        config = Config(db_path=tmp_path / "db.sqlite", temp_dir=tmp_path / "link" / "temp")
+        task = db.Task(id=7, status="running", source_type="web", user_id="alice", prompt="x")
+        from istota.executor import task_deferred_dir
+        task_deferred_dir(config, task).mkdir(parents=True)
+        assert consume_declared_ask(config, task) is None
+
+
+class TestCandidateWindow:
+    def test_the_classifier_is_shown_the_question_that_chose_the_answer(self):
+        from istota.scheduler import approval_question_candidate
+        question = "Should I delete the five finished files and keep the plan?"
+        answer = (
+            "Projects/ has six files. Five are finished. " + question
+            + "\n\n" + "The plan has notes about the beds and the shed. " * 60
+        )
+        text = approval_question_candidate(answer)
+        assert text is not None
+        assert question in text
+        assert len(text) <= 1500
 
 
 # ---------------------------------------------------------------------------
