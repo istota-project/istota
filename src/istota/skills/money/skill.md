@@ -122,13 +122,20 @@ istota-skill money import-batch undo BATCH [--yes]
 # Import a Monarch CSV straight into one ledger
 istota-skill money import-csv /path/to/export.csv --account Assets:Bank:Checking [--tag TAG] [--exclude-tag TAG] [--ledger NAME]
 
-# Run periodic money tasks (Monarch sync + invoice scheduler) — invoked by cron, but usable ad hoc
-istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--no-match-invoices] [--tolerance 5]
+# Run periodic money tasks (Monarch sync + exchange rates + invoice scheduler) — invoked by cron, but usable ad hoc
+istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--skip-fx] [--no-match-invoices] [--tolerance 5]
+
+# Exchange rates: fetch what the ledgers need (NBP, else the ECB) into fx-prices.beancount
+istota-skill money fx sync [--backfill-days 10]
+# Stored rates only; --date gives the rate on or before the day and the last one before it
+istota-skill money fx show [--source NBP|ECB] [--currency USD] [--date YYYY-MM-DD]
 ```
+
+A ledger holding a currency other than its operating currency, or with an import account in one, gets `include "fx-prices.beancount"` once the file has a rate, so BQL `convert()` and the tax estimate can convert those postings. Rates are stored as published (NBP: PLN per one unit, with the table number; ECB: units per one euro) and never changed.
 
 All output is JSON with `status: ok|error`.
 
-**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `rename-account`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `review accept/book-into/leave-out/duplicate/reset/classify-again`, `import-batch retry/undo`, `import-accounts add/update`, `transaction-rules apply`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `categories add/update/archive/delete/import-accounts`, `tags add/update/archive/delete`, `monarch-profiles add/update/remove`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test/preview/coverage`, `categories list`, `tags list`, `monarch-profiles list`, `review list/summary/show`, `import-batch list/show`, `import-accounts list`, `classify --dry-run`, `transaction-rules apply` without `--confirm`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
+**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `rename-account`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `review accept/book-into/leave-out/duplicate/reset/classify-again`, `import-batch retry/undo`, `import-accounts add/update`, `transaction-rules apply`, `run-scheduled`, `fx sync`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `categories add/update/archive/delete/import-accounts`, `tags add/update/archive/delete`, `monarch-profiles add/update/remove`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test/preview/coverage`, `categories list`, `tags list`, `monarch-profiles list`, `review list/summary/show`, `import-batch list/show`, `import-accounts list`, `fx show`, `classify --dry-run`, `transaction-rules apply` without `--confirm`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
 
 ## Adding transactions
 

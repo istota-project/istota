@@ -7591,6 +7591,21 @@ def has_invoicing_data(db_path: Path | str) -> bool:
     return False
 
 
+def has_foreign_import_account(db_path: Path | str) -> bool:
+    """True if an enabled import account is set to a currency other than USD.
+
+    Such an account books rows its ledger converts through exchange rates,
+    which the daily money job fetches.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM import_accounts WHERE enabled = 1 "
+            "AND currency NOT IN ('', 'USD') LIMIT 1"
+        ).fetchone()
+    return row is not None
+
+
 def has_tax_data(db_path: Path | str) -> bool:
     """True if tax *collection* tables have any rows.
 

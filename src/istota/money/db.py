@@ -283,6 +283,18 @@ CREATE TABLE IF NOT EXISTS money_import_layouts (
     last_used_at   TEXT,
     use_count      INTEGER NOT NULL DEFAULT 0
 );
+-- Exchange rates as their source published them (`core/fx.py`): NBP as PLN
+-- per one `base`, the ECB as `quote` per one euro. Never updated or deleted.
+CREATE TABLE IF NOT EXISTS money_fx_rates (
+    source     TEXT NOT NULL,
+    base       TEXT NOT NULL,
+    quote      TEXT NOT NULL,
+    rate_date  TEXT NOT NULL,
+    rate       TEXT NOT NULL,
+    ref        TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (source, base, quote, rate_date)
+);
 """
 )
 

@@ -142,6 +142,7 @@ _OPERATIONAL_COMMANDS = {
     "sync-monarch": "Sync transactions from Monarch Money",
     "debug-monarch": "Health-check Monarch credentials",
     "run-scheduled": "Run the periodic sync + invoice scheduler",
+    "fx": "Exchange rates (sync/show)",
     "users": "List users visible to the money CLI",
     "invoice": "Invoice management (generate/list/paid/create/void)",
     "work": "Work-entry tracking (list/add/update/remove)",

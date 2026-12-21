@@ -13,7 +13,8 @@ subprocess env. The skill module's ``setup_env`` and the env-first
 loader resolve ``MONEY_USER`` and the Monarch credential triple.
 
 Only ``run-scheduled`` is auto-seeded; it folds in an opportunistic
-monarch sync (when configured) plus the invoice schedule check. Users
+monarch sync (when configured), the exchange-rate sync and the invoice
+schedule check. Users
 who want narrated/observable monarch syncs add their own prompt-based
 job to CRON.md.
 """
@@ -47,18 +48,22 @@ def jobs_for_user(user_context, user_id: str, framework_db_path=None) -> list[di
 
     Returns dicts with ``name``, ``cron``, ``skill``, ``skill_args``
     (JSON-encoded ``list[str]``). Skips ``run-scheduled`` entirely when
-    neither monarch nor invoicing is configured (nothing periodic to do).
-    Monarch is configured by a legacy profile, or, for a user on the store,
-    by a Monarch session in the framework DB's secrets.
+    neither monarch, invoicing nor a non-USD import account is configured
+    (nothing periodic to do). Monarch is configured by a legacy profile, or,
+    for a user on the store, by a Monarch session in the framework DB's
+    secrets. A non-USD import account needs the daily exchange rates.
     """
     has_periodic_work = bool(
         user_context.monarch_config_path or user_context.invoicing_config_path
     )
     if not has_periodic_work and user_context.db_path:
-        from istota.money.config_store import has_invoicing_data, has_monarch_data
+        from istota.money.config_store import (
+            has_foreign_import_account, has_invoicing_data, has_monarch_data,
+        )
         has_periodic_work = (
             has_monarch_data(user_context.db_path)
             or has_invoicing_data(user_context.db_path)
+            or has_foreign_import_account(user_context.db_path)
             or _store_sync_configured(user_context.db_path, user_id, framework_db_path)
         )
     if not has_periodic_work:

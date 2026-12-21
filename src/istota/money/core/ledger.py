@@ -167,6 +167,41 @@ def open_account_currencies(ledger_path: Path) -> dict[str, frozenset[str]]:
     }
 
 
+def ledger_currencies(ledger_path: Path) -> tuple[str | None, frozenset[str]]:
+    """The ledger's operating currency and every ISO currency a posting holds.
+
+    The operating currency is the first ``operating_currency`` option, None
+    when the ledger sets none. Held currencies are each posting's units
+    currency, the set ``SELECT DISTINCT currency(units(position))`` gives,
+    kept only when it is an ISO 4217 code, so a stock or fund ticker is never
+    one. A ledger that cannot be read holds nothing.
+    """
+    from beancount.core.data import Transaction
+
+    from .bean_guard import load_ledger
+    from .importers.base import is_iso_currency
+
+    entries, _errors, options = load_ledger(ledger_path)
+    operating = list(options.get("operating_currency") or [])
+    held = {
+        posting.units.currency
+        for entry in entries
+        if isinstance(entry, Transaction)
+        for posting in entry.postings
+        if posting.units is not None and isinstance(posting.units.currency, str)
+    }
+    return (
+        operating[0] if operating else None,
+        frozenset(code for code in held if is_iso_currency(code)),
+    )
+
+
+def foreign_currencies(ledger_path: Path) -> frozenset[str]:
+    """The ISO currencies the ledger holds other than its operating currency."""
+    operating, held = ledger_currencies(ledger_path)
+    return held - {operating}
+
+
 # The date the shipped template opens its accounts at (data/main.beancount.tmpl).
 OPEN_DATE = "2000-01-01"
 OPENED_BY_KEY = "opened-by"

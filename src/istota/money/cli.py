@@ -35,6 +35,9 @@ class UserContext:
     # autoclass_lookup). Resolved from istota config at context-build time,
     # so both the web routes and the CLI honour one switch.
     autoclass_lookup: bool = True
+    # `[money] fx_sources`, resolved the same way. Empty on a context not built
+    # by `resolve_for_user`, so a hand-built one fetches no rates.
+    fx_sources: tuple[str, ...] = ()
     # `{mount}/Users/{user_id}`, the one component a no-follow walk to a file
     # under `data_dir` may start from (see `money.invoice_files`). None outside
     # `resolve_for_user`, and the web invoice-file paths then refuse.
@@ -67,6 +70,7 @@ class Context:
         self.users: dict[str, UserContext] = {}
         self.active_user: str | None = None
         self.autoclass_lookup: bool = True
+        self.fx_sources: tuple[str, ...] = ()
         self.user_root: Path | None = None
 
     @property
@@ -90,6 +94,7 @@ class Context:
         self.tax_config_path = uctx.tax_config_path
         self.db_path = uctx.db_path
         self.autoclass_lookup = uctx.autoclass_lookup
+        self.fx_sources = uctx.fx_sources
         self.user_root = uctx.user_root
         if uctx.data_dir is not None:
             from istota.money.work import bind_db_path  # noqa: PLC0415
@@ -1779,21 +1784,148 @@ def _sweep_import_staging(ctx) -> int | None:
         conn.close()
 
 
+def _attach_fx(out: dict, fx_result: dict | None) -> None:
+    """The FX step's answer under ``fx``; a failed one marks the run partial, never failed."""
+    if fx_result is None:
+        return
+    out["fx"] = fx_result
+    if fx_result.get("status") in ("error", "partial_error") and out.get("status") == "ok":
+        out["status"] = "partial_error"
+
+
 def _attach_sweep(out: dict, swept: int | None) -> None:
     if swept:
         out["import_staging_swept"] = swept
 
 
+def _run_fx_sync(ctx: Context, *, backfill_days: int | None = None) -> dict:
+    """Fetch the exchange rates the user's ledgers need and write their prices.
+
+    Never raises: a failure is the answer's ``status: error``, so the daily
+    run still does its invoicing. Fetch errors are in ``errors`` and in one
+    bell row per source per day.
+    """
+    from datetime import date
+
+    from istota.money import config_store
+    from istota.money.core import fx
+
+    if not ctx.fx_sources:
+        return {"status": "skipped", "reason": "[money] fx_sources is empty"}
+    if ctx.db_path is None:
+        return {"status": "error", "error": "No database configured"}
+    today = date.today()
+    conn = None
+    try:
+        import_accounts = config_store.list_import_accounts(ctx.db_path)
+        conn = _require_db(ctx)
+        out = fx.run_sync(
+            conn, ledgers=ctx.ledgers, fx_sources=ctx.fx_sources,
+            import_accounts=import_accounts, today=today,
+            backfill_days=fx.BACKFILL_DAYS if backfill_days is None else backfill_days,
+        )
+    except Exception as exc:  # noqa: BLE001 - the FX step never stops the run
+        logging.getLogger("istota.money.cli").warning("fx sync failed", exc_info=True)
+        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if conn is not None:
+            conn.close()
+    failed_files = any("error" in f for f in out["price_files"])
+    failed_includes = any(i.get("errors") for i in out["includes"])
+    out["status"] = (
+        "partial_error"
+        if out["errors"] or failed_files or failed_includes or out.get("ledger_errors")
+        else "ok"
+    )
+    if out["errors"]:
+        from istota.notifications.resolvers import money_fx
+
+        money_fx.publish(
+            ctx.framework_config, ctx.framework_db_path, ctx.active_user,
+            errors=out["errors"], day=today.isoformat(),
+        )
+    return out
+
+
+@cli.group("fx")
+def fx_group():
+    """Exchange rates from NBP and the ECB, stored as published."""
+
+
+@fx_group.command("sync")
+@click.option("--backfill-days", type=click.IntRange(1, 366), default=None,
+              help="Days back a currency with no stored rate starts from (default 10)")
+@pass_ctx
+def fx_sync(ctx, backfill_days):
+    """Fetch the rates the ledgers need, append them to fx-prices.beancount,
+    and include that file in each ledger that holds a foreign currency."""
+    out = _run_fx_sync(ctx, backfill_days=backfill_days)
+    _output(out)
+
+
+@fx_group.command("show")
+@click.option("--source", type=click.Choice(["NBP", "ECB"], case_sensitive=False),
+              default="NBP", show_default=True)
+@click.option("--currency", help="The foreign currency, e.g. USD (default: every stored one)")
+@click.option("--date", "day", help="YYYY-MM-DD: the rate on or before it, and the one before it")
+@pass_ctx
+def fx_show(ctx, source, currency, day):
+    """Show stored rates. Reads the store only; fetches nothing."""
+    from datetime import date
+
+    from istota.money.core import fx
+    from istota.money.core.importers.base import read_currency
+
+    source = source.upper()
+    codes: list[str] | None = None
+    if currency:
+        code = read_currency(currency)
+        if not code or code == fx.QUOTE_CURRENCY[source]:
+            _output({"status": "error", "error": f"{source} quotes no rate for {currency!r}"})
+            return
+        codes = [code]
+    when = None
+    if day:
+        try:
+            when = date.fromisoformat(day)
+        except ValueError:
+            _output({"status": "error", "error": "--date is YYYY-MM-DD"})
+            return
+    conn = _require_db(ctx)
+    try:
+        if codes is None:
+            column = "base" if source == "NBP" else "quote"
+            codes = sorted({getattr(r, column) for r in fx.stored_rates(conn, source=source)})
+        rates = []
+        for code in codes:
+            base, quote = fx.pair_for(source, code)
+            if when is None:
+                latest = fx.rate_on_or_before(conn, source, base, quote, date.max)
+                rates.append({"currency": code, "latest": latest.as_dict() if latest else None})
+                continue
+            on = fx.rate_on_or_before(conn, source, base, quote, when)
+            before = fx.rate_before(conn, source, base, quote, when, fetch=False)
+            rates.append({
+                "currency": code,
+                "on_or_before": on.as_dict() if on else None,
+                "before": before.as_dict() if before else None,
+            })
+    finally:
+        conn.close()
+    _output({"status": "ok", "source": source, "date": day, "rates": rates})
+
+
 @cli.command("run-scheduled")
 @click.option("--dry-run", is_flag=True, help="Preview without generating files")
 @click.option("--skip-monarch", is_flag=True, help="Skip the monarch sync step")
+@click.option("--skip-fx", is_flag=True, help="Skip the exchange-rate sync step")
 @click.option("--match-invoices/--no-match-invoices", default=True,
               help="Mark an open invoice paid when a synced credit uniquely fits it")
 @click.option("--tolerance", type=float, default=0.0, show_default=True,
               help="Dollar slack allowed between a credit and an invoice total")
 @pass_ctx
-def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
-    """Run periodic money tasks: monarch sync (if configured) + invoice schedule check.
+def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance):
+    """Run periodic money tasks: monarch sync (if configured), exchange rates, invoice schedule check.
 
     It also deletes staged transaction imports older than a day, except on
     ``--dry-run``.
@@ -1804,6 +1936,10 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
     client's invoicing schedule and generates invoices when due. Either
     half is optional — users with only one feature configured get only
     that step.
+
+    The exchange-rate sync runs between them (not on ``--dry-run`` or with
+    ``--skip-fx``), so an invoice issued today finds today's rates. Its
+    failures go in ``fx`` and the bell and never stop the invoicing.
 
     This is the unattended path, so it carries the same auto-matching
     controls as ``sync-monarch``: ``--no-match-invoices`` turns off marking
@@ -1840,6 +1976,8 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
             match_invoices=match_invoices, tolerance=tolerance, deliver_reviews=True,
         )
 
+    fx_result = None if (dry_run or skip_fx) else _run_fx_sync(ctx)
+
     try:
         config, accounting_path, invoice_output_dir = _load_invoicing_config(ctx)
     except click.ClickException:
@@ -1848,6 +1986,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
         if monarch_result is not None:
             out["monarch"] = monarch_result
         _apply_monarch_status(out, monarch_result)
+        _attach_fx(out, fx_result)
         _attach_sweep(out, swept)
         _output(out)
         return
@@ -1955,6 +2094,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
         # The scheduler reads only the top-level status, as for Monarch.
         if notice_errors and out["status"] == "ok":
             out["status"] = "partial_error"
+        _attach_fx(out, fx_result)
         _attach_sweep(out, swept)
         _output(out)
     finally:
