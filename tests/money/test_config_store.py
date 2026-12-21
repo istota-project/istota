@@ -1205,6 +1205,17 @@ class TestCompanyValidation:
             ar_account="Assets:Accounts-Receivable",
         )
 
+    def test_the_vat_account_is_an_account_and_round_trips(self, tmp_path):
+        """ISSUE-1341: the account a VAT invoice's VAT is frozen into at issue."""
+        db_path = tmp_path / "money.db"
+        with pytest.raises(ValueError, match="vat_account"):
+            cs.upsert_company(db_path, "ochotona", vat_account="vat payable")
+        comp, _ = cs.upsert_company(db_path, "ochotona", vat_account="Liabilities:Taxes:VAT")
+        assert comp.vat_account == "Liabilities:Taxes:VAT"
+        assert cs.load_invoicing(db_path).companies["ochotona"].vat_account == (
+            "Liabilities:Taxes:VAT"
+        )
+
     def test_multiline_text_fields_allowed(self, tmp_path):
         """Address and payment instructions are genuinely multi-line."""
         db_path = tmp_path / "money.db"

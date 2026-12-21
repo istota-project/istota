@@ -248,6 +248,8 @@ export interface EntityRow {
   bank_swift: string;
   /** `YYYY-MM-DD`, or `''`. */
   business_start: string;
+  /** Where a VAT invoice's VAT books on payment; `''` is `Liabilities:VAT:Payable`. */
+  vat_account: string;
 }
 
 export interface ServiceRow {

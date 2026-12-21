@@ -56,6 +56,8 @@ class OpenInvoice:
     the only thing that builds these. The matcher treats the value as "the
     invoice cannot have existed before this", which both readings support.
     ``currency`` is the one it was issued in (``invoicing.invoice_currency``).
+    ``charges_vat`` marks a gross total: the credit's entry books all of it to
+    the income account, so such an invoice is never settled automatically.
     """
     number: str
     client: str
@@ -65,6 +67,7 @@ class OpenInvoice:
     ledger: str = ""
     income_account: str = ""
     currency: str = "USD"
+    charges_vat: bool = False
 
 
 @dataclass
@@ -158,6 +161,14 @@ def match_payments_to_invoices(
             matches.append(PaymentMatch(
                 payment=payment, status="no_match",
                 note="no open invoice at this amount",
+            ))
+        elif len(numbers) == 1 and candidates[0].charges_vat:
+            matches.append(PaymentMatch(
+                payment=payment, status="review", candidates=numbers,
+                note=(
+                    f"{numbers[0]} charges VAT, and this credit is booked to income in full: "
+                    "move the VAT to its account in the ledger, then settle it here"
+                ),
             ))
         elif len(numbers) == 1:
             matches.append(PaymentMatch(

@@ -862,6 +862,9 @@ def _generate_invoices(
                 currency=currency,
             )
             invoice.tax = snapshot
+            issued_total, income_lines = issued_amounts(
+                billable_entries, config.services, invoice.total, snapshot, entity,
+            )
 
             summary = {
                 "invoice_number": invoice.number,
@@ -869,7 +872,7 @@ def _generate_invoices(
                 "client": client_config.name,
                 "group": group_name,
                 "items": len(invoice.items),
-                "total": round(invoice.total, 2),
+                "total": issued_total,
                 "terms": invoice.due_date.isoformat() if invoice.due_date else str(invoice.client.terms),
                 "entry_uids": [e.uid for e in billable_entries],
                 "entry_descriptions": [e.description for e in billable_entries],
@@ -894,12 +897,10 @@ def _generate_invoices(
                         create_invoice(
                             conn, number=number_str, client=client_key,
                             entity=entity_key, group_name=group_name,
-                            issue_date=invoice_date, total=round(invoice.total, 2),
+                            issue_date=invoice_date, total=issued_total,
                             entry_uids=[e.uid for e in billable_entries],
                             pdf_path=str(pdf_path),
-                            income_lines=invoice_income_lines(
-                                billable_entries, config.services, invoice.total,
-                            ),
+                            income_lines=income_lines,
                             lines=line_snapshots(billable_entries, config.services),
                             currency=invoice.currency,
                             tax=snapshot,
@@ -928,6 +929,10 @@ def _generate_invoices(
                         issued=results,
                     ) from exc
 
+            if dry_run:
+                vat_due = vat_estimate(config, entity, client_config, billable_entries)
+                if vat_due:
+                    summary["total"] = float(Decimal(str(issued_total)) + vat_due)
             if dry_run and estimates[index] is not None:
                 year, amount = estimates[index]
                 running_key = (entity_key, year)
@@ -1027,6 +1032,40 @@ def tax_snapshot_for(
             currency=currency, conn=conn, line_overrides=line_overrides,
             exempt_pending=exempt_pending,
         )
+
+
+def vat_estimate(
+    config: InvoicingConfig,
+    entity: CompanyConfig,
+    client: ClientConfig,
+    entries: list[WorkEntry],
+) -> Decimal:
+    """The VAT a previewed invoice would charge, so the dry run shows the gross.
+
+    The snapshot's rule over the lines as they bill, with no rate fetched,
+    since the VAT is in the invoice's currency. Zero for an entity without a
+    jurisdiction or not registered for VAT, and for an invoice the snapshot
+    would refuse.
+    """
+    if entity.jurisdiction != "PL" or entity.vat_status != "registered":
+        return Decimal("0")
+    lines: list[tuple[str, Decimal]] = []
+    for entry in entries:
+        if entry.service == "_manual":
+            service = None
+            amount = manual_line_item(entry).amount
+        else:
+            service = config.services.get(entry.service)
+            if service is None:
+                continue
+            amount = entry_line_item(entry, service).amount
+        try:
+            treatment = vat.determine_treatment(entity, client, service)
+        except vat.InvoiceTaxError:
+            return Decimal("0")
+        net = Decimal(str(round(amount, 6))).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        lines.append((treatment.rate_code, net))
+    return vat.charged_vat(lines)
 
 
 def exempt_estimate(
@@ -1880,6 +1919,30 @@ def invoice_income_lines(
     return {account: amount for account, amount in lines.items() if amount}
 
 
+def issued_amounts(
+    entries: list[WorkEntry],
+    services: dict[str, ServiceConfig],
+    net_total: float,
+    snapshot: dict,
+    entity: CompanyConfig,
+) -> tuple[float, dict[str, float]]:
+    """The total an invoice is stored with, and the split a payment books.
+
+    Without VAT charged it is the net total split by income account. With VAT
+    it is the snapshot's ``gross_total``, split into the net income lines and
+    one line for the VAT on the entity's ``vat_account``
+    (``vat.DEFAULT_VAT_ACCOUNT`` when empty), so ``invoice paid`` books
+    income net and the VAT payable without knowing about VAT.
+    """
+    vat_total = Decimal(snapshot.get("vat_total") or "0") if snapshot else Decimal("0")
+    if not vat_total:
+        return round(net_total, 2), invoice_income_lines(entries, services, net_total)
+    lines = invoice_income_lines(entries, services, float(Decimal(snapshot["net_total"])))
+    account = entity.vat_account or vat.DEFAULT_VAT_ACCOUNT
+    lines[account] = round(lines.get(account, 0) + float(vat_total), 2)
+    return float(Decimal(snapshot["gross_total"])), lines
+
+
 def find_invoice_pdf(invoice_output_dir: Path, invoice_number: str) -> Path | None:
     """Locate the generated PDF for an invoice by its name. Returns the path or None.
 
@@ -2255,6 +2318,9 @@ def _issue_manual_invoice(
         client=client_config, company=resolved_entity,
         items=items, total=total, group_name="", currency=currency, tax=tax,
     )
+    total, income_lines = issued_amounts(
+        inv_entries, config.services, total, tax, resolved_entity,
+    )
 
     html_text = generate_invoice_html(
         inv, logo_path=_resolve_logo(accounting_path, resolved_entity.logo, user_root),
@@ -2277,7 +2343,7 @@ def _issue_manual_invoice(
                 group_name="", issue_date=invoice_date, total=round(total, 2),
                 entry_uids=[e.uid for e in inv_entries], pdf_path=str(pdf_path),
                 manual=True,
-                income_lines=invoice_income_lines(inv_entries, config.services, total),
+                income_lines=income_lines,
                 lines=line_snapshots(inv_entries, config.services),
                 currency=inv.currency,
                 tax=tax,
