@@ -2115,7 +2115,7 @@ class TestIngestRows:
             "payee": "Example Client", "account": HOUSEHOLD_CONTRA,
             "income_account": next(p.account for p in entry.postings
                                    if p.account != HOUSEHOLD_CONTRA),
-            "ledger_txn_id": entry.meta["id"], "source_id": "m-1",
+            "ledger_txn_id": entry.meta["id"], "source_id": "m-1", "currency": "USD",
         }
         assert "appended_entries" not in result.booking.as_dict()
         counts = json.loads(batches(db_path)[0]["counts_json"])
@@ -4563,6 +4563,14 @@ class TestCurrency:
         }
         assert {p.units.currency for p in entry.postings} == {"PLN"}
         check_clean(db_path, "household")
+
+    def test_the_matcher_input_carries_the_row_currency(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, in_currency(monarch_rows(
+            monarch_payload("m-1", amount=250.0, merchant="Example Client", category="Paychecks"),
+        ), "PLN"))
+        (appended,) = result.booking.appended_entries
+        assert (appended["amount"], appended["currency"]) == (250.0, "PLN")
 
     def test_a_usd_row_stores_usd(self, db_path):
         map_monarch(db_path)

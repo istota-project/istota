@@ -172,6 +172,7 @@ def _json(export: WorkExport) -> dict:
                 "issue_date": inv.issue_date.isoformat(),
                 "total": inv.total,
                 "income_lines": inv.income_lines,
+                "currency": inv.currency,
                 "status": inv.status,
                 "paid_date": inv.paid_date.isoformat() if inv.paid_date else None,
                 "voided_at": inv.voided_at,

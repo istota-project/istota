@@ -305,3 +305,31 @@ def test_identical_accounts_and_amounts_in_two_ledgers_match_independently():
     matches = match_payments_to_invoices(payments, invoices)
     assert [m.status for m in matches] == ["matched", "matched"]
     assert [m.invoice_number for m in matches] == ["INV-0", "INV-1"]
+
+
+class TestCurrency:
+    """A credit in another currency is never a candidate: matching compares
+    amounts in the invoice's own currency, never across currencies."""
+
+    def test_a_credit_in_another_currency_is_not_a_candidate(self):
+        payment = _payment(1200)
+        payment.currency = "EUR"
+        matches = match_payments_to_invoices([payment], [_invoice("INV-000001", 1200)])
+        assert (matches[0].status, matches[0].candidates) == ("no_match", [])
+
+    def test_nor_is_it_a_review_against_a_later_invoice(self):
+        payment = _payment(1200, day=1)
+        payment.currency = "EUR"
+        matches = match_payments_to_invoices([payment], [_invoice("INV-000001", 1200, day=15)])
+        assert matches[0].status == "no_match"
+
+    def test_equal_totals_in_two_currencies_match_by_currency(self):
+        usd, eur = _payment(1200), _payment(1200)
+        eur.currency = "EUR"
+        euro_invoice = _invoice("INV-000002", 1200)
+        euro_invoice.currency = "EUR"
+        matches = match_payments_to_invoices(
+            [usd, eur], [_invoice("INV-000001", 1200), euro_invoice],
+        )
+        assert [m.status for m in matches] == ["matched", "matched"]
+        assert [m.invoice_number for m in matches] == ["INV-000001", "INV-000002"]

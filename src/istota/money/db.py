@@ -137,7 +137,10 @@ CREATE TABLE IF NOT EXISTS invoices (
     manual INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     -- {income account: amount} at issue, summing to total; payment posts this.
-    income_lines TEXT NOT NULL DEFAULT '{}'
+    income_lines TEXT NOT NULL DEFAULT '{}',
+    -- The currency at issue. Empty only on a row issued before it was
+    -- stored, which falls back to the entity currency as configured now.
+    currency TEXT NOT NULL DEFAULT ''
 );
 
 -- An entry is invoiced while it has an active line. The partial unique index
@@ -333,7 +336,10 @@ def init_db(db_path: Path | str) -> None:
             commit=True,
         )
         sqlite_util.add_columns(
-            conn, "invoices", {"income_lines": "TEXT NOT NULL DEFAULT '{}'"}, commit=True,
+            conn, "invoices",
+            {"income_lines": "TEXT NOT NULL DEFAULT '{}'",
+             "currency": "TEXT NOT NULL DEFAULT ''"},
+            commit=True,
         )
         sqlite_util.add_columns(conn, "invoice_lines", {"line": "TEXT"}, commit=True)
         _migrate_store_source_columns(conn)

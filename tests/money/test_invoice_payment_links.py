@@ -261,3 +261,34 @@ def test_a_link_that_stamps_nothing_puts_the_credit_back(world):
     assert _matches(ctx) == []
     call("invoice", "match", "INV-000001", ident)
     assert _paid_date(ctx, "INV-000001") == date.today()
+
+
+def _hand_credit(ctx, ident, amount, currency):
+    """A credit typed into the ledger by hand, in any currency."""
+    ledger = ctx.data_dir / "main.beancount"
+    ledger.write_text(ledger.read_text() + (
+        f'\n{date.today().isoformat()} * "Acme Corp" "Transfer"\n'
+        f'  id: "{ident}"\n'
+        f"  Assets:Bank:Checking  {amount:.2f} {currency}\n"
+        f"  Income:Consulting  -{amount:.2f} {currency}\n"
+    ))
+
+
+@pytest.mark.parametrize("currency, matched", [("USD", True), ("EUR", False)])
+def test_a_credit_in_another_currency_never_pays_an_invoice(world, currency, matched):
+    ctx, helper, call, create, sync = world
+    _hand_credit(ctx, "hand-credit", 1200, currency)
+
+    out = create()
+
+    assert ("invoice_matching" in out) is matched
+    assert (_paid_date(ctx, "INV-000001") is not None) is matched
+    if matched:
+        return
+    assert _matches(ctx) == []
+    assert call("invoice", "match", "INV-000001")["candidates"] == []
+    error = call("invoice", "match", "INV-000001", "hand-credit", ok=False)["error"]
+    assert error == "The credit is in EUR and INV-000001 is in USD"
+    web = _client(ctx)
+    answer = web.get("/money/transactions/hand-credit/invoice-candidates").json()
+    assert answer["invoices"] == []

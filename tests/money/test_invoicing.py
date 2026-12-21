@@ -342,6 +342,55 @@ class TestInvoiceCurrency:
         assert "$" not in html
         assert "£1,200.00" in html
 
+    def test_a_generated_invoice_stores_its_currency(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, get_invoice
+
+        config_file, config, _rendered = self._setup(
+            tmp_path, monkeypatch, {"default": "", "entity": 'currency = "EUR"'},
+        )
+        add_work_entry(tmp_path, "2026-03-10", "acme", "dev", qty=8)
+        generate_invoices_for_period(
+            config=config, config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path,
+        )
+        assert get_invoice(tmp_path, "INV-000001").currency == "EUR"
+
+    def test_a_manual_invoice_stores_its_currency(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = self._setup(
+            tmp_path, monkeypatch, {"default": 'currency = "GBP"', "entity": ""},
+        )
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="acme",
+            lines=[{"description": "Retainer", "amount": 1200}],
+            config_path=config_file,
+        )
+        assert get_invoice(tmp_path, "INV-000001").currency == "GBP"
+
+    def test_the_stored_currency_wins_over_the_entity(self):
+        from istota.money.core.invoicing import invoice_currency
+
+        config = InvoicingConfig(
+            accounting_path="", invoice_output="", next_invoice_number=1,
+            company=CompanyConfig(name="Co", currency="USD"), clients={}, services={},
+        )
+        assert invoice_currency("EUR", config.company, config) == "EUR"
+
+    def test_an_invoice_from_before_the_column_takes_the_entity_currency(self):
+        from istota.money.core.invoicing import invoice_currency
+
+        config = InvoicingConfig(
+            accounting_path="", invoice_output="", next_invoice_number=1,
+            company=CompanyConfig(name="Co"), clients={}, services={}, currency="CHF",
+        )
+        assert invoice_currency("", config.company, config) == "CHF"
+        config.company.currency = "EUR"
+        assert invoice_currency("", config.company, config) == "EUR"
+
     def _invoice(self, currency):
         client = ClientConfig(key="acme", name="Acme GmbH", terms=30)
         company = CompanyConfig(name="Alice Consulting")
@@ -605,12 +654,25 @@ class TestClientKeyResolution:
                           invoice="INV-000001", invoice_date=date(2026, 11, 30))
         # A row stored with no entity resolves through the entry's client.
         invoice = open_invoice(self._config("acme"), "INV-000001", [entry], total=100.0,
-                               entity="")
+                               entity="", currency="")
         assert invoice.bank_account == "Assets:LLC:Bank"
         # A stored entity wins over the client's (ISSUE-1056).
         invoice = open_invoice(self._config("acme"), "INV-000001", [entry], total=100.0,
-                               entity="personal")
+                               entity="personal", currency="")
         assert invoice.bank_account != "Assets:LLC:Bank"
+
+    def test_payment_matching_takes_the_currency_the_invoice_was_issued_in(self):
+        from istota.money.invoice_review import open_invoice
+
+        config = self._config("acme")
+        config.companies["llc"].currency = "EUR"
+        entry = WorkEntry(date=date(2026, 11, 3), client="acme", service="dev", qty=1,
+                          invoice="INV-000001", invoice_date=date(2026, 11, 30))
+        stored = open_invoice(config, "INV-000001", [entry], total=100.0, entity="llc",
+                              currency="CHF")
+        legacy = open_invoice(config, "INV-000001", [entry], total=100.0, entity="llc",
+                              currency="")
+        assert (stored.currency, legacy.currency) == ("CHF", "EUR")
 
     def test_the_work_list_does_not_call_the_client_unknown(self):
         from istota.money.routes import _work_row

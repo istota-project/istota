@@ -206,7 +206,9 @@ class InvoiceRecord:
     ``income_lines`` is that total split by income account at issue, which a
     payment posts. ``entry_uids`` lists every entry the invoice covered,
     voided lines included. ``issued_lines`` is each entry's line as issued, by
-    uid; an invoice issued before line snapshots has none.
+    uid; an invoice issued before line snapshots has none. ``currency`` is
+    the currency it was issued in, ``''`` on a row from before that was
+    stored (``invoicing.invoice_currency`` resolves it).
     """
     number: str
     client: str
@@ -226,6 +228,7 @@ class InvoiceRecord:
     entry_uids: list[str] = field(default_factory=list)
     income_lines: dict[str, float] = field(default_factory=dict)
     issued_lines: dict[str, dict] = field(default_factory=dict)
+    currency: str = ""
 
 
 @dataclass

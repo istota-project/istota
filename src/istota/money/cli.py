@@ -1061,6 +1061,8 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
                 account=row.get("account", ""), ledger=sync_result.get("ledger", ""),
                 income_account=row.get("income_account", ""),
                 monarch_id=row.get("monarch_id", ""), profile=sync_result.get("name", ""),
+                # The legacy profile sync books USD only and names no currency.
+                currency=row.get("currency") or "USD",
             ))
 
     run = match_payments(
@@ -1317,8 +1319,8 @@ def invoice_list(ctx, client, show_all, active):
 def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
     """Record payment for an invoice."""
     from istota.money.core.invoicing import (
-        client_config_for, create_income_posting, invoice_income_lines,
-        resolve_bank_account, resolve_currency, resolve_invoice_entity,
+        client_config_for, create_income_posting, invoice_currency, invoice_income_lines,
+        resolve_bank_account, resolve_invoice_entity,
     )
     from istota.money.core.transactions import append_to_ledger_checked
     from istota.money.work import (
@@ -1366,7 +1368,7 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
         )})
         return
     bank_account = bank or resolve_bank_account(entity, config)
-    currency = resolve_currency(entity, config)
+    currency = invoice_currency(record.currency if record is not None else "", entity, config)
     income_lines = dict(record.income_lines) if record is not None else {}
     if not income_lines and record is not None:
         income_lines = invoice_income_lines(entries, config.services, record.total)

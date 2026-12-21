@@ -112,6 +112,20 @@ class TestJson:
         assert january["invoice"] == "INV-000004"
         assert january["qty"] == 3.5
 
+    def test_carries_the_currency_an_invoice_was_issued_in(self, data_dir):
+        from istota.money.work import create_invoice, write_transaction
+
+        add_work_entry(data_dir, "2026-03-01", "acme", "dev", qty=1)
+        uid = load_work_entries(data_dir)[0].uid
+        with write_transaction(data_dir) as conn:
+            create_invoice(
+                conn, number="INV-000001", client="acme", entity="", group_name="",
+                issue_date="2026-03-31", total=100, entry_uids=[uid], pdf_path="",
+                currency="PLN",
+            )
+        doc = json.loads(work_export.render(work_export.collect(data_dir), "json"))
+        assert doc["invoices"][0]["currency"] == "PLN"
+
     def test_a_voided_record_with_no_entries_is_kept_by_its_issue_year(self, data_dir):
         add_work_entry(data_dir, "2025-12-20", "acme", "dev", qty=2)
         add_work_entry(data_dir, "2026-01-05", "acme", "dev", qty=3)

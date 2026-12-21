@@ -2022,6 +2022,7 @@ class _Entry:
     postings: list[tuple[str, Decimal]] = field(default_factory=list)
     # Whether the row is split, which is what records `postings_json`.
     split: bool = False
+    currency: str = "USD"
 
 
 @dataclass
@@ -2169,6 +2170,7 @@ def _build_entry(
         row["id"], _import_ref(row), entry_id, text, _main_posting(postings), contra,
         txn_date=txn.date.isoformat(), amount=amount, payee=payee,
         source_id=row["source_id"] or "", postings=postings, split=bool(cls.splits),
+        currency=txn.currency,
     )
 
 
@@ -2385,7 +2387,7 @@ def _record_outcome(
                 "ledger": ledger, "date": entry.txn_date, "amount": float(entry.amount),
                 "payee": entry.payee, "account": entry.contra,
                 "income_account": entry.posting, "ledger_txn_id": entry_id,
-                "source_id": entry.source_id,
+                "source_id": entry.source_id, "currency": entry.currency,
             })
         elif entry.ref in adopted:
             entry_id = adopted[entry.ref]

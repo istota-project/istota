@@ -311,6 +311,12 @@ def resolve_currency(entity: CompanyConfig, config: InvoicingConfig) -> str:
     return config.currency
 
 
+def invoice_currency(stored: str, entity: CompanyConfig, config: InvoicingConfig) -> str:
+    """The currency an issued invoice bills in: ``invoices.currency``, or for a
+    row issued before that was stored, the entity's currency as it is now."""
+    return stored or resolve_currency(entity, config)
+
+
 # =============================================================================
 # Line items and grouping
 # =============================================================================
@@ -776,6 +782,7 @@ def _generate_invoices(
                                 billable_entries, config.services, invoice.total,
                             ),
                             lines=line_snapshots(billable_entries, config.services),
+                            currency=invoice.currency,
                         )
                         if record_schedule and client_config.schedule == "monthly":
                             set_invoice_schedule_generation(conn, client_key)
@@ -1689,6 +1696,7 @@ def _issue_manual_invoice(
                 manual=True,
                 income_lines=invoice_income_lines(inv_entries, config.services, total),
                 lines=line_snapshots(inv_entries, config.services),
+                currency=inv.currency,
             )
     except Exception as exc:
         # Never leave a PDF behind for an invoice that was not recorded, and

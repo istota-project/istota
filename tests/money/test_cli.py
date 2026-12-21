@@ -803,6 +803,52 @@ class TestInvoicePaidPostsTheIssuedAmounts:
         assert "Income:Dev  -300.00 USD" in text
         assert "Income:Services  -300.00 USD" in text
 
+    def _seed_currency(self, invoicing_ctx, line):
+        _seed_invoicing(
+            invoicing_ctx.db_path,
+            'accounting_path = "."\ninvoice_output = "invoices"\n\n'
+            f'[company]\nname = "Test Co"\n{line}\n\n'
+            '[clients.acme]\nname = "Acme Corp"\nterms = 30\n\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 150.0\ntype = "hours"\n'
+            'income_account = "Income:Dev"\n',
+        )
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_currency_change_after_issue_changes_nothing(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        ledger = self._ledger(invoicing_ctx)
+        self._seed_currency(invoicing_ctx, 'currency = "EUR"')
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=invoicing_ctx)
+        self._seed_currency(invoicing_ctx, 'currency = "USD"')
+
+        out = self._pay(runner, tmp_path, invoicing_ctx)
+
+        assert out["status"] == "ok", out
+        text = ledger.read_text()
+        assert "Assets:Bank:Checking  1200.00 EUR" in text
+        assert "Income:Dev  -1200.00 EUR" in text
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_an_invoice_from_before_the_column_books_the_entity_currency(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        from istota.money.db import get_db
+
+        ledger = self._ledger(invoicing_ctx)
+        self._seed_currency(invoicing_ctx, 'currency = "EUR"')
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=invoicing_ctx)
+        with get_db(invoicing_ctx.db_path) as conn:
+            conn.execute("UPDATE invoices SET currency = ''")
+        self._seed_currency(invoicing_ctx, 'currency = "CHF"')
+
+        out = self._pay(runner, tmp_path, invoicing_ctx)
+
+        assert out["status"] == "ok", out
+        assert "Assets:Bank:Checking  1200.00 CHF" in ledger.read_text()
+
 
 class TestInvoicePaidRollsBackAFailedCheck:
     """A payment whose ledger fails bean-check is not booked (ISSUE-1025)."""
@@ -1289,7 +1335,8 @@ class TestInvoicePaidBooksToTheIssuedEntity:
         self, mock_pdf, runner, tmp_path,
     ):
         obj, ledger = self._issue_then_move_the_client(runner, tmp_path)
-        _set_invoice(tmp_path, entity="")
+        # The migration stores neither the entity nor the currency.
+        _set_invoice(tmp_path, entity="", currency="")
         self._pay(runner, tmp_path, obj)
         assert "Assets:EU:Bank  1200.00 EUR" in ledger.read_text()
 

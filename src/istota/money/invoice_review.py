@@ -19,7 +19,9 @@ from datetime import date, timedelta
 
 from istota.money import db, work
 from istota.money.core.invoice_matching import OpenInvoice
-from istota.money.core.invoicing import resolve_bank_account, resolve_invoice_entity
+from istota.money.core.invoicing import (
+    invoice_currency, resolve_bank_account, resolve_invoice_entity,
+)
 
 
 def validate_payment_detection(company, ledgers, *, previous=None, strict=True):
@@ -97,13 +99,14 @@ def turns_detection_on(company, previous) -> bool:
     )
 
 
-def open_invoice(config, number, entries, *, total, entity, automatic=False, ledgers=(),
-                 detection_cache=None, skipped=None):
+def open_invoice(config, number, entries, *, total, entity, currency, automatic=False,
+                 ledgers=(), detection_cache=None, skipped=None):
     """Build a matchable invoice from a live work snapshot.
 
-    ``total`` and ``entity`` are the invoice's stored total and entity, what it
-    billed and who it was issued by; the entries only decide whether it is
-    still open and eligible. An empty stored entity resolves from the first
+    ``total``, ``entity`` and ``currency`` are the invoice's stored total,
+    entity and currency, what it billed, who it was issued by and in what
+    (``''`` on a row from before the currency was stored, which takes the
+    entity's); the entries only decide whether it is still open and eligible. An empty stored entity resolves from the first
     entry (ISSUE-1056). A ``_manual`` line is billable (ISSUE-1221); a line
     whose service has left the config is not, and keeps the invoice out.
 
@@ -152,6 +155,7 @@ def open_invoice(config, number, entries, *, total, entity, automatic=False, led
         total=total,
         bank_account=resolve_bank_account(entity, config),
         ledger=ledger, income_account=entity.payment_detection_income_account,
+        currency=invoice_currency(currency, entity, config),
     )
 
 
@@ -163,7 +167,8 @@ def open_invoices(config, data_dir, *, automatic=False, ledgers=(), detection_ca
     for record in work.list_invoices(data_dir, include_voided=False):
         invoice = open_invoice(
             config, record.number, work.get_entries_for_invoice(data_dir, record.number),
-            total=record.total, entity=record.entity, automatic=automatic, ledgers=ledgers,
+            total=record.total, entity=record.entity, currency=record.currency,
+            automatic=automatic, ledgers=ledgers,
             detection_cache=detection_cache, skipped=skipped,
         )
         if invoice is not None:
@@ -201,11 +206,13 @@ def settle_payment_review(db_path, data_dir, config, ledger_txn_id, invoice_numb
             raise ValueError("Invoice is no longer wholly unpaid and eligible; review remains open")
         stored_total = record.total
         stored_entity = record.entity
+        stored_currency = record.currency
 
         if not row["invoice_number"]:
             live = open_invoice(config, invoice_number,
                                 work.get_entries_for_invoice(data_dir, invoice_number, conn=conn),
-                                total=stored_total, entity=stored_entity)
+                                total=stored_total, entity=stored_entity,
+                                currency=stored_currency)
             if live is None or not row["account"] or live.bank_account != row["account"]:
                 raise ValueError("Invoice is no longer wholly unpaid and eligible; review remains open")
             if not db.claim_review(conn, ledger_txn_id, invoice_number):
@@ -226,12 +233,13 @@ def settle_payment_review(db_path, data_dir, config, ledger_txn_id, invoice_numb
             if entries and all(e.paid_date == paid_date for e in entries):
                 live = open_invoice(config, invoice_number,
                                     [replace(e, paid_date=None) for e in entries],
-                                    total=stored_total, entity=stored_entity)
+                                    total=stored_total, entity=stored_entity,
+                                    currency=stored_currency)
                 if live is not None and row["account"] and live.bank_account == row["account"]:
                     already_paid = len(entries)
                 return False
             live = open_invoice(config, invoice_number, entries, total=stored_total,
-                                entity=stored_entity)
+                                entity=stored_entity, currency=stored_currency)
             return live is not None and bool(row["account"]) and live.bank_account == row["account"]
 
         count = work.mark_paid(
@@ -273,6 +281,7 @@ class Credit:
     income_account: str = ""
     monarch_id: str = ""
     profile: str = ""
+    currency: str = "USD"
 
     def summary(self) -> dict:
         return {"ledger_txn_id": self.ledger_txn_id, "date": self.date.isoformat(),
@@ -315,6 +324,7 @@ def ledger_credits(ledger_path, ledger_name, accounts) -> list[Credit]:
             payee=entry.payee or entry.narration or "", account=deposits[0].account,
             ledger=ledger_name, income_account=income[0],
             monarch_id=monarch_id if isinstance(monarch_id, str) else "",
+            currency=deposits[0].units.currency,
         ))
     return credits
 
@@ -337,7 +347,8 @@ def _claimed_by_hand(config, data_dir, credits, settled_numbers) -> dict[str, st
     ``invoice paid`` and Mark paid record no match row, so the credit that paid
     such an invoice looks unmatched, and a fixed monthly amount would then
     settle the next month's invoice. Each hand-paid invoice, oldest paid date
-    first, claims one credit to its bank account for its total, dated between
+    first, claims one credit to its bank account for its total in its own
+    currency, dated between
     its issue date and a week after its paid date: the latest on or before the
     paid date, else the earliest after. Mark paid stamps today by default, so
     the dates rarely agree exactly. Returns ``{ledger_txn_id: invoice_number}``.
@@ -346,9 +357,9 @@ def _claimed_by_hand(config, data_dir, credits, settled_numbers) -> dict[str, st
 
     if not credits:
         return {}
-    pool: dict[tuple[str, int], list[Credit]] = {}
+    pool: dict[tuple[str, str, int], list[Credit]] = {}
     for credit in credits:
-        pool.setdefault((credit.account, _cents(credit.amount)), []).append(credit)
+        pool.setdefault((credit.account, credit.currency, _cents(credit.amount)), []).append(credit)
     earliest = min(credit.date for credit in credits)
     hand_paid = []
     for record in work.list_invoices(data_dir, include_voided=False):
@@ -361,10 +372,12 @@ def _claimed_by_hand(config, data_dir, credits, settled_numbers) -> dict[str, st
         if entity is None:
             continue
         hand_paid.append((record.paid_date, record.number, record.issue_date,
-                          resolve_bank_account(entity, config), _cents(record.total)))
+                          resolve_bank_account(entity, config),
+                          invoice_currency(record.currency, entity, config),
+                          _cents(record.total)))
     claimed: dict[str, str] = {}
-    for paid_date, number, issued, bank, cents in sorted(hand_paid):
-        fits = [credit for credit in pool.get((bank, cents), [])
+    for paid_date, number, issued, bank, currency, cents in sorted(hand_paid):
+        fits = [credit for credit in pool.get((bank, currency, cents), [])
                 if credit.ledger_txn_id not in claimed
                 and (issued is None or credit.date >= issued)
                 and credit.date <= paid_date + HAND_PAID_GRACE]
@@ -439,13 +452,14 @@ def match_payments(config, data_dir, db_path, ledgers, *, tolerance=0.0, importe
     payments = [Payment(
         date=credit.date, amount=credit.amount, payee=credit.payee, account=credit.account,
         ledger=credit.ledger, income_account=credit.income_account,
-        backfill=credit.ledger_txn_id not in imported_ids,
+        backfill=credit.ledger_txn_id not in imported_ids, currency=credit.currency,
     ) for credit in credits]
     matches = match_payments_to_invoices(payments, invoices, tolerance)
     original = {invoice.number: invoice for invoice in invoices}
-    # An invoice row's entity is written once, at issue, and never changes.
-    issued_under = {record.number: record.entity
-                    for record in work.list_invoices(data_dir, include_voided=False)}
+    # An invoice row's entity and currency are written once, at issue, and
+    # never change.
+    issued = {record.number: record
+              for record in work.list_invoices(data_dir, include_voided=False)}
     for credit, match in zip(credits, matches):
         run.verdicts.append((credit, match))
         if match.status == "no_match":
@@ -467,7 +481,9 @@ def match_payments(config, data_dir, db_path, ledgers, *, tolerance=0.0, importe
                         data_dir, number, match.payment.date,
                         validate=lambda entries: open_invoice(
                             config, number, entries, total=original[number].total,
-                            entity=issued_under.get(number, ""), automatic=True,
+                            entity=issued[number].entity if number in issued else "",
+                            currency=issued[number].currency if number in issued else "",
+                            automatic=True,
                             ledgers=ledgers, detection_cache=detection_cache,
                         ) == original[number],
                         conn=conn,
@@ -559,7 +575,7 @@ def _open_for_link(config, data_dir, invoice_number):
         raise LookupError(f"Invoice {invoice_number} not found")
     entries = work.get_entries_for_invoice(data_dir, invoice_number)
     invoice = open_invoice(config, invoice_number, entries, total=record.total,
-                           entity=record.entity)
+                           entity=record.entity, currency=record.currency)
     if record.status != "open" or invoice is None:
         raise ValueError(f"Invoice {invoice_number} is not open, so no payment can be linked to it")
     if not invoice.bank_account:
@@ -576,8 +592,8 @@ def payment_candidates(config, data_dir, db_path, ledgers, invoice_number, *, to
                        limit=50) -> dict:
     """Credits that could pay an open invoice, nearest its total first.
 
-    Credits that paid nothing, into the entity's bank account, on or after
-    the issue date. ``fits`` says whether the amount is within ``tolerance``
+    Credits that paid nothing, into the entity's bank account in the
+    invoice's currency, on or after the issue date. ``fits`` says whether the amount is within ``tolerance``
     of the total; a manual link refuses one that is not.
     """
     from istota.money.core.invoice_matching import _cents
@@ -587,7 +603,7 @@ def payment_candidates(config, data_dir, db_path, ledgers, invoice_number, *, to
     rows = _match_rows_by_credit(db_path)
     slack = _cents(tolerance)
     unpaid = [credit for credit in ledger_credits(path, ledger_name, {invoice.bank_account})
-              if credit.date >= invoice.date
+              if credit.date >= invoice.date and credit.currency == invoice.currency
               and not (rows.get(credit.ledger_txn_id) or {}).get("status") == "settled"]
     settled_numbers = {row["invoice_number"] for row in rows.values() if row["status"] == "settled"}
     claimed = _claimed_by_hand(config, data_dir, unpaid, settled_numbers)
@@ -613,7 +629,8 @@ def link_payment(db_path, data_dir, config, ledgers, invoice_number, ledger_txn_
     The same path a review's settle takes, so nothing is posted to the
     ledger: the credit's income is already booked. Refuses a credit that
     already paid an invoice, one outside the invoice's bank account or before
-    its issue date, and one whose amount is not the total.
+    its issue date, one in another currency, and one whose amount is not the
+    total.
     """
     from istota.money.core.invoice_matching import _cents
 
@@ -629,6 +646,10 @@ def link_payment(db_path, data_dir, config, ledgers, invoice_number, ledger_txn_
     if credit.date < invoice.date:
         raise ValueError(
             f"The credit on {credit.date} predates {invoice_number}, issued {invoice.date}"
+        )
+    if credit.currency != invoice.currency:
+        raise ValueError(
+            f"The credit is in {credit.currency} and {invoice_number} is in {invoice.currency}"
         )
     row = _match_rows_by_credit(db_path).get(ledger_txn_id)
     if row and row["status"] == "settled":
@@ -664,8 +685,9 @@ def invoice_candidates(config, data_dir, db_path, ledgers, ledger, ledger_txn_id
                        tolerance=0.0) -> dict:
     """Open invoices a credit on the transactions page could pay.
 
-    Invoices whose entity's bank account the credit landed in, whose link
-    ledger is the credit's, issued on or before it, nearest its amount first.
+    Invoices whose entity's bank account the credit landed in, in the
+    credit's currency, whose link ledger is the credit's, issued on or before
+    it, nearest its amount first.
     """
     from click import ClickException
 
@@ -695,8 +717,10 @@ def invoice_candidates(config, data_dir, db_path, ledgers, ledger, ledger_txn_id
             continue
         entries = work.get_entries_for_invoice(data_dir, record.number)
         invoice = open_invoice(config, record.number, entries, total=record.total,
-                               entity=record.entity)
+                               entity=record.entity, currency=record.currency)
         if invoice is None or invoice.bank_account != credit.account or invoice.date > credit.date:
+            continue
+        if invoice.currency != credit.currency:
             continue
         try:
             if _link_ledger(config, record, entries, ledgers)[0] != ledger_name:

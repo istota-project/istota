@@ -514,6 +514,7 @@ def _invoice_from_row(
         entry_uids=entry_uids,
         income_lines=json.loads(row["income_lines"] or "{}"),
         issued_lines=dict(issued_lines or {}),
+        currency=row["currency"],
     )
 
 
@@ -602,6 +603,7 @@ def create_invoice(
     created_at: str | None = None,
     income_lines: dict[str, float] | None = None,
     lines: dict[str, dict] | None = None,
+    currency: str = "",
 ) -> None:
     """Insert an open invoice and an active line per entry, on the caller's transaction.
 
@@ -609,7 +611,9 @@ def create_invoice(
     (:func:`istota.money.core.invoicing.invoice_income_lines`), what a payment
     posts. ``lines`` is each entry's line as issued, by uid
     (:func:`istota.money.core.invoicing.line_snapshots`); an entry without one
-    is stored with no snapshot and shown at the current rates.
+    is stored with no snapshot and shown at the current rates. ``currency``
+    is the currency the invoice is issued in; ``''`` leaves it to the
+    entity's, as on a row from before it was stored.
 
     An unknown uid is a ``ValueError``; an entry that already has an active
     line, or a number already issued, is an ``sqlite3.IntegrityError``. The
@@ -622,11 +626,11 @@ def create_invoice(
     issued = _stamp_date(issue_date)
     conn.execute(
         "INSERT INTO invoices (number, client, entity, group_name, issue_date, total, "
-        "status, pdf_path, manual, created_at, income_lines) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
+        "status, pdf_path, manual, created_at, income_lines, currency) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
         (number, client, entity, group_name, issued.isoformat(), total,
          str(pdf_path or ""), int(bool(manual)), created_at or _now(),
-         json.dumps(income_lines or {}, sort_keys=True)),
+         json.dumps(income_lines or {}, sort_keys=True), currency or ""),
     )
     for uid in uids:
         line = (lines or {}).get(uid)
@@ -712,7 +716,7 @@ def _attach(
     """
     from istota.money.core.invoicing import (  # noqa: PLC0415
         client_config_key, entry_entity_key, invoice_income_lines, invoice_total,
-        line_snapshots,
+        line_snapshots, resolve_currency, resolve_invoice_entity,
     )
 
     all_entries = read_entries(conn)
@@ -741,11 +745,15 @@ def _attach(
         first = wanted[0]
         # The client's config key, as generation stores it (ISSUE-1026).
         client = (client_config_key(config, first.client) if config is not None else None) or first.client
+        entity = entry_entity_key(config, first) if config is not None else first.entity
+        currency = ""
+        if config is not None:
+            company = resolve_invoice_entity(config, entity, wanted)
+            currency = resolve_currency(company, config) if company is not None else ""
         create_invoice(
-            conn, number=number, client=client,
-            entity=entry_entity_key(config, first) if config is not None else first.entity,
+            conn, number=number, client=client, entity=entity,
             group_name="", issue_date=issue_date or date.today(), total=0.0,
-            entry_uids=[e.uid for e in wanted], pdf_path="",
+            entry_uids=[e.uid for e in wanted], pdf_path="", currency=currency,
         )
     else:
         for entry in wanted:
