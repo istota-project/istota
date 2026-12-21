@@ -3615,3 +3615,97 @@ class TestImportsForThePage:
             (row,) = intake.list_imported(conn, **booking_config(db_path))["transactions"]
         assert row["description"] == "POS 0314 #4417"
         assert row["src_payee"] == "Riverside Coffee"
+
+
+# -----------------------------------------------------------------------------
+# Splits: a row's classification booked as parts, one entry per ledger.
+# -----------------------------------------------------------------------------
+
+
+class TestUnsplitEntriesAreUnchanged:
+    """Splits rewrite nothing booked before them. The golden text was written
+    by the booking code before splits existed, so it pins today's bytes."""
+
+    GOLDEN_HOUSEHOLD = (
+        'option "title" "household"\n'
+        'option "operating_currency" "USD"\n'
+        '\n'
+        '2000-01-01 open Expenses:Food:Restaurants\n'
+        '  opened-by: "import"\n'
+        '\n'
+        '2000-01-01 open Liabilities:Example:Everyday\n'
+        '  opened-by: "import"\n'
+        '\n'
+        '2000-01-01 open Expenses:Uncategorized:Business\n'
+        '  opened-by: "import"\n'
+        '\n'
+        '2000-01-01 open Expenses:Uncategorized:Uncharted\n'
+        '  opened-by: "import"\n'
+        '\n'
+        '2026-12-02 * "Riverside Coffee" "Food › Restaurants"\n'
+        '  id: "guard-001"\n'
+        '  import-ref: "fidelity-fullview-csv:1"\n'
+        '  Expenses:Food:Restaurants  4.50 USD\n'
+        '  Liabilities:Example:Everyday\n'
+        '\n'
+        '2026-12-03 * "Sample Software" "Business" #business\n'
+        '  id: "guard-002"\n'
+        '  import-ref: "fidelity-fullview-csv:2"\n'
+        '  Expenses:Uncategorized:Business  21.00 USD\n'
+        '  Liabilities:Example:Everyday\n'
+        '\n'
+        '2026-12-04 * "Mystery Shop" "Uncharted"\n'
+        '  id: "guard-004"\n'
+        '  import-ref: "fidelity-fullview-csv:3"\n'
+        '  Expenses:Uncategorized:Uncharted  3.00 USD\n'
+        '  Liabilities:Example:Everyday\n'
+        '\n'
+        '2026-12-05 * "Riverside Coffee Refund" "Returned cups"\n'
+        '  id: "guard-005"\n'
+        '  import-ref: "fidelity-fullview-csv:4"\n'
+        '  Liabilities:Example:Everyday  12.00 USD\n'
+        '  Expenses:Food:Restaurants\n'
+    )
+    GOLDEN_STUDIO = (
+        'option "title" "studio"\n'
+        'option "operating_currency" "USD"\n'
+        '\n'
+        '2000-01-01 open Expenses:Uncategorized:Business\n'
+        '  opened-by: "import"\n'
+        '\n'
+        '2000-01-01 open Equity:Owner-Contributions\n'
+        '  opened-by: "import"\n'
+        '\n'
+        '2026-12-03 * "Sample Software" "Business" #business\n'
+        '  id: "guard-003"\n'
+        '  import-ref: "fidelity-fullview-csv:2"\n'
+        '  Expenses:Uncategorized:Business  21.00 USD\n'
+        '  Equity:Owner-Contributions\n'
+    )
+
+    def test_booked_rows_sync_unchanged_and_byte_identical(self, db_path, tmp_path, monkeypatch):
+        ids = iter(range(1, 100))
+        monkeypatch.setattr(intake, "new_txn_id", lambda: f"guard-{next(ids):03d}")
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "REFUND"}],
+            actions=[{"type": "notes", "notes": "Returned cups"}],
+        )
+        import_rows(db_path, tmp_path, [
+            coffee(), software(), mystery(),
+            coffee(date="Dec-05-2026", description="Riverside Coffee Refund", amount="12.00"),
+        ])
+        written = {name: text.decode() for name, text in ledger_bytes(db_path).items()}
+        assert written == {"household": self.GOLDEN_HOUSEHOLD, "studio": self.GOLDEN_STUDIO}
+
+        with get_db(db_path) as conn:
+            result = intake.sync_rows(
+                conn, [r["id"] for r in stored(db_path)], **booking_config(db_path),
+            )
+        assert result.unchanged == 5
+        assert (result.appended, result.replaced, result.removed, result.diverged) == (0, 0, 0, 0)
+        assert {name: text.decode() for name, text in ledger_bytes(db_path).items()} == written
+        check_clean(db_path, *LEDGERS)
