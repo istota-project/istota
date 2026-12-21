@@ -187,6 +187,28 @@ class TestRegister:
         assert sum(uneven.values()) == Decimal("100.00")
         assert sorted(uneven.values()) == [Decimal("33.33"), Decimal("33.33"), Decimal("33.34")]
 
+    def test_a_vat_payers_revenue_is_the_net_without_the_vat(self, conn):
+        """Art. 14 ust. 1 PIT, through art. 6 ust. 1a of the ryczałt act: a VAT payer's
+        revenue is the amount due less the VAT due."""
+        _rates(conn, [("EUR", date(2027, 7, 30), "4.0000", "146/A/NBP/2027")])
+        snap = _snapshot(currency="EUR", fx_rate="4.0000", rate_code="23", lines=[
+            {"net": "1000.00", "ryczalt_rate": "12"},
+            {"net": "500.00", "ryczalt_rate": "8.5"},
+        ], buyer="Krakowska Pracownia sp. z o.o.")
+        snap["lines"][1]["rate_code"] = "8"
+        snap["totals"] = [
+            {"rate_code": "23", "net": "1000.00", "vat": "230.00", "vat_pln": "920.00"},
+            {"rate_code": "8", "net": "500.00", "vat": "40.00", "vat_pln": "160.00"},
+        ]
+        snap.update(vat_total="270.00", gross_total="1770.00")
+        _invoice(conn, "FV/7/2027", snap, client="krak")
+
+        [row] = register.register_for(conn, _config(), "jdg", 2027, fetch=False)
+
+        assert row.amount == Decimal("1500.00")
+        assert row.amount_pln == Decimal("6000.00")
+        assert row.by_rate == {"12": Decimal("4000.00"), "8.5": Decimal("2000.00")}
+
     def test_a_line_without_a_ryczalt_rate_is_flagged(self, conn):
         _invoice(conn, "FV/1/2027", _snapshot(lines=[
             {"net": "600.00", "ryczalt_rate": "12"},

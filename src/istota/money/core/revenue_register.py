@@ -41,7 +41,7 @@ class RegisterRow:
     document: str                 # invoice number
     client: str
     currency: str
-    amount: Decimal               # gross in the invoice currency
+    amount: Decimal               # net of VAT in the invoice currency (art. 14 ust. 1 PIT)
     rate: fx.FxRate | None        # NBP D-1 of revenue_date; None for PLN or when missing
     amount_pln: Decimal | None    # None when no NBP rate could be found
     by_rate: dict[str, Decimal] = field(default_factory=dict)  # ryczałt rate -> PLN
@@ -135,7 +135,8 @@ def register_for(conn, config, entity: str, year: int, *, fetch: bool = True) ->
     rows: list[RegisterRow] = []
     for lp, (when, issued, number, client, snapshot) in enumerate(pending, start=1):
         currency = snapshot["currency"]
-        amount = Decimal(snapshot["gross_total"])
+        # A VAT payer's revenue excludes the VAT due; for anyone else the two are equal.
+        amount = Decimal(snapshot["net_total"])
         notes: list[str] = []
         rate = None
         amount_pln: Decimal | None = amount

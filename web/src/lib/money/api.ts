@@ -869,6 +869,8 @@ export interface ManualInvoiceItem {
   unit?: string;
   pkwiu?: string;
   ryczalt_rate?: string;
+  /** `23`, `8`, `5` or `0`; charged only by a VAT-registered entity to a buyer in Poland. */
+  vat_rate?: string;
 }
 
 export interface CreateInvoiceRequest {

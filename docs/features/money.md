@@ -333,7 +333,7 @@ An entity can declare a **Tax jurisdiction**. `PL` is the only one implemented; 
 - on each client: country, tax ID, VAT number, whether it is a business, the currency it is billed in, an optional VAT treatment that overrides the automatic one, and the invoice language (`en`, `pl` or `pl-en`);
 - on each service: the unit, PKWiU code, ryczałt rate and the domestic VAT rate.
 
-A line typed on a manual invoice (**New manual invoice**, or `invoice create --item`) has no service to take these from, so it can state its own unit, PKWiU code and ryczałt rate: in the dialog's line fields, or after the amount as `--item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5'`. Each is optional and checked as a service's is.
+A line typed on a manual invoice (**New manual invoice**, or `invoice create --item`) has no service to take these from, so it can state its own unit, PKWiU code and ryczałt rate, and for a VAT-registered entity its VAT rate: in the dialog's line fields, or after the amount as `--item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5 vat_rate=8'`. Each is optional and checked as a service's is; a line with no VAT rate is charged 23%.
 
 The operator CLI sets the same fields, each checked as the form checks it; an empty value clears one:
 

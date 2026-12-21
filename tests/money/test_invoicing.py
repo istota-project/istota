@@ -476,6 +476,18 @@ class TestIncomePosting:
         assert "Income:Consulting  -1500.00 USD" in result
         assert "Income:Dev  -875.00 USD" in result
 
+    def test_a_negative_invoice_books_plain_positive_credits(self):
+        """A correction's lines are negative; the posting must not print ``--100.00``."""
+        result = create_income_posting(
+            invoice_number="FV/5/2026", client_name="Gamma",
+            income_lines={"Income:Services": -100.0, "Liabilities:VAT:Payable": -23.0},
+            payment_date=date(2026, 12, 30), currency="PLN",
+        )
+        assert "Assets:Bank:Checking  -123.00 PLN" in result
+        assert "Income:Services  100.00 PLN" in result
+        assert "Liabilities:VAT:Payable  23.00 PLN" in result
+        assert "--" not in result
+
     def test_a_client_name_ending_in_a_backslash_is_quoted(self):
         result = create_income_posting(
             invoice_number="INV-000042",
@@ -3454,6 +3466,72 @@ class TestChargedVatIssue:
             "Income:Consulting": 250.0, "Income:Services": 300.0,
             "Liabilities:VAT:Payable": 126.5,
         }
+
+    def test_a_manual_line_charges_the_vat_rate_entered_on_it(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, rendered = TestPolishGeneration()._setup(
+            tmp_path, monkeypatch, _vat_toml(),
+        )
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="gamma",
+            lines=[
+                {"description": "Szkolenie", "amount": 1000, "vat_rate": "8"},
+                {"description": "Książka", "amount": 100, "vat_rate": "5"},
+                {"description": "Eksport", "amount": 50, "vat_rate": "0"},
+                {"description": "Licencja", "amount": 300},
+            ],
+            config_path=config_file,
+        )
+
+        tax = get_invoice(tmp_path, "INV-000001").tax
+        assert [line["rate_code"] for line in tax["lines"]] == ["8", "5", "0_KR", "23"]
+        assert [(g["rate_code"], g["vat"]) for g in tax["totals"]] == [
+            ("8", "80.00"), ("5", "5.00"), ("0_KR", "0.00"), ("23", "69.00"),
+        ]
+        assert tax["gross_total"] == "1604.00"
+        assert ">8%<" in rendered[0] and ">5%<" in rendered[0]
+
+    def test_a_manual_lines_vat_rate_is_checked(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+
+        config_file, config, _rendered = TestPolishGeneration()._setup(
+            tmp_path, monkeypatch, _vat_toml(),
+        )
+        with pytest.raises(ValueError, match="VAT rate"):
+            create_manual_invoice(
+                config=config, data_dir=tmp_path, accounting_path=tmp_path,
+                invoice_output_dir=tmp_path / "invoices", client_key="gamma",
+                lines=[{"description": "Szkolenie", "amount": 1000, "vat_rate": "7"}],
+                config_path=config_file,
+            )
+        with pytest.raises(ValueError, match="from the service"):
+            create_manual_invoice(
+                config=config, data_dir=tmp_path, accounting_path=tmp_path,
+                invoice_output_dir=tmp_path / "invoices", client_key="gamma",
+                lines=[{"service": "consulting", "qty": 1, "vat_rate": "8"}],
+                config_path=config_file,
+            )
+
+    def test_a_manual_lines_vat_rate_gives_way_to_the_buyers_place(self, tmp_path, monkeypatch):
+        """Abroad the treatment is np whatever the line says, as for a service's rate."""
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = TestPolishGeneration()._setup(
+            tmp_path, monkeypatch, _vat_toml(),
+        )
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="alpine",
+            lines=[{"description": "Szkolenie", "amount": 1000, "vat_rate": "8"}],
+            config_path=config_file,
+        )
+        tax = get_invoice(tmp_path, "INV-000001").tax
+        assert [line["rate_code"] for line in tax["lines"]] == ["np_I"]
+        assert tax["vat_total"] == "0.00"
 
     def test_a_negative_invoice_keeps_its_negative_vat(self, tmp_path, monkeypatch):
         """The stored total stays the snapshot's gross for a correction below zero."""

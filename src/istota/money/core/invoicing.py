@@ -1858,7 +1858,7 @@ def create_income_posting(
     lines.append(f'  id: "{new_txn_id()}"')
     lines.append(f"  {bank_account}  {total:.2f} {currency}")
     for account, amount in sorted(income_lines.items()):
-        lines.append(f"  {account}  -{amount:.2f} {currency}")
+        lines.append(f"  {account}  {-amount:.2f} {currency}")
 
     return "\n".join(lines)
 
@@ -2135,11 +2135,12 @@ def _finite_number(value) -> bool:
     return value == value and value not in (float("inf"), float("-inf"))
 
 
-MANUAL_LINE_TAX_FIELDS = ("unit", "pkwiu", "ryczalt_rate")
+MANUAL_LINE_TAX_FIELDS = ("unit", "pkwiu", "ryczalt_rate", "vat_rate")
 
 
 def _manual_line_tax_fields(line: dict, label: str) -> dict[str, str]:
-    """What a manual item states for a Polish invoice: ``unit``, ``pkwiu``, ``ryczalt_rate``."""
+    """What a manual item states for a Polish invoice: ``unit``, ``pkwiu``, ``ryczalt_rate``
+    and ``vat_rate``."""
     fields: dict[str, str] = {}
     for name in MANUAL_LINE_TAX_FIELDS:
         value = line.get(name)
@@ -2158,6 +2159,11 @@ def _manual_line_tax_fields(line: dict, label: str) -> dict[str, str]:
     if rate and rate not in vat.RYCZALT_RATES:
         raise ValueError(
             f"Not a ryczałt rate: {rate}. One of {', '.join(vat.RYCZALT_RATES)}"
+        )
+    vat_rate = fields.get("vat_rate", "")
+    if vat_rate and vat_rate not in vat.SERVICE_VAT_RATES:
+        raise ValueError(
+            f"Not a VAT rate: {vat_rate}. One of {', '.join(vat.SERVICE_VAT_RATES)}"
         )
     return {name: value for name, value in fields.items() if value}
 
@@ -2182,8 +2188,8 @@ def _manual_line(
             raise ValueError(f"Service '{service}' not found. Available: {available}")
         if any(line.get(name) not in (None, "") for name in MANUAL_LINE_TAX_FIELDS):
             raise ValueError(
-                f"Service '{service}' sets its own unit, PKWiU and ryczałt rate; a service "
-                "line takes them from the service"
+                f"Service '{service}' sets its own unit, PKWiU, ryczałt rate and VAT rate; "
+                "a service line takes them from the service"
             )
         qty = line.get("qty")
         if qty is not None and not _finite_number(qty):

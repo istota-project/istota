@@ -7,7 +7,11 @@
     type ManualInvoiceItem,
     type ServiceRow,
   } from '$lib/money/api';
-  import { RYCZALT_RATE_OPTIONS, pkwiuError } from '$lib/money/vatOptions';
+  import {
+    RYCZALT_RATE_OPTIONS,
+    SERVICE_VAT_RATE_OPTIONS,
+    pkwiuError,
+  } from '$lib/money/vatOptions';
   import { quantityFieldFor } from '$lib/money/workEntryPayload';
   import {
     Button,
@@ -50,6 +54,7 @@
     unit: string;
     pkwiu: string;
     ryczaltRate: string;
+    vatRate: string;
   }
 
   let nextId = 1;
@@ -63,6 +68,7 @@
       unit: '',
       pkwiu: '',
       ryczaltRate: '',
+      vatRate: '',
     };
   }
 
@@ -96,6 +102,8 @@
     return entities.find((e) => e.key === key);
   });
   const polish = $derived(billingEntity?.jurisdiction === 'PL');
+  // Only a VAT-registered entity charges a rate; an exempt one's domestic lines are always zw.
+  const chargesVat = $derived(polish && billingEntity?.vat_status === 'registered');
 
   function serviceOf(line: Line): ServiceRow | undefined {
     return services.find((s) => s.key === line.service);
@@ -118,6 +126,7 @@
         if (line.unit.trim()) item.unit = line.unit.trim();
         if (line.pkwiu.trim()) item.pkwiu = line.pkwiu.trim();
         if (line.ryczaltRate) item.ryczalt_rate = line.ryczaltRate;
+        if (chargesVat && line.vatRate) item.vat_rate = line.vatRate;
       }
       return item;
     }
@@ -174,7 +183,12 @@
     {@const taxed = polish && wants === 'amount'}
     {@const pkwiuProblem = taxed ? pkwiuError(line.pkwiu) : ''}
     <!-- One grid for the line and its Polish fields, so their columns and edges match. -->
-    <div class="line" class:removable={lines.length > 1} class:taxed>
+    <div
+      class="line"
+      class:removable={lines.length > 1}
+      class:taxed
+      class:vat={taxed && chargesVat}
+    >
       <Field label="Bill by">
         <Select
           bind:value={line.service}
@@ -203,6 +217,16 @@
         </span>
       {/if}
       {#if taxed}
+        {#if chargesVat}
+          <Field label="VAT rate" class="line-vat">
+            <Select
+              bind:value={line.vatRate}
+              options={SERVICE_VAT_RATE_OPTIONS}
+              fullWidth
+              ariaLabel="VAT rate, line {i + 1}"
+            />
+          </Field>
+        {/if}
         <Field label="Unit" class="line-unit">
           <Input bind:value={line.unit} placeholder="szt." />
         </Field>
@@ -230,7 +254,13 @@
     <Button variant="secondary" size="sm" onclick={addLine}>Add line</Button>
   </div>
 
-  {#if polish}
+  {#if chargesVat}
+    <p class="caption">
+      VAT rate, unit, PKWiU and ryczałt rate go on the Polish invoice. A service line takes them
+      from the service. The VAT rate applies to a buyer in Poland; abroad the line is not taxed in
+      Poland.
+    </p>
+  {:else if polish}
     <p class="caption">
       Unit, PKWiU and ryczałt rate go on the Polish invoice. A service line takes them from the
       service.
@@ -269,11 +299,25 @@
   }
 
   /* The Polish fields: a second row, top-aligned so a PKWiU error moves nothing. */
+  .line :global(.line-vat),
   .line :global(.line-unit),
   .line :global(.line-pkwiu),
   .line :global(.line-rate) {
     grid-row: 2;
     align-self: start;
+  }
+
+  /* A VAT-registered entity's line: VAT rate first, the unit into the narrow column. */
+  .line.vat :global(.line-vat) {
+    grid-column: 1;
+  }
+
+  .line.vat :global(.line-unit) {
+    grid-column: 2;
+  }
+
+  .line.vat :global(.line-pkwiu) {
+    grid-column: 3;
   }
 
   .line :global(.line-unit) {
@@ -332,6 +376,14 @@
     }
     .line :global(.line-pkwiu) {
       grid-column: 1 / -1;
+      grid-row: 4;
+    }
+    .line.vat :global(.line-vat) {
+      grid-column: 1;
+      grid-row: 4;
+    }
+    .line.vat :global(.line-pkwiu) {
+      grid-column: 2 / -1;
       grid-row: 4;
     }
   }

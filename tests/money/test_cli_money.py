@@ -2808,7 +2808,7 @@ class TestRevenueRegister:
             "lines": [{"net": "700.00", "ryczalt_rate": "12"},
                       {"net": "300.00", "ryczalt_rate": "8.5"}],
             "totals": [{"rate_code": "zw", "net": "1000.00", "vat": "0.00", "vat_pln": None}],
-            "gross_total": "1000.00", "fx": None,
+            "net_total": "1000.00", "gross_total": "1000.00", "fx": None,
         }
         with db.get_db(ensure_store(ctx.data_dir)) as conn:
             conn.execute(
