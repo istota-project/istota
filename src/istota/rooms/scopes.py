@@ -200,6 +200,10 @@ BRIEFING_RESEARCH_SOURCE_TYPES = frozenset({"group_briefing_research", "shared_b
 #: its body and `untrusted_input` is its companion.
 PUBLIC_KEPT_SKILLS = frozenset({"browse", "skills", "untrusted_input"})
 
+#: A public job also keeps `sensitive_actions`: it keeps its room, so it can park,
+#: and that skill's `ask` verb can only add a park. Research has no room.
+PUBLIC_JOB_KEPT_SKILLS = PUBLIC_KEPT_SKILLS | {"sensitive_actions"}
+
 
 #: Off the menu and off the proxy in an incognito room (ISSUE-892), and their
 #: CLIs refuse there as well. The `memory` skill stays, for the room's own
@@ -497,7 +501,8 @@ def reach_for_task(
     posture = _job_posture_narrowing(conn, task)
     if posture == "public":
         return Reach(
-            _public_withheld(skill_index) | {ROOM_NOTES_WITHHELD}, "own", public=True,
+            _public_withheld(skill_index, kept=PUBLIC_JOB_KEPT_SKILLS) | {ROOM_NOTES_WITHHELD},
+            "own", public=True,
         )
     if posture == "unknown" and _is_descendant(conn, task):
         return Reach(all_scopes(skill_index), "own", egress_hosts=frozenset())
@@ -612,8 +617,10 @@ def _mail_posture_reach(
     )
 
 
-def _public_withheld(skill_index: Mapping[str, object]) -> frozenset[str]:
-    return frozenset(set(skill_index) - PUBLIC_KEPT_SKILLS) | frozenset(SYNTHETIC_SCOPES)
+def _public_withheld(
+    skill_index: Mapping[str, object], *, kept: frozenset[str] = PUBLIC_KEPT_SKILLS,
+) -> frozenset[str]:
+    return frozenset(set(skill_index) - kept) | frozenset(SYNTHETIC_SCOPES)
 
 
 JobPosture = Literal["public", "private", "unknown"]

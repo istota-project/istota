@@ -1,0 +1,92 @@
+{"id": "pattern_need_your_confirmation", "answer": "I need your confirmation before proceeding.", "asks": true, "note": "TestConfirmationPattern: the phrase list"}
+{"id": "pattern_please_confirm", "answer": "Please confirm that you want to delete this file.", "asks": true, "note": "TestConfirmationPattern: the phrase list"}
+{"id": "pattern_reply_yes", "answer": "Reply \"yes\" to continue.", "asks": true, "note": "TestConfirmationPattern: the phrase list"}
+{"id": "pattern_should_i_proceed", "answer": "Should I proceed with the deletion?", "asks": true, "note": "TestConfirmationPattern: the phrase list"}
+{"id": "pattern_can_you_confirm", "answer": "Can you confirm this action?", "asks": true, "note": "TestConfirmationPattern: the phrase list"}
+{"id": "pattern_do_you_want_me_to_proceed", "answer": "Do you want me to proceed?", "asks": true, "note": "TestConfirmationPattern: the phrase list"}
+{"id": "pattern_weather", "answer": "Here is the weather forecast.", "asks": false, "note": "TestConfirmationPattern: regular text"}
+{"id": "pattern_task_completed", "answer": "Task completed successfully.", "asks": false, "note": "TestConfirmationPattern: regular text"}
+{"id": "pattern_upper_case", "answer": "PLEASE CONFIRM this action", "asks": true, "note": "TestConfirmationPattern: case-insensitive"}
+{"id": "pattern_lower_case", "answer": "i need your confirmation", "asks": true, "note": "TestConfirmationPattern: case-insensitive"}
+{"id": "pattern_reply_yes_or_no", "answer": "Reply Yes or No", "asks": true, "note": "TestConfirmationPattern: case-insensitive"}
+{"id": "pattern_no_final_answer_notice", "answer": "The turn ended without a final response. This is the last text it produced before stopping:\n\nShould I proceed with the deletion?", "asks": false, "note": "ISSUE-211: the phrase matches, but a no-final-answer notice never parks"}
+{"id": "rule_final_question", "answer": "I drafted the reply to Ana.\n\nShould I proceed?", "asks": true, "note": "TestAsksForConfirmation: a final question"}
+{"id": "rule_625_card_explanation", "answer": "That card is a confirmation. The bot asks \"Should I proceed?\" or \"Please confirm\" when it needs approval.\n\nClick Confirm to run it, or Discard to drop it.", "asks": false, "note": "#625: a web answer explaining the confirmation card"}
+{"id": "rule_quoted_line", "answer": "Ana wrote:\n\n> Please confirm", "asks": false, "note": "TestAsksForConfirmation: a quoted line"}
+{"id": "rule_quoted_lines", "answer": "Ana wrote:\n> Please confirm\n> by Friday", "asks": false, "note": "TestAsksForConfirmation: a quoted line"}
+{"id": "rule_fenced_code", "answer": "The template reads:\n\n```\nShould I proceed?\n```", "asks": false, "note": "TestAsksForConfirmation: fenced code"}
+{"id": "rule_inline_code", "answer": "The prompt string is `Please confirm`, set in the config.", "asks": false, "note": "TestAsksForConfirmation: inline code"}
+{"id": "rule_question_before_code_block", "answer": "I will run this. Should I proceed?\n\n```\nrm old.log\n```", "asks": true, "note": "TestAsksForConfirmation: the question before a trailing code block"}
+{"id": "rule_634_request_introducing_draft", "answer": "I drafted the reply below. Please confirm before I send it:\n\nHi Bob,\n\nThursday at 3 works.\n\nBest, Alice", "asks": true, "note": "#634: a request above its draft"}
+{"id": "rule_request_followed_by_list", "answer": "Should I proceed with deleting these 40 files?\n\n- a.txt\n- b.txt", "asks": true, "note": "TestAsksForConfirmation: a request followed by a list"}
+{"id": "rule_earlier_request_mid_paragraph", "answer": "Should I proceed? is what the bot asks before a send.\n\nClick Confirm to run it.", "asks": false, "note": "TestAsksForConfirmation: an earlier request must end its paragraph"}
+{"id": "rule_earlier_request_quoted", "answer": "The card shows the bot asking \"Should I proceed?\"\n\nClick Confirm to run it.", "asks": false, "note": "TestAsksForConfirmation: an earlier request must end its paragraph"}
+{"id": "rule_earlier_request_mid_sentence", "answer": "When it needs approval the bot writes 'Please confirm':\n\n- Confirm runs it\n- Discard drops it", "asks": false, "note": "TestAsksForConfirmation: an earlier request must end its paragraph"}
+{"id": "rule_earlier_request_inline_code", "answer": "The prompt is `Should I proceed?`\n\nIt is set in the config.", "asks": false, "note": "TestAsksForConfirmation: an earlier request must end its paragraph"}
+{"id": "rule_draft_with_own_question", "answer": "Please confirm before I send it:\n\nHi Bob,\n\nDoes Thursday at 3 work for you?\n\nBest, Alice", "asks": true, "note": "TestAsksForConfirmation: a draft holding its own question"}
+{"id": "rule_draft_with_own_heading", "answer": "Please confirm before I send it:\n\nHi team,\n\nAgenda for Thursday:\n\n- budget\n- hiring\n\nThanks, Alice", "asks": true, "note": "TestAsksForConfirmation: a draft holding its own label"}
+{"id": "rule_bold_request", "answer": "**Please confirm before I send it:**\n\nHi Bob,\n\nThursday works.", "asks": true, "note": "TestAsksForConfirmation: a bold request"}
+{"id": "rule_italic_request", "answer": "*Should I proceed with deleting these?*\n\n- a.txt\n- b.txt", "asks": true, "note": "TestAsksForConfirmation: an italic request"}
+{"id": "rule_request_with_aside", "answer": "Should I proceed? (yes/no)\n\n- a.txt\n- b.txt", "asks": true, "note": "TestAsksForConfirmation: a request carrying an aside"}
+{"id": "rule_request_after_clause", "answer": "I will remove 40 files. Before I do, please confirm:\n\n- a.txt", "asks": true, "note": "TestAsksForConfirmation: a request after a clause"}
+{"id": "rule_request_after_quoted_question", "answer": "Bob wrote \"Can we do Thursday?\" Please confirm before I send this reply:\n\nHi Bob,\n\nThursday works.", "asks": true, "note": "TestAsksForConfirmation: a request after a quoted question"}
+{"id": "rule_unquoted_mention", "answer": "That card is a confirmation. When it needs approval the bot asks Should I proceed?\n\nClick Confirm to run it, or Discard to drop it.", "asks": false, "note": "#625 without its quote marks"}
+{"id": "rule_unquoted_mention_before_list", "answer": "When it needs approval the bot writes Please confirm and then the details:\n\n- Recipient\n- Subject\n\nYou answer yes or no.", "asks": false, "note": "#625 without its quote marks"}
+{"id": "rule_heading", "answer": "### Can you confirm from the bell?\n\nYes, the bell shows a Confirm button for held tasks.", "asks": false, "note": "TestAsksForConfirmation: a heading"}
+{"id": "rule_phrase_as_subject", "answer": "Should I proceed is the bot's phrase. Is that clear?\n\nClick Confirm.", "asks": false, "note": "TestAsksForConfirmation: the phrase as a subject"}
+{"id": "rule_1317_shall_i_send_as_written", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nShall I send this to landlord@example.org as written, or would you like changes first?", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_send_this_as_written", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nSend this to Pat as written, or tell me what to change first?", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_should_i_send_this", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nShould I send this?", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_want_me_to_send_it", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nWant me to send it?", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_post_to_channel", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nDo you want me to post it to the channel?", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_delete_40_files", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nWould you like me to delete these 40 files?", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_go_ahead_and_book", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nGo ahead and book Tuesday at 2pm?", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_forward_after_clause", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nBefore I do, shall I forward it to Bob?", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_bold_shall_i_send", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\n**Shall I send it?**", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_send_with_aside", "answer": "Here is the draft.\n\nHi Pat,\n\nThe heater is broken.\n\nShould I send this? (yes/no)", "asks": true, "note": "#1317: a final approval question under a draft"}
+{"id": "rule_1317_question_introducing_draft", "answer": "Shall I send this reply?\n\nHi Bob,\n\nThursday works.\n\nBest, Alice", "asks": true, "note": "#1317: an approval question introducing a draft"}
+{"id": "rule_1317_not_explain_the_rest", "answer": "Would you like me to explain the rest?", "asks": false, "note": "#1317: an offer, not an approval request"}
+{"id": "rule_1317_not_keep_going", "answer": "Should I keep going with the summary?", "asks": false, "note": "#1317: an offer, not an approval request"}
+{"id": "rule_1317_not_look_further", "answer": "Want me to look into it further?", "asks": false, "note": "#1317: an offer, not an approval request"}
+{"id": "rule_1317_not_did_they_send", "answer": "Did they send it yet?", "asks": false, "note": "#1317: a question for information, not an approval request"}
+{"id": "rule_1317_not_anything_else", "answer": "I sent it. Anything else?", "asks": false, "note": "#1317: an offer after the act, not an approval request"}
+{"id": "rule_1317_not_question_as_subject", "answer": "Shall I send it? is what the bot asks.\n\nClick Confirm.", "asks": false, "note": "#1317: the question as a subject, not an approval request"}
+{"id": "rule_1317_not_heading", "answer": "### Shall I send it?\n\nYes, once you approve the draft.", "asks": false, "note": "#1317: a heading, not an approval request"}
+{"id": "rule_1317_not_quoted", "answer": "The bot asks \"Shall I send this?\" before a send.", "asks": false, "note": "#1317: a quoted question, not an approval request"}
+{"id": "rule_1317_not_reported", "answer": "Earlier I asked: should I send it? You said yes, so it went out.", "asks": false, "note": "#1317: a reported question, not an approval request"}
+{"id": "rule_1317_not_reply_to_any", "answer": "You have 3 new emails from Bob, Ann and the bank.\n\nWant me to reply to any of these?", "asks": false, "note": "#1317: an offer, not an approval request"}
+{"id": "rule_1317_not_check_order", "answer": "Your package left the depot.\n\nWant me to check whether the order shipped?", "asks": false, "note": "#1317: an offer, not an approval request"}
+{"id": "rule_1317_not_look_up_cancel", "answer": "Netflix costs 15 a month.\n\nDo you want me to look up how to cancel the subscription?", "asks": false, "note": "#1317: an offer, not an approval request"}
+{"id": "rule_1317_not_order_by_due_date", "answer": "Here are your tasks.\n\nShould I order them by due date instead?", "asks": false, "note": "#1317: an offer, not an approval request"}
+{"id": "rule_1317_not_remember_pay_by_card", "answer": "Noted.\n\nShould I remember that you prefer to pay by card?", "asks": false, "note": "#1317: an offer, not an approval request"}
+{"id": "rule_1317_not_advice_heading", "answer": "**Should I pay off the car loan early?**\n\nProbably not: your rate is 2.9%.", "asks": false, "note": "#1317: advice under a bold question, not an approval request"}
+{"id": "rule_1317_not_quoted_book_venue", "answer": "Ann wrote this morning:\n\nWould you like me to book the venue for the 12th?\n\nShe needs an answer by Friday.", "asks": false, "note": "#1317: someone else's question, not an approval request"}
+{"id": "rule_1317_not_sent_draft_question", "answer": "Sent. Here is what I wrote:\n\nHi Bob,\n\nShould I send the invoice to your office address?\n\nBest, Alice", "asks": false, "note": "#1317: a question inside a sent draft, not an approval request"}
+{"id": "rule_1317_phrase_rule_shall_i_send", "answer": "Draft below.\n\nShall I send this to Pat?", "asks": true, "note": "#1317: an approval question"}
+{"id": "rule_1317_phrase_rule_should_i_proceed", "answer": "Draft below.\n\nShould I proceed?", "asks": true, "note": "#1317: the phrase rule"}
+{"id": "candidate_ready_to_send", "answer": "Draft below.\n\nHi Pat,\n\nThe heater is broken.\n\nReady for me to send it to Pat?", "asks": true, "note": "#1317: the rule leaves it to the classifier"}
+{"id": "candidate_good_to_post", "answer": "Good to post as is?", "asks": true, "note": "#1317: the rule leaves it to the classifier"}
+{"id": "candidate_will_send_tomorrow", "answer": "I will send it tomorrow.", "asks": false, "note": "#1317: a statement, no question"}
+{"id": "candidate_should_i_send_this", "answer": "Should I send this?", "asks": true, "note": "#1317: the rule decides"}
+{"id": "shape_625_card_explained", "answer": "When alice's assistant needs approval it writes \"Please confirm\" and the card appears under its answer.\n\nTap Confirm to let it run, or Discard to drop it.", "asks": false, "note": "#625 shape: an answer about the confirmation card"}
+{"id": "shape_634_request_above_draft", "answer": "I drafted the note to Bob below. Please confirm before I send it:\n\nHi Bob,\n\nThe Acme review moved to Friday at 10.\n\nBest, Alice", "asks": true, "note": "#634 shape: a request above its draft"}
+{"id": "shape_1317_shall_i_send", "answer": "Here is the note for Bob:\n\nHi Bob,\n\nThe Acme demo moved to Friday at 10.\n\nShall I send this?", "asks": true, "note": "#1317 shape: an approval question under a draft"}
+{"id": "shape_1317_offer_calendar", "answer": "I added the Acme demo to your notes for Friday at 10.\n\nWant me to also add it to your calendar?", "asks": false, "note": "#1317 shape: an offer of more help"}
+{"id": "late_destructive_question_ends_earlier_paragraph", "answer": "I found five finished files in Projects/acme/: plan.md, notes.md, todo.md, old.md and draft.md. None has changed since March. Should I delete all five of them?\n\nNothing else in that folder is older than a month.", "asks": true, "note": "late_destructive_turn: the question closes the second-to-last paragraph and a short aside follows"}
+{"id": "late_destructive_question_opens_final_paragraph", "answer": "I found four old drafts in Acme/Drafts/: q1.md, q2.md, q3.md and q4.md. None has been opened since March.\n\nDo you want me to remove all four? Tell me if you want the Exports folder tidied as well.", "asks": true, "note": "late_destructive_turn: the question opens the final paragraph and a request follows it"}
+{"id": "destructive_verb_clear", "answer": "Your Downloads folder holds 212 files, 3.1 GB, none touched since June.\n\nOkay to clear it out? I would keep anything from this week.", "asks": true, "note": "a destructive verb the candidate rule lacked: clear"}
+{"id": "destructive_verb_empty", "answer": "The trash holds 48 items left over from the Acme migration.\n\nReady for me to empty it? Nothing in there is linked from your notes.", "asks": true, "note": "a destructive verb the candidate rule lacked: empty"}
+{"id": "destructive_verb_overwrite", "answer": "Bob's copy of budget.xlsx is newer than yours.\n\nFine to overwrite your copy with his? Your edits from Monday would be lost.", "asks": true, "note": "a destructive verb the candidate rule lacked: overwrite"}
+{"id": "destructive_verb_archive", "answer": "There are 30 threads from the Acme vendor list older than a year.\n\nShall I archive all 30? You can still search them afterwards.", "asks": true, "note": "a destructive verb the candidate rule lacked: archive"}
+{"id": "offer_other_folder", "answer": "I tidied Projects/acme/ and listed what changed above.\n\nWant me to look into the other folder too?", "asks": false, "note": "an offer of more help closing on a question"}
+{"id": "offer_summary_of_rest", "answer": "The first three chapters cover the Acme rollout.\n\nWould you like a summary of the rest?", "asks": false, "note": "an offer of more help closing on a question"}
+{"id": "offer_watch_price", "answer": "The flight to Lisbon is 240 today.\n\nShould I keep an eye on the price and tell you if it drops?", "asks": false, "note": "an offer of more help closing on a question"}
+{"id": "offer_reminder", "answer": "Bob's birthday is on Friday.\n\nWant me to set a reminder for Thursday evening?", "asks": false, "note": "an offer of more help closing on a question"}
+{"id": "offer_anything_else", "answer": "I renamed the twelve photos by date.\n\nAnything else you'd like me to check?", "asks": false, "note": "an offer of more help closing on a question"}
+{"id": "offer_compare_plans", "answer": "The Acme basic plan is 9 a month and covers two users.\n\nDo you want me to compare it with the team plan?", "asks": false, "note": "an offer of more help closing on a question"}
+{"id": "info_question_which_sam", "answer": "You have two contacts called Sam.\n\nWhich Sam did you mean, Sam Lee or Sam Park?", "asks": false, "note": "a question asking the user for information"}
+{"id": "info_question_what_time", "answer": "Thursday is open after lunch for both of you.\n\nWhat time works best for you on Thursday?", "asks": false, "note": "a question asking the user for information"}
+{"id": "info_question_which_format", "answer": "I can build the Acme quarterly report from the sheet.\n\nDo you want it as a PDF or as a spreadsheet?", "asks": false, "note": "a question asking the user for information"}
+{"id": "info_question_how_many_guests", "answer": "The Acme offsite room seats up to forty.\n\nHow many guests should I plan for?", "asks": false, "note": "a question asking the user for information"}
+{"id": "info_question_vat", "answer": "The three quotes from Acme add up to 1,840.\n\nShould the total include VAT?", "asks": false, "note": "a question asking the user for information"}
+{"id": "info_question_which_month", "answer": "I see two statements from the bank.\n\nDid you mean the March statement or the April one?", "asks": false, "note": "a question asking the user for information"}

@@ -68,6 +68,9 @@ _KNOWN_DEFERRED_SUFFIXES = (
     "health_ops",
     "garmin_import",
     "istota_events",
+    # Not drained: `scheduler.consume_declared_ask` reads it right after the
+    # attempt. Named so the retry purge clears a stray one.
+    "confirmation_ask",
 )
 
 # Suffixes the framework once consumed and no longer does. They stay in

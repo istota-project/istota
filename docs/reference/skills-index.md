@@ -7,7 +7,7 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 | Skill | Description |
 |---|---|
 | `files` | File operations in your workspace |
-| `sensitive_actions` | Confirmation rules for destructive operations |
+| `sensitive_actions` | Confirmation rules for destructive operations. CLI: ask (declare that the answer asks the user to approve an action; the task waits for their yes whatever the wording) |
 | `memory` | Persistent memory writes — USER.md and a room's CHANNEL.md (behavioral) plus the knowledge graph (facts). CLI: append, add-heading, remove, replace, remove-heading, remove-subheading, show, headings. Per-skill overlays are **not** written here (ISSUE-343): they are user-authored files, read on the `skills` CLI |
 | `scripts` | User's reusable Python scripts |
 | `memory_search` | Memory search CLI (search, index, reindex, stats, facts, timeline, add-fact, invalidate, delete-fact, fact-history) |
