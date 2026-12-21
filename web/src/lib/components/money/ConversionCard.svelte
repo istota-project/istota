@@ -21,6 +21,7 @@
     type ImportAccount,
     type StageConversionInput,
   } from '$lib/money/api';
+  import { currencySuffix } from '$lib/money/currency';
   import {
     NEW_ACCOUNT,
     conversionTotals,
@@ -233,7 +234,13 @@
                   <tr>
                     <td>{row.date}</td>
                     <td class="cell-wrap">{row.description}</td>
-                    <td class="num"><SignedValue value={Number(row.amount)} signed={false} /></td>
+                    <td class="num"
+                      ><SignedValue
+                        value={Number(row.amount)}
+                        signed={false}
+                        suffix={currencySuffix(row.currency)}
+                      /></td
+                    >
                     {#if conversion.accounts_in_file}<td class="cell-wrap">{row.account}</td>{/if}
                   </tr>
                 {/each}

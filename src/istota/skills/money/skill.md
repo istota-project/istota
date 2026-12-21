@@ -98,8 +98,8 @@ istota-skill money import-file /path/to/Transactions.csv [--source fidelity-full
 
 # Import accounts: which ledger account an import's account (a Monarch account, a statement's account) books against
 istota-skill money import-accounts list [--source monarch-api|fidelity-fullview-csv|standard-csv]
-istota-skill money import-accounts add (--from-row ID | --source SOURCE --source-account ACCOUNT) (--ledger-account LEDGER=ACCOUNT ... | --disabled) [--label TEXT] [--starts-on YYYY-MM-DD] [--ends-on YYYY-MM-DD] [--replaces ID] [--monarch-account NAME] [--tag NAME ...]
-istota-skill money import-accounts update --id N [--source-account ACCOUNT] [--label TEXT] [--ledger-account LEDGER=ACCOUNT] [--clear-ledger-account LEDGER] [--starts-on ...] [--ends-on ...] [--replaces ID] [--monarch-account NAME] [--tag NAME ... | --no-tags] [--enabled|--disabled]
+istota-skill money import-accounts add (--from-row ID | --source SOURCE --source-account ACCOUNT) (--ledger-account LEDGER=ACCOUNT ... | --disabled) [--label TEXT] [--starts-on YYYY-MM-DD] [--ends-on YYYY-MM-DD] [--replaces ID] [--monarch-account NAME] [--currency CODE] [--tag NAME ...]
+istota-skill money import-accounts update --id N [--source-account ACCOUNT] [--label TEXT] [--ledger-account LEDGER=ACCOUNT] [--clear-ledger-account LEDGER] [--starts-on ...] [--ends-on ...] [--replaces ID] [--monarch-account NAME] [--currency CODE] [--tag NAME ... | --no-tags] [--enabled|--disabled]
 
 # Imported transactions waiting for review: the web Review page's actions
 istota-skill money review list [--flag any|possible_duplicate|unmapped_account|split_unfit|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--ledger NAME] [--limit 50] [--offset 0]
@@ -252,7 +252,7 @@ The other actions are the web Review page's, with the same results. Each bulk ve
 
 ### Import accounts
 
-An import account says which account a row from one import books against in each ledger: `--ledger-account household=Liabilities:Example:Card`, one per ledger, the ledger that takes everything first. A row flagged `unmapped_account` waits for one. `import-accounts add --from-row ID` maps the account of the row `review list --flag unmapped_account` showed, taking its source, its account (a Monarch account is named by its id) and, for Monarch, its display name as the label. Without `--from-row`, `--source` and `--source-account` are both required. `add` also needs at least one `--ledger-account`, unless it is `--disabled`. `categories import-accounts` is something else: it makes categories from ledger accounts and maps nothing.
+An import account says which account a row from one import books against in each ledger: `--ledger-account household=Liabilities:Example:Card`, one per ledger, the ledger that takes everything first. A row flagged `unmapped_account` waits for one. `import-accounts add --from-row ID` maps the account of the row `review list --flag unmapped_account` showed, taking its source, its account (a Monarch account is named by its id) and, for Monarch, its display name as the label. Without `--from-row`, `--source` and `--source-account` are both required. `add` also needs at least one `--ledger-account`, unless it is `--disabled`. `--currency PLN` on a `standard-csv` account (every converted statement is one) says every row of it is in PLN: a row with no currency takes it, and a row in another currency is refused at import with the line named. Set it before the first import of a statement that names no currency; `--currency ''` goes back to each row's own. Other sources are in USD and refuse it. `categories import-accounts` is something else: it makes categories from ledger accounts and maps nothing.
 
 Saving an import account books the rows that waited on it. `rebook` in the answer says what happened to them: `booked`, and `skipped` per reason (`before_start`, `after_end`, `not_imported` for a disabled account), each skipped row kept out of every ledger with the reason in its review detail. A skip is final: it becomes the user's own skip, and changing the dates or enabling the account later does not book the row; `classify ID --no-skip` does. So when rows are waiting, confirm `--starts-on`, `--ends-on` and `--disabled` with the user before saving. `rebook` is `{"status": "skipped", "reason": "busy"}` when an import was running; the next Monarch sync books those rows. Read `rebook.booking.failed` as for any other write. The waiting rows are booked without the duplicate check an import makes, so before mapping, compare them with `review list` for a row another source already booked on the same ledger account (same amount, a few days apart) and settle that one first with `classify ID --skip`. Ask the user which ledger account to use when the ledger has no obvious match.
 
@@ -284,7 +284,7 @@ The file is UTF-8, comma-separated, with quotes around any cell holding a comma,
 | `category`, `subcategory` | no | the statement's own category, if it has one |
 | `type` | no | the statement's transaction type (`debit`, `credit`, `check`) |
 | `notes` | no | a memo |
-| `currency` | no | empty or `USD`; any other currency is refused |
+| `currency` | no | the ISO 4217 code the amount is in (`PLN`, `EUR`, in any case); empty means the import account's currency, else `USD`. A symbol such as `zł` or `$` is refused |
 | `reference` | no | the statement's own id for the row, such as a check number |
 | `posted_date` | no | the posting date, `YYYY-MM-DD` |
 

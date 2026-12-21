@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Split a transaction.** An imported transaction can be split into parts, so the business ledger books only the business half of a phone bill, or one receipt books to several categories. Split it in the Classify dialog, through the assistant, or by rule. See docs/features/money.md.
+- **Statements in other currencies.** A statement in złoty, euros or any other currency imports and books in that currency instead of being refused, whether it is a standard CSV, an OFX file or a bank export with a saved layout. A statement account can be set to one currency on the Ledgers page, so rows that name none take it and a row in another currency is flagged at import. Amounts not in dollars show their currency in the import preview and Review.
 
 ### Removed
 

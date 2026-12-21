@@ -104,22 +104,23 @@ _CENTS = Decimal("0.01")
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
-def _parse_fidelity_fullview(path: Path):
+def _parse_fidelity_fullview(path: Path, account_currencies: Mapping[str, str]):
     from .importers.fidelity_fullview import parse_fidelity_fullview_csv
 
     return parse_fidelity_fullview_csv(path)
 
 
-def _parse_standard_csv(path: Path):
+def _parse_standard_csv(path: Path, account_currencies: Mapping[str, str]):
     from .importers.standard_csv import parse_standard_csv
 
-    return parse_standard_csv(path)
+    return parse_standard_csv(path, account_currencies=account_currencies)
 
 
 # The sources this intake reads, and the name a message gives each. A parser
-# returns an object with `rows`, `errors`, `renamed_by_fidelity` and `title`,
-# and optionally `ignored_columns`, and raises `ValueError` for a file it
-# cannot read at all.
+# takes the path and the source's import account currencies (only a format
+# with a currency column reads them), returns an object with `rows`,
+# `errors`, `renamed_by_fidelity` and `title`, and optionally
+# `ignored_columns`, and raises `ValueError` for a file it cannot read at all.
 _PARSERS = {
     "fidelity-fullview-csv": _parse_fidelity_fullview,
     "standard-csv": _parse_standard_csv,
@@ -599,6 +600,24 @@ def _readable_sources() -> str:
     return ", ".join(sorted(_PARSERS))
 
 
+def _account_currencies(conn: sqlite3.Connection, source: str) -> dict[str, str]:
+    """`source`'s import accounts that fix a currency, by source account.
+
+    Read at staging, so an account's currency set after a file is staged
+    reaches only the next upload of it. Empty when the config store's table
+    is not there yet (a database no config call has opened).
+    """
+    try:
+        rows = conn.execute(
+            "SELECT source_account, currency FROM import_accounts"
+            " WHERE source = ? AND currency != ''",
+            (source,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    return {row[0]: row[1] for row in rows}
+
+
 def stage_file(
     conn: sqlite3.Connection,
     path: Path | str,
@@ -635,7 +654,7 @@ def stage_file(
             f"(it reads: {_readable_sources()})"
         )
     try:
-        parsed = _PARSERS[source](path)
+        parsed = _PARSERS[source](path, _account_currencies(conn, source))
     except ValueError as exc:
         raise StagingError(str(exc)) from exc
 
@@ -1148,6 +1167,7 @@ def preview(
             "date": row.txn.date.isoformat(),
             "description": row.txn.description,
             "amount": _amount_text(row.txn.amount),
+            "currency": row.txn.currency,
             "source_account": row.txn.account_name,
             "src_category": row.txn.category,
             "src_subcategory": row.txn.subcategory,
@@ -3936,6 +3956,7 @@ def _row_view(
         "account_label": (account or {}).get("label") or "",
         "date": row["txn_date"],
         "amount": row["amount"],
+        "currency": row["currency"],
         "description": row["description"],
         "src_payee": row["src_payee"],
         "src_category": row["src_category"],
@@ -3958,7 +3979,7 @@ def _row_view(
         # Only what the flags it carries say; a dismissed flag's note stays behind.
         "review_detail": {
             flag: note for flag, note in _json_object(row["review_detail_json"]).items()
-            if flag in flags
+            if flag in flags or (flag == "currency_not_allowed" and "held" in flags)
         },
         "confirmed_at": row["confirmed_at"],
         "created_at": row["created_at"],
@@ -4101,6 +4122,7 @@ def booked_row(view: Mapping) -> dict:
         "payee": _entry_payee(view["payee"], view["src_payee"], view["description"]),
         "description": view["description"],
         "amount": view["amount"],
+        "currency": view["currency"],
         "account": view["account_label"] or view["source_account_name"] or view["source_account"],
         "tags": view["tags"],
         "review_flags": view["review_flags"],

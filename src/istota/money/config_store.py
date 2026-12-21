@@ -40,6 +40,7 @@ from istota.lib import sqlite_util
 from istota.lib.timestamps import iso_now
 from istota.money.core import categories as category_model
 from istota.money.core import rules as rule_engine
+from istota.money.core.importers.base import read_currency
 from istota.money.core.models import (
     ClientConfig,
     CompanyConfig,
@@ -265,7 +266,8 @@ CREATE TABLE IF NOT EXISTS ledger_routes (
 -- its contra account per ledger. `starts_on` and `ends_on` (exclusive, added
 -- by `init_db`) are the range of dates it imports. `monarch_account` is the
 -- legacy sync's cutover: Monarch stops booking the named account from
--- `starts_on`.
+-- `starts_on`. `currency` (added by `init_db`), on a standard CSV account,
+-- is the one ISO 4217 code its rows may be in; '' takes each row's own.
 CREATE TABLE IF NOT EXISTS import_accounts (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     source           TEXT NOT NULL,
@@ -375,6 +377,9 @@ def init_db(db_path: Path | str) -> None:
             "ON ledger_routes(tax_ledger) WHERE tax_ledger = 1",
         )
         sqlite_util.add_columns(conn, "import_accounts", {"ends_on": "TEXT"})
+        sqlite_util.add_columns(
+            conn, "import_accounts", {"currency": "TEXT NOT NULL DEFAULT ''"},
+        )
         sqlite_util.add_columns(
             conn, "transaction_rules_v2", {"hint": "INTEGER NOT NULL DEFAULT 0"},
         )
@@ -6150,8 +6155,10 @@ LEDGER_ROUTE_FIELDS = (
 )
 IMPORT_ACCOUNT_FIELDS = (
     "source", "source_account", "label", "starts_on", "ends_on", "monarch_account",
-    "enabled", "ledgers",
+    "enabled", "ledgers", "currency",
 )
+# The one source whose rows state a currency; the others are USD.
+_CURRENCY_SOURCE = "standard-csv"
 # What a write may carry beside the fields, never stored as such: `replaces`
 # (another import account's id, ended on this one's `starts_on`) and `tags`
 # (the tags the account's rule adds to every row of it).
@@ -7017,6 +7024,25 @@ def _import_account_ledgers(
     return dict(sorted(out.items()))
 
 
+def _import_account_currency(value: Any, source: str) -> str:
+    """The currency every row of the account must be in, '' for each row's own."""
+    if value is None or value == "":
+        return ""
+    code = read_currency(value) if isinstance(value, str) else None
+    if not code:
+        raise category_model.with_field(
+            ValueError("currency is an ISO 4217 code like PLN"), "currency",
+        )
+    if source != _CURRENCY_SOURCE:
+        raise category_model.with_field(
+            ValueError(
+                "only a standard CSV account takes a currency; this source's rows are USD"
+            ),
+            "currency",
+        )
+    return code
+
+
 def validate_import_account(
     fields: dict, *, known_ledgers=None, stored_ledgers: dict[str, str] | None = None,
 ) -> dict:
@@ -7053,6 +7079,7 @@ def validate_import_account(
             fields.get("ledgers", {}), _known_ledger_keys(known_ledgers),
             stored_ledgers or {},
         ),
+        "currency": _import_account_currency(fields.get("currency", ""), source),
     }
     if clean["monarch_account"] and clean["starts_on"] is None:
         raise category_model.with_field(
@@ -7093,6 +7120,7 @@ def _import_account_dict(
         "ends_on": row["ends_on"],
         "monarch_account": row["monarch_account"],
         "enabled": bool(row["enabled"]),
+        "currency": row["currency"],
         "tags": tags,
         "ledgers": dict(ledgers.get(row["id"], {})),
     }
@@ -7426,10 +7454,10 @@ def create_import_account(
         replaced = _replaced_account(conn, replaces, None, clean["starts_on"])
         cur = conn.execute(
             "INSERT INTO import_accounts(source, source_account, label, starts_on, "
-            "ends_on, monarch_account, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "ends_on, monarch_account, enabled, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (clean["source"], clean["source_account"], clean["label"],
              clean["starts_on"], clean["ends_on"], clean["monarch_account"],
-             int(clean["enabled"])),
+             int(clean["enabled"]), clean["currency"]),
         )
         _write_import_account_ledgers(conn, cur.lastrowid, clean["ledgers"])
         _end_replaced(conn, replaced, clean["starts_on"])
@@ -7470,10 +7498,11 @@ def update_import_account(
         replaced = _replaced_account(conn, replaces, account_id, clean["starts_on"])
         conn.execute(
             "UPDATE import_accounts SET source = ?, source_account = ?, label = ?, "
-            "starts_on = ?, ends_on = ?, monarch_account = ?, enabled = ? WHERE id = ?",
+            "starts_on = ?, ends_on = ?, monarch_account = ?, enabled = ?, currency = ? "
+            "WHERE id = ?",
             (clean["source"], clean["source_account"], clean["label"],
              clean["starts_on"], clean["ends_on"], clean["monarch_account"],
-             int(clean["enabled"]), account_id),
+             int(clean["enabled"]), clean["currency"], account_id),
         )
         if "ledgers" in fields:
             _write_import_account_ledgers(conn, account_id, clean["ledgers"])

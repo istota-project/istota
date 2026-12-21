@@ -93,6 +93,8 @@
     ends_on: string;
     monarch_account: string;
     enabled: boolean;
+    /** A standard CSV account's one currency, '' for each row's own. */
+    currency: string;
     tags: string[];
     /** The id of the import account this one replaces, '' for none. Not stored. */
     replaces: string;
@@ -114,11 +116,20 @@
       ends_on: '',
       monarch_account: '',
       enabled: true,
+      currency: '',
       tags: [],
       replaces: '',
       ledgers: {},
     };
   }
+
+  // Only a standard CSV states a currency; every other source's rows are USD.
+  const CURRENCY_SOURCE = 'standard-csv';
+
+  const currencyOptions = [
+    { value: '', label: "Each row's own" },
+    ...Intl.supportedValuesOf('currency').map((code) => ({ value: code, label: code })),
+  ];
 
   /** The other accounts this one could take over from. */
   const replaceOptions = $derived([
@@ -156,6 +167,7 @@
       ends_on: account.ends_on ?? '',
       monarch_account: account.monarch_account,
       enabled: account.enabled,
+      currency: account.currency,
       tags: [...account.tags],
       replaces: replaces === null ? '' : String(replaces),
       ledgers: { ...account.ledgers },
@@ -242,6 +254,7 @@
           ends_on: form.ends_on || null,
           monarch_account: form.monarch_account.trim(),
           enabled: form.enabled,
+          ...(form.source === CURRENCY_SOURCE && form.currency ? { currency: form.currency } : {}),
           ...(form.tags.length > 0 ? { tags: form.tags } : {}),
           ledgers: ledgerMap,
           ...(replaces !== undefined ? { replaces } : {}),
@@ -259,6 +272,7 @@
           patch.monarch_account = form.monarch_account.trim();
         }
         if (form.enabled !== account.enabled) patch.enabled = form.enabled;
+        if (form.currency !== account.currency) patch.currency = form.currency;
         if (!sameList(form.tags, account.tags)) patch.tags = form.tags;
         if (replaces !== undefined) patch.replaces = replaces;
         if (!sameMap(ledgerMap, account.ledgers)) patch.ledgers = ledgerMap;
@@ -372,6 +386,7 @@
                     <span class="caption">
                       {sourceLabel(account.source)}
                       {#if account.label}· <span class="mono">{account.source_account}</span>{/if}
+                      {#if account.currency}· only {account.currency}{/if}
                     </span>
                     {#each account.missing_ledgers as gone (gone)}
                       <span><Badge size="sm" variant="warn">No such ledger: {gone}</Badge></span>
@@ -439,6 +454,15 @@
       <Field label="Label" optional error={errors.label}>
         <Input bind:value={form.label} autocomplete="off" invalid={!!errors.label} />
       </Field>
+      {#if form.source === CURRENCY_SOURCE}
+        <Field
+          label="Currency"
+          error={errors.currency}
+          description="Every row must be in this currency, and a row naming none takes it. With each row's own, a row naming none is USD."
+        >
+          <Select bind:value={form.currency} options={currencyOptions} fullWidth />
+        </Field>
+      {/if}
       {#each formLedgers as ledger (ledger)}
         <Field label="Account in {ledger}" optional error={errors[`ledgers.${ledger}`]}>
           <Input

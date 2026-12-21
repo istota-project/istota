@@ -7,6 +7,8 @@ import {
   divergedLine,
   groupReviewRows,
   heldLedgers,
+  heldLine,
+  heldReasonText,
   resetLine,
   ruleDraftFromRow,
   ruleProposal,
@@ -387,6 +389,50 @@ describe('heldLedgers', () => {
       { ledger: 'archive', ids: [3] },
       { ledger: 'studio', ids: [2] },
     ]);
+  });
+});
+
+describe('a currency hold', () => {
+  const hold = (state: 'held' | 'booked') => ({
+    ledger: 'main',
+    state,
+    reason: 'currency_not_allowed' as const,
+    entry_id: null,
+    posting_account: null,
+    contra_account: null,
+    booked_at: null,
+  });
+  const row = importedRow({
+    currency: 'PLN',
+    review_flags: ['held'],
+    review_detail: {
+      currency_not_allowed: {
+        main: { account: 'Liabilities:Card:Daily', currency: 'PLN', allowed: ['USD', 'EUR'] },
+      },
+    },
+  });
+
+  it('names the account, what its open allows, and how to book it', () => {
+    expect(heldLine(hold('held'), row)).toBe(
+      'Held for main: Liabilities:Card:Daily is opened for USD, EUR only and the row is in PLN. ' +
+        'Add PLN to its open directive, then Accept books it.',
+    );
+  });
+
+  it('says an entry already booked is in a currency its account no longer takes', () => {
+    expect(heldLine(hold('booked'), row)).toBe(
+      'Booked in main, though Liabilities:Card:Daily is now opened for USD, EUR only ' +
+        'and the row is in PLN.',
+    );
+  });
+
+  it('still reads without the detail', () => {
+    expect(heldLine(hold('held'))).toBe(
+      'Held for main: in a currency an account in main is not opened for.',
+    );
+    expect(heldReasonText('currency_not_allowed', 'main')).toBe(
+      'in a currency an account in main is not opened for',
+    );
   });
 });
 

@@ -459,6 +459,34 @@ class TestStandardCsv:
         assert "Liabilities:Example:Card" in text
         assert "21.07 USD" in text
 
+    def test_rows_book_in_their_own_currency_and_the_account_currency_fills_and_refuses(
+        self, db_path, tmp_path,
+    ):
+        account = self.map_card(db_path)
+        config_store.update_import_account(db_path, account["id"], currency="PLN")
+        path = tmp_path / "pko.csv"
+        path.write_text(
+            "date,amount,description,account,currency\n"
+            f"2026-12-02,-40.00,Example Piekarnia,{STANDARD_CARD},\n"
+            f"2026-12-03,-12.50,Example Kiosk,{STANDARD_CARD},pln\n"
+            f"2026-12-04,-9.00,Example Cafe,{STANDARD_CARD},EUR\n",
+            encoding="utf-8",
+        )
+        batch = stage(db_path, path)
+        assert batch.row_count == 2
+        assert [(e["line"], e["column"], e["message"]) for e in batch.errors] == [
+            (4, "currency", "This account is set to PLN; the row is in EUR"),
+        ]
+        rows = preview(db_path, batch.batch_id).rows
+        assert [r["currency"] for r in rows] == ["PLN", "PLN"]
+
+        assert commit(db_path, batch.batch_id).inserted == 2
+        assert {r["currency"] for r in stored(db_path)} == {"PLN"}
+        text = ledger_path(db_path, "household").read_text()
+        assert "40.00 PLN" in text and "12.50 PLN" in text
+        assert imported_view(db_path, stored(db_path)[0]["id"])["currency"] == "PLN"
+        check_clean(db_path, "household")
+
     def test_an_overlapping_file_stores_nothing_twice(self, db_path, tmp_path):
         self.map_card(db_path)
         november = standard_csv(tmp_path, [
@@ -4572,6 +4600,10 @@ class TestCurrency:
         }
         assert ledger_bytes(db_path) == before
         check_clean(db_path, "household")
+        # Review reads the account and what it allows from the row's view.
+        assert imported_view(db_path, txn_id)["review_detail"]["currency_not_allowed"] == {
+            "household": {"account": HOUSEHOLD_CONTRA, "currency": "PLN", "allowed": ["USD"]},
+        }
 
     def test_book_into_does_not_release_it(self, db_path):
         map_monarch(db_path)
@@ -4583,6 +4615,13 @@ class TestCurrency:
 
         assert bookings(db_path, txn_id)["household"]["reason"] == "currency_not_allowed"
         assert imported_entries(db_path, "household") == {}
+
+        # What Review tells the user: widen the open, then Accept (a Book
+        # into for this hold) books it.
+        constrain_household(db_path, "USD,PLN")
+        release(db_path, intake.book_into, [txn_id], ledger="household")
+        assert bookings(db_path, txn_id)["household"]["state"] == "booked"
+        check_clean(db_path, "household")
 
     def test_widening_the_open_books_it_on_the_next_pass(self, db_path):
         map_monarch(db_path)

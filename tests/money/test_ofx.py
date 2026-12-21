@@ -208,14 +208,31 @@ class TestChecks:
 
 
 class TestErrors:
-    def test_a_currency_other_than_usd_makes_every_row_an_error(self, tmp_path):
-        result = parse(tmp_path, sf.ofx_sgml([sf.ofx_statement(curdef="EUR")]))
+    def test_a_curdef_that_is_not_a_code_makes_every_row_an_error(self, tmp_path):
+        result = parse(tmp_path, sf.ofx_sgml([sf.ofx_statement(curdef="EURO")]))
         assert result.rows == []
         assert len(result.errors) == 5
         assert {(e.column, e.message) for e in result.errors} == {
-            ("CURDEF", "Only USD is supported"),
+            ("CURDEF", "Not an ISO 4217 currency code"),
         }
-        assert all("EUR" not in e.message for e in result.errors)
+
+    def test_each_statement_keeps_its_own_curdef(self, tmp_path):
+        result = parse(tmp_path, sf.ofx_sgml([
+            sf.ofx_statement(curdef="EUR"),
+            sf.ofx_statement(
+                curdef="pln", acctid="9900112233",
+                txns=sf.ofx_txns(sf.sample_lines()[:2], fitid_prefix="PLN"),
+            ),
+        ]))
+        assert result.errors == []
+        assert [row.currency for row in result.rows] == ["EUR"] * 5 + ["PLN"] * 2
+
+    def test_no_curdef_states_no_currency(self, tmp_path):
+        text = sf.ofx_sgml().replace("<CURDEF>USD\r\n", "")
+        assert "<CURDEF>" not in text
+        result = parse(tmp_path, text)
+        assert result.errors == []
+        assert {row.currency for row in result.rows} == {""}
 
     def test_a_bad_date_and_amount_name_the_tag_and_line_but_no_value(self, tmp_path):
         text = sf.ofx_sgml()

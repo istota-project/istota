@@ -2340,6 +2340,36 @@ class TestImportAccountRoutes:
         assert resp.status_code == 400
         assert resp.json()["field"] == "replaces"
 
+    def test_a_standard_csv_account_carries_its_currency(self, ctx, client):
+        resp = client.post(IMPORT_ACCOUNTS, json={
+            "source": "standard-csv", "source_account": "PKO 0042",
+            "ledgers": {"Household": "Assets:PKO"}, "currency": "pln",
+        })
+        assert resp.status_code == 200, resp.text
+        account = resp.json()["import_account"]
+        assert account["currency"] == "PLN"
+        assert client.get(IMPORT_ACCOUNTS).json()["import_accounts"][0]["currency"] == "PLN"
+
+        resp = client.put(f"{IMPORT_ACCOUNTS}/{account['id']}", json={"label": "PKO"})
+        assert resp.json()["import_account"]["currency"] == "PLN"
+        resp = client.put(f"{IMPORT_ACCOUNTS}/{account['id']}", json={"currency": "EUR"})
+        assert resp.json()["import_account"]["currency"] == "EUR"
+        resp = client.put(f"{IMPORT_ACCOUNTS}/{account['id']}", json={"currency": ""})
+        assert config_store.get_import_account(ctx.db_path, account["id"])["currency"] == ""
+        # Every other source is USD.
+        assert client.post(IMPORT_ACCOUNTS, json=EVERYDAY).json()["import_account"]["currency"] == ""
+
+    @pytest.mark.parametrize("body", [
+        {**EVERYDAY, "currency": "EUR"},
+        {"source": "standard-csv", "source_account": "PKO 0042", "currency": "ZL"},
+        {"source": "standard-csv", "source_account": "PKO 0042", "currency": 985},
+    ])
+    def test_a_currency_off_a_standard_csv_or_not_a_code_is_a_400(self, ctx, client, body):
+        resp = client.post(IMPORT_ACCOUNTS, json=body)
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "currency"
+        assert config_store.list_import_accounts(ctx.db_path) == []
+
     def test_a_ledger_that_went_away_is_listed(self, ctx, client):
         config_store.create_import_account(
             ctx.db_path, **{**EVERYDAY, "ledgers": {"oldbiz": "Equity:Owner"}},

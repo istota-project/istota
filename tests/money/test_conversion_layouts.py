@@ -271,11 +271,23 @@ class TestApply:
         assert amounts(result) == ["-4.50", "-1021.07", "2450.00", "-48.10", "-12.34"]
         assert result.rows[0].date == date(2026, 11, 2)
 
-    def test_another_currency_is_an_error_per_row(self):
-        result = apply(sf.euro_csv(currency="EUR"), sf.euro_layout())
+    def test_any_iso_currency_is_kept_on_each_row(self):
+        result = apply(sf.euro_csv(currency="eur"), sf.euro_layout())
+        assert result.errors == []
+        assert {row.currency for row in result.rows} == {"EUR"}
+
+    def test_a_currency_cell_that_is_not_a_code_is_an_error_per_row(self):
+        result = apply(sf.euro_csv(currency="zł"), sf.euro_layout())
         assert result.rows == []
-        assert {e.message for e in result.errors} == {"Only USD is supported"}
+        assert {e.message for e in result.errors} == {"Not an ISO 4217 currency code"}
         assert {e.column for e in result.errors} == {"Currency"}
+
+    def test_no_currency_column_states_none(self):
+        """Staging gives such a row its import account's currency, else USD."""
+        layout = sf.euro_layout()
+        del layout["currency"]
+        result = apply(sf.euro_csv(), layout)
+        assert {row.currency for row in result.rows} == {""}
 
     def test_bad_cells_are_reported_by_line_and_column_without_values(self):
         text = sf.delimited(sf.CARD_HEADER, [

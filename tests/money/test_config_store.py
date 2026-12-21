@@ -4846,6 +4846,7 @@ class TestImportAccounts:
             "ends_on": None,
             "monarch_account": "Everyday Card",
             "enabled": True,
+            "currency": "",
             "tags": [],
             "ledgers": {"household": "Liabilities:Example:Everyday"},
         }

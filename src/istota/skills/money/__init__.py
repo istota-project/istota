@@ -1167,7 +1167,7 @@ def _import_account_fields(args) -> dict:
     return {
         key: getattr(args, key)
         for key in ("source", "source_account", "label", "starts_on", "ends_on",
-                    "monarch_account", "enabled", "replaces", "tags")
+                    "monarch_account", "enabled", "replaces", "tags", "currency")
         if getattr(args, key, None) is not None
     }
 
@@ -2258,6 +2258,11 @@ def build_parser():
         )
         p_ia_write.add_argument("--monarch-account",
                                 help="The Monarch account this replaces from --starts-on")
+        p_ia_write.add_argument(
+            "--currency", metavar="CODE",
+            help="A standard CSV account's one currency (ISO 4217, e.g. PLN): every row "
+                 "must be in it, and a row naming none takes it; '' takes each row's own",
+        )
         tags = p_ia_write.add_mutually_exclusive_group()
         tags.add_argument("--tag", dest="tags", action="append", metavar="NAME",
                           help="Tag every row of this account, with a rule (repeatable); "

@@ -124,7 +124,7 @@ The file is UTF-8 and comma-separated, with standard CSV quoting (a cell holding
 | `subcategory` | no | the statement's own subcategory |
 | `type` | no | the statement's transaction type (`debit`, `credit`, `check`), stored lowercased |
 | `notes` | no | a memo |
-| `currency` | no | empty or `USD`; a row in any other currency is refused |
+| `currency` | no | the ISO 4217 code the amount is in, in any case (`PLN`, `eur`). Empty means the import account's currency when it has one, else `USD`. A symbol (`zł`, `$`) or any other text is refused. Each row books in its own currency; nothing converts at import. |
 | `reference` | no | the statement's own id for the row, such as a check number |
 | `posted_date` | no | the posting date, `YYYY-MM-DD` |
 

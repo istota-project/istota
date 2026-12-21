@@ -1,12 +1,15 @@
 /**
  * The transaction-file sources an import account can belong to, with the
  * label a page shows. The values are importer-registry names, which the
- * server validates (`config_store._import_sources`); the transaction import
- * itself reads only the first.
+ * server validates (`config_store._import_sources`); the import page's source
+ * picker offers only the first. Statements (every converted file, and a
+ * standard CSV) are offered so an account's currency can be set before its
+ * first import.
  */
 export const IMPORT_SOURCES = [
   { value: 'fidelity-fullview-csv', label: 'Fidelity Full View' },
   { value: 'monarch-csv', label: 'Monarch CSV' },
+  { value: 'standard-csv', label: 'Statements' },
 ];
 
 /**
@@ -16,7 +19,6 @@ export const IMPORT_SOURCES = [
  */
 const OTHER_SOURCE_LABELS: Record<string, string> = {
   'monarch-api': 'Monarch',
-  'standard-csv': 'Statements',
 };
 
 export function sourceLabel(source: string): string {

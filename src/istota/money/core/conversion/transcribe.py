@@ -706,9 +706,10 @@ def check_rows(
                 continue
             if not _description_found(row.description, page):
                 unmatched_descriptions += 1
+            # A page states no currency per row; staging gives it the account's.
             rows.append(NormalizedTransaction(
                 date=row.date, amount=row.amount, payee=row.description,
-                description=row.description,
+                description=row.description, currency="",
             ))
 
     summary = _merged_summary(replies)

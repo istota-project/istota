@@ -129,6 +129,7 @@ const MONARCH_CARD: ImportAccount = {
   ends_on: null,
   monarch_account: '',
   enabled: true,
+  currency: '',
   tags: [],
   ledgers: { main: 'Liabilities:Card:Daily' },
   missing_ledgers: [],

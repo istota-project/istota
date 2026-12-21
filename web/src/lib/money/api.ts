@@ -2270,7 +2270,12 @@ export type BookingState = 'booked' | 'held' | 'removed' | 'diverged' | 'legacy'
 
 /** Why a booking is held or excluded, or `accepted` on a diverged one whose hand edit was accepted; '' otherwise. */
 export type BookingReason =
-  '' | 'model_tag' | 'before_books_from' | 'possible_legacy_duplicate' | 'accepted';
+  | ''
+  | 'model_tag'
+  | 'before_books_from'
+  | 'possible_legacy_duplicate'
+  | 'currency_not_allowed'
+  | 'accepted';
 
 export interface LedgerSettingsRow {
   name: string;
@@ -2407,6 +2412,8 @@ export interface ImportAccountInput {
   /** The Monarch account this one replaces from `starts_on`. */
   monarch_account?: string;
   enabled?: boolean;
+  /** A standard CSV account's one ISO 4217 code; '' takes each row's own. */
+  currency?: string;
   /** Contra account per ledger; on an update the whole map is replaced. */
   ledgers?: Record<string, string>;
   /**
@@ -2430,6 +2437,11 @@ export interface ImportAccount {
   ends_on: string | null;
   monarch_account: string;
   enabled: boolean;
+  /**
+   * The one currency every row must be in (a standard CSV account only);
+   * '' takes each row's own, USD when the row names none.
+   */
+  currency: string;
   /** The tags the enabled rules on this account (`account exact`) add to every row. */
   tags: string[];
   ledgers: Record<string, string>;
@@ -2859,6 +2871,8 @@ export interface PreviewRow {
   description: string;
   /** Decimal string, expenses negative. */
   amount: string;
+  /** The ISO 4217 code the amount is in. */
+  currency: string;
   source_account: string;
   src_category: string;
   src_subcategory: string;
@@ -3223,6 +3237,11 @@ export interface ReviewDetail {
   possible_duplicate?: { kind: 'replaced'; id: number };
   /** The transaction's amount and what the split's parts before `rest` take, unsigned. */
   split_unfit?: { total: string; fixed: string };
+  /**
+   * By ledger, the account whose `open` does not take the row's currency and
+   * the currencies it does; with the `held` flag.
+   */
+  currency_not_allowed?: Record<string, { account: string; currency: string; allowed: string[] }>;
 }
 
 export interface ImportedTransaction {
@@ -3235,6 +3254,8 @@ export interface ImportedTransaction {
   account_label: string;
   date: string;
   amount: string;
+  /** The ISO 4217 code the amount is in. */
+  currency: string;
   description: string;
   /** The payee the source gave (Monarch's merchant), apart from any rename; may be ''. */
   src_payee: string;

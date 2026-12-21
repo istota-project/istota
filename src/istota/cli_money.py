@@ -2585,6 +2585,9 @@ def _add_import_accounts(sub) -> None:
                             "that account's --ends-on is set to the same date")
         a.add_argument("--monarch-account",
                        help="The Monarch account this replaces from --starts-on")
+        a.add_argument("--currency", metavar="CODE",
+                       help="A standard CSV account's one currency (ISO 4217, e.g. PLN); "
+                            "'' takes each row's own, USD when a row names none")
         tags = a.add_mutually_exclusive_group()
         tags.add_argument("--tag", dest="tags", action="append", metavar="NAME",
                           help="Tag every row of this account, with a rule (repeatable); "
@@ -2604,7 +2607,7 @@ def _add_import_accounts(sub) -> None:
 def _import_account_fields(args) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for key in ("source", "source_account", "label", "starts_on", "ends_on", "monarch_account",
-                "enabled", "replaces", "tags"):
+                "enabled", "replaces", "tags", "currency"):
         value = getattr(args, key, None)
         if value is not None:
             fields[key] = value

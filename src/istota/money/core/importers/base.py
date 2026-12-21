@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -16,6 +18,38 @@ MONTHS = {
         start=1,
     )
 }
+
+
+NOT_ISO_CURRENCY = "Not an ISO 4217 currency code"
+_CURRENCY_CODE = re.compile(r"[A-Z]{3}")
+
+
+@functools.cache
+def _iso_currencies() -> frozenset[str]:
+    from babel.numbers import list_currencies
+
+    return frozenset(list_currencies())
+
+
+def is_iso_currency(code: str) -> bool:
+    """Three upper-case ASCII letters that babel knows as an ISO 4217 code."""
+    return bool(_CURRENCY_CODE.fullmatch(code)) and code in _iso_currencies()
+
+
+def read_currency(text: str) -> str | None:
+    """A currency cell as its code: '' when empty, None when not an ISO code.
+
+    Case does not matter (`pln` is PLN); a symbol (`zł`, `$`) is not a code.
+    """
+    code = text.strip()
+    if not code:
+        return ""
+    code = code.upper()
+    return code if is_iso_currency(code) else None
+
+
+def account_currency_mismatch(account_currency: str, currency: str) -> str:
+    return f"This account is set to {account_currency}; the row is in {currency}"
 
 
 CENTS = Decimal("0.01")
@@ -77,5 +111,7 @@ class NormalizedTransaction:
     # store's classify paths for a `ledger_account` rule condition; '' elsewhere.
     ledger_account: str = ""
     # The ISO 4217 code the source states the amount in. Both legs of the
-    # entry post in it; nothing converts at booking.
+    # entry post in it; nothing converts at booking. '' only on a converted
+    # statement's row that stated none: staging gives it the import
+    # account's currency, else USD (`standard_csv._read_row`).
     currency: str = "USD"

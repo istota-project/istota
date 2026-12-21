@@ -149,6 +149,7 @@ function importAccount(id: number, account: SwitchAccountProposal): ImportAccoun
     ends_on: null,
     monarch_account: '',
     enabled: true,
+    currency: '',
     tags: [],
     ledgers: account.ledgers,
     missing_ledgers: [],

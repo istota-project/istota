@@ -479,6 +479,7 @@ describe('Review page', () => {
         ends_on: null,
         monarch_account: '',
         enabled: true,
+        currency: '',
         tags: [],
         ledgers: { main: 'Liabilities:Card:Travel' },
         missing_ledgers: [],
