@@ -1947,7 +1947,7 @@ def _run_fx_sync(ctx: Context, *, backfill_days: int | None = None) -> dict:
         out = fx.run_sync(
             conn, ledgers=ctx.ledgers, fx_sources=ctx.fx_sources,
             import_accounts=import_accounts, today=today,
-            backfill_days=fx.BACKFILL_DAYS if backfill_days is None else backfill_days,
+            backfill_days=backfill_days,
             entity_currencies=entity_currencies,
         )
     except Exception as exc:  # noqa: BLE001 - the FX step never stops the run
@@ -2051,7 +2051,8 @@ def fx_group():
 
 @fx_group.command("sync")
 @click.option("--backfill-days", type=click.IntRange(1, 366), default=None,
-              help="Days back a currency with no stored rate starts from (default 10)")
+              help="Fetch at least this many days back, whatever is stored already "
+                   "(default: what the ledgers' postings need and was not fetched yet)")
 @pass_ctx
 def fx_sync(ctx, backfill_days):
     """Fetch the rates the ledgers need, append them to fx-prices.beancount,

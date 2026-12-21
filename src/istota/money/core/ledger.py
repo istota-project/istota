@@ -238,6 +238,12 @@ def ledger_currencies(ledger_path: Path) -> tuple[str | None, frozenset[str]]:
     kept only when it is an ISO 4217 code, so a stock or fund ticker is never
     one. A ledger that cannot be read holds nothing.
     """
+    operating, held = posted_currencies(ledger_path)
+    return operating, frozenset(held)
+
+
+def posted_currencies(ledger_path: Path) -> tuple[str | None, dict[str, date]]:
+    """`ledger_currencies`, with the date of each held currency's oldest posting."""
     from beancount.core.data import Transaction
 
     from .bean_guard import load_ledger
@@ -245,16 +251,18 @@ def ledger_currencies(ledger_path: Path) -> tuple[str | None, frozenset[str]]:
 
     entries, _errors, options = load_ledger(ledger_path)
     operating = list(options.get("operating_currency") or [])
-    held = {
-        posting.units.currency
-        for entry in entries
-        if isinstance(entry, Transaction)
-        for posting in entry.postings
-        if posting.units is not None and isinstance(posting.units.currency, str)
-    }
+    held: dict[str, date] = {}
+    for entry in entries:
+        if not isinstance(entry, Transaction):
+            continue
+        for posting in entry.postings:
+            if posting.units is None or not isinstance(posting.units.currency, str):
+                continue
+            code = posting.units.currency
+            held[code] = min(entry.date, held.get(code, entry.date))
     return (
         operating[0] if operating else None,
-        frozenset(code for code in held if is_iso_currency(code)),
+        {code: day for code, day in held.items() if is_iso_currency(code)},
     )
 
 

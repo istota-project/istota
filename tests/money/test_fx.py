@@ -270,6 +270,117 @@ class TestStore:
         assert calls == [] and result.stored == []
 
 
+def _daily_handler(calls=None, *, quiet_from=date(2027, 1, 1)):
+    """NBP answering every weekday: the month times 100 plus the day, as a rate."""
+    from datetime import timedelta
+
+    def handler(request):
+        parts = request.url.path.strip("/").split("/")
+        start, end = date.fromisoformat(parts[5]), date.fromisoformat(parts[6])
+        if calls is not None:
+            calls.append((parts[4].upper(), start, end))
+        rates, day = [], start
+        while day <= min(end, quiet_from - timedelta(days=1)):
+            if day.weekday() < 5:
+                number = day.timetuple().tm_yday
+                rates.append((f"{number}/A/NBP/{day.year}", day.isoformat(),
+                              f"{day.month}.{day.day:02d}"))
+            day += timedelta(days=1)
+        if not rates:
+            return httpx.Response(404)
+        return httpx.Response(200, text=_nbp_text(code=parts[4].upper(), rates=rates))
+    return handler
+
+
+def _missing_weekdays(conn, start, end):
+    from datetime import timedelta
+
+    stored = {r.rate_date for r in fx.stored_rates(conn, source="NBP")}
+    days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
+    return [day for day in days if day.weekday() < 5 and day not in stored]
+
+
+class TestSyncLeavesNoGap:
+    """ISSUE-1346: stored rates alone do not say which days were fetched."""
+
+    TODAY = date(2026, 12, 18)
+
+    def _sync(self, conn, today=TODAY, calls=None, **kwargs):
+        return fx.sync_rates(conn, {"NBP": ["USD"]}, today,
+                             client=_client(_daily_handler(calls)), **kwargs)
+
+    def test_an_explicit_backfill_fetches_older_days_than_the_stored_ones(self, conn):
+        self._sync(conn)
+        self._sync(conn, backfill_days=120)
+        assert _missing_weekdays(conn, date(2026, 8, 20), self.TODAY) == []
+
+    def test_a_short_backfill_after_a_lapse_leaves_no_gap(self, conn):
+        self._sync(conn, today=date(2026, 11, 2))
+        self._sync(conn, backfill_days=3)
+        assert _missing_weekdays(conn, date(2026, 11, 2), self.TODAY) == []
+
+    def test_an_invoice_for_older_work_does_not_leave_the_months_after_it_empty(self, conn):
+        self._sync(conn)
+        fx.rate_before(conn, "NBP", "USD", "PLN", date(2026, 3, 20),
+                       client=_client(_daily_handler()))
+        assert _missing_weekdays(conn, date(2026, 3, 20), self.TODAY)
+        self._sync(conn)
+        assert _missing_weekdays(conn, date(2026, 3, 20), self.TODAY) == []
+        calls = []
+        self._sync(conn, calls=calls)
+        assert calls == []
+
+    def test_a_lapse_before_an_invoice_is_filled(self, conn):
+        self._sync(conn, today=date(2026, 11, 18))
+        fx.rate_before(conn, "NBP", "USD", "PLN", self.TODAY, client=_client(_daily_handler()))
+        assert _missing_weekdays(conn, date(2026, 11, 18), self.TODAY)
+        self._sync(conn)
+        assert _missing_weekdays(conn, date(2026, 11, 18), self.TODAY) == []
+
+    def test_rates_stored_before_the_range_was_recorded_are_fetched_again(self, conn):
+        for day in ("2026-10-01", "2026-12-17"):
+            _insert(conn, "NBP", "USD", "PLN", day, f"{int(day[5:7])}.{day[8:]}")
+        assert self._sync(conn).conflicts == []
+        assert _missing_weekdays(conn, date(2026, 10, 1), self.TODAY) == []
+
+    def test_a_day_with_no_table_yet_is_asked_for_again(self, conn):
+        fx.sync_rates(conn, {"NBP": ["USD"]}, self.TODAY,
+                      client=_client(_daily_handler(quiet_from=self.TODAY)))
+        calls = []
+        self._sync(conn, calls=calls)
+        assert calls == [("USD", self.TODAY, self.TODAY)]
+
+    def test_a_failed_fetch_is_not_recorded_as_covered(self, conn):
+        self._sync(conn, today=date(2026, 11, 18))
+        fx.sync_rates(conn, {"NBP": ["USD"]}, self.TODAY,
+                      client=_client(lambda request: httpx.Response(503)))
+        self._sync(conn)
+        assert _missing_weekdays(conn, date(2026, 11, 18), self.TODAY) == []
+
+    def test_the_range_reaches_back_a_year_at_most(self, conn):
+        calls = []
+        self._sync(conn, calls=calls, needed_from={"USD": date(2020, 1, 1)})
+        assert calls[0][1] == date(2025, 12, 17)
+        calls.clear()
+        self._sync(conn, calls=calls, needed_from={"USD": date(2020, 1, 1)})
+        assert calls == []
+
+    def test_no_request_is_made_with_the_database_locked(self, conn, tmp_path):
+        """ISSUE-1347: a slow source held the write lock across the next request."""
+        import sqlite3
+
+        answer = _daily_handler()
+
+        def handler(request):
+            other = sqlite3.connect(tmp_path / "money.db", timeout=0)
+            other.execute("BEGIN IMMEDIATE")
+            other.close()
+            return answer(request)
+
+        result = fx.sync_rates(conn, {"NBP": ["CHF", "USD"]}, self.TODAY, client=_client(handler))
+        assert {r.base for r in result.stored} == {"CHF", "USD"}
+
+
 class TestWhichCurrencies:
     def test_nbp_serves_the_ledgers_when_named(self):
         assert fx.currencies_to_fetch(["NBP", "ECB"], [("USD", frozenset({"PLN", "EUR"}))]) == {
@@ -470,6 +581,46 @@ class TestRunSync:
         assert again["price_files"][0]["written"] == 0
         assert ledger.read_text().count(fx.INCLUDE_LINE) == 1
 
+    def test_an_older_posting_converts_at_its_own_dates_rate(self, conn, tmp_path):
+        """ISSUE-1346: imported after the first sync, with an invoice's stray March rates."""
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(USD_LEDGER_WITH_PLN)
+
+        def sync():
+            return fx.run_sync(
+                conn, ledgers=[{"name": "main", "path": ledger}], fx_sources=("NBP",),
+                import_accounts=[], today=date(2026, 12, 18), client=_client(_daily_handler()),
+            )
+
+        sync()
+        fx.rate_before(conn, "NBP", "USD", "PLN", date(2026, 3, 20),
+                       client=_client(_daily_handler()))
+        ledger.write_text(ledger.read_text() + (
+            '\n2026-10-05 * "Shop"\n  Assets:PKO  -1005.00 PLN\n  Income:Consulting\n'
+        ))
+        sync()
+
+        from istota.money.core.ledger import run_bean_query
+
+        rows = run_bean_query(
+            ledger, "SELECT convert(position, 'USD', date) AS usd WHERE date = 2026-10-05 "
+                    "AND account = 'Assets:PKO'",
+        )
+        # 5 October's own rate is 10.05.
+        assert "-100.0" in str(rows) and "USD" in str(rows), rows
+
+    def test_the_first_sync_reaches_the_oldest_foreign_posting(self, conn, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            USD_LEDGER_WITH_PLN.replace("2026-12-15 *", "2026-10-05 *")
+            + '\n2026-02-02 * "Dollars only"\n  Income:Consulting  -5 USD\n  Income:Consulting\n'
+        )
+        calls = []
+        fx.run_sync(conn, ledgers=[{"name": "main", "path": ledger}], fx_sources=("NBP",),
+                    import_accounts=[], today=date(2026, 12, 18),
+                    client=_client(_daily_handler(calls)))
+        assert calls == [("USD", date(2026, 9, 25), date(2026, 12, 18))]
+
     def test_no_include_while_no_rate_came_back(self, conn, tmp_path):
         ledger = tmp_path / "main.beancount"
         ledger.write_text(USD_LEDGER_WITH_PLN)
@@ -513,14 +664,14 @@ class TestRunSync:
                    for name in sorted((parent, child))]
 
         out = fx.run_sync(conn, ledgers=ledgers, fx_sources=("NBP",), import_accounts=[],
-                          today=date(2026, 12, 18), client=_client(_no_network))
+                          today=date(2026, 12, 18), client=_client(lambda request: httpx.Response(404)))
 
         assert not any(entry.get("errors") for entry in out["includes"]), out["includes"]
         for name in (parent, child):
             ok, errors = run_bean_check(tmp_path / f"{name}.beancount")
             assert ok, errors
         again = fx.run_sync(conn, ledgers=ledgers, fx_sources=("NBP",), import_accounts=[],
-                            today=date(2026, 12, 18), client=_client(_no_network))
+                            today=date(2026, 12, 18), client=_client(lambda request: httpx.Response(404)))
         assert not any(entry.get("errors") for entry in again["includes"]), again["includes"]
 
     def test_a_ledger_included_by_one_that_loads_the_prices_is_left_alone(self, conn, tmp_path):
@@ -543,7 +694,7 @@ class TestRunSync:
         ledgers = [{"name": "main", "path": parent}, {"name": "main-2027", "path": child}]
 
         out = fx.run_sync(conn, ledgers=ledgers, fx_sources=("NBP",), import_accounts=[],
-                          today=date(2026, 12, 18), client=_client(_no_network))
+                          today=date(2026, 12, 18), client=_client(lambda request: httpx.Response(404)))
 
         assert not any(entry.get("errors") for entry in out["includes"]), out["includes"]
         assert fx.INCLUDE_LINE not in child.read_text()

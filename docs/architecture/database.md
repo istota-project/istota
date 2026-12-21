@@ -328,6 +328,7 @@ The money module keeps its ledgers' metadata, settings and bookkeeping state in 
 | `csv_imported_transactions`, `transaction_rules_v2` | CSV import dedup and categorization rules. The v1 `transaction_rules` table and the `monarch_account_map` and `monarch_category_map` tables exist only until the v2 rule migration has run, and are dropped then |
 | `tax_settings`, `tax_schedules`, `tax_year_rates`, `tax_account_patterns` | Quarterly tax estimator inputs |
 | `money_fx_rates` | Exchange rates from NBP and the ECB as published, with the table reference; never updated or deleted |
+| `money_fx_coverage` | The range of days the exchange-rate sync has fetched, per source and currency |
 | `portfolio_accounts`, `portfolio_positions`, `portfolio_snapshots`, `portfolio_classifications` | Portfolio holdings, snapshots and classifications |
 | `kv_store`, `schema_meta` | Module key-value state and schema version |
 

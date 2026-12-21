@@ -61,10 +61,12 @@ What is fetched follows what the user has. A ledger that holds an ISO currency o
 
 A stored rate is never changed or deleted. If a source later answers differently for a day already stored, the stored value stays and the difference is logged. A fetch that fails is reported in the run's result and as one notification per source per day, and never stops invoicing or the Monarch sync; the next run fetches the missed days again.
 
+The job reaches back to the oldest posting in a foreign currency, up to a year, so an older statement imported later converts at each transaction's own date after the next run. With no such posting it starts 10 days back. It records which days it has fetched, so days missed while the job was down, or skipped when an invoice fetched only the rate it needed, are filled by the next run. For anything older than a year there is no fetch; `--backfill-days` also stops at 366.
+
 The rates are written to `fx-prices.beancount` in the ledgers folder as `price` directives (`2026-12-18 price USD 4.1458 PLN`, with the source and table as metadata), and each ledger that needs them gets `include "fx-prices.beancount"` once the file holds a price. Beancount reads a rate both ways, so a USD ledger converts PLN postings from `price USD … PLN` lines. It does not chain through a third currency, so for a ledger whose currencies are both foreign to the source (a USD ledger holding CHF, with NBP rates against PLN) the file also holds a derived rate computed from one table (`price CHF 1.120400 USD`, source `NBP cross`). Derived rates are written to the file only. The include is added only when it adds no `bean-check` error the ledger, or a ledger including it, did not already have. Beancount refuses a file read twice, so when one ledger includes another (a `main.beancount` that includes `main-2026.beancount`), the included ledger gets the include and the other loads the prices through it; a ledger included by one that already has the include is left without one.
 
 ```bash
-istota money fx sync -u USER [--backfill-days 10]     # fetch now and write the price file
+istota money fx sync -u USER [--backfill-days N]      # fetch now, at least N days back, and write the price file
 istota money fx show -u USER [--source NBP|ECB] [--currency USD] [--date YYYY-MM-DD]
 ```
 

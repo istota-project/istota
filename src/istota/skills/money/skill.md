@@ -126,7 +126,7 @@ istota-skill money import-csv /path/to/export.csv --account Assets:Bank:Checking
 istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--skip-fx] [--no-match-invoices] [--tolerance 5]
 
 # Exchange rates: fetch what the ledgers need (NBP, else the ECB) into fx-prices.beancount
-istota-skill money fx sync [--backfill-days 10]
+istota-skill money fx sync [--backfill-days N]
 # Stored rates only; --date gives the rate on or before the day and the last one before it
 istota-skill money fx show [--source NBP|ECB] [--currency USD] [--date YYYY-MM-DD]
 

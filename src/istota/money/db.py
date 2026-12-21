@@ -305,6 +305,16 @@ CREATE TABLE IF NOT EXISTS money_fx_rates (
     fetched_at TEXT NOT NULL,
     PRIMARY KEY (source, base, quote, rate_date)
 );
+-- The unbroken range of days `fx.sync_rates` has asked a source for, both ends
+-- included. A rate stored for one invoice (`fx.rate_before`) is not in it.
+CREATE TABLE IF NOT EXISTS money_fx_coverage (
+    source      TEXT NOT NULL,
+    base        TEXT NOT NULL,
+    quote       TEXT NOT NULL,
+    synced_from TEXT NOT NULL,
+    synced_to   TEXT NOT NULL,
+    PRIMARY KEY (source, base, quote)
+);
 """
 )
 
