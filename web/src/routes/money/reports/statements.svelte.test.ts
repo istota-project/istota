@@ -47,6 +47,64 @@ describe('balance sheet', () => {
   });
 });
 
+describe('figures in the ledger currency', () => {
+  const single = {
+    status: 'ok',
+    operating_currency: 'USD',
+    accounts: [row('Assets:Checking', '500.00 USD'), row('Income:Salary', '-500.00 USD')],
+  };
+  const held = {
+    status: 'ok',
+    operating_currency: 'PLN',
+    rate_date: '2026-07-01',
+    translation: '-200.00',
+    translation_unavailable: [],
+    accounts: [
+      { ...row('Assets:USD', '1000.00 USD'), converted: '4200.00', unconverted: [] },
+      { ...row('Assets:Wise', '50.00 CHF'), converted: null, unconverted: ['50.00 CHF'] },
+      { ...row('Income:Consulting', '-1000.00 USD'), converted: '-4000.00', unconverted: [] },
+    ],
+  };
+
+  it('hides the column for a single-currency ledger', async () => {
+    vi.mocked(getAccounts).mockResolvedValue(single);
+    render(BalanceSheetPage);
+    await screen.findByText('Checking');
+    expect(screen.queryByText(/^In USD/)).toBeNull();
+    expect(screen.queryByText('Currency translation (unrealized)')).toBeNull();
+  });
+
+  it('shows the balance sheet in the operating currency with the translation row', async () => {
+    vi.mocked(getAccounts).mockResolvedValue(held);
+    render(BalanceSheetPage);
+    expect((await screen.findAllByText('In PLN')).length).toBeGreaterThan(0);
+    expect(screen.getByText('4,200.00')).toBeTruthy();
+    expect(screen.getByText('Currency translation (unrealized)')).toBeTruthy();
+    // A gain: the equity credit shown as a positive equity figure.
+    expect(screen.getByText('200.00')).toBeTruthy();
+    expect(screen.getByText('Assets:Wise: 50.00 CHF')).toBeTruthy();
+    expect(screen.getByText(/balances at the rates of 2026-07-01/)).toBeTruthy();
+  });
+
+  it('says when the translation has no rate', async () => {
+    vi.mocked(getAccounts).mockResolvedValue({
+      ...held,
+      translation: null,
+      translation_unavailable: ['CHF'],
+    });
+    render(BalanceSheetPage);
+    expect(await screen.findByText('Unavailable')).toBeTruthy();
+    expect(screen.getByText(/needs a rate for CHF/)).toBeTruthy();
+  });
+
+  it('totals the income statement in the operating currency', async () => {
+    vi.mocked(getAccounts).mockResolvedValue(held);
+    render(IncomeStatementPage);
+    expect((await screen.findAllByText('In PLN')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('4,000.00 PLN').length).toBeGreaterThan(0);
+  });
+});
+
 describe('income statement accounts', () => {
   const statement = [
     row('Income:Salary', '-1000.00 USD'),

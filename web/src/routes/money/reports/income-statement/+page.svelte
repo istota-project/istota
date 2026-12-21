@@ -6,11 +6,12 @@
   import { goto } from '$app/navigation';
   import StatementToolbar from '$lib/components/money/StatementToolbar.svelte';
   import StatementTree from '$lib/components/money/StatementTree.svelte';
+  import StatementFootnote from '$lib/components/money/StatementFootnote.svelte';
   import { getAccounts, type AccountRow } from '$lib/money/api';
   import { selectedLedger } from '$lib/money/stores/ledger';
   import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
   import { accountFilter, showEmptyAccounts } from '$lib/money/stores/accounts';
-  import { parseAmount } from '$lib/money/utils/accounts';
+  import { parseAmount, sumConverted, unconvertedLines } from '$lib/money/utils/accounts';
 
   function navigateToAccount(fullName: string) {
     goto(transactionsUrl(fullName, $selectedYear));
@@ -22,8 +23,15 @@
   let expenseRows: AccountRow[] = $state([]);
   let incomeOpen = $state(true);
   let expenseOpen = $state(true);
+  /** Set when the ledger holds another currency and the answer carries figures in its own. */
+  let conversion: { currency: string; rateDate: string } | null = $state(null);
 
   let totals = $derived.by(() => {
+    if (conversion) {
+      const income = -sumConverted(incomeRows);
+      const expenses = sumConverted(expenseRows);
+      return { income, expenses, net: income - expenses, currency: conversion.currency };
+    }
     let income = 0;
     let expenses = 0;
     let currency = '';
@@ -63,6 +71,10 @@
       if (!current()) return;
       incomeRows = resp.accounts.filter((r) => r.account.startsWith('Income:'));
       expenseRows = resp.accounts.filter((r) => r.account.startsWith('Expenses:'));
+      conversion =
+        resp.rate_date && resp.operating_currency
+          ? { currency: resp.operating_currency, rateDate: resp.rate_date }
+          : null;
     } catch (e) {
       if (!current()) return;
       if (e instanceof Error) error = e.message;
@@ -97,6 +109,7 @@
         filter={$accountFilter}
         showEmpty={$showEmptyAccounts}
         onSelect={navigateToAccount}
+        currency={conversion?.currency}
       />
     </Disclosure>
 
@@ -114,6 +127,7 @@
         filter={$accountFilter}
         showEmpty={$showEmptyAccounts}
         onSelect={navigateToAccount}
+        currency={conversion?.currency}
       />
     </Disclosure>
 
@@ -129,6 +143,14 @@
         />
       </span>
     </div>
+
+    {#if conversion}
+      <StatementFootnote
+        currency={conversion.currency}
+        rateDate={conversion.rateDate}
+        unconverted={unconvertedLines([...incomeRows, ...expenseRows])}
+      />
+    {/if}
   </div>
 </LoadState>
 

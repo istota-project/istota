@@ -46,11 +46,21 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 export interface AccountRow {
   account: string;
   'sum(position)': string;
+  /** The account in the ledger's operating currency, a decimal string; null when nothing in it converted. Present only when the ledger holds another currency. */
+  converted?: string | null;
+  /** Native amounts left out of `converted` for want of a rate or a cost. */
+  unconverted?: string[];
 }
 
 export interface AccountsResponse {
   status: string;
   accounts: AccountRow[];
+  operating_currency?: string | null;
+  /** The date balance-sheet accounts convert at; present when the conversion ran. */
+  rate_date?: string;
+  /** The unrealized currency translation, in ledger sign (a gain is negative). */
+  translation?: string | null;
+  translation_unavailable?: string[];
 }
 
 export interface TransactionRow {

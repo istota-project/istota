@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { ChevronRight } from '@lucide/svelte';
   import { Icon } from '@minot/ui';
   import { signedColor } from '@minot/ui/ui/signed';
@@ -7,6 +8,8 @@
     accountDirection,
     buildTree,
     displayBalance,
+    displayConverted,
+    formatDecimal,
     type AccountNode,
   } from '$lib/money/utils/accounts';
 
@@ -17,9 +20,13 @@
     /** List accounts with nothing in the period (open, but no postings). */
     showEmpty?: boolean;
     onSelect: (fullName: string) => void;
+    /** The ledger's operating currency: shows each account's figure in it, in a column of its own. */
+    currency?: string;
+    /** Rows after the accounts, in the same columns (the balance sheet's translation row). */
+    after?: Snippet;
   }
 
-  let { rows, filter = '', showEmpty = false, onSelect }: Props = $props();
+  let { rows, filter = '', showEmpty = false, onSelect, currency, after }: Props = $props();
 
   let collapsed = $state(new Set<string>());
 
@@ -56,6 +63,13 @@
 </script>
 
 <div class="tree-section">
+  {#if currency}
+    <div class="record-header caption">
+      <span class="tree-header-name">Account</span>
+      <span class="num">Amount</span>
+      <span class="num tree-converted">In {currency}</span>
+    </div>
+  {/if}
   {#each visibleNodes as node (node.fullName)}
     <div class="record-row record-row--tree" style="padding-left: {0.75 + node.depth * 1.25}rem">
       {#if node.children.length > 0}
@@ -84,9 +98,21 @@
           style:color={direction && signedColor(direction)}
           >{displayBalance(node.balance, node.fullName)}</span
         >
+      {:else if currency}
+        <span class="tree-balance"></span>
+      {/if}
+      {#if currency}
+        <span class="tree-converted num">
+          {#if node.converted != null}
+            {formatDecimal(displayConverted(node.converted, node.fullName))}
+          {:else if node.unconverted.length > 0}
+            <span title="Not converted: {node.unconverted.join(', ')}">—</span>
+          {/if}
+        </span>
       {/if}
     </div>
   {/each}
+  {@render after?.()}
 </div>
 
 <style>
@@ -103,5 +129,13 @@
 
   .tree-balance {
     margin-left: auto;
+  }
+
+  .tree-header-name {
+    flex: 1;
+  }
+
+  .tree-converted {
+    width: 9rem;
   }
 </style>
