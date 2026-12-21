@@ -596,8 +596,12 @@
           <section class="split" aria-labelledby="rule-split">
             <div class="hstack wrap split-head">
               <h4 class="split-title" id="rule-split">Split</h4>
-              <Button size="sm" variant="secondary" onclick={() => (form.split = [])}
-                >Remove split</Button
+              <Button
+                size="sm"
+                variant="secondary"
+                onclick={() => {
+                  form.split = [];
+                }}>Remove split</Button
               >
             </div>
             <p class="caption">

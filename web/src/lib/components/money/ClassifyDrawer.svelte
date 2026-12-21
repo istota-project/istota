@@ -444,8 +444,12 @@
                 >Business share</Button
               >
             {/if}
-            <Button size="sm" variant="secondary" onclick={() => (draft.value.splits = [])}
-              >Remove split</Button
+            <Button
+              size="sm"
+              variant="secondary"
+              onclick={() => {
+                draft.value.splits = [];
+              }}>Remove split</Button
             >
           </div>
         </div>
