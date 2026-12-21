@@ -9,11 +9,13 @@ tax content a Polish invoice is issued with (section 3). Rate codes are Istota's
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
+from pathlib import Path
 
 from .models import ClientConfig, CompanyConfig, InvoicingConfig, ServiceConfig, WorkEntry
 
@@ -297,6 +299,7 @@ def build_tax_snapshot(
     currency: str,
     conn,
     line_overrides: dict[str, dict] | None = None,
+    exempt_pending: dict[int, Decimal] | None = None,
 ) -> dict:
     """The tax content of an invoice, frozen at issue into ``invoices.tax_json``.
 
@@ -305,12 +308,15 @@ def build_tax_snapshot(
     so the snapshot's net is the printed lines. ``sale`` is
     ``{"date", "period"}``, one of them set. ``line_overrides`` holds what was
     entered on a manual line (``unit``, ``pkwiu``, ``ryczalt_rate``), by
-    entry uid. ``conn`` is the store's connection, for the NBP rate.
+    entry uid. ``conn`` is the store's connection, for the NBP rate and the
+    invoices already issued. ``exempt_pending`` is the PLN of ``zw`` sales the
+    same run issues before this invoice, by tax year.
 
     Raises :class:`InvoiceTaxError` for an invoice that cannot be issued:
     the treatment's refusals, a missing NIP, work dated after the issue (an
-    advance invoice), no NBP rate, and for now any VAT charged, since how a
-    payment books the VAT is not settled.
+    advance invoice), no NBP rate, ``zw`` sales past the year's exemption
+    limit, and for now any VAT charged, since how a payment books the VAT is
+    not settled.
     """
     from . import fx
     from .invoicing import entry_line_item, manual_line_item
@@ -395,7 +401,7 @@ def build_tax_snapshot(
     np_basis = next((t.np_basis for t in treatments if t.np_basis), None)
 
     exempt = entity.vat_status == "exempt_subjective"
-    return {
+    snapshot = {
         "version": SNAPSHOT_VERSION,
         "jurisdiction": entity.jurisdiction,
         "language": client.invoice_language or "en",
@@ -438,3 +444,179 @@ def build_tax_snapshot(
         },
         "fx": fx_block,
     }
+    check_exempt_limit(conn, entity, snapshot, pending=exempt_pending)
+    return snapshot
+
+
+# ---------------------------------------------------------------------------
+# The exemption limit (art. 113)
+# ---------------------------------------------------------------------------
+
+
+LIMITS_PATH = Path(__file__).resolve().parent.parent / "data" / "pl_vat_limits.json"
+LIMIT_WARN_SHARE = Decimal("0.8")
+
+
+@lru_cache(maxsize=1)
+def vat_limits() -> dict[int, dict]:
+    """The art. 113 limit by year from ``data/pl_vat_limits.json``, the limit a ``Decimal``."""
+    raw = json.loads(LIMITS_PATH.read_text(encoding="utf-8"))
+    return {
+        int(year): {"limit": Decimal(entry["limit"]), "source": entry["source"],
+                    "checked": entry["checked"]}
+        for year, entry in raw.items()
+    }
+
+
+@dataclass(frozen=True)
+class ExemptLimitStatus:
+    """How much of a year's exemption limit an exempt ``PL`` entity has used, in PLN.
+
+    ``used`` is the issued invoices, ``pending`` what the caller is about to
+    issue. ``limit_year`` is the year the limit was read from, another year
+    than ``year`` (``fallback``) when the data file has none for it.
+    """
+    entity: str
+    year: int
+    limit: Decimal
+    full_limit: Decimal
+    prorated: bool
+    used: Decimal
+    pending: Decimal
+    limit_year: int
+    source: str
+    checked: str
+
+    @property
+    def fallback(self) -> bool:
+        return self.limit_year != self.year
+
+    @property
+    def total(self) -> Decimal:
+        return self.used + self.pending
+
+    @property
+    def share(self) -> Decimal:
+        if self.limit <= 0:
+            return Decimal("1") if self.total > 0 else Decimal("0")
+        return self.total / self.limit
+
+    @property
+    def level(self) -> str:
+        """``over`` past the limit, ``warning`` from 80% of it, else ``ok``."""
+        if self.total > self.limit:
+            return "over"
+        if self.share >= LIMIT_WARN_SHARE:
+            return "warning"
+        return "ok"
+
+    def as_dict(self) -> dict:
+        return {
+            "entity": self.entity, "year": self.year, "limit": str(self.limit),
+            "full_limit": str(self.full_limit), "prorated": self.prorated,
+            "used": str(self.used), "pending": str(self.pending), "total": str(self.total),
+            "percent": str((self.share * 100).quantize(Decimal("0.1"), ROUND_HALF_UP)),
+            "level": self.level, "limit_year": self.limit_year, "fallback": self.fallback,
+            "source": self.source, "checked": self.checked,
+        }
+
+
+def snapshot_tax_year(snapshot: dict) -> int:
+    """The year a snapshot's sale counts in: the year its sale ends (the VAT tax point)."""
+    return _sale_end(snapshot["sale"]).year
+
+
+def exempt_net_pln(snapshot: dict) -> Decimal:
+    """The PLN net of a snapshot's ``zw`` lines, at the snapshot's own NBP rate."""
+    net = sum(
+        (Decimal(group["net"]) for group in snapshot.get("totals", [])
+         if group.get("rate_code") == "zw"),
+        Decimal("0"),
+    )
+    if not net or snapshot.get("currency") == "PLN":
+        return net.quantize(_CENT)
+    fx_block = snapshot.get("fx")
+    if not fx_block:
+        raise ValueError("a snapshot in a foreign currency carries no NBP rate")
+    return (net * Decimal(fx_block["rate"])).quantize(_CENT, ROUND_HALF_UP)
+
+
+def _year_limit(year: int) -> tuple[int, dict]:
+    limits = vat_limits()
+    if year in limits:
+        return year, limits[year]
+    earlier = [y for y in limits if y < year]
+    chosen = max(earlier) if earlier else min(limits)
+    return chosen, limits[chosen]
+
+
+def _prorated(limit: Decimal, business_start: str, year: int) -> Decimal | None:
+    """The first year's limit in proportion to its days of business (art. 113 ust. 9)."""
+    try:
+        start = date.fromisoformat(business_start)
+    except (TypeError, ValueError):
+        return None
+    if start.year != year or start == date(year, 1, 1):
+        return None
+    days_in_year = (date(year + 1, 1, 1) - date(year, 1, 1)).days
+    days = (date(year + 1, 1, 1) - start).days
+    return (limit * days / days_in_year).quantize(_CENT, ROUND_HALF_UP)
+
+
+def exempt_limit_status(
+    conn, entity: CompanyConfig, year: int, *, pending: Decimal = Decimal("0"),
+) -> ExemptLimitStatus | None:
+    """The year's exemption limit and what an exempt ``PL`` entity has used of it.
+
+    ``None`` for any other entity. Counts the ``zw`` lines (a Polish place of
+    supply) of the entity's invoices that are not voided and whose sale ends
+    in ``year``, in PLN at each invoice's frozen rate. The limit is pro rata
+    by days in the year of ``business_start``.
+    """
+    if entity.jurisdiction != "PL" or entity.vat_status != "exempt_subjective":
+        return None
+    used = Decimal("0")
+    for row in conn.execute(
+        "SELECT tax_json FROM invoices WHERE entity = ? AND status != 'voided' "
+        "AND tax_json != '{}'",
+        (entity.key,),
+    ):
+        snapshot = json.loads(row["tax_json"])
+        if snapshot.get("jurisdiction") != "PL" or snapshot_tax_year(snapshot) != year:
+            continue
+        used += exempt_net_pln(snapshot)
+    limit_year, entry = _year_limit(year)
+    full = entry["limit"]
+    prorated = _prorated(full, entity.business_start, year)
+    return ExemptLimitStatus(
+        entity=entity.key, year=year, limit=prorated if prorated is not None else full,
+        full_limit=full, prorated=prorated is not None, used=used.quantize(_CENT),
+        pending=pending.quantize(_CENT), limit_year=limit_year, source=entry["source"],
+        checked=entry["checked"],
+    )
+
+
+def check_exempt_limit(
+    conn, entity: CompanyConfig, snapshot: dict, *, pending: dict[int, Decimal] | None = None,
+) -> None:
+    """Refuse an invoice whose ``zw`` lines would take the entity past its limit.
+
+    ``pending`` holds, by tax year, what the same run issues before this
+    invoice. Raises :class:`InvoiceTaxError` (``exempt_limit_exceeded``): the
+    law taxes the transaction that crosses the limit, so it is never issued
+    as exempt.
+    """
+    amount = exempt_net_pln(snapshot)
+    if not amount:
+        return
+    year = snapshot_tax_year(snapshot)
+    earlier = (pending or {}).get(year, Decimal("0"))
+    status = exempt_limit_status(conn, entity, year, pending=earlier + amount)
+    if status is not None and status.level == "over":
+        raise InvoiceTaxError(
+            "exempt_limit_exceeded",
+            f"This invoice would take exempt sales in {year} to {status.total} PLN, past "
+            f"the {status.limit} PLN limit of art. 113 ust. 1 ustawy o VAT. The exemption "
+            "ends at this transaction: switch the entity's VAT status to registered before "
+            "issuing it",
+        )

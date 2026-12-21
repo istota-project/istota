@@ -68,8 +68,12 @@ def _resolve_context():
     return user_id, istota_cfg, user_ctx, None
 
 
-def _run(args: list[str]) -> dict:
-    """Resolve the user's UserContext, invoke money.cli.cli, return parsed JSON."""
+def _run(args: list[str], *, text_key: str | None = None) -> dict:
+    """Resolve the user's UserContext, invoke money.cli.cli, return parsed JSON.
+
+    With ``text_key``, a command that prints text rather than JSON (a CSV)
+    answers ``{"status": "ok", text_key: <the text>}``.
+    """
     from istota.money import load_user_secrets
     from istota.money.cli import Context, cli
 
@@ -101,6 +105,8 @@ def _run(args: list[str]) -> dict:
     output = (result.stdout or "").strip()
     if not output:
         return {"status": "error", "error": "no output from money CLI"}
+    if text_key is not None:
+        return {"status": "ok", text_key: result.stdout}
     try:
         return json.loads(output)
     except json.JSONDecodeError:
@@ -1481,6 +1487,16 @@ def cmd_fx_show(args):
     _output(_run(cli_args))
 
 
+def cmd_revenue_register(args):
+    cli_args = ["revenue-register", "--entity", args.entity]
+    if args.year:
+        cli_args += ["--year", str(args.year)]
+    if args.format == "csv":
+        _output(_run([*cli_args, "--format", "csv"], text_key="csv"))
+        return
+    _output(_run(cli_args))
+
+
 # ---------------------------------------------------------------------------
 # Invoice commands
 # ---------------------------------------------------------------------------
@@ -2358,6 +2374,14 @@ def build_parser():
     p_fx_show.add_argument("--currency", help="The foreign currency, e.g. USD")
     p_fx_show.add_argument("--date", metavar="YYYY-MM-DD",
                            help="The rate on or before this date, and the one before it")
+
+    p_register = sub.add_parser(
+        "revenue-register", help="Ryczałt revenue register of a Polish entity",
+    )
+    p_register.add_argument("--entity", "-e", required=True, help="Entity key (jurisdiction PL)")
+    p_register.add_argument("--year", "-y", type=int, help="Tax year (default: this year)")
+    p_register.add_argument("--format", choices=["json", "csv"], default="json",
+                            help="csv answers the register in JPK_EWP's column order")
     p_run.add_argument(
         "--no-match-invoices", action="store_true",
         help="Don't mark an open invoice paid when a synced credit uniquely fits it",
@@ -2611,6 +2635,7 @@ def commands() -> dict:
         "run-scheduled": cmd_run_scheduled,
         "fx sync": cmd_fx_sync,
         "fx show": cmd_fx_show,
+        "revenue-register": cmd_revenue_register,
         "transaction-rules list": cmd_transaction_rules_list,
         "transaction-rules set": cmd_transaction_rules_set,
         "transaction-rules test": cmd_transaction_rules_test,

@@ -709,6 +709,72 @@ export interface GeneratedInvoice {
   entity?: string;
   entry_uids: string[];
   entry_descriptions: string[];
+  /** An exempt PL entity's VAT exemption limit after this invoice; a preview's is a running total. */
+  exempt_limit?: ExemptLimitStatus | null;
+}
+
+/** `core/vat.ExemptLimitStatus.as_dict`: amounts are PLN decimal strings. */
+export interface ExemptLimitStatus {
+  entity: string;
+  year: number;
+  limit: string;
+  full_limit: string;
+  prorated: boolean;
+  used: string;
+  /** What the preview or the caller is about to issue. */
+  pending: string;
+  total: string;
+  percent: string;
+  level: 'ok' | 'warning' | 'over';
+  limit_year: number;
+  /** The data file had no limit for `year`; `limit_year`'s was used. */
+  fallback: boolean;
+  source: string;
+  checked: string;
+  /** A preview invoice in a currency with no stored NBP rate, left out of `pending`. */
+  unpriced?: boolean;
+}
+
+export interface RevenueRegisterRow {
+  lp: number;
+  revenue_date: string;
+  entry_date: string;
+  document: string;
+  client: string;
+  currency: string;
+  amount: string;
+  rate: { rate: string; ref: string; rate_date: string } | null;
+  /** null when no NBP rate could be found. */
+  amount_pln: string | null;
+  /** Ryczałt rate to PLN; `?` for lines with no rate. */
+  by_rate: Record<string, string>;
+  note: string;
+  /** A line with no ryczałt rate, or no PLN amount: shown first. */
+  flagged: boolean;
+}
+
+export interface RevenueRegisterResponse {
+  status: string;
+  entity: string;
+  entity_name: string;
+  year: number;
+  rates: string[];
+  rows: RevenueRegisterRow[];
+  totals: { by_rate: Record<string, string>; total: string; unconverted: number };
+  exempt_limit: ExemptLimitStatus | null;
+}
+
+export async function getRevenueRegister(
+  entity: string,
+  year: number,
+): Promise<RevenueRegisterResponse> {
+  const params = new URLSearchParams({ entity, year: String(year) });
+  return apiFetch<RevenueRegisterResponse>(`/revenue-register?${params.toString()}`);
+}
+
+export function revenueRegisterCsvUrl(entity: string, year: number): string {
+  const params = new URLSearchParams({ entity, year: String(year), format: 'csv' });
+  return `${base}/api/money/revenue-register?${params.toString()}`;
 }
 
 export interface GenerateInvoicesResponse {

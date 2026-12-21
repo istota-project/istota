@@ -2677,3 +2677,77 @@ class TestMonarchSwitchAndBackfill:
         assert result["status"] == "ok"
         assert result["through"] == "2025-02-15"
         assert [m["inserted"] for m in result["months"]] == [1, 0]
+
+
+class TestRevenueRegister:
+    """`istota money revenue-register` through the operational passthrough (section 7)."""
+
+    _TOML = (
+        'default_entity = "jdg"\n\n'
+        '[companies.jdg]\nname = "Jan Testowy Consulting"\ncurrency = "PLN"\n'
+        'jurisdiction = "PL"\ntax_id = "5260000005"\nvat_status = "exempt_subjective"\n\n'
+        '[companies.llc]\nname = "Plain LLC"\n\n'
+        '[clients.krak]\nname = "Krakowska Pracownia"\ncountry = "PL"\n'
+        'tax_id = "1111111111"\n'
+    )
+
+    def _seed(self, ctx):
+        from istota.money import db
+        from istota.money.work import ensure_store
+
+        cfg = config_store.invoicing_config_from_toml_dict(tomli.loads(self._TOML))
+        config_store.save_invoicing(ctx.db_path, cfg, replace_collections=True)
+        snapshot = {
+            "version": 1, "jurisdiction": "PL", "issue_date": "2027-05-10",
+            "sale": {"date": "2027-05-10", "period": None}, "currency": "PLN",
+            "buyer": {"name": "Krakowska Pracownia"},
+            "lines": [{"net": "700.00", "ryczalt_rate": "12"},
+                      {"net": "300.00", "ryczalt_rate": "8.5"}],
+            "totals": [{"rate_code": "zw", "net": "1000.00", "vat": "0.00", "vat_pln": None}],
+            "gross_total": "1000.00", "fx": None,
+        }
+        with db.get_db(ensure_store(ctx.data_dir)) as conn:
+            conn.execute(
+                "INSERT INTO invoices (number, client, entity, issue_date, total, status, "
+                "created_at, currency, tax_json) VALUES ('FV/1/2027', 'krak', 'jdg', "
+                "'2027-05-10', 1000, 'open', '2027-05-10', 'PLN', ?)",
+                (json.dumps(snapshot),),
+            )
+
+    @staticmethod
+    def _run(args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli_money.dispatch_operational(
+                "revenue-register", ["-u", "u1", *args], object(),
+            ) or 0
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_json(self, patched_loader):
+        self._seed(patched_loader)
+        rc, out, err = self._run(["--entity", "jdg", "--year", "2027"])
+        assert rc == 0, err
+        result = json.loads(out)
+        assert result["status"] == "ok"
+        assert [r["document"] for r in result["rows"]] == ["FV/1/2027"]
+        assert result["totals"]["by_rate"] == {"12": "700.00", "8.5": "300.00"}
+        assert result["exempt_limit"]["used"] == "1000.00"
+
+    def test_csv_and_table(self, patched_loader):
+        self._seed(patched_loader)
+        base = ["--entity", "jdg", "--year", "2027"]
+        rc, out, err = self._run([*base, "--format", "csv"])
+        assert rc == 0, err
+        header, row = out.splitlines()
+        assert header.split(",")[:3] == ["Lp", "data wpisu", "data uzyskania przychodu"]
+        assert row.startswith("1,2027-05-10,2027-05-10,FV/1/2027,Krakowska Pracownia,PLN")
+        rc, out, err = self._run([*base, "--format", "table"])
+        assert rc == 0, err
+        assert "FV/1/2027" in out
+        assert "12%: 700.00 PLN" in out
+
+    def test_an_entity_without_a_polish_jurisdiction_is_refused(self, patched_loader):
+        self._seed(patched_loader)
+        rc, out, _err = self._run(["--entity", "llc", "--year", "2027"])
+        assert json.loads(out)["status"] == "error"
+        assert "Polish jurisdiction" in json.loads(out)["error"]

@@ -299,6 +299,7 @@ def _register_all() -> None:
             "invoice_match",
             "invoice_schedule",
             "money_fx",
+            "money_vat_limit",
             "task_alert",
             "message_relay",
             "relay_question",

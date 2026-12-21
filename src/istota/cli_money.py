@@ -144,6 +144,7 @@ _OPERATIONAL_COMMANDS = {
     "debug-monarch": "Health-check Monarch credentials",
     "run-scheduled": "Run the periodic sync + invoice scheduler",
     "fx": "Exchange rates (sync/show)",
+    "revenue-register": "Ryczałt revenue register of a Polish entity (json/table/csv)",
     "users": "List users visible to the money CLI",
     "invoice": "Invoice management (generate/list/paid/create/void)",
     "work": "Work-entry tracking (list/add/update/remove)",

@@ -9,8 +9,9 @@
     type GenerateInvoicesResponse,
     type GeneratedInvoice,
   } from '$lib/money/api';
-  import { Button, Field, Input, Modal, Select, type SelectOption } from '@minot/ui';
+  import { Alert, Button, Field, Input, Modal, Select, type SelectOption } from '@minot/ui';
   import { formatDecimal as formatAmount } from '$lib/format';
+  import { exemptLimitWarnings } from '$lib/money/exemptLimit';
 
   interface Props {
     clients?: ClientRow[];
@@ -136,6 +137,7 @@
   const shown: GeneratedInvoice[] = $derived((issued ?? previewed)?.invoices ?? []);
   const count = $derived(previewed?.invoice_count ?? 0);
   const issueLabel = $derived(`Issue ${count} invoice${count === 1 ? '' : 's'}`);
+  const limitWarnings = $derived(exemptLimitWarnings(shown, entities));
 </script>
 
 <Modal
@@ -168,6 +170,13 @@
   {:else if shown.length === 0 && previewed}
     <p class="caption">Nothing to invoice for these filters.</p>
   {:else if shown.length > 0}
+    {#if limitWarnings.length > 0}
+      <div class="limit-alerts vstack">
+        {#each limitWarnings as warning (warning.key)}
+          <Alert variant={warning.variant} title={warning.title}>{warning.body}</Alert>
+        {/each}
+      </div>
+    {/if}
     <table class="table table--fixed table--dense table--flush preview" aria-label="Invoices">
       <thead>
         <tr>
@@ -230,6 +239,10 @@
 </Modal>
 
 <style>
+  .limit-alerts {
+    margin-bottom: var(--space-3);
+  }
+
   /* Half the table's inline padding, so neighbouring cells sit a --space-2
      apart, as the grid this was before set them. Client and Group share what
      the fixed columns leave with Entries, which gets the larger share. */

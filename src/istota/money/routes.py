@@ -1210,6 +1210,7 @@ async def api_invoices_generate(
         return _error(str(exc), 503)
     except InvoiceTaxError as exc:
         issued = getattr(exc, "issued", [])
+        _publish_exempt_limit(request, user, config, issued)
         for summary in issued:
             summary.pop("file", None)
         return _error(
@@ -1232,6 +1233,7 @@ async def api_invoices_generate(
         "notifications": "none",
     }
     if results and not fields["dry_run"]:
+        _publish_exempt_limit(request, user, config, results)
         matching = _match_after_change(request, user, user_ctx)
         if matching:
             out["invoice_matching"] = matching
@@ -1364,11 +1366,14 @@ async def api_invoice_create(
     except ValueError as exc:
         return _error(str(exc), 400)
 
+    _publish_exempt_limit(request, user, config, [result])
     matching = _match_after_change(request, user, user_ctx)
     out = {
         "status": "ok",
         "invoice": _invoice_row(user_ctx, result["invoice_number"], config),
     }
+    if result.get("exempt_limit"):
+        out["exempt_limit"] = result["exempt_limit"]
     if matching:
         out["invoice_matching"] = matching
     return out
@@ -1687,6 +1692,64 @@ async def api_work_export(
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.get("/revenue-register")
+async def api_revenue_register(
+    request: Request,
+    entity: str = Query(..., min_length=1, max_length=64),
+    year: int | None = Query(default=None, ge=2000, le=2999),
+    format: str = "json",
+    user_ctx: UserContext = Depends(get_user_config),
+    user: dict = Depends(require_auth),
+):
+    """A Polish entity's ryczałt revenue register, as JSON or as CSV in JPK_EWP's order.
+
+    The same reading as ``istota money revenue-register``
+    (``core/revenue_register.register_view``). 404 for an unknown entity,
+    400 for one without the ``PL`` jurisdiction.
+    """
+    from istota.money import db
+    from istota.money.core import revenue_register as register
+    from istota.money.work import ensure_store
+
+    if format not in ("json", "csv"):
+        return _error("unknown format — expected json or csv", 400)
+    data_dir = user_ctx.data_dir
+    if not data_dir:
+        return _error("no data dir", 404)
+    try:
+        config = _load_invoicing_config(user_ctx)
+    except Exception as exc:
+        return _error(str(exc), 500)
+    if config is None:
+        return _error("no invoicing config", 400)
+    try:
+        register.register_entity(config, entity)
+    except KeyError:
+        return _error("unknown entity", 404)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    year = year or _resolve_today(request, user["username"]).year
+
+    def read():
+        with db.get_db(ensure_store(data_dir)) as conn:
+            if format == "csv":
+                return register.register_csv(register.register_for(conn, config, entity, year))
+            return register.register_view(conn, config, entity, year)
+
+    result = await asyncio.to_thread(read)
+    if format == "csv":
+        return Response(
+            result, media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition":
+                    f'attachment; filename="revenue-register-{entity}-{year}.csv"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    return {"status": "ok", **result}
 
 
 @router.post("/work")
@@ -2093,6 +2156,28 @@ def _validate_entity_detection(user_ctx: UserContext, key: str, fields: dict) ->
     )
     return turns_detection_on(
         replace(company, payment_detection_ledger=fields["payment_detection_ledger"]), previous,
+    )
+
+
+def _publish_exempt_limit(request: Request, user: dict, config, summaries: list[dict]) -> None:
+    """The VAT exemption bell for the newest status the issued invoices carried.
+
+    Written here and handed to the daemon for delivery (``web=True``)."""
+    from istota.notifications.resolvers import money_vat_limit
+
+    latest = {}
+    for summary in summaries:
+        status = summary.get("exempt_limit")
+        if status:
+            latest[(status["entity"], status["year"])] = status
+    if not latest:
+        return
+    istota_config = getattr(request.app.state, "istota_config", None)
+    money_vat_limit.publish(
+        istota_config, getattr(istota_config, "db_path", None), user["username"],
+        list(latest.values()),
+        entity_names={key: company.name for key, company in config.companies.items()},
+        web=True,
     )
 
 

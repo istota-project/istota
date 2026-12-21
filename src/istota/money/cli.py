@@ -1256,6 +1256,7 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
         )
     except InvoiceTaxError as e:
         issued = getattr(e, "issued", [])
+        _publish_exempt_limit(ctx, config, issued)
         for invoice_result in issued:
             for web_only in ("client_key", "entry_uids", "entry_descriptions"):
                 invoice_result.pop(web_only, None)
@@ -1287,6 +1288,7 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
         for web_only in ("client_key", "entry_uids", "entry_descriptions"):
             invoice_result.pop(web_only, None)
     if not dry_run:
+        _publish_exempt_limit(ctx, config, results)
         matching = _match_after_change(ctx, config)
         if matching:
             result["invoice_matching"] = matching
@@ -1505,10 +1507,53 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
         "due_date": result["due_date"],
         "file": result["file"],
     }
+    if result.get("exempt_limit"):
+        out["exempt_limit"] = result["exempt_limit"]
+        _publish_exempt_limit(ctx, config, [result])
     matching = _match_after_change(ctx, config)
     if matching:
         out["invoice_matching"] = matching
     _output(out)
+
+
+def _exempt_limit_statuses(config, data_dir, today) -> list[dict]:
+    """This year's exemption status of every exempt Polish entity, as bell input.
+
+    Best-effort: the daily run's bell is a reminder, and a store it cannot
+    read costs the reminder, never the run.
+    """
+    from istota.money import db
+    from istota.money.core import vat
+    from istota.money.work import ensure_store
+
+    try:
+        with db.get_db(ensure_store(data_dir)) as conn:
+            statuses = [
+                vat.exempt_limit_status(conn, company, today.year)
+                for company in config.companies.values()
+            ]
+    except Exception:  # noqa: BLE001
+        logging.getLogger("istota.money.cli").warning(
+            "exemption limit not checked", exc_info=True,
+        )
+        return []
+    return [{"exempt_limit": s.as_dict()} for s in statuses if s is not None]
+
+
+def _publish_exempt_limit(ctx, config, summaries: list[dict]) -> None:
+    """Raise the VAT exemption bell for the newest status each issued invoice carried."""
+    from istota.notifications.resolvers import money_vat_limit
+
+    latest = {}
+    for summary in summaries:
+        status = summary.get("exempt_limit")
+        if status:
+            latest[(status["entity"], status["year"])] = status
+    if latest:
+        money_vat_limit.publish(
+            ctx.framework_config, ctx.framework_db_path, ctx.active_user, list(latest.values()),
+            entity_names={key: company.name for key, company in config.companies.items()},
+        )
 
 
 @invoice.group("review")
@@ -1881,6 +1926,77 @@ def _run_fx_sync(ctx: Context, *, backfill_days: int | None = None) -> dict:
     return out
 
 
+@cli.command("revenue-register")
+@click.option("--entity", "-e", required=True, help="Entity key (jurisdiction PL)")
+@click.option("--year", "-y", type=click.IntRange(2000, 2999), default=None,
+              help="Tax year (default: this year)")
+@click.option("--format", "fmt", type=click.Choice(["json", "table", "csv"]), default="json",
+              show_default=True, help="csv is JPK_EWP's column order")
+@pass_ctx
+def revenue_register(ctx, entity, year, fmt):
+    """The ryczałt revenue register (ewidencja przychodów) of a Polish entity.
+
+    Derived from its invoices on each read, at the NBP rate of the last
+    working day before each revenue date, and split by ryczałt rate.
+    """
+    from datetime import date
+
+    from istota.money import db
+    from istota.money.core import revenue_register as register
+    from istota.money.work import ensure_store
+
+    try:
+        config, _accounting_path, _output_dir = _load_invoicing_config(ctx)
+    except click.ClickException as e:
+        _output({"status": "error", "error": str(e)})
+        return
+    year = year or date.today().year
+    data_dir = _require_data_dir(ctx)
+    try:
+        register.register_entity(config, entity)
+    except KeyError:
+        _output({"status": "error", "error": f"Unknown entity: {entity}"})
+        return
+    except ValueError as e:
+        _output({"status": "error", "error": str(e)})
+        return
+    with db.get_db(ensure_store(data_dir)) as conn:
+        if fmt == "csv":
+            click.echo(register.register_csv(register.register_for(conn, config, entity, year)),
+                       nl=False)
+            return
+        view = register.register_view(conn, config, entity, year)
+    if fmt == "table":
+        click.echo(_register_table(view))
+        return
+    _output({"status": "ok", **view})
+
+
+def _register_table(view: dict) -> str:
+    lines = [f"Revenue register {view['year']}: {view['entity_name']} ({view['entity']})"]
+    header = f"{'Lp':>3}  {'Revenue':10}  {'Document':16}  {'Amount':>14}  {'PLN':>12}  Rates"
+    lines += [header, "-" * len(header)]
+    for row in view["rows"]:
+        rates = ", ".join(f"{k}%: {v}" if k != "?" else f"?: {v}" for k, v in row["by_rate"].items())
+        lines.append(
+            f"{row['lp']:>3}  {row['revenue_date']:10}  {row['document'][:16]:16}  "
+            f"{row['amount'] + ' ' + row['currency']:>14}  {row['amount_pln'] or '-':>12}  {rates}"
+            + (f"  [{row['note']}]" if row["note"] else "")
+        )
+    totals = view["totals"]
+    lines.append("")
+    for key, value in totals["by_rate"].items():
+        lines.append(f"{key + '%' if key != '?' else 'no rate':>8}: {value} PLN")
+    lines.append(f"{'total':>8}: {totals['total']} PLN")
+    limit = view.get("exempt_limit")
+    if limit:
+        lines.append(
+            f"VAT exemption: {limit['used']} of {limit['limit']} PLN used "
+            f"({limit['percent']}%)"
+        )
+    return "\n".join(lines)
+
+
 @cli.group("fx")
 def fx_group():
     """Exchange rates from NBP and the ECB, stored as published."""
@@ -2086,6 +2202,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance
                 ctx, config, db_conn, today, generated=all_results, failed=failed,
                 reminders=reminders, overdue=overdue, closed=closed,
             )
+            _publish_exempt_limit(ctx, config, _exempt_limit_statuses(config, data_dir, today))
 
         if not due_clients:
             out = {

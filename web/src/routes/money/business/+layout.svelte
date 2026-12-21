@@ -1,9 +1,25 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { base } from '$app/paths';
   import { page } from '$app/state';
   import { HeaderNav } from '@minot/ui';
+  import { getBusinessSettings } from '$lib/money/api';
 
   let { children } = $props();
+
+  // The register exists only for an entity with a Polish jurisdiction. A
+  // failed read hides the entry; the page itself says what went wrong.
+  let polish = $state(false);
+
+  onMount(() => {
+    getBusinessSettings()
+      .then((settings) => {
+        polish = settings.entities.some((e) => e.jurisdiction === 'PL');
+      })
+      .catch(() => {
+        polish = false;
+      });
+  });
 
   function isActive(path: string): boolean {
     return page.url.pathname.startsWith(`${base}${path}`);
@@ -21,6 +37,15 @@
       label: 'Invoices',
       active: isActive('/money/business/invoices'),
     },
+    ...(polish || isActive('/money/business/revenue-register')
+      ? [
+          {
+            href: `${base}/money/business/revenue-register`,
+            label: 'Revenue register',
+            active: isActive('/money/business/revenue-register'),
+          },
+        ]
+      : []),
   ]);
 </script>
 

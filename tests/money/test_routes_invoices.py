@@ -1291,3 +1291,85 @@ class TestSeriesNumbers:
         assert fake_pdf[0].with_name(f"{fake_pdf[0].stem}-VOID.pdf").is_file()
         # A voided number stays used.
         assert _issue(client) == f"FV/2/{date.today().year}"
+
+
+_PL_DOMESTIC = (
+    'accounting_path = "."\n'
+    'next_invoice_number = 1\n'
+    'invoice_output = "invoices"\n'
+    'default_entity = "jdg"\n\n'
+    '[companies.jdg]\nname = "Jan Testowy Consulting"\ncurrency = "PLN"\n'
+    'jurisdiction = "PL"\ntax_id = "5260000005"\nvat_status = "exempt_subjective"\n'
+    'number_pattern = "FV/{seq}/{yyyy}"\n\n'
+    '[companies.llc]\nname = "Plain LLC"\n\n'
+    '[clients.krak]\nname = "Krakowska Pracownia"\nterms = 14\ncountry = "PL"\n'
+    'tax_id = "1111111111"\n\n'
+    '[services.dev]\ndisplay_name = "Dev"\nrate = 150\n'
+)
+
+
+class TestRevenueRegisterRoute:
+    """``GET /revenue-register`` (section 7) and the exemption limit on the issue routes."""
+
+    def _client(self, make_client, tmp_path):
+        cfg = tmp_path / "invoicing.toml"
+        cfg.write_text(_PL_DOMESTIC)
+        return make_client(cfg)
+
+    def _issue(self, client, amount, ryczalt_rate="12"):
+        return client.post("/api/money/invoices", json={
+            "client": "krak", "entity": "jdg",
+            "items": [{"description": "Workshop", "amount": amount,
+                       "ryczalt_rate": ryczalt_rate}],
+        })
+
+    def test_the_register_lists_an_issued_invoice(self, make_client, tmp_path, fake_pdf):
+        client = self._client(make_client, tmp_path)
+        assert self._issue(client, 1000).status_code == 200
+        year = date.today().year
+
+        body = client.get(f"/api/money/revenue-register?entity=jdg&year={year}").json()
+
+        assert body["status"] == "ok"
+        [row] = body["rows"]
+        assert row["document"] == f"FV/1/{year}"
+        assert row["amount_pln"] == "1000.00"
+        assert row["by_rate"] == {"12": "1000.00"}
+        assert body["totals"]["total"] == "1000.00"
+        assert body["exempt_limit"]["used"] == "1000.00"
+        assert body["exempt_limit"]["level"] == "ok"
+
+    def test_the_csv_download(self, make_client, tmp_path, fake_pdf):
+        client = self._client(make_client, tmp_path)
+        self._issue(client, 1000)
+        year = date.today().year
+
+        resp = client.get(f"/api/money/revenue-register?entity=jdg&year={year}&format=csv")
+
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/csv")
+        assert f"revenue-register-jdg-{year}.csv" in resp.headers["content-disposition"]
+        lines = resp.text.splitlines()
+        assert lines[0].startswith("Lp,data wpisu,data uzyskania przychodu,nr dowodu")
+        assert lines[1].endswith(",1000.00,")
+
+    def test_refusals(self, make_client, tmp_path):
+        client = self._client(make_client, tmp_path)
+        assert client.get("/api/money/revenue-register?entity=nope").status_code == 404
+        assert client.get("/api/money/revenue-register?entity=llc").status_code == 400
+        assert client.get(
+            "/api/money/revenue-register?entity=jdg&format=xml",
+        ).status_code == 400
+
+    def test_an_invoice_past_the_exemption_limit_is_refused(self, make_client, tmp_path, fake_pdf):
+        client = self._client(make_client, tmp_path)
+        assert self._issue(client, 200000).status_code == 200
+        warned = self._issue(client, 39000)
+        assert warned.status_code == 200
+        assert warned.json()["exempt_limit"]["level"] == "warning"
+
+        resp = self._issue(client, 1001)
+
+        assert resp.status_code == 422
+        assert resp.json()["error"] == "exempt_limit_exceeded"
+        assert len(_invoices_in_db(tmp_path)) == 2

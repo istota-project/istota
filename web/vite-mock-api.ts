@@ -13811,6 +13811,30 @@ const handlers: MockHandler[] = [
       const path = parsed.pathname.slice(PREFIX.length); // e.g. /transactions
       const q = parsed.searchParams;
 
+      // --- Revenue register (a PL entity's ewidencja przychodów) ---
+      if (path === '/revenue-register' && method === 'GET') {
+        const key = q.get('entity') ?? '';
+        const found = entities.find((e) => e.key === key);
+        if (!found) return { __status: 404, status: 'error', error: 'unknown entity' };
+        if (found.jurisdiction !== 'PL') {
+          return {
+            __status: 400,
+            status: 'error',
+            error: `${key} has no Polish jurisdiction, so it keeps no revenue register`,
+          };
+        }
+        const year = Number(q.get('year')) || new Date().getFullYear();
+        const register = mockRevenueRegister(found, year);
+        if (q.get('format') === 'csv') {
+          return {
+            __raw: mockRevenueRegisterCsv(register.rows),
+            __contentType: 'text/csv; charset=utf-8',
+            __disposition: `attachment; filename="revenue-register-${key}-${year}.csv"`,
+          };
+        }
+        return { status: 'ok', ...register };
+      }
+
       // --- Invoicing config CRUD ---
       const configPath = path.match(/^\/config\/(clients|companies|services)(?:\/([^/]+))?$/);
       if (configPath) {
@@ -23803,4 +23827,172 @@ export function mockApi(): Plugin {
       });
     },
   };
+}
+
+// The revenue register of a PL entity: rows across two ryczałt rates, one PLN
+// and one USD row, one row with a line that has no ryczałt rate, and the VAT
+// exemption limit near 80%. Names are fabricated.
+function mockRevenueRegister(
+  entity: { key: string; name: string; business_start?: string },
+  year: number,
+) {
+  const usdRate = {
+    source: 'NBP',
+    base: 'USD',
+    quote: 'PLN',
+    rate: '4.0712',
+    ref: `020/A/NBP/${year}`,
+    rate_date: `${year}-01-30`,
+  };
+  const rows = [
+    {
+      lp: 1,
+      revenue_date: `${year}-01-31`,
+      entry_date: `${year}-01-31`,
+      document: `FV/1/${year}`,
+      client: 'Alpine Research Foundation',
+      currency: 'USD',
+      amount: '5000.00',
+      rate: usdRate,
+      amount_pln: '20356.00',
+      by_rate: { '12': '20356.00' } as Record<string, string>,
+      note: '',
+      flagged: false,
+    },
+    {
+      lp: 2,
+      revenue_date: `${year}-02-12`,
+      entry_date: `${year}-02-28`,
+      document: `FV/2/${year}`,
+      client: 'Krakowska Pracownia sp. z o.o.',
+      currency: 'PLN',
+      amount: '18000.00',
+      rate: null,
+      amount_pln: '18000.00',
+      by_rate: { '12': '12000.00', '8.5': '6000.00' } as Record<string, string>,
+      note: '',
+      flagged: false,
+    },
+    {
+      lp: 3,
+      revenue_date: `${year}-03-31`,
+      entry_date: `${year}-03-31`,
+      document: `FV/3/${year}`,
+      client: 'Krakowska Pracownia sp. z o.o.',
+      currency: 'PLN',
+      amount: '9500.00',
+      rate: null,
+      amount_pln: '9500.00',
+      by_rate: { '8.5': '7000.00', '?': '2500.00' } as Record<string, string>,
+      note: 'missing ryczałt rate',
+      flagged: true,
+    },
+    {
+      lp: 4,
+      revenue_date: `${year}-04-30`,
+      entry_date: `${year}-04-30`,
+      document: `FV/4/${year}`,
+      client: 'Krakowska Pracownia sp. z o.o.',
+      currency: 'PLN',
+      amount: '12400.00',
+      rate: null,
+      amount_pln: '12400.00',
+      by_rate: { '12': '12400.00' } as Record<string, string>,
+      note: '',
+      flagged: false,
+    },
+  ];
+  const byRate: Record<string, number> = {};
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row.by_rate)) {
+      byRate[key] = (byRate[key] ?? 0) + Number(value);
+    }
+  }
+  const order = ['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3', '?'];
+  const total = Object.values(byRate).reduce((s, v) => s + v, 0);
+
+  // Pro rata by days in the year business started, as core/vat.py does.
+  const full = 240000;
+  const day = 86400000;
+  const yearStart = Date.UTC(year, 0, 1);
+  const nextYear = Date.UTC(year + 1, 0, 1);
+  const start = entity.business_start
+    ? Date.parse(`${entity.business_start}T00:00:00Z`)
+    : Number.NaN;
+  const prorated = start > yearStart && start < nextYear;
+  const limit = prorated
+    ? Math.round(((full * ((nextYear - start) / day)) / ((nextYear - yearStart) / day)) * 100) / 100
+    : full;
+  const used = Math.round(limit * 0.804 * 100) / 100;
+  return {
+    entity: entity.key,
+    entity_name: entity.name,
+    year,
+    rates: order.slice(0, -1),
+    rows,
+    totals: {
+      by_rate: Object.fromEntries(
+        order.filter((k) => k in byRate).map((k) => [k, byRate[k].toFixed(2)]),
+      ),
+      total: total.toFixed(2),
+      unconverted: 0,
+    },
+    exempt_limit: {
+      entity: entity.key,
+      year,
+      limit: limit.toFixed(2),
+      full_limit: String(full),
+      prorated,
+      used: used.toFixed(2),
+      pending: '0.00',
+      total: used.toFixed(2),
+      percent: ((used / limit) * 100).toFixed(1),
+      level: 'warning',
+      limit_year: Math.min(year, 2027),
+      fallback: year > 2027,
+      source: 'art. 113 ust. 1, Act of 24 June 2025',
+      checked: '2026-12-21',
+    },
+  };
+}
+
+function mockRevenueRegisterCsv(rows: ReturnType<typeof mockRevenueRegister>['rows']): string {
+  const rates = ['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3'];
+  const header = [
+    'Lp',
+    'data wpisu',
+    'data uzyskania przychodu',
+    'nr dowodu',
+    'kontrahent',
+    'waluta',
+    'kwota w walucie',
+    'kurs',
+    'tabela NBP',
+    ...rates.map((r) => `${r}%`),
+    'razem',
+    'uwagi',
+  ];
+  const cell = (value: string | number) => {
+    const text = String(value);
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const lines = rows.map((row) =>
+    [
+      row.lp,
+      row.entry_date,
+      row.revenue_date,
+      row.document,
+      row.client,
+      row.currency,
+      row.amount,
+      row.rate?.rate ?? '',
+      row.rate?.ref ?? '',
+      ...rates.map((r) => row.by_rate[r] ?? ''),
+      row.amount_pln ?? '',
+      row.note,
+    ]
+      .map(cell)
+      .join(','),
+  );
+  return [header.join(','), ...lines].join('\n') + '\n';
 }
