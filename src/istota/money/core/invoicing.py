@@ -747,6 +747,7 @@ def _generate_invoices(
                     tax_snapshot_for(
                         config, entity, client_config, billable_entries, invoice_date,
                         currency=currency, data_dir=data_dir,
+                        period=None if entry_uids else period,
                     )
                     for _, billable_entries in groups
                 ]
@@ -855,17 +856,38 @@ def _generate_invoices(
     return results
 
 
-def sale_for_entries(entries: list[WorkEntry]) -> dict:
-    """The sale an invoice states: the day of its work, or the period its work spans.
+def _month_end(day: date) -> date:
+    import calendar
+
+    return day.replace(day=calendar.monthrange(day.year, day.month)[1])
+
+
+def sale_for_entries(
+    entries: list[WorkEntry], issue_date: date, *, period: str | None = None,
+) -> dict:
+    """The sale an invoice states: the day of its work, or the calendar months it covers.
 
     ``{"date": "2027-07-30", "period": None}`` when every entry is on one
-    day, else ``{"date": None, "period": [first, last]}``, from the entries'
-    own dates.
+    day. Otherwise ``{"date": None, "period": [start, end]}``: the month of
+    ``period`` (``YYYY-MM``, the generate run's) when given, else the first
+    day of the first entry's month to the last day of the last entry's. The
+    end is capped at the issue date, so July's invoice issued on 15 July
+    covers 1 to 15 July, but not when work is dated after the issue, which
+    the snapshot then refuses as an advance invoice.
     """
     days = sorted(entry.date for entry in entries)
     if days[0] == days[-1]:
         return {"date": days[0].isoformat(), "period": None}
-    return {"date": None, "period": [days[0].isoformat(), days[-1].isoformat()]}
+    if period:
+        year, month = (int(part) for part in period.split("-"))
+        start = date(year, month, 1)
+        end = _month_end(start)
+    else:
+        start = days[0].replace(day=1)
+        end = _month_end(days[-1])
+    if days[-1] <= issue_date and start <= issue_date:
+        end = min(end, issue_date)
+    return {"date": None, "period": [start.isoformat(), end.isoformat()]}
 
 
 def tax_snapshot_for(
@@ -878,8 +900,12 @@ def tax_snapshot_for(
     currency: str,
     data_dir: Path,
     line_overrides: dict[str, dict] | None = None,
+    period: str | None = None,
 ) -> dict:
     """The tax snapshot for an invoice about to be issued, ``{}`` with no jurisdiction.
+
+    ``period`` is the generate run's ``YYYY-MM``, which names the sale's month
+    (:func:`sale_for_entries`).
 
     Opens the store only for an entity with one, for the NBP rate, which
     :func:`istota.money.core.fx.rate_before` fetches and stores when the store
@@ -892,7 +918,8 @@ def tax_snapshot_for(
 
     with db.get_db(ensure_store(data_dir)) as conn:
         return vat.build_tax_snapshot(
-            config, entity, client, entries, issue_date, sale_for_entries(entries),
+            config, entity, client, entries, issue_date,
+            sale_for_entries(entries, issue_date, period=period),
             currency=currency, conn=conn, line_overrides=line_overrides,
         )
 

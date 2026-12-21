@@ -2704,10 +2704,11 @@ def _pl_config(entity=None, client=None) -> InvoicingConfig:
 
 
 def _july_entries():
+    """July work logged on the 3rd and the 28th: the sale is all of July."""
     return [
-        WorkEntry(date=date(2027, 7, 1), client="alpine", service="consulting", qty=20,
+        WorkEntry(date=date(2027, 7, 3), client="alpine", service="consulting", qty=20,
                   description="Platform work", uid="u1"),
-        WorkEntry(date=date(2027, 7, 31), client="alpine", service="consulting", qty=20,
+        WorkEntry(date=date(2027, 7, 28), client="alpine", service="consulting", qty=20,
                   uid="u2"),
     ]
 
@@ -2747,7 +2748,8 @@ def _no_fetch(monkeypatch):
 
 
 class TestTaxSnapshot:
-    def _build(self, conn, *, config=None, entries=None, issue=date(2027, 7, 31), **kwargs):
+    def _build(self, conn, *, config=None, entries=None, issue=date(2027, 7, 31),
+               period=None, **kwargs):
         from istota.money.core import vat
         from istota.money.core.invoicing import sale_for_entries
 
@@ -2756,7 +2758,8 @@ class TestTaxSnapshot:
         client = next(iter(config.clients.values()))
         return vat.build_tax_snapshot(
             config, config.companies["jdg"], client, entries, issue,
-            sale_for_entries(entries), currency=client.currency or "PLN", conn=conn, **kwargs,
+            sale_for_entries(entries, issue, period=period),
+            currency=client.currency or "PLN", conn=conn, **kwargs,
         )
 
     def test_the_happy_path_snapshot_equals_the_fixture(self, fx_conn):
@@ -2766,17 +2769,54 @@ class TestTaxSnapshot:
         expected = json.loads((_GOLDEN_DIR / "tax_snapshot_happy_path.json").read_text())
         assert self._build(fx_conn) == expected
 
+    def test_july_work_issued_on_the_31st_is_all_of_july_at_the_30th_rate(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+
+        snapshot = self._build(fx_conn)
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-31"]}
+        assert snapshot["fx"]["basis_date"] == "2027-07-31"
+        assert snapshot["fx"]["rate_date"] == "2027-07-30"
+
     def test_the_fx_basis_is_the_period_end_when_it_is_before_the_issue(self, fx_conn):
         _store_rates(fx_conn, _JULY_RATES + [("USD", date(2027, 8, 2), "4.2000", "148/A/NBP/2027")])
+
+        snapshot = self._build(fx_conn, issue=date(2027, 8, 3))
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-31"]}
+        assert snapshot["fx"]["basis_date"] == "2027-07-31"
+        assert snapshot["fx"]["rate_date"] == "2027-07-30"
+        assert snapshot["fx"]["ref"] == "146/A/NBP/2027"
+
+    def test_an_issue_mid_month_caps_the_period_end(self, fx_conn):
+        _store_rates(fx_conn, [("USD", date(2027, 7, 14), "4.1100", "136/A/NBP/2027")])
         entries = _july_entries()
-        entries[1].date = date(2027, 7, 28)
+        entries[1].date = date(2027, 7, 10)
 
-        snapshot = self._build(fx_conn, entries=entries, issue=date(2027, 8, 3))
+        snapshot = self._build(fx_conn, entries=entries, issue=date(2027, 7, 15))
 
-        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-28"]}
-        assert snapshot["fx"]["basis_date"] == "2027-07-28"
-        assert snapshot["fx"]["rate_date"] == "2027-07-27"
-        assert snapshot["fx"]["ref"] == "143/A/NBP/2027"
+        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-15"]}
+        assert snapshot["fx"]["basis_date"] == "2027-07-15"
+        assert snapshot["fx"]["rate_date"] == "2027-07-14"
+
+    def test_work_across_months_spans_both_calendar_months(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES)
+        entries = _july_entries()
+        entries[0].date = date(2027, 6, 20)
+
+        snapshot = self._build(fx_conn, entries=entries)
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-06-01", "2027-07-31"]}
+
+    def test_the_generated_period_month_is_the_sale_period(self, fx_conn):
+        _store_rates(fx_conn, _JULY_RATES + [("USD", date(2027, 8, 2), "4.2000", "148/A/NBP/2027")])
+        entries = _july_entries()
+        entries[0].date = date(2027, 6, 28)
+
+        snapshot = self._build(fx_conn, entries=entries, issue=date(2027, 8, 3), period="2027-07")
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-31"]}
+        assert snapshot["fx"]["rate_date"] == "2027-07-30"
 
     def test_work_on_one_day_is_a_sale_date(self, fx_conn):
         _store_rates(fx_conn, _JULY_RATES)
@@ -2856,7 +2896,9 @@ class TestIssueTimeRefusals:
 
     def test_work_dated_after_the_issue_is_an_advance_invoice(self, fx_conn):
         _store_rates(fx_conn, _JULY_RATES)
-        error = self._refusal(fx_conn, issue=date(2027, 7, 30))
+        entries = _july_entries()
+        entries[1].date = date(2027, 8, 2)
+        error = self._refusal(fx_conn, entries=entries)
         assert error.code == "advance_invoice"
         assert "Advance invoices are not supported yet" in error.message
 
@@ -3018,6 +3060,23 @@ class TestPolishGeneration:
         assert record.currency == record.tax["currency"] == "USD"
         assert "Faktura / Invoice" in rendered[0]
         assert _NIP in rendered[0]
+
+    def test_the_period_month_of_a_run_is_the_sale_period(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
+        self._add(tmp_path, "alpine", 3)
+        self._add(tmp_path, "alpine", 2)
+        today = date.today()
+
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, client_filter="alpine", period=today.strftime("%Y-%m"),
+        )
+
+        sale = get_invoice(tmp_path, "INV-000001").tax["sale"]
+        assert sale == {"date": None, "period": [today.replace(day=1).isoformat(), today.isoformat()]}
 
     def test_a_refused_client_is_skipped_and_the_others_issue(self, tmp_path, monkeypatch):
         from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
