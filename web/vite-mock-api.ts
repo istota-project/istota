@@ -19,6 +19,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOM_COLORS } from './src/lib/roomColors';
 import { patternMatches } from './src/lib/money/taxPatterns';
+import { formatCents, partsToForm, shareCents } from './src/lib/money/splits';
 
 /**
  * The dev server's vault state, mutated by the two write routes below.
@@ -314,8 +315,11 @@ const MOCK_EMPTY_MONEY = process.env.VITE_MOCK_EMPTY === 'money';
  */
 const mockImportedRows: any[] = [];
 
-/** A category's label and account, set by the categories mock that owns them. */
-let mockCategoryInfo: (id: number) => { label: string; account: string } | null = () => null;
+/** A category's label and accounts, set by the categories mock that owns them. */
+let mockCategoryInfo: (
+  id: number,
+) => { label: string; account: string; ledger_accounts: Record<string, string> } | null = () =>
+  null;
 
 /**
  * The Monarch category conversion and the switch to the store. The categories
@@ -17618,7 +17622,7 @@ const handlers: MockHandler[] = [
     const label = (c: MockCategory) => (c.group_name ? `${c.group_name} › ${c.name}` : c.name);
     mockCategoryInfo = (id) => {
       const c = categories.find((x) => x.id === id);
-      return c ? { label: label(c), account: c.account } : null;
+      return c ? { label: label(c), account: c.account, ledger_accounts: c.ledger_accounts } : null;
     };
     const view = (c: MockCategory) => ({
       ...c,
@@ -19366,7 +19370,6 @@ const handlers: MockHandler[] = [
         default_contra: '',
         hold_model_routing: true,
         archived_at: null,
-        tax_ledger: true,
       },
       business: {
         takes: 'tagged',
@@ -19374,6 +19377,7 @@ const handlers: MockHandler[] = [
         default_contra: 'Equity:Owner-Contributions',
         hold_model_routing: true,
         archived_at: null,
+        tax_ledger: true,
         books_from: '2026-12-01',
         adopts_profile: 'business',
       },
@@ -20029,6 +20033,7 @@ const handlers: MockHandler[] = [
       excluded: 0,
       waiting_duplicates: 0,
       waiting_unmapped: 0,
+      waiting_split: 0,
       archived: {},
       missing: {},
       failed: {},
@@ -20290,20 +20295,84 @@ const handlers: MockHandler[] = [
       entryId: string | null,
       row: any,
       reason = state === 'held' ? 'model_tag' : '',
-    ) => ({
-      ledger,
-      state,
-      reason,
-      entry_id: UNWRITTEN.includes(state) || state === 'legacy' ? null : entryId,
-      posting_account: UNWRITTEN.includes(state)
-        ? null
-        : (mockCategoryInfo(row.category_id)?.account ?? UNCATEGORIZED),
-      contra_account:
-        ledger === 'business'
-          ? 'Equity:Owner-Contributions'
-          : (CONTRA[row.source_account] ?? 'Liabilities:Card'),
-      booked_at: UNWRITTEN.includes(state) ? null : '2026-12-10T09:00:00Z',
-    });
+    ) => {
+      const postings = UNWRITTEN.includes(state) ? null : splitPostings(row, row, ledger);
+      return {
+        ledger,
+        state,
+        reason,
+        entry_id: UNWRITTEN.includes(state) || state === 'legacy' ? null : entryId,
+        posting_account: UNWRITTEN.includes(state)
+          ? null
+          : postings
+            ? postings.largest
+            : (mockCategoryInfo(row.category_id)?.account ?? UNCATEGORIZED),
+        contra_account:
+          ledger === 'business'
+            ? 'Equity:Owner-Contributions'
+            : (CONTRA[row.source_account] ?? 'Liabilities:Card'),
+        booked_at: UNWRITTEN.includes(state) ? null : '2026-12-10T09:00:00Z',
+        postings: postings?.lines ?? null,
+        amount: postings?.amount ?? null,
+      };
+    };
+
+    /**
+     * A split row's share of each ledger, as `intake.ledger_parts` and
+     * `_build_entry` work it out: main takes every part, business the parts
+     * tagged business (the row's tags with the part's own), a part's
+     * `skip_ledgers` keeps it out, and parts on one account merge. Each
+     * ledger also keeps the tags every part in it carries and the categories
+     * its parts book. `unfit` when the fixed parts take more than the
+     * amount. Null for a row booked whole.
+     */
+    function splitShares(amount: string, cls: any) {
+      const splits = cls.splits ?? [];
+      if (splits.length === 0 || Number(amount) === 0) return null;
+      const form = partsToForm(splits);
+      const cents = shareCents(form, amount);
+      if (cents === null) return null;
+      const unfit = cents.some((c) => c < 0);
+      const ledgers: Record<
+        string,
+        { postings: [string, number][]; tags: string[] | null; categories: Set<number | null> }
+      > = {};
+      if (unfit || cls.skip) return { unfit, ledgers };
+      form.forEach((part, i) => {
+        if (cents[i] === 0) return;
+        const tags = [...new Set([...cls.tags, ...part.tags])];
+        const routed = ['main', ...(tags.includes('business') ? ['business'] : [])].filter(
+          (l) => !cls.skip_ledgers.includes(l) && !part.skip_ledgers.includes(l),
+        );
+        const categoryId = part.category_id ?? cls.category_id;
+        const info = categoryId === null ? null : mockCategoryInfo(categoryId);
+        for (const ledger of routed) {
+          const account = info?.ledger_accounts?.[ledger] ?? info?.account ?? UNCATEGORIZED;
+          const entry = (ledgers[ledger] ??= { postings: [], tags: null, categories: new Set() });
+          const same = entry.postings.find((p) => p[0] === account);
+          if (same) same[1] += cents[i];
+          else entry.postings.push([account, cents[i]]);
+          entry.tags =
+            entry.tags === null ? [...part.tags] : entry.tags.filter((t) => part.tags.includes(t));
+          entry.categories.add(categoryId);
+        }
+      });
+      return { unfit, ledgers };
+    }
+
+    /** A split row's postings in one ledger as a booking view carries them, signed as written. */
+    function splitPostings(row: any, cls: any, ledger: string) {
+      const share = splitShares(row.amount, cls)?.ledgers[ledger];
+      if (!share) return null;
+      const sign = Number(row.amount) < 0 ? 1 : -1;
+      const lines = share.postings.map(([account, cents]) => ({
+        account,
+        amount: formatCents(sign * cents),
+      }));
+      const largest = [...share.postings].sort((a, b) => b[1] - a[1])[0][0];
+      const total = share.postings.reduce((sum, p) => sum + p[1], 0);
+      return { lines, largest, amount: formatCents(sign * total), share };
+    }
 
     function stored(over: Record<string, any>) {
       const id = nextImportedId++;
@@ -20328,6 +20397,7 @@ const handlers: MockHandler[] = [
         notes: null,
         skip: false,
         skip_ledgers: [],
+        splits: [],
         book_into: [],
         class_method: 'seed',
         rule_ids: [],
@@ -20574,6 +20644,67 @@ const handlers: MockHandler[] = [
       transit.bookings = [booking('main', 'booked', 'mock-3', transit)];
       seed.push(codehost, transit);
 
+      // Split rows: half a phone bill booked in business too, a receipt in
+      // three categories, and a split whose fixed part outgrew the amount.
+      const splitRow = (over: Record<string, any>) => {
+        const row = stored({ class_method: 'model', review_flags: ['model'], ...over });
+        row.bookings = wantedLedgers({ ...row, amount: row.amount }).map((ledger) =>
+          booking(ledger, 'booked', `imp-${row.id}-${ledger}`, row),
+        );
+        return row;
+      };
+      seed.push(
+        splitRow({
+          description: 'BRIGHTLINE WIRELESS 0112',
+          date: '2026-12-09',
+          amount: '-80.00',
+          src_category: 'Bills & Utilities',
+          src_subcategory: 'Mobile Phone',
+          category_id: 6,
+          payee: 'Brightline Wireless',
+          splits: [{ percent: '50', tags: ['business'] }, { rest: true }],
+          model: modelAnswer({
+            category_id: 6,
+            payee: 'Brightline Wireless',
+            keyword: 'BRIGHTLINE',
+            reason: 'A mobile phone bill',
+          }),
+        }),
+        splitRow({
+          description: 'HARBORLINE WAREHOUSE 0457',
+          date: '2026-12-07',
+          amount: '-120.00',
+          src_category: 'Shopping',
+          src_subcategory: 'General',
+          category_id: 29,
+          payee: 'Harborline Warehouse',
+          splits: [
+            { amount: '62.40', category_id: 1 },
+            { amount: '18.99', category_id: 7 },
+            { rest: true, category_id: 13 },
+          ],
+          model: modelAnswer({
+            category_id: 29,
+            payee: 'Harborline Warehouse',
+            keyword: 'HARBORLINE',
+            reason: 'A warehouse store',
+          }),
+        }),
+      );
+      const outgrown = stored({
+        description: 'HARBORLINE WAREHOUSE 0466',
+        date: '2026-12-12',
+        amount: '-35.00',
+        src_category: 'Shopping',
+        src_subcategory: 'General',
+        category_id: 29,
+        class_method: 'rule',
+        splits: [{ amount: '40.00', category_id: 1 }, { rest: true }],
+        review_flags: ['split_unfit'],
+        review_detail: { split_unfit: { total: '35.00', fixed: '40.00' } },
+      });
+      seed.push(outgrown);
+
       // Monarch rows: the store's own review groups and ledger states.
       const monarch = (over: Record<string, any>) =>
         stored({
@@ -20737,12 +20868,22 @@ const handlers: MockHandler[] = [
     /** The ledgers a classification books into: main takes all, business #business. */
     function wantedLedgers(cls: any): string[] {
       if (cls.skip) return [];
+      const shares = splitShares(cls.amount, cls);
+      if (shares) return Object.keys(shares.ledgers);
       const out = ['main'];
       if (cls.tags.includes('business')) out.push('business');
       return out.filter((l) => !cls.skip_ledgers.includes(l));
     }
 
-    const RECLASSIFY_FIELDS = ['payee', 'category_id', 'tags', 'notes', 'skip', 'skip_ledgers'];
+    const RECLASSIFY_FIELDS = [
+      'payee',
+      'category_id',
+      'tags',
+      'notes',
+      'skip',
+      'skip_ledgers',
+      'splits',
+    ];
     function checkChanges(changes: any) {
       for (const key of Object.keys(changes ?? {})) {
         if (!RECLASSIFY_FIELDS.includes(key)) return refuse(`unknown field(s): ${key}`, key);
@@ -20753,7 +20894,60 @@ const handlers: MockHandler[] = [
       if (changes?.category_id != null && !mockCategoryInfo(changes.category_id)) {
         return refuse('category_id must name an existing category', 'category_id');
       }
+      return checkSplits(changes?.splits);
+    }
+
+    /** The static half of `splits.validate_parts`, enough for the form's errors. */
+    function checkSplits(splits: any) {
+      if (splits === undefined || (Array.isArray(splits) && splits.length === 0)) return null;
+      if (!Array.isArray(splits) || splits.length < 2) {
+        return refuse('a split needs at least two parts', 'splits');
+      }
+      let plain = false;
+      for (const [i, part] of splits.entries()) {
+        const kind = ['percent', 'amount', 'rest'].find((k) => k in part);
+        if (!kind) {
+          return refuse('a part takes exactly one of percent, amount or rest', `splits[${i}]`);
+        }
+        if (kind !== 'rest') {
+          const value = part[kind];
+          if (typeof value !== 'string' || !/^[0-9]{1,12}(?:\.[0-9]{1,2})?$/.test(value)) {
+            return refuse(
+              `a ${kind} is a number with at most two decimal places, like 12.50`,
+              `splits[${i}].${kind}`,
+            );
+          }
+          if (Number(value) <= 0) {
+            return refuse(`a ${kind} must be greater than zero`, `splits[${i}].${kind}`);
+          }
+        }
+        if (part.category_id != null && !mockCategoryInfo(part.category_id)) {
+          return refuse('there is no category with that id', `splits[${i}].category_id`);
+        }
+        if (!part.category_id && !part.tags?.length && !part.skip_ledgers?.length) {
+          if (plain) {
+            return refuse(
+              'only one part may leave category, tags and ledgers unset',
+              `splits[${i}]`,
+            );
+          }
+          plain = true;
+        }
+      }
+      if (splits.filter((p: any) => p.rest === true).length !== 1) {
+        return refuse('a split needs one rest part', 'splits');
+      }
       return null;
+    }
+
+    /** `reclassify` refuses a split, sent or kept, whose fixed parts take more than the row. */
+    function unfitRefusal(row: any, cls: any) {
+      if (!splitShares(row.amount, cls)?.unfit) return null;
+      const first = cls.splits.findIndex((p: any) => 'amount' in p);
+      return refuse(
+        'the fixed amounts add up to more than the transaction',
+        first === -1 ? 'splits' : `splits[${first}].amount`,
+      );
     }
 
     function merged(row: any, changes: any) {
@@ -20764,7 +20958,9 @@ const handlers: MockHandler[] = [
         notes: row.notes,
         skip: row.skip,
         skip_ledgers: [...row.skip_ledgers],
+        splits: [...(row.splits ?? [])],
         ...changes,
+        amount: row.amount,
       };
       cls.category_label =
         cls.category_id === null ? null : (mockCategoryInfo(cls.category_id)?.label ?? null);
@@ -20772,6 +20968,8 @@ const handlers: MockHandler[] = [
     }
 
     function entryText(row: any, cls: any, ledger: string, entryId: string) {
+      const split = splitPostings(row, cls, ledger);
+      if (split) return splitEntryText(row, cls, ledger, entryId, split);
       const payee = cls.payee || row.description;
       const narration =
         cls.notes || cls.category_label || row.src_category || 'Imported transaction';
@@ -20791,6 +20989,37 @@ const handlers: MockHandler[] = [
       ].join('\n');
     }
 
+    /** `_build_entry` for a split row: one posting per account, `full-amount` on a share. */
+    function splitEntryText(
+      row: any,
+      cls: any,
+      ledger: string,
+      entryId: string,
+      split: NonNullable<ReturnType<typeof splitPostings>>,
+    ) {
+      const payee = cls.payee || row.description;
+      const only = split.share.categories.size === 1 ? [...split.share.categories][0] : undefined;
+      const label = only === undefined || only === null ? null : mockCategoryInfo(only)?.label;
+      const narration = cls.notes || label || row.src_category || 'Imported transaction';
+      const tags = [...new Set([...cls.tags, ...(split.share.tags ?? [])])]
+        .map((t: string) => ` #${t}`)
+        .join('');
+      const contra =
+        ledger === 'business'
+          ? 'Equity:Owner-Contributions'
+          : (CONTRA[row.source_account] ?? 'Liabilities:Card');
+      const whole = (-Number(row.amount)).toFixed(2);
+      const lines = [
+        `${row.date} * "${payee}" "${narration}"${tags}`,
+        `  id: "${entryId}"`,
+        `  import-ref: "${SOURCE}:${row.id}"`,
+      ];
+      if (split.amount !== whole) lines.push(`  full-amount: "${whole} USD"`);
+      for (const p of split.lines) lines.push(`  ${p.account}  ${p.amount} USD`);
+      lines.push(`  ${contra}`);
+      return lines.join('\n');
+    }
+
     /** Bring a row's bookings in line with its classification; the BookingResult. */
     function syncRow(row: any) {
       const result = { ...NO_BOOKING, archived: {}, missing: {}, failed: {}, warnings: [] };
@@ -20800,6 +21029,20 @@ const handlers: MockHandler[] = [
       }
       if (row.review_flags.includes('unmapped_account')) {
         result.waiting_unmapped = 1;
+        return result;
+      }
+      row.review_flags = row.review_flags.filter((f: string) => f !== 'split_unfit');
+      delete row.review_detail.split_unfit;
+      if (splitShares(row.amount, row)?.unfit) {
+        // Left out of the pass with its entries as they were, as `_sync` does.
+        const cents = shareCents(partsToForm(row.splits), row.amount) ?? [];
+        const fixed = cents.filter((_, i) => !row.splits[i].rest).reduce((a, b) => a + b, 0);
+        row.review_flags.push('split_unfit');
+        row.review_detail.split_unfit = {
+          total: Math.abs(Number(row.amount)).toFixed(2),
+          fixed: formatCents(fixed),
+        };
+        result.waiting_split = 1;
         return result;
       }
       const wanted = wantedLedgers(row);
@@ -20849,6 +21092,7 @@ const handlers: MockHandler[] = [
         'uncategorized',
         'model',
         'diverged',
+        'split_unfit',
       ];
       const counts: Record<string, number> = {};
       for (const flag of flags) {
@@ -21224,7 +21468,7 @@ const handlers: MockHandler[] = [
         if (!row) return notFound(id);
         if (!verb && method === 'GET') return { status: 'ok', transaction: row };
         if (!verb && method === 'PATCH') {
-          const refusal = checkChanges(body);
+          const refusal = checkChanges(body) ?? unfitRefusal(row, merged(row, body ?? {}));
           if (refusal) return refusal;
           Object.assign(row, merged(row, body ?? {}), {
             class_method: 'user',
@@ -21235,7 +21479,7 @@ const handlers: MockHandler[] = [
           return { status: 'ok', transaction: row, booking: syncRow(row) };
         }
         if (verb === 'preview' && method === 'POST') {
-          const refusal = checkChanges(body);
+          const refusal = checkChanges(body) ?? unfitRefusal(row, merged(row, body ?? {}));
           if (refusal) return refusal;
           const cls = merged(row, body ?? {});
           const waiting = row.review_flags.includes('possible_duplicate');
@@ -21275,6 +21519,7 @@ const handlers: MockHandler[] = [
               notes: cls.notes,
               skip: cls.skip,
               skip_ledgers: cls.skip_ledgers,
+              splits: cls.splits,
             },
             waiting_duplicate: waiting,
             ledgers: ledgerRows,
