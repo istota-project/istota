@@ -169,8 +169,8 @@ class TestAccept:
         )
         # The same shape a sync's `booked` list uses, plus the category.
         assert set(row) == {
-            "id", "batch_id", "date", "payee", "description", "amount", "account",
-            "tags", "review_flags", "bookings", "category_label",
+            "id", "batch_id", "date", "payee", "description", "amount", "currency",
+            "account", "tags", "review_flags", "bookings", "category_label",
         }
 
     def test_an_unknown_id_changes_no_row(self, ctx, commit, run):
