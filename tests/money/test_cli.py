@@ -552,6 +552,60 @@ class TestInvoiceCreate:
         assert "consumer services abroad" in refusal["detail"]
         mock_pdf.assert_not_called()
 
+    @staticmethod
+    def _polish(invoicing_ctx):
+        from istota.money import config_store
+
+        cfg = config_store.load_invoicing(invoicing_ctx.db_path)
+        entity = cfg.companies[cfg.default_entity]
+        # Fabricated, checksum-valid NIPs.
+        entity.jurisdiction, entity.tax_id, entity.vat_status = "PL", "5260000005", "exempt_subjective"
+        entity.currency = "PLN"
+        cfg.clients["acme"].country, cfg.clients["acme"].tax_id = "PL", "1234563218"
+        config_store.save_invoicing(invoicing_ctx.db_path, cfg)
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_manual_item_carries_its_polish_line_fields(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        from istota.money.work import get_invoice
+
+        self._polish(invoicing_ctx)
+        result = _invoke(runner, [
+            "invoice", "create", "acme",
+            "--item", '"Licence  fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5',
+            "--item", '"Travel" 40',
+        ], tmp_path=tmp_path, obj=invoicing_ctx)
+
+        assert result.exit_code == 0, result.output
+        number = json.loads(result.output)["invoice_number"]
+        lines = get_invoice(tmp_path, number).tax["lines"]
+        assert [(line["description"], line["unit"], line["pkwiu"], line["ryczalt_rate"])
+                for line in lines] == [
+            ("Licence  fee", "szt.", "58.29", "8.5"),
+            ("Travel", "szt.", "", ""),
+        ]
+
+    @pytest.mark.parametrize("item, message", [
+        ('"Licence" 300 pkwiu=62-02', "Not a PKWiU code"),
+        ('"Licence" 300 ryczalt_rate=11', "Not a ryczałt rate"),
+        ('"Licence" 300 unit=' + "x" * 17, "unit is at most"),
+        ('"Licence" 300 vat=23', "Unknown item field 'vat'"),
+        ('"Licence" 300 unit=h unit=d', "given twice"),
+        ("unit=h", "Invalid item format"),
+    ])
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_bad_item_field_is_refused(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx, item, message,
+    ):
+        self._polish(invoicing_ctx)
+        result = _invoke(runner, ["invoice", "create", "acme", "--item", item],
+                         tmp_path=tmp_path, obj=invoicing_ctx)
+        output = json.loads(result.output)
+        assert output["status"] == "error"
+        assert message in output["error"]
+        mock_pdf.assert_not_called()
+
     def test_unknown_client_error(self, runner, tmp_path, invoicing_ctx):
         result = _invoke(runner, [
             "invoice", "create", "nonexistent", "-s", "dev", "-q", "1",

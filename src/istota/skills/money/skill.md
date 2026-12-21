@@ -329,6 +329,8 @@ istota-skill money invoice paid INV-000001 --date 2026-02-15 [--bank Assets:Bank
 # Create a manual single invoice
 istota-skill money invoice create acme --service consulting --qty 40
 istota-skill money invoice create acme --item "Travel expenses 340.50"
+# A Polish entity's manual line can state its unit, PKWiU and ryczałt rate (a service line takes its service's)
+istota-skill money invoice create krak --item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5'
 
 # Reopen a paid invoice, keeping the invoice number (inverse of `invoice paid`)
 istota-skill money invoice unpaid INV-000001

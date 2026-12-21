@@ -1463,7 +1463,10 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
 @click.option("--service", "-s", help="Service key")
 @click.option("--qty", "-q", type=float, help="Quantity")
 @click.option("--description", help="Line item description")
-@click.option("--item", multiple=True, help='Manual item: "description" amount')
+@click.option(
+    "--item", multiple=True,
+    help='Manual item: "description" amount [unit=U] [pkwiu=CODE] [ryczalt_rate=RATE]',
+)
 @click.option("--entity", "-e", help="Entity key")
 @pass_ctx
 def invoice_create(ctx, client_key, service, qty, description, item, entity):
@@ -1485,16 +1488,11 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
     if service:
         lines.append({"service": service, "qty": qty, "description": description or ""})
     for item_str in item:
-        parts = item_str.rsplit(" ", 1)
-        if len(parts) != 2:
-            _output({"status": "error", "error": f"Invalid item format: {item_str}. Use: \"description\" amount"})
-            return
         try:
-            amount = float(parts[1])
-        except ValueError:
-            _output({"status": "error", "error": f"Invalid amount in item: {parts[1]}"})
+            lines.append(_parse_manual_item(item_str))
+        except ValueError as e:
+            _output({"status": "error", "error": str(e)})
             return
-        lines.append({"description": parts[0].strip('"').strip("'"), "amount": amount})
 
     try:
         result = create_manual_invoice(
@@ -1526,6 +1524,43 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
     if matching:
         out["invoice_matching"] = matching
     _output(out)
+
+
+def _parse_manual_item(item_str: str) -> dict:
+    """One `--item`: `"description" amount`, then optional `unit=`, `pkwiu=`, `ryczalt_rate=`.
+
+    The fields are only read here; `create_manual_invoice` checks them, as it
+    does for the web dialog's lines.
+    """
+    from istota.money.core.invoicing import MANUAL_LINE_TAX_FIELDS
+
+    usage = (
+        f'Invalid item format: {item_str}. Use: "description" amount '
+        "[unit=U] [pkwiu=CODE] [ryczalt_rate=RATE]"
+    )
+    rest = item_str.rstrip()
+    fields: dict[str, str] = {}
+    while True:
+        head, space, last = rest.rpartition(" ")
+        if not space or "=" not in last:
+            break
+        name, value = last.split("=", 1)
+        if name not in MANUAL_LINE_TAX_FIELDS:
+            raise ValueError(
+                f"Unknown item field '{name}'; one of {', '.join(MANUAL_LINE_TAX_FIELDS)}"
+            )
+        if name in fields:
+            raise ValueError(f"Item field '{name}' given twice: {item_str}")
+        fields[name] = value
+        rest = head.rstrip()
+    parts = rest.rsplit(" ", 1)
+    if len(parts) != 2:
+        raise ValueError(usage)
+    try:
+        amount = float(parts[1])
+    except ValueError:
+        raise ValueError(f"Invalid amount in item: {parts[1]}") from None
+    return {"description": parts[0].strip('"').strip("'"), "amount": amount, **fields}
 
 
 def _exempt_limit_statuses(config, data_dir, today) -> list[dict]:
