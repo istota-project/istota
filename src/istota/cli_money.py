@@ -993,6 +993,26 @@ def _config_diff(args, istota_config) -> int:
 # =============================================================================
 
 
+def _add_tax_flags(parser, tax_fields: dict) -> None:
+    """One flag per tax field `core/vat.py` lists: `--tax-id`, `--is-business/--no-is-business`.
+
+    Values pass through untouched, so the config store's own checks are the
+    only ones; an empty value clears a field.
+    """
+    for name, default in tax_fields.items():
+        flag = "--" + name.replace("_", "-")
+        if isinstance(default, bool):
+            parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=None)
+        else:
+            parser.add_argument(flag, metavar=name.upper())
+
+
+def _tax_fields_from_args(args, tax_fields: dict) -> dict:
+    return {
+        name: getattr(args, name) for name in tax_fields if getattr(args, name, None) is not None
+    }
+
+
 def _add_client(sub) -> None:
     p = sub.add_parser("client", help="Manage invoicing clients")
     s = p.add_subparsers(dest="client_action", required=True)
@@ -1016,6 +1036,7 @@ def _add_client(sub) -> None:
                        action="store_false", default=None)
         a.add_argument("--separate-json")
         a.add_argument("--bundles-json")
+        _add_tax_flags(a, vat.CLIENT_TAX_FIELDS)
     rm = s.add_parser("remove", help="Delete a client")
     rm.add_argument("--user", "-u", required=True)
     rm.add_argument("--key", required=True)
@@ -1053,6 +1074,7 @@ def _client_dispatch(args, istota_config) -> int:
         fields["separate"] = json.loads(args.separate_json)
     if args.bundles_json:
         fields["bundles"] = json.loads(args.bundles_json)
+    fields.update(_tax_fields_from_args(args, vat.CLIENT_TAX_FIELDS))
 
     client, state = config_store.upsert_client(ctx.db_path, args.key, **fields)
     _print_state(state, f"client key={args.key}")
@@ -1119,6 +1141,7 @@ def _add_company(sub) -> None:
                        default=None)
         a.add_argument("--payment-detection-ledger")
         a.add_argument("--payment-detection-income-account")
+        _add_tax_flags(a, vat.ENTITY_TAX_FIELDS)
     rm = s.add_parser("remove", help="Delete a company")
     rm.add_argument("--user", "-u", required=True)
     rm.add_argument("--key", required=True)
@@ -1155,6 +1178,7 @@ def _company_dispatch(args, istota_config) -> int:
         v = getattr(args, cli_field, None)
         if v is not None:
             fields[db_field] = v
+    fields.update(_tax_fields_from_args(args, vat.ENTITY_TAX_FIELDS))
     from istota.money.core.models import CompanyConfig
     from istota.money.invoice_review import validate_payment_detection
 
@@ -1195,6 +1219,7 @@ def _add_service(sub) -> None:
         a.add_argument("--rate", type=float)
         a.add_argument("--type", choices=("hours", "days", "flat", "other"))
         a.add_argument("--income-account")
+        _add_tax_flags(a, vat.SERVICE_TAX_FIELDS)
     rm = s.add_parser("remove", help="Delete a service")
     rm.add_argument("--user", "-u", required=True)
     rm.add_argument("--key", required=True)
@@ -1227,6 +1252,7 @@ def _service_dispatch(args, istota_config) -> int:
         v = getattr(args, cli_field, None)
         if v is not None:
             fields[db_field] = v
+    fields.update(_tax_fields_from_args(args, vat.SERVICE_TAX_FIELDS))
     _, state = config_store.upsert_service(ctx.db_path, args.key, **fields)
     _print_state(state, f"service key={args.key}")
     return 0

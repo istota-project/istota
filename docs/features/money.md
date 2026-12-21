@@ -333,6 +333,18 @@ An entity can declare a **Tax jurisdiction**. `PL` is the only one implemented; 
 - on each client: country, tax ID, VAT number, whether it is a business, the currency it is billed in, an optional VAT treatment that overrides the automatic one, and the invoice language (`en`, `pl` or `pl-en`);
 - on each service: the unit, PKWiU code, ryczałt rate and the domestic VAT rate.
 
+The operator CLI sets the same fields, each checked as the form checks it; an empty value clears one:
+
+```bash
+istota money company update -u USER --key jdg --jurisdiction PL --tax-id 5260000005 \
+  --vat-status exempt_subjective --number-pattern "FV/{seq}/{yyyy}" --business-start 2027-07-01
+  # also --vat-id, --exemption-basis, --bank-iban, --bank-swift, --vat-account
+istota money client update -u USER --key krak --country PL --tax-id 1234563218 --currency PLN \
+  --invoice-language pl-en   # also --vat-id, --is-business/--no-is-business, --vat-treatment
+istota money service update -u USER --key consulting --unit h --pkwiu 62.02.30.0 \
+  --ryczalt-rate 12 --vat-rate 23
+```
+
 The VAT treatment of a sale is decided at issue. A client's own treatment wins. A Polish buyer gets `zw` from an exempt seller and the service's rate from a registered one. A business elsewhere in the EU gets `np_II` with reverse charge, and both VAT numbers must be set. A business outside the EU gets `np_I` with reverse charge (art. 28b). A consumer abroad is refused until the client has a treatment set.
 
 At issue the invoice's tax content is frozen into the invoice as a snapshot and never recomputed: both tax IDs, the sale date or period, each line's unit, PKWiU, ryczałt rate and rate code, the totals by rate, the annotations, and for an invoice not in PLN the NBP rate. The sale is the calendar month or months the work falls in (with `--period`, through the end of that month), capped at the issue date, or one day when all the work is on one day. The rate is the NBP table of the last working day before the earlier of the issue date and the end of the sale (art. 31a), so July's work invoiced on 31 July takes the 30 July table. If no rate can be had, the invoice is not issued.
