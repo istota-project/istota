@@ -25,9 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **An invoice keeps the currency it was issued in.** Changing an entity's currency used to change the currency an old invoice's payment was booked in. Each invoice now remembers its currency when issued, and a payment in another currency is never matched to it, automatically or when linking by hand. Invoices issued before this release still follow the entity's currency.
+- **An invoice keeps the currency it was issued in.** Changing an entity's currency used to change the currency an old invoice's payment was booked in. Each invoice now remembers its currency when issued and shows its amounts in it on the Invoices page, in payment matching and in invoice notifications, where the outstanding total is given per currency; a payment in another currency is never matched to it. Invoices issued before this release still follow the entity's currency.
 - **Transaction pages clear the iPhone home indicator.** On an iPhone, the page buttons under the transaction list sat on the home indicator bar, where a tap could start the system swipe instead. They now sit above it.
 - **Refunds in an unmapped Monarch category stay expenses.** A transaction no rule or category covers now books by its Monarch category's type: an expense category under `Expenses:Uncategorized`, so a refund there is a negative expense rather than income, an income category under `Income:Uncategorized`, and a transfer under `Equity:Transfers:Uncategorized`. It applies to transactions Monarch sends from now on: entries already booked stay where they are, and rows without a type still follow the sign. The rule coverage card now flags all three as gaps.
+
+### Security
+
+- Money now refuses a ledger whose `pedantic` plugin line carries a config that is not a literal value, as it already did for `check_commodity`, which `pedantic` runs with that config. A `pedantic` line with no config loads as before.
 
 ## [0.57.0] - 2026-12-20
 

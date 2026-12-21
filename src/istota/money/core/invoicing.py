@@ -326,6 +326,21 @@ def invoice_currency(stored: str, entity: CompanyConfig, config: InvoicingConfig
     return stored or resolve_currency(entity, config)
 
 
+def record_currency(record, config: InvoicingConfig | None, entries=()) -> str:
+    """:func:`invoice_currency` for a stored :class:`InvoiceRecord`.
+
+    ``entries`` are its work entries, read only for a legacy row with neither a
+    currency nor an entity stored. A row whose entity is no longer configured
+    falls back to the default currency.
+    """
+    if record.currency or config is None:
+        return record.currency
+    entity = resolve_invoice_entity(config, record.entity, list(entries))
+    if entity is None:
+        return config.currency
+    return invoice_currency(record.currency, entity, config)
+
+
 # =============================================================================
 # Line items and grouping
 # =============================================================================
@@ -875,6 +890,7 @@ def _generate_invoices(
                 "group": group_name,
                 "items": len(invoice.items),
                 "total": issued_total,
+                "currency": currency,
                 "terms": invoice.due_date.isoformat() if invoice.due_date else str(invoice.client.terms),
                 "entry_uids": [e.uid for e in billable_entries],
                 "entry_descriptions": [e.description for e in billable_entries],
@@ -2335,6 +2351,7 @@ def _issue_manual_invoice(
         "client_key": client_key.lower(),
         "client": client_config.name,
         "total": round(total, 2),
+        "currency": currency,
         "due_date": due_date.isoformat() if due_date else str(client_config.terms),
         "file": str(pdf_path),
         "entry_uids": [e.uid for e in inv_entries],
@@ -2349,11 +2366,12 @@ def _issue_manual_invoice(
 _LISTED_STATUS = {"open": "outstanding", "paid": "paid", "voided": "voided"}
 
 
-def invoice_summary(record, config: InvoicingConfig | None) -> dict:
+def invoice_summary(record, config: InvoicingConfig | None, entries=()) -> dict:
     """One invoice as ``invoice list`` and ``GET /invoices`` show it.
 
     ``record`` is an :class:`InvoiceRecord`. The total is the stored snapshot,
-    never recomputed from the entries. An open invoice shows as
+    never recomputed from the entries, in ``currency`` (:func:`record_currency`,
+    which reads ``entries`` for a legacy row). An open invoice shows as
     ``outstanding``.
     """
     client_config = client_config_for(config, record.client) if config is not None else None
@@ -2363,6 +2381,7 @@ def invoice_summary(record, config: InvoicingConfig | None) -> dict:
         "client_key": record.client,
         "date": record.issue_date.isoformat(),
         "total": round(record.total, 2),
+        "currency": record_currency(record, config, entries),
         "status": _LISTED_STATUS.get(record.status, record.status),
         "voided_at": record.voided_at,
         "void_reason": record.void_reason,

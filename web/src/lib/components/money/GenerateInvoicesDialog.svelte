@@ -11,7 +11,7 @@
     type InvoiceRefusal,
   } from '$lib/money/api';
   import { Alert, Badge, Button, Field, Input, Modal, Select, type SelectOption } from '@minot/ui';
-  import { formatDecimal as formatAmount } from '$lib/format';
+  import { formatMoney, formatTotals, totalsByCurrency } from '$lib/money/currency';
   import { exemptLimitWarnings } from '$lib/money/exemptLimit';
 
   interface Props {
@@ -101,6 +101,16 @@
       .join(',');
   }
 
+  // The response's `total` adds every currency together; this does not.
+  function summed(result: GenerateInvoicesResponse): string {
+    const totals = totalsByCurrency(
+      result.invoices,
+      (inv) => inv.total,
+      (inv) => inv.currency,
+    );
+    return totals.length > 0 ? formatTotals(totals) : formatMoney(0, '');
+  }
+
   function sameAsPreview(preview: GenerateInvoicesResponse, result: GenerateInvoicesResponse) {
     if (preview.invoice_count !== result.invoice_count) return false;
     if (refusedKeys(preview) !== refusedKeys(result)) return false;
@@ -151,8 +161,8 @@
         step = 'issued';
         error =
           `The issued invoices differ from the preview: ${result.invoice_count} issued ` +
-          `for $${formatAmount(result.total)}, against ${previewed.invoice_count} previewed ` +
-          `for $${formatAmount(previewed.total)}.`;
+          `for ${summed(result)}, against ${previewed.invoice_count} previewed ` +
+          `for ${summed(previewed)}.`;
       }
       onIssued(result, matched);
     } catch (e) {
@@ -235,7 +245,7 @@
                 <span>{description || '(no description)'}</span>
               {/each}
             </td>
-            <td class="col-total num">${formatAmount(inv.total)}</td>
+            <td class="col-total num">{formatMoney(inv.total, inv.currency)}</td>
           </tr>
         {/each}
         {#each refused as refusal (refusal.client_key)}

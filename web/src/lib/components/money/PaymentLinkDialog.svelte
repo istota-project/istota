@@ -3,7 +3,7 @@
   import { getInvoiceCandidates, getPaymentCandidates, linkInvoicePayment } from '$lib/money/api';
   import { Badge, Button, EmptyState, Modal } from '@minot/ui';
   import { formatDate } from '@minot/ui/dateFormat';
-  import { formatDecimal as formatAmount } from '$lib/format';
+  import { formatMoney } from '$lib/money/currency';
 
   /**
    * Link an invoice to the ledger credit that paid it, from either side:
@@ -28,6 +28,7 @@
     label: string;
     detail: string;
     amount: number;
+    currency: string;
     fits: boolean;
     inReview: boolean;
     mayHavePaid: string | null;
@@ -51,7 +52,7 @@
     try {
       if (fixed.kind === 'invoice') {
         const resp = await getPaymentCandidates(fixed.invoiceNumber);
-        intro = `Credits into ${resp.bank_account} on or after the invoice date that have not paid an invoice, nearest $${formatAmount(resp.total)} first.`;
+        intro = `Credits into ${resp.bank_account} on or after the invoice date that have not paid an invoice, nearest ${formatMoney(resp.total, resp.currency)} first.`;
         choices = resp.candidates.map((c) => ({
           invoiceNumber: fixed.invoiceNumber,
           ledgerTxnId: c.ledger_txn_id,
@@ -59,6 +60,7 @@
           label: c.payee || '(no payee)',
           detail: c.account,
           amount: c.amount,
+          currency: c.currency,
           fits: c.fits,
           inReview: c.in_review,
           mayHavePaid: c.may_have_paid ?? null,
@@ -66,7 +68,7 @@
       } else {
         const resp = await getInvoiceCandidates(fixed.ledgerTxnId, fixed.ledger);
         alreadyPaid = resp.paid_invoice;
-        intro = `$${formatAmount(resp.credit.amount)} from ${resp.credit.payee || '(no payee)'} on ${formatDate(resp.credit.date)}, into ${resp.credit.account}.`;
+        intro = `${formatMoney(resp.credit.amount, resp.credit.currency)} from ${resp.credit.payee || '(no payee)'} on ${formatDate(resp.credit.date)}, into ${resp.credit.account}.`;
         choices = resp.invoices.map((inv) => ({
           invoiceNumber: inv.invoice_number,
           ledgerTxnId: fixed.ledgerTxnId,
@@ -74,6 +76,7 @@
           label: inv.invoice_number,
           detail: inv.client,
           amount: inv.total,
+          currency: inv.currency,
           fits: inv.fits,
           inReview: false,
           mayHavePaid: null,
@@ -139,7 +142,7 @@
                 <span class="caption">Amount differs from the invoice total</span>
               {/if}
             </span>
-            <span class="amount num">${formatAmount(choice.amount)}</span>
+            <span class="amount num">{formatMoney(choice.amount, choice.currency)}</span>
             <span class="action">
               {#if choice.inReview}
                 <Badge size="sm" tone="subtle" uppercase={false}>In review</Badge>

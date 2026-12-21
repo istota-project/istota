@@ -21,6 +21,8 @@ from istota.money.core.invoicing import (
     client_config_key,
     due_date_for,
     generated_this_month,
+    resolve_currency,
+    resolve_entity,
     scheduled_generation_day,
 )
 from istota.money.core.models import ClientConfig, InvoicingConfig
@@ -35,6 +37,8 @@ class Reminder:
     generates_on: date
     entry_count: int
     total: float
+    # What the next invoice bills in: a new invoice's, not a stored one's.
+    currency: str = "USD"
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,7 @@ class Overdue:
     due_on: date
     overdue_since: date
     total: float
+    currency: str = "USD"
 
 
 def next_generation(client: ClientConfig, generated: bool, today: date) -> date:
@@ -84,7 +89,8 @@ def reminders_due(config: InvoicingConfig, conn, data_dir: Path, today: date) ->
         entries = [e for e in work.get_uninvoiced_entries(data_dir, client=key)
                    if e.service in config.services]
         total = round(sum(i.amount for i in build_line_items(entries, config.services)), 2)
-        due.append(Reminder(key, client.name, generates_on, len(entries), total))
+        currency = resolve_currency(resolve_entity(config, client_config=client), config, client)
+        due.append(Reminder(key, client.name, generates_on, len(entries), total, currency))
     return due
 
 
@@ -128,5 +134,5 @@ def overdue_due(config: InvoicingConfig, conn, data_dir: Path,
         if today < overdue_since:
             continue
         found.append(Overdue(invoice.number, key, client.name,
-                             due_on, overdue_since, invoice.total))
+                             due_on, overdue_since, invoice.total, invoice.currency))
     return found, closed

@@ -151,14 +151,6 @@ def list_open_accounts(
     })
 
 
-# beancount's plugins that run check_commodity: its own, and pedantic, which
-# runs it as one of its parts with the same config.
-_COMMODITY_CHECKS = frozenset({
-    "beancount.plugins.check_commodity",
-    "beancount.plugins.pedantic",
-})
-
-
 @dataclass(frozen=True)
 class CurrencyRules:
     """What a ledger lets a new entry post in, read by `currency_rules`."""
@@ -181,8 +173,9 @@ def currency_rules(ledger_path: Path) -> CurrencyRules:
     that follows refuses it.
     """
     from beancount.core.data import Commodity, Open
+    from beancount.plugins.check_commodity import validate_commodity_directives
 
-    from .bean_guard import load_ledger
+    from .bean_guard import load_ledger, plugin_functions
 
     entries, _errors, options = load_ledger(ledger_path)
     return CurrencyRules(
@@ -195,7 +188,8 @@ def currency_rules(ledger_path: Path) -> CurrencyRules:
         commodity_checks=tuple(
             _commodity_ignores(config)
             for name, config in options.get("plugin") or []
-            if name in _COMMODITY_CHECKS
+            # check_commodity's own line, and pedantic's, which runs it.
+            if validate_commodity_directives in plugin_functions(name)
         ),
     )
 
