@@ -217,6 +217,8 @@ CREATE TABLE IF NOT EXISTS money_transactions (
     book_into_json     TEXT NOT NULL DEFAULT '[]',
     -- What a review flag says beyond its name, keyed by flag (`intake.py`).
     review_detail_json TEXT NOT NULL DEFAULT '{}',
+    -- The split's parts as classified (`core/splits.py`); '[]' is unsplit.
+    splits_json        TEXT NOT NULL DEFAULT '[]',
     UNIQUE (fingerprint, occurrence)
 );
 CREATE INDEX IF NOT EXISTS idx_money_transactions_account_date
@@ -235,6 +237,9 @@ CREATE TABLE IF NOT EXISTS money_bookings (
     updated_at      TEXT NOT NULL,
     -- Why it is held or excluded: model_tag | before_books_from | possible_legacy_duplicate
     reason          TEXT NOT NULL DEFAULT '',
+    -- A split row's merged postings as written, signed as the posting lines
+    -- are; NULL for an unsplit row. `posting_account` holds the largest.
+    postings_json   TEXT,
     PRIMARY KEY (transaction_id, ledger)
 );
 CREATE INDEX IF NOT EXISTS idx_money_bookings_entry ON money_bookings(entry_id);
@@ -567,6 +572,10 @@ def _migrate_store_source_columns(conn: sqlite3.Connection) -> None:
     sqlite_util.add_columns(
         conn, "money_transactions", {"firm_slots_json": "TEXT"}, commit=True,
     )
+    sqlite_util.add_columns(
+        conn, "money_transactions", {"splits_json": "TEXT NOT NULL DEFAULT '[]'"}, commit=True,
+    )
+    sqlite_util.add_columns(conn, "money_bookings", {"postings_json": "TEXT"}, commit=True)
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_money_transactions_source_id"
         " ON money_transactions(source, source_id) WHERE source_id != ''"

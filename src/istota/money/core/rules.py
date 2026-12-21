@@ -91,6 +91,7 @@ from .categories import (
     validate_tag_name,
     with_field,
 )
+from .splits import SplitPart
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .importers.base import NormalizedTransaction
@@ -733,6 +734,8 @@ class Classification:
     tags: tuple[str, ...] = ()
     # (lowercased ledger, or '' for every ledger; 'posting' | 'contra') -> account
     book: dict[tuple[str, str], str] = dataclass_field(default_factory=dict)
+    # The row's parts (`core/splits.py`); `()` books the whole amount as one.
+    splits: tuple[SplitPart, ...] = ()
     hits: list[SlotHit] = dataclass_field(default_factory=list)
     considered: int = 0
 

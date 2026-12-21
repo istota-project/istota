@@ -1037,6 +1037,32 @@ class TestStoreSourceColumns:
         assert kind == "file"
         assert "idx_money_transactions_source_id" in indexes
 
+    def test_an_older_store_gains_the_split_columns_as_unsplit(self, tmp_path):
+        import sqlite3
+
+        db_path = tmp_path / "older.db"
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.executescript(_STORE_BEFORE_MONARCH + """
+                CREATE TABLE money_bookings (
+                    transaction_id INTEGER NOT NULL, ledger TEXT NOT NULL, entry_id TEXT,
+                    posting_account TEXT, contra_account TEXT, state TEXT NOT NULL,
+                    booked_at TEXT, updated_at TEXT NOT NULL,
+                    PRIMARY KEY (transaction_id, ledger)
+                );
+                INSERT INTO money_bookings(transaction_id, ledger, entry_id, state, updated_at)
+                    VALUES (1, 'household', 'e-1', 'booked', '2026-12-01T00:00:00Z');
+            """)
+        init_db(db_path)
+        init_db(db_path)
+        with get_db(db_path) as conn:
+            splits = conn.execute("SELECT splits_json FROM money_transactions").fetchone()[0]
+            postings = conn.execute("SELECT postings_json FROM money_bookings").fetchone()[0]
+        assert (splits, postings) == ("[]", None)
+
+    def test_a_fresh_store_has_the_split_columns(self, db):
+        assert "splits_json" in self._columns(db, "money_transactions")
+        assert "postings_json" in self._columns(db, "money_bookings")
+
     def test_the_backfill_leaves_monarch_rows_and_set_payees_alone(self, db):
         with get_db(db) as conn:
             monarch = _store_row(conn, source="monarch-api", source_id="m-1")

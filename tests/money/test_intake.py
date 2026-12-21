@@ -3709,3 +3709,309 @@ class TestUnsplitEntriesAreUnchanged:
         assert (result.appended, result.replaced, result.removed, result.diverged) == (0, 0, 0, 0)
         assert {name: text.decode() for name, text in ledger_bytes(db_path).items()} == written
         check_clean(db_path, *LEDGERS)
+
+
+PHONE_HOUSEHOLD = "Expenses:Utilities:Phone"
+PHONE_STUDIO = "Expenses:Phone"
+BUSINESS_HALF = [{"percent": "50", "tags": ["business"]}, {"rest": True}]
+
+
+def phone_category(db_path):
+    """A category booking to one account in the household ledger and another
+    in the studio ledger, as `category_ledger_accounts` maps it."""
+    return config_store.create_category(
+        db_path, name="Phone", group_name="Utilities", kind="expense",
+        account=PHONE_HOUSEHOLD, ledger_accounts={"studio": PHONE_STUDIO},
+    )
+
+
+def home_category(db_path, name, account):
+    return config_store.create_category(
+        db_path, name=name, group_name="Home", kind="expense", account=account,
+    )
+
+
+def phone_bill(date="Dec-06-2026", amount="-80.00"):
+    return Row("Example Phone Co", date, "Bills", "Phone", "EXPENSE", EVERYDAY, amount)
+
+
+def set_split(db_path, txn_id, parts):
+    update_row(db_path, txn_id, splits_json=json.dumps(parts))
+
+
+def postings_of(entry):
+    return [(posting.account, posting.units.number) for posting in entry.postings]
+
+
+def user_category(db_path, txn_id, category_id):
+    with get_db(db_path) as conn:
+        intake.reclassify(conn, txn_id, {"category_id": category_id}, **booking_config(db_path))
+
+
+def imported_view(db_path, txn_id):
+    with get_db(db_path) as conn:
+        return intake.get_imported(conn, txn_id, **booking_config(db_path))
+
+
+class TestSplitBooking:
+    @pytest.fixture
+    def phone(self, db_path, tmp_path):
+        """A phone bill the user put in Utilities › Phone, booked whole into
+        the household ledger only."""
+        two_routes(db_path)
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [phone_bill()])
+        txn_id = stored(db_path)[0]["id"]
+        user_category(db_path, txn_id, phone_category(db_path)["id"])
+        assert set(bookings(db_path, txn_id)) == {"household"}
+        return txn_id
+
+    def test_the_business_half_books_into_the_tagged_ledger_alone(self, db_path, phone):
+        household_before = ledger_path(db_path, "household").read_bytes()
+        set_split(db_path, phone, BUSINESS_HALF)
+
+        result = sync(db_path, phone)
+
+        assert (result.appended, result.unchanged, result.replaced) == (1, 1, 0)
+        assert ledger_path(db_path, "household").read_bytes() == household_before
+        studio = one_entry(db_path, "studio", phone)
+        assert studio.tags == {"business"}
+        assert studio.narration == "Utilities › Phone"
+        assert studio.meta["full-amount"] == "80.00 USD"
+        assert postings_of(studio) == [
+            (PHONE_STUDIO, Decimal("40.00")), (BUSINESS_CONTRA, Decimal("-40.00")),
+        ]
+        household = one_entry(db_path, "household", phone)
+        assert "full-amount" not in household.meta
+        assert household.tags == frozenset()
+        booked = bookings(db_path, phone)
+        assert booked["studio"]["posting_account"] == PHONE_STUDIO
+        assert booked["studio"]["contra_account"] == BUSINESS_CONTRA
+        assert json.loads(booked["studio"]["postings_json"]) == [
+            {"account": PHONE_STUDIO, "amount": "40.00"},
+        ]
+        # Every part lands on one account: the unsplit entry, but a split row.
+        assert json.loads(booked["household"]["postings_json"]) == [
+            {"account": PHONE_HOUSEHOLD, "amount": "80.00"},
+        ]
+        check_clean(db_path, *LEDGERS)
+
+    def test_the_row_and_its_bookings_show_the_split(self, db_path, phone):
+        unsplit = imported_view(db_path, phone)
+        assert unsplit["splits"] == []
+        assert (unsplit["bookings"][0]["postings"], unsplit["bookings"][0]["amount"]) == (None, None)
+
+        set_split(db_path, phone, BUSINESS_HALF)
+        sync(db_path, phone)
+
+        view = imported_view(db_path, phone)
+        assert view["splits"] == BUSINESS_HALF
+        by_ledger = {b["ledger"]: b for b in view["bookings"]}
+        assert by_ledger["studio"]["postings"] == [{"account": PHONE_STUDIO, "amount": "40.00"}]
+        assert by_ledger["studio"]["amount"] == "40.00"
+        assert by_ledger["household"]["amount"] == "80.00"
+
+    def test_clearing_the_split_takes_the_share_back_out(self, db_path, phone):
+        set_split(db_path, phone, BUSINESS_HALF)
+        sync(db_path, phone)
+        set_split(db_path, phone, [])
+
+        result = sync(db_path, phone)
+
+        assert (result.removed, result.unchanged) == (1, 1)
+        assert ref(phone) not in imported_entries(db_path, "studio")
+        assert bookings(db_path, phone)["household"]["postings_json"] is None
+        check_clean(db_path, *LEDGERS)
+
+    def test_a_ledger_reached_through_a_parts_tag_is_not_held(self, db_path, phone):
+        # A part's tag comes from a firm rule or the user, never the model.
+        update_row(db_path, phone, class_method="rule", confirmed_at=None, rule_tags_json="[]")
+        set_split(db_path, phone, BUSINESS_HALF)
+        result = sync(db_path, phone)
+        assert result.held == 0
+        studio = bookings(db_path, phone)["studio"]
+        assert (studio["state"], studio["reason"]) == ("booked", "")
+
+    def test_a_routing_tag_the_model_put_on_the_row_still_holds(self, db_path, phone):
+        update_row(
+            db_path, phone, class_method="model", confirmed_at=None,
+            tags_json='["business"]', rule_tags_json="[]",
+        )
+        set_split(db_path, phone, [{"percent": "50", "skip_ledgers": ["household"]},
+                                   {"rest": True}])
+        result = sync(db_path, phone)
+        assert result.held == 1
+        studio = bookings(db_path, phone)["studio"]
+        assert (studio["state"], studio["reason"]) == ("held", "model_tag")
+
+    def test_a_diverged_entry_is_compared_with_its_own_ledgers_header(self, db_path, phone):
+        from istota.money.core.edit import edit_transaction
+
+        set_split(db_path, phone, BUSINESS_HALF)
+        sync(db_path, phone)
+        studio_id = one_entry(db_path, "studio", phone).meta["id"]
+        edit_transaction(ledger_path(db_path, "studio"), studio_id, new_narration="By hand")
+        update_row(db_path, phone, notes="Line rental")
+        sync(db_path, phone)
+        assert bookings(db_path, phone)["studio"]["state"] == "diverged"
+
+        view = {b["ledger"]: b for b in imported_view(db_path, phone)["bookings"]}
+        # The studio entry carries #business by right; only the narration moved.
+        assert [d["field"] for d in view["studio"]["in_ledger"]["differs"]] == ["narration"]
+
+    def test_the_business_half_reaches_the_tax_estimate(self, db_path, phone):
+        from istota.money.core.models import TaxConfig
+        from istota.money.core.tax import query_se_income
+
+        config = TaxConfig(
+            tax_year=2026, se_income_accounts=["Income:Studio"],
+            se_expense_accounts=[PHONE_STUDIO],
+        )
+        studio = ledger_path(db_path, "studio")
+        before = query_se_income(studio, config, 12)
+        set_split(db_path, phone, BUSINESS_HALF)
+        sync(db_path, phone)
+        assert before - query_se_income(studio, config, 12) == pytest.approx(40.0)
+
+    def test_the_preview_shows_the_entries_the_write_then_makes(self, db_path, phone):
+        import re
+
+        set_split(db_path, phone, BUSINESS_HALF)
+        with get_db(db_path) as conn:
+            preview = intake.preview_reclassify(
+                conn, phone, {"notes": "Line rental"}, **booking_config(db_path),
+            )
+        planned = {p["ledger"]: p for p in preview["ledgers"]}
+        assert (planned["household"]["action"], planned["studio"]["action"]) == ("replace", "append")
+        with get_db(db_path) as conn:
+            intake.reclassify(conn, phone, {"notes": "Line rental"}, **booking_config(db_path))
+
+        assert planned["household"]["entry"] == entry_block(db_path, "household", phone)
+        studio_text = planned["studio"]["entry"]
+        preview_id = re.search(r'id: "([^"]+)"', studio_text).group(1)
+        booked_id = bookings(db_path, phone)["studio"]["entry_id"]
+        assert studio_text.replace(preview_id, booked_id) == entry_block(db_path, "studio", phone)
+        assert planned["studio"]["posting_account"] == PHONE_STUDIO
+
+
+def entry_block(db_path, name, txn_id):
+    """The entry's text exactly as the ledger file holds it."""
+    text = ledger_path(db_path, name).read_text()
+    for block in text.split("\n\n"):
+        if f'import-ref: "{ref(txn_id)}"' in block:
+            return block.strip("\n")
+    raise AssertionError(f"no entry for {txn_id} in {name}")
+
+
+class TestMultiCategorySplit:
+    @pytest.fixture
+    def receipt(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        supplies = a_category(db_path)
+        groceries = home_category(db_path, "Groceries", "Expenses:Home:Groceries")
+        electronics = home_category(db_path, "Electronics", "Expenses:Home:Electronics")
+        import_rows(db_path, tmp_path, [
+            Row("Example Warehouse", "Dec-07-2026", "Shopping", "General", "EXPENSE",
+                EVERYDAY, "-100.00"),
+        ])
+        txn_id = stored(db_path)[0]["id"]
+        user_category(db_path, txn_id, supplies["id"])
+        return txn_id, supplies["id"], groceries["id"], electronics["id"]
+
+    def test_parts_post_by_category_and_one_account_merges(self, db_path, receipt):
+        txn_id, supplies, groceries, electronics = receipt
+        set_split(db_path, txn_id, [
+            {"amount": "62.40", "category_id": groceries},
+            {"amount": "18.99", "category_id": electronics},
+            {"amount": "5.00", "category_id": supplies},
+            {"rest": True},
+        ])
+
+        result = sync(db_path, txn_id)
+
+        assert result.replaced == 1
+        entry = one_entry(db_path, "household", txn_id)
+        assert postings_of(entry) == [
+            ("Expenses:Home:Groceries", Decimal("62.40")),
+            ("Expenses:Home:Electronics", Decimal("18.99")),
+            ("Expenses:Studio:Supplies", Decimal("18.61")),
+            (HOUSEHOLD_CONTRA, Decimal("-100.00")),
+        ]
+        # The parts disagree on the category, so the chain skips its label.
+        assert entry.narration == "Shopping"
+        assert "full-amount" not in entry.meta
+        booked = bookings(db_path, txn_id)["household"]
+        assert booked["posting_account"] == "Expenses:Home:Groceries"
+        assert [p["amount"] for p in json.loads(booked["postings_json"])] == [
+            "62.40", "18.99", "18.61",
+        ]
+        check_clean(db_path, "household")
+
+    def test_a_refund_keeps_its_sign_on_every_part(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        supplies = a_category(db_path)
+        groceries = home_category(db_path, "Groceries", "Expenses:Home:Groceries")
+        import_rows(db_path, tmp_path, [
+            Row("Example Warehouse Return", "Dec-08-2026", "Shopping", "General", "EXPENSE",
+                EVERYDAY, "20.01"),
+        ])
+        txn_id = stored(db_path)[0]["id"]
+        user_category(db_path, txn_id, supplies["id"])
+        set_split(db_path, txn_id, [{"percent": "50", "category_id": groceries["id"]},
+                                    {"rest": True}])
+
+        sync(db_path, txn_id)
+
+        assert postings_of(one_entry(db_path, "household", txn_id)) == [
+            ("Expenses:Home:Groceries", Decimal("-10.00")),
+            ("Expenses:Studio:Supplies", Decimal("-10.01")),
+            (HOUSEHOLD_CONTRA, Decimal("20.01")),
+        ]
+        check_clean(db_path, "household")
+
+
+class TestSplitUnfit:
+    @pytest.fixture
+    def small(self, db_path, tmp_path):
+        two_routes(db_path)
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [phone_bill(amount="-35.00")])
+        return stored(db_path)[0]["id"]
+
+    def test_a_split_that_does_not_fit_waits_and_books_once_it_does(self, db_path, small):
+        before = ledger_bytes(db_path)
+        booked_before = bookings(db_path, small)
+        set_split(db_path, small, [{"amount": "40.00", "tags": ["business"]}, {"rest": True}])
+
+        result = sync(db_path, small)
+
+        assert result.waiting_split == 1
+        assert (result.appended, result.replaced, result.removed, result.unchanged) == (0, 0, 0, 0)
+        assert ledger_bytes(db_path) == before
+        assert bookings(db_path, small) == booked_before
+        assert "split_unfit" in flags(db_path, small)
+        detail = json.loads(row(db_path, small)["review_detail_json"])
+        assert detail["split_unfit"] == {"total": "35.00", "fixed": "40.00"}
+        view = imported_view(db_path, small)
+        assert view["review_detail"]["split_unfit"] == {"total": "35.00", "fixed": "40.00"}
+        with get_db(db_path) as conn:
+            listed = intake.list_imported(conn, flag="split_unfit", **booking_config(db_path))
+        assert [r["id"] for r in listed["transactions"]] == [small]
+
+        set_split(db_path, small, [{"amount": "20.00", "tags": ["business"]}, {"rest": True}])
+        again = sync(db_path, small)
+
+        assert again.waiting_split == 0
+        assert again.appended == 1
+        assert "split_unfit" not in flags(db_path, small)
+        assert "split_unfit" not in json.loads(row(db_path, small)["review_detail_json"])
+        studio = one_entry(db_path, "studio", small)
+        assert studio.meta["full-amount"] == "35.00 USD"
+        assert postings_of(studio)[0][1] == Decimal("20.00")
+        check_clean(db_path, *LEDGERS)
+
+    def test_reset_leaves_a_row_whose_split_does_not_fit(self, db_path, small):
+        set_split(db_path, small, [{"amount": "40.00", "tags": ["business"]}, {"rest": True}])
+        with get_db(db_path) as conn:
+            assert intake.preview_reset(conn, small, **booking_config(db_path))["blocked"] \
+                == "split_unfit"
