@@ -13133,6 +13133,24 @@ const handlers: MockHandler[] = [
         bank_swift: 'ABCDPLPW',
         business_start: '2027-06-01',
       },
+      // A VAT-registered Polish entity, so the manual invoice dialog shows its VAT rate field.
+      {
+        key: 'spzoo',
+        name: 'Przykład Software sp. z o.o.',
+        address: 'ul. Testowa 5, 30-001 Kraków',
+        email: 'faktury@example.com',
+        payment_instructions: '',
+        logo: '',
+        ar_account: 'Assets:PL:Receivable',
+        bank_account: 'Assets:PL:Bank',
+        currency: 'PLN',
+        ...ENTITY_TAX,
+        jurisdiction: 'PL',
+        tax_id: '7770000005',
+        vat_id: 'PL7770000005',
+        vat_status: 'registered',
+        number_pattern: 'PS/{seq}/{yyyy}',
+      },
     ];
 
     const services: ServiceCfg[] = [
@@ -13263,6 +13281,15 @@ const handlers: MockHandler[] = [
         tax_id: 'CHE-987.654.321',
         currency: 'CHF',
         invoice_language: 'en',
+      }),
+      newClient({
+        key: 'wisla',
+        name: 'Wisła Media sp. z o.o.',
+        entity: 'spzoo',
+        country: 'PL',
+        tax_id: '9510000009',
+        currency: 'PLN',
+        invoice_language: 'pl',
       }),
     ];
 

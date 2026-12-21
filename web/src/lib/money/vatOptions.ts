@@ -48,6 +48,12 @@ export const SERVICE_VAT_RATE_OPTIONS: SelectOption[] = [
   { value: '0', label: '0%' },
 ];
 
+/** A manual line's rates: unset is 23% there, so it is listed once, as 23%. */
+export const MANUAL_LINE_VAT_RATE_OPTIONS: SelectOption[] = [
+  { value: '', label: '23%' },
+  ...SERVICE_VAT_RATE_OPTIONS.filter((option) => !['', '23'].includes(option.value)),
+];
+
 export const RYCZALT_RATE_OPTIONS: SelectOption[] = [
   { value: '', label: 'Not set' },
   ...['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3'].map((rate) => ({

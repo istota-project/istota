@@ -9,7 +9,7 @@
   } from '$lib/money/api';
   import {
     RYCZALT_RATE_OPTIONS,
-    SERVICE_VAT_RATE_OPTIONS,
+    MANUAL_LINE_VAT_RATE_OPTIONS,
     pkwiuError,
   } from '$lib/money/vatOptions';
   import { quantityFieldFor } from '$lib/money/workEntryPayload';
@@ -217,28 +217,38 @@
         </span>
       {/if}
       {#if taxed}
+        {#snippet unitField()}
+          <Field label="Unit" class="line-unit">
+            <Input bind:value={line.unit} placeholder="szt." />
+          </Field>
+        {/snippet}
+        {#snippet pkwiuField()}
+          <Field label="PKWiU" error={pkwiuProblem} class="line-pkwiu">
+            <Input
+              bind:value={line.pkwiu}
+              placeholder="Optional"
+              monospace
+              invalid={!!pkwiuProblem}
+              autocomplete="off"
+            />
+          </Field>
+        {/snippet}
+        <!-- The markup follows the order on screen, so Tab moves left to right. -->
         {#if chargesVat}
+          {@render pkwiuField()}
+          {@render unitField()}
           <Field label="VAT rate" class="line-vat">
             <Select
               bind:value={line.vatRate}
-              options={SERVICE_VAT_RATE_OPTIONS}
+              options={MANUAL_LINE_VAT_RATE_OPTIONS}
               fullWidth
               ariaLabel="VAT rate, line {i + 1}"
             />
           </Field>
+        {:else}
+          {@render unitField()}
+          {@render pkwiuField()}
         {/if}
-        <Field label="Unit" class="line-unit">
-          <Input bind:value={line.unit} placeholder="szt." />
-        </Field>
-        <Field label="PKWiU" error={pkwiuProblem} class="line-pkwiu">
-          <Input
-            bind:value={line.pkwiu}
-            placeholder="Optional"
-            monospace
-            invalid={!!pkwiuProblem}
-            autocomplete="off"
-          />
-        </Field>
         <Field label="Ryczałt rate" class="line-rate">
           <Select
             bind:value={line.ryczaltRate}
@@ -257,8 +267,7 @@
   {#if chargesVat}
     <p class="caption">
       VAT rate, unit, PKWiU and ryczałt rate go on the Polish invoice. A service line takes them
-      from the service. The VAT rate applies to a buyer in Poland; abroad the line is not taxed in
-      Poland.
+      from the service. VAT is charged only to a buyer in Poland.
     </p>
   {:else if polish}
     <p class="caption">
@@ -307,19 +316,6 @@
     align-self: start;
   }
 
-  /* A VAT-registered entity's line: VAT rate first, the unit into the narrow column. */
-  .line.vat :global(.line-vat) {
-    grid-column: 1;
-  }
-
-  .line.vat :global(.line-unit) {
-    grid-column: 2;
-  }
-
-  .line.vat :global(.line-pkwiu) {
-    grid-column: 3;
-  }
-
   .line :global(.line-unit) {
     grid-column: 1;
   }
@@ -330,6 +326,22 @@
 
   .line :global(.line-rate) {
     grid-column: 4;
+  }
+
+  /* A VAT-registered entity's line, in the invoice's column order. PKWiU takes the wide first
+     column: the third shrinks to almost nothing once a remove button joins the row. */
+  @media (min-width: 641px) {
+    .line.vat :global(.line-pkwiu) {
+      grid-column: 1;
+    }
+
+    .line.vat :global(.line-unit) {
+      grid-column: 2;
+    }
+
+    .line.vat :global(.line-vat) {
+      grid-column: 3;
+    }
   }
 
   /* Two rows a line: a rule says where the next line starts. */
@@ -378,11 +390,20 @@
       grid-column: 1 / -1;
       grid-row: 4;
     }
+    /* The same order as on a wide screen: PKWiU and unit, then VAT rate and ryczałt rate. */
+    .line.vat :global(.line-pkwiu) {
+      grid-column: 1;
+      grid-row: 3;
+    }
+    .line.vat :global(.line-unit) {
+      grid-column: 2 / -1;
+      grid-row: 3;
+    }
     .line.vat :global(.line-vat) {
       grid-column: 1;
       grid-row: 4;
     }
-    .line.vat :global(.line-pkwiu) {
+    .line.vat :global(.line-rate) {
       grid-column: 2 / -1;
       grid-row: 4;
     }
