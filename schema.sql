@@ -207,6 +207,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- transcript, which otherwise draws a missing half from this row.
     question_deleted INTEGER NOT NULL DEFAULT 0,
     answer_deleted INTEGER NOT NULL DEFAULT 0,
+    -- The Talk message id of the notice posted when this task failed.
+    failure_notice_talk_id INTEGER,
 
     FOREIGN KEY (parent_task_id) REFERENCES tasks(id)
 );

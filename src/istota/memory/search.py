@@ -1013,6 +1013,17 @@ def _stale_overlay_sources(
     return [r[0] for r in rows if r[0] not in live]
 
 
+def delete_turn_chunks(conn: sqlite3.Connection, task_id: int) -> None:
+    """Every namespace's chunks of one task's exchange. Leaves the commit to
+    the caller."""
+    rows = conn.execute(
+        "SELECT id FROM memory_chunks "
+        "WHERE source_type = 'conversation' AND source_id = ?",
+        (str(task_id),),
+    ).fetchall()
+    delete_chunk_ids(conn, [r[0] for r in rows])
+
+
 def delete_namespace_chunks(conn: sqlite3.Connection, namespace: str) -> None:
     """Every chunk under one namespace. Leaves the commit to the caller."""
     rows = conn.execute(
@@ -1143,7 +1154,8 @@ def reindex_all(
     rows = conn.execute(
         "SELECT id, prompt, result FROM tasks "
         "WHERE user_id = ? AND status = 'completed' AND created_at >= ? "
-        f"AND incognito = 0 AND {db.answered_by_model_sql()} ORDER BY id",
+        f"AND incognito = 0 AND {db.TURN_KEPT_SQL} "
+        f"AND {db.answered_by_model_sql()} ORDER BY id",
         (user_id, since),
     ).fetchall()
 

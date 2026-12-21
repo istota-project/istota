@@ -610,6 +610,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # No backfill: which turns lost a row to a delete was not recorded.
         "question_deleted": "INTEGER NOT NULL DEFAULT 0",
         "answer_deleted": "INTEGER NOT NULL DEFAULT 0",
+        "failure_notice_talk_id": "INTEGER",
     })
     # The same for a wake's spend, so the ledger outlives the task row.
     _add_columns(conn, "task_usage", {"assignment_id": "INTEGER"})
@@ -3366,6 +3367,11 @@ def author_for_email_task(
     return (user_id or None), None
 
 
+# A turn the user deleted no half of. For the readers that take an exchange off
+# its `tasks` row, which outlives the message rows a delete removes.
+TURN_KEPT_SQL = "tasks.question_deleted = 0 AND tasks.answer_deleted = 0"
+
+
 def get_conversation_history(
     conn: sqlite3.Connection,
     conversation_token: str,
@@ -3444,6 +3450,7 @@ def _conversation_history_from_tasks(
         AND status = 'completed'
         AND result IS NOT NULL
         AND COALESCE(withheld_from_room, 0) = 0
+        AND {TURN_KEPT_SQL}
     """
     params: list = list(refs)
 
@@ -3646,7 +3653,7 @@ def _messages_caught_up(
         other_query = (
             f"SELECT 1 FROM tasks WHERE conversation_token IN ({ref_marks}) "
             f"AND status = 'completed' AND result IS NOT NULL "
-            f"AND COALESCE(withheld_from_room, 0) = 0"
+            f"AND COALESCE(withheld_from_room, 0) = 0 AND {TURN_KEPT_SQL}"
         )
         if excluded:
             other_query += f" AND source_type NOT IN ({', '.join('?' for _ in excluded)})"
@@ -3654,7 +3661,7 @@ def _messages_caught_up(
         return other is None
     # Any completed conversational turn missing its assistant row -> not caught
     # up -> fall back. A withheld turn is never written to the store and both
-    # readers leave it out, so it is no gap. Nor is an approved guest proposal:
+    # readers leave it out, so it is no gap. Nor is a deleted answer, or is an approved guest proposal:
     # its row is written when the drain posts it, and a post that never lands
     # (the room switched off or archived, the queue expired) never writes one,
     # which would pin a room whose guests are held to `tasks` for good.
@@ -3663,6 +3670,7 @@ def _messages_caught_up(
         f"WHERE t.conversation_token IN ({ref_marks}) AND t.status = 'completed' "
         f"  AND t.result IS NOT NULL AND t.source_type IN ({placeholders}) "
         f"  AND COALESCE(t.withheld_from_room, 0) = 0 "
+        f"  AND t.answer_deleted = 0 "
         f"  AND NOT EXISTS ("
         f"    SELECT 1 FROM whatsapp_skill_requests r "
         f"    WHERE r.origin_task_id = t.id AND r.request_key = 'guest-reply-' || t.id"
@@ -3892,12 +3900,15 @@ def _insert_recovered_message(
 ) -> int:
     """INSERT OR IGNORE one recovered turn message with an explicit historical
     `created_at`. Idempotent via the (room_token, origin_surface, role,
-    task_id) unique index. Returns 1 if a row was inserted, else 0."""
+    task_id) unique index, and a half the user deleted is not brought back.
+    Returns 1 if a row was inserted, else 0."""
+    column = {"user": "question_deleted", "assistant": "answer_deleted"}[role]
     cur = conn.execute(
         "INSERT OR IGNORE INTO messages "
         "(id, room_token, role, body, task_id, origin_surface, created_at) "
-        f"VALUES ({_NEXT_MESSAGE_ID}, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))",
-        (token, role, body, task_id, origin_surface, created_at),
+        f"SELECT {_NEXT_MESSAGE_ID}, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')) "
+        f"WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE id = ? AND {column} = 1)",
+        (token, role, body, task_id, origin_surface, created_at, task_id),
     )
     return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
 
@@ -3941,6 +3952,7 @@ def get_previous_tasks(
         AND status = 'completed'
         AND result IS NOT NULL
         AND COALESCE(withheld_from_room, 0) = 0
+        AND {TURN_KEPT_SQL}
     """
     params: list = [conversation_token]
 
@@ -7932,8 +7944,9 @@ def delete_message(
     alone: they are a high-water mark, not a reference, so a deleted id simply
     stops existing below the line.
 
-    The turn's task is told too: the web transcript draws a missing question or
-    answer from the task row, which would bring a deleted one back.
+    The turn's task is told too, under the room's token or an alias of it: the
+    web transcript, the context readers and the backfills all draw a missing
+    question or answer from the task row, which would bring a deleted one back.
     """
     row = conn.execute(
         "SELECT room_token, role, task_id FROM messages WHERE id = ?", (message_id,)
@@ -7950,10 +7963,12 @@ def delete_message(
     )
     column = {"user": "question_deleted", "assistant": "answer_deleted"}.get(row["role"])
     if column is not None and row["task_id"] is not None:
+        refs = _room_ref_tokens(conn, token, include_surface_refs=False)
         conn.execute(
             f"UPDATE tasks SET {column} = 1 WHERE id = ? "
-            "AND (conversation_token = ? OR source_type = 'email')",
-            (row["task_id"], token),
+            f"AND (conversation_token IN ({', '.join('?' for _ in refs)}) "
+            "OR source_type = 'email')",
+            (row["task_id"], *refs),
         )
     return token
 
@@ -7976,6 +7991,24 @@ def delete_unstored_half(
         "OR tasks.source_type = 'email'))",
         (task_id, user_id, role),
     ).rowcount > 0
+
+
+def mark_cached_talk_turn_deleted(
+    conn: sqlite3.Connection, talk_ref: str, *,
+    message_id: str | int | None, task_id: int | None, role: str,
+) -> None:
+    """Mark a deleted message's cached Talk posts `deleted`, which every reader
+    of the cache skips: Talk's own deletion reaches the cache late or never.
+
+    By id, and by the reference the bot's posts carry, since a long answer goes
+    out as several and only one id is recorded."""
+    tag = "prompt" if role == "user" else "result"
+    ref = f"istota:task:{task_id}:{tag}" if task_id is not None else None
+    conn.execute(
+        "UPDATE talk_messages SET deleted = 1 WHERE conversation_token = ? "
+        "AND (CAST(message_id AS TEXT) = ? OR reference_id = ?)",
+        (talk_ref, str(message_id) if message_id else None, ref),
+    )
 
 
 def get_message_external_ids(
@@ -12493,6 +12526,19 @@ def update_talk_response_id(
     )
 
 
+def record_failure_notice_talk_id(
+    conn: sqlite3.Connection, task_id: int, talk_message_id: int,
+) -> None:
+    """Store the Talk message id of a failed task's notice.
+
+    Not `talk_response_id`, which may hold an approval question's post, in
+    another conversation when the task was a private park."""
+    conn.execute(
+        "UPDATE tasks SET failure_notice_talk_id = ? WHERE id = ?",
+        (talk_message_id, task_id),
+    )
+
+
 def get_reply_parent_task(
     conn: sqlite3.Connection,
     conversation_token: str,
@@ -12512,6 +12558,7 @@ def get_reply_parent_task(
         AND (talk_message_id = ? OR talk_response_id = ?)
         AND status = 'completed'
         AND result IS NOT NULL
+        AND {TURN_KEPT_SQL}
         ORDER BY created_at DESC
         LIMIT 1
         """,
@@ -12552,6 +12599,7 @@ def get_reply_parent_task_by_message_id(
         AND conversation_token = ?
         AND status = 'completed'
         AND result IS NOT NULL
+        AND {TURN_KEPT_SQL}
         """,
         (reply_to_message_id, conversation_token, conversation_token),
     ).fetchone()
@@ -14621,6 +14669,7 @@ def get_completed_channel_tasks_since(
         AND COALESCE(withheld_from_room, 0) = 0
         AND guest_participant_id IS NULL
         AND incognito = 0
+        AND {TURN_KEPT_SQL}
         AND {answered_by_model_sql()}
     """
     params: list = [*refs, since_datetime]
@@ -14710,6 +14759,7 @@ def get_completed_tasks_since(
         AND completed_at >= ?
         AND guest_participant_id IS NULL
         AND incognito = 0
+        AND {TURN_KEPT_SQL}
         AND {answered_by_model_sql()}
     """
     params: list = [user_id, since_datetime]
