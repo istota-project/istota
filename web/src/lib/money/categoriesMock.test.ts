@@ -183,6 +183,44 @@ it('previews conditions over synced rows and tests a transaction with a trace', 
   expect(test.body.trace.length).toBeGreaterThan(0);
 });
 
+it('stores a split rule, refuses one as a hint, and shows each ledger its share', async () => {
+  const body = {
+    source: '',
+    conditions: [{ field: 'description', op: 'contains', value: 'LANTERN MOBILE' }],
+    actions: [{ type: 'split', parts: [{ percent: '50', tags: ['Business'] }, { rest: true }] }],
+  };
+  const hinted = await request('POST', '/transaction-rules', { ...body, hint: true });
+  expect(hinted.status).toBe(400);
+  expect(hinted.body.field).toBe('hint');
+  const badShare = await request('POST', '/transaction-rules', {
+    ...body,
+    actions: [{ type: 'split', parts: [{ percent: '120' }, { rest: true }] }],
+  });
+  expect(badShare.body.field).toBe('actions[0].parts[0].percent');
+
+  const created = await request('POST', '/transaction-rules', body);
+  expect(created.status).toBe(200);
+  expect(created.body.rule.actions).toEqual([
+    { type: 'split', parts: [{ percent: '50', tags: ['business'] }, { rest: true }] },
+  ]);
+
+  const test = await request('POST', '/transaction-rules/test', {
+    ledger: 'main',
+    source: 'monarch-api',
+    description: 'LANTERN MOBILE',
+  });
+  expect(test.body.classification.splits).toHaveLength(2);
+  expect(test.body.shares.amount_assumed).toBe(true);
+  const business = test.body.shares.ledgers.find((l: any) => l.ledger === 'business');
+  expect(business.amount).toBe('50.00');
+  const main = test.body.shares.ledgers.find((l: any) => l.ledger === 'main');
+  expect(main.amount).toBe('100.00');
+
+  expect((await request('DELETE', `/transaction-rules/${created.body.rule.id}`)).body.removed).toBe(
+    true,
+  );
+});
+
 it('serves the Monarch profiles and writes only what it is given', async () => {
   const profiles: MonarchProfile[] = (await request('GET', '/monarch/profiles')).body.profiles;
   expect(profiles.map((p) => p.name)).toEqual(['business', 'household']);

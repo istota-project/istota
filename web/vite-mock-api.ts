@@ -322,6 +322,19 @@ let mockCategoryInfo: (
   null;
 
 /**
+ * Each ledger a stored row books into, as the booking views give it (a split
+ * row's `postings` and `amount` included), set by the import mock that owns
+ * the routing. The rule mock reads it for an apply's moves and a test's shares.
+ */
+type MockLedgerBooking = {
+  posting: string;
+  contra: string;
+  postings?: { account: string; amount: string }[];
+  amount?: string;
+};
+let mockLedgerBookings: (row: any) => Record<string, MockLedgerBooking> = () => ({});
+
+/**
  * The Monarch category conversion and the switch to the store. The categories
  * mock converts; the Monarch mock reads whether it has, and which Monarch
  * accounts the import-account mock has mapped.
@@ -17607,15 +17620,25 @@ const handlers: MockHandler[] = [
       error: `used by ${ids.length} ${ids.length === 1 ? 'rule' : 'rules'}`,
       rule_ids: ids,
     });
+    // A split part names a category or a tag as an action does (`_category_references`).
+    const parts = (a: MockAction): any[] => (a.type === 'split' ? (a.parts ?? []) : []);
     const categoryRules = (id: number) =>
       rules
-        .filter((r) => r.actions.some((a) => a.type === 'category' && a.category_id === id))
+        .filter((r) =>
+          r.actions.some(
+            (a) =>
+              (a.type === 'category' && a.category_id === id) ||
+              parts(a).some((p) => p.category_id === id),
+          ),
+        )
         .map((r) => r.id);
     const tagRules = (name: string) =>
       rules
         .filter((r) =>
           r.actions.some(
-            (a) => a.type === 'tags' && (a.add as string[]).some((t) => t.toLowerCase() === name),
+            (a) =>
+              (a.type === 'tags' && (a.add as string[]).some((t) => t.toLowerCase() === name)) ||
+              parts(a).some((p) => (p.tags ?? []).includes(name)),
           ),
         )
         .map((r) => r.id);
@@ -17908,6 +17931,7 @@ const handlers: MockHandler[] = [
       enabled: boolean;
       origin: string;
       note: string;
+      hint?: boolean;
       conditions: MockCondition[];
       actions: MockAction[];
       created_at: string;
@@ -17928,7 +17952,7 @@ const handlers: MockHandler[] = [
       amount: AMOUNT_OPS,
       direction: ['is'],
     };
-    const ACTION_TYPES = ['skip', 'rename', 'category', 'notes', 'tags', 'book'];
+    const ACTION_TYPES = ['skip', 'rename', 'category', 'notes', 'tags', 'book', 'split'];
     const AMOUNT_RE = /^\d{1,12}(\.\d{1,2})?$/;
 
     const when = (field: string, op: string, value: any): MockCondition => ({ field, op, value });
@@ -18085,6 +18109,16 @@ const handlers: MockHandler[] = [
         {
           note: 'Names a category deleted outside the API.',
         },
+      ),
+      rule(
+        70,
+        [when('description', 'contains', 'BRIGHTLINE WIRELESS')],
+        [
+          { type: 'rename', payee: 'Brightline Wireless' },
+          setCategory('Internet'),
+          { type: 'split', parts: [{ percent: '50', tags: ['business'] }, { rest: true }] },
+        ],
+        { name: 'Phone bill, half business' },
       ),
       seedRule('Groceries', 'Groceries'),
       seedRule('Restaurants & Bars', 'Restaurants'),
@@ -18358,11 +18392,21 @@ const handlers: MockHandler[] = [
           outcomes.set(r.id, { outcome: 'no_match', slots: [] });
           continue;
         }
-        const slots: { slot: string | null; outcome: string; shadowed_by: number | null }[] = [];
+        const slots: {
+          slot: string | null;
+          outcome: string;
+          shadowed_by: number | null;
+          reason?: string;
+        }[] = [];
         for (const a of r.actions) {
           const slot = slotOf(a);
           if (slot === null) {
             slots.push({ slot: null, outcome: 'ignored', shadowed_by: null });
+            continue;
+          }
+          // A split comes only from a firm rule; a seed is a hint whatever its column says.
+          if (slot === 'split' && (r.hint || r.origin === 'seed')) {
+            slots.push({ slot, outcome: 'ignored', shadowed_by: null, reason: 'hint' });
             continue;
           }
           if (slot === 'tags') {
@@ -18384,7 +18428,9 @@ const handlers: MockHandler[] = [
                 ? a.category_id
                 : a.type === 'notes'
                   ? a.notes
-                  : (a.account ?? '');
+                  : a.type === 'split'
+                    ? a.parts
+                    : (a.account ?? '');
           hits.push({ rule_id: r.id, slot, value });
           slots.push({ slot, outcome: 'applied', shadowed_by: null });
           if (slot === 'skip') skip = true;
@@ -18409,6 +18455,7 @@ const handlers: MockHandler[] = [
           priority: r.priority,
           source: r.source,
           origin: r.origin,
+          hint: r.hint === true || r.origin === 'seed',
           conditions: r.conditions,
           actions: r.actions,
           ...entry,
@@ -18435,6 +18482,44 @@ const handlers: MockHandler[] = [
               : 'Expenses:Uncategorized');
         booking = { posting, contra: booked('contra') ?? null };
       }
+      const splits = skip ? [] : ((valueOf('split') as any[] | undefined) ?? []);
+      // Each ledger's postings, as `intake.rule_test_shares` plans them on a
+      // made-up -100.00 when the test has no amount.
+      const assumed = txn.amount === 0;
+      const testAmount = assumed ? '-100.00' : txn.amount.toFixed(2);
+      const ledgerBookings = mockLedgerBookings({
+        amount: testAmount,
+        skip,
+        skip_ledgers: skipLedgers,
+        tags: skip ? [] : [...tagSet],
+        category_id: categoryIdHit ?? null,
+        splits,
+        source_account: '',
+      });
+      const unfit =
+        splits.length > 0 &&
+        !skip &&
+        (shareCents(partsToForm(splits), testAmount) ?? []).some((c) => c < 0);
+      const shares = {
+        amount: testAmount,
+        amount_assumed: assumed,
+        split_unfit: unfit,
+        ledgers: Object.entries(ledgerBookings).map(([name, b]) => {
+          const contra = (valueOf(`book:${name}:contra`) ?? valueOf('book::contra')) as
+            string | undefined;
+          const sign = Number(testAmount) < 0 ? 1 : -1;
+          const whole = formatCents(sign * Math.round(Math.abs(Number(testAmount)) * 100));
+          return {
+            ledger: name,
+            postings: b.postings ?? [{ account: b.posting, amount: whole }],
+            amount: b.amount ?? whole,
+            contra: contra ?? null,
+            contra_source: contra ? 'rule' : 'import_default',
+          };
+        }),
+        archived: [],
+        missing: [],
+      };
       return {
         status: 'ok',
         classification: {
@@ -18445,12 +18530,14 @@ const handlers: MockHandler[] = [
           category_label: category ? label(category) : null,
           notes: skip ? null : ((valueOf('notes') as string | undefined) ?? null),
           tags: skip ? [] : [...tagSet].sort(),
+          splits,
           considered,
           hits: skipHit ? [skipHit] : hits,
         },
         booking,
         trace,
         dropped: [],
+        shares,
       };
     }
 
@@ -18535,6 +18622,10 @@ const handlers: MockHandler[] = [
           clean = { type: 'tags', add: names };
         } else if (a.type === 'skip') {
           clean = { type: 'skip', ledger: String(a.ledger ?? '').toLowerCase() };
+        } else if (a.type === 'split') {
+          const checked = cleanSplit(a.parts, `${at}.parts`);
+          if (isRefusal(checked)) return checked;
+          clean = { type: 'split', parts: checked };
         } else {
           if (!['posting', 'contra'].includes(a.slot)) {
             return refuse(`${at}: slot is posting or contra`, `${at}.slot`);
@@ -18562,6 +18653,9 @@ const handlers: MockHandler[] = [
       if (slots.has('skip') && cleanActions.length > 1) {
         return refuse('a skip everywhere cannot be combined with other actions', 'actions');
       }
+      if (slots.has('split') && body.hint === true) {
+        return refuse('a rule with a split cannot be a hint', 'hint');
+      }
       const key = (cs: MockCondition[]) =>
         JSON.stringify(cs.map((c) => JSON.stringify([c.field, c.op, c.value])).sort());
       const duplicate = rules.find(
@@ -18579,17 +18673,84 @@ const handlers: MockHandler[] = [
         source: body.source as string,
         priority: priority as number,
         enabled: body.enabled !== false,
+        hint: body.hint === true,
         note: typeof body.note === 'string' ? body.note.trim() : '',
         conditions: cleanConditions,
         actions: cleanActions,
       };
     }
 
+    /** The static half of `splits.validate_parts`, at the rule's own paths. */
+    function cleanSplit(raw: any, path: string): any[] | Refusal {
+      if (!Array.isArray(raw) || raw.length < 2) {
+        return refuse('a split needs at least two parts', path);
+      }
+      if (raw.length > 10) return refuse('a split takes at most 10 parts', path);
+      const out: any[] = [];
+      let plain = false;
+      let percent = 0;
+      for (const [i, part] of raw.entries()) {
+        const at = `${path}[${i}]`;
+        const kinds = ['percent', 'amount', 'rest'].filter((k) => part && k in part);
+        if (kinds.length !== 1) {
+          return refuse('a part takes exactly one of percent, amount or rest', at);
+        }
+        const kind = kinds[0];
+        const clean: any = {};
+        if (kind === 'rest') {
+          clean.rest = true;
+        } else {
+          const value = part[kind];
+          if (typeof value !== 'string' || !AMOUNT_RE.test(value) || Number(value) <= 0) {
+            return refuse(
+              `a ${kind} is a number above zero with at most two decimal places`,
+              `${at}.${kind}`,
+            );
+          }
+          if (kind === 'percent') {
+            percent += Number(value);
+            if (Number(value) > 100 || percent > 100) {
+              return refuse('the percentages add up to more than 100', `${at}.percent`);
+            }
+          }
+          clean[kind] = value;
+        }
+        if (part.category_id != null) {
+          if (!categories.some((c) => c.id === part.category_id)) {
+            return refuse('there is no category with that id', `${at}.category_id`);
+          }
+          clean.category_id = part.category_id;
+        }
+        const names = Array.isArray(part.tags)
+          ? part.tags.map((t: string) => String(t).trim().toLowerCase())
+          : [];
+        if (!names.every((t: string) => TAG_RE.test(t))) {
+          return refuse('tags may contain letters, digits and - _ / . only', `${at}.tags`);
+        }
+        if (names.length > 0) clean.tags = [...new Set(names)];
+        const skips = Array.isArray(part.skip_ledgers)
+          ? part.skip_ledgers.map((l: string) => String(l).toLowerCase())
+          : [];
+        if (skips.length > 0) clean.skip_ledgers = [...new Set(skips)].sort();
+        if (!clean.category_id && !clean.tags && !clean.skip_ledgers) {
+          if (plain) {
+            return refuse('only one part may leave category, tags and ledgers unset', at);
+          }
+          plain = true;
+        }
+        out.push(clean);
+      }
+      if (out.filter((p) => p.rest).length !== 1) {
+        return refuse('a split takes exactly one rest part', path);
+      }
+      return out;
+    }
+
     // A rule may add a tag that has no row yet: the save creates it.
     function ensureTags(actions: MockAction[]) {
       for (const a of actions) {
-        if (a.type !== 'tags') continue;
-        for (const name of a.add as string[]) {
+        const names: string[] = a.type === 'tags' ? a.add : parts(a).flatMap((p) => p.tags ?? []);
+        for (const name of names) {
           if (tags.some((t) => t.name === name)) continue;
           const stamp = now();
           tags.push({
@@ -18686,6 +18847,7 @@ const handlers: MockHandler[] = [
             continue;
           }
           const after = side(t);
+          let splits: any[] = t.splits ?? [];
           for (const a of row.actions) {
             if (a.type === 'tags') after.tags = [...new Set([...after.tags, ...a.add])];
             if (user) continue;
@@ -18695,12 +18857,32 @@ const handlers: MockHandler[] = [
               after.category_id = a.category_id;
               after.category_label = cat ? label(cat) : null;
             }
+            if (a.type === 'split') splits = a.parts;
           }
-          if (JSON.stringify(after) === JSON.stringify(side(t))) continue;
+          const splitChanged = JSON.stringify(splits) !== JSON.stringify(t.splits ?? []);
+          if (JSON.stringify(after) === JSON.stringify(side(t)) && !splitChanged) continue;
           const kinds: string[] = [];
           if (after.tags.length > t.tags.length) kinds.push('tag_added');
           if (after.category_id !== t.category_id) kinds.push('category_changed');
           if (after.payee !== t.payee) kinds.push('payee_changed');
+          if (splitChanged) kinds.push('split_changed');
+          // A ledger moves when its postings or contra change, as `_change_view` decides.
+          const beforeBooks = mockLedgerBookings(t);
+          const afterBooks = mockLedgerBookings({ ...t, ...after, splits });
+          const view = (b: MockLedgerBooking | undefined) =>
+            b
+              ? {
+                  posting: b.posting,
+                  contra: b.contra,
+                  ...(b.postings ? { postings: b.postings, amount: b.amount } : {}),
+                }
+              : null;
+          const key = (b: MockLedgerBooking | undefined) =>
+            b ? JSON.stringify([b.postings ?? [b.posting], b.contra]) : null;
+          const bookings = [...new Set([...Object.keys(beforeBooks), ...Object.keys(afterBooks)])]
+            .sort()
+            .filter((l) => key(beforeBooks[l]) !== key(afterBooks[l]))
+            .map((l) => ({ ledger: l, before: view(beforeBooks[l]), after: view(afterBooks[l]) }));
           changes.push({
             id: t.id,
             date: t.date,
@@ -18712,13 +18894,17 @@ const handlers: MockHandler[] = [
             before: side(t),
             after,
             notes: { before: t.notes ?? null, after: t.notes ?? null },
-            bookings: [],
+            bookings,
           });
           if (!dryRun) {
-            Object.assign(t, after, { rule_ids: [id], updated_at: now() });
+            Object.assign(t, after, { splits, rule_ids: [id], updated_at: now() });
           }
         }
         const count = (kind: string) => changes.filter((c) => c.kinds.includes(kind)).length;
+        const moved: Record<string, number> = {};
+        for (const c of changes) {
+          for (const b of c.bookings) moved[b.ledger] = (moved[b.ledger] ?? 0) + 1;
+        }
         return {
           status: 'ok',
           rule_id: id,
@@ -18732,7 +18918,8 @@ const handlers: MockHandler[] = [
             payee_changed: count('payee_changed'),
             notes_changed: 0,
             skipped: 0,
-            booking_moved: {},
+            split_changed: count('split_changed'),
+            booking_moved: moved,
             user_rows: changes.filter((c) => c.user).length,
             user_rows_left: userLeft,
           },
@@ -19016,11 +19203,11 @@ const handlers: MockHandler[] = [
           if (renamed) {
             for (const r of rules) {
               for (const a of r.actions) {
-                if (a.type !== 'tags') continue;
-                const names = (a.add as string[]).map((t) =>
-                  t.toLowerCase() === row.name ? clean.name : t,
-                );
-                a.add = [...new Set(names)];
+                const swap = (list: string[]) => [
+                  ...new Set(list.map((t) => (t.toLowerCase() === row.name ? clean.name : t))),
+                ];
+                if (a.type === 'tags') a.add = swap(a.add as string[]);
+                for (const part of parts(a)) if (part.tags) part.tags = swap(part.tags);
               }
             }
           }
@@ -20373,6 +20560,36 @@ const handlers: MockHandler[] = [
       const total = share.postings.reduce((sum, p) => sum + p[1], 0);
       return { lines, largest, amount: formatCents(sign * total), share };
     }
+
+    mockLedgerBookings = (row: any) => {
+      const out: Record<string, MockLedgerBooking> = {};
+      if (row.skip) return out;
+      const contra = (ledger: string) =>
+        ledger === 'business'
+          ? 'Equity:Owner-Contributions'
+          : (CONTRA[row.source_account] ?? 'Liabilities:Card');
+      const shares = splitShares(row.amount, row);
+      if (shares) {
+        for (const ledger of shares.unfit ? [] : Object.keys(shares.ledgers)) {
+          const split = splitPostings(row, row, ledger)!;
+          out[ledger] = {
+            posting: split.largest,
+            contra: contra(ledger),
+            postings: split.lines,
+            amount: split.amount,
+          };
+        }
+        return out;
+      }
+      const routed = ['main', ...(row.tags.includes('business') ? ['business'] : [])];
+      for (const ledger of routed.filter((l) => !row.skip_ledgers.includes(l))) {
+        out[ledger] = {
+          posting: mockCategoryInfo(row.category_id)?.account ?? UNCATEGORIZED,
+          contra: contra(ledger),
+        };
+      }
+      return out;
+    };
 
     function stored(over: Record<string, any>) {
       const id = nextImportedId++;
