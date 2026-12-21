@@ -13040,6 +13040,7 @@ const handlers: MockHandler[] = [
       bank_iban: '',
       bank_swift: '',
       business_start: '',
+      vat_account: '',
     };
     const CLIENT_TAX = {
       country: '',

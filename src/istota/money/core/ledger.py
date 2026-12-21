@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import csv
 import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -148,23 +151,82 @@ def list_open_accounts(
     })
 
 
-def open_account_currencies(ledger_path: Path) -> dict[str, frozenset[str]]:
-    """Each opened account with the currencies its ``open`` allows.
+@dataclass(frozen=True)
+class CurrencyRules:
+    """What a ledger lets a new entry post in, read by `currency_rules`."""
 
-    An empty frozenset means the ``open`` names none, so any currency posts.
-    An account the ledger does not open is absent. A ledger that cannot be
-    read constrains nothing here; the checked write that follows refuses it.
+    # Each opened account with the currencies its `open` allows; an empty set
+    # names none, so any currency posts. An account not opened is absent.
+    opens: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # The currencies a `commodity` directive declares.
+    commodities: frozenset[str] = frozenset()
+    # One item per plugin line that runs check_commodity, holding its
+    # (account, currency) ignore patterns; empty when none runs.
+    commodity_checks: tuple[tuple[tuple[re.Pattern, re.Pattern], ...], ...] = ()
+
+
+def currency_rules(ledger_path: Path) -> CurrencyRules:
+    """The ledger's ``open`` currencies and, when it loads check_commodity,
+    the commodities it declares, from one load.
+
+    A ledger that cannot be read constrains nothing here; the checked write
+    that follows refuses it.
     """
-    from beancount.core.data import Open
+    from beancount.core.data import Commodity, Open
+    from beancount.plugins.check_commodity import validate_commodity_directives
 
-    from .bean_guard import load_ledger
+    from .bean_guard import load_ledger, plugin_functions
 
-    entries, _errors, _options = load_ledger(ledger_path)
-    return {
-        entry.account: frozenset(entry.currencies or ())
-        for entry in entries
-        if isinstance(entry, Open)
-    }
+    entries, _errors, options = load_ledger(ledger_path)
+    return CurrencyRules(
+        opens={
+            entry.account: frozenset(entry.currencies or ())
+            for entry in entries
+            if isinstance(entry, Open)
+        },
+        commodities=frozenset(entry.currency for entry in entries if isinstance(entry, Commodity)),
+        commodity_checks=tuple(
+            _commodity_ignores(config)
+            for name, config in options.get("plugin") or []
+            # check_commodity's own line, and pedantic's, which runs it.
+            if validate_commodity_directives in plugin_functions(name)
+        ),
+    )
+
+
+def _commodity_ignores(config: str | None) -> tuple[tuple[re.Pattern, re.Pattern], ...]:
+    """check_commodity's config, a dict of account regex to currency regex it
+    skips, read as a literal (the plugin itself eval()s it). A config or a
+    pattern the plugin would reject ignores nothing."""
+    if not config:
+        return ()
+    try:
+        mapping = ast.literal_eval(config)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return ()
+    if not isinstance(mapping, dict):
+        return ()
+    pairs = []
+    for account, currency in mapping.items():
+        try:
+            pairs.append((re.compile(account), re.compile(currency)))
+        except (re.error, TypeError):
+            continue
+    return tuple(pairs)
+
+
+def undeclared_commodity(rules: CurrencyRules, currency: str, accounts: Iterable[str]) -> bool:
+    """Whether check_commodity would refuse `currency` posted to `accounts`:
+    no ``commodity`` directive declares it, and a check does not ignore it on
+    one of the accounts. The plugin matches its patterns with ``re.match``."""
+    if not rules.commodity_checks or currency in rules.commodities:
+        return False
+    names = list(accounts)
+    for ignores in rules.commodity_checks:
+        for name in names:
+            if not any(account.match(name) and code.match(currency) for account, code in ignores):
+                return True
+    return False
 
 
 def ledger_currencies(ledger_path: Path) -> tuple[str | None, frozenset[str]]:

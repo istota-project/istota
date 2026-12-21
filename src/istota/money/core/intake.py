@@ -63,7 +63,7 @@ from .categories import (
 from .ids import new_txn_id
 from .importers import IMPORT_SOURCES, detect_source
 from .importers.base import NormalizedTransaction
-from .ledger import open_account_currencies
+from .ledger import CurrencyRules, currency_rules, undeclared_commodity
 from .splits import (
     ResolvedPart,
     SplitPart,
@@ -1091,11 +1091,11 @@ def _preview_ledgers(
     ledgers: list,
     accounts: Mapping[tuple, dict],
     categories: Mapping[int, Category],
-    opens: dict[str, Mapping[str, frozenset[str]]],
+    currencies: dict[str, CurrencyRules],
 ) -> list[dict]:
     """The ledgers a planned row would book into once stored, each with the
     state it would take there (`book`, `held`, `excluded` or `legacy`) and why.
-    `opens` is the preview's `_ledger_opens` cache.
+    `currencies` is the preview's `_ledger_currencies` cache.
 
     A possible duplicate books nowhere until it is decided; its row's `state`
     says so, and this names where it would go. A split that does not fit the
@@ -1124,7 +1124,7 @@ def _preview_ledgers(
         gate = _booking_gate(
             conn, unstored, cls, row.txn, route, account, categories, rule_tags,
             parts=targets.parts[route["ledger"]],
-            opens=_ledger_opens(opens, paths, route["ledger"]),
+            currencies=_ledger_currencies(currencies, paths, route["ledger"]),
         )
         out.append({
             "ledger": route["ledger"],
@@ -1150,7 +1150,7 @@ def preview(
     batch = _load_batch(conn, batch_id)
     plan = _plan(conn, batch, ledgers=ledgers, routes=routes, accounts=accounts, rules=rules)
     by_account = _accounts_by_key(accounts)
-    opens: dict[str, Mapping[str, frozenset[str]]] = {}
+    currencies: dict[str, CurrencyRules] = {}
     stage_counts = batch["counts"]
     parse_errors = list(stage_counts.get("parse_errors") or [])
     renamed = int(stage_counts.get("renamed_by_fidelity") or 0)
@@ -1177,7 +1177,7 @@ def preview(
             "classification": _classification_view(row, categories),
             "ledgers": _preview_ledgers(
                 conn, batch["source"], row, routes=routes, ledgers=ledgers,
-                accounts=by_account, categories=categories or {}, opens=opens,
+                accounts=by_account, categories=categories or {}, currencies=currencies,
             ),
         }
         for row in plan if row.state in _STORED_STATES
@@ -1910,16 +1910,17 @@ def _booking_gate(
     rule_tags: set[str],
     *,
     parts: Sequence[ResolvedPart],
-    opens: Mapping[str, frozenset[str]],
+    currencies: CurrencyRules,
 ) -> _Gate | None:
     """Why a row routed into this ledger is not booked there, or None to book it.
 
     In order: the legacy sync's own entry for this Monarch id (any date);
     dated before the ledger's `books_from`, held within the grace (the
     adopted profile's lookback plus the duplicate window) and excluded
-    before it, unless the user released the row (`book_into_json`); an
-    account whose `open` in this ledger (`opens`, from `_ledger_opens`)
-    excludes the row's currency, which no release passes, since beancount
+    before it, unless the user released the row (`book_into_json`); a
+    currency this ledger refuses (`currencies`, from `_ledger_currencies`:
+    an account's `open` excludes it, or check_commodity finds no
+    `commodity` directive for it), which no release passes, since beancount
     would refuse the entry; released, which books; a row near a legacy
     entry (a Fidelity row, or a Monarch id the legacy sync never booked,
     which is how a transaction Monarch re-created looks); the model's
@@ -1938,7 +1939,7 @@ def _booking_gate(
         grace_start = date.fromisoformat(books_from) - timedelta(days=_grace_days(route))
         state = "held" if row["txn_date"] >= grace_start.isoformat() else "excluded"
         return _Gate(state, "before_books_from")
-    refusal = _currency_refusal(cls, txn, route, account, categories, parts, opens)
+    refusal = _currency_refusal(cls, txn, route, account, categories, parts, currencies)
     if refusal is not None:
         return _Gate("held", "currency_not_allowed", detail=refusal)
     if released:
@@ -1964,32 +1965,41 @@ def _currency_refusal(
     account: Mapping | None,
     categories: Mapping[int, Category],
     parts: Sequence[ResolvedPart],
-    opens: Mapping[str, frozenset[str]],
+    currencies: CurrencyRules,
 ) -> dict | None:
-    """The first account of the entry whose `open` names currencies and not
-    the row's, as `{account, currency, allowed}`; None when every one takes it.
+    """Why the ledger would refuse the entry's currency, or None when it takes it.
 
-    An account the ledger does not open yet is opened unconstrained when the
-    entry is written, so it takes any currency.
+    The first account of the entry whose `open` names currencies and not the
+    row's is `{account, currency, allowed}`. Otherwise, a currency
+    check_commodity would find no `commodity` directive for is
+    `{directive: "commodity", currency}`. An account the ledger does not open
+    yet is opened unconstrained when the entry is written, so it takes any
+    currency.
     """
-    if not opens:
+    if not currencies.opens and not currencies.commodity_checks:
         return None
     postings, contra = _entry_postings(cls, txn, route, account, categories, parts)
-    for name in [*(posting for posting, _amount in postings), contra]:
-        allowed = opens.get(name)
+    # No contra books nothing (`no_contra`), so an empty name refuses nothing.
+    names = [name for name in [*(posting for posting, _amount in postings), contra] if name]
+    for name in names:
+        allowed = currencies.opens.get(name)
         if allowed and txn.currency not in allowed:
             return {"account": name, "currency": txn.currency, "allowed": sorted(allowed)}
+    if undeclared_commodity(currencies, txn.currency, names):
+        return {"directive": "commodity", "currency": txn.currency}
     return None
 
 
-def _ledger_opens(
-    cache: dict[str, Mapping[str, frozenset[str]]], paths: Mapping[str, Path], ledger: str,
-) -> Mapping[str, frozenset[str]]:
-    """A ledger's `open` currencies (`ledger.open_account_currencies`), read
-    once per pass into `cache`; nothing for a ledger with no file."""
+def _ledger_currencies(
+    cache: dict[str, CurrencyRules], paths: Mapping[str, Path], ledger: str,
+) -> CurrencyRules:
+    """A ledger's `ledger.currency_rules`, read once per pass into `cache`;
+    nothing for a ledger with no file."""
     if ledger not in cache:
         path = paths.get(ledger)
-        cache[ledger] = open_account_currencies(path) if path is not None and path.is_file() else {}
+        cache[ledger] = (
+            currency_rules(path) if path is not None and path.is_file() else CurrencyRules()
+        )
     return cache[ledger]
 
 
@@ -2482,7 +2492,7 @@ def _sync(
     split_notes: dict[int, dict | None] = {}
     # `currency_not_allowed` details by ledger to write, or None to clear, by row.
     currency_notes: dict[int, dict | None] = {}
-    opens: dict[str, Mapping[str, frozenset[str]]] = {}
+    currencies: dict[str, CurrencyRules] = {}
     touched: list[int] = []
 
     for row in rows:
@@ -2526,7 +2536,8 @@ def _sync(
                 continue
             gate = _booking_gate(
                 conn, row, cls, txn, route, account, categories, rule_tags,
-                parts=targets.parts[ledger], opens=_ledger_opens(opens, paths, ledger),
+                parts=targets.parts[ledger],
+                currencies=_ledger_currencies(currencies, paths, ledger),
             )
             if gate is not None and gate.detail is not None:
                 refused[ledger] = gate.detail
@@ -2723,7 +2734,7 @@ def preview_resync(
     categories = categories or {}
     by_account = {(a.get("source"), a.get("source_account")): a for a in accounts}
     paths = _ledger_paths(ledgers)
-    opens: dict[str, Mapping[str, frozenset[str]]] = {}
+    currencies: dict[str, CurrencyRules] = {}
     ids = [r[0] for r in conn.execute("SELECT id FROM money_transactions ORDER BY id")]
     rows = _fetch_rows(conn, ids)
     frozen = _frozen_rows(conn, ids)
@@ -2753,7 +2764,8 @@ def preview_resync(
                 continue
             gate = _booking_gate(
                 conn, row, cls, txn, route, account, categories, rule_tags,
-                parts=targets.parts[ledger], opens=_ledger_opens(opens, paths, ledger),
+                parts=targets.parts[ledger],
+                currencies=_ledger_currencies(currencies, paths, ledger),
             )
             counts = would.setdefault(ledger, {})
             if gate is None:
@@ -4307,7 +4319,7 @@ def preview_reclassify(
     category = categories.get(cls.category_id) if cls.category_id is not None else None
     rule_tags = {str(tag).lower() for tag in _json_list(row["rule_tags_json"])}
     paths = _ledger_paths(ledgers)
-    opens: dict[str, Mapping[str, frozenset[str]]] = {}
+    currencies: dict[str, CurrencyRules] = {}
     out_ledgers: list[dict] = []
     for route in targets.routes:
         ledger = route["ledger"]
@@ -4322,7 +4334,7 @@ def preview_reclassify(
             continue
         gate = None if state == "booked" else _booking_gate(
             conn, row, cls, txn, route, account, categories, rule_tags,
-            parts=targets.parts[ledger], opens=_ledger_opens(opens, paths, ledger),
+            parts=targets.parts[ledger], currencies=_ledger_currencies(currencies, paths, ledger),
         )
         if gate is not None:
             legacy = gate.state == "legacy"
@@ -4602,7 +4614,7 @@ def preview_reset(
                 gate = _booking_gate(
                     conn, row, cls, txn, route, account, categories, rule_tags,
                     parts=targets.parts[ledger],
-                    opens=_ledger_opens({}, _ledger_paths(ledgers), ledger),
+                    currencies=_ledger_currencies({}, _ledger_paths(ledgers), ledger),
                 )
                 if gate is not None:
                     view["action"], view["reason"] = gate.state, gate.reason

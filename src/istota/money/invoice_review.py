@@ -100,7 +100,7 @@ def turns_detection_on(company, previous) -> bool:
 
 
 def open_invoice(config, number, entries, *, total, entity, currency, automatic=False,
-                 ledgers=(), detection_cache=None, skipped=None):
+                 ledgers=(), detection_cache=None, skipped=None, charges_vat=False):
     """Build a matchable invoice from a live work snapshot.
 
     ``total``, ``entity`` and ``currency`` are the invoice's stored total,
@@ -112,6 +112,8 @@ def open_invoice(config, number, entries, *, total, entity, currency, automatic=
 
     ``skipped``, when given, collects ``{entity: reason}`` for every entity whose
     invoices were left out of matching for a reason the user can fix.
+    ``charges_vat`` is the row's (``InvoiceRecord.charges_vat``), which keeps
+    the invoice out of automatic settlement.
     """
     if not entries or any(e.paid_date is not None for e in entries):
         return None
@@ -156,6 +158,7 @@ def open_invoice(config, number, entries, *, total, entity, currency, automatic=
         bank_account=resolve_bank_account(entity, config),
         ledger=ledger, income_account=entity.payment_detection_income_account,
         currency=invoice_currency(currency, entity, config),
+        charges_vat=charges_vat,
     )
 
 
@@ -170,6 +173,8 @@ def open_invoices(config, data_dir, *, automatic=False, ledgers=(), detection_ca
             total=record.total, entity=record.entity, currency=record.currency,
             automatic=automatic, ledgers=ledgers,
             detection_cache=detection_cache, skipped=skipped,
+            # A paid invoice is never matched, so its snapshot is not parsed.
+            charges_vat=record.status == "open" and record.charges_vat,
         )
         if invoice is not None:
             invoices.append(invoice)
@@ -488,6 +493,7 @@ def match_payments(config, data_dir, db_path, ledgers, *, tolerance=0.0, importe
                             currency=issued[number].currency if number in issued else "",
                             automatic=True,
                             ledgers=ledgers, detection_cache=detection_cache,
+                            charges_vat=original[number].charges_vat,
                         ) == original[number],
                         conn=conn,
                     )

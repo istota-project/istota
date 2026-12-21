@@ -2870,6 +2870,7 @@ PL_ENTITY = {
     "vat_status": "exempt_subjective", "exemption_basis": "art. 113 ust. 1 ustawy o VAT",
     "number_pattern": "FV/{seq}/{yyyy}", "bank_iban": "PL00123456780000000000000000",  # fabricated: private-data-ok
     "bank_swift": "ABCDPLPW", "business_start": "2027-06-01",
+    "vat_account": "Liabilities:Taxes:VAT",
 }
 PL_CLIENT = {
     "country": "CH", "tax_id": "CHE-123.456.789", "vat_id": "", "is_business": True,

@@ -24,10 +24,10 @@ def _payment(amount, day=15, payee="Client Transfer", account="Assets:Bank:Check
 
 
 def _invoice(number, total, day=1, client="acme", bank_account="Assets:Bank:Checking",
-             ledger="business", income_account="Income:Consulting"):
+             ledger="business", income_account="Income:Consulting", charges_vat=False):
     return OpenInvoice(
         number=number, client=client, date=date(2026, 5, day), total=total, bank_account=bank_account,
-        ledger=ledger, income_account=income_account,
+        ledger=ledger, income_account=income_account, charges_vat=charges_vat,
     )
 
 
@@ -68,6 +68,25 @@ class TestSingleMatch:
             [_payment(0.1 + 0.2)], [_invoice("INV-000001", 0.30)],
         )
         assert matches[0].status == "matched"
+
+
+class TestChargedVat:
+    """ISSUE-1341: the credit is booked gross to income, so a VAT invoice is reviewed."""
+
+    def test_a_lone_vat_invoice_goes_to_review_with_the_reason(self):
+        (match,) = match_payments_to_invoices(
+            [_payment(1230.00)], [_invoice("INV-000001", 1230.00, charges_vat=True)],
+        )
+        assert match.status == "review"
+        assert match.invoice_number is None
+        assert match.candidates == ["INV-000001"]
+        assert "VAT" in match.note
+
+    def test_an_invoice_without_vat_still_settles(self):
+        (match,) = match_payments_to_invoices(
+            [_payment(1000.00)], [_invoice("INV-000001", 1000.00)],
+        )
+        assert match.status == "matched"
 
 
 class TestTolerance:

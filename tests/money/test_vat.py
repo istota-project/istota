@@ -251,6 +251,15 @@ class TestFieldDefaults:
                               (svc, vat.SERVICE_TAX_FIELDS)):
             assert {name: getattr(obj, name) for name in defaults} == defaults
 
+    def test_the_entity_form_shows_the_same_defaults(self):
+        """vat.py is authoritative; vatOptions.ts repeats two defaults as placeholders."""
+        from pathlib import Path
+
+        options = (Path(__file__).resolve().parents[2]
+                   / "web" / "src" / "lib" / "money" / "vatOptions.ts").read_text()
+        assert f"DEFAULT_VAT_ACCOUNT = '{vat.DEFAULT_VAT_ACCOUNT}';" in options
+        assert f"DEFAULT_EXEMPTION_BASIS = '{vat.DEFAULT_EXEMPTION_BASIS}';" in options
+
     @pytest.mark.parametrize("svc_type,unit", [("hours", "h"), ("days", "d"), ("flat", "szt."),
                                                ("other", "szt.")])
     def test_a_service_unit_follows_its_type(self, svc_type, unit):

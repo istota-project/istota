@@ -144,7 +144,8 @@ _COLUMNS: tuple[tuple[str, tuple[str, ...], str, bool], ...] = (
     ("money_categories", ("account",), "1", True),
     (
         "invoicing_companies",
-        ("ar_account", "bank_account", "payment_detection_income_account"), "1", True,
+        ("ar_account", "bank_account", "payment_detection_income_account", "vat_account"),
+        "1", True,
     ),
     ("invoicing_clients", ("ar_account",), "1", True),
     ("invoicing_services", ("income_account",), "1", True),

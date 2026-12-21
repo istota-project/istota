@@ -1311,10 +1311,17 @@ def _check_entity_tax(
     fields: dict, skip: frozenset[str] = frozenset(), current: dict | None = None,
 ) -> dict:
     out = dict(fields)
-    for name in ("tax_id", "exemption_basis", "number_pattern", "bank_iban", "bank_swift"):
+    for name in ("tax_id", "exemption_basis", "number_pattern", "bank_iban", "bank_swift",
+                 "vat_account"):
         value = _tax_value(out, name, skip)
         if value is not None:
             out[name] = value
+    vat_account = _tax_value(out, "vat_account", skip)
+    if vat_account and not _is_account(vat_account):
+        raise ValueError(
+            f"invalid vat_account: {vat_account!r} — expected a beancount account "
+            f"like {vat.DEFAULT_VAT_ACCOUNT}",
+        )
     pattern = _tax_value(out, "number_pattern", skip)
     if pattern:
         problem = number_series.pattern_error(pattern)

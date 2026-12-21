@@ -228,7 +228,7 @@ export function heldReasonText(reason: BookingReason, ledger: string): string {
     case 'model_tag':
       return 'proposed by the classifier';
     case 'currency_not_allowed':
-      return `in a currency an account in ${ledger} is not opened for`;
+      return `in a currency ${ledger} does not take`;
     default:
       return 'waiting for you';
   }
@@ -244,7 +244,7 @@ function bookedReasonText(reason: BookingReason, ledger: string): string {
     case 'model_tag':
       return 'only the classifier sent it there';
     case 'currency_not_allowed':
-      return `an account in ${ledger} is no longer opened for its currency`;
+      return `${ledger} no longer takes its currency`;
     default:
       return 'it needs a look';
   }
@@ -252,12 +252,20 @@ function bookedReasonText(reason: BookingReason, ledger: string): string {
 
 /**
  * A currency hold with its detail: which account's `open` leaves the row's
- * currency out, and what widening it takes. Null without the detail.
+ * currency out, or the missing `commodity` directive, and what fixing it
+ * takes. Null without the detail.
  */
 function currencyHoldText(booking: ImportedBooking, row?: ImportedTransaction): string | null {
   if (booking.reason !== 'currency_not_allowed') return null;
   const refusal = row?.review_detail?.currency_not_allowed?.[booking.ledger];
   if (!refusal) return null;
+  if ('directive' in refusal) {
+    const missing = `the ledger has no commodity directive for ${refusal.currency}`;
+    if (booking.state === 'booked') {
+      return `${missing}, which its check_commodity plugin now requires`;
+    }
+    return `${missing}, which its check_commodity plugin requires. Add commodity ${refusal.currency} to it, then Accept books it`;
+  }
   const allowed = refusal.allowed.join(', ');
   if (booking.state === 'booked') {
     return `${refusal.account} is now opened for ${allowed} only and the row is in ${refusal.currency}`;
