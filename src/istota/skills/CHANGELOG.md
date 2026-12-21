@@ -1,5 +1,9 @@
 # Skills Changelog
 
+## 2026-12-21
+- When an answer asks the user to approve an action, run `istota-skill sensitive_actions ask "<the action, one line>"` before you finish it. The task then waits for the user's yes whatever your wording, in a scheduled job too. Still end the answer with what will happen and a question, take no action in that turn, and name exactly one action, the one a yes carries out
+- If `sensitive_actions ask` answers `not_recorded` or fails, ask in prose as before. Do not run it for an offer of more help or a question that asks for information
+
 ## 2026-12-19
 - A scheduled job can answer new mail in an account the user connected: give it `precheck = "istota-skill email watch --account SLUG"` beside its prompt, and its prompt runs only when a new message arrives. `email watch` works only as a precheck. CRON.md also takes `send_mail = "policy"`, which asks the owner to let a limited job's mail follow their Sending mail setting, and `mail_posture`; the `schedules` skill describes all three
 - A job answering such mail usually runs as a correspondent: the email skill then reaches only the message its precheck found (`read`, `attachments`, `thread` on Gmail, `reply`, `reply-all`), and anything else fails with `posture_refused`. That is the job's limit, not a fault to retry around
