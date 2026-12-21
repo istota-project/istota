@@ -21,6 +21,7 @@
   import type { MailDiscuss, NetworkRequest, OutboundDraft, SettledNetworkRequest } from '$lib/api';
   import {
     hasPriorProgress,
+    isDeletable,
     isRetryableTurn,
     messageCopyText,
     renderGroups,
@@ -477,14 +478,12 @@
   // Withheld while streaming: copying a half-written turn hands back half an
   // answer, and the row would sit under text that is still moving.
   const showCopy = $derived(!message.streaming && !!copySource.trim());
-  // Delete needs a durable row — a live placeholder isn't stored yet — and a
-  // handler willing to confirm it.
+  // Delete needs something the server can delete — a live placeholder isn't
+  // stored yet — and a handler willing to confirm it.
   // And the server has not said the row is somebody else's: in a shared room a
   // member deletes their own turns only, and offering the control on another's
   // would only end in a refusal.
-  const showDelete = $derived(
-    typeof message.msgId === 'number' && !!onDelete && message.deletable !== false,
-  );
+  const showDelete = $derived(!!onDelete && isDeletable(message));
   // The only star toggle on a row (ISSUE-691). At rest a starred row is marked
   // by `.starred`'s left edge instead, so nothing tappable sits unseen.
   const showRowStar = $derived(starrable);

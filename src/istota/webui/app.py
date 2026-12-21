@@ -11440,7 +11440,8 @@ _AUX_COLUMNS = (
     "WHERE r.id = tasks.whatsapp_confirmation_request_id AND r.kind = 'location_share')) "
     "AS location_private_park, "
     "created_at, actions_taken, execution_trace, started_at, completed_at, "
-    f"model_used, attachments, {_AUX_TURN_TS} AS turn_ts FROM tasks "
+    "model_used, attachments, question_deleted, answer_deleted, "
+    f"{_AUX_TURN_TS} AS turn_ts FROM tasks "
 )
 
 # Which `tasks` rows may gap-fill a room transcript (failed/cancelled answers,
@@ -11481,7 +11482,13 @@ _AUX_COLUMNS = (
 # The literal lives in `db.TASK_ROOM_SCOPE_SQL`, because the scheduler asks the
 # same question of a parked task (#635): a second copy would let the two
 # disagree about whether a question is on screen.
-_AUX_ROOM_SCOPE = _db.TASK_ROOM_SCOPE_SQL
+#
+# A turn whose two halves were both deleted is left out here rather than in the
+# render loop, so the `has_more` probes do not promise a page it would fill.
+_AUX_ROOM_SCOPE = (
+    _db.TASK_ROOM_SCOPE_SQL
+    + " AND NOT (tasks.question_deleted = 1 AND tasks.answer_deleted = 1)"
+)
 
 
 def _author_name(author_label, author_user_id, viewer: str | None) -> str | None:
@@ -12140,7 +12147,7 @@ def _chat_room_messages(
     active_tasks: list[dict] = []
     for r in reversed(task_rows):
         tid = r["id"]
-        if ("user", tid) not in seen:
+        if ("user", tid) not in seen and not r["question_deleted"]:
             d = {
                 "role": "user", "text": r["prompt"], "task_id": tid,
                 "created_at": _turn_created_at(r),
@@ -12153,6 +12160,8 @@ def _chat_room_messages(
         status = r["status"]
         if ("assistant", tid) in seen:
             continue  # the store already rendered (and enriched) this answer
+        if r["answer_deleted"] and status in _TERMINAL_TASK_STATUSES:
+            continue
         if r["declinable"] and (
             status in ("pending", "locked", "running")
             or (status == "completed" and r["result"] is None)
@@ -14200,6 +14209,41 @@ def _chat_delete_message(username: str, message_id: int) -> str | dict:
     }
 
 
+def _chat_delete_unstored_answer(username: str, task_id: int) -> str | dict:
+    """Delete the answer of a failed or cancelled turn, which has no message row.
+
+    Returns what `_chat_delete_message` does. Another user's task, an unknown
+    one and a completed one are all ``"not_found"``: a stored answer is deleted
+    by its message id. The Talk message is the failure notice the scheduler
+    posted; a private park's post is in another conversation, so it is left.
+    """
+    from istota import db
+    with db.get_db(_config.db_path) as conn:
+        if not db.delete_unstored_answer(conn, task_id, username):
+            task = db.get_task(conn, task_id)
+            busy = (
+                task is not None and task.user_id == username
+                and task.status in _ACTIVE_TASK_STATUSES
+            )
+            return "busy" if busy else "not_found"
+        row = conn.execute(
+            "SELECT conversation_token, talk_response_id, private_park "
+            "FROM tasks WHERE id = ?", (task_id,),
+        ).fetchone()
+        token = row["conversation_token"]
+        talk_ref = next(
+            (b.surface_ref for b in db.list_room_bindings(conn, token)
+             if b.surface == "talk"),
+            None,
+        ) if token and not row["private_park"] else None
+    logger.info("answer delete user=%s task_id=%s room=%s", username, task_id, token)
+    return {
+        "room_token": token,
+        "talk_ref": talk_ref,
+        "talk_message_id": row["talk_response_id"],
+    }
+
+
 async def _delete_from_talk(
     username: str, talk_ref: str, talk_message_id: str,
 ) -> None:
@@ -14667,6 +14711,32 @@ async def chat_delete_message(
             username, result["talk_ref"], result["talk_message_id"],
         ))
     return {"ok": True, "message_id": message_id}
+
+
+@api_router.delete("/chat/tasks/{task_id}/answer")
+async def chat_delete_unstored_answer(
+    task_id: int,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    """Delete a failed or interrupted turn's answer from the transcript.
+
+    The task-keyed half of `DELETE /chat/messages/{id}`: such an answer is drawn
+    from its task and never had a message id. No `message_deleted` frame goes
+    out, since that names a message; the user's other open tabs drop it on
+    their next load.
+    """
+    username = user["username"]
+    result = await asyncio.to_thread(_chat_delete_unstored_answer, username, task_id)
+    if result == "not_found":
+        return JSONResponse({"error": "turn not found"}, status_code=404)
+    if result == "busy":
+        return JSONResponse({"error": "task in progress"}, status_code=409)
+    if result["talk_ref"] and result["talk_message_id"]:
+        _fire_and_forget(_delete_from_talk(
+            username, result["talk_ref"], result["talk_message_id"],
+        ))
+    return {"ok": True, "task_id": task_id}
 
 
 @api_router.post("/chat/rooms/read-all")

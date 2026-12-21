@@ -647,6 +647,23 @@ export async function deleteTranscript(
 export async function removeCachedMessages(userId: string | null, msgIds: number[]): Promise<void> {
   if (!userId || !msgIds.length) return;
   const gone = new Set(msgIds);
+  await removeCachedRows(userId, (m) => typeof m.msg_id === 'number' && gone.has(m.msg_id));
+}
+
+/** A failed or interrupted turn's answer: it has a task and no message id. */
+export const isUnstoredAnswer = (m: ChatHistoryMessage, taskId: number) =>
+  m.role === 'assistant' && m.task_id === taskId && typeof m.msg_id !== 'number';
+
+/** The same removal for an answer that was never stored, named by its task. */
+export async function removeCachedAnswer(userId: string | null, taskId: number): Promise<void> {
+  if (!userId) return;
+  await removeCachedRows(userId, (m) => isUnstoredAnswer(m, taskId));
+}
+
+async function removeCachedRows(
+  userId: string,
+  isGone: (m: ChatHistoryMessage) => boolean,
+): Promise<void> {
   const prefix = `${userId}${KEY_INFIX}`;
   await withTx<void>(
     [STORE_TRANSCRIPTS],
@@ -668,9 +685,7 @@ export async function removeCachedMessages(userId: string | null, msgIds: number
           key === `${prefix}${value.roomToken}` &&
           Array.isArray(value.messages)
         ) {
-          const kept = value.messages.filter(
-            (m) => typeof m.msg_id !== 'number' || !gone.has(m.msg_id),
-          );
+          const kept = value.messages.filter((m) => !isGone(m));
           // Rewriting every room on every deletion would churn the store and
           // move `savedAt` for rooms nothing happened in.
           if (kept.length !== value.messages.length) cursor.update({ ...value, messages: kept });

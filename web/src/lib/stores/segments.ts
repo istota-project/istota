@@ -385,6 +385,14 @@ export const isRetryableTurn = (m: ChatMessage) =>
   !m.confirmation &&
   (m.error === true || m.status === 'failed' || m.status === 'cancelled');
 
+/**
+ * Whether the server can delete this row: a stored one by its id, or a failed
+ * or interrupted turn, which is never stored, by its task. `deletable` is false
+ * on another member's row in a shared room.
+ */
+export const isDeletable = (m: ChatMessage) =>
+  m.deletable !== false && (typeof m.msgId === 'number' || isRetryableTurn(m));
+
 /** Whether a failed turn got far enough to have steps a Continue can pick up
  * from. The server falls back to a plain retry when it has none either. */
 export const hasPriorProgress = (m: ChatMessage) => m.segments.some((s) => s.kind === 'tool');

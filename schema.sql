@@ -203,6 +203,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     precheck_output TEXT,
     trigger_key TEXT,
     trigger_cursor TEXT,
+    -- 1 once the user deleted this turn's question or answer from the web
+    -- transcript, which otherwise draws a missing half from this row.
+    question_deleted INTEGER NOT NULL DEFAULT 0,
+    answer_deleted INTEGER NOT NULL DEFAULT 0,
 
     FOREIGN KEY (parent_task_id) REFERENCES tasks(id)
 );

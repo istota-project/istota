@@ -227,6 +227,155 @@ class TestDeleteEndpoint:
         assert kept  # the other row is untouched
 
 
+def _turn(token, status, *, user_id="alice", question=True, **fields):
+    """A web turn that ended in ``status``, its question in the store.
+
+    An answer is stored only on success, so a failed or cancelled one lives on
+    the task row alone. Returns ``(task_id, question's message id)``.
+    """
+    with db.get_db(_db_path()) as conn:
+        task_id = db.create_task(
+            conn, "do the thing", user_id, source_type="web",
+            conversation_token=token,
+        )
+        db.update_task_status(conn, task_id, status, result="half an answer")
+        for column, value in fields.items():
+            conn.execute(
+                f"UPDATE tasks SET {column} = ? WHERE id = ?", (value, task_id),
+            )
+    mid = _add_msg(token, role="user", body="do the thing", task_id=task_id) if question else None
+    return task_id, mid
+
+
+async def _roles(client, cookies, room, task_id):
+    resp = await client.get(
+        f"/istota/api/chat/rooms/{room['id']}/messages", cookies=cookies,
+    )
+    return [m["role"] for m in resp.json()["messages"] if m.get("task_id") == task_id]
+
+
+class TestDeleteUnstoredAnswer:
+    """A failed or interrupted turn's answer has no `messages` row to name."""
+
+    @pytest.mark.parametrize("status", ["failed", "cancelled"])
+    async def test_leaves_the_transcript_and_keeps_the_question(self, chat_client, status):
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        task_id, _ = _turn(room["token"], status)
+        assert await _roles(chat_client, cookies, room, task_id) == ["user", "assistant"]
+
+        resp = await chat_client.delete(
+            f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 200
+        assert await _roles(chat_client, cookies, room, task_id) == ["user"]
+
+    @pytest.mark.parametrize("status", ["running", "pending_confirmation"])
+    async def test_unfinished_turn_is_busy(self, chat_client, status):
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        task_id, _ = _turn(room["token"], status)
+
+        resp = await chat_client.delete(
+            f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 409
+        assert await _roles(chat_client, cookies, room, task_id) == ["user", "assistant"]
+
+    async def test_a_completed_turn_is_not_this_route_s(self, chat_client):
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        task_id, _ = _turn(room["token"], "completed")
+
+        resp = await chat_client.delete(
+            f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 404
+
+    async def test_another_users_turn_and_an_unknown_one_are_the_same_404(self, chat_client):
+        cookies = await _login(chat_client, "alice")
+        task_id, _ = _turn("bobs-room", "failed", user_id="bob", question=False)
+
+        theirs = await chat_client.delete(
+            f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies, headers=ORIGIN,
+        )
+        unknown = await chat_client.delete(
+            "/istota/api/chat/tasks/999999/answer", cookies=cookies, headers=ORIGIN,
+        )
+        assert theirs.status_code == unknown.status_code == 404
+        assert theirs.json() == unknown.json()
+        with db.get_db(_db_path()) as conn:
+            row = conn.execute(
+                "SELECT answer_deleted FROM tasks WHERE id = ?", (task_id,),
+            ).fetchone()
+        assert row["answer_deleted"] == 0
+
+    async def test_rejects_a_foreign_origin(self, chat_client):
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        task_id, _ = _turn(room["token"], "failed")
+        resp = await chat_client.delete(
+            f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies,
+            headers={"origin": "https://evil.example"},
+        )
+        assert resp.status_code == 403
+
+    async def test_a_deleted_question_does_not_come_back_off_the_task(self, chat_client):
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        task_id, question = _turn(room["token"], "failed")
+
+        await chat_client.delete(
+            f"/istota/api/chat/messages/{question}", cookies=cookies, headers=ORIGIN,
+        )
+        assert await _roles(chat_client, cookies, room, task_id) == ["assistant"]
+
+        await chat_client.delete(
+            f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies, headers=ORIGIN,
+        )
+        assert await _roles(chat_client, cookies, room, task_id) == []
+
+    async def test_a_room_emptied_by_hand_stays_empty(self, chat_client):
+        # With no stored turn left the page falls back to the task rows,
+        # completed ones included.
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        task_id, question = _turn(room["token"], "completed")
+        answer = _add_msg(room["token"], body="done", task_id=task_id)
+
+        for mid in (question, answer):
+            await chat_client.delete(
+                f"/istota/api/chat/messages/{mid}", cookies=cookies, headers=ORIGIN,
+            )
+        assert await _roles(chat_client, cookies, room, task_id) == []
+
+    @pytest.mark.parametrize("private_park, reaches_talk", [(0, True), (1, False)])
+    async def test_deletes_the_notice_posted_to_talk(
+        self, chat_client, private_park, reaches_talk,
+    ):
+        # A private park's Talk post is in the asker's own room, not this one.
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        with db.get_db(_db_path()) as conn:
+            db.add_room_binding(conn, room["token"], "talk", "TALKROOM")
+        task_id, _ = _turn(
+            room["token"], "failed", talk_response_id=4242, private_park=private_park,
+        )
+
+        client = MagicMock()
+        client.delete_message = AsyncMock(return_value={})
+        with _fake_talk_class(client):
+            resp = await chat_client.delete(
+                f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies, headers=ORIGIN,
+            )
+            await _drain_bg()
+        assert resp.status_code == 200
+        if reaches_talk:
+            client.delete_message.assert_awaited_once_with("TALKROOM", 4242)
+        else:
+            client.delete_message.assert_not_awaited()
+
+
 class TestDeletionTailOnEvents:
     async def test_events_carries_the_deletion(self, chat_client):
         cookies = await _login(chat_client, "alice")
