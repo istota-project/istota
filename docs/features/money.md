@@ -354,7 +354,7 @@ The series follows the issue date, so an invoice dated in December but issued in
 For a `PL` entity, Business → **Revenue register** lists the ryczałt revenue record (ewidencja przychodów) for a year. It is built from the entity's issued invoices each time it is read, and voided invoices are left out. Each row has:
 
 - the revenue date: the earliest of the sale's end, the issue date and the payment date, so a payment received before the invoice moves it earlier (art. 14 PIT);
-- the amount in the invoice's currency, the NBP rate of the last working day before the revenue date with its table, and the amount in PLN;
+- the amount in the invoice's currency, net of VAT (a VAT payer's revenue excludes the VAT it charges, art. 14 ust. 1 PIT), the NBP rate of the last working day before the revenue date with its table, and the amount in PLN;
 - the PLN amount split across the lines' ryczałt rates in proportion to their net amounts, the rounding cent going to the largest share.
 
 A line with no ryczałt rate is listed under **No rate** and its row is marked **check** and shown first, since an unclear record lets the tax office apply the highest rate; set the rate on the service. A row whose NBP rate cannot be found has no PLN amount and says so. The page reads the rates already stored; `istota money revenue-register` fetches a missing one. The page shows totals per rate, and **CSV** downloads the register with JPK_EWP's column order: Lp, data wpisu, data uzyskania przychodu, nr dowodu, kontrahent, waluta, kwota w walucie, kurs, tabela NBP, one column per rate, razem, uwagi.
