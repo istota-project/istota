@@ -13,6 +13,7 @@ type EntityTax = Pick<
   | 'bank_iban'
   | 'bank_swift'
   | 'business_start'
+  | 'vat_account'
 >;
 type ClientTax = Pick<
   ClientConfigRow,
@@ -36,6 +37,7 @@ export const ENTITY_TAX: EntityTax = {
   bank_iban: '',
   bank_swift: '',
   business_start: '',
+  vat_account: '',
 };
 
 export const CLIENT_TAX: ClientTax = {
