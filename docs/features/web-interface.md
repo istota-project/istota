@@ -314,7 +314,7 @@ A **Browsers** page lists each live browser instance (user, slot, idle time). It
 | `/istota/api/chat/rooms/{id}/messages` | Message history + send. A send into an email room is 409 `read_only`. A send may carry `about_room: <token>` to link the turn to an email thread with no note to reply to; a link that fails its checks is 400 and creates no task |
 | `/istota/api/chat/messages` | Cross-room message query |
 | `/istota/api/chat/messages/{id}/star` · `DELETE /chat/messages/{id}` | Star / delete a message |
-| `DELETE /istota/api/chat/tasks/{id}/answer` | Delete a failed or cancelled turn's answer, which has no message id. The caller's own turn only (404 otherwise); 409 while it runs |
+| `DELETE /istota/api/chat/tasks/{id}/answer` · `/question` | Delete the half of a finished turn that has no message id, such as a failed or cancelled answer. The caller's own turn only (404 otherwise); 409 while it runs |
 | `/istota/api/chat/stream` · `/chat/events` | Room-level event stream and snapshot |
 | `/istota/api/chat/commands` | The `!command` catalogue for the composer |
 | `/istota/api/chat/files` | Files shared into chat |

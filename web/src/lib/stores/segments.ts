@@ -288,6 +288,8 @@ export interface ChatMessage {
   // False on a row the viewer may not delete: another member's in a shared
   // room. The server's own rule; absent means the delete would be accepted.
   deletable?: boolean;
+  /** Drawn by the server from its finished task, so deleted by `taskId`. */
+  unstored?: boolean;
   // The shared room a private reply in the viewer's own room is about
   // (ISSUE-608). `name` is null when the viewer has left that room.
   aboutRoom?: { token: string; name: string | null };
@@ -386,12 +388,16 @@ export const isRetryableTurn = (m: ChatMessage) =>
   (m.error === true || m.status === 'failed' || m.status === 'cancelled');
 
 /**
- * Whether the server can delete this row: a stored one by its id, or a failed
- * or interrupted turn, which is never stored, by its task. `deletable` is false
+ * Whether the server can delete this row: a stored one by its id, or one
+ * the server draws from its task (`unstored`, or a turn that failed live) by
+ * that. `deletable` is false
  * on another member's row in a shared room.
  */
 export const isDeletable = (m: ChatMessage) =>
-  m.deletable !== false && (typeof m.msgId === 'number' || isRetryableTurn(m));
+  m.deletable !== false &&
+  (typeof m.msgId === 'number' ||
+    (m.unstored === true && typeof m.taskId === 'number') ||
+    isRetryableTurn(m));
 
 /** Whether a failed turn got far enough to have steps a Continue can pick up
  * from. The server falls back to a plain retry when it has none either. */

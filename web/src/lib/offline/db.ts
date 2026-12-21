@@ -650,14 +650,21 @@ export async function removeCachedMessages(userId: string | null, msgIds: number
   await removeCachedRows(userId, (m) => typeof m.msg_id === 'number' && gone.has(m.msg_id));
 }
 
-/** A failed or interrupted turn's answer: it has a task and no message id. */
-export const isUnstoredAnswer = (m: ChatHistoryMessage, taskId: number) =>
-  m.role === 'assistant' && m.task_id === taskId && typeof m.msg_id !== 'number';
+/** One half of a turn as the server draws it from the task: no message id. */
+export const isUnstoredRow = (
+  m: ChatHistoryMessage,
+  taskId: number,
+  role: ChatHistoryMessage['role'],
+) => m.role === role && m.task_id === taskId && typeof m.msg_id !== 'number';
 
-/** The same removal for an answer that was never stored, named by its task. */
-export async function removeCachedAnswer(userId: string | null, taskId: number): Promise<void> {
+/** The same removal for a row that has no message id, named by its task. */
+export async function removeCachedUnstored(
+  userId: string | null,
+  taskId: number,
+  role: ChatHistoryMessage['role'],
+): Promise<void> {
   if (!userId) return;
-  await removeCachedRows(userId, (m) => isUnstoredAnswer(m, taskId));
+  await removeCachedRows(userId, (m) => isUnstoredRow(m, taskId, role));
 }
 
 async function removeCachedRows(

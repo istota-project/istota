@@ -182,7 +182,7 @@ describe('offline cache — streamed rows', () => {
     ];
     await db.writeTranscript('alice', { roomId: 1, roomToken: 'a', messages: failed });
 
-    await db.removeCachedAnswer('alice', 41);
+    await db.removeCachedUnstored('alice', 41, 'assistant');
 
     const back = await db.readTranscript('alice', 'a');
     expect(back?.messages.map((m) => m.text)).toEqual(['q', 'other']);

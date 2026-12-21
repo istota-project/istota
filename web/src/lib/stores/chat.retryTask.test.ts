@@ -171,19 +171,37 @@ describe('chat store — retryTask', () => {
   it('deletes a failed turn by its task, since it has no message id', async () => {
     const s = await freshSession();
     const cid = await failedTurnCid(s);
-    api.deleteUnstoredChatAnswer.mockResolvedValue({ status: 'ok' });
+    api.deleteUnstoredChatRow.mockResolvedValue({ status: 'ok' });
 
     await s.deleteMessage(cid);
 
-    expect(api.deleteUnstoredChatAnswer).toHaveBeenCalledWith(41);
+    expect(api.deleteUnstoredChatRow).toHaveBeenCalledWith(41, 'answer');
     expect(api.deleteChatMessage).not.toHaveBeenCalled();
     expect(get(s.messages).map((m) => m.role)).toEqual(['user']);
+  });
+
+  it('deletes a question drawn from its task, and only one the server marked', async () => {
+    api.getRoomMessages.mockResolvedValue({
+      ...history,
+      messages: [
+        { ...history.messages[0], unstored: true },
+        { role: 'user', text: 'unmarked', task_id: 42, created_at: '2026-10-04T12:01:00Z' },
+      ],
+    });
+    const s = await freshSession();
+    await s.init();
+    api.deleteUnstoredChatRow.mockResolvedValue({ status: 'ok' });
+
+    for (const m of get(s.messages)) await s.deleteMessage(m.cid);
+
+    expect(api.deleteUnstoredChatRow.mock.calls).toEqual([[41, 'question']]);
+    expect(get(s.messages).map((m) => m.text)).toEqual(['unmarked']);
   });
 
   it('keeps the failed turn on screen when the delete is refused', async () => {
     const s = await freshSession();
     const cid = await failedTurnCid(s);
-    api.deleteUnstoredChatAnswer.mockRejectedValue(new Error('API error: 500'));
+    api.deleteUnstoredChatRow.mockRejectedValue(new Error('API error: 500'));
 
     await s.deleteMessage(cid);
 

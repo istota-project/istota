@@ -4338,6 +4338,8 @@ export interface ChatHistoryMessage {
   // delete endpoint's own owner rule, asked ahead of time. Absent means the
   // endpoint would accept it.
   deletable?: boolean;
+  /** A finished turn's row drawn from its task: no `msg_id`, deleted by `task_id`. */
+  unstored?: boolean;
   // A private reply about a shared room (ISSUE-608), in the viewer's own
   // private room. `name` is null when the viewer is no longer in that room,
   // and the chip then names nothing and opens nothing.
@@ -5152,10 +5154,13 @@ export async function deleteChatMessage(msgId: number): Promise<{ status: string
   return resp.json();
 }
 
-/** Delete a failed or interrupted turn's answer, which has no message id: only
- * a finished answer is stored, and this one is drawn from its task. */
-export async function deleteUnstoredChatAnswer(taskId: number): Promise<{ status: string }> {
-  const resp = await fetch(`${base}/api/chat/tasks/${taskId}/answer`, {
+/** Delete a row the server draws from its task, which has no message id: a
+ * failed or interrupted answer, or a question whose stored row is gone. */
+export async function deleteUnstoredChatRow(
+  taskId: number,
+  half: 'question' | 'answer',
+): Promise<{ status: string }> {
+  const resp = await fetch(`${base}/api/chat/tasks/${taskId}/${half}`, {
     method: 'DELETE',
     credentials: 'same-origin',
   });
