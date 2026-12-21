@@ -1070,9 +1070,18 @@ def _preview_ledgers(
     state it would take there (`book`, `held`, `excluded` or `legacy`) and why.
 
     A possible duplicate books nowhere until it is decided; its row's `state`
-    says so, and this names where it would go.
+    says so, and this names where it would go. A split that does not fit the
+    amount books nowhere either: the commit flags it `split_unfit`, so each
+    ledger is `held` with that reason.
     """
     cls = row.cls or rule_engine.Classification()
+    try:
+        targets = ledger_parts(cls, row.txn, routes, ledgers)
+    except SplitUnfit:
+        return [
+            {"ledger": route["ledger"], "held": True, "state": "held", "reason": "split_unfit"}
+            for route in target_ledgers(cls, routes, ledgers).routes
+        ]
     # Before the model pass every tag is a rule's.
     rule_tags = {str(tag).lower() for tag in cls.tags}
     unstored = {
@@ -1082,7 +1091,7 @@ def _preview_ledgers(
     }
     account = accounts.get((source, row.txn.account_name))
     out: list[dict] = []
-    for route in target_ledgers(cls, routes, ledgers, row.txn).routes:
+    for route in targets.routes:
         gate = _booking_gate(
             conn, unstored, cls, row.txn, route, account, categories, rule_tags,
         )
