@@ -1820,11 +1820,15 @@ def _run_fx_sync(ctx: Context, *, backfill_days: int | None = None) -> dict:
     conn = None
     try:
         import_accounts = config_store.list_import_accounts(ctx.db_path)
+        entity_currencies = fx.pl_billing_currencies(
+            config_store.load_invoicing(ctx.db_path), import_accounts,
+        )
         conn = _require_db(ctx)
         out = fx.run_sync(
             conn, ledgers=ctx.ledgers, fx_sources=ctx.fx_sources,
             import_accounts=import_accounts, today=today,
             backfill_days=fx.BACKFILL_DAYS if backfill_days is None else backfill_days,
+            entity_currencies=entity_currencies,
         )
     except Exception as exc:  # noqa: BLE001 - the FX step never stops the run
         logging.getLogger("istota.money.cli").warning("fx sync failed", exc_info=True)

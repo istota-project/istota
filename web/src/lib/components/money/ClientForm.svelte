@@ -8,8 +8,11 @@
     type ClientInput,
     type EntityRow,
   } from '$lib/money/api';
+  import { INVOICE_LANGUAGE_OPTIONS, VAT_TREATMENT_OPTIONS, nipError } from '$lib/money/vatOptions';
   import {
     FormModal,
+    FormGrid,
+    FormStack,
     Select,
     type SelectOption,
     Field,
@@ -33,6 +36,9 @@
    *
    * The `key` is the identity — work entries reference it, and none of those
    * references are foreign keys — so it is set on create and read-only after.
+   *
+   * The Polish tax fields show while the client's entity has jurisdiction PL
+   * and are always sent as they stand.
    */
   interface Props {
     /** The client being edited (raw config shape), or null when adding. */
@@ -63,6 +69,13 @@
   let reminderDays = $state(untrack(() => String(client?.reminder_days ?? 3)));
   let notifications = $state(untrack(() => client?.notifications ?? ''));
   let daysUntilOverdue = $state(untrack(() => String(client?.days_until_overdue ?? 0)));
+  let currency = $state(untrack(() => client?.currency ?? ''));
+  let country = $state(untrack(() => client?.country ?? ''));
+  let taxId = $state(untrack(() => client?.tax_id ?? ''));
+  let vatId = $state(untrack(() => client?.vat_id ?? ''));
+  let isBusiness = $state(untrack(() => client?.is_business ?? true));
+  let vatTreatment = $state(untrack(() => client?.vat_treatment ?? ''));
+  let invoiceLanguage = $state(untrack(() => client?.invoice_language || 'en'));
   let advancedOpen = $state(false);
   let open = $state(true);
 
@@ -101,6 +114,12 @@
     return opts;
   });
 
+  // The entity that bills this client: its own, else the default.
+  const billingEntity = $derived(entities.find((e) => e.key === (entity || defaultEntity)));
+  const polish = $derived(billingEntity?.jurisdiction === 'PL');
+  const polishBuyer = $derived(country.trim().toUpperCase() === 'PL');
+  const taxIdError = $derived(polish && polishBuyer ? nipError(taxId) : '');
+
   const keyError = $derived(!isEdit && key && !KEY_RE.test(key) ? KEY_HINT : '');
   // A numeric terms value is a day count either way: the column is TEXT and
   // the loader coerces "-5" back to -5, which renders a due date before the
@@ -112,7 +131,9 @@
     const asNumber = Number(trimmed);
     return Number.isInteger(asNumber) && asNumber < 0 ? 'Expected 0 days or more' : '';
   });
-  const canSave = $derived(!!name.trim() && (isEdit || (!!key && !keyError)) && !termsError);
+  const canSave = $derived(
+    !!name.trim() && (isEdit || (!!key && !keyError)) && !termsError && !taxIdError,
+  );
 
   /** A blank numeric field means "leave it alone", not zero. */
   function intOrOmit(raw: string): number | undefined {
@@ -133,6 +154,13 @@
       schedule,
       notifications: notifications.trim(),
       ledger_posting: ledgerPosting,
+      currency: currency.trim(),
+      country: country.trim(),
+      tax_id: taxId.trim(),
+      vat_id: vatId.trim(),
+      is_business: isBusiness,
+      vat_treatment: vatTreatment,
+      invoice_language: invoiceLanguage,
     };
 
     // Terms is `int | str` server-side: "30" is a day count, "NET 15" a label.
@@ -203,6 +231,66 @@
     <Field label="Entity" hint="Which of your entities bills this client.">
       <Select bind:value={entity} options={entityOptions} fullWidth ariaLabel="Entity" />
     </Field>
+
+    <Field label="Currency" hint="The currency this client is billed in. Blank uses the entity's.">
+      <Input
+        type="text"
+        bind:value={currency}
+        placeholder={billingEntity?.currency || 'Entity currency'}
+      />
+    </Field>
+
+    {#if polish}
+      <FormStack legend="Polish tax details" gap={2}>
+        <FormGrid>
+          <Field label="Country" hint="Two-letter code, e.g. PL, DE or CH.">
+            <Input type="text" bind:value={country} placeholder="PL" autocomplete="off" />
+          </Field>
+          <Field label={polishBuyer ? 'NIP' : 'Tax ID'} error={taxIdError}>
+            <Input
+              type="text"
+              bind:value={taxId}
+              monospace
+              invalid={!!taxIdError}
+              autocomplete="off"
+            />
+          </Field>
+        </FormGrid>
+        <Field label="VAT number" hint="Required for a business client in another EU country.">
+          <Input
+            type="text"
+            bind:value={vatId}
+            placeholder="DE123456789"
+            monospace
+            autocomplete="off"
+          />
+        </Field>
+        <Field label="Business client" checkbox>
+          <Checkbox bind:checked={isBusiness} />
+        </Field>
+        <FormGrid>
+          <Field
+            label="VAT treatment"
+            hint="Automatic works it out from the country and the entity's VAT status."
+          >
+            <Select
+              bind:value={vatTreatment}
+              options={VAT_TREATMENT_OPTIONS}
+              fullWidth
+              ariaLabel="VAT treatment"
+            />
+          </Field>
+          <Field label="Invoice language">
+            <Select
+              bind:value={invoiceLanguage}
+              options={INVOICE_LANGUAGE_OPTIONS}
+              fullWidth
+              ariaLabel="Invoice language"
+            />
+          </Field>
+        </FormGrid>
+      </FormStack>
+    {/if}
 
     <Field label="A/R account" hint="Blank falls back to the business default.">
       <Input type="text" bind:value={arAccount} placeholder="Assets:Accounts-Receivable" />

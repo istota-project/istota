@@ -40,6 +40,7 @@ from istota.lib import sqlite_util
 from istota.lib.timestamps import iso_now
 from istota.money.core import categories as category_model
 from istota.money.core import rules as rule_engine
+from istota.money.core import vat
 from istota.money.core.importers.base import read_currency
 from istota.money.core.models import (
     ClientConfig,
@@ -365,6 +366,21 @@ def init_db(db_path: Path | str) -> None:
             "payment_detection_ledger": "TEXT NOT NULL DEFAULT ''",
             "payment_detection_income_account": "TEXT NOT NULL DEFAULT ''",
         })
+        sqlite_util.add_columns(conn, "invoicing_companies", {
+            name: "TEXT NOT NULL DEFAULT ''" for name in vat.ENTITY_TAX_FIELDS
+        })
+        sqlite_util.add_columns(conn, "invoicing_clients", {
+            "country": "TEXT NOT NULL DEFAULT ''",
+            "tax_id": "TEXT NOT NULL DEFAULT ''",
+            "vat_id": "TEXT NOT NULL DEFAULT ''",
+            "is_business": "INTEGER NOT NULL DEFAULT 1",
+            "currency": "TEXT NOT NULL DEFAULT ''",
+            "vat_treatment": "TEXT NOT NULL DEFAULT ''",
+            "invoice_language": "TEXT NOT NULL DEFAULT 'en'",
+        })
+        sqlite_util.add_columns(conn, "invoicing_services", {
+            name: "TEXT NOT NULL DEFAULT ''" for name in vat.SERVICE_TAX_FIELDS
+        })
         sqlite_util.add_columns(conn, "ledger_routes", {
             "archived_at": "TEXT",
             "books_from": "TEXT",
@@ -550,6 +566,7 @@ def invoicing_config_from_toml_dict(data: dict) -> InvoicingConfig:
             ledger_posting=invoicing_block.get("ledger_posting", True),
             bundles=list(invoicing_block.get("bundles", []) or []),
             separate=list(invoicing_block.get("separate", []) or []),
+            **vat.fields_from_dict(vat.CLIENT_TAX_FIELDS, raw),
         )
 
     services: dict[str, ServiceConfig] = {}
@@ -560,6 +577,7 @@ def invoicing_config_from_toml_dict(data: dict) -> InvoicingConfig:
             rate=float(svc.get("rate", 0)),
             type=svc.get("type", "hours"),
             income_account=svc.get("income_account", ""),
+            **vat.fields_from_dict(vat.SERVICE_TAX_FIELDS, svc),
         )
 
     return InvoicingConfig(
@@ -597,7 +615,15 @@ def _company_from_dict(key: str, raw: dict) -> CompanyConfig:
         payment_detection_enabled=raw.get("payment_detection_enabled", False),
         payment_detection_ledger=raw.get("payment_detection_ledger", ""),
         payment_detection_income_account=raw.get("payment_detection_income_account", ""),
+        **vat.fields_from_dict(vat.ENTITY_TAX_FIELDS, raw),
     )
+
+
+def _tax_fields_to_dict(obj, defaults: dict) -> dict:
+    return {
+        name: getattr(obj, name) for name, default in defaults.items()
+        if getattr(obj, name) != default
+    }
 
 
 def invoicing_to_toml_dict(cfg: InvoicingConfig) -> dict:
@@ -654,6 +680,7 @@ def _company_to_dict(c: CompanyConfig) -> dict:
         v = getattr(c, attr)
         if v:
             out[attr] = v
+    out.update(_tax_fields_to_dict(c, vat.ENTITY_TAX_FIELDS))
     return out
 
 
@@ -665,6 +692,7 @@ def _client_to_dict(c: ClientConfig) -> dict:
             out[attr] = v
     if c.terms not in ("", 30, None):
         out["terms"] = c.terms
+    out.update(_tax_fields_to_dict(c, vat.CLIENT_TAX_FIELDS))
 
     inv: dict[str, Any] = {}
     if c.schedule and c.schedule != "on-demand":
@@ -697,6 +725,7 @@ def _service_to_dict(s: ServiceConfig) -> dict:
         out["type"] = s.type
     if s.income_account:
         out["income_account"] = s.income_account
+    out.update(_tax_fields_to_dict(s, vat.SERVICE_TAX_FIELDS))
     return out
 
 
@@ -723,6 +752,7 @@ def load_invoicing(db_path: Path | str) -> InvoicingConfig:
                 payment_detection_enabled=bool(row["payment_detection_enabled"]),
                 payment_detection_ledger=row["payment_detection_ledger"],
                 payment_detection_income_account=row["payment_detection_income_account"],
+                **_tax_fields_from_row(row, vat.ENTITY_TAX_FIELDS),
             )
 
         clients: dict[str, ClientConfig] = {}
@@ -754,6 +784,7 @@ def load_invoicing(db_path: Path | str) -> InvoicingConfig:
                 ledger_posting=bool(row["ledger_posting"]),
                 bundles=json.loads(row["bundles_json"] or "[]"),
                 separate=json.loads(row["separate_json"] or "[]"),
+                **_tax_fields_from_row(row, vat.CLIENT_TAX_FIELDS),
             )
 
         services: dict[str, ServiceConfig] = {}
@@ -766,6 +797,7 @@ def load_invoicing(db_path: Path | str) -> InvoicingConfig:
                 rate=float(row["rate"] or 0),
                 type=row["type"] or "hours",
                 income_account=row["income_account"] or "",
+                **_tax_fields_from_row(row, vat.SERVICE_TAX_FIELDS),
             )
 
     default_entity = scalars.get("default_entity") or ""
@@ -798,6 +830,14 @@ def load_invoicing(db_path: Path | str) -> InvoicingConfig:
     )
 
 
+def _tax_fields_from_row(row, defaults: dict) -> dict:
+    out = {}
+    for name, default in defaults.items():
+        value = row[name]
+        out[name] = bool(value) if isinstance(default, bool) else (value or default)
+    return out
+
+
 def save_invoicing(
     db_path: Path | str,
     cfg: InvoicingConfig,
@@ -812,6 +852,7 @@ def save_invoicing(
     Scalar settings are always upserted.
     """
     _sanitize_collections(cfg)
+    _check_tax_collections(cfg)
     init_db(db_path)
     with _connect(db_path) as conn:
         for key in _INVOICING_SCALAR_KEYS:
@@ -908,86 +949,83 @@ def _invoicing_scalar(cfg: InvoicingConfig, key: str) -> Any:
     return None
 
 
+def _upsert_row(conn: sqlite3.Connection, table: str, values: dict) -> None:
+    """Insert a collection row, or update every column of the one with its key."""
+    columns = list(values)
+    updates = ", ".join(f"{name} = excluded.{name}" for name in columns if name != "key")
+    conn.execute(
+        f"INSERT INTO {table}({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)}) "
+        f"ON CONFLICT(key) DO UPDATE SET {updates}",
+        tuple(values.values()),
+    )
+
+
+def _tax_columns(obj, defaults: dict) -> dict:
+    return {
+        name: (1 if getattr(obj, name) else 0) if isinstance(default, bool) else getattr(obj, name)
+        for name, default in defaults.items()
+    }
+
+
 def _upsert_company_row(conn: sqlite3.Connection, key: str, c: CompanyConfig) -> None:
     _validate_company_fields({
         "payment_detection_enabled": c.payment_detection_enabled,
         "payment_detection_ledger": c.payment_detection_ledger,
         "payment_detection_income_account": c.payment_detection_income_account,
     })
-    conn.execute(
-        """
-        INSERT INTO invoicing_companies(
-            key, name, address, email, payment_instructions, logo,
-            ar_account, bank_account, currency, payment_detection_enabled,
-            payment_detection_ledger, payment_detection_income_account
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET
-            name = excluded.name,
-            address = excluded.address,
-            email = excluded.email,
-            payment_instructions = excluded.payment_instructions,
-            logo = excluded.logo,
-            ar_account = excluded.ar_account,
-            bank_account = excluded.bank_account,
-            currency = excluded.currency,
-            payment_detection_enabled = excluded.payment_detection_enabled,
-            payment_detection_ledger = excluded.payment_detection_ledger,
-            payment_detection_income_account = excluded.payment_detection_income_account
-        """,
-        (key, c.name, c.address, c.email, c.payment_instructions, c.logo,
-         c.ar_account, c.bank_account, c.currency, c.payment_detection_enabled,
-         c.payment_detection_ledger, c.payment_detection_income_account),
-    )
+    _upsert_row(conn, "invoicing_companies", {
+        "key": key, "name": c.name, "address": c.address, "email": c.email,
+        "payment_instructions": c.payment_instructions, "logo": c.logo,
+        "ar_account": c.ar_account, "bank_account": c.bank_account, "currency": c.currency,
+        "payment_detection_enabled": c.payment_detection_enabled,
+        "payment_detection_ledger": c.payment_detection_ledger,
+        "payment_detection_income_account": c.payment_detection_income_account,
+        **_tax_columns(c, vat.ENTITY_TAX_FIELDS),
+    })
 
 
 def _upsert_client_row(conn: sqlite3.Connection, key: str, c: ClientConfig) -> None:
-    conn.execute(
-        """
-        INSERT INTO invoicing_clients(
-            key, name, address, email, terms, ar_account, entity,
-            schedule, schedule_day, reminder_days, notifications,
-            days_until_overdue, ledger_posting, bundles_json, separate_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET
-            name = excluded.name,
-            address = excluded.address,
-            email = excluded.email,
-            terms = excluded.terms,
-            ar_account = excluded.ar_account,
-            entity = excluded.entity,
-            schedule = excluded.schedule,
-            schedule_day = excluded.schedule_day,
-            reminder_days = excluded.reminder_days,
-            notifications = excluded.notifications,
-            days_until_overdue = excluded.days_until_overdue,
-            ledger_posting = excluded.ledger_posting,
-            bundles_json = excluded.bundles_json,
-            separate_json = excluded.separate_json
-        """,
-        (
-            key, c.name, c.address, c.email, str(c.terms),
-            c.ar_account, c.entity,
-            c.schedule, c.schedule_day, c.reminder_days, c.notifications,
-            c.days_until_overdue, 1 if c.ledger_posting else 0,
-            json.dumps(c.bundles), json.dumps(c.separate),
-        ),
-    )
+    _upsert_row(conn, "invoicing_clients", {
+        "key": key, "name": c.name, "address": c.address, "email": c.email,
+        "terms": str(c.terms), "ar_account": c.ar_account, "entity": c.entity,
+        "schedule": c.schedule, "schedule_day": c.schedule_day,
+        "reminder_days": c.reminder_days, "notifications": c.notifications,
+        "days_until_overdue": c.days_until_overdue,
+        "ledger_posting": 1 if c.ledger_posting else 0,
+        "bundles_json": json.dumps(c.bundles), "separate_json": json.dumps(c.separate),
+        **_tax_columns(c, vat.CLIENT_TAX_FIELDS),
+    })
 
 
 def _upsert_service_row(conn: sqlite3.Connection, key: str, s: ServiceConfig) -> None:
-    conn.execute(
-        """
-        INSERT INTO invoicing_services(
-            key, display_name, rate, type, income_account
-        ) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET
-            display_name = excluded.display_name,
-            rate = excluded.rate,
-            type = excluded.type,
-            income_account = excluded.income_account
-        """,
-        (key, s.display_name, s.rate, s.type, s.income_account),
+    _upsert_row(conn, "invoicing_services", {
+        "key": key, "display_name": s.display_name, "rate": s.rate, "type": s.type,
+        "income_account": s.income_account,
+        **_tax_columns(s, vat.SERVICE_TAX_FIELDS),
+    })
+
+
+def _check_tax_collections(cfg: InvoicingConfig) -> None:
+    """Hold a whole-config write's tax fields to the per-record rules, normalized.
+
+    Unlike ``_sanitize_collections`` this raises: these fields arrived with
+    the rules, so no stored value predates them, and a wrong NIP or VAT
+    number coerced to something else would print on a legal invoice.
+    """
+    groups = (
+        (cfg.companies, vat.ENTITY_TAX_FIELDS, _check_entity_tax),
+        (cfg.clients, vat.CLIENT_TAX_FIELDS, _check_client_tax),
+        (cfg.services, vat.SERVICE_TAX_FIELDS, _check_service_tax),
     )
+    for records, defaults, check in groups:
+        for key, record in records.items():
+            fields = {name: getattr(record, name) for name in defaults}
+            try:
+                checked = check(fields)
+            except ValueError as exc:
+                raise ValueError(f"{key}: {exc}") from None
+            for name, value in checked.items():
+                setattr(record, name, value)
 
 
 # Validation -------------------------------------------------------------------
@@ -1047,13 +1085,17 @@ _COMPANY_FIELDS = frozenset({
     "name", "address", "email", "payment_instructions", "logo",
     "ar_account", "bank_account", "currency", "payment_detection_enabled",
     "payment_detection_ledger", "payment_detection_income_account",
+    *vat.ENTITY_TAX_FIELDS,
 })
 _CLIENT_FIELDS = frozenset({
     "name", "address", "email", "terms", "ar_account", "entity",
     "schedule", "schedule_day", "reminder_days", "notifications",
     "days_until_overdue", "ledger_posting", "bundles", "separate",
+    *vat.CLIENT_TAX_FIELDS,
 })
-_SERVICE_FIELDS = frozenset({"display_name", "rate", "type", "income_account"})
+_SERVICE_FIELDS = frozenset({
+    "display_name", "rate", "type", "income_account", *vat.SERVICE_TAX_FIELDS,
+})
 
 SERVICE_TYPES = ("hours", "days", "flat", "other")
 CLIENT_SCHEDULES = ("on-demand", "monthly")
@@ -1198,7 +1240,172 @@ def check_invoicing_scalars(fields: dict) -> None:
             )
 
 
-def _validate_company_fields(fields: dict, skip: frozenset[str] = frozenset()) -> None:
+# Tax fields (spec money-currencies-and-eu-invoice-content, section 4). Each
+# checker returns the fields normalized (upper-case codes, a NIP without its
+# dashes). A NIP is checked against the record's effective jurisdiction or
+# country, so ``current`` carries the stored values a partial update keeps.
+
+
+def _tax_value(fields: dict, name: str, skip: frozenset[str]) -> str | None:
+    """The submitted text of ``name``, stripped, or None when absent or unchanged."""
+    if name not in fields or name in skip or fields[name] is None:
+        return None
+    value = fields[name]
+    if not isinstance(value, str):
+        raise ValueError(f"invalid {name}: {value!r} — expected text")
+    return value.strip()
+
+
+def _check_choice(name: str, value: str, allowed: tuple[str, ...], expected: str) -> None:
+    if value not in allowed:
+        raise ValueError(f"invalid {name}: {value!r} — expected {expected}")
+
+
+def _check_vat_id(out: dict, skip: frozenset[str]) -> None:
+    value = _tax_value(out, "vat_id", skip)
+    if value is None:
+        return
+    value = value.replace(" ", "").upper()
+    if value and not vat.valid_vat_id(value):
+        raise ValueError(
+            f"invalid vat_id: {out['vat_id']!r} — expected a VAT number like "
+            "PL5260000005 or DE123456789",
+        )
+    out["vat_id"] = value
+
+
+def _check_nip(
+    out: dict, skip: frozenset[str], current: dict | None, gate: str, polish: bool,
+) -> None:
+    """A Polish record's ``tax_id`` is a NIP, checked when it or ``gate`` changes."""
+    changed = ("tax_id" in out and "tax_id" not in skip) or (gate in out and gate not in skip)
+    if not changed or not polish:
+        return
+    raw = {**(current or {}), **out}.get("tax_id") or ""
+    if not isinstance(raw, str):
+        raise ValueError(f"invalid tax_id: {raw!r} — expected text")
+    if not raw.strip():
+        return
+    nip = vat.normalize_nip(raw.strip())
+    if not vat.valid_nip(nip):
+        raise ValueError(
+            f"invalid tax_id: {raw!r} — expected a 10-digit NIP with a valid check digit",
+        )
+    if "tax_id" in out:
+        out["tax_id"] = nip
+
+
+def _check_entity_tax(
+    fields: dict, skip: frozenset[str] = frozenset(), current: dict | None = None,
+) -> dict:
+    out = dict(fields)
+    for name in ("tax_id", "exemption_basis", "number_pattern", "bank_iban", "bank_swift"):
+        value = _tax_value(out, name, skip)
+        if value is not None:
+            out[name] = value
+    jurisdiction = _tax_value(out, "jurisdiction", skip)
+    if jurisdiction is not None:
+        jurisdiction = jurisdiction.upper()
+        _check_choice("jurisdiction", jurisdiction, vat.JURISDICTIONS,
+                      "PL or nothing (PL is the only one implemented)")
+        out["jurisdiction"] = jurisdiction
+    status = _tax_value(out, "vat_status", skip)
+    if status is not None:
+        _check_choice("vat_status", status, vat.VAT_STATUSES, "registered or exempt_subjective")
+        out["vat_status"] = status
+    _check_vat_id(out, skip)
+    start = _tax_value(out, "business_start", skip)
+    if start is not None:
+        if start and not _is_iso_date(start):
+            raise ValueError(f"invalid business_start: {start!r} — expected YYYY-MM-DD")
+        out["business_start"] = start
+    polish = {**(current or {}), **out}.get("jurisdiction") == "PL"
+    _check_nip(out, skip, current, "jurisdiction", polish)
+    return out
+
+
+def _is_iso_date(value: str) -> bool:
+    if len(value) != 10:
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _check_client_tax(
+    fields: dict, skip: frozenset[str] = frozenset(), current: dict | None = None,
+) -> dict:
+    out = dict(fields)
+    value = _tax_value(out, "tax_id", skip)
+    if value is not None:
+        out["tax_id"] = value
+    country = _tax_value(out, "country", skip)
+    if country is not None:
+        country = country.upper()
+        if country and not vat.valid_country(country):
+            raise ValueError(
+                f"invalid country: {out['country']!r} — expected a two-letter country "
+                "code like PL",
+            )
+        out["country"] = country
+    _check_vat_id(out, skip)
+    business = out.get("is_business")
+    if business is not None and "is_business" not in skip and not isinstance(business, bool):
+        raise ValueError(f"invalid is_business: {business!r} — expected true or false")
+    currency = _tax_value(out, "currency", skip)
+    if currency is not None:
+        code = read_currency(currency)
+        if code is None:
+            raise ValueError(f"invalid currency: {currency!r} — Not an ISO 4217 currency code")
+        out["currency"] = code
+    treatment = _tax_value(out, "vat_treatment", skip)
+    if treatment is not None:
+        _check_choice("vat_treatment", treatment, ("", *vat.RATE_CODES),
+                      f"nothing (automatic) or one of {', '.join(vat.RATE_CODES)}")
+        out["vat_treatment"] = treatment
+    language = _tax_value(out, "invoice_language", skip)
+    if language is not None:
+        _check_choice("invoice_language", language, vat.INVOICE_LANGUAGES,
+                      f"one of {', '.join(vat.INVOICE_LANGUAGES)}")
+        out["invoice_language"] = language
+    polish = {**(current or {}), **out}.get("country") == "PL"
+    _check_nip(out, skip, current, "country", polish)
+    return out
+
+
+def _check_service_tax(fields: dict, skip: frozenset[str] = frozenset()) -> dict:
+    out = dict(fields)
+    rate = _tax_value(out, "vat_rate", skip)
+    if rate is not None:
+        _check_choice("vat_rate", rate, ("", *vat.SERVICE_VAT_RATES),
+                      f"one of {', '.join(vat.SERVICE_VAT_RATES)}")
+        out["vat_rate"] = rate
+    unit = _tax_value(out, "unit", skip)
+    if unit is not None:
+        if len(unit) > vat.UNIT_MAX_CHARS:
+            raise ValueError(
+                f"invalid unit: {unit!r} — expected at most {vat.UNIT_MAX_CHARS} characters",
+            )
+        out["unit"] = unit
+    pkwiu = _tax_value(out, "pkwiu", skip)
+    if pkwiu is not None:
+        if pkwiu and not vat.valid_pkwiu(pkwiu):
+            raise ValueError(f"invalid pkwiu: {pkwiu!r} — expected a PKWiU code like 62.02.30.0")
+        out["pkwiu"] = pkwiu
+    ryczalt = _tax_value(out, "ryczalt_rate", skip)
+    if ryczalt is not None:
+        _check_choice("ryczalt_rate", ryczalt, ("", *vat.RYCZALT_RATES),
+                      f"one of {', '.join(vat.RYCZALT_RATES)}")
+        out["ryczalt_rate"] = ryczalt
+    return out
+
+
+def _validate_company_fields(
+    fields: dict, skip: frozenset[str] = frozenset(), current: dict | None = None,
+) -> dict:
+    """Validate an entity's fields; returns them with the tax fields normalized."""
     _reject_unknown("company", fields, _COMPANY_FIELDS)
     if "payment_detection_enabled" in fields and not isinstance(fields["payment_detection_enabled"], bool):
         raise ValueError("invalid payment_detection_enabled — expected a boolean")
@@ -1208,9 +1415,13 @@ def _validate_company_fields(fields: dict, skip: frozenset[str] = frozenset()) -
     _check_accounts(fields, skip)
     _check_currency(fields, skip)
     _check_logo(fields, skip)
+    return _check_entity_tax(fields, skip, current)
 
 
-def _validate_client_fields(fields: dict, skip: frozenset[str] = frozenset()) -> None:
+def _validate_client_fields(
+    fields: dict, skip: frozenset[str] = frozenset(), current: dict | None = None,
+) -> dict:
+    """Validate a client's fields; returns them with the tax fields normalized."""
     _reject_unknown("client", fields, _CLIENT_FIELDS)
     _check_accounts(fields, skip)
 
@@ -1248,6 +1459,7 @@ def _validate_client_fields(fields: dict, skip: frozenset[str] = frozenset()) ->
                     raise ValueError(f"invalid terms: {terms!r} — expected at least 0")
         else:
             raise ValueError(f"invalid terms: {terms!r}")
+    return _check_client_tax(fields, skip, current)
 
 
 def _validate_service_fields(fields: dict, skip: frozenset[str] = frozenset()) -> dict:
@@ -1273,7 +1485,7 @@ def _validate_service_fields(fields: dict, skip: frozenset[str] = frozenset()) -
         if not math.isfinite(rate) or rate < 0:
             raise ValueError(f"invalid rate: {raw!r} — expected a finite amount >= 0")
         fields = {**fields, "rate": rate}
-    return fields
+    return _check_service_tax(fields, skip)
 
 
 # Granular ops -----------------------------------------------------------------
@@ -1323,12 +1535,15 @@ def upsert_company(
             "logo": "", "ar_account": "", "bank_account": "", "currency": "",
             "payment_detection_enabled": False, "payment_detection_ledger": "",
             "payment_detection_income_account": "",
+            **vat.ENTITY_TAX_FIELDS,
         }
         if existing is not None:
             for col in merged:
                 merged[col] = existing[col] or ""
             merged["payment_detection_enabled"] = bool(existing["payment_detection_enabled"])
-        _validate_company_fields(fields, unchanged_fields(fields, merged if existing else None))
+        fields = _validate_company_fields(
+            fields, unchanged_fields(fields, merged if existing else None), merged,
+        )
         merged.update({k: v for k, v in fields.items() if v is not None})
         comp = CompanyConfig(
             key=key,
@@ -1343,6 +1558,7 @@ def upsert_company(
             payment_detection_enabled=merged["payment_detection_enabled"],
             payment_detection_ledger=merged["payment_detection_ledger"],
             payment_detection_income_account=merged["payment_detection_income_account"],
+            **{name: merged[name] for name in vat.ENTITY_TAX_FIELDS},
         )
         _upsert_company_row(conn, key, comp)
         if existing is None:
@@ -1374,6 +1590,7 @@ def upsert_client(
         "notifications": "", "days_until_overdue": 0,
         "ledger_posting": True,
         "bundles": [], "separate": [],
+        **vat.CLIENT_TAX_FIELDS,
     }
     with _connect(db_path) as conn:
         existing_row = conn.execute(
@@ -1408,9 +1625,10 @@ def upsert_client(
                 "ledger_posting": bool(existing_row["ledger_posting"]),
                 "bundles": json.loads(existing_row["bundles_json"] or "[]"),
                 "separate": json.loads(existing_row["separate_json"] or "[]"),
+                **_tax_fields_from_row(existing_row, vat.CLIENT_TAX_FIELDS),
             })
-        _validate_client_fields(
-            fields, unchanged_fields(fields, defaults if existing_row else None),
+        fields = _validate_client_fields(
+            fields, unchanged_fields(fields, defaults if existing_row else None), defaults,
         )
         merged = dict(defaults)
         for k, v in fields.items():
@@ -1433,6 +1651,7 @@ def upsert_client(
             ledger_posting=bool(merged["ledger_posting"]),
             bundles=list(merged["bundles"]),
             separate=list(merged["separate"]),
+            **{name: merged[name] for name in vat.CLIENT_TAX_FIELDS},
         )
         _upsert_client_row(conn, key, client)
         if existing_row is None:
@@ -1456,6 +1675,7 @@ def upsert_service(
     init_db(db_path)
     defaults: dict[str, Any] = {
         "display_name": key, "rate": 0.0, "type": "hours", "income_account": "",
+        **vat.SERVICE_TAX_FIELDS,
     }
     with _connect(db_path) as conn:
         existing = conn.execute(
@@ -1471,6 +1691,7 @@ def upsert_service(
                 "rate": float(existing["rate"] or 0),
                 "type": existing["type"] or "hours",
                 "income_account": existing["income_account"] or "",
+                **_tax_fields_from_row(existing, vat.SERVICE_TAX_FIELDS),
             })
         fields = _validate_service_fields(
             fields, unchanged_fields(fields, defaults if existing else None),
@@ -1486,6 +1707,7 @@ def upsert_service(
             rate=float(merged["rate"]),
             type=merged["type"],
             income_account=merged["income_account"],
+            **{name: merged[name] for name in vat.SERVICE_TAX_FIELDS},
         )
         _upsert_service_row(conn, key, svc)
         if existing is None:

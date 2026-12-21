@@ -3,6 +3,7 @@ import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/sv
 import EntityForm from './EntityForm.svelte';
 import { updateEntity, getBusinessSettings, type EntityRow } from '$lib/money/api';
 import { selectName } from '$lib/test/select';
+import { ENTITY_TAX } from '$lib/test/moneyTaxFields';
 
 let ledgers: string[];
 let accounts: Record<string, string[]>;
@@ -95,6 +96,7 @@ function row(overrides: Partial<EntityRow> = {}): EntityRow {
     payment_detection_enabled: false,
     payment_detection_ledger: '',
     payment_detection_income_account: '',
+    ...ENTITY_TAX,
     ...overrides,
   };
 }
@@ -117,6 +119,56 @@ describe('EntityForm', () => {
       'main',
       expect.objectContaining({ name: 'Main Holdings LLC' }),
     );
+  });
+
+  it('shows the Polish tax fields only for jurisdiction PL', async () => {
+    mount({ entity: row() });
+    expect(screen.queryByText('Polish tax details')).toBeNull();
+    await pick('Tax jurisdiction', 'Poland');
+    expect(screen.getByText('Polish tax details')).toBeTruthy();
+    expect(screen.getByText('NIP')).toBeTruthy();
+  });
+
+  it('sends the tax identity, bank details and number pattern', async () => {
+    const onSave = vi.fn();
+    mount({
+      entity: row({
+        jurisdiction: 'PL',
+        vat_status: 'exempt_subjective',
+        business_start: '2027-06-01',
+      }),
+      onSave,
+    });
+    await fireEvent.input(screen.getByPlaceholderText('5260000005'), {
+      target: { value: '526-000-00-05' },
+    });
+    await fireEvent.input(screen.getByPlaceholderText('INV-000001'), {
+      target: { value: 'FV/{seq}/{yyyy}' },
+    });
+    expect(screen.getByPlaceholderText('art. 113 ust. 1 ustawy o VAT')).toBeTruthy();
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).toHaveBeenCalledWith(
+      'main',
+      expect.objectContaining({
+        jurisdiction: 'PL',
+        tax_id: '526-000-00-05',
+        vat_status: 'exempt_subjective',
+        business_start: '2027-06-01',
+        number_pattern: 'FV/{seq}/{yyyy}',
+        bank_iban: '',
+      }),
+    );
+  });
+
+  it('refuses a NIP with a wrong check digit', async () => {
+    const onSave = vi.fn();
+    mount({ entity: row({ jurisdiction: 'PL' }), onSave });
+    await fireEvent.input(screen.getByPlaceholderText('5260000005'), {
+      target: { value: '5260000000' },
+    });
+    expect(screen.getByText('The check digit does not match')).toBeTruthy();
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it.each(['/etc/passwd', '../../secrets.png', '~/private.png'])(

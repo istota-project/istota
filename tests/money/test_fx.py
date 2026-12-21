@@ -471,6 +471,77 @@ class TestRunSync:
         assert out["includes"] == [{"ledger": "Household", "added": True}]
 
 
+_PL_INVOICING = (
+    'accounting_path = "."\ninvoice_output = "invoices"\nnext_invoice_number = 1\n'
+    'default_entity = "jdg"\n\n'
+    '[companies.jdg]\nname = "JDG"\njurisdiction = "PL"\ncurrency = "PLN"\n\n'
+    '[companies.llc]\nname = "LLC"\ncurrency = "USD"\n\n'
+    '[clients.alpine]\nname = "Foundation"\ncurrency = "USD"\n\n'
+    '[clients.home]\nname = "Home"\n\n'
+    '[clients.swiss]\nname = "Swiss"\nentity = "llc"\ncurrency = "CHF"\n\n'
+    '[services.dev]\ndisplay_name = "Development"\nrate = 150.0\n'
+)
+
+SINGLE_CURRENCY_LEDGER = 'option "operating_currency" "USD"\n2026-01-01 open Assets:Cash USD\n'
+
+
+class TestPolishEntityCurrencies:
+    def _config(self):
+        import tomllib
+
+        return config_store.invoicing_config_from_toml_dict(tomllib.loads(_PL_INVOICING))
+
+    def test_a_pl_entity_needs_its_clients_and_import_accounts_currencies(self):
+        accounts = [
+            {"currency": "EUR", "enabled": True},
+            {"currency": "GBP", "enabled": False},
+            {"currency": "PLN", "enabled": True},
+            {"currency": "", "enabled": True},
+        ]
+        # alpine bills USD; home falls back to the entity's PLN, which needs no
+        # rate; swiss belongs to the entity with no jurisdiction.
+        assert fx.pl_billing_currencies(self._config(), accounts) == frozenset({"EUR", "USD"})
+
+    def test_no_pl_entity_needs_nothing(self):
+        config = self._config()
+        config.companies["jdg"].jurisdiction = ""
+        assert fx.pl_billing_currencies(config, [{"currency": "EUR", "enabled": True}]) == frozenset()
+        assert fx.pl_billing_currencies(None, []) == frozenset()
+
+    def test_run_sync_fetches_them_from_nbp_with_no_ledger_needing_rates(self, conn, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(SINGLE_CURRENCY_LEDGER)
+        out = fx.run_sync(conn, ledgers=[{"name": "main", "path": ledger}], fx_sources=("NBP",),
+                          import_accounts=[], today=date(2026, 12, 18),
+                          entity_currencies=frozenset({"USD"}), client=_client(_nbp_handler()))
+        assert out["currencies"] == {"NBP": ["USD"]}
+        assert out["stored"] == 7
+        assert out["includes"] == [] and out["price_files"] == []
+        assert fx.INCLUDE_LINE not in ledger.read_text()
+
+    def test_they_join_the_ledgers_own_nbp_currencies(self):
+        sources = fx.currencies_to_fetch(["NBP"], [("USD", frozenset({"PLN"}))],
+                                         entity_currencies=frozenset({"CHF"}))
+        assert sources == {"NBP": ["CHF", "USD"]}
+
+    def test_nothing_is_fetched_from_nbp_unless_the_operator_names_it(self):
+        assert fx.currencies_to_fetch(["ECB"], [], entity_currencies=frozenset({"USD"})) == {}
+
+    def test_fx_sync_reads_them_from_the_invoicing_config(self, tmp_path, monkeypatch):
+        from tests.money.test_cli import _make_context, _seed_invoicing
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(SINGLE_CURRENCY_LEDGER)
+        obj = _make_context(tmp_path, ledgers=[{"name": "default", "path": ledger}])
+        obj.users["default"].fx_sources = ("NBP",)
+        _seed_invoicing(obj.db_path, _PL_INVOICING)
+        db.init_db(obj.db_path)
+        monkeypatch.setattr(fx, "_client", lambda: _client(_nbp_handler()))
+        result = CliRunner().invoke(cli, ["-u", "default", "fx", "sync"], obj=obj)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["currencies"] == {"NBP": ["USD"]}
+
+
 class TestPriceFileIsNotALedger:
     def test_discovery_skips_it(self, tmp_path):
         from istota.money.workspace import _discover_ledgers

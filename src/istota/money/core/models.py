@@ -124,6 +124,17 @@ class CompanyConfig:
     payment_detection_enabled: bool = False
     payment_detection_ledger: str = ""
     payment_detection_income_account: str = ""
+    # Tax identity (core/vat.py). `number_pattern` names the invoice number
+    # series, `business_start` dates the first year's exemption pro rata.
+    jurisdiction: str = ""  # "" or "PL"
+    tax_id: str = ""  # the NIP for PL
+    vat_id: str = ""  # VAT-UE, e.g. PL5260000005
+    vat_status: str = ""  # "registered" | "exempt_subjective"
+    exemption_basis: str = ""  # "" prints vat.DEFAULT_EXEMPTION_BASIS
+    number_pattern: str = ""
+    bank_iban: str = ""
+    bank_swift: str = ""
+    business_start: str = ""  # YYYY-MM-DD
 
 
 @dataclass
@@ -143,6 +154,13 @@ class ClientConfig:
     ledger_posting: bool = True  # post income to ledger on payment
     bundles: list[dict] = field(default_factory=list)
     separate: list[str] = field(default_factory=list)
+    country: str = ""  # ISO 3166 alpha-2
+    tax_id: str = ""
+    vat_id: str = ""
+    is_business: bool = True
+    currency: str = ""  # billed in; "" is the entity's currency
+    vat_treatment: str = ""  # "" is automatic, else a rate code forced on every line
+    invoice_language: str = "en"  # "en" | "pl" | "pl-en"
 
 
 @dataclass
@@ -152,6 +170,10 @@ class ServiceConfig:
     rate: float
     type: str = "hours"  # "hours" | "days" | "flat" | "other"
     income_account: str = ""
+    vat_rate: str = ""  # a registered seller's domestic rate; "" is 23
+    unit: str = ""  # "" follows the type (vat.service_unit)
+    pkwiu: str = ""
+    ryczalt_rate: str = ""
 
 
 @dataclass

@@ -18,6 +18,7 @@ from typing import Any
 from istota.money import config_store, rule_clauses
 from istota.money.core import categories as category_model
 from istota.money.core import rules as rule_engine
+from istota.money.core import vat
 from istota.money.db import COVERAGE_FIELDS
 
 
@@ -447,15 +448,19 @@ _INVOICING_COMPANY_KEYS = {
     "ar_account", "bank_account", "currency",
     "payment_detection_enabled", "payment_detection_ledger",
     "payment_detection_income_account",
+    *vat.ENTITY_TAX_FIELDS,
 }
 _INVOICING_CLIENT_KEYS = {
     "name", "address", "email", "terms", "ar_account", "entity", "invoicing",
+    *vat.CLIENT_TAX_FIELDS,
 }
 _INVOICING_CLIENT_INVOICING_KEYS = {
     "schedule", "day", "ledger_posting", "reminder_days", "notifications",
     "days_until_overdue", "bundles", "separate",
 }
-_INVOICING_SERVICE_KEYS = {"display_name", "rate", "type", "income_account"}
+_INVOICING_SERVICE_KEYS = {
+    "display_name", "rate", "type", "income_account", *vat.SERVICE_TAX_FIELDS,
+}
 
 _TAX_TOP_KEYS = {
     "filing_status", "tax_year", "state",
@@ -698,7 +703,7 @@ def _company_eq(a, b) -> bool:
         "name", "address", "email", "payment_instructions", "logo",
         "ar_account", "bank_account", "currency",
         "payment_detection_enabled", "payment_detection_ledger",
-        "payment_detection_income_account",
+        "payment_detection_income_account", *vat.ENTITY_TAX_FIELDS,
     ))
 
 
@@ -707,12 +712,13 @@ def _client_eq(a, b) -> bool:
         "name", "address", "email", "terms", "ar_account", "entity",
         "schedule", "schedule_day", "reminder_days", "notifications",
         "days_until_overdue", "ledger_posting", "bundles", "separate",
+        *vat.CLIENT_TAX_FIELDS,
     ))
 
 
 def _service_eq(a, b) -> bool:
     return all(getattr(a, k) == getattr(b, k) for k in (
-        "display_name", "rate", "type", "income_account",
+        "display_name", "rate", "type", "income_account", *vat.SERVICE_TAX_FIELDS,
     ))
 
 

@@ -293,7 +293,7 @@ class TestInvoiceCurrency:
             'next_invoice_number = 1\n'
             f'{currency_lines["default"]}\n\n'
             f'[company]\nname = "My Co"\n{currency_lines["entity"]}\n\n'
-            '[clients.acme]\nname = "Acme GmbH"\nterms = 30\n\n'
+            f'[clients.acme]\nname = "Acme GmbH"\nterms = 30\n{currency_lines.get("client", "")}\n\n'
             '[services.dev]\ndisplay_name = "Development"\nrate = 150\ntype = "hours"\n'
         )
         rendered = []
@@ -370,6 +370,51 @@ class TestInvoiceCurrency:
             config_path=config_file,
         )
         assert get_invoice(tmp_path, "INV-000001").currency == "GBP"
+
+    def test_a_client_currency_wins_over_the_entity(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, get_invoice
+
+        config_file, config, rendered = self._setup(
+            tmp_path, monkeypatch,
+            {"default": "", "entity": 'currency = "PLN"', "client": 'currency = "CHF"'},
+        )
+        add_work_entry(tmp_path, "2026-03-10", "acme", "dev", qty=8)
+        generate_invoices_for_period(
+            config=config, config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path,
+        )
+        assert get_invoice(tmp_path, "INV-000001").currency == "CHF"
+        assert "CHF 1,200.00" in rendered[0]
+
+    def test_a_manual_invoice_takes_the_client_currency(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import get_invoice
+
+        config_file, config, _rendered = self._setup(
+            tmp_path, monkeypatch,
+            {"default": 'currency = "GBP"', "entity": "", "client": 'currency = "USD"'},
+        )
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="acme",
+            lines=[{"description": "Retainer", "amount": 1200}],
+            config_path=config_file,
+        )
+        assert get_invoice(tmp_path, "INV-000001").currency == "USD"
+
+    def test_resolve_currency_falls_back_from_the_client(self):
+        from istota.money.core.invoicing import resolve_currency
+
+        config = InvoicingConfig(
+            accounting_path="", invoice_output="", next_invoice_number=1,
+            company=CompanyConfig(name="Co", currency="PLN"), clients={}, services={},
+        )
+        client = ClientConfig(key="acme", name="Acme")
+        assert resolve_currency(config.company, config, client) == "PLN"
+        client.currency = "CHF"
+        assert resolve_currency(config.company, config, client) == "CHF"
+        assert resolve_currency(config.company, config) == "PLN"
 
     def test_the_stored_currency_wins_over_the_entity(self):
         from istota.money.core.invoicing import invoice_currency

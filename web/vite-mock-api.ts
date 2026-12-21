@@ -12964,7 +12964,41 @@ const handlers: MockHandler[] = [
     const today = () => new Date().toISOString().slice(0, 10);
 
     // --- Invoicing config (mutable) ---
-    interface Entity {
+    // The tax fields (spec money-currencies-and-eu-invoice-content, section
+    // 4) with their store defaults, so a created record carries every field.
+    const ENTITY_TAX = {
+      jurisdiction: '',
+      tax_id: '',
+      vat_id: '',
+      vat_status: '',
+      exemption_basis: '',
+      number_pattern: '',
+      bank_iban: '',
+      bank_swift: '',
+      business_start: '',
+    };
+    const CLIENT_TAX = {
+      country: '',
+      tax_id: '',
+      vat_id: '',
+      is_business: true,
+      currency: '',
+      vat_treatment: '',
+      invoice_language: 'en',
+    };
+    const SERVICE_TAX = { vat_rate: '', unit: '', pkwiu: '', ryczalt_rate: '' };
+    function pickTax<T extends Record<string, unknown>>(defaults: T, body: any): T {
+      const out = { ...defaults };
+      for (const name of Object.keys(defaults) as (keyof T)[]) {
+        if (body?.[name] !== undefined) out[name] = body[name];
+      }
+      return out;
+    }
+    type EntityTax = typeof ENTITY_TAX;
+    type ClientTax = typeof CLIENT_TAX;
+    type ServiceTax = typeof SERVICE_TAX;
+
+    interface Entity extends EntityTax {
       key: string;
       name: string;
       address: string;
@@ -12975,14 +13009,14 @@ const handlers: MockHandler[] = [
       bank_account: string;
       currency: string;
     }
-    interface ServiceCfg {
+    interface ServiceCfg extends ServiceTax {
       key: string;
       display_name: string;
       rate: number;
       type: string;
       income_account: string;
     }
-    interface ClientCfg {
+    interface ClientCfg extends ClientTax {
       key: string;
       name: string;
       address: string;
@@ -13011,6 +13045,28 @@ const handlers: MockHandler[] = [
         ar_account: 'Assets:AR:Acme',
         bank_account: 'Assets:Checking',
         currency: 'EUR',
+        ...ENTITY_TAX,
+      },
+      {
+        key: 'jdg',
+        name: 'Jan Kowalski Consulting',
+        address: 'ul. Przykładowa 1, 00-001 Warszawa',
+        email: 'faktury@example.com',
+        payment_instructions: 'Przelew na rachunek bankowy',
+        logo: '',
+        ar_account: 'Assets:PL:Receivable',
+        bank_account: 'Assets:PL:Bank',
+        currency: 'PLN',
+        ...ENTITY_TAX,
+        jurisdiction: 'PL',
+        tax_id: '5260000005',
+        vat_id: 'PL5260000005',
+        vat_status: 'exempt_subjective',
+        exemption_basis: 'art. 113 ust. 1 ustawy o VAT',
+        number_pattern: 'FV/{seq}/{yyyy}',
+        bank_iban: 'PL00123456780000000000000000', // fabricated, check digits 00: private-data-ok
+        bank_swift: 'ABCDPLPW',
+        business_start: '2027-06-01',
       },
     ];
 
@@ -13021,6 +13077,10 @@ const handlers: MockHandler[] = [
         rate: 150,
         type: 'hours',
         income_account: 'Income:Consulting',
+        ...SERVICE_TAX,
+        unit: 'h',
+        pkwiu: '62.02.30.0',
+        ryczalt_rate: '12',
       },
       {
         key: 'design',
@@ -13028,6 +13088,7 @@ const handlers: MockHandler[] = [
         rate: 1200,
         type: 'days',
         income_account: 'Income:Design',
+        ...SERVICE_TAX,
       },
       {
         key: 'retainer',
@@ -13035,6 +13096,7 @@ const handlers: MockHandler[] = [
         rate: 2000,
         type: 'flat',
         income_account: 'Income:Retainer',
+        ...SERVICE_TAX,
       },
       {
         key: 'expenses',
@@ -13042,6 +13104,7 @@ const handlers: MockHandler[] = [
         rate: 0,
         type: 'other',
         income_account: 'Income:Reimbursements',
+        ...SERVICE_TAX,
       },
     ];
 
@@ -13061,6 +13124,7 @@ const handlers: MockHandler[] = [
         ledger_posting: true,
         bundles: [],
         separate: [],
+        ...CLIENT_TAX,
         ...over,
       };
     }
@@ -13093,6 +13157,18 @@ const handlers: MockHandler[] = [
         schedule: 'monthly',
         schedule_day: 15,
         ar_account: 'Assets:AR:Hooli',
+      }),
+      newClient({
+        key: 'alpine',
+        name: 'Alpine Research Foundation',
+        email: 'finance@alpine.example',
+        address: 'Musterstrasse 1, 8000 Zürich',
+        entity: 'jdg',
+        schedule: 'monthly',
+        country: 'CH',
+        tax_id: 'CHE-123.456.789',
+        currency: 'USD',
+        invoice_language: 'pl-en',
       }),
     ];
 
@@ -13643,6 +13719,7 @@ const handlers: MockHandler[] = [
         ar_account: body?.ar_account ?? '',
         bank_account: body?.bank_account ?? '',
         currency: body?.currency ?? '',
+        ...pickTax(ENTITY_TAX, body),
       }),
       // Strict: a client whose entity vanished silently bills under a
       // different legal entity on the next generated PDF. Four ways to depend
@@ -13690,6 +13767,7 @@ const handlers: MockHandler[] = [
         rate: Number(body?.rate ?? 0),
         type: body?.type ?? 'hours',
         income_account: body?.income_account ?? '',
+        ...pickTax(SERVICE_TAX, body),
       }),
       // Strictest: deletion unbills future work *and* re-renders every past
       // invoice containing such an entry short.

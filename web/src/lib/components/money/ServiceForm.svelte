@@ -1,7 +1,21 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { KEY_RE, KEY_HINT, type ServiceRow, type ServiceInput } from '$lib/money/api';
-  import { FormModal, Select, type SelectOption, Field, Input } from '@minot/ui';
+  import {
+    RYCZALT_RATE_OPTIONS,
+    SERVICE_VAT_RATE_OPTIONS,
+    defaultUnit,
+    pkwiuError,
+  } from '$lib/money/vatOptions';
+  import {
+    FormModal,
+    FormGrid,
+    FormStack,
+    Select,
+    type SelectOption,
+    Field,
+    Input,
+  } from '@minot/ui';
 
   /**
    * Create/edit form for a billable service.
@@ -11,14 +25,19 @@
    * everything else multiplies quantity by rate. A value outside the set has
    * no branch and silently bills as hours — so the field is a dropdown here
    * and a rejected value server-side, never a free-text box.
+   *
+   * The Polish tax fields show when any entity has jurisdiction PL (a
+   * service belongs to no entity) and are always sent as they stand.
    */
   interface Props {
     service?: ServiceRow | null;
+    /** Whether any entity bills under Polish law. */
+    polish?: boolean;
     onSave: (key: string, data: ServiceInput) => void | Promise<void>;
     onCancel: () => void;
   }
 
-  let { service = null, onSave, onCancel }: Props = $props();
+  let { service = null, polish = false, onSave, onCancel }: Props = $props();
 
   const isEdit = untrack(() => !!service);
 
@@ -27,6 +46,10 @@
   let type = $state(untrack(() => service?.type || 'hours'));
   let rate = $state(untrack(() => (service?.rate != null ? String(service.rate) : '')));
   let incomeAccount = $state(untrack(() => service?.income_account ?? ''));
+  let vatRate = $state(untrack(() => service?.vat_rate ?? ''));
+  let unit = $state(untrack(() => service?.unit ?? ''));
+  let pkwiu = $state(untrack(() => service?.pkwiu ?? ''));
+  let ryczaltRate = $state(untrack(() => service?.ryczalt_rate ?? ''));
   let open = $state(true);
 
   const KNOWN_TYPES = ['hours', 'days', 'flat', 'other'];
@@ -63,13 +86,20 @@
       ? `"${legacyType}" is not a billing type — it bills as hours. Pick one to fix it.`
       : '',
   );
-  const canSave = $derived(!!displayName.trim() && (isEdit || (!!key && !keyError)) && !rateError);
+  const pkwiuProblem = $derived(polish ? pkwiuError(pkwiu) : '');
+  const canSave = $derived(
+    !!displayName.trim() && (isEdit || (!!key && !keyError)) && !rateError && !pkwiuProblem,
+  );
 
   function handleSave() {
     const data: ServiceInput = {
       display_name: displayName.trim(),
       type,
       income_account: incomeAccount.trim(),
+      vat_rate: vatRate,
+      unit: unit.trim(),
+      pkwiu: pkwiu.trim(),
+      ryczalt_rate: ryczaltRate,
     };
     // Omit rather than zero when the box is blank. An "other" service prices
     // off each work entry so the box isn't shown at all, and a cleared box on
@@ -119,6 +149,47 @@
     <Field label="Income account">
       <Input type="text" bind:value={incomeAccount} placeholder="Income:Consulting" />
     </Field>
+
+    {#if polish}
+      <FormStack legend="Polish tax details" gap={2}>
+        <FormGrid>
+          <Field
+            label="VAT rate"
+            hint="Used only when a VAT-registered entity bills a Polish client."
+          >
+            <Select
+              bind:value={vatRate}
+              options={SERVICE_VAT_RATE_OPTIONS}
+              fullWidth
+              ariaLabel="VAT rate"
+            />
+          </Field>
+          <Field label="Unit" hint="Printed on the invoice line. Blank follows the type.">
+            <Input type="text" bind:value={unit} placeholder={defaultUnit(type)} />
+          </Field>
+        </FormGrid>
+        <FormGrid>
+          <Field label="PKWiU" error={pkwiuProblem}>
+            <Input
+              type="text"
+              bind:value={pkwiu}
+              placeholder="62.02.30.0"
+              monospace
+              invalid={!!pkwiuProblem}
+              autocomplete="off"
+            />
+          </Field>
+          <Field label="Ryczałt rate" hint="The flat-rate tax rate this revenue falls under.">
+            <Select
+              bind:value={ryczaltRate}
+              options={RYCZALT_RATE_OPTIONS}
+              fullWidth
+              ariaLabel="Ryczałt rate"
+            />
+          </Field>
+        </FormGrid>
+      </FormStack>
+    {/if}
   </div>
 </FormModal>
 

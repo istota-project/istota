@@ -745,28 +745,8 @@ async def api_business_settings(user_ctx: UserContext = Depends(get_user_config)
         # empty-state branch could never fire.
         return {"status": "ok", "entities": [], "services": [], "defaults": None}
 
-    entities = [{
-        "key": key,
-        "name": c.name,
-        "address": c.address,
-        "email": c.email,
-        "payment_instructions": c.payment_instructions,
-        "logo": c.logo,
-        "ar_account": c.ar_account,
-        "bank_account": c.bank_account,
-        "currency": c.currency,
-        "payment_detection_enabled": c.payment_detection_enabled,
-        "payment_detection_ledger": c.payment_detection_ledger,
-        "payment_detection_income_account": c.payment_detection_income_account,
-    } for key, c in config.companies.items()]
-
-    services = [{
-        "key": key,
-        "display_name": s.display_name,
-        "rate": s.rate,
-        "type": s.type,
-        "income_account": s.income_account,
-    } for key, s in config.services.items()]
+    entities = [{**_company_to_dict(c), "key": key} for key, c in config.companies.items()]
+    services = [{**_service_to_dict(s), "key": key} for key, s in config.services.items()]
 
     defaults = {
         "currency": config.currency,
@@ -1913,7 +1893,13 @@ async def api_tax_estimate_recalculate(
 # =============================================================================
 
 
+def _tax_fields(obj, defaults: dict) -> dict:
+    return {name: getattr(obj, name) for name in defaults}
+
+
 def _client_to_dict(c) -> dict:
+    from istota.money.core import vat
+
     return {
         "key": c.key, "name": c.name, "address": c.address, "email": c.email,
         "terms": c.terms, "ar_account": c.ar_account, "entity": c.entity,
@@ -1922,10 +1908,13 @@ def _client_to_dict(c) -> dict:
         "days_until_overdue": c.days_until_overdue,
         "ledger_posting": c.ledger_posting,
         "bundles": c.bundles, "separate": c.separate,
+        **_tax_fields(c, vat.CLIENT_TAX_FIELDS),
     }
 
 
 def _company_to_dict(c) -> dict:
+    from istota.money.core import vat
+
     return {
         "key": c.key, "name": c.name, "address": c.address, "email": c.email,
         "payment_instructions": c.payment_instructions, "logo": c.logo,
@@ -1934,13 +1923,17 @@ def _company_to_dict(c) -> dict:
         "payment_detection_enabled": c.payment_detection_enabled,
         "payment_detection_ledger": c.payment_detection_ledger,
         "payment_detection_income_account": c.payment_detection_income_account,
+        **_tax_fields(c, vat.ENTITY_TAX_FIELDS),
     }
 
 
 def _service_to_dict(s) -> dict:
+    from istota.money.core import vat
+
     return {
         "key": s.key, "display_name": s.display_name, "rate": s.rate,
         "type": s.type, "income_account": s.income_account,
+        **_tax_fields(s, vat.SERVICE_TAX_FIELDS),
     }
 
 
@@ -1957,14 +1950,19 @@ def _service_to_dict(s) -> dict:
 # check them uniformly. Mirrors `config_store`'s allowed sets.
 _CLIENT_TEXT_FIELDS = (
     "name", "address", "email", "ar_account", "entity", "schedule", "notifications",
+    "country", "tax_id", "vat_id", "currency", "vat_treatment", "invoice_language",
 )
 _CLIENT_INT_FIELDS = ("schedule_day", "reminder_days", "days_until_overdue")
 _ENTITY_TEXT_FIELDS = (
     "name", "address", "email", "payment_instructions", "logo",
     "ar_account", "bank_account", "currency",
     "payment_detection_ledger", "payment_detection_income_account",
+    "jurisdiction", "tax_id", "vat_id", "vat_status", "exemption_basis",
+    "number_pattern", "bank_iban", "bank_swift", "business_start",
 )
-_SERVICE_TEXT_FIELDS = ("display_name", "type", "income_account")
+_SERVICE_TEXT_FIELDS = (
+    "display_name", "type", "income_account", "vat_rate", "unit", "pkwiu", "ryczalt_rate",
+)
 
 
 def _coerce_text_fields(body: dict, names: tuple[str, ...]) -> tuple[dict, str | None]:
@@ -2006,7 +2004,7 @@ def _coerce_client_fields(body: dict) -> tuple[dict, str | None]:
     """
     allowed = (
         set(_CLIENT_TEXT_FIELDS) | set(_CLIENT_INT_FIELDS)
-        | {"terms", "ledger_posting", "bundles", "separate"}
+        | {"terms", "ledger_posting", "is_business", "bundles", "separate"}
     )
     unknown = set(body) - allowed
     if unknown:
@@ -2029,10 +2027,11 @@ def _coerce_client_fields(body: dict) -> tuple[dict, str | None]:
             return {}, "invalid terms — control characters are not allowed"
         fields["terms"] = terms
 
-    if "ledger_posting" in body:
-        if not isinstance(body["ledger_posting"], bool):
-            return {}, "invalid ledger_posting — expected true or false"
-        fields["ledger_posting"] = body["ledger_posting"]
+    for name in ("ledger_posting", "is_business"):
+        if name in body:
+            if not isinstance(body[name], bool):
+                return {}, f"invalid {name} — expected true or false"
+            fields[name] = body[name]
 
     if "separate" in body:
         value = body["separate"]

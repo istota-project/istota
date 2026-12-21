@@ -2858,3 +2858,87 @@ class TestMonarchSwitchRoutes:
             assert blocked.post(SWITCH, json={}).status_code == 403
         assert blocked.get(INTAKE).status_code == 200
         assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"
+
+
+# =============================================================================
+# Tax identity and VAT fields (money-currencies-and-eu-invoice-content, Stage 6)
+# =============================================================================
+
+
+PL_ENTITY = {
+    "jurisdiction": "PL", "tax_id": "5260000005", "vat_id": "PL5260000005",
+    "vat_status": "exempt_subjective", "exemption_basis": "art. 113 ust. 1 ustawy o VAT",
+    "number_pattern": "FV/{seq}/{yyyy}", "bank_iban": "PL00123456780000000000000000",  # fabricated: private-data-ok
+    "bank_swift": "ABCDPLPW", "business_start": "2027-06-01",
+}
+PL_CLIENT = {
+    "country": "CH", "tax_id": "CHE-123.456.789", "vat_id": "", "is_business": True,
+    "currency": "USD", "vat_treatment": "", "invoice_language": "pl-en",
+}
+PL_SERVICE = {"vat_rate": "23", "unit": "h", "pkwiu": "62.02.30.0", "ryczalt_rate": "12"}
+
+
+class TestTaxIdentityRoutes:
+    def test_every_field_round_trips_through_the_routes(self, client):
+        resp = client.post(f"{API}/config/companies", json={"key": "jdg", "name": "JDG", **PL_ENTITY})
+        assert resp.status_code == 200, resp.text
+        resp = client.post(f"{API}/config/clients", json={"key": "alpine", "name": "S", **PL_CLIENT})
+        assert resp.status_code == 200, resp.text
+        resp = client.post(f"{API}/config/services",
+                           json={"key": "consulting", "display_name": "C", "rate": 125, **PL_SERVICE})
+        assert resp.status_code == 200, resp.text
+
+        for entity in (
+            client.get(f"{API}/config/companies").json()["companies"][0],
+            client.get(f"{API}/business-settings").json()["entities"][0],
+        ):
+            assert {k: entity[k] for k in PL_ENTITY} == PL_ENTITY
+        alpine = client.get(f"{API}/config/clients").json()["clients"][0]
+        assert {k: alpine[k] for k in PL_CLIENT} == PL_CLIENT
+        for svc in (
+            client.get(f"{API}/config/services").json()["services"][0],
+            client.get(f"{API}/business-settings").json()["services"][0],
+        ):
+            assert {k: svc[k] for k in PL_SERVICE} == PL_SERVICE
+
+    def test_a_put_changes_one_field_and_clears_with_empty(self, client):
+        client.post(f"{API}/config/companies", json={"key": "jdg", "name": "JDG", **PL_ENTITY})
+        resp = client.put(f"{API}/config/companies/jdg", json={"bank_swift": ""})
+        assert resp.json()["company"]["bank_swift"] == ""
+        assert resp.json()["company"]["tax_id"] == "5260000005"
+        client.post(f"{API}/config/clients", json={"key": "alpine", "name": "S", **PL_CLIENT})
+        resp = client.put(f"{API}/config/clients/alpine", json={"is_business": False})
+        assert resp.json()["client"]["is_business"] is False
+
+    @pytest.mark.parametrize("path,body,where", [
+        ("companies/jdg", {"tax_id": "5260000000", "jurisdiction": "PL"}, "tax_id"),
+        ("companies/jdg", {"jurisdiction": "DE"}, "jurisdiction"),
+        ("clients/alpine", {"is_business": "yes"}, "is_business"),
+        ("clients/alpine", {"invoice_language": "fr"}, "invoice_language"),
+        ("services/consulting", {"pkwiu": "62-02"}, "pkwiu"),
+        ("services/consulting", {"ryczalt_rate": 12}, "ryczalt_rate"),
+    ])
+    def test_refusals_answer_400_naming_the_field(self, client, path, body, where):
+        resp = client.put(f"{API}/config/{path}", json=body)
+        assert resp.status_code == 400, resp.text
+        assert where in resp.json()["error"]
+
+    def test_the_toml_export_and_import_carry_the_fields(self, ctx, client):
+        client.post(f"{API}/config/companies", json={"key": "jdg", "name": "JDG", **PL_ENTITY})
+        client.post(f"{API}/config/clients", json={"key": "alpine", "name": "S", **PL_CLIENT})
+        text = client.get(f"{API}/config/export?section=invoicing").text
+        assert 'tax_id = "5260000005"' in text
+        assert 'invoice_language = "pl-en"' in text
+        config_store.delete_company(ctx.db_path, "jdg")
+        config_store.delete_client(ctx.db_path, "alpine")
+        resp = client.post(f"{API}/config/import?section=invoicing", json={"text": text})
+        assert resp.status_code == 200, resp.text
+        cfg = config_store.load_invoicing(ctx.db_path)
+        assert cfg.companies["jdg"].number_pattern == "FV/{seq}/{yyyy}"
+        assert cfg.clients["alpine"].currency == "USD"
+
+    def test_an_import_with_an_invalid_nip_is_refused(self, ctx, client):
+        text = '[companies.jdg]\nname = "JDG"\njurisdiction = "PL"\ntax_id = "5260000000"\n'
+        resp = client.post(f"{API}/config/import?section=invoicing", json={"text": text})
+        assert resp.status_code == 400, resp.text
+        assert "jdg" not in config_store.load_invoicing(ctx.db_path).companies

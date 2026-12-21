@@ -3,6 +3,7 @@ import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/sv
 import WorkEntryForm from './WorkEntryForm.svelte';
 import { pressEnter } from '$lib/test/implicitSubmit';
 import type { WorkEntryRow, ClientRow, ServiceRow } from '$lib/money/api';
+import { SERVICE_TAX } from '$lib/test/moneyTaxFields';
 
 afterEach(cleanup);
 
@@ -11,7 +12,7 @@ const SERVICES: ServiceRow[] = [
   { key: 'design', display_name: 'Design', rate: 1200, type: 'days', income_account: '' },
   { key: 'retainer', display_name: 'Retainer', rate: 2000, type: 'flat', income_account: '' },
   { key: 'expenses', display_name: 'Expenses', rate: 0, type: 'other', income_account: '' },
-];
+].map((service) => ({ ...SERVICE_TAX, ...service }));
 
 const CLIENTS: ClientRow[] = [
   {

@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 
 from istota.lib.file_lock import exclusive_lock
 
+from . import vat
 from .ids import new_txn_id
 from .transactions import quote_string
 from .models import (
@@ -86,6 +87,7 @@ def parse_invoicing_config(config_path: Path) -> InvoicingConfig:
             ledger_posting=invoicing_data.get("ledger_posting", True),
             bundles=invoicing_data.get("bundles", []),
             separate=invoicing_data.get("separate", []),
+            **vat.fields_from_dict(vat.CLIENT_TAX_FIELDS, client_data),
         )
 
     # Parse services
@@ -97,6 +99,7 @@ def parse_invoicing_config(config_path: Path) -> InvoicingConfig:
             rate=float(svc_data.get("rate", 0)),
             type=svc_data.get("type", "hours"),
             income_account=svc_data.get("income_account", ""),
+            **vat.fields_from_dict(vat.SERVICE_TAX_FIELDS, svc_data),
         )
 
     return InvoicingConfig(
@@ -130,6 +133,7 @@ def _parse_company_data(key: str, company_data: dict) -> CompanyConfig:
         payment_detection_enabled=company_data.get("payment_detection_enabled", False),
         payment_detection_ledger=company_data.get("payment_detection_ledger", ""),
         payment_detection_income_account=company_data.get("payment_detection_income_account", ""),
+        **vat.fields_from_dict(vat.ENTITY_TAX_FIELDS, company_data),
     )
 
 
@@ -305,7 +309,12 @@ def resolve_bank_account(entity: CompanyConfig, config: InvoicingConfig) -> str:
     return config.default_bank_account
 
 
-def resolve_currency(entity: CompanyConfig, config: InvoicingConfig) -> str:
+def resolve_currency(
+    entity: CompanyConfig, config: InvoicingConfig, client: ClientConfig | None = None,
+) -> str:
+    """The currency a new invoice bills in: the client's, else the entity's, else the default."""
+    if client is not None and client.currency:
+        return client.currency
     if entity.currency:
         return entity.currency
     return config.currency
@@ -738,7 +747,7 @@ def _generate_invoices(
                 services=config.services,
                 invoice_number=invoice_number,
                 invoice_date=invoice_date,
-                currency=resolve_currency(entity, config),
+                currency=resolve_currency(entity, config, client_config),
             )
 
             number_str = format_invoice_number(invoice_number)
@@ -1670,7 +1679,7 @@ def _issue_manual_invoice(
         number=number_str, date=invoice_date, due_date=due_date,
         client=client_config, company=resolved_entity,
         items=items, total=total, group_name="",
-        currency=resolve_currency(resolved_entity, config),
+        currency=resolve_currency(resolved_entity, config, client_config),
     )
 
     html_text = generate_invoice_html(

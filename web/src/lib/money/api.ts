@@ -230,6 +230,19 @@ export interface EntityRow {
   ar_account: string;
   bank_account: string;
   currency: string;
+  /** `''` or `'PL'`, the one jurisdiction implemented. */
+  jurisdiction: string;
+  /** The NIP for a PL entity. */
+  tax_id: string;
+  vat_id: string;
+  /** `''`, `'registered'` or `'exempt_subjective'`. */
+  vat_status: string;
+  exemption_basis: string;
+  number_pattern: string;
+  bank_iban: string;
+  bank_swift: string;
+  /** `YYYY-MM-DD`, or `''`. */
+  business_start: string;
 }
 
 export interface ServiceRow {
@@ -238,6 +251,12 @@ export interface ServiceRow {
   rate: number;
   type: string;
   income_account: string;
+  /** A registered PL seller's domestic rate: `'23'`, `'8'`, `'5'`, `'0'`; `''` is 23. */
+  vat_rate: string;
+  /** `''` follows the type: h, d, szt. */
+  unit: string;
+  pkwiu: string;
+  ryczalt_rate: string;
 }
 
 export interface BusinessDefaults {
@@ -315,6 +334,17 @@ export interface ClientConfigRow {
   ledger_posting: boolean;
   bundles: Record<string, unknown>[];
   separate: string[];
+  /** ISO 3166 alpha-2. */
+  country: string;
+  tax_id: string;
+  vat_id: string;
+  is_business: boolean;
+  /** The currency the client is billed in; `''` is the entity's. */
+  currency: string;
+  /** `''` is automatic, else a rate code forced on every line. */
+  vat_treatment: string;
+  /** `'en'`, `'pl'` or `'pl-en'`. */
+  invoice_language: string;
 }
 
 export type ClientInput = Partial<Omit<ClientConfigRow, 'key' | 'bundles' | 'separate'>>;

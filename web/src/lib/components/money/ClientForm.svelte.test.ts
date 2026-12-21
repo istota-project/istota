@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 import ClientForm from './ClientForm.svelte';
 import type { ClientConfigRow, EntityRow } from '$lib/money/api';
+import { CLIENT_TAX, ENTITY_TAX } from '$lib/test/moneyTaxFields';
 
 afterEach(cleanup);
 
@@ -19,6 +20,23 @@ const ENTITIES: EntityRow[] = [
     payment_detection_enabled: false,
     payment_detection_ledger: '',
     payment_detection_income_account: '',
+    ...ENTITY_TAX,
+  },
+  {
+    key: 'jdg',
+    name: 'JDG',
+    address: '',
+    email: '',
+    payment_instructions: '',
+    logo: '',
+    ar_account: '',
+    bank_account: '',
+    currency: 'PLN',
+    payment_detection_enabled: false,
+    payment_detection_ledger: '',
+    payment_detection_income_account: '',
+    ...ENTITY_TAX,
+    jurisdiction: 'PL',
   },
 ];
 
@@ -39,6 +57,7 @@ function row(overrides: Partial<ClientConfigRow> = {}): ClientConfigRow {
     ledger_posting: true,
     bundles: [],
     separate: [],
+    ...CLIENT_TAX,
     ...overrides,
   };
 }
@@ -56,6 +75,46 @@ function mount(props: Record<string, unknown> = {}) {
 }
 
 describe('ClientForm', () => {
+  it('sends the billing currency for any entity', async () => {
+    const onSave = vi.fn();
+    mount({ client: row(), onSave });
+    expect(screen.queryByText('Polish tax details')).toBeNull();
+    await fireEvent.input(screen.getByPlaceholderText('USD'), { target: { value: 'CHF' } });
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).toHaveBeenCalledWith('acme', expect.objectContaining({ currency: 'CHF' }));
+  });
+
+  it('shows and sends the Polish tax fields when the entity is Polish', async () => {
+    const onSave = vi.fn();
+    mount({
+      client: row({ entity: 'jdg', country: 'CH', tax_id: 'CHE-123.456.789' }),
+      onSave,
+    });
+    expect(screen.getByText('Polish tax details')).toBeTruthy();
+    expect(screen.getByText('Tax ID')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Business client' }));
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).toHaveBeenCalledWith(
+      'acme',
+      expect.objectContaining({
+        country: 'CH',
+        tax_id: 'CHE-123.456.789',
+        is_business: false,
+        invoice_language: 'en',
+        vat_treatment: '',
+      }),
+    );
+  });
+
+  it('checks a Polish buyer NIP before it reaches the server', async () => {
+    const onSave = vi.fn();
+    mount({ client: row({ entity: 'jdg', country: 'PL', tax_id: '5260000000' }), onSave });
+    expect(screen.getByText('NIP')).toBeTruthy();
+    expect(screen.getByText('The check digit does not match')).toBeTruthy();
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it('titles itself for the add case and asks for a key', () => {
     mount();
     expect(screen.getByText('Add client')).toBeTruthy();

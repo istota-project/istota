@@ -447,27 +447,62 @@ def cross_source(fx_sources) -> str | None:
     return None
 
 
-def currencies_to_fetch(fx_sources, ledger_needs: list[tuple[str | None, frozenset[str]]]) -> dict[str, list[str]]:
+def currencies_to_fetch(
+    fx_sources, ledger_needs: list[tuple[str | None, frozenset[str]]], *,
+    entity_currencies: frozenset[str] = frozenset(),
+) -> dict[str, list[str]]:
     """Per source, the currencies to fetch for ledgers holding foreign ones.
 
     ``ledger_needs`` is each ledger's operating currency and the foreign
     currencies it holds or has an import account in. A ledger needs each of
     those and its operating currency, from one source, so every rate a ledger
     converts by names one source's tables. The source's own quote currency
-    needs no fetch.
+    needs no fetch. ``entity_currencies`` (``pl_billing_currencies``) come
+    from NBP alone, and only while ``fx_sources`` names it.
     """
+    wanted: dict[str, set[str]] = {}
     source = cross_source(fx_sources)
-    if source is None:
-        return {}
+    if source is not None:
+        codes = wanted.setdefault(source, set())
+        for operating, foreign in ledger_needs:
+            if not foreign:
+                continue
+            codes |= set(foreign)
+            if operating and is_iso_currency(operating):
+                codes.add(operating)
+    if entity_currencies and "NBP" in fx_sources:
+        wanted.setdefault("NBP", set()).update(entity_currencies)
+    out = {}
+    for name, codes in wanted.items():
+        codes.discard(QUOTE_CURRENCY[name])
+        if codes:
+            out[name] = sorted(codes)
+    return out
+
+
+def pl_billing_currencies(config, import_accounts: list[dict]) -> frozenset[str]:
+    """What a ``PL`` entity needs NBP rates for: every currency its clients are
+    billed in and every enabled import account's currency, PLN aside.
+
+    Empty while no entity has the jurisdiction. A client bills in its own
+    currency, else its entity's (``invoicing.resolve_currency``).
+    """
+    from .invoicing import resolve_currency, resolve_entity
+
+    if config is None:
+        return frozenset()
+    polish = {key for key, entity in config.companies.items() if entity.jurisdiction == "PL"}
+    if not polish:
+        return frozenset()
     codes: set[str] = set()
-    for operating, foreign in ledger_needs:
-        if not foreign:
-            continue
-        codes |= set(foreign)
-        if operating and is_iso_currency(operating):
-            codes.add(operating)
-    codes.discard(QUOTE_CURRENCY[source])
-    return {source: sorted(codes)} if codes else {}
+    for client in config.clients.values():
+        entity = resolve_entity(config, client_config=client)
+        if entity.key in polish:
+            codes.add(resolve_currency(entity, config, client))
+    for account in import_accounts:
+        if account.get("enabled", True) and account.get("currency"):
+            codes.add(account["currency"])
+    return frozenset(code for code in codes if code != "PLN" and is_iso_currency(code))
 
 
 # ---------------------------------------------------------------------------
@@ -610,14 +645,17 @@ def add_include(ledger_path: Path) -> dict:
 
 def run_sync(
     conn, *, ledgers: list[dict], fx_sources, import_accounts: list[dict], today: date,
-    backfill_days: int = BACKFILL_DAYS, client=None,
+    backfill_days: int = BACKFILL_DAYS, entity_currencies: frozenset[str] = frozenset(),
+    client=None,
 ) -> dict:
-    """Fetch what the ledgers need, write the price files, add the includes.
+    """Fetch what the ledgers and ``PL`` entities need, write the price files, add the includes.
 
     A ledger needs rates when it holds an ISO currency other than its
     operating currency, or an enabled import account in one books into it.
-    The price file is written per ledger folder, from every stored rate, so a
-    write that failed is made up by the next run.
+    ``entity_currencies`` are fetched from NBP for issuing and the revenue
+    register, and touch no ledger. The price file is written per ledger
+    folder, from every stored rate, so a write that failed is made up by the
+    next run.
     """
     from .ledger import ledger_currencies
 
@@ -645,7 +683,10 @@ def run_sync(
         foreign = frozenset((held | account_currencies.get(key, set())) - {operating})
         needs[key] = (path, operating, foreign)
 
-    sources = currencies_to_fetch(fx_sources, [(op, foreign) for _p, op, foreign in needs.values()])
+    sources = currencies_to_fetch(
+        fx_sources, [(op, foreign) for _p, op, foreign in needs.values()],
+        entity_currencies=entity_currencies,
+    )
     result = sync_rates(conn, sources, today, backfill_days=backfill_days, client=client)
     conn.commit()
     out = {**result.as_dict(), "currencies": sources, "price_files": [], "includes": []}

@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 import ServiceForm from './ServiceForm.svelte';
 import type { ServiceRow } from '$lib/money/api';
+import { SERVICE_TAX } from '$lib/test/moneyTaxFields';
 
 afterEach(cleanup);
 
@@ -12,6 +13,7 @@ function row(overrides: Partial<ServiceRow> = {}): ServiceRow {
     rate: 150,
     type: 'hours',
     income_account: 'Income:Consulting',
+    ...SERVICE_TAX,
     ...overrides,
   };
 }
@@ -79,6 +81,38 @@ describe('ServiceForm', () => {
       target: { value: 'has space' },
     });
     expect(screen.getByText('Letters, digits, - and _ only')).toBeTruthy();
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('hides the Polish tax fields while no entity is Polish', () => {
+    mount({ service: row() });
+    expect(screen.queryByText('Polish tax details')).toBeNull();
+    expect(screen.queryByPlaceholderText('62.02.30.0')).toBeNull();
+  });
+
+  it('sends the Polish tax fields when an entity is Polish', async () => {
+    const onSave = vi.fn();
+    mount({ service: row({ ryczalt_rate: '12' }), polish: true, onSave });
+    expect(screen.getByText('Polish tax details')).toBeTruthy();
+    expect(screen.getByPlaceholderText('h')).toBeTruthy();
+    await fireEvent.input(screen.getByPlaceholderText('62.02.30.0'), {
+      target: { value: '62.02.30.0' },
+    });
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).toHaveBeenCalledWith(
+      'consulting',
+      expect.objectContaining({ pkwiu: '62.02.30.0', ryczalt_rate: '12', vat_rate: '', unit: '' }),
+    );
+  });
+
+  it('refuses a malformed PKWiU code before it reaches the server', async () => {
+    const onSave = vi.fn();
+    mount({ service: row(), polish: true, onSave });
+    await fireEvent.input(screen.getByPlaceholderText('62.02.30.0'), {
+      target: { value: '62-02' },
+    });
+    expect(screen.getByText('Expected a code like 62.02.30.0')).toBeTruthy();
     await fireEvent.click(screen.getByText('Save'));
     expect(onSave).not.toHaveBeenCalled();
   });

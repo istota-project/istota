@@ -749,7 +749,10 @@ def _attach(
         currency = ""
         if config is not None:
             company = resolve_invoice_entity(config, entity, wanted)
-            currency = resolve_currency(company, config) if company is not None else ""
+            client_config = config.clients.get(client)
+            currency = (
+                resolve_currency(company, config, client_config) if company is not None else ""
+            )
         create_invoice(
             conn, number=number, client=client, entity=entity,
             group_name="", issue_date=issue_date or date.today(), total=0.0,
