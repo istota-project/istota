@@ -14,9 +14,13 @@
  */
 export const TAX_DISCLAIMER_TITLE = 'An estimate, not tax advice';
 
+// The scope sentence names no product: the bot's name is configurable, and
+// this text is about the estimator, not the bot.
 export const TAX_DISCLAIMER_LEAD =
-  'These are estimated quarterly payments. Verify them against the IRS and your ' +
-  'state authority before sending money.';
+  'Only US self-employment tax estimates are supported for now; no other ' +
+  'country is covered. These quarterly figures are for reference and estimation ' +
+  'only and come with no guarantee of accuracy. Verify them against the IRS and ' +
+  'your state authority before sending money.';
 
 /** The specific gaps. Rendered as a list, so keep each item to one clause. */
 export const TAX_DISCLAIMER_GAPS: readonly string[] = [
