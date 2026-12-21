@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Statements in your ledger's currency.** When a ledger holds more than one currency, the Income statement and Balance sheet add a column in the ledger's own currency with totals in it, and the balance sheet shows the unrealized gain or loss on foreign balances as its own row. Accounts with no exchange rate yet are listed below the statement.
 - **Revenue register and the VAT exemption limit.** An entity set to Polish law gets a Business → Revenue register page listing its ryczałt revenue for a year, converted at the NBP rate and split by ryczałt rate, with a CSV download in JPK_EWP's column order (also `istota money revenue-register`). An exempt entity's sales are counted against the year's exemption limit: the invoice preview and the bell warn from 80%, and an invoice that would cross the limit is refused until the entity is registered for VAT. See docs/features/money.md.
 
+### Changed
+
+- **The tax estimator says what it covers.** Money → Taxes and its settings page now state that only US self-employment tax estimates are supported, and that the figures are for reference and estimation only, with no guarantee of accuracy. The docs and the assistant say the same.
+
 ### Removed
 
 - **The earlier transaction rule tables.** Once a database's rules are on the current format, startup drops the old rules table and the Monarch account and category map tables, which nothing read any more. Monarch include tags stay where they were. A database whose rule migration has not completed keeps those tables, and imports and rule editing are refused there until it does, rather than running on the earlier rules.

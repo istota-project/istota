@@ -1,6 +1,6 @@
 # Money
 
-Beancount-backed accounting with a web dashboard: ledger queries, transactions, invoicing, a work log, quarterly tax estimates, and investment portfolio tracking. The `money` package is vendored in-tree and runs in-process — no external service, no HTTP hop, no subprocess.
+Beancount-backed accounting with a web dashboard: ledger queries, transactions, invoicing, a work log, quarterly US self-employment tax estimates, and investment portfolio tracking. The `money` package is vendored in-tree and runs in-process — no external service, no HTTP hop, no subprocess.
 
 The `money` module is on by default. Opt out per user with `disabled_modules = ["money"]`.
 
@@ -420,6 +420,8 @@ A backup is for recovery. To read the work log in a spreadsheet or keep a copy o
 ## Taxes
 
 A quarterly estimated-tax calculator at `/money/taxes` — the one page in the module that computes a number you send to a government, which shapes how it is built.
+
+Istota currently supports only US self-employment tax estimates: federal and state income tax and self-employment tax on a US return. It does not estimate any other country's taxes. The estimate is for reference and estimation only, comes with no guarantee of accuracy, and is not tax advice. Check every figure against the IRS and your state tax authority before you pay. The estimator page and its settings page both say so.
 
 Rate data is versioned data, not constants: a bundled registry carries federal and per-state years, each naming the document it was transcribed from and the date it was last checked. Three signals fall out of that provenance and render on the page: attribution per jurisdiction, a **missing-year warning** when resolution fell back to a different year, and an **age warning** when the last check predates the tax year. A year the authority has not published yet resolves to the previous year's table *and says so*, rather than reporting last year's numbers as this year's.
 
