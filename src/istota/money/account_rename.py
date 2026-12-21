@@ -118,8 +118,6 @@ def _renamed_postings(text, old: str, new: str) -> str | None:
 # Columns holding JSON rather than one account name, each with its rewriter.
 _JSON_COLUMNS = {("money_bookings", "postings_json"): _renamed_postings}
 
-_PROFILES_OF_LEDGER = "SELECT id FROM monarch_profiles WHERE lower(ledger) = :ledger"
-
 # (table, columns, scope, neutral). A scoped row runs once per renamed ledger,
 # with `:ledger` lowercased; a neutral one runs once and applies to every ledger.
 _COLUMNS: tuple[tuple[str, tuple[str, ...], str, bool], ...] = (
@@ -135,8 +133,6 @@ _COLUMNS: tuple[tuple[str, tuple[str, ...], str, bool], ...] = (
         "monarch_profiles", ("default_account", "recategorize_account"),
         "lower(ledger) = :ledger", False,
     ),
-    ("monarch_account_map", ("beancount_account",), f"profile_id IN ({_PROFILES_OF_LEDGER})", False),
-    ("monarch_category_map", ("beancount_account",), f"profile_id IN ({_PROFILES_OF_LEDGER})", False),
     # A route adopting a deleted profile still reads that profile's rows.
     (
         "monarch_synced_transactions", ("posted_account", "contra_account"),
@@ -145,25 +141,7 @@ _COLUMNS: tuple[tuple[str, tuple[str, ...], str, bool], ...] = (
         " WHERE lower(ledger) = :ledger AND adopts_profile != '')",
         False,
     ),
-    (
-        "transaction_rules", ("target",),
-        "action IN ('posting_account', 'contra_account') AND ledger != '' AND lower(ledger) = :ledger",
-        False,
-    ),
-    (
-        "transaction_rules", ("target",),
-        "action IN ('posting_account', 'contra_account') AND ledger = ''", True,
-    ),
     ("money_categories", ("account",), "1", True),
-    # Profile 0 holds the maps a profile with none of its own falls back to.
-    (
-        "monarch_account_map", ("beancount_account",),
-        f"profile_id = {config_store.GLOBAL_PROFILE_ID}", True,
-    ),
-    (
-        "monarch_category_map", ("beancount_account",),
-        f"profile_id = {config_store.GLOBAL_PROFILE_ID}", True,
-    ),
     (
         "invoicing_companies",
         ("ar_account", "bank_account", "payment_detection_income_account"), "1", True,
@@ -507,6 +485,9 @@ def rename_account(
     also_in = [] if all_ledgers else [entry["name"] for entry in others]
 
     config_store.init_db(db_path)
+    if not config_store.rules_v2_migrated(db_path):
+        # The rules are still in the v1 table, which `_COLUMNS` no longer names.
+        return {"status": "error", "error": str(config_store.RulesNotMigratedError())}
     db.init_db(db_path)
     household = household_ledger(config_store.list_ledger_settings(db_path), ledgers)
     try:

@@ -417,6 +417,26 @@ class TestBookedList:
         assert booking["posting_account"] in postings
         assert booking["posting_account"] != HOUSEHOLD_CONTRA
 
+    def test_a_refund_in_an_unmapped_expense_category_stays_an_expense(self, db_path):
+        """ISSUE-1286: the category's group type rides the stored payload, so the
+        fallback books a refund under Expenses rather than Income."""
+        map_card(db_path)
+        ctx = make_ctx(db_path)
+        refund = payload("m-r", amount=30.0, merchant="Example Outfitters",
+                         statement="EXAMPLE OUTFITTERS", category="Example Hobby")
+        refund["category"]["group"] = {"id": "g-1", "type": "expense"}
+        untyped = payload("m-u", amount=12.0, merchant="Example Market",
+                          statement="EXAMPLE MARKET", category="Example Oddments")
+        sync(ctx, [refund, untyped])
+        postings = {
+            e.payee: {p.account for p in e.postings}
+            for e in ledger_entries(ctx.ledgers[0]["path"])
+        }
+        assert "Expenses:Uncategorized:ExampleHobby" in postings["Example Outfitters"]
+        assert "Income:Uncategorized:ExampleOddments" in postings["Example Market"]
+        stored_raw = {r["source_id"]: json.loads(r["raw_json"]) for r in stored(db_path)}
+        assert stored_raw["m-r"]["category"]["group"]["type"] == "expense"
+
     def test_the_list_is_capped_and_says_how_many_it_left_out(self, db_path):
         map_card(db_path)
         payloads = [payload(f"m-{n}", amount=-1.0 - n, when=days_ago(n)) for n in range(1, 4)]

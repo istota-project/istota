@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from datetime import date
@@ -184,10 +185,13 @@ class TestInitDb:
             "invoicing_settings", "invoicing_companies", "invoicing_clients",
             "invoicing_services",
             "tax_settings", "tax_account_patterns", "tax_year_rates",
-            "monarch_settings", "monarch_profiles", "monarch_account_map",
-            "monarch_category_map", "monarch_tag_filters",
+            "monarch_settings", "monarch_profiles", "monarch_tag_filters",
+            "transaction_rules_v2",
         ):
             assert expected in tables, f"missing table: {expected}"
+        # Created for the two rule migrations and dropped once v2 has run.
+        for gone in ("transaction_rules", "monarch_account_map", "monarch_category_map"):
+            assert gone not in tables
 
     def test_idempotent(self, tmp_path):
         db_path = tmp_path / "money.db"
@@ -1632,12 +1636,14 @@ class TestMonarchAccountsReachTheLedger:
         checked, so an existing non-conforming row never becomes uneditable."""
         db_path = tmp_path / "money.db"
         cs.init_db(db_path)
-        with sqlite3.connect(db_path) as conn:
-            conn.execute(
-                "INSERT INTO monarch_category_map(profile_id, monarch_category, "
-                "beancount_account) VALUES (?, ?, ?)",
-                (cs.GLOBAL_PROFILE_ID, "Fees", "Expenses:Fees (Bank)"),
-            )
+        with cs._connect(db_path) as conn:
+            cs._insert_rule_v2(conn, {
+                "name": "", "source": "monarch-api", "priority": 200,
+                "enabled": True, "origin": "user", "note": "",
+                "conditions": [{"field": "category", "op": "iexact", "value": "Fees"}],
+                "actions": [cs._v2_map_action("", "posting_account", "Expenses:Fees (Bank)")],
+            })
+        assert cs.get_category_map(db_path, None) == {"Fees": "Expenses:Fees (Bank)"}
         cs.set_monarch_sync(db_path, lookback_days=30)
         assert cs.load_monarch(db_path).sync.lookback_days == 30
 
@@ -1706,7 +1712,7 @@ def legacy_db(
             conn.execute(
                 "DELETE FROM schema_meta WHERE key = ?", (cs._RULES_SEED_SENTINEL,),
             )
-            cs.seed_transaction_rules(conn)
+            write_v1_seed(conn)
 
         def write(pid, acc, cat, tg):
             for name, account in (acc or {}).items():
@@ -1809,7 +1815,11 @@ def user_rules(db_path, **filters):
 
 
 def _reset_v2(conn):
-    """Take a money.db back to before the v2 migration ran."""
+    """Take a money.db back to before the v2 migration ran.
+
+    The v1 tables come back empty, as `init_db` creates them for a database
+    still waiting on that migration.
+    """
     conn.execute(
         "DELETE FROM schema_meta WHERE key IN (?, ?, ?, ?)",
         (cs._RULES_V2_MIGRATION_SENTINEL, cs._RULES_V2_MIGRATION_NOTES,
@@ -1819,6 +1829,27 @@ def _reset_v2(conn):
     conn.execute("DELETE FROM category_ledger_accounts")
     conn.execute("DELETE FROM money_categories")
     conn.execute("DELETE FROM sqlite_sequence WHERE name = 'transaction_rules_v2'")
+    cs._create_legacy_rule_tables(conn)
+
+
+def write_v1_seed(conn):
+    """The rows the retired v1 seed wrote: the shipped map, at the seed tier."""
+    from istota.money.core.transactions import MONARCH_CATEGORY_MAP
+
+    now = "2026-01-01T00:00:00"
+    for category, account in MONARCH_CATEGORY_MAP.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO transaction_rules("
+            "ledger, source, field, match_kind, match_value, action, target, "
+            "priority, enabled, origin, note, created_at, updated_at"
+            ") VALUES ('', '', 'category', 'iexact', ?, 'posting_account', ?, "
+            "?, 1, 'seed', '', ?, ?)",
+            (category, account, cs._SEED_PRIORITY, now, now),
+        )
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+        (cs._RULES_SEED_SENTINEL, now),
+    )
 
 
 def v1_rule_row(**overrides):
@@ -1847,7 +1878,7 @@ def v1_rules_db(db_path, rows=(), *, seed=False, sequence=None):
             "DELETE FROM schema_meta WHERE key = ?", (cs._RULES_SEED_SENTINEL,),
         )
         if seed:
-            cs.seed_transaction_rules(conn)
+            write_v1_seed(conn)
         for row in rows:
             columns = list(row) + ["created_at", "updated_at"]
             conn.execute(
@@ -2063,7 +2094,7 @@ class TestTransactionRuleListing:
             **V2_RULE, "enabled": False,
             "conditions": [{"field": "payee", "op": "contains", "value": "Off"}],
         })
-        loaded = cs.load_rules_for_run(db_path, "ignored-ledger", "monarch-api")
+        loaded = cs.load_rules_for_run(db_path, "monarch-api")
         assert all(isinstance(r, rule_engine.RuleV2) for r in loaded)
         user = [r.id for r in loaded if r.origin != "seed"]
         assert user == [anywhere["id"], here["id"]]
@@ -2095,8 +2126,8 @@ class TestTransactionRuleSeed:
             )
             assert (rule["priority"], rule["source"]) == (900, "")
         assert cs.get_meta(db_path, cs._RULES_SEED_SENTINEL) is None
-        with sqlite3.connect(db_path) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM transaction_rules").fetchone()[0] == 0
+        with cs._connect(db_path) as conn:
+            assert not cs._has_table(conn, "transaction_rules")
 
     def test_the_business_tag_is_seeded_and_a_deleted_one_stays_deleted(self, tmp_path):
         db_path = tmp_path / "money.db"
@@ -2198,7 +2229,7 @@ class TestHintRules:
     def test_the_engine_reads_hint_from_a_stored_rule(self, tmp_path):
         db_path = tmp_path / "money.db"
         rule = self._rule(db_path, hint=True)
-        loaded = cs.load_rules_for_run(db_path, "", "monarch-api")
+        loaded = cs.load_rules_for_run(db_path, "monarch-api")
         engine = next(r for r in loaded if r.id == rule["id"])
         assert rule_engine.is_hint(engine)
 
@@ -2464,7 +2495,14 @@ class TestTransactionRuleV2Migration:
             cs.init_db(db_path)
             assert counts() == first
 
-    def test_a_failed_migration_leaves_v1_in_force(self, tmp_path, monkeypatch):
+    def test_a_failed_migration_keeps_the_v1_tables_and_refuses_rules(
+        self, tmp_path, monkeypatch, caplog,
+    ):
+        """ISSUE-1280: with no v1 fallback left, a database whose v2 migration
+        failed answers no rules at all rather than book without them, keeps
+        the v1 table that holds them, and says so in the log."""
+        from istota.money.core.transactions import load_import_rules
+
         db_path = tmp_path / "money.db"
         v1_rules_db(db_path, [v1_rule_row(id=4)])
 
@@ -2472,29 +2510,33 @@ class TestTransactionRuleV2Migration:
             raise RuntimeError("simulated failure")
 
         monkeypatch.setattr(cs, "_insert_rule_v2", boom)
-        loaded = cs.load_rules_for_run(db_path, "acme", "monarch-api")
-        assert [type(r) for r in loaded] == [rule_engine.Rule]
-        assert loaded[0].id == 4
+        with caplog.at_level("WARNING", logger="istota.money.config_store"):
+            cs.init_db(db_path)
+        assert "v1 rule tables are kept" in caplog.text
         assert cs.get_meta(db_path, cs._RULES_V2_MIGRATION_SENTINEL) is None
-        assert [r["id"] for r in cs.list_transaction_rules(db_path)] == [4]
-        assert "match_value" in cs.list_transaction_rules(db_path)[0]
-        for write in (
+        for read in (
+            lambda: cs.load_rules_for_run(db_path, "monarch-api"),
+            lambda: load_import_rules(db_path, "acme", "monarch-api"),
+            lambda: cs.list_transaction_rules(db_path),
+            lambda: cs.get_transaction_rule(db_path, 4),
             lambda: cs.create_transaction_rule(db_path, **V2_RULE),
             lambda: cs.update_transaction_rule(db_path, 4, **V2_RULE),
             lambda: cs.delete_transaction_rule(db_path, 4),
+            lambda: cs.set_category_map_entry(db_path, None, "Rent", "Expenses:Rent"),
         ):
             with pytest.raises(cs.RulesNotMigratedError, match="not migrated yet"):
-                write()
+                read()
         with sqlite3.connect(db_path) as conn:
+            assert conn.execute("SELECT id FROM transaction_rules").fetchall() == [(4,)]
             assert conn.execute(
                 "SELECT COUNT(*) FROM transaction_rules_v2",
             ).fetchone()[0] == 0
 
         monkeypatch.undo()
         cs._INITIALISED.clear()
-        assert isinstance(
-            cs.load_rules_for_run(db_path, "acme", "monarch-api")[0], rule_engine.RuleV2,
-        )
+        assert 4 in [r.id for r in cs.load_rules_for_run(db_path, "monarch-api")]
+        with cs._connect(db_path) as conn:
+            assert not cs._has_table(conn, "transaction_rules")
 
     def test_a_database_whose_v1_migration_failed_waits_for_it(self, tmp_path):
         db_path = tmp_path / "money.db"
@@ -2710,38 +2752,148 @@ class TestTransactionRuleMigration:
             cs.init_db(db_path)
         assert cs.list_transaction_rules(db_path) == first
 
-    def test_a_failed_migration_leaves_nothing_behind_and_the_views_fall_back(
+    def test_a_failed_migration_leaves_nothing_behind_and_is_retried(
         self, tmp_path, monkeypatch,
     ):
-        """The one thing that makes a failed migration safe. The sentinel stays
-        unwritten, the savepoint takes the partial write back, and every view
-        goes on reading — and writing — the old tables."""
+        """The sentinel stays unwritten, the savepoint takes the partial write
+        back, and the old tables keep the maps for the retry. Until then the
+        views read nothing and a write is refused, since no rule table holds
+        the map (ISSUE-1280)."""
         db_path = tmp_path / "money.db"
         legacy_db(db_path, categories={"Software": "Expenses:Software"})
 
-        def boom(mapping):
+        def boom(mapping, priority):
             raise RuntimeError("migration exploded")
 
         monkeypatch.setattr(cs, "_emit_map_entries", boom)
         cs.init_db(db_path)
         assert cs.get_meta(db_path, cs._RULES_MIGRATION_SENTINEL) is None
-        assert rule_rows(db_path) == []
-        assert cs.get_category_map(db_path, None) == {"Software": "Expenses:Software"}
-
-        # And writes keep landing where the reads are looking.
-        assert cs.set_category_map_entry(
-            db_path, None, "Rent", "Expenses:Rent",
-        ) == "created"
-        assert cs.get_category_map(db_path, None) == {
-            "Rent": "Expenses:Rent", "Software": "Expenses:Software",
-        }
-        assert rule_rows(db_path) == []
+        assert cs.get_category_map(db_path, None) == {}
+        with pytest.raises(cs.RulesNotMigratedError):
+            cs.set_category_map_entry(db_path, None, "Rent", "Expenses:Rent")
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT monarch_category FROM monarch_category_map",
+            ).fetchall() == [("Software",)]
+            assert conn.execute("SELECT COUNT(*) FROM transaction_rules").fetchone()[0] == 0
 
         monkeypatch.undo()
+        cs._INITIALISED.clear()
         cs.init_db(db_path)
-        assert cs.get_category_map(db_path, None) == {
-            "Rent": "Expenses:Rent", "Software": "Expenses:Software",
-        }
+        assert cs.get_category_map(db_path, None) == {"Software": "Expenses:Software"}
+        with cs._connect(db_path) as conn:
+            assert not cs._has_table(conn, "monarch_category_map")
+
+
+def _tables(db_path):
+    with sqlite3.connect(db_path) as conn:
+        return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def _tag_filter_rows(db_path):
+    with sqlite3.connect(db_path) as conn:
+        return sorted(conn.execute(
+            "SELECT profile_id, kind, tag FROM monarch_tag_filters",
+        ).fetchall())
+
+
+class TestTheV1RuleTablesAreDropped:
+    """ISSUE-1280: once v2 is in force, the v1 table and the two map tables go,
+    and the exclude rows with them; the include rows are the include tags'
+    only home and stay."""
+
+    LEGACY = ("transaction_rules", "monarch_account_map", "monarch_category_map")
+
+    def test_before_v2_the_legacy_rows_still_count_as_stored_config(
+        self, tmp_path, monkeypatch,
+    ):
+        """The legacy ACCOUNTING.md import asks this before overwriting the
+        maps, and until v2 has run the old tables hold the only copy."""
+        db_path = tmp_path / "money.db"
+        legacy_db(db_path, categories={"Software": "Expenses:Software"})
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("simulated failure")
+
+        monkeypatch.setattr(cs, "_insert_rule_v2", boom)
+        cs.init_db(db_path)
+        assert not cs.rules_v2_migrated(db_path)
+        assert cs.has_monarch_config_rows(db_path) is True
+
+    def test_a_database_from_before_both_migrations_reaches_v2_and_drops(
+        self, tmp_path,
+    ):
+        """The upgrade floor predates the v1 table, so the chain has to run
+        from the maps alone: the table is created for the v1 migration."""
+        db_path = tmp_path / "money.db"
+        legacy_db(
+            db_path,
+            accounts={"Chase": "Assets:Bank:Chase"},
+            categories={"Software": "Expenses:Software"},
+            tags={"include": ["Biz"], "exclude": ["Hide"]},
+            profiles=[{
+                "name": "acme", "ledger": "acme",
+                "categories": {"Travel": "Expenses:Travel"},
+                "tags": {"include": ["Acme"]},
+            }],
+        )
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("DROP TABLE transaction_rules")
+            conn.commit()
+        cs.init_db(db_path)
+        assert not set(self.LEGACY) & _tables(db_path)
+        assert cs.get_category_map(db_path, None) == {"Software": "Expenses:Software"}
+        assert cs.get_account_map(db_path, None) == {"Chase": "Assets:Bank:Chase"}
+        assert cs.get_category_map(db_path, "acme") == {"Travel": "Expenses:Travel"}
+        assert cs.get_tag_filters(db_path, None) == {"include": ["Biz"], "exclude": ["Hide"]}
+        assert cs.get_tag_filters(db_path, "acme")["include"] == ["Acme"]
+        assert [kind for _, kind, _ in _tag_filter_rows(db_path)] == ["include", "include"]
+
+    def test_a_database_migrated_by_the_previous_release_drops_what_it_kept(
+        self, tmp_path,
+    ):
+        db_path = tmp_path / "money.db"
+        cs.save_monarch(db_path, MonarchConfig(
+            credentials=MonarchCredentials(), sync=MonarchSyncSettings(),
+            accounts={}, categories={"Software": "Expenses:Software"},
+            tags=MonarchTagFilters(include=["Biz"], exclude=["Hide"]), profiles=[],
+        ))
+        ids = [r["id"] for r in cs.list_transaction_rules(db_path)]
+        # What 0.57 left behind: the frozen tables and a stale exclude row.
+        cs._INITIALISED.clear()
+        with sqlite3.connect(db_path) as conn:
+            cs._create_legacy_rule_tables(conn)
+            conn.execute(
+                "INSERT INTO monarch_category_map VALUES (0, 'Software', 'Expenses:Old')",
+            )
+            conn.execute("INSERT INTO monarch_tag_filters VALUES (0, 'exclude', 'Stale')")
+            conn.commit()
+        cs.init_db(db_path)
+        assert not set(self.LEGACY) & _tables(db_path)
+        assert _tag_filter_rows(db_path) == [(0, "include", "Biz")]
+        assert [r["id"] for r in cs.list_transaction_rules(db_path)] == ids
+        assert cs.get_category_map(db_path, None) == {"Software": "Expenses:Software"}
+        assert cs.get_tag_filters(db_path, None) == {"include": ["Biz"], "exclude": ["Hide"]}
+
+    def test_a_profile_with_no_ledger_keeps_its_rows_in_schema_meta(self, tmp_path, caplog):
+        """No rule scope holds them, so before the drop the old tables were
+        their only copy."""
+        db_path = tmp_path / "money.db"
+        legacy_db(db_path, profiles=[{
+            "name": "loose", "ledger": "",
+            "accounts": {"Amex": "Assets:Bank:Amex"},
+            "tags": {"exclude": ["Hide"], "include": ["Biz"]},
+        }])
+        with caplog.at_level("WARNING", logger="istota.money.config_store"):
+            cs.init_db(db_path)
+        assert "1 monarch profile(s) with no ledger" in caplog.text
+        assert json.loads(cs.get_meta(db_path, cs._RULES_V1_DROP_NOTES)) == [{
+            "reason": "profile-without-ledger", "profile": "loose",
+            "accounts": {"Amex": "Assets:Bank:Amex"}, "categories": {},
+            "exclude": ["Hide"],
+        }]
+        assert not set(self.LEGACY) & _tables(db_path)
+        assert cs.get_tag_filters(db_path, "loose") == {"include": ["Biz"], "exclude": []}
 
 
 MIGRATION_SHAPES = {
@@ -2789,7 +2941,7 @@ def v2_posting(db_path, ledger, category):
     None when no rule decided it (no `book` and no category), which is where
     v1's `resolve` left the slot empty for the caller's fallback.
     """
-    loaded = cs.load_rules_for_run(db_path, ledger, "monarch-api")
+    loaded = cs.load_rules_for_run(db_path, "monarch-api")
     compiled, dropped = rule_engine.compile_rules_v2_reporting(loaded)
     assert dropped == []
     txn = NormalizedTransaction(
@@ -2808,19 +2960,48 @@ def v2_posting(db_path, ledger, category):
     )[0]
 
 
-def load_monarch_shape(db_path, shape, *, migrate, monkeypatch):
-    """`load_monarch` over one legacy shape, with or without the migration.
+def _sorted_map(mapping):
+    return dict(sorted((mapping or {}).items()))
 
-    Suppressing it is not a mock of the answer: it leaves the sentinel absent,
-    which is the same fallback a failed migration lands on, so the "before"
-    reading comes out of the old tables through the previous release's code.
+
+def _legacy_tags(tags):
+    tags = tags or {}
+    return MonarchTagFilters(
+        include=sorted(tags.get("include", [])), exclude=sorted(tags.get("exclude", [])),
+    )
+
+
+def load_monarch_shape(db_path, shape, *, migrate, monkeypatch):
+    """`load_monarch` over one legacy shape, after the migration or as before it.
+
+    The "before" reading is what the release before the rules read out of the
+    old tables, which no code reads any more (ISSUE-1280): each map sorted by
+    key, as `ORDER BY monarch_category` returned it, and a profile with no map
+    of its own taking a copy of the global one. Everything else in the config
+    is the migrated database's, since the maps are what the migration moved.
     """
     legacy_db(db_path, **shape)
-    if not migrate:
-        monkeypatch.setattr(cs, "_migrate_transaction_rules", lambda conn: 0)
     loaded = cs.load_monarch(db_path)
-    monkeypatch.undo()
-    return loaded
+    if migrate:
+        return loaded
+    accounts = _sorted_map(shape.get("accounts"))
+    categories = _sorted_map(shape.get("categories"))
+    by_name = {p["name"]: p for p in shape.get("profiles", ())}
+    profiles = [
+        dataclasses.replace(
+            profile,
+            accounts=_sorted_map(by_name[profile.name].get("accounts")) or dict(accounts),
+            categories=(
+                _sorted_map(by_name[profile.name].get("categories")) or dict(categories)
+            ),
+            tags=_legacy_tags(by_name[profile.name].get("tags")),
+        )
+        for profile in loaded.profiles
+    ]
+    return dataclasses.replace(
+        loaded, accounts=accounts, categories=categories,
+        tags=_legacy_tags(shape.get("tags")), profiles=profiles,
+    )
 
 
 class TestTransactionRuleMigrationIsInert:
@@ -3082,7 +3263,11 @@ def v1_row(db_path, rule_id):
 def create_v1(db_path, **fields):
     """Store a rule written in v1's shape, as the migration would, and read
     back its v1 row: what the dict views see of it."""
-    clean = rule_engine.validate_rule_fields(fields)
+    clean = {
+        "ledger": "", "source": "", "match_kind": "iexact", "target": "",
+        "priority": rule_engine.DEFAULT_PRIORITY, "enabled": True, "origin": "",
+        "note": "", **fields,
+    }
     converted = rule_engine.v1_to_v2(rule_engine.Rule(id=0, **clean))
     del converted["id"]
     return rule_engine.rule_v2_as_v1_dict(cs.create_transaction_rule(db_path, **converted))
@@ -3316,13 +3501,13 @@ class TestAProfileWithNoLedgerHasNoRuleScope:
 
     `''` is the *global* scope, so resolving an empty ledger to it puts the
     profile's map where the global map lives — and a write there clears and
-    rewrites the global map rather than merging with it. The old tables were
-    keyed on `profile_id` and were immune, so this is an inertness break rather
-    than a corner. Such a profile falls back to those tables.
+    rewrites the global map rather than merging with it. With the old
+    `profile_id`-keyed tables gone (ISSUE-1280) such a profile has no maps: a
+    write that would give it one is refused, and nothing else is touched.
     """
 
     @staticmethod
-    def _cfg(profile_ledger):
+    def _cfg(profile_ledger, **profile_maps):
         return MonarchConfig(
             credentials=MonarchCredentials(),
             sync=MonarchSyncSettings(),
@@ -3331,44 +3516,40 @@ class TestAProfileWithNoLedgerHasNoRuleScope:
             tags=MonarchTagFilters(),
             profiles=[MonarchProfile(
                 name="p", ledger=profile_ledger, sync=MonarchSyncSettings(),
-                accounts={"Amex": "Assets:Bank:Amex"},
-                categories={"Travel": "Expenses:Travel"},
-                tags=MonarchTagFilters(exclude=["Hide"]),
+                accounts=profile_maps.get("accounts", {}),
+                categories=profile_maps.get("categories", {}),
+                tags=profile_maps.get("tags", MonarchTagFilters()),
             )],
         )
 
     def test_it_does_not_overwrite_the_global_map(self, tmp_path):
         db_path = tmp_path / "money.db"
-        cs.save_monarch(db_path, self._cfg(""))
+        cs.save_monarch(db_path, self._cfg("acme"))
+        refused = self._cfg(
+            "", accounts={"Amex": "Assets:Bank:Amex"},
+            categories={"Travel": "Expenses:Travel"},
+        )
+        with pytest.raises(ValueError, match="monarch profile p has no ledger"):
+            cs.save_monarch(db_path, refused)
         loaded = cs.load_monarch(db_path)
         assert loaded.accounts == {"Chase": "Assets:Bank:Chase"}
         assert loaded.categories == {"Software": "Expenses:Software"}
-        assert loaded.profiles[0].accounts == {"Amex": "Assets:Bank:Amex"}
-        assert loaded.profiles[0].categories == {"Travel": "Expenses:Travel"}
-        assert loaded.profiles[0].tags.exclude == ["Hide"]
+        assert loaded.profiles[0].ledger == "acme"
 
-    def test_it_round_trips_through_the_old_tables_instead(self, tmp_path):
+    def test_it_holds_include_tags_and_no_maps(self, tmp_path):
         db_path = tmp_path / "money.db"
-        cs.save_monarch(db_path, self._cfg(""))
-        # Nothing of that profile's map is in the global rule scope.
-        assert [r["match_value"] for r in rule_rows(db_path)] == [
-            "Chase", "Software",
-        ]
-        with sqlite3.connect(db_path) as conn:
-            rows = [
-                tuple(r) for r in conn.execute(
-                    "SELECT monarch_category, beancount_account "
-                    "FROM monarch_category_map WHERE profile_id != 0"
-                )
-            ]
-        assert rows == [("Travel", "Expenses:Travel")]
-        assert cs.get_category_map(db_path, "p") == {"Travel": "Expenses:Travel"}
-        assert cs.set_category_map_entry(
-            db_path, "p", "Meals", "Expenses:Meals",
-        ) == "created"
-        assert cs.get_category_map(db_path, "p") == {
-            "Meals": "Expenses:Meals", "Travel": "Expenses:Travel",
-        }
+        cs.save_monarch(db_path, self._cfg("", tags=MonarchTagFilters(include=["Biz"])))
+        assert [r["match_value"] for r in rule_rows(db_path)] == ["Chase", "Software"]
+        assert cs.get_category_map(db_path, "p") == {}
+        assert cs.get_tag_filters(db_path, "p") == {"include": ["Biz"], "exclude": []}
+        for write in (
+            lambda: cs.set_category_map_entry(db_path, "p", "Meals", "Expenses:Meals"),
+            lambda: cs.add_tag_filter(db_path, "p", "exclude", "Hide"),
+            lambda: cs.replace_tag_filters(db_path, "p", ["Biz"], ["Hide"]),
+        ):
+            with pytest.raises(ValueError, match="has no ledger"):
+                write()
+        assert cs.add_tag_filter(db_path, "p", "include", "Ops") == "created"
         assert cs.get_category_map(db_path, None) == {"Software": "Expenses:Software"}
 
     def test_a_ledger_cannot_be_blanked_on_update(self, tmp_path):
@@ -3522,19 +3703,6 @@ class TestMapKeysAreCheckedOnWrite:
         with pytest.raises(ValueError, match="non-empty"):
             cs.replace_tag_filters(db_path, None, [], ["  "])
         assert rule_rows(db_path) == []
-
-    def test_the_fallback_path_keeps_the_previous_releases_validation(
-        self, tmp_path, monkeypatch,
-    ):
-        """A deployment whose migration failed must behave as it did before,
-        and the old tables accept both key shapes."""
-        db_path = tmp_path / "money.db"
-        legacy_db(db_path, categories={"Software": "Expenses:Software"})
-        monkeypatch.setattr(cs, "_migrate_transaction_rules", lambda conn: 0)
-        assert cs.set_category_map_entry(
-            db_path, None, "L" * 300, "Expenses:Long",
-        ) == "created"
-        assert "L" * 300 in cs.get_category_map(db_path, None)
 
     def test_a_carried_but_uneditable_key_is_reported_by_the_migration(
         self, tmp_path,
@@ -5398,7 +5566,7 @@ class TestFidelityCategorySeed:
 
     def test_a_seeded_rule_classifies_a_fidelity_row(self, tmp_path):
         db_path = routes_db(tmp_path)
-        stored = cs.load_rules_for_run(db_path, "", cs.FIDELITY_SOURCE)
+        stored = cs.load_rules_for_run(db_path, cs.FIDELITY_SOURCE)
         compiled, dropped = rule_engine.compile_rules_v2_reporting(stored)
         assert dropped == []
         txn = NormalizedTransaction(
@@ -5416,7 +5584,7 @@ class TestFidelityCategorySeed:
         )
         assert cls.category_id == groceries["id"]
         # The seed is scoped to its source: a Monarch row is untouched by it.
-        monarch = cs.load_rules_for_run(db_path, "", "monarch-api")
+        monarch = cs.load_rules_for_run(db_path, "monarch-api")
         assert all(r.source != cs.FIDELITY_SOURCE for r in monarch)
 
     def test_a_deleted_seed_rule_stays_deleted(self, tmp_path):

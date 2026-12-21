@@ -2344,6 +2344,22 @@ class TestSyncMonarchLoadsRules:
         assert result.exit_code == 0, result.output
         assert "Expenses:Business:Meals" in ledger.read_text()
 
+    def test_an_unmigrated_store_is_reported_rather_than_raised(self, runner, tmp_path):
+        """ISSUE-1280: with no v1 fallback the sync refuses, as an answer, so
+        `run-scheduled` still goes on to its invoicing."""
+        ledger = tmp_path / "personal.beancount"
+        ledger.write_text("")
+        obj = _make_context(
+            tmp_path, ledgers=[{"name": "personal", "path": ledger}],
+        )
+        _seed_monarch(obj.db_path, self._TOML_WITH_OTHER_PROFILE)
+        with patch.object(config_store, "_rules_v2_migrated", return_value=False):
+            result = self._sync(runner, tmp_path, obj, ["--ledger", "personal"])
+
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+        assert "transaction rules are not migrated yet" in result.output
+        assert ledger.read_text() == ""
+
     def test_a_differently_cased_ledger_argument_still_matches(
         self, runner, tmp_path,
     ):

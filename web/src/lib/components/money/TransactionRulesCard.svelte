@@ -20,6 +20,7 @@
   import { Search } from '@lucide/svelte';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import {
+    ApiError,
     deleteTransactionRule,
     getCategories,
     getLedgers,
@@ -74,9 +75,8 @@
   let offering: TransactionRule | null = $state(null);
   const confirmDelete = createConfirm<TransactionRule>();
 
-  // Before the one-time migration the list route returns the old rules
-  // unchanged, which have no conditions; writes are refused until it runs.
-  const notMigrated = $derived(rules.some((r) => !Array.isArray(r.conditions)));
+  // The list route answers 409 until the one-time migration has run.
+  let notMigrated = $state(false);
   const sourceOptions = $derived(sourceScopeOptions(rules, { all: true }));
 
   const visible = $derived(
@@ -104,6 +104,7 @@
       rules = ruleResp.rules;
       categories = categoryResp.categories;
       tags = tagResp.tags;
+      notMigrated = false;
       loadError = '';
       if (openRule !== null && !ruleOpened) {
         ruleOpened = true;
@@ -113,6 +114,11 @@
       }
     } catch (e) {
       if (!current()) return;
+      if (e instanceof ApiError && e.status === 409) {
+        notMigrated = true;
+        loadError = '';
+        return;
+      }
       loadError = e instanceof Error ? e.message : 'Failed to load transaction rules';
     } finally {
       if (current()) loaded = true;
@@ -204,8 +210,8 @@
     <LoadState scope="card" loading={!loaded} error={loadError} onRetry={load}>
       {#if notMigrated}
         <Alert variant="warn" title="Rules are not migrated yet">
-          The one-time rule migration has not completed here, so imports still run the earlier rules
-          and these cannot be edited.
+          The one-time rule migration has not completed here, so imports are refused and rules
+          cannot be edited until it does.
         </Alert>
       {:else if rules.length === 0}
         <EmptyState size="sm">No rules yet.</EmptyState>

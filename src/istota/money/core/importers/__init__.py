@@ -162,7 +162,7 @@ def import_transactions(
     5. Track hashes in DB
     6. Write the staging file, an audit copy of what was booked
 
-    ``rules`` is compiled transaction rules in evaluation order, or ``None``.
+    ``rules`` is the run's rules (``load_import_rules``), or ``None``.
     ``None`` leaves the ``category_map`` path exactly as it was, which is what
     every existing caller gets. When rules are given they replace it whole —
     ``category_map`` is ignored rather than layered, because the map's own
@@ -176,21 +176,19 @@ def import_transactions(
     change and the point of the stage — a CSV import and an API sync of the
     same transaction now resolve identically.
 
-    An ``ImportRulesV2`` runs the v2 engine, as ``sync_monarch`` does: a skip
-    in its ledger is filtered, and the entry carries the renamed payee, the
-    rule's notes as narration, the category's account and the ``#tags``. A
-    list runs v1's ``resolve``. On every path the accounts the entries post to
-    are opened in the same append when the ledger lacks them.
+    Rules run the engine as ``sync_monarch`` does: a skip in their ledger is
+    filtered, and the entry carries the renamed payee, the rule's notes as
+    narration, the category's account and the ``#tags``. On both paths the
+    accounts the entries post to are opened in the same append when the
+    ledger lacks them.
     """
     if not transactions:
         return {"status": "error", "error": "No transactions to import"}
 
-    from istota.money.core import rules as rule_engine
-
     adopt_loose_audit_copies(ledger_path.parent)
     ledger_hashes = parse_ledger_transactions(ledger_path)
 
-    v2 = rules if isinstance(rules, ImportRulesV2) else None
+    v2: ImportRulesV2 | None = rules
     entries = []
     content_hashes = []
     content_skipped_count = 0
@@ -204,18 +202,12 @@ def import_transactions(
         # two paths' `rule_skipped_count` mean different things — on a stage
         # whose claim is that a CSV import and an API sync of the same
         # transaction now resolve identically.
-        resolution = None
         booking = None
         if v2 is not None:
             booking = _classify_and_book(
                 txn, v2.rules, v2.categories, v2.ledger, contra_account,
             )
             if booking.skip:
-                rule_skipped_count += 1
-                continue
-        elif rules is not None:
-            resolution = rule_engine.resolve(txn, rules)
-            if resolution.skip:
                 rule_skipped_count += 1
                 continue
 
@@ -245,29 +237,16 @@ def import_transactions(
             warning = missing_category_warning(booking.cls, v2.categories)
             if warning and warning not in warnings:
                 warnings.append(warning)
-        elif resolution is None:
-            if txn.category:
-                # Was two arms, both resolving the same way for the builtin map
-                # every caller passes (ISSUE-426).
-                posting_account = lookup_mapping(
-                    txn.category,
-                    category_map or MONARCH_CATEGORY_MAP,
-                    uncategorized_account,
-                )
-            else:
-                posting_account = "Expenses:Uncategorized"
+        elif txn.category:
+            # Was two arms, both resolving the same way for the builtin map
+            # every caller passes (ISSUE-426).
+            posting_account = lookup_mapping(
+                txn.category,
+                category_map or MONARCH_CATEGORY_MAP,
+                uncategorized_account,
+            )
         else:
-            if resolution.contra_account is not None:
-                entry_contra = resolution.contra_account
-            if resolution.posting_account is not None:
-                posting_account = resolution.posting_account
-            elif txn.category:
-                # The bare fallback the two mapping functions end on. Both
-                # forms are preserved: a slug for a category, and the
-                # unsuffixed account for a source that gave none.
-                posting_account = uncategorized_account(txn.category)
-            else:
-                posting_account = "Expenses:Uncategorized"
+            posting_account = "Expenses:Uncategorized"
 
         entry = format_beancount_transaction(
             txn_date=txn.date,

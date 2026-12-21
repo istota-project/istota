@@ -169,22 +169,10 @@ CREATE TABLE IF NOT EXISTS monarch_profiles (
     recategorize_account  TEXT
 );
 
-CREATE TABLE IF NOT EXISTS monarch_account_map (
-    profile_id        INTEGER NOT NULL,
-    monarch_name      TEXT NOT NULL,
-    beancount_account TEXT NOT NULL,
-    PRIMARY KEY(profile_id, monarch_name),
-    FOREIGN KEY(profile_id) REFERENCES monarch_profiles(id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS monarch_category_map (
-    profile_id        INTEGER NOT NULL,
-    monarch_category  TEXT NOT NULL,
-    beancount_account TEXT NOT NULL,
-    PRIMARY KEY(profile_id, monarch_category),
-    FOREIGN KEY(profile_id) REFERENCES monarch_profiles(id) ON DELETE CASCADE
-);
-
+-- Include tags only, once the v1 rule tables are dropped (ISSUE-1280): an
+-- exclude tag is a `skip` rule, and an include list is a gate over the whole
+-- set that no single rule can express. `kind` stays for the rows a database
+-- still waiting on its v2 migration holds.
 CREATE TABLE IF NOT EXISTS monarch_tag_filters (
     profile_id INTEGER NOT NULL,
     kind       TEXT NOT NULL,
@@ -192,40 +180,6 @@ CREATE TABLE IF NOT EXISTS monarch_tag_filters (
     PRIMARY KEY(profile_id, kind, tag),
     FOREIGN KEY(profile_id) REFERENCES monarch_profiles(id) ON DELETE CASCADE
 );
-
--- Source-agnostic mapping rules. Scope is (ledger, source), each '' meaning
--- "any" — never profile_id, because a profile is a Monarch concept and a
--- Fidelity import has none while every import has a ledger. The three
--- monarch_* map tables above are kept rather than dropped, so a rollback to
--- the previous release boots and reads a coherent config instead of an empty
--- one. They are frozen at migration time, not dual-written: after the
--- migration nothing writes them except the include-tag list, so a rollback
--- restores the pre-migration maps and loses every edit made since.
-CREATE TABLE IF NOT EXISTS transaction_rules (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    ledger      TEXT NOT NULL DEFAULT '',
-    source      TEXT NOT NULL DEFAULT '',
-    field       TEXT NOT NULL,
-    match_kind  TEXT NOT NULL DEFAULT 'iexact',
-    match_value TEXT NOT NULL,
-    action      TEXT NOT NULL,
-    target      TEXT NOT NULL DEFAULT '',
-    priority    INTEGER NOT NULL DEFAULT 100,
-    enabled     INTEGER NOT NULL DEFAULT 1,
-    origin      TEXT NOT NULL DEFAULT '',
-    note        TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_transaction_rules_order
-    ON transaction_rules(ledger, source, priority, id);
-
--- Two rules with the same scope, match and action differ only in target, and
--- which one wins is then a function of insertion order — an ambiguity with no
--- good answer. Refused at write time, naming the existing rule's id.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_transaction_rules_dedup
-    ON transaction_rules(ledger, source, field, match_kind, match_value, action);
 
 -- Ledger-neutral classifications. `account` is where a category books in any
 -- ledger without a row in category_ledger_accounts. See core/categories.py.
@@ -434,12 +388,15 @@ def init_db(db_path: Path | str) -> None:
             (GLOBAL_PROFILE_ID, "__global__", ""),
         )
         # A sequence. The v2 migration reads the v1 table, so v1's migration
-        # off the old maps goes first and v2 waits for its sentinel. The v1
-        # seed is no longer written: it would set the sentinel the v2 seed is
-        # gated on. The v2 seed follows a successful v2 migration, so its new
-        # ids come after every migrated id and the carried-over sequence.
+        # off the old maps goes first and v2 waits for its sentinel; both
+        # tables exist only until v2 has run, and the drop follows it. The v2
+        # seed follows a successful v2 migration, so its new ids come after
+        # every migrated id and the carried-over sequence.
+        if not _rules_v2_migrated(conn):
+            _create_legacy_rule_tables(conn)
         _migrate_transaction_rules(conn)
         _migrate_transaction_rules_v2(conn)
+        _drop_v1_rule_tables(conn)
         seed_transaction_rules_v2(conn)
         # After the Monarch seed, so the Fidelity pairs find its categories
         # by Monarch name rather than making a second set.
@@ -456,6 +413,7 @@ def init_db(db_path: Path | str) -> None:
             and _has_meta(conn, _FIDELITY_SEED_SENTINEL)
             and _has_meta(conn, _RULES_V2_HINTS_SENTINEL)
             and _account_rules_settled(conn)
+            and not _has_table(conn, "transaction_rules")
         )
     if done:
         identity = _file_identity(key)
@@ -2996,23 +2954,32 @@ def load_monarch(
 
 
 def _load_account_map(conn: sqlite3.Connection, profile_id: int) -> dict[str, str]:
-    """The account map for one profile, as a view over `transaction_rules`."""
+    """The account map for one profile, as a view over the rules; empty with no scope."""
     scope = _rule_scope(conn, profile_id)
     if scope is None:
-        return _legacy_account_map(conn, profile_id)
+        return {}
     return _map_view(conn, scope, "account", "contra_account")
 
 
 def _load_category_map(conn: sqlite3.Connection, profile_id: int) -> dict[str, str]:
-    """The category map for one profile, as a view over `transaction_rules`."""
+    """The category map for one profile, as a view over the rules; empty with no scope."""
     scope = _rule_scope(conn, profile_id)
     if scope is None:
-        return _legacy_category_map(conn, profile_id)
+        return {}
     return _map_view(conn, scope, "category", "posting_account")
 
 
+def _include_tags(conn: sqlite3.Connection, profile_id: int) -> list[str]:
+    rows = conn.execute(
+        "SELECT tag FROM monarch_tag_filters WHERE profile_id = ? AND kind = ? "
+        "ORDER BY tag",
+        (profile_id, "include"),
+    ).fetchall()
+    return [r["tag"] for r in rows]
+
+
 def _load_tag_filters(conn: sqlite3.Connection, profile_id: int) -> MonarchTagFilters:
-    """Include from the old table, exclude from the rules.
+    """Include from `monarch_tag_filters`, exclude from the rules.
 
     The two halves live apart on purpose. An exclude tag translates exactly to
     a `skip` rule, which is the general form and covers more; an include list
@@ -3021,13 +2988,10 @@ def _load_tag_filters(conn: sqlite3.Connection, profile_id: int) -> MonarchTagFi
     whether its siblings existed, and deleting the last one would silently
     change every other rule's behaviour.
     """
-    legacy = _legacy_tag_filters(conn, profile_id)
     scope = _rule_scope(conn, profile_id)
-    if scope is None:
-        return legacy
     return MonarchTagFilters(
-        include=legacy.include,
-        exclude=_tag_skip_view(conn, scope),
+        include=_include_tags(conn, profile_id),
+        exclude=_tag_skip_view(conn, scope) if scope is not None else [],
     )
 
 
@@ -3075,15 +3039,7 @@ def save_monarch(
                 "sync.recategorize_account", cfg.sync.recategorize_account)
 
         if replace_collections:
-            # Cascade clears child rows for global, then profiles.
-            conn.execute(
-                "DELETE FROM monarch_account_map WHERE profile_id = ?",
-                (GLOBAL_PROFILE_ID,),
-            )
-            conn.execute(
-                "DELETE FROM monarch_category_map WHERE profile_id = ?",
-                (GLOBAL_PROFILE_ID,),
-            )
+            # Cascade clears the profiles' include tags.
             conn.execute(
                 "DELETE FROM monarch_tag_filters WHERE profile_id = ?",
                 (GLOBAL_PROFILE_ID,),
@@ -3107,20 +3063,17 @@ def save_monarch(
 
         merged: dict[str, tuple[dict[str, str], dict[str, str], list[str]]] = {}
         for p, pid in pids:
-            scope = _rule_scope(conn, pid)
-            if scope is None:
-                # No rule scope: this profile's maps stay `profile_id`-keyed in
-                # the old tables, where they round-trip exactly as before.
-                _replace_account_map(conn, pid, p.accounts, clear=True)
-                _replace_category_map(conn, pid, p.categories, clear=True)
-                _replace_tag_filters(conn, pid, p.tags, clear=True)
-                continue
             # The include list is per-profile whatever the scope, so it is
             # written here rather than folded into the merge.
             _replace_tag_filters(
                 conn, pid, MonarchTagFilters(include=p.tags.include, exclude=[]),
                 clear=True,
             )
+            scope = _rule_scope(conn, pid)
+            if scope is None:
+                if p.accounts or p.categories or p.tags.exclude:
+                    _require_rule_scope(conn, pid)
+                continue
             accounts, categories, excludes = merged.setdefault(scope, ({}, {}, []))
             for key, value in (p.accounts or {}).items():
                 accounts.setdefault(key, value)
@@ -3282,42 +3235,26 @@ def _upsert_profile_row(
     return row["id"]
 
 
-_LEGACY_MAP_TABLES = {
-    "account": ("monarch_account_map", "monarch_name", "account-map"),
-    "category": ("monarch_category_map", "monarch_category", "category-map"),
-}
-
-
-def _legacy_replace_map(
-    conn: sqlite3.Connection, profile_id: int, view: str,
-    mapping: dict[str, str], *, clear: bool,
-) -> None:
-    table, key_column, _ = _LEGACY_MAP_TABLES[view]
-    if clear:
-        conn.execute(f"DELETE FROM {table} WHERE profile_id = ?", (profile_id,))
-    for key, account in (mapping or {}).items():
-        conn.execute(
-            f"INSERT OR REPLACE INTO {table}(profile_id, {key_column}, "
-            "beancount_account) VALUES (?, ?, ?)",
-            (profile_id, key, account),
-        )
+# view name -> the label a refused key or account is reported under
+_MAP_KINDS = {"account": "account-map", "category": "category-map"}
 
 
 def _replace_map(
     conn: sqlite3.Connection, profile_id: int, view: str,
     mapping: dict[str, str], *, clear: bool,
 ) -> None:
-    """Write one dict view. `clear=False` merges, as the old upsert did."""
-    kind = _LEGACY_MAP_TABLES[view][2]
+    """Write one dict view. `clear=False` merges, as the old upsert did.
+
+    With no rule scope there is nothing to write into: an empty map is a
+    no-op, anything else is refused (`_require_rule_scope`).
+    """
+    kind = _MAP_KINDS[view]
     for key, value in (mapping or {}).items():
         _check_map_account(kind, key, value)
     scope = _rule_scope(conn, profile_id)
     if scope is None:
-        # The fallback path is the previous release, so it takes the previous
-        # release's validation: `_check_map_key` refuses two key shapes the old
-        # tables accept, and applying it here would make a deployment whose
-        # migration failed reject a config it used to store.
-        _legacy_replace_map(conn, profile_id, view, mapping, clear=clear)
+        if mapping:
+            _require_rule_scope(conn, profile_id)
         return
     for key in (mapping or {}):
         _check_map_key(kind, key)
@@ -3358,17 +3295,8 @@ def _replace_tag_filters(
         )
     scope = _rule_scope(conn, profile_id)
     if scope is None:
-        if clear:
-            conn.execute(
-                "DELETE FROM monarch_tag_filters WHERE profile_id = ? AND kind = ?",
-                (profile_id, "exclude"),
-            )
-        for tag in (tags.exclude or []):
-            conn.execute(
-                "INSERT OR IGNORE INTO monarch_tag_filters("
-                "profile_id, kind, tag) VALUES (?, ?, ?)",
-                (profile_id, "exclude", tag),
-            )
+        if tags.exclude:
+            _require_rule_scope(conn, profile_id)
         return
     for tag in (tags.exclude or []):
         _check_map_key("tag-filter", tag)
@@ -3588,31 +3516,8 @@ def _set_map_entry(
     introduce an `exact` tier that was not there before, and only the whole map
     knows that. `_sync_rules` then writes just the difference.
     """
-    scope = _rule_scope(conn, profile_id)
-    if scope is None:
-        table, key_column, _ = _LEGACY_MAP_TABLES[view]
-        existing = conn.execute(
-            f"SELECT beancount_account FROM {table} "
-            f"WHERE profile_id = ? AND {key_column} = ?",
-            (profile_id, key),
-        ).fetchone()
-        if existing is None:
-            conn.execute(
-                f"INSERT INTO {table}(profile_id, {key_column}, "
-                "beancount_account) VALUES (?, ?, ?)",
-                (profile_id, key, account),
-            )
-            return "created"
-        if existing["beancount_account"] == account:
-            return "noop"
-        conn.execute(
-            f"UPDATE {table} SET beancount_account = ? "
-            f"WHERE profile_id = ? AND {key_column} = ?",
-            (account, profile_id, key),
-        )
-        return "updated"
-
-    _check_map_key(_LEGACY_MAP_TABLES[view][2], key)
+    scope = _require_rule_scope(conn, profile_id)
+    _check_map_key(_MAP_KINDS[view], key)
     field, action = _MAP_VIEWS[view]
     current = _map_view(conn, scope, field, action)
     if current.get(key) == account:
@@ -3626,14 +3531,7 @@ def _set_map_entry(
 def _unset_map_entry(
     conn: sqlite3.Connection, profile_id: int, view: str, key: str,
 ) -> bool:
-    scope = _rule_scope(conn, profile_id)
-    if scope is None:
-        table, key_column, _ = _LEGACY_MAP_TABLES[view]
-        cur = conn.execute(
-            f"DELETE FROM {table} WHERE profile_id = ? AND {key_column} = ?",
-            (profile_id, key),
-        )
-        return cur.rowcount > 0
+    scope = _require_rule_scope(conn, profile_id)
     field, action = _MAP_VIEWS[view]
     current = _map_view(conn, scope, field, action)
     if key not in current:
@@ -3732,14 +3630,14 @@ def add_tag_filter(
         raise ValueError(f"unknown tag filter kind: {kind}")
     with _connect(db_path) as conn:
         pid = _resolve_profile_id(conn, profile)
-        scope = _rule_scope(conn, pid)
-        if kind == "include" or scope is None:
+        if kind == "include":
             cur = conn.execute(
                 "INSERT OR IGNORE INTO monarch_tag_filters("
                 "profile_id, kind, tag) VALUES (?, ?, ?)",
                 (pid, kind, tag),
             )
             return "created" if cur.rowcount > 0 else "noop"
+        scope = _require_rule_scope(conn, pid)
         _check_map_key("tag-filter", tag)
         if tag in _tag_skip_view(conn, scope):
             return "noop"
@@ -3753,13 +3651,13 @@ def remove_tag_filter(
     init_db(db_path)
     with _connect(db_path) as conn:
         pid = _resolve_profile_id(conn, profile)
-        scope = _rule_scope(conn, pid)
-        if kind == "include" or scope is None:
+        if kind == "include":
             cur = conn.execute(
                 "DELETE FROM monarch_tag_filters WHERE profile_id = ? "
                 "AND kind = ? AND tag = ?", (pid, kind, tag),
             )
             return cur.rowcount > 0
+        scope = _require_rule_scope(conn, pid)
         current = _tag_skip_view(conn, scope)
         if tag not in current:
             return False
@@ -3797,10 +3695,16 @@ def replace_tag_filters(
 # =============================================================================
 #
 # One ordered rule set, source-agnostic, replacing three per-scope Monarch map
-# tables. The engine that reads it is `core/rules.py`; this half owns the
-# table, the one-time migration off the old tables, the shipped seed, and the
-# dict-shaped **compatibility views** the three old endpoints, the two CLI
-# surfaces and `load_monarch` keep working against.
+# tables. This half owns the one-time migration off the old tables into the
+# v1 `transaction_rules` table, which the v2 migration below then reads, and
+# the dict-shaped **compatibility views** the three old endpoints, the two CLI
+# surfaces and `load_monarch` keep working against, over the v2 rules.
+#
+# **The v1 table and the two map tables exist only until the v2 migration has
+# run** (ISSUE-1280). `init_db` creates them for a database still waiting on
+# it, so a database from before either migration still reaches v2 through
+# both, and drops them once v2's sentinel is set. Nothing reads them at run
+# time any more.
 #
 # Three things here are decisions rather than consequences.
 #
@@ -3846,7 +3750,56 @@ def replace_tag_filters(
 # unrelated rule keeps its id, its priority and its note.
 
 _RULES_MIGRATION_SENTINEL = "transaction_rules_migrated_at"
+# Written by the v1 seed, which no longer exists; still read, because a
+# database that ran it had its seed rows converted by the v2 migration.
 _RULES_SEED_SENTINEL = "transaction_rules_seeded_at"
+# The rows the drop found under a profile with no ledger, which no rule scope
+# could hold; kept here rather than lost (`_drop_v1_rule_tables`).
+_RULES_V1_DROP_NOTES = "transaction_rules_v1_drop_notes"
+
+# The tables the two migrations read and the drop removes, in the shape the
+# release before ISSUE-1280 created them. Statements rather than a script:
+# `executescript` commits first, and `init_db` runs them inside its write
+# transaction.
+_LEGACY_RULE_TABLES = (
+    """CREATE TABLE IF NOT EXISTS monarch_account_map (
+        profile_id        INTEGER NOT NULL,
+        monarch_name      TEXT NOT NULL,
+        beancount_account TEXT NOT NULL,
+        PRIMARY KEY(profile_id, monarch_name),
+        FOREIGN KEY(profile_id) REFERENCES monarch_profiles(id) ON DELETE CASCADE
+    )""",
+    """CREATE TABLE IF NOT EXISTS monarch_category_map (
+        profile_id        INTEGER NOT NULL,
+        monarch_category  TEXT NOT NULL,
+        beancount_account TEXT NOT NULL,
+        PRIMARY KEY(profile_id, monarch_category),
+        FOREIGN KEY(profile_id) REFERENCES monarch_profiles(id) ON DELETE CASCADE
+    )""",
+    """CREATE TABLE IF NOT EXISTS transaction_rules (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        ledger      TEXT NOT NULL DEFAULT '',
+        source      TEXT NOT NULL DEFAULT '',
+        field       TEXT NOT NULL,
+        match_kind  TEXT NOT NULL DEFAULT 'iexact',
+        match_value TEXT NOT NULL,
+        action      TEXT NOT NULL,
+        target      TEXT NOT NULL DEFAULT '',
+        priority    INTEGER NOT NULL DEFAULT 100,
+        enabled     INTEGER NOT NULL DEFAULT 1,
+        origin      TEXT NOT NULL DEFAULT '',
+        note        TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS idx_transaction_rules_dedup
+        ON transaction_rules(ledger, source, field, match_kind, match_value, action)""",
+)
+
+
+def _create_legacy_rule_tables(conn: sqlite3.Connection) -> None:
+    for statement in _LEGACY_RULE_TABLES:
+        conn.execute(statement)
 # Everything the migration could not carry, in one place: the duplicate rows it
 # dropped and the two map-key shapes no rule can represent.
 _RULES_MIGRATION_NOTES = "transaction_rules_migration_conflicts"
@@ -3905,25 +3858,16 @@ _MAP_VIEWS = {
 # Every (field, action) some view owns: the two maps and the exclude tags.
 _VIEW_PAIRS = frozenset(_MAP_VIEWS.values()) | {("tag", "skip")}
 
-_RULE_COLUMNS = (
-    "id", "ledger", "source", "field", "match_kind", "match_value",
-    "action", "target", "priority", "enabled", "origin", "note",
-    "created_at", "updated_at",
-)
-
-
 def _iso_now() -> str:
     return iso_now()
 
 
 def _rules_migrated(conn: sqlite3.Connection) -> bool:
-    """Whether the one-time migration off the old map tables has completed.
+    """Whether the one-time migration off the old map tables into v1 has completed.
 
-    Every compatibility view reads this first. A migration that failed leaves
-    the sentinel unwritten and its own writes rolled back, so the views go on
-    reading — and writing — the old tables and the deployment behaves exactly
-    as it did before the upgrade. That fallback is the one thing that makes a
-    failed migration safe.
+    The v2 migration waits for it. A migration that failed leaves the sentinel
+    unwritten and its own writes rolled back, so it is retried on the next
+    `init_db` with the old tables untouched.
     """
     row = conn.execute(
         "SELECT 1 FROM schema_meta WHERE key = ?", (_RULES_MIGRATION_SENTINEL,),
@@ -3937,22 +3881,24 @@ def _rule_scope(conn: sqlite3.Connection, profile_id: int) -> str | None:
     The global profile is `''`, which the engine reads as "any ledger" — the
     same reach the global map had as the fallback beneath every profile.
 
-    `None` says this profile has no scope in the rules table and every
-    accessor must fall back to the old `profile_id`-keyed tables for it. Two
-    states produce it, and they are the same statement: the rules table cannot
-    express this profile's map, so nothing pretends it can.
+    `None` says this profile has no scope in the rules table: its maps read
+    as empty and a write that would put anything in them is refused
+    (`_require_rule_scope`). Two states produce it, and they are the same
+    statement: the rules table cannot express this profile's map, so nothing
+    pretends it can.
 
-    The first is the migration not having completed. The second is a
+    The first is the v2 migration not having completed. The second is a
     non-global profile whose `ledger` column is empty, which would otherwise
     resolve to `''` and put that profile's map in the **global** scope — where
-    a write clears and rewrites the global map, destroying it. The old tables
-    were keyed on `profile_id` and were immune. `upsert_monarch_profile`
-    refuses to create or to blank a ledger, but `save_monarch` writes
-    `MonarchProfile.ledger` through `_upsert_profile_row` with no check, a
-    stored row predating that guard is not revisited, and neither is a hand
-    edit — so the collapse is refused here rather than assumed away.
+    a write clears and rewrites the global map, destroying it.
+    `upsert_monarch_profile` refuses to create or to blank a ledger, but
+    `save_monarch` writes `MonarchProfile.ledger` through `_upsert_profile_row`
+    with no check, a stored row predating that guard is not revisited, and
+    neither is a hand edit — so the collapse is refused here rather than
+    assumed away. Such a profile is never synced either: `sync_all_profiles`
+    finds no ledger named `''`.
     """
-    if not _rules_migrated(conn):
+    if not _rules_v2_migrated(conn):
         return None
     if profile_id == GLOBAL_PROFILE_ID:
         return ""
@@ -3962,6 +3908,23 @@ def _rule_scope(conn: sqlite3.Connection, profile_id: int) -> str | None:
     if row is None:
         return None
     return (row["ledger"] or "") or None
+
+
+def _require_rule_scope(conn: sqlite3.Connection, profile_id: int) -> str:
+    """`_rule_scope`, refusing a write when there is none, with the reason."""
+    scope = _rule_scope(conn, profile_id)
+    if scope is not None:
+        return scope
+    if not _rules_v2_migrated(conn):
+        raise RulesNotMigratedError()
+    row = conn.execute(
+        "SELECT name FROM monarch_profiles WHERE id = ?", (profile_id,),
+    ).fetchone()
+    name = row["name"] if row is not None else str(profile_id)
+    raise ProfileWithoutLedgerError(
+        f"monarch profile {name} has no ledger; set one before giving it maps "
+        "or exclude tags",
+    )
 
 
 # --- The dict views -----------------------------------------------------------
@@ -4032,33 +3995,6 @@ def _check_map_key(kind: str, key: Any) -> None:
         )
 
 
-def _view_rows(
-    conn: sqlite3.Connection,
-    ledger: str,
-    field: str,
-    action: str,
-    *,
-    enabled_only: bool,
-) -> list:
-    if _rules_v2_migrated(conn):
-        return _v2_view_rows(conn, ledger, field, action, enabled_only=enabled_only)
-    sql = (
-        "SELECT * FROM transaction_rules WHERE ledger = ? AND field = ? "
-        "AND action = ? AND source IN (?, ?) AND match_kind IN (?, ?) "
-        "AND origin != 'seed'"
-    )
-    params: list[Any] = [ledger, field, action, *_VIEW_SOURCES, *_VIEW_KINDS]
-    if enabled_only:
-        sql += " AND enabled = 1"
-    # `match_value` first so the dict comes back in the order the old
-    # `ORDER BY monarch_category` produced. That order is what the legacy
-    # case-insensitive scan walks, so it is part of the answer rather than
-    # presentation. `priority, id` breaks a tie between the `exact` and
-    # `iexact` rules a collision group emits for the same key.
-    sql += " ORDER BY match_value, priority, id"
-    return conn.execute(sql, params).fetchall()
-
-
 def _v2_map_rules(conn: sqlite3.Connection) -> list[dict]:
     """Every v2 rule a dict view can represent, as its v1 row.
 
@@ -4083,12 +4019,19 @@ def _v2_map_rules(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
-def _v2_view_rows(
+def _view_rows(
     conn: sqlite3.Connection, ledger: str, field: str, action: str,
     *, enabled_only: bool,
 ) -> list[dict]:
-    """`_view_rows` over v2. Action ledgers are stored lowercased, so the
-    scope folds case, as every run's ledger comparison does."""
+    """One scope's view rules, as v1 rows. Action ledgers are stored
+    lowercased, so the scope folds case, as every run's ledger comparison does.
+
+    `match_value` first so the dict comes back in the order the old
+    `ORDER BY monarch_category` produced. That order is what the legacy
+    case-insensitive scan walks, so it is part of the answer rather than
+    presentation. `priority, id` breaks a tie between the `exact` and
+    `iexact` rules a collision group emits for the same key.
+    """
     key = ledger.lower()
     rows = [
         view for view in _v2_map_rules(conn)
@@ -4139,68 +4082,17 @@ def _sync_rules(
     A **disabled** row is matched but never deleted. It is invisible to the
     view for the same reason a `contains` rule is, so a write that does not
     mention its key must leave it alone; a write that does mention the key
-    switches it back on rather than inserting a second row the unique index
-    would refuse.
-    """
-    existing = {
-        (row["source"], row["match_kind"], row["match_value"]): row
-        for row in _view_rows(conn, ledger, field, action, enabled_only=False)
-    }
-    if _rules_v2_migrated(conn):
-        _sync_rules_v2(conn, ledger, field, action, desired, origin, existing)
-        return
-    now = _iso_now()
-
-    for key, row in existing.items():
-        if key not in desired and row["enabled"]:
-            conn.execute("DELETE FROM transaction_rules WHERE id = ?", (row["id"],))
-
-    for (row_source, kind, value), (target, priority) in desired.items():
-        row = existing.get((row_source, kind, value))
-        if row is None:
-            # `ON CONFLICT` rather than a bare INSERT, because `_view_rows` is
-            # narrower than the unique index: a row the view filters out —
-            # `origin='seed'` is the reachable one — is invisible above and
-            # still occupies this index entry, so a bare INSERT would raise a
-            # raw IntegrityError for that key on every map write from then on.
-            # The scope's map is authoritative for the tuple, so the row is
-            # taken over rather than duplicated or refused.
-            conn.execute(
-                "INSERT INTO transaction_rules("
-                "ledger, source, field, match_kind, match_value, action, "
-                "target, priority, enabled, origin, note, created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '', ?, ?) "
-                "ON CONFLICT(ledger, source, field, match_kind, match_value, "
-                "action) DO UPDATE SET target = excluded.target, "
-                "priority = excluded.priority, enabled = 1, "
-                "origin = excluded.origin, updated_at = excluded.updated_at",
-                (ledger, row_source, field, kind, value, action,
-                 target, priority, origin, now, now),
-            )
-        elif row["target"] != target or not row["enabled"]:
-            conn.execute(
-                "UPDATE transaction_rules SET target = ?, enabled = 1, "
-                "updated_at = ? WHERE id = ?",
-                (target, now, row["id"]),
-            )
-
-
-def _sync_rules_v2(
-    conn: sqlite3.Connection,
-    ledger: str,
-    field: str,
-    action: str,
-    desired: dict[tuple[str, str, str], tuple[str, int]],
-    origin: str,
-    existing: dict,
-) -> None:
-    """`_sync_rules` over v2, with the same keep-what-is-untouched contract.
+    switches it back on rather than inserting a second row.
 
     A view write names a ledger in its action (`book{ledger}`), never as a
     scope, and goes past the store's same-conditions refusal: the views
     write one rule per ledger as v1 did, so a global map entry and a
     profile's copy of it share their conditions by design.
     """
+    existing = {
+        (row["source"], row["match_kind"], row["match_value"]): row
+        for row in _view_rows(conn, ledger, field, action, enabled_only=False)
+    }
     now = _iso_now()
     for key, row in existing.items():
         if key not in desired and row["enabled"]:
@@ -4295,18 +4187,8 @@ def _clear_all_map_views(conn: sqlite3.Connection) -> None:
     are not part of any map a `MonarchConfig` can express, so a wholesale
     rewrite of that config must not take them.
     """
-    if _rules_v2_migrated(conn):
-        for view in _v2_map_rules(conn):
-            conn.execute("DELETE FROM transaction_rules_v2 WHERE id = ?", (view["id"],))
-        return
-    conn.execute(
-        "DELETE FROM transaction_rules WHERE origin != 'seed' "
-        "AND source IN (?, ?) AND match_kind IN (?, ?) AND ("
-        "  (field = 'account' AND action = 'contra_account')"
-        "  OR (field = 'category' AND action = 'posting_account')"
-        "  OR (field = 'tag' AND action = 'skip'))",
-        (*_VIEW_SOURCES, *_VIEW_KINDS),
-    )
+    for view in _v2_map_rules(conn):
+        conn.execute("DELETE FROM transaction_rules_v2 WHERE id = ?", (view["id"],))
 
 
 # --- Migration ----------------------------------------------------------------
@@ -4506,9 +4388,8 @@ def _migrate_transaction_rules(conn: sqlite3.Connection) -> int:
     Sentinel-gated, idempotent, and wrapped in a savepoint of its own so a
     failure leaves nothing behind: `init_db`'s connection commits whatever
     reached it, and a half-migrated table with no sentinel would double its
-    rows on the next boot. Never raises — the caller is the boot path, and the
-    compatibility views keep reading the old tables while the sentinel is
-    absent.
+    rows on the next boot. Never raises — the caller is the boot path, and
+    the v2 migration, which reads what this writes, waits for its sentinel.
 
     The include half of `monarch_tag_filters` is deliberately not carried. An
     include list is a gate over the whole rule set — *if any include tags are
@@ -4579,114 +4460,91 @@ def _migrate_transaction_rules(conn: sqlite3.Connection) -> int:
 
     return _run_guarded(
         conn, "transaction_rules_migration", work,
-        "transaction_rules migration failed; old maps still in use",
+        "transaction_rules migration failed; it is retried at the next start",
     )
 
 
-def seed_transaction_rules(conn: sqlite3.Connection) -> int:
-    """Write the shipped `MONARCH_CATEGORY_MAP` out as rules. Runs once.
+def _orphaned_legacy_rows(conn: sqlite3.Connection) -> list[dict]:
+    """The legacy map and exclude rows of profiles with no ledger.
 
-    Behind every migrated and user rule, at `ledger=''` and `source=''` — a
-    Monarch category name is not a Monarch-specific concept once it is written
-    down, and this is the tier `map_monarch_category` already occupied as a
-    module constant. Seeded rows are deletable and a deleted one does not come
-    back, the same rule `portfolio.seed_classifications` follows.
-
-    They are excluded from every dict view. The constant was never in
-    `MonarchConfig.categories`, and `map_monarch_category` still carries it as
-    the fallback beneath the config maps, so surfacing it here would double it
-    into every export.
+    No rule scope can hold them (`_rule_scope`), so until the drop they were
+    the only copy; the drop keeps them in `schema_meta` instead.
     """
-    row = conn.execute(
-        "SELECT 1 FROM schema_meta WHERE key = ?", (_RULES_SEED_SENTINEL,),
-    ).fetchone()
-    if row is not None:
-        return 0
-    from istota.money.core.transactions import MONARCH_CATEGORY_MAP
+    notes: list[dict] = []
+    profiles = conn.execute(
+        "SELECT id, name FROM monarch_profiles WHERE id != ? AND "
+        "coalesce(ledger, '') = ''",
+        (GLOBAL_PROFILE_ID,),
+    ).fetchall()
+    for row in profiles:
+        accounts = (
+            _legacy_account_map(conn, row["id"])
+            if _has_table(conn, "monarch_account_map") else {}
+        )
+        categories = (
+            _legacy_category_map(conn, row["id"])
+            if _has_table(conn, "monarch_category_map") else {}
+        )
+        exclude = _legacy_tag_filters(conn, row["id"]).exclude
+        if accounts or categories or exclude:
+            notes.append({
+                "reason": "profile-without-ledger", "profile": row["name"],
+                "accounts": accounts, "categories": categories, "exclude": exclude,
+            })
+    return notes
 
-    now = _iso_now()
+
+def _drop_v1_rule_tables(conn: sqlite3.Connection) -> None:
+    """Drop the v1 rule table and the two map tables once v2 is in force.
+
+    Gated on the v2 sentinel: without it the v1 table holds a database's only
+    rules, so the tables stay, the rules surfaces refuse with
+    `RulesNotMigratedError`, and the next `init_db` retries the migration.
+    The exclude rows of `monarch_tag_filters` go with them, since exclude tags
+    are `skip` rules; its include rows are the include tags' only home and
+    stay. `monarch_synced_transactions.rule_ids` keeps naming v1 ids, which
+    the v2 migration kept. Guarded like the migrations, so a failure leaves
+    the tables as they were, and nothing reads them either way.
+    """
+    legacy = [
+        name for name in ("transaction_rules", "monarch_account_map", "monarch_category_map")
+        if _has_table(conn, name)
+    ]
+    if not _rules_v2_migrated(conn):
+        if legacy:
+            logger.warning(
+                "transaction rules v2 migration has not completed; the v1 rule "
+                "tables are kept and rule reads, writes and imports are refused "
+                "until it does",
+            )
+        return
+    stale_excludes = conn.execute(
+        "SELECT 1 FROM monarch_tag_filters WHERE kind = 'exclude' LIMIT 1",
+    ).fetchone()
+    if not legacy and stale_excludes is None:
+        return
 
     def work() -> int:
-        count = 0
-        for category, account in MONARCH_CATEGORY_MAP.items():
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO transaction_rules("
-                "ledger, source, field, match_kind, match_value, action, target, "
-                "priority, enabled, origin, note, created_at, updated_at"
-                ") VALUES ('', '', 'category', 'iexact', ?, 'posting_account', ?, "
-                "?, 1, 'seed', '', ?, ?)",
-                (category, account, _SEED_PRIORITY, now, now),
+        notes = _orphaned_legacy_rows(conn)
+        if notes:
+            logger.warning(
+                "dropping the v1 rule tables: %d monarch profile(s) with no "
+                "ledger had maps or exclude tags, kept in schema_meta %s",
+                len(notes), _RULES_V1_DROP_NOTES,
             )
-            count += cur.rowcount
-        conn.execute(
-            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
-            (_RULES_SEED_SENTINEL, now),
-        )
-        return count
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+                (_RULES_V1_DROP_NOTES, json.dumps(notes, ensure_ascii=False)),
+            )
+        for name in legacy:
+            conn.execute(f"DROP TABLE {name}")
+        conn.execute("DELETE FROM monarch_tag_filters WHERE kind = 'exclude'")
+        return len(notes)
 
-    # Guarded for the reason the migration is: `init_db` used to end in two
-    # `INSERT OR IGNORE`s and now ends in fifty writes, and it is on the path
-    # of every money accessor.
-    return _run_guarded(
-        conn, "transaction_rules_seed", work,
-        "transaction_rules seed failed; the shipped map stays a constant",
+    _run_guarded(
+        conn, "transaction_rules_v1_drop", work,
+        "dropping the v1 rule tables failed; they stay, unread",
     )
-
-
-# --- v1 reads, for the failed-migration fallback --------------------------------
-
-
-def _rule_row_to_dict(row: sqlite3.Row) -> dict:
-    out = {key: row[key] for key in _RULE_COLUMNS}
-    out["enabled"] = bool(out["enabled"])
-    return out
-
-
-def _v1_rule_rows(
-    conn: sqlite3.Connection,
-    *,
-    source: str | None,
-    origin: str | None,
-    include_disabled: bool,
-) -> list[dict]:
-    sql = "SELECT * FROM transaction_rules"
-    where: list[str] = []
-    params: list[Any] = []
-    if source is not None:
-        where.append("source = ?")
-        params.append(source)
-    if origin is not None:
-        where.append("origin = ?")
-        params.append(origin)
-    if not include_disabled:
-        where.append("enabled = 1")
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY priority, id"
-    return [_rule_row_to_dict(r) for r in conn.execute(sql, params).fetchall()]
-
-
-def _v1_rules_for_run(
-    conn: sqlite3.Connection, ledger: str, source: str,
-) -> list[rule_engine.Rule]:
-    """v1's run scope. The ledger comparison folds case, as every other ledger
-    comparison in the module does."""
-    rows = conn.execute(
-        "SELECT * FROM transaction_rules WHERE enabled = 1 "
-        "AND (ledger = '' OR lower(ledger) = lower(?)) "
-        "AND (source = '' OR source = ?) "
-        "ORDER BY priority, id",
-        (ledger, source),
-    ).fetchall()
-    return [
-        rule_engine.Rule(
-            id=r["id"], ledger=r["ledger"], source=r["source"], field=r["field"],
-            match_kind=r["match_kind"], match_value=r["match_value"],
-            action=r["action"], target=r["target"], priority=r["priority"],
-            enabled=bool(r["enabled"]), origin=r["origin"], note=r["note"],
-        )
-        for r in rows
-    ]
 
 
 def get_transaction_rules_migration_notes(db_path: Path | str) -> list[dict]:
@@ -4718,11 +4576,11 @@ def _meta_json_list(db_path: Path | str, key: str) -> list[dict]:
 # ledger effect is an action naming its ledger. The engine is the bottom half
 # of `core/rules.py`.
 #
-# **The v1 table stays and is read until the v2 sentinel is set.** A failed v2
-# migration leaves the sentinel unwritten and its rows rolled back, so
-# `load_rules_for_run` and every read go on answering from v1, and rule writes
-# are refused rather than landing in a table a retried migration would then
-# collide with.
+# **Nothing answers from rules until the v2 sentinel is set.** A failed v2
+# migration leaves the sentinel unwritten, its rows rolled back and the v1
+# table in place, and every rule read, write and import raises
+# `RulesNotMigratedError` rather than run without the user's rules or land in
+# a table a retried migration would then collide with.
 #
 # **Same conditions, one rule.** A create or update that would give a rule
 # the `(source, conditions_key)` of another is refused naming that rule.
@@ -4746,10 +4604,15 @@ _RULE_V2_COLUMNS = (
 
 
 class RulesNotMigratedError(ValueError):
-    """A rule write while v1 is still in force. The route answers 409."""
+    """Rules asked for before the v2 migration has run. The routes answer 409."""
 
     def __init__(self) -> None:
         super().__init__("transaction rules are not migrated yet")
+
+
+class ProfileWithoutLedgerError(ValueError):
+    """Maps or exclude tags written for a Monarch profile with no ledger,
+    which has no rule scope to hold them (`_rule_scope`)."""
 
 
 def _has_meta(conn: sqlite3.Connection, key: str) -> bool:
@@ -5072,7 +4935,7 @@ def _migrate_transaction_rules_v2(conn: sqlite3.Connection) -> int:
 
     return _run_guarded(
         conn, "transaction_rules_v2_migration", work,
-        "transaction_rules_v2 migration failed; v1 rules still in use",
+        "transaction_rules_v2 migration failed; rules are refused until it runs",
     )
 
 
@@ -5429,15 +5292,13 @@ def list_transaction_rules(
 
     `source` is exact: `''` lists the any-source rules, not every rule. `q`
     matches the rule name, condition values and action targets, category
-    labels included, case-insensitively. Before the v2 migration this lists
-    the v1 rows unchanged (`q` is not applied to them).
+    labels included, case-insensitively. Raises `RulesNotMigratedError`
+    before the v2 migration.
     """
     init_db(db_path)
     with _connect(db_path) as conn:
         if not _rules_v2_migrated(conn):
-            return _v1_rule_rows(
-                conn, source=source, origin=origin, include_disabled=include_disabled,
-            )
+            raise RulesNotMigratedError()
         sql = "SELECT * FROM transaction_rules_v2"
         where: list[str] = []
         params: list[Any] = []
@@ -5469,10 +5330,7 @@ def get_transaction_rule(db_path: Path | str, rule_id: int) -> dict | None:
     init_db(db_path)
     with _connect(db_path) as conn:
         if not _rules_v2_migrated(conn):
-            row = conn.execute(
-                "SELECT * FROM transaction_rules WHERE id = ?", (rule_id,),
-            ).fetchone()
-            return _rule_row_to_dict(row) if row is not None else None
+            raise RulesNotMigratedError()
         return _fetch_rule_v2(conn, rule_id)
 
 
@@ -5569,33 +5427,23 @@ def delete_transaction_rule(db_path: Path | str, rule_id: int) -> bool:
         return cur.rowcount > 0
 
 
-def load_rules_for_run(
-    db_path: Path | str, ledger: str, source: str,
-) -> list[rule_engine.RuleV2] | list[rule_engine.Rule] | None:
-    """The enabled rules one import run is scored against, in evaluation order.
+def load_rules_for_run(db_path: Path | str, source: str) -> list[rule_engine.RuleV2]:
+    """The enabled rules for `source` (and the any-source ones), in evaluation order.
 
-    After the v2 migration: `RuleV2`s for `source` (and the any-source ones),
-    with `ledger` ignored, since a v2 rule has no ledger scope. Before it, v1
-    `Rule`s in v1's `(ledger, source)` scope, so a failed v2 migration keeps
-    every import on v1. Callers branch on the type returned.
-
-    **`None` means no rules table is authoritative**: the v1 migration off the
-    legacy maps did not complete, and every caller falls back to the dict
-    path. It is not `[]`, which says the table was asked and had nothing in
-    scope.
+    A v2 rule has no ledger scope, so one run's ledger does not narrow them.
+    Raises `RulesNotMigratedError` before the v2 migration, rather than let an
+    import book without the user's rules.
     """
     init_db(db_path)
     with _connect(db_path) as conn:
-        if _rules_v2_migrated(conn):
-            rows = conn.execute(
-                "SELECT * FROM transaction_rules_v2 WHERE enabled = 1 "
-                "AND (source = '' OR source = ?) ORDER BY priority, id",
-                (source,),
-            ).fetchall()
-            return [rule_engine.to_rule_v2(_rule_v2_dict(r)) for r in rows]
-        if not _rules_migrated(conn):
-            return None
-        return _v1_rules_for_run(conn, ledger, source)
+        if not _rules_v2_migrated(conn):
+            raise RulesNotMigratedError()
+        rows = conn.execute(
+            "SELECT * FROM transaction_rules_v2 WHERE enabled = 1 "
+            "AND (source = '' OR source = ?) ORDER BY priority, id",
+            (source,),
+        ).fetchall()
+        return [rule_engine.to_rule_v2(_rule_v2_dict(r)) for r in rows]
 
 
 # =============================================================================
@@ -7735,27 +7583,38 @@ def has_monarch_config_rows(db_path: Path | str) -> bool:
     """
     init_db(db_path)
     with _connect(db_path) as conn:
-        for sql, params in (
-            ("SELECT 1 FROM monarch_profiles WHERE id != ? LIMIT 1",
-             (GLOBAL_PROFILE_ID,)),
-            ("SELECT 1 FROM monarch_account_map LIMIT 1", ()),
-            ("SELECT 1 FROM monarch_category_map LIMIT 1", ()),
-            # The maps live here now, so the question has to be asked of the
-            # subset that *is* a map: `origin != 'seed'` keeps the shipped tier
-            # — written into every money.db at first init — from answering yes
-            # everywhere, and the field/action pairs keep a payee or notes rule
-            # from doing the same. `_migrate._section_already_populated` reads
-            # this to decide whether the legacy ACCOUNTING.md import may
-            # overwrite stored config, and a rule that is not part of any map
-            # is not the config it is asking about.
-            ("SELECT 1 FROM transaction_rules WHERE origin != 'seed' AND ("
-             "  (field = 'account' AND action = 'contra_account')"
-             "  OR (field = 'category' AND action = 'posting_account')"
-             "  OR (field = 'tag' AND action = 'skip')) LIMIT 1", ()),
-        ):
-            if conn.execute(sql, params).fetchone() is not None:
-                return True
-        return _rules_v2_migrated(conn) and bool(_v2_map_rules(conn))
+        profile = conn.execute(
+            "SELECT 1 FROM monarch_profiles WHERE id != ? LIMIT 1",
+            (GLOBAL_PROFILE_ID,),
+        ).fetchone()
+        if profile is not None:
+            return True
+        # The maps live in the rules, so the question is asked of the subset
+        # that *is* a map (`_v2_map_rules`: not seeded, a view's field and
+        # action). `_migrate._section_already_populated` reads this to decide
+        # whether the legacy ACCOUNTING.md import may overwrite stored config,
+        # and a rule that is not part of any map is not the config it is
+        # asking about. Before the v2 migration the legacy tables are the
+        # only copy, so they are asked instead.
+        if _rules_v2_migrated(conn):
+            return bool(_v2_map_rules(conn))
+        return _legacy_map_rows_exist(conn)
+
+
+def _legacy_map_rows_exist(conn: sqlite3.Connection) -> bool:
+    queries = (
+        ("monarch_account_map", "SELECT 1 FROM monarch_account_map LIMIT 1"),
+        ("monarch_category_map", "SELECT 1 FROM monarch_category_map LIMIT 1"),
+        ("transaction_rules",
+         "SELECT 1 FROM transaction_rules WHERE origin != 'seed' AND ("
+         "  (field = 'account' AND action = 'contra_account')"
+         "  OR (field = 'category' AND action = 'posting_account')"
+         "  OR (field = 'tag' AND action = 'skip')) LIMIT 1"),
+    )
+    for table, sql in queries:
+        if _has_table(conn, table) and conn.execute(sql).fetchone() is not None:
+            return True
+    return False
 
 
 def has_monarch_data(db_path: Path | str) -> bool:
@@ -8331,7 +8190,9 @@ def _shown(booking: tuple[bool, str | None]) -> str:
     return "skipped" if booking[0] else str(booking[1])
 
 
-_UNCATEGORIZED_ROOTS = ("Expenses:Uncategorized", "Income:Uncategorized")
+_UNCATEGORIZED_ROOTS = (
+    "Expenses:Uncategorized", "Income:Uncategorized", "Equity:Transfers:Uncategorized",
+)
 
 
 def _gains_an_account(

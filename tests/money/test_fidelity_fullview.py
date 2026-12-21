@@ -442,7 +442,7 @@ class TestSeedSpelling:
         db_path = tmp_path / "money.db"
         cs.init_db(db_path)
         compiled, dropped = rule_engine.compile_rules_v2_reporting(
-            cs.load_rules_for_run(db_path, "", SOURCE_NAME),
+            cs.load_rules_for_run(db_path, SOURCE_NAME),
         )
         assert dropped == []
         in_scope = rule_engine.rules_v2_in_scope(compiled, SOURCE_NAME)

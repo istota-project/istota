@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Split a transaction.** An imported transaction can be split into parts, so the business ledger books only the business half of a phone bill, or one receipt books to several categories. Split it in the Classify dialog, through the assistant, or by rule. See docs/features/money.md.
 
+### Removed
+
+- **The earlier transaction rule tables.** Once a database's rules are on the current format, startup drops the old rules table and the Monarch account and category map tables, which nothing read any more. Monarch include tags stay where they were. A database whose rule migration has not completed keeps those tables, and imports and rule editing are refused there until it does, rather than running on the earlier rules.
+
+### Fixed
+
+- **Refunds in an unmapped Monarch category stay expenses.** A transaction no rule or category covers now books by its Monarch category's type: an expense category under `Expenses:Uncategorized`, so a refund there is a negative expense rather than income, an income category under `Income:Uncategorized`, and a transfer under `Equity:Transfers:Uncategorized`. It applies to transactions Monarch sends from now on: entries already booked stay where they are, and rows without a type still follow the sign. The rule coverage card now flags all three as gaps.
+
 ## [0.57.0] - 2026-12-20
 
 When Istota writes you a scheduled job that needs hosts, skills or wider access, you can approve it where you asked for it: a card under the reply in your private web room, or a one-use link in your private Talk room or WhatsApp chat that opens without signing in. Settings, Scheduled jobs lists the jobs waiting on you first, and Istota no longer asks you to approve what the deployment already allows.

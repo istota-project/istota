@@ -1,10 +1,9 @@
 """Tests for money.core.rules — the pure transaction rule engine.
 
-The module this covers is stdlib-only and has no callers yet (spec Stage 1), so
-everything here is a direct call. The last class is the one that matters most:
-it asserts that a set of rules emitted the way the migration will emit them
-resolves every input to the same account `map_monarch_category_with_config`
-resolves it to today.
+Everything here is a direct call. The v1 engine is gone (ISSUE-1280); what is
+left of v1 is the row shape the v2 migration converts, so the equivalence
+classes below keep a reference copy of v1's resolver (`v1_resolve`) to prove
+`v1_to_v2` books what v1 booked.
 """
 
 from __future__ import annotations
@@ -29,44 +28,33 @@ from istota.money.core.models import (
 )
 from istota.money.core.rules import (
     ACTION_TYPES,
-    ACTIONS,
     AMOUNT_OPS,
     BOOK_SLOTS,
     DIRECTIONS,
     FIELDS_V2,
-    ORIGINS,
     FIELDS,
     MATCH_KINDS,
     MAX_MATCH_VALUE_CHARS,
     MAX_SUBJECT_CHARS,
     STRING_OPS,
     Classification,
-    CompiledRule,
     CompiledRuleV2,
     Condition,
-    Resolution,
     Rule,
-    RuleHit,
     RuleV2,
     SlotHit,
     book_accounts,
     classify,
-    compile_rule,
     compile_rule_v2,
-    compile_rules,
     compile_rules_v2_reporting,
     conditions_key,
-    matches,
     matches_v2,
-    resolve,
-    rules_in_scope,
     rules_v2_in_scope,
     rule_v2_as_v1_dict,
     skipped_in,
     sort_key,
     to_rule_v2,
     v1_to_v2,
-    validate_rule_fields,
     validate_rule_v2,
 )
 from istota.money.core.transactions import (
@@ -92,21 +80,8 @@ _RULE_DEFAULTS = {
     "note": "",
 }
 
-# The NormalizedTransaction attribute each scalar `field` reads.
-SUBJECT_ATTR = {
-    "category": "category",
-    "account": "account_name",
-    "payee": "payee",
-    "notes": "notes",
-}
-
-
 def mkrule(**kw) -> Rule:
     return Rule(**{**_RULE_DEFAULTS, **kw})
-
-
-def mkcompiled(**kw):
-    return compile_rule(mkrule(**kw))
 
 
 def mktxn(**kw) -> NormalizedTransaction:
@@ -114,727 +89,79 @@ def mktxn(**kw) -> NormalizedTransaction:
     return NormalizedTransaction(**{**base, **kw})
 
 
+# A reference copy of the retired v1 engine: one ordered pass, first fill per
+# slot, a skip ends it. Kept as the specification `v1_to_v2` is held to.
+_V1_SUBJECTS = {
+    "category": "category", "account": "account_name", "payee": "payee", "notes": "notes",
+}
+
+
+def _v1_string_matches(kind: str, value: str, subject) -> bool:
+    if not isinstance(subject, str):
+        return False
+    subject = subject[:MAX_SUBJECT_CHARS]
+    if kind == "exact":
+        return subject == value
+    if kind == "iexact":
+        return subject.lower() == value.lower()
+    return value.lower() in subject.lower()
+
+
+def v1_matches(rule: Rule, txn) -> bool:
+    if not rule.enabled or not rule.match_value or rule.match_kind not in MATCH_KINDS:
+        return False
+    if rule.field == "tag":
+        subjects = txn.tags if isinstance(txn.tags, (list, tuple)) else []
+    elif rule.field in _V1_SUBJECTS:
+        subjects = [getattr(txn, _V1_SUBJECTS[rule.field], "")]
+    else:
+        return False
+    return any(_v1_string_matches(rule.match_kind, rule.match_value, s) for s in subjects)
+
+
+@dataclasses.dataclass
+class V1Resolution:
+    skip: bool = False
+    posting_account: str | None = None
+    contra_account: str | None = None
+    hits: list[tuple[int, str]] = dataclasses.field(default_factory=list)
+
+
+def v1_scope(rules: list[Rule], ledger: str, source: str | None) -> list[Rule]:
+    """v1's run scope (ledger folded), in evaluation order; `None` is any source."""
+    scoped = [
+        r for r in rules
+        if r.enabled
+        and (r.ledger == "" or r.ledger.lower() == ledger.lower())
+        and (source is None or r.source in ("", source))
+    ]
+    return sorted(scoped, key=sort_key)
+
+
+def v1_resolve(txn, rules: list[Rule]) -> V1Resolution:
+    res = V1Resolution()
+    for rule in rules:
+        if not v1_matches(rule, txn):
+            continue
+        if rule.action == "skip":
+            return V1Resolution(skip=True, hits=[(rule.id, "skip")])
+        if rule.action == "posting_account" and res.posting_account is None:
+            res.posting_account = rule.target
+            res.hits.append((rule.id, rule.action))
+        elif rule.action == "contra_account" and res.contra_account is None:
+            res.contra_account = rule.target
+            res.hits.append((rule.id, rule.action))
+    return res
+
+
 class TestVocabulary:
-    def test_the_three_enums_are_what_the_spec_names(self):
+    def test_the_v1_row_shape_the_views_represent(self):
         assert FIELDS == ("category", "account", "payee", "notes", "tag")
         assert MATCH_KINDS == ("exact", "iexact", "contains")
-        assert ACTIONS == ("posting_account", "contra_account", "skip")
 
     def test_the_two_bounds(self):
         assert MAX_MATCH_VALUE_CHARS == 200
         assert MAX_SUBJECT_CHARS == 512
-
-    def test_every_scalar_field_has_a_subject(self):
-        assert set(SUBJECT_ATTR) | {"tag"} == set(FIELDS)
-
-
-@pytest.mark.parametrize("field_name,attr", sorted(SUBJECT_ATTR.items()))
-class TestScalarFieldsAgainstEveryMatchKind:
-    def test_exact(self, field_name, attr):
-        rule = mkcompiled(field=field_name, match_kind="exact", match_value="Software")
-        assert matches(rule, mktxn(**{attr: "Software"}))
-        assert not matches(rule, mktxn(**{attr: "software"}))
-        assert not matches(rule, mktxn(**{attr: "Software Inc"}))
-
-    def test_iexact(self, field_name, attr):
-        rule = mkcompiled(field=field_name, match_kind="iexact", match_value="Software")
-        assert matches(rule, mktxn(**{attr: "Software"}))
-        assert matches(rule, mktxn(**{attr: "SOFTWARE"}))
-        assert not matches(rule, mktxn(**{attr: "Software Inc"}))
-
-    def test_contains(self, field_name, attr):
-        rule = mkcompiled(field=field_name, match_kind="contains", match_value="soft")
-        assert matches(rule, mktxn(**{attr: "Software"}))
-        assert matches(rule, mktxn(**{attr: "MICROSOFT"}))
-        assert not matches(rule, mktxn(**{attr: "Hardware"}))
-
-    @pytest.mark.parametrize(
-        "kind,value",
-        [
-            ("exact", "Software"),
-            ("iexact", "Software"),
-            ("contains", "soft"),
-        ],
-    )
-    def test_an_empty_subject_matches_nothing(self, field_name, attr, kind, value):
-        """Derived from the non-empty `match_value`, not from a guard.
-
-        No mutation of `_subject_matches` can turn this red now that `regex` is
-        gone — `^$` was the only kind that could match an empty subject. It
-        pins the behaviour the fallback depends on, not a line of code.
-        """
-        rule = mkcompiled(field=field_name, match_kind=kind, match_value=value)
-        assert not matches(rule, mktxn(**{attr: ""}))
-
-    def test_a_rule_on_one_field_ignores_the_others(self, field_name, attr):
-        rule = mkcompiled(field=field_name, match_kind="iexact", match_value="Software")
-        others = {a: "Software" for a in SUBJECT_ATTR.values() if a != attr}
-        assert not matches(rule, mktxn(**others))
-
-
-class TestTagField:
-    def test_any_tag_matches(self):
-        rule = mkcompiled(field="tag", match_kind="iexact", match_value="Personal")
-        assert matches(rule, mktxn(tags=["Business", "Personal"]))
-        assert matches(rule, mktxn(tags=["personal"]))
-        assert not matches(rule, mktxn(tags=["Business", "Reimbursed"]))
-
-    def test_an_empty_tag_list_matches_nothing(self):
-        for kind, value in (
-            ("exact", "Personal"),
-            ("iexact", "Personal"),
-            ("contains", "pers"),
-        ):
-            rule = mkcompiled(field="tag", match_kind=kind, match_value=value)
-            assert not matches(rule, mktxn(tags=[]))
-            assert not matches(rule, mktxn(tags=["", ""]))
-
-    def test_exact_on_a_tag_is_case_sensitive(self):
-        rule = mkcompiled(field="tag", match_kind="exact", match_value="Personal")
-        assert matches(rule, mktxn(tags=["Business", "Personal"]))
-        assert not matches(rule, mktxn(tags=["personal"]))
-
-    def test_contains_applies_per_tag(self):
-        contains = mkcompiled(field="tag", match_kind="contains", match_value="imb")
-        assert matches(contains, mktxn(tags=["Reimbursed"]))
-        assert not matches(contains, mktxn(tags=["Business"]))
-
-    def test_an_empty_tag_string_is_not_a_wildcard(self):
-        rule = mkcompiled(field="tag", match_kind="contains", match_value="a")
-        assert not matches(rule, mktxn(tags=["", ""]))
-
-
-class TestMatchesRefusals:
-    """A hand-edited row must never match everything. `resolve` never raises."""
-
-    def test_a_disabled_rule_never_matches(self):
-        rule = mkcompiled(match_value="Groceries", enabled=False)
-        assert not matches(rule, mktxn(category="Groceries"))
-
-    def test_an_empty_match_value_matches_nothing(self):
-        for kind in MATCH_KINDS:
-            rule = mkcompiled(match_kind=kind, match_value="")
-            assert not matches(rule, mktxn(category="Groceries"))
-            assert not matches(rule, mktxn(category=""))
-
-    @pytest.mark.parametrize("subject", [None, 5, b"Groceries", ["Groceries"]])
-    @pytest.mark.parametrize("kind", MATCH_KINDS)
-    def test_a_subject_that_is_not_a_string(self, subject, kind):
-        """What a JSON null or a SQLite NULL hands the sync path."""
-        for attr in SUBJECT_ATTR.values():
-            rule = mkcompiled(field="category", match_kind=kind, match_value="Groceries")
-            txn = mktxn()
-            setattr(txn, attr, subject)
-            assert matches(rule, txn) is False
-
-    @pytest.mark.parametrize("tags", ["Personal", None, 5, {"Personal": 1}])
-    def test_tags_that_are_not_a_list(self, tags):
-        """A bare string is iterable, and `contains` would match a character."""
-        txn = mktxn()
-        txn.tags = tags
-        assert not matches(mkcompiled(field="tag", match_value="Personal"), txn)
-        assert not matches(
-            mkcompiled(field="tag", match_kind="contains", match_value="a"), txn
-        )
-
-    def test_an_empty_match_value_would_otherwise_capture_every_transaction(self):
-        """The consequence, not just the predicate: one row, every posting."""
-        rules = rules_in_scope(
-            compile_rules(
-                [
-                    mkrule(
-                        id=1,
-                        priority=10,
-                        match_kind="contains",
-                        match_value="",
-                        target="Expenses:Everything",
-                    ),
-                    mkrule(
-                        id=2,
-                        priority=100,
-                        match_value="Groceries",
-                        target="Expenses:Food:Groceries",
-                    ),
-                ]
-            ),
-            "acme",
-            "monarch-api",
-        )
-        res = resolve(mktxn(category="Groceries"), rules)
-        assert res.posting_account == "Expenses:Food:Groceries"
-        assert [hit.rule_id for hit in res.hits] == [2]
-
-    def test_an_unknown_field_matches_nothing(self):
-        rule = mkcompiled(field="amount", match_kind="contains", match_value="1")
-        assert not matches(rule, mktxn(category="Groceries", notes="12.50"))
-
-    def test_an_unknown_match_kind_matches_nothing(self):
-        """`compile_rule` refuses the row, so `matches` is the second line."""
-        rule = CompiledRule(rule=mkrule(match_kind="glob", match_value="Groc*"))
-        assert not matches(rule, mktxn(category="Groceries"))
-
-
-class TestSubjectTruncation:
-    def test_a_subject_is_truncated_before_matching(self):
-        long_subject = "a" * MAX_SUBJECT_CHARS + "NEEDLE"
-        rule = mkcompiled(match_kind="contains", match_value="NEEDLE")
-        assert not matches(rule, mktxn(category=long_subject))
-
-    def test_the_last_character_inside_the_bound_still_matches(self):
-        subject = "a" * (MAX_SUBJECT_CHARS - 1) + "N"
-        rule = mkcompiled(match_kind="contains", match_value="N")
-        assert matches(rule, mktxn(category=subject))
-
-    def test_truncation_applies_per_tag(self):
-        rule = mkcompiled(field="tag", match_kind="contains", match_value="NEEDLE")
-        assert not matches(rule, mktxn(tags=["a" * MAX_SUBJECT_CHARS + "NEEDLE"]))
-        assert matches(rule, mktxn(tags=["a" * (MAX_SUBJECT_CHARS - 6) + "NEEDLE"]))
-
-    @pytest.mark.parametrize("kind", MATCH_KINDS)
-    def test_truncation_only_ever_removes_a_match(self, kind):
-        """A needle past the cut is lost, and nothing is gained.
-
-        `exact` and `iexact` cannot be reached by the cut at all on a row the
-        write boundary admits: a subject past the cap is 512 characters and
-        `match_value` stops at 200, so the two are unequal cut or uncut.
-        """
-        subject = "a" * MAX_SUBJECT_CHARS + "NEEDLE"
-        value = "NEEDLE" if kind == "contains" else "a" * MAX_MATCH_VALUE_CHARS
-        assert not matches(mkcompiled(match_kind=kind, match_value=value), mktxn(category=subject))
-
-    def test_the_value_cap_is_what_makes_that_true_of_exact(self):
-        """The one row where the cut could start a match, and what refuses it.
-
-        Reachable only by hand-editing the table: the truncated subject is
-        exactly the stored value, so `exact` matches something the untruncated
-        subject is not. `validate_rule_fields` is the guard.
-        """
-        long_value = "a" * MAX_SUBJECT_CHARS
-        rule = CompiledRule(rule=mkrule(match_kind="exact", match_value=long_value))
-        assert matches(rule, mktxn(category=long_value + "b"))
-        with pytest.raises(ValueError):
-            validate_rule_fields(
-                {
-                    "field": "category",
-                    "match_kind": "exact",
-                    "match_value": long_value,
-                    "action": "posting_account",
-                    "target": "Expenses:Long",
-                }
-            )
-
-
-class TestCompilation:
-    @pytest.mark.parametrize("kind", MATCH_KINDS)
-    def test_every_kind_in_the_enum_compiles(self, kind):
-        assert compile_rule(mkrule(match_kind=kind)).rule.match_kind == kind
-
-    @pytest.mark.parametrize("kind", ["regex", "glob", ""])
-    def test_a_kind_this_release_does_not_know_is_refused(self, kind):
-        """`regex` is the live case: a hand edit, or a rollback (ISSUE-429)."""
-        with pytest.raises(ValueError) as exc:
-            compile_rule(mkrule(match_kind=kind))
-        assert "match_kind" in str(exc.value)
-
-    def test_the_compiled_rule_exposes_the_ordering_fields(self):
-        compiled = mkcompiled(id=7, priority=42)
-        assert compiled.id == 7
-        assert compiled.priority == 42
-        assert compiled.rule.id == 7
-
-    def test_compile_rules_skips_an_unusable_row_and_keeps_the_rest(self, caplog):
-        rules = [
-            mkrule(id=1, match_value="Groceries"),
-            mkrule(id=2, match_kind="regex", match_value="^groc"),
-            mkrule(id=3, match_value="Software", target="Expenses:Software"),
-        ]
-        with caplog.at_level(logging.WARNING, logger="istota.money.core.rules"):
-            compiled = compile_rules(rules)
-        assert [c.id for c in compiled] == [1, 3]
-        assert any("2" in record.getMessage() for record in caplog.records)
-
-    def test_the_warning_names_the_id_and_not_the_match_value(self, caplog):
-        """A warning reaches the operator's log channel; the value is user data.
-
-        Both halves are needed: the refusal alone passes if the module stops
-        reporting the reason anywhere at all.
-        """
-        rules = [mkrule(id=2, match_kind="regex", match_value="Rent-Arrears")]
-        with caplog.at_level(logging.WARNING, logger="istota.money.core.rules"):
-            compile_rules(rules)
-        assert caplog.records
-        assert not any("Rent-Arrears" in r.getMessage() for r in caplog.records)
-
-        caplog.clear()
-        with caplog.at_level(logging.DEBUG, logger="istota.money.core.rules"):
-            compile_rules(rules)
-        assert any("match_kind" in r.getMessage() for r in caplog.records)
-
-    def test_a_dropped_skip_rule_lets_the_transaction_through(self, caplog):
-        """Not the safe direction, and the reason the drop is logged."""
-        rules = [
-            mkrule(id=1, field="tag", match_kind="regex", match_value="Personal",
-                   action="skip", target=""),
-            mkrule(id=2, match_value="Software", target="Expenses:Software"),
-        ]
-        with caplog.at_level(logging.WARNING, logger="istota.money.core.rules"):
-            compiled = compile_rules(rules)
-        res = resolve(mktxn(category="Software", tags=["Personal"]), compiled)
-        assert res.skip is False
-        assert res.posting_account == "Expenses:Software"
-        assert any("1" in r.getMessage() for r in caplog.records)
-
-    def test_compile_rules_preserves_the_order_it_was_given(self):
-        rules = [mkrule(id=9), mkrule(id=4), mkrule(id=6)]
-        assert [c.id for c in compile_rules(rules)] == [9, 4, 6]
-
-
-class TestScopeAndOrdering:
-    def test_sort_key_is_priority_then_id(self):
-        assert sort_key(mkrule(id=3, priority=50)) == (50, 3)
-        assert sort_key(mkcompiled(id=3, priority=50)) == (50, 3)
-
-    def test_rules_in_scope_sorts_by_priority_then_id(self):
-        rules = compile_rules(
-            [
-                mkrule(id=5, priority=100),
-                mkrule(id=2, priority=50),
-                mkrule(id=1, priority=100),
-                mkrule(id=9, priority=10),
-            ]
-        )
-        assert [c.id for c in rules_in_scope(rules, "acme", "monarch-api")] == [9, 2, 1, 5]
-
-    def test_a_wildcard_scope_is_in_every_scope(self):
-        rules = compile_rules([mkrule(id=1, ledger="", source="")])
-        assert len(rules_in_scope(rules, "acme", "monarch-api")) == 1
-        assert len(rules_in_scope(rules, "personal", "monarch-csv")) == 1
-
-    def test_both_columns_narrow(self):
-        rules = compile_rules(
-            [
-                mkrule(id=1, ledger="acme", source=""),
-                mkrule(id=2, ledger="", source="monarch-csv"),
-                mkrule(id=3, ledger="acme", source="monarch-csv"),
-                mkrule(id=4, ledger="personal", source="monarch-csv"),
-                mkrule(id=5, ledger="acme", source="monarch-api"),
-            ]
-        )
-        assert [c.id for c in rules_in_scope(rules, "acme", "monarch-csv")] == [1, 2, 3]
-        assert [c.id for c in rules_in_scope(rules, "personal", "monarch-csv")] == [2, 4]
-        assert [c.id for c in rules_in_scope(rules, "other", "other")] == []
-
-    def test_scope_comparison_is_exact(self):
-        rules = compile_rules([mkrule(id=1, ledger="Acme")])
-        assert rules_in_scope(rules, "acme", "monarch-api") == []
-
-    def test_a_disabled_rule_is_out_of_scope(self):
-        rules = compile_rules([mkrule(id=1, enabled=False), mkrule(id=2)])
-        assert [c.id for c in rules_in_scope(rules, "acme", "monarch-api")] == [2]
-
-
-class TestResolve:
-    def test_an_empty_rule_list(self):
-        res = resolve(mktxn(category="Groceries"), [])
-        assert res == Resolution(
-            skip=False,
-            posting_account=None,
-            contra_account=None,
-            hits=[],
-            considered=0,
-        )
-
-    def test_no_rule_matches(self):
-        rules = compile_rules([mkrule(id=1, match_value="Software")])
-        res = resolve(mktxn(category="Groceries"), rules)
-        assert res.posting_account is None
-        assert res.contra_account is None
-        assert res.hits == []
-        assert res.considered == 1
-
-    def test_the_two_slots_fill_from_different_rules(self):
-        rules = compile_rules(
-            [
-                mkrule(
-                    id=1,
-                    field="category",
-                    match_value="Software",
-                    action="posting_account",
-                    target="Expenses:Business:Software",
-                ),
-                mkrule(
-                    id=2,
-                    field="account",
-                    match_value="Acme Business",
-                    action="contra_account",
-                    target="Assets:Bank:Acme-Business",
-                ),
-            ]
-        )
-        res = resolve(mktxn(category="Software", account_name="Acme Business"), rules)
-        assert res.skip is False
-        assert res.posting_account == "Expenses:Business:Software"
-        assert res.contra_account == "Assets:Bank:Acme-Business"
-        assert res.hits == [
-            RuleHit(rule_id=1, action="posting_account", target="Expenses:Business:Software"),
-            RuleHit(rule_id=2, action="contra_account", target="Assets:Bank:Acme-Business"),
-        ]
-
-    def test_first_match_wins_per_slot(self):
-        rules = rules_in_scope(
-            compile_rules(
-                [
-                    mkrule(id=3, priority=30, match_value="Software", target="Expenses:Second"),
-                    mkrule(id=1, priority=10, match_value="Software", target="Expenses:First"),
-                    mkrule(
-                        id=2,
-                        priority=20,
-                        field="account",
-                        match_value="Acme",
-                        action="contra_account",
-                        target="Assets:Acme",
-                    ),
-                ]
-            ),
-            "acme",
-            "monarch-api",
-        )
-        res = resolve(mktxn(category="Software", account_name="Acme"), rules)
-        assert res.posting_account == "Expenses:First"
-        assert [hit.rule_id for hit in res.hits] == [1, 2]
-
-    def test_first_match_wins_per_slot_in_the_order_given(self):
-        """`resolve` does not sort; `rules_in_scope` is what establishes order."""
-        rules = compile_rules(
-            [
-                mkrule(id=1, priority=10, match_value="Software", target="Expenses:First"),
-                mkrule(
-                    id=2,
-                    priority=20,
-                    field="account",
-                    match_value="Acme",
-                    action="contra_account",
-                    target="Assets:Acme",
-                ),
-                mkrule(id=3, priority=30, match_value="Software", target="Expenses:Second"),
-            ]
-        )
-        res = resolve(mktxn(category="Software", account_name="Acme"), rules)
-        assert res.posting_account == "Expenses:First"
-        assert [hit.rule_id for hit in res.hits] == [1, 2]
-
-    def test_a_shadowed_rule_is_not_a_hit(self):
-        rules = rules_in_scope(
-            compile_rules(
-                [
-                    mkrule(
-                        id=2, priority=200, match_value="software", target="Expenses:Second"
-                    ),
-                    mkrule(
-                        id=1, priority=100, match_value="Software", target="Expenses:First"
-                    ),
-                ]
-            ),
-            "acme",
-            "monarch-api",
-        )
-        res = resolve(mktxn(category="Software"), rules)
-        assert [hit.rule_id for hit in res.hits] == [1]
-        assert res.considered == 2
-
-    def test_priority_decides_and_id_breaks_the_tie(self):
-        rules = rules_in_scope(
-            compile_rules(
-                [
-                    mkrule(id=8, priority=100, match_value="Software", target="Expenses:Eight"),
-                    mkrule(id=3, priority=100, match_value="software", target="Expenses:Three"),
-                    mkrule(id=9, priority=200, match_value="SOFTWARE", target="Expenses:Nine"),
-                ]
-            ),
-            "acme",
-            "monarch-api",
-        )
-        res = resolve(mktxn(category="Software"), rules)
-        assert res.posting_account == "Expenses:Three"
-
-    def test_skip_short_circuits_the_pass(self):
-        rules = rules_in_scope(
-            compile_rules(
-                [
-                    mkrule(
-                        id=1,
-                        priority=50,
-                        field="tag",
-                        match_value="Personal",
-                        action="skip",
-                        target="",
-                    ),
-                    mkrule(id=2, priority=100, match_value="Software", target="Expenses:Software"),
-                ]
-            ),
-            "acme",
-            "monarch-api",
-        )
-        res = resolve(mktxn(category="Software", tags=["Personal"]), rules)
-        assert res.skip is True
-        assert res.posting_account is None
-        assert res.contra_account is None
-        assert res.hits == [RuleHit(rule_id=1, action="skip", target="")]
-        assert res.considered == 1
-
-    def test_a_skip_that_does_not_match_leaves_the_pass_alone(self):
-        rules = rules_in_scope(
-            compile_rules(
-                [
-                    mkrule(
-                        id=1,
-                        priority=50,
-                        field="tag",
-                        match_value="Personal",
-                        action="skip",
-                        target="",
-                    ),
-                    mkrule(id=2, priority=100, match_value="Software", target="Expenses:Software"),
-                ]
-            ),
-            "acme",
-            "monarch-api",
-        )
-        res = resolve(mktxn(category="Software", tags=["Business"]), rules)
-        assert res.skip is False
-        assert res.posting_account == "Expenses:Software"
-        assert res.considered == 2
-
-    def test_a_skip_after_a_filled_slot_clears_the_slot_and_its_hit(self):
-        """The slots and the hits go together, so a trace cannot claim a post."""
-        rules = compile_rules(
-            [
-                mkrule(id=1, match_value="Software", target="Expenses:Software"),
-                mkrule(id=2, field="tag", match_value="Personal", action="skip", target=""),
-            ]
-        )
-        res = resolve(mktxn(category="Software", tags=["Personal"]), rules)
-        assert res.skip is True
-        assert res.posting_account is None
-        assert res.contra_account is None
-        assert res.hits == [RuleHit(rule_id=2, action="skip", target="")]
-
-    def test_an_unknown_action_is_ignored(self):
-        rules = compile_rules(
-            [
-                mkrule(id=1, match_value="Software", action="rewrite_payee", target="X"),
-                mkrule(id=2, match_value="Software", target="Expenses:Software"),
-            ]
-        )
-        res = resolve(mktxn(category="Software"), rules)
-        assert res.posting_account == "Expenses:Software"
-        assert [hit.rule_id for hit in res.hits] == [2]
-
-    def test_resolve_does_not_raise_on_a_pathological_rule_set(self):
-        # Built directly rather than through `compile_rule`, which refuses the
-        # unknown kind — this is what reaches `resolve` if a caller skips it.
-        rules = [
-            CompiledRule(rule=mkrule(id=1, field="nope", match_kind="glob", match_value="")),
-            CompiledRule(rule=mkrule(id=2, action="nope", target="")),
-        ]
-        assert resolve(mktxn(), rules).hits == []
-
-
-class TestValidateRuleFields:
-    def _fields(self, **kw):
-        base = {
-            "field": "category",
-            "match_kind": "iexact",
-            "match_value": "Software",
-            "action": "posting_account",
-            "target": "Expenses:Business:Software",
-        }
-        base.update(kw)
-        return base
-
-    def test_it_returns_a_complete_normalized_row(self):
-        out = validate_rule_fields(
-            {
-                "field": "category",
-                "match_value": "Software",
-                "action": "posting_account",
-                "target": "Expenses:Business:Software",
-            }
-        )
-        assert out == {
-            "ledger": "",
-            "source": "",
-            "field": "category",
-            "match_kind": "iexact",
-            "match_value": "Software",
-            "action": "posting_account",
-            "target": "Expenses:Business:Software",
-            "priority": 100,
-            "enabled": True,
-            "origin": "",
-            "note": "",
-        }
-
-    def test_it_does_not_mutate_its_argument(self):
-        given = self._fields()
-        validate_rule_fields(given)
-        assert given == self._fields()
-
-    @pytest.mark.parametrize("key", ["field", "match_value", "action"])
-    def test_a_missing_required_key(self, key):
-        fields = self._fields()
-        del fields[key]
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(fields)
-        assert key in str(exc.value)
-
-    def test_an_unknown_key_is_refused(self):
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(amount_over=500))
-        assert "amount_over" in str(exc.value)
-
-    def test_the_id_and_the_timestamps_are_not_rule_fields(self):
-        for key in ("id", "created_at", "updated_at"):
-            with pytest.raises(ValueError):
-                validate_rule_fields(self._fields(**{key: "x"}))
-
-    @pytest.mark.parametrize("value", FIELDS)
-    def test_every_field_in_the_enum_is_accepted(self, value):
-        out = validate_rule_fields(self._fields(field=value))
-        assert out["field"] == value
-
-    @pytest.mark.parametrize("value", MATCH_KINDS)
-    def test_every_match_kind_in_the_enum_is_accepted(self, value):
-        out = validate_rule_fields(self._fields(match_kind=value, match_value="soft"))
-        assert out["match_kind"] == value
-
-    @pytest.mark.parametrize("value", ACTIONS)
-    def test_every_action_in_the_enum_is_accepted(self, value):
-        target = "" if value == "skip" else "Expenses:Business:Software"
-        out = validate_rule_fields(self._fields(action=value, target=target))
-        assert out["action"] == value
-
-    @pytest.mark.parametrize(
-        "key,value",
-        [
-            ("field", "amount"),
-            ("match_kind", "glob"),
-            ("action", "rewrite_payee"),
-        ],
-    )
-    def test_a_value_outside_its_enum(self, key, value):
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(**{key: value}))
-        assert value in str(exc.value)
-
-    @pytest.mark.parametrize("value", ["", "   ", None, 5])
-    def test_an_empty_or_non_string_match_value(self, value):
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(match_value=value))
-        assert "match_value" in str(exc.value)
-
-    def test_an_over_long_match_value(self):
-        ok = validate_rule_fields(self._fields(match_value="x" * MAX_MATCH_VALUE_CHARS))
-        assert len(ok["match_value"]) == MAX_MATCH_VALUE_CHARS
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(match_value="x" * (MAX_MATCH_VALUE_CHARS + 1)))
-        assert str(MAX_MATCH_VALUE_CHARS) in str(exc.value)
-
-    def test_a_padded_match_value_is_stored_verbatim(self):
-        """Refused only when it is *all* whitespace; otherwise the spaces stay."""
-        out = validate_rule_fields(self._fields(match_kind="exact", match_value="  Software  "))
-        assert out["match_value"] == "  Software  "
-        rule = compile_rule(Rule(id=1, **out))
-        assert matches(rule, mktxn(category="  Software  "))
-        assert not matches(rule, mktxn(category="Software"))
-
-    def test_a_target_that_is_not_a_beancount_account(self):
-        """Named by field and constraint, and never by value.
-
-        This assertion used to require the opposite — that the message quote
-        the target back — which is what let `_check_map_account`'s
-        `{value!r}` reach an HTTP response body through the create and update
-        routes. The spec's error-handling section is explicit: "A validation
-        message never echoes the user's `match_value` or `target`", because
-        both reach an HTTP response and a Talk-delivered error.
-        """
-        with pytest.raises(InvalidAccountError) as exc:
-            validate_rule_fields(self._fields(target="not an account"))
-        message = str(exc.value)
-        assert "not an account" not in message
-        assert "target" in message
-
-    def test_the_account_check_covers_the_contra_slot_too(self):
-        with pytest.raises(InvalidAccountError):
-            validate_rule_fields(self._fields(action="contra_account", target="nope"))
-
-    def test_an_invalid_account_is_also_a_value_error(self):
-        with pytest.raises(ValueError):
-            validate_rule_fields(self._fields(target="nope"))
-
-    def test_a_skip_with_a_target(self):
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(action="skip", target="Expenses:Whatever"))
-        assert "skip" in str(exc.value)
-
-    def test_a_skip_with_no_target_is_fine(self):
-        out = validate_rule_fields(self._fields(action="skip", target=""))
-        assert out["target"] == ""
-
-    @pytest.mark.parametrize("value", [0, 9999, 50])
-    def test_a_priority_inside_the_bound(self, value):
-        assert validate_rule_fields(self._fields(priority=value))["priority"] == value
-
-    @pytest.mark.parametrize("value", [-1, 10000, "100", 1.5, None])
-    def test_a_priority_outside_the_bound_or_not_an_int(self, value):
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(priority=value))
-        assert "priority" in str(exc.value)
-
-    def test_a_bool_is_not_a_priority(self):
-        with pytest.raises(ValueError):
-            validate_rule_fields(self._fields(priority=True))
-
-    def test_regex_is_refused_at_the_write_boundary(self):
-        """ISSUE-429: the kind is out of the vocabulary, not merely unused."""
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(match_kind="regex", match_value="^soft"))
-        assert "regex" in str(exc.value)
-
-    @pytest.mark.parametrize(
-        "given,expected",
-        [(True, True), (False, False), (1, True), (0, False)],
-    )
-    def test_enabled_takes_a_bool_or_the_two_ints_the_column_holds(self, given, expected):
-        assert validate_rule_fields(self._fields(enabled=given))["enabled"] is expected
-
-    @pytest.mark.parametrize("value", ["false", "true", "0", "", None, 2, -1])
-    def test_enabled_is_never_coerced_from_a_string(self, value):
-        """`bool("false")` is True, and the CLI hands through argparse strings."""
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(enabled=value))
-        assert "enabled" in str(exc.value)
-
-    @pytest.mark.parametrize("value", ORIGINS)
-    def test_every_origin_in_the_enum_is_accepted(self, value):
-        assert validate_rule_fields(self._fields(origin=value))["origin"] == value
-
-    def test_an_origin_outside_the_enum(self):
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(origin="imported"))
-        assert "imported" in str(exc.value)
-
-    @pytest.mark.parametrize("key", ["ledger", "source", "note"])
-    def test_the_free_text_columns_must_be_strings(self, key):
-        assert validate_rule_fields(self._fields(**{key: "x"}))[key] == "x"
-        with pytest.raises(ValueError) as exc:
-            validate_rule_fields(self._fields(**{key: 3}))
-        assert key in str(exc.value)
-
-    def test_a_validated_row_builds_a_rule_that_compiles(self):
-        out = validate_rule_fields(self._fields(match_kind="contains", match_value="soft"))
-        compiled = compile_rule(Rule(id=1, **out))
-        assert matches(compiled, mktxn(category="Software"))
 
 
 # =============================================================================
@@ -902,14 +229,22 @@ def migrated_rules(mapping: dict[str, str], *, priority: int, start_id: int) -> 
     return rules
 
 
+def v2_posting_slot(rules: list[Rule], category: str) -> str | None:
+    """The posting account the migrated rules fill, through `v1_to_v2` and v2."""
+    converted = [to_rule_v2(v1_to_v2(r)) for r in rules]
+    compiled, dropped = compile_rules_v2_reporting(converted)
+    assert dropped == []
+    cls = classify(mktxn(category=category), rules_v2_in_scope(compiled, "monarch-api"))
+    return cls.book.get(("", "posting"))
+
+
 def resolved_account(category: str, mapping: dict[str, str]) -> str:
     """What the engine answers over migrated user rules plus the seeded map."""
     rules = migrated_rules(mapping, priority=100, start_id=1)
     rules += migrated_rules(MONARCH_CATEGORY_MAP, priority=900, start_id=100_000)
-    scoped = rules_in_scope(compile_rules(rules), "acme", "monarch-api")
-    res = resolve(mktxn(category=category), scoped)
-    if res.posting_account is not None:
-        return res.posting_account
+    posting = v2_posting_slot(rules, category)
+    if posting is not None:
+        return posting
     return f"Expenses:Uncategorized:{account_component(category)}"
 
 
@@ -996,12 +331,8 @@ class TestEquivalenceWithTheMappingThisReplaces:
                 )
 
     def test_the_uncategorized_fallback_is_reached_through_no_rule(self):
-        rules = rules_in_scope(
-            compile_rules(migrated_rules(MONARCH_CATEGORY_MAP, priority=900, start_id=1)),
-            "acme",
-            "monarch-api",
-        )
-        assert resolve(mktxn(category="Not In Any Map"), rules).posting_account is None
+        rules = migrated_rules(MONARCH_CATEGORY_MAP, priority=900, start_id=1)
+        assert v2_posting_slot(rules, "Not In Any Map") is None
         assert legacy_account("Not In Any Map", {}) == "Expenses:Uncategorized:NotInAnyMap"
 
     def test_neither_engine_normalizes_unicode(self):
@@ -1588,6 +919,50 @@ class TestBookAccounts:
         spend = mktxn(category="Example Paychecks", amount=-12.50)
         assert self._book(notes, txn=spend)[0] == "Expenses:Uncategorized:ExamplePaychecks"
 
+    @staticmethod
+    def _monarch(category, kind, amount):
+        group = {"type": kind} if kind is not None else None
+        return mktxn(category=category, amount=amount, raw={"category": {"name": category, "group": group}})
+
+    def test_the_source_category_type_decides_before_the_sign(self):
+        """ISSUE-1286: a refund in an expense category is money coming in, and
+        stays under Expenses as a negative expense rather than reading as income."""
+        notes = [{"type": "notes", "notes": "x"}]
+        refund = self._monarch("Example Hobby", "expense", 30.00)
+        assert self._book(notes, txn=refund)[0] == "Expenses:Uncategorized:ExampleHobby"
+        clawback = self._monarch("Example Paychecks", "income", -50.00)
+        assert self._book(notes, txn=clawback)[0] == "Income:Uncategorized:ExamplePaychecks"
+        for amount in (-200.00, 200.00):
+            moved = self._monarch("Example Move", "transfer", amount)
+            assert self._book(notes, txn=moved)[0] == "Equity:Transfers:Uncategorized:ExampleMove"
+
+    def test_a_missing_or_unknown_type_falls_back_to_the_sign(self):
+        notes = [{"type": "notes", "notes": "x"}]
+        for kind in (None, "", "something-new"):
+            assert self._book(notes, txn=self._monarch("Example Hobby", kind, 30.00))[0] == (
+                "Income:Uncategorized:ExampleHobby"
+            )
+        odd_raw = mktxn(category="Example Hobby", amount=30.00, raw={"category": "Example Hobby"})
+        assert self._book(notes, txn=odd_raw)[0] == "Income:Uncategorized:ExampleHobby"
+        listed = self._monarch("Example Hobby", None, 30.00)
+        listed.raw["category"]["group"] = {"type": ["expense"]}
+        assert self._book(notes, txn=listed)[0] == "Income:Uncategorized:ExampleHobby"
+
+    def test_monarchs_own_uncategorized_category_leaves_the_sign_to_decide(self):
+        """Monarch files a transaction it has not categorized under its own
+        Uncategorized category, whose group type says nothing about direction:
+        an unrecognised paycheck is still income."""
+        notes = [{"type": "notes", "notes": "x"}]
+        pay = self._monarch("Uncategorized", "expense", 2500.00)
+        assert self._book(notes, txn=pay)[0] == "Income:Uncategorized:Uncategorized"
+
+    def test_the_type_does_not_reach_past_a_category(self):
+        cat = mkcategory(4, account="Expenses:CategoryDefault")
+        txn = self._monarch("Example Hobby", "income", -12.50)
+        assert self._book([{"type": "category", "category_id": 4}], txn=txn, categories={4: cat})[0] == (
+            "Expenses:CategoryDefault"
+        )
+
     def test_a_missing_category_falls_back_to_uncategorized(self):
         assert self._book([{"type": "category", "category_id": 99}], categories={4: mkcategory(4)})[0] == (
             uncategorized_account("Software")
@@ -1877,19 +1252,12 @@ GEN_TARGETS = ["Expenses:A", "Expenses:B", "Assets:Card", "Income:X", "Liabiliti
 
 
 def v1_booking(rules: list[Rule], txn, ledger: str, source: str):
-    """What v1 books: `load_rules_for_run`'s scope (ledger folded), then resolve.
+    """What v1 booked: its run scope (ledger folded), then its resolve.
 
     The fallbacks are the CSV path's (`importers/__init__`): a slug for a
     category, the bare account for none, and the file's contra account.
     """
-    scoped = [
-        c for c in compile_rules(rules)
-        if c.rule.enabled
-        and (c.rule.ledger == "" or c.rule.ledger.lower() == ledger.lower())
-        and c.rule.source in ("", source)
-    ]
-    scoped.sort(key=sort_key)
-    res = resolve(txn, scoped)
+    res = v1_resolve(txn, v1_scope(rules, ledger, source))
     if res.skip:
         return "skip"
     if res.posting_account is not None:
@@ -1979,20 +1347,15 @@ def seed_categories() -> tuple[dict[str, int], dict[int, Category]]:
 
 def seed_shadow(rules, by_id, txn, ledger):
     """The first user posting rule a seed shadowed in v1's run, or None."""
-    scoped = [
-        c for c in compile_rules(rules)
-        if c.rule.enabled and (c.rule.ledger == "" or c.rule.ledger.lower() == ledger.lower())
-    ]
-    scoped.sort(key=sort_key)
-    res = resolve(txn, scoped)
+    scoped = v1_scope(rules, ledger, None)
+    res = v1_resolve(txn, scoped)
     if res.skip:
         return None
-    posting = next((h for h in res.hits if h.action == "posting_account"), None)
-    if posting is None or by_id[posting.rule_id].origin != "seed":
+    posting = next((rule_id for rule_id, action in res.hits if action == "posting_account"), None)
+    if posting is None or by_id[posting].origin != "seed":
         return None
-    for compiled in scoped:
-        stored = compiled.rule
-        if stored.origin != "seed" and stored.action == "posting_account" and matches(compiled, txn):
+    for stored in scoped:
+        if stored.origin != "seed" and stored.action == "posting_account" and v1_matches(stored, txn):
             return stored
     return None
 
