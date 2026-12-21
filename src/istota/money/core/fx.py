@@ -25,6 +25,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -617,13 +618,22 @@ def has_include(ledger_path: Path) -> bool:
     return data is not None and bool(_INCLUDE_RE.search(data.decode("utf-8", errors="replace")))
 
 
+def _loaded_name(path) -> Path:
+    """A file as beancount names it: absolute and normalized, links not followed.
+
+    Beancount's "Duplicate filename parsed" compares these names, and
+    ``options_map["include"]`` holds them, so the include trees compare the same way.
+    """
+    return Path(os.path.abspath(path))
+
+
 def include_tree(ledger_path: Path) -> frozenset[Path]:
-    """Every file the ledger loads, itself included, resolved."""
+    """Every file the ledger loads, itself included, as beancount names them."""
     from .bean_guard import load_ledger
 
     _entries, _errors, options = load_ledger(ledger_path)
-    files = {Path(name).resolve() for name in options.get("include", [])}
-    files.add(Path(ledger_path).resolve())
+    files = {_loaded_name(name) for name in options.get("include", [])}
+    files.add(_loaded_name(ledger_path))
     return frozenset(files)
 
 
@@ -770,17 +780,17 @@ def _add_includes(pending: dict[str, Path], by_name: dict[str, dict], report: li
         try:
             trees[key] = include_tree(path)
         except Exception:  # noqa: BLE001 - an unreadable ledger is its own tree
-            trees[key] = frozenset({path.resolve()})
+            trees[key] = frozenset({_loaded_name(path)})
 
     def includers(key: str) -> list[str]:
-        own = Path(by_name[key]["path"]).resolve()
+        own = _loaded_name(by_name[key]["path"])
         return [other for other, tree in trees.items() if other != key and own in tree]
 
     # An included ledger goes first, so the ledger including it then loads the
     # prices through it and both have them.
     for key in sorted(pending, key=lambda key: (-len(includers(key)), key)):
         path = pending[key]
-        prices = (path.parent / PRICE_FILE_NAME).resolve()
+        prices = _loaded_name(path.parent / PRICE_FILE_NAME)
         above = includers(key)
         if any(prices in trees.get(k, ()) for k in [key, *above]):
             continue
