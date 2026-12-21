@@ -3355,11 +3355,16 @@ export interface ReviewDetail {
   /** The transaction's amount and what the split's parts before `rest` take, unsigned. */
   split_unfit?: { total: string; fixed: string };
   /**
-   * By ledger, the account whose `open` does not take the row's currency and
-   * the currencies it does; with the `held` flag.
+   * By ledger, why it refuses the row's currency, with the `held` flag: the
+   * account whose `open` does not take it and the currencies it does, or the
+   * `commodity` directive the ledger's check_commodity plugin finds missing.
    */
-  currency_not_allowed?: Record<string, { account: string; currency: string; allowed: string[] }>;
+  currency_not_allowed?: Record<string, CurrencyRefusal>;
 }
+
+export type CurrencyRefusal =
+  | { account: string; currency: string; allowed: string[] }
+  | { directive: 'commodity'; currency: string };
 
 export interface ImportedTransaction {
   id: number;

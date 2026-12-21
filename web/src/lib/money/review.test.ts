@@ -426,13 +426,27 @@ describe('a currency hold', () => {
     );
   });
 
+  it('names the missing commodity directive the check_commodity plugin wants', () => {
+    const undeclared = importedRow({
+      currency: 'PLN',
+      review_flags: ['held'],
+      review_detail: {
+        currency_not_allowed: { main: { directive: 'commodity', currency: 'PLN' } },
+      },
+    });
+    expect(heldLine(hold('held'), undeclared)).toBe(
+      'Held for main: the ledger has no commodity directive for PLN, which its ' +
+        'check_commodity plugin requires. Add commodity PLN to it, then Accept books it.',
+    );
+    expect(heldLine(hold('booked'), undeclared)).toBe(
+      'Booked in main, though the ledger has no commodity directive for PLN, which its ' +
+        'check_commodity plugin now requires.',
+    );
+  });
+
   it('still reads without the detail', () => {
-    expect(heldLine(hold('held'))).toBe(
-      'Held for main: in a currency an account in main is not opened for.',
-    );
-    expect(heldReasonText('currency_not_allowed', 'main')).toBe(
-      'in a currency an account in main is not opened for',
-    );
+    expect(heldLine(hold('held'))).toBe('Held for main: in a currency main does not take.');
+    expect(heldReasonText('currency_not_allowed', 'main')).toBe('in a currency main does not take');
   });
 });
 

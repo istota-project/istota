@@ -4549,6 +4549,19 @@ def constrain_household(db_path, currencies):
     path.write_text(kept + f"2000-01-01 open {HOUSEHOLD_CONTRA} {currencies}\n")
 
 
+def check_household_commodities(db_path, *declared, plugin="check_commodity", config=None):
+    """Load `plugin` in the household ledger, declaring the `declared` commodities only."""
+    ledger_files(db_path)
+    path = ledger_path(db_path, "household")
+    kept = "".join(
+        line for line in path.read_text().splitlines(keepends=True)
+        if not line.startswith(("plugin ", "2000-01-01 commodity "))
+    )
+    line = f'plugin "beancount.plugins.{plugin}"' + (f' "{config}"' if config else "")
+    commodities = "".join(f"2000-01-01 commodity {code}\n" for code in declared)
+    path.write_text(kept + line + "\n" + commodities)
+
+
 class TestCurrency:
     def test_a_pln_row_is_stored_and_books_in_pln_on_both_legs(self, db_path):
         map_monarch(db_path)
@@ -4612,6 +4625,71 @@ class TestCurrency:
         assert imported_view(db_path, txn_id)["review_detail"]["currency_not_allowed"] == {
             "household": {"account": HOUSEHOLD_CONTRA, "currency": "PLN", "allowed": ["USD"]},
         }
+
+    def test_a_currency_check_commodity_has_no_directive_for_holds_the_row(self, db_path):
+        map_monarch(db_path)
+        check_household_commodities(db_path, "USD")
+        (usd,) = monarch_rows(monarch_payload("m-1"))
+        (pln,) = in_currency(monarch_rows(monarch_payload("m-2", amount=-20.0)), "PLN")
+
+        result = ingest(db_path, [usd, pln])
+
+        usd_id, pln_id = (r["id"] for r in stored(db_path))
+        assert result.booking.failed == {}
+        assert (result.booking.appended, result.booking.held) == (1, 1)
+        assert bookings(db_path, usd_id)["household"]["state"] == "booked"
+        booking = bookings(db_path, pln_id)["household"]
+        assert (booking["state"], booking["reason"]) == ("held", "currency_not_allowed")
+        assert "held" in flags(db_path, pln_id)
+        refusal = {"household": {"directive": "commodity", "currency": "PLN"}}
+        assert detail(db_path, pln_id)["currency_not_allowed"] == refusal
+        assert imported_view(db_path, pln_id)["review_detail"]["currency_not_allowed"] == refusal
+        assert "currency_not_allowed" not in detail(db_path, usd_id)
+        check_clean(db_path, "household")
+
+    def test_declaring_the_commodity_books_it_on_the_next_sync(self, db_path):
+        map_monarch(db_path)
+        check_household_commodities(db_path, "USD")
+        ingest(db_path, in_currency(monarch_rows(monarch_payload("m-1")), "PLN"))
+        txn_id = stored(db_path)[0]["id"]
+        assert bookings(db_path, txn_id)["household"]["reason"] == "currency_not_allowed"
+
+        check_household_commodities(db_path, "USD", "PLN")
+        result = sync(db_path, txn_id)
+
+        assert result.appended == 1
+        assert bookings(db_path, txn_id)["household"]["state"] == "booked"
+        assert "held" not in flags(db_path, txn_id)
+        assert "currency_not_allowed" not in detail(db_path, txn_id)
+        check_clean(db_path, "household")
+
+    def test_pedantic_checks_commodities_too(self, db_path):
+        map_monarch(db_path)
+        check_household_commodities(db_path, "USD", plugin="pedantic")
+
+        ingest(db_path, in_currency(monarch_rows(monarch_payload("m-1")), "PLN"))
+
+        booking = bookings(db_path, stored(db_path)[0]["id"])["household"]
+        assert (booking["state"], booking["reason"]) == ("held", "currency_not_allowed")
+        check_clean(db_path, "household")
+
+    def test_a_currency_the_plugin_ignores_on_every_account_books(self, db_path):
+        map_monarch(db_path)
+        check_household_commodities(db_path, "USD", config="{'.*': 'PLN'}")
+
+        result = ingest(db_path, in_currency(monarch_rows(monarch_payload("m-1")), "PLN"))
+
+        assert result.booking.appended == 1
+        check_clean(db_path, "household")
+
+    def test_a_currency_the_plugin_ignores_on_one_account_only_is_held(self, db_path):
+        map_monarch(db_path)
+        check_household_commodities(db_path, "USD", config="{'Liabilities:.*': 'PLN'}")
+
+        result = ingest(db_path, in_currency(monarch_rows(monarch_payload("m-1")), "PLN"))
+
+        assert (result.booking.appended, result.booking.held) == (0, 1)
+        check_clean(db_path, "household")
 
     def test_book_into_does_not_release_it(self, db_path):
         map_monarch(db_path)
