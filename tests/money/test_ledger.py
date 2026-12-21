@@ -17,7 +17,8 @@ from istota.money.core.ledger import (
     account_statement,
     ensure_accounts_open,
     list_open_accounts,
-    open_account_currencies,
+    currency_rules,
+    undeclared_commodity,
     query,
     report,
     lots,
@@ -164,7 +165,7 @@ class TestListOpenAccounts:
         assert list_open_accounts(ledger) == []
 
 
-class TestOpenAccountCurrencies:
+class TestCurrencyRules:
     def test_each_open_with_its_currencies_and_unconstrained_as_empty(self, tmp_path):
         ledger = tmp_path / "main.beancount"
         ledger.write_text(
@@ -172,14 +173,42 @@ class TestOpenAccountCurrencies:
             '2020-01-01 open Assets:Bank:Multi EUR,USD\n'
             '2020-01-01 open Expenses:Food\n'
         )
-        assert open_account_currencies(ledger) == {
+        rules = currency_rules(ledger)
+        assert rules.opens == {
             "Assets:Bank:Zloty": frozenset({"PLN"}),
             "Assets:Bank:Multi": frozenset({"EUR", "USD"}),
             "Expenses:Food": frozenset(),
         }
+        assert rules.commodity_checks == ()
+        assert not undeclared_commodity(rules, "PLN", ["Expenses:Food"])
 
     def test_an_unreadable_ledger_constrains_nothing(self, tmp_path):
-        assert open_account_currencies(tmp_path / "missing.beancount") == {}
+        rules = currency_rules(tmp_path / "missing.beancount")
+        assert (rules.opens, rules.commodity_checks) == ({}, ())
+
+    def test_check_commodity_with_the_declared_commodities(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            'plugin "beancount.plugins.check_commodity"\n'
+            '2020-01-01 commodity USD\n'
+            '2020-01-01 open Expenses:Food\n'
+        )
+        rules = currency_rules(ledger)
+        assert rules.commodities == frozenset({"USD"})
+        assert len(rules.commodity_checks) == 1
+        assert undeclared_commodity(rules, "PLN", ["Expenses:Food"])
+        assert not undeclared_commodity(rules, "USD", ["Expenses:Food"])
+
+    def test_check_commodity_ignores_by_account_and_currency(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            'plugin "beancount.plugins.check_commodity" "{\'Assets:.*\': \'PLN\'}"\n'
+            '2020-01-01 commodity USD\n'
+        )
+        rules = currency_rules(ledger)
+        assert not undeclared_commodity(rules, "PLN", ["Assets:Bank"])
+        assert undeclared_commodity(rules, "PLN", ["Assets:Bank", "Expenses:Food"])
+        assert undeclared_commodity(rules, "EUR", ["Assets:Bank"])
 
 
 class TestEnsureAccountsOpen:
