@@ -4012,6 +4012,27 @@ class TestSplitUnfit:
         assert postings_of(studio)[0][1] == Decimal("20.00")
         check_clean(db_path, *LEDGERS)
 
+    def test_the_import_preview_says_the_row_waits_as_the_commit_does(self, db_path, tmp_path):
+        two_routes(db_path)
+        map_account(db_path, EVERYDAY)
+        split_rule(db_path, [{"amount": "40.00", "tags": ["business"]}, {"rest": True}])
+        batch = stage(db_path, export(tmp_path, [phone_bill(amount="-35.00")]))
+
+        (previewed,) = preview(db_path, batch.batch_id).rows
+        before = ledger_bytes(db_path)
+
+        assert previewed["ledgers"] == [
+            {"ledger": name, "held": True, "state": "held", "reason": "split_unfit"}
+            for name in LEDGERS
+        ]
+
+        commit(db_path, batch.batch_id)
+
+        (stored_row,) = stored(db_path)
+        assert "split_unfit" in flags(db_path, stored_row["id"])
+        assert bookings(db_path, stored_row["id"]) == {}
+        assert ledger_bytes(db_path) == before
+
     def test_reset_leaves_a_row_whose_split_does_not_fit(self, db_path, small):
         set_split(db_path, small, [{"amount": "40.00", "tags": ["business"]}, {"rest": True}])
         with get_db(db_path) as conn:
