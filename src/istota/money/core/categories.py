@@ -29,6 +29,9 @@ ORIGINS = ("seed", "user")
 # free CSS, so the page renders it with the design system's own tones.
 TAG_COLORS = ("neutral", "danger", "warn", "success", "info", "partial")
 TAG_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9\-_/.]{0,63}$")
+# A positive amount or percentage as rules and splits store it. ASCII digits
+# only: `\d` would admit any Unicode digit, which `Decimal` reads.
+AMOUNT_RE = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?")
 
 # A deeper account keeps every segment below the group in the name, joined
 # with the same mark the label puts between group and name, so

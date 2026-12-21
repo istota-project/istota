@@ -81,6 +81,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Container, Iterable, Mapping, Sequence
 
 from .categories import (
+    AMOUNT_RE,
     Category,
     _single_line,
     _strict_bool,
@@ -635,8 +636,6 @@ _ACTION_KEYS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
 
 _V1_BOOK_SLOTS = {"posting_account": "posting", "contra_account": "contra"}
 
-# ASCII digits only: `\d` would admit any Unicode digit, which `Decimal` reads.
-_AMOUNT_RE = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?")
 _CENTS = Decimal("0.01")
 
 
@@ -744,7 +743,7 @@ class Classification:
 
 
 def _parse_amount(value: Any, path: str) -> Decimal:
-    if not isinstance(value, str) or not _AMOUNT_RE.fullmatch(value):
+    if not isinstance(value, str) or not AMOUNT_RE.fullmatch(value):
         raise with_field(
             ValueError("an amount is a number with at most two decimal places, like 19.99"),
             path,
