@@ -160,6 +160,20 @@ describe('EntityForm', () => {
     );
   });
 
+  it('offers the VAT account to a registered entity and sends it', async () => {
+    const onSave = vi.fn();
+    mount({ entity: row({ jurisdiction: 'PL', vat_status: 'registered' }), onSave });
+    expect(screen.queryByPlaceholderText('art. 113 ust. 1 ustawy o VAT')).toBeNull();
+    await fireEvent.input(screen.getByPlaceholderText('Liabilities:VAT:Payable'), {
+      target: { value: ' Liabilities:Taxes:VAT ' },
+    });
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).toHaveBeenCalledWith(
+      'main',
+      expect.objectContaining({ vat_status: 'registered', vat_account: 'Liabilities:Taxes:VAT' }),
+    );
+  });
+
   it('refuses a NIP with a wrong check digit', async () => {
     const onSave = vi.fn();
     mount({ entity: row({ jurisdiction: 'PL' }), onSave });

@@ -20,6 +20,9 @@ export const VAT_STATUS_OPTIONS: SelectOption[] = [
 
 export const DEFAULT_EXEMPTION_BASIS = 'art. 113 ust. 1 ustawy o VAT';
 
+/** `vat.DEFAULT_VAT_ACCOUNT`: where VAT books when the entity names no account. */
+export const DEFAULT_VAT_ACCOUNT = 'Liabilities:VAT:Payable';
+
 export const VAT_TREATMENT_OPTIONS: SelectOption[] = [
   { value: '', label: 'Automatic' },
   { value: '23', label: '23%' },

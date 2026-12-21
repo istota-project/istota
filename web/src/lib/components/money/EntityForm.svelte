@@ -10,6 +10,7 @@
   } from '$lib/money/api';
   import {
     DEFAULT_EXEMPTION_BASIS,
+    DEFAULT_VAT_ACCOUNT,
     JURISDICTION_OPTIONS,
     VAT_STATUS_OPTIONS,
     nipError,
@@ -75,6 +76,7 @@
   let numberPattern = $state(untrack(() => entity?.number_pattern ?? ''));
   let bankIban = $state(untrack(() => entity?.bank_iban ?? ''));
   let bankSwift = $state(untrack(() => entity?.bank_swift ?? ''));
+  let vatAccount = $state(untrack(() => entity?.vat_account ?? ''));
   let ledgers = $state<string[]>([]);
   let incomeAccounts = $state<string[]>([]);
   let ledgersLoading = $state(true);
@@ -237,6 +239,7 @@
         number_pattern: numberPattern.trim(),
         bank_iban: bankIban.trim(),
         bank_swift: bankSwift.trim(),
+        vat_account: vatAccount.trim(),
       });
     } finally {
       saving = false;
@@ -379,6 +382,14 @@
         {#if vatStatus === 'exempt_subjective'}
           <Field label="Exemption basis" hint="Printed on every exempt invoice.">
             <Input type="text" bind:value={exemptionBasis} placeholder={DEFAULT_EXEMPTION_BASIS} />
+          </Field>
+        {/if}
+        {#if vatStatus === 'registered'}
+          <Field
+            label="VAT account"
+            hint="Where the VAT on an invoice is booked when it is paid; income gets the net amount. Open it in the ledger."
+          >
+            <Input type="text" bind:value={vatAccount} placeholder={DEFAULT_VAT_ACCOUNT} />
           </Field>
         {/if}
       </FormStack>
