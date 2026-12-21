@@ -51,6 +51,7 @@ _EN = {
     "exemption": "Basis of VAT exemption",
     "fx_rate": "NBP exchange rate {ref} of {date}: 1 {base} = {rate} PLN",
     "vat_pln": "VAT in PLN",
+    "page": "Page {page} of {pages}",
 }
 
 _PL = {
@@ -90,6 +91,7 @@ _PL = {
     "exemption": "Podstawa zwolnienia z VAT",
     "fx_rate": "Kurs NBP {ref} z {date}: 1 {base} = {rate} PLN",
     "vat_pln": "VAT w PLN",
+    "page": "Strona {page}/{pages}",
 }
 
 _STATUTORY = ("reverse_charge", "np_supply", "exemption")
