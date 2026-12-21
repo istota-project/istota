@@ -6,6 +6,12 @@ the tokens ``{seq}`` or ``{seq:N}`` (exactly once), ``{yyyy}`` and ``{mm}``.
 not handle. The sequence resets yearly with ``{yyyy}`` and monthly with
 ``{mm}``, through the series key. Pure functions; the allocator that reads the
 store is ``invoicing.allocate_number``.
+
+This is the authoritative copy of the pattern rules. ``web/src/lib/money/
+numberPattern.ts`` repeats them so a message lands on the field before a
+save, and ``web/src/lib/money/numberPatternCases.json`` is the table of
+patterns and verdicts both test suites read: a rule changed here changes
+there first.
 """
 
 from __future__ import annotations
@@ -24,7 +30,8 @@ MAX_SEQ_WIDTH = 20
 LEGACY_PREFIX = "INV-"
 
 _LITERAL_CHAR = re.compile(r"[A-Za-z0-9/_.\-]")
-_SEQ_TOKEN = re.compile(r"seq(?::(\d{1,2}))?")
+# [0-9], not \d, which would read another script's digits as a width.
+_SEQ_TOKEN = re.compile(r"seq(?::([0-9]{1,2}))?")
 
 
 class PatternError(ValueError):

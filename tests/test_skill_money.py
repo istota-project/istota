@@ -398,6 +398,13 @@ class TestCommandDispatch:
             "invoice", "generate", "--entry", "u1", "--entry", "u2", "--dry-run",
         ]
 
+    def test_invoice_create_passes_an_item_with_its_line_fields_whole(self, captured):
+        from istota.skills.money import main
+
+        item = '"Licence" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5'
+        main(["invoice", "create", "acme", "--item", item])
+        assert captured[-1] == ["invoice", "create", "acme", "--item", item]
+
     def test_invoice_list_active(self, captured):
         from istota.skills.money import main
 

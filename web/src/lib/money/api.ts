@@ -752,8 +752,6 @@ export interface ExemptLimitStatus {
   fallback: boolean;
   source: string;
   checked: string;
-  /** A preview invoice in a currency with no stored NBP rate, left out of `pending`. */
-  unpriced?: boolean;
 }
 
 export interface RevenueRegisterRow {
@@ -798,12 +796,22 @@ export function revenueRegisterCsvUrl(entity: string, year: number): string {
   return `${base}/api/money/revenue-register?${params.toString()}`;
 }
 
+/** A client a Polish entity's run would not invoice: `core/vat.InvoiceTaxError`'s code and message. */
+export interface InvoiceRefusal {
+  client_key: string;
+  client: string;
+  error: string;
+  detail: string;
+}
+
 export interface GenerateInvoicesResponse {
   status: string;
   dry_run: boolean;
   invoice_count: number;
   total: number;
   invoices: GeneratedInvoice[];
+  /** A preview's clients that issuing would refuse; `invoices` leaves them out. */
+  refused?: InvoiceRefusal[];
   /** No client is emailed. */
   notifications: 'none';
 }

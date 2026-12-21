@@ -30,16 +30,13 @@ export function exemptLimitWarning(
   const tail = over
     ? ' Issuing past the limit is refused: the exemption ends at that transaction, so switch the entity to registered for VAT first.'
     : ' An invoice that would cross the limit is refused.';
-  const unpriced = status.unpriced
-    ? ' An invoice in a currency with no stored NBP rate is not counted yet.'
-    : '';
   return {
     key: `${status.entity}:${status.year}`,
     variant: over ? 'danger' : 'warn',
     title: over
       ? `${entityName}: past the ${status.year} VAT exemption limit`
       : `${entityName}: ${status.percent}% of the ${status.year} VAT exemption limit`,
-    body: exemptLimitSummary(status) + tail + unpriced,
+    body: exemptLimitSummary(status) + tail,
   };
 }
 

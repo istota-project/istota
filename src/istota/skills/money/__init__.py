@@ -2441,7 +2441,10 @@ def build_parser():
     p_inv_create.add_argument("--qty", "-q", type=float, help="Quantity")
     p_inv_create.add_argument("--description", help="Description")
     p_inv_create.add_argument("--entity", "-e", help="Entity key")
-    p_inv_create.add_argument("--item", action="append", help="Manual item: \"description\" amount")
+    p_inv_create.add_argument(
+        "--item", action="append",
+        help="Manual item: \"description\" amount [unit=U] [pkwiu=CODE] [ryczalt_rate=RATE]",
+    )
 
     p_inv_unpaid = inv_sub.add_parser(
         "unpaid", help="Reopen a paid invoice (inverse of `invoice paid`)",

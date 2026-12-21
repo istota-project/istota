@@ -8,8 +8,9 @@
     type GenerateInvoicesRequest,
     type GenerateInvoicesResponse,
     type GeneratedInvoice,
+    type InvoiceRefusal,
   } from '$lib/money/api';
-  import { Alert, Button, Field, Input, Modal, Select, type SelectOption } from '@minot/ui';
+  import { Alert, Badge, Button, Field, Input, Modal, Select, type SelectOption } from '@minot/ui';
   import { formatMoney, formatTotals, totalsByCurrency } from '$lib/money/currency';
   import { exemptLimitWarnings } from '$lib/money/exemptLimit';
 
@@ -93,6 +94,13 @@
     return result.invoices.map((inv) => inv.total).sort((a, b) => a - b);
   }
 
+  function refusedKeys(result: GenerateInvoicesResponse): string {
+    return (result.refused ?? [])
+      .map((r) => r.client_key)
+      .sort()
+      .join(',');
+  }
+
   // The response's `total` adds every currency together; this does not.
   function summed(result: GenerateInvoicesResponse): string {
     const totals = totalsByCurrency(
@@ -105,9 +113,30 @@
 
   function sameAsPreview(preview: GenerateInvoicesResponse, result: GenerateInvoicesResponse) {
     if (preview.invoice_count !== result.invoice_count) return false;
+    if (refusedKeys(preview) !== refusedKeys(result)) return false;
     const a = totalsOf(preview);
     const b = totalsOf(result);
     return a.every((total, i) => Math.abs(total - b[i]) < 0.005);
+  }
+
+  /**
+   * Issuing answers 422 when it refused a client, after issuing the others;
+   * read as a result, it matches a preview that named the same refusals.
+   */
+  function refusedRun(e: unknown): GenerateInvoicesResponse | null {
+    if (!(e instanceof ApiError) || e.status !== 422) return null;
+    const invoices = e.payload?.invoices;
+    const refused = e.payload?.refused;
+    if (!Array.isArray(invoices) || !Array.isArray(refused)) return null;
+    return {
+      status: 'refused',
+      dry_run: false,
+      invoice_count: invoices.length,
+      total: invoices.reduce((sum: number, inv: GeneratedInvoice) => sum + inv.total, 0),
+      invoices,
+      refused,
+      notifications: 'none',
+    };
   }
 
   async function issue() {
@@ -115,7 +144,14 @@
     busy = true;
     error = '';
     try {
-      const result = await generateInvoices({ ...previewRequest, dry_run: false });
+      let result: GenerateInvoicesResponse;
+      try {
+        result = await generateInvoices({ ...previewRequest, dry_run: false });
+      } catch (e) {
+        const partial = refusedRun(e);
+        if (!partial) throw e;
+        result = partial;
+      }
       const matched = sameAsPreview(previewed, result);
       if (matched) {
         open = false;
@@ -145,6 +181,7 @@
   }
 
   const shown: GeneratedInvoice[] = $derived((issued ?? previewed)?.invoices ?? []);
+  const refused: InvoiceRefusal[] = $derived((issued ?? previewed)?.refused ?? []);
   const count = $derived(previewed?.invoice_count ?? 0);
   const issueLabel = $derived(`Issue ${count} invoice${count === 1 ? '' : 's'}`);
   const limitWarnings = $derived(exemptLimitWarnings(shown, entities));
@@ -177,9 +214,9 @@
     </div>
   {:else if busy && !previewed}
     <p class="caption">Building the preview…</p>
-  {:else if shown.length === 0 && previewed}
+  {:else if shown.length === 0 && refused.length === 0 && previewed}
     <p class="caption">Nothing to invoice for these filters.</p>
-  {:else if shown.length > 0}
+  {:else if shown.length > 0 || refused.length > 0}
     {#if limitWarnings.length > 0}
       <div class="limit-alerts vstack">
         {#each limitWarnings as warning (warning.key)}
@@ -203,12 +240,28 @@
             <td class="col-number number">{inv.invoice_number}</td>
             <td class="col-client">{inv.client}</td>
             <td class="col-group">{inv.group}</td>
-            <td class="col-entries entries">
-              {#each inv.entry_descriptions as description, i (i)}
-                <span>{description || '(no description)'}</span>
-              {/each}
+            <td class="col-entries">
+              <!-- The stack is inside the cell: a flex td stops being a table cell. -->
+              <div class="entries">
+                {#each inv.entry_descriptions as description, i (i)}
+                  <span>{description || '(no description)'}</span>
+                {/each}
+              </div>
             </td>
             <td class="col-total num">{formatMoney(inv.total, inv.currency)}</td>
+          </tr>
+        {/each}
+        {#each refused as refusal (refusal.client_key)}
+          <tr class="refused">
+            <td class="col-number"><Badge variant="danger" size="sm">Not issued</Badge></td>
+            <td class="col-client">{refusal.client}</td>
+            <!-- Group's cell is kept so the reason spans Entries and Total on
+                 every width: with Client and Group hidden on a phone, a
+                 three-column span would add a column the header lacks. -->
+            <td class="col-group"></td>
+            <td class="refusal" colspan="2">
+              <span class="refused-client">{refusal.client}:{' '}</span>{refusal.detail}
+            </td>
           </tr>
         {/each}
       </tbody>
@@ -288,6 +341,15 @@
     color: var(--text-secondary);
   }
 
+  .refusal {
+    color: var(--status-danger-fg);
+  }
+
+  /* The client column is hidden on a phone, so the refusal names it there. */
+  .refused-client {
+    display: none;
+  }
+
   .notice {
     margin: var(--space-3) 0 0;
   }
@@ -309,6 +371,9 @@
     .col-client,
     .col-group {
       display: none;
+    }
+    .refused-client {
+      display: inline;
     }
   }
 </style>
