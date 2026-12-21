@@ -187,7 +187,8 @@ def _seed(dbp: Path) -> None:
             [("household", "e1", OLD, now), ("business", "e2", OLD, now)],
         )
         conn.execute(
-            "INSERT INTO invoicing_companies(key, name, bank_account) VALUES ('co', 'Co', ?)", (OLD,),
+            "INSERT INTO invoicing_companies(key, name, bank_account, vat_account)"
+            " VALUES ('co', 'Co', ?, ?)", (OLD, OLD),
         )
         config_store._kv_set(conn, "invoicing_settings", "default_bank_account", OLD)
         config_store._kv_set(conn, "monarch_settings", "sync.default_account", OLD)
@@ -267,7 +268,7 @@ def test_renames_the_ledger_and_every_store_scoped_to_the_ledger(workspace):
     assert _rows(dbp, "SELECT account FROM money_categories WHERE id = 900") == [(NEW,)]
     (actions,), = _rows(dbp, "SELECT actions_json FROM transaction_rules_v2 WHERE id = 900")
     assert [a["account"] for a in json.loads(actions)] == [NEW, OLD]
-    assert _rows(dbp, "SELECT bank_account FROM invoicing_companies") == [(NEW,)]
+    assert _rows(dbp, "SELECT bank_account, vat_account FROM invoicing_companies") == [(NEW, NEW)]
     assert _rows(dbp, "SELECT value FROM invoicing_settings WHERE key = 'default_bank_account'") == [
         (json.dumps(NEW),),
     ]

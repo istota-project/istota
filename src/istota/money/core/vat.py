@@ -41,8 +41,9 @@ EU_MEMBER_STATES = frozenset({
 ENTITY_TAX_FIELDS: dict = {
     "jurisdiction": "", "tax_id": "", "vat_id": "", "vat_status": "",
     "exemption_basis": "", "number_pattern": "", "bank_iban": "", "bank_swift": "",
-    "business_start": "",
+    "business_start": "", "vat_account": "",
 }
+DEFAULT_VAT_ACCOUNT = "Liabilities:VAT:Payable"
 CLIENT_TAX_FIELDS: dict = {
     "country": "", "tax_id": "", "vat_id": "", "is_business": True, "currency": "",
     "vat_treatment": "", "invoice_language": "en",
@@ -266,6 +267,15 @@ def vat_totals(
     return groups
 
 
+def charged_vat(lines: list[tuple[str, Decimal]]) -> Decimal:
+    """The VAT ``vat_totals`` charges on ``lines``, in their own currency.
+
+    For a figure that needs no PLN statement, so no NBP rate: PLN is passed
+    only because it is the one currency ``vat_totals`` states nothing more for.
+    """
+    return sum((group.vat for group in vat_totals(lines, currency="PLN")), Decimal("0.00"))
+
+
 # ---------------------------------------------------------------------------
 # The tax snapshot
 # ---------------------------------------------------------------------------
@@ -315,8 +325,7 @@ def build_tax_snapshot(
     Raises :class:`InvoiceTaxError` for an invoice that cannot be issued:
     the treatment's refusals, a missing NIP, work dated after the issue (an
     advance invoice), no NBP rate, ``zw`` sales past the year's exemption
-    limit, and for now any VAT charged, since how a payment books the VAT is
-    not settled.
+    limit, and VAT charged by an entity not registered for it.
     """
     from . import fx
     from .invoicing import entry_line_item, manual_line_item
@@ -374,10 +383,12 @@ def build_tax_snapshot(
             "ryczalt_rate": ryczalt_rate,
             "service": service.key if service is not None else "",
         })
-    if any(t.vat_rate > 0 for t in treatments):
+    # A client's own treatment comes before the seller's status in determine_treatment.
+    if entity.vat_status != "registered" and any(t.vat_rate > 0 for t in treatments):
         raise InvoiceTaxError(
-            "vat_charged_unsupported",
-            "Invoices that charge VAT are not supported yet",
+            "vat_charged_not_registered",
+            "Only an entity registered for VAT can charge it: set the entity's VAT status "
+            "to registered, or change this client's VAT treatment",
         )
 
     fx_block = None

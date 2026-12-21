@@ -449,3 +449,21 @@ def test_an_invoice_whose_entity_is_gone_is_not_matched(scenario, caplog):
     assert result["profiles"][0]["invoice_matching"]["skipped"] == [
         {"entity": "gone", "reason": "entity is no longer configured"},
     ]
+
+
+def test_a_vat_invoice_is_held_for_review_rather_than_settled(scenario):
+    """ISSUE-1341: the import booked the credit's gross as income, so the VAT
+    would land in income. The match goes to review with the reason."""
+    ctx, call, sync = scenario
+    call("invoice", "void", "INV-000002")
+    snapshot = {"jurisdiction": "PL", "net_total": "975.61", "vat_total": "224.39",
+                "gross_total": "1200.00"}
+    with db.get_db(ctx.db_path) as conn:
+        conn.execute("UPDATE invoices SET tax_json = ? WHERE number = 'INV-000001'",
+                     (json.dumps(snapshot),))
+    sync()
+    (row,) = call("invoice", "review", "list")["matches"]
+    assert row["status"] == "review"
+    assert row["candidates"] == ["INV-000001"]
+    assert "VAT" in row["reason"]
+    assert work.get_entries_for_invoice(ctx.data_dir, "INV-000001")[0].paid_date is None
