@@ -71,6 +71,7 @@ istota-skill money monarch-category-map set (--global | --profile NAME) --catego
 istota-skill money transaction-rules list [--source monarch-api] [--origin user] [--search TEXT] [--enabled-only]
 istota-skill money transaction-rules set --source "" --when description:contains:GITHUB --then rename:GitHub --then "category:Business › Software" --then tags:business
 istota-skill money transaction-rules set --id 7 --then book:business:posting:Expenses:Business:Tools
+istota-skill money transaction-rules set --source "" --when description:contains:VERIZON --then "split:50%;tags=business|rest"
 istota-skill money transaction-rules delete --id 7
 istota-skill money transaction-rules test --ledger personal --source monarch-api [--description TEXT] [--payee NAME] [--category NAME] [--subcategory NAME] [--type TYPE] [--account NAME] [--ledger-account ACCOUNT] [--notes TEXT] [--amount -12.00] [--tag TAG]
 istota-skill money transaction-rules preview --source "" --when description:contains:GITHUB [--when ...] [--since YYYY-MM-DD] [--limit N] [--offset N]
@@ -171,7 +172,16 @@ istota-skill money transaction-rules test --ledger personal --source monarch-api
 
 **Conditions** are `--when FIELD:OP:VALUE`, repeatable. Text fields are `description` (the original statement text), `payee`, `category`, `subcategory`, `type`, `account`, `notes` and `tag` (any of the transaction's tags), with `exact` (case-sensitive), `iexact`, `contains` or `starts_with`. `amount` compares the absolute value with `eq`, `gt`, `gte`, `lt`, `lte`, or `between` written `amount:between:10..50`; `direction:is:debit` or `direction:is:credit` gives the sign. `ledger_account` is the account the row books against in the household ledger (the ledger that takes everything): its import account's mapping there, else the route's default contra, the same whichever source sent the row. `ledger_account:starts_with:Assets:Example-Bank:` covers every account at that bank from Monarch and Fidelity at once, where `account` would need one rule per source account id. Remapping an import account changes what it matches. Conditions always see the source's values, never another rule's rename.
 
-**Actions** are `--then`, repeatable: `rename:PAYEE`, `category:LABEL`, `tags:A,B`, `notes:TEXT` (the entry's narration), `skip` (not booked anywhere), `skip:LEDGER` (not booked into that ledger), and `book:[LEDGER:]posting|contra:ACCOUNT`, an explicit account that beats the category's. A category is named by its label from `categories list`, `Group › Name` (`>` works for `›`), or by its name alone when only one category has it; an ambiguous name is refused with the ids it could mean. A new tag name creates the tag. An account must be one beancount accepts, as for the category map.
+**Actions** are `--then`, repeatable: `rename:PAYEE`, `category:LABEL`, `tags:A,B`, `notes:TEXT` (the entry's narration), `skip` (not booked anywhere), `skip:LEDGER` (not booked into that ledger), `book:[LEDGER:]posting|contra:ACCOUNT`, an explicit account that beats the category's, and `split:PART|PART...`. A category is named by its label from `categories list`, `Group › Name` (`>` works for `›`), or by its name alone when only one category has it; an ambiguous name is refused with the ids it could mean. A new tag name creates the tag, in a split part too. An account must be one beancount accepts, as for the category map.
+
+**Split rules.** `--then split:` takes the parts `classify --split` takes (see Splits under Review below), separated by `|`, so a recurring bill splits itself on every import:
+
+```bash
+# Half of every phone bill into the business ledger, through that ledger's route tag
+istota-skill money transaction-rules set --source "" --when description:contains:VERIZON --then "split:50%;tags=business|rest"
+```
+
+The first matching rule with a split decides it, as for a category. A split rule is always firm: `--hint` with a split is refused, and a shipped or suggestion-only rule never splits a row. A `category` action on the same rule sets the row's category, which parts with none of their own take; a `book` posting for a ledger puts every part in that ledger on that one account. A rule whose fixed amounts add up to more than a charge leaves that row booked nowhere new, flagged `split_unfit`. `test` shows each ledger's share under `shares`, against the `--amount` given or a made-up -100.00 when it is 0. Set a split rule only when the user asked for one, as for `classify --split`, and run `test` and `preview` first. A refusal about a part names the action and the part (`--then 2, part 1: ...`).
 
 **Suggestions.** `--hint` makes a rule a suggestion: when it is confident, the background classifier may replace its category or payee and add tags. Rules are firm by default and `--no-hint` makes one firm again; `set --id` keeps the stored value when neither is given. Use `--hint` for a rule keyed only on the source's category, and leave a merchant, description or account rule firm. `list` shows `hint` on each rule (shipped rules are always hints) and `test` marks each hit with `hint`.
 

@@ -13,8 +13,9 @@ way and get the same refusals.
     --then notes:TEXT
     --then tags:NAME[,NAME...]
     --then book:[LEDGER:]posting|contra:ACCOUNT
+    --then split:PART|PART...    50%;tags=business|rest
 
-A split part, for the skill's `classify --split`:
+A split part, for `--then split:` and the skill's `classify --split`:
 
     SHARE(;KEY=VALUE)*           50%;tags=business, 40.00;category=Food › Groceries,
                                  rest; KEY is category (a label or an id),
@@ -45,7 +46,7 @@ _WRITE_KEYS = (
     "name", "source", "priority", "enabled", "note", "hint", "conditions", "actions",
 )
 
-_CLAUSE_PATH = re.compile(r"^(conditions|actions|splits)\[(\d+)\]")
+_CLAUSE_PATH = re.compile(r"^(conditions|actions|splits)\[(\d+)\](?:\.parts\[(\d+)\])?")
 _CLAUSE_FLAGS = {"conditions": "--when", "actions": "--then", "splits": "--split"}
 
 # A split part's KEY=VALUE items, as the part keys `splits.validate_parts` reads.
@@ -113,21 +114,32 @@ def parse_then(text: str, index: int, categories: Iterable[Category]) -> dict:
         }
     if kind == "book":
         return _parse_book(rest, path)
+    if kind == "split":
+        return {
+            "type": "split",
+            "parts": [
+                parse_split_part(part, i, categories, prefix=f"{path}.parts")
+                for i, part in enumerate(rest.split("|"))
+            ],
+        }
     raise with_field(
-        ValueError("expected skip, rename, category, notes, tags or book"), f"{path}.type",
+        ValueError("expected skip, rename, category, notes, tags, book or split"),
+        f"{path}.type",
     )
 
 
-def parse_split_part(text: str, index: int, categories: Iterable[Category]) -> dict:
+def parse_split_part(
+    text: str, index: int, categories: Iterable[Category], *, prefix: str = "splits",
+) -> dict:
     """One split part, `SHARE(;KEY=VALUE)*`, in the form `splits.validate_parts` reads.
 
     SHARE is `50%`, `40.00` or `rest`. `category` takes a label, as
     `resolve_category` reads one, or an id; `tags` and `skip` take
     comma-separated names. The share's number and the names are checked by
-    `validate_parts`, at the same `splits[index]` path, so this reads only
-    the shape.
+    `validate_parts`, at the same `{prefix}[index]` path, so this reads only
+    the shape. `prefix` is `actions[n].parts` for a rule's split action.
     """
-    path = f"splits[{index}]"
+    path = f"{prefix}[{index}]"
     share, *items = text.split(";")
     share = share.strip()
     if not share:
@@ -206,14 +218,18 @@ def clause_message(
 
     A path into conditions or actions that came from the stored rule rather
     than from clauses is left as the engine wrote it. With `splits`, a
-    `splits[n]` path reads as `--split n+1`, for `classify --split`.
+    `splits[n]` path reads as `--split n+1`, for `classify --split`. A path
+    into a split action's parts names the part too: `--then 2, part 1`.
     """
     field = getattr(exc, "field", None)
     from_clauses = {"conditions": when, "actions": then, "splits": splits}
     if isinstance(field, str):
         match = _CLAUSE_PATH.match(field)
         if match and from_clauses[match.group(1)]:
-            return f"{_CLAUSE_FLAGS[match.group(1)]} {int(match.group(2)) + 1}: {exc}"
+            where = f"{_CLAUSE_FLAGS[match.group(1)]} {int(match.group(2)) + 1}"
+            if match.group(3) is not None:
+                where += f", part {int(match.group(3)) + 1}"
+            return f"{where}: {exc}"
         if field in from_clauses and from_clauses[field]:
             return f"{_CLAUSE_FLAGS[field]}: {exc}"
     return str(exc)
@@ -329,7 +345,9 @@ def add_clause_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--then", action="append", default=[], metavar="TYPE[:ARG]",
         help="An action, repeatable: skip[:LEDGER], rename:PAYEE, category:LABEL, "
-             "notes:TEXT, tags:A,B, book:[LEDGER:]posting|contra:ACCOUNT",
+             "notes:TEXT, tags:A,B, book:[LEDGER:]posting|contra:ACCOUNT, "
+             "split:PART|PART... (a PART is 50%%, 40.00 or rest, then optional "
+             ";category=LABEL ;tags=A,B ;skip=LEDGER,...; exactly one rest)",
     )
     parser.add_argument("--name", help="Display name; empty shows a generated sentence")
     parser.add_argument(
@@ -387,7 +405,19 @@ def rule_test_fields(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def rule_summary(rule: dict) -> str:
-    """The id and the condition fields and action types, never a value."""
+    """The id and the condition fields and action types, never a value.
+
+    A split reads as `split(N)`, its count of parts: a share or a part's
+    category is the user's figure, the count is not.
+    """
     fields = ",".join(str(c.get("field")) for c in rule["conditions"])
-    actions = ",".join(str(a.get("type")) for a in rule["actions"])
+    actions = ",".join(_action_summary(a) for a in rule["actions"])
     return f"rule id={rule['id']} conditions={fields} actions={actions}"
+
+
+def _action_summary(action: dict) -> str:
+    kind = str(action.get("type"))
+    parts = action.get("parts")
+    if kind == "split" and isinstance(parts, list):
+        return f"split({len(parts)})"
+    return kind

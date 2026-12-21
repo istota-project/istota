@@ -156,3 +156,63 @@ class TestMessages:
         exc = ValueError("bad")
         exc.field = "actions[0].account"
         assert rule_clauses.clause_message(exc, then=False) == "bad"
+
+    def test_a_path_into_a_split_actions_parts_names_the_part(self):
+        exc = ValueError("a percent is at most 100")
+        exc.field = "actions[1].parts[0].percent"
+        assert rule_clauses.clause_message(exc) == (
+            "--then 2, part 1: a percent is at most 100"
+        )
+
+
+class TestSplitAction:
+    def test_parts_are_separated_by_a_bar(self):
+        assert rule_clauses.parse_then(
+            "split:50%;tags=business|rest;category=Food › Groceries", 0, CATEGORIES,
+        ) == {"type": "split", "parts": [
+            {"percent": "50", "tags": ["business"]},
+            {"rest": True, "category_id": 3},
+        ]}
+
+    def test_the_parts_validate_as_a_rule_action(self):
+        from istota.money.core.rules import validate_rule_v2
+
+        action = rule_clauses.parse_then("split:40.00;skip=studio|rest", 0, CATEGORIES)
+        clean = validate_rule_v2(
+            {"source": "", "conditions": [{"field": "payee", "op": "exact", "value": "x"}],
+             "actions": [action]},
+            category_ids={1, 2, 3, 4},
+        )
+        assert clean["actions"] == [{"type": "split", "parts": [
+            {"amount": "40.00", "skip_ledgers": ["studio"]}, {"rest": True},
+        ]}]
+
+    @pytest.mark.parametrize("text, field, where", [
+        ("split:", "actions[1].parts[0]", "--then 2, part 1: "),
+        ("split:50%|;tags=Secret", "actions[1].parts[1]", "--then 2, part 2: "),
+        ("split:rest|50%;colour=Secret", "actions[1].parts[1]", "--then 2, part 2: "),
+        ("split:rest;category=Secret Rockets|50%", "actions[1].parts[0].category_id",
+         "--then 2, part 1: "),
+    ])
+    def test_a_refusal_names_the_action_and_part_and_never_the_value(self, text, field, where):
+        with pytest.raises(ValueError) as exc:
+            rule_clauses.parse_then(text, 1, CATEGORIES)
+        assert exc.value.field == field
+        message = rule_clauses.clause_message(exc.value)
+        assert message.startswith(where)
+        assert "Secret" not in message
+
+
+class TestRuleSummary:
+    def test_a_split_reads_as_its_count_of_parts(self):
+        rule = {
+            "id": 7,
+            "conditions": [{"field": "description", "op": "contains", "value": "VERIZON"}],
+            "actions": [
+                {"type": "category", "category_id": 3},
+                {"type": "split", "parts": [{"percent": "50"}, {"rest": True}]},
+            ],
+        }
+        summary = rule_clauses.rule_summary(rule)
+        assert summary == "rule id=7 conditions=description actions=category,split(2)"
+        assert "50" not in summary
