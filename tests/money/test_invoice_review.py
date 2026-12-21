@@ -45,9 +45,10 @@ def test_review_settle_history_and_unpaid(scenario):
     assert row["account"] == "Assets:Bank:Checking"
     assert row["profile"] == "default"
     assert row["candidate_details"] == [
-        {"invoice_number": n, "client": "acme", "total": 1200.0}
+        {"invoice_number": n, "client": "acme", "total": 1200.0, "currency": "USD"}
         for n in ("INV-000001", "INV-000002")
     ]
+    assert row["currency"] == "USD"
     ident = row["ledger_txn_id"]
     sync()
     assert len(call("invoice", "review", "list")["matches"]) == 1
