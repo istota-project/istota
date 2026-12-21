@@ -240,10 +240,13 @@
             <td class="col-number number">{inv.invoice_number}</td>
             <td class="col-client">{inv.client}</td>
             <td class="col-group">{inv.group}</td>
-            <td class="col-entries entries">
-              {#each inv.entry_descriptions as description, i (i)}
-                <span>{description || '(no description)'}</span>
-              {/each}
+            <td class="col-entries">
+              <!-- The stack is inside the cell: a flex td stops being a table cell. -->
+              <div class="entries">
+                {#each inv.entry_descriptions as description, i (i)}
+                  <span>{description || '(no description)'}</span>
+                {/each}
+              </div>
             </td>
             <td class="col-total num">{formatMoney(inv.total, inv.currency)}</td>
           </tr>
@@ -252,8 +255,12 @@
           <tr class="refused">
             <td class="col-number"><Badge variant="danger" size="sm">Not issued</Badge></td>
             <td class="col-client">{refusal.client}</td>
-            <td class="refusal" colspan="3">
-              <span class="refused-client">{refusal.client}: </span>{refusal.detail}
+            <!-- Group's cell is kept so the reason spans Entries and Total on
+                 every width: with Client and Group hidden on a phone, a
+                 three-column span would add a column the header lacks. -->
+            <td class="col-group"></td>
+            <td class="refusal" colspan="2">
+              <span class="refused-client">{refusal.client}:{' '}</span>{refusal.detail}
             </td>
           </tr>
         {/each}
