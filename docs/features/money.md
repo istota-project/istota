@@ -325,9 +325,13 @@ On the Invoices page, **Preview** opens an invoice's PDF in the file viewer, and
 
 An invoice stores the currency it was issued in: the client's **Currency** when set, else the entity's, else the invoicing default. `invoice paid`, automatic payment detection and payment matching use that stored currency, so changing an entity's or client's currency later does not move an old invoice. Invoices issued before the currency was stored have none and fall back to the entity's current currency, as before. A credit in another currency is never matched to an invoice, automatically or by hand; matching is exact, in the invoice's currency.
 
+### Tax jurisdiction
+
+An entity can declare a **Tax jurisdiction**: United States (`US`), Poland (`PL`) or none. `US` and none issue the same plain invoice, with no tax content, so setting `US` on an existing entity changes nothing on its invoices. None is what an entity has until one is chosen.
+
 ### Polish invoices
 
-An entity can declare a **Tax jurisdiction**. `PL` is the only one implemented; an entity with none invoices exactly as before, and its invoices look as they always did. For a `PL` entity, Settings → Invoicing asks for:
+For a `PL` entity, Settings → Invoicing asks for:
 
 - on the entity: the NIP (checked against its check digit), the VAT-UE number if registered, the **VAT status** (`exempt_subjective` for the art. 113 exemption, or `registered`), the exemption basis (default `art. 113 ust. 1 ustawy o VAT`), the **VAT account** a registered entity's VAT is booked to (default `Liabilities:VAT:Payable`), the IBAN and SWIFT, an invoice number pattern (below) and the **Business start** date;
 - on each client: country, tax ID, VAT number, whether it is a business, the currency it is billed in, an optional VAT treatment that overrides the automatic one, and the invoice language (`en`, `pl` or `pl-en`);

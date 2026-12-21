@@ -1,4 +1,4 @@
-"""Tax identity and VAT treatment for entities with a jurisdiction (only ``PL``).
+"""Tax identity and VAT treatment for entities (only ``PL`` has tax rules).
 
 Spec ``money-currencies-and-eu-invoice-content``, section 4. The checks on
 tax IDs, VAT numbers, countries and PKWiU codes are the store's validators;
@@ -19,7 +19,8 @@ from pathlib import Path
 
 from .models import ClientConfig, CompanyConfig, InvoicingConfig, ServiceConfig, WorkEntry
 
-JURISDICTIONS = ("", "PL")
+# ``US`` and ``""`` (none chosen) both issue the plain invoice, with no tax content.
+JURISDICTIONS = ("", "US", "PL")
 VAT_STATUSES = ("", "registered", "exempt_subjective")
 DEFAULT_EXEMPTION_BASIS = "art. 113 ust. 1 ustawy o VAT"
 NP_BASIS = "art. 28b ustawy o VAT"

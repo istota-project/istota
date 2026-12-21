@@ -9,6 +9,7 @@ import type { SelectOption } from '@minot/ui';
 
 export const JURISDICTION_OPTIONS: SelectOption[] = [
   { value: '', label: 'None' },
+  { value: 'US', label: 'United States' },
   { value: 'PL', label: 'Poland' },
 ];
 

@@ -187,8 +187,11 @@ class TestDetermineTreatment:
             vat.determine_treatment(seller(), buyer(country="", tax_id="CHE-1"), service())
         assert exc.value.code == "buyer_country_missing"
 
-    def test_an_entity_without_a_jurisdiction_has_no_treatment(self):
-        assert vat.determine_treatment(seller(jurisdiction=""), buyer(), service()) is None
+    @pytest.mark.parametrize("jurisdiction", ["", "US"])
+    def test_an_entity_outside_poland_has_no_treatment(self, jurisdiction):
+        assert vat.determine_treatment(
+            seller(jurisdiction=jurisdiction), buyer(), service(),
+        ) is None
 
     def test_the_eu_list_has_27_members(self):
         assert len(vat.EU_MEMBER_STATES) == 27

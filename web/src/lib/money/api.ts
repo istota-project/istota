@@ -235,7 +235,7 @@ export interface EntityRow {
   ar_account: string;
   bank_account: string;
   currency: string;
-  /** `''` or `'PL'`, the one jurisdiction implemented. */
+  /** `''`, `'US'` or `'PL'`. Only `'PL'` puts tax content on an invoice. */
   jurisdiction: string;
   /** The NIP for a PL entity. */
   tax_id: string;
