@@ -12,6 +12,7 @@ monarch config into the DB.
 """
 
 import json
+from dataclasses import replace
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
@@ -1576,6 +1577,46 @@ class TestSyncMonarchInvoiceMatching:
             tmp_path=tmp_path, obj=obj)
         invoices = json.loads(result.output)["invoices"]
         return next(i for i in invoices if i["invoice_number"] == number)["status"]
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_run_that_refuses_a_client_still_matches_what_it_issued(
+        self, mock_pdf, runner, tmp_path,
+    ):
+        """ISSUE-1347: the credit was in the ledger before its invoice was issued."""
+        from datetime import date
+
+        obj = self._ctx(tmp_path)
+        cfg = config_store.load_invoicing(obj.db_path)
+        cfg.companies["jdg"] = replace(
+            cfg.company, key="jdg", name="JDG", jurisdiction="PL", tax_id="5260000005",
+            payment_detection_enabled=False,
+        )
+        cfg.clients["beta"] = replace(
+            cfg.clients["acme"], key="beta", name="Beta GmbH", entity="jdg", country="DE",
+        )
+        config_store.save_invoicing(obj.db_path, cfg)
+        today = date.today().isoformat()
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(ledger.read_text() + (
+            f'\n{today} * "Acme Corp" "Consulting"\n  id: "credit-1"\n'
+            "  Assets:Bank:Checking  1200.00 USD\n  Income:Consulting\n"
+        ))
+        for client in ("acme", "beta"):
+            added = _invoke(runner, ["work", "add", "-d", today, "-c", client, "-s", "dev",
+                                     "-q", "8"], tmp_path=tmp_path, obj=obj)
+            assert added.exit_code == 0, added.output
+
+        result = _invoke(runner, ["invoice", "generate"], tmp_path=tmp_path, obj=obj)
+
+        assert result.exit_code == 1, result.output
+        out = json.loads(result.output)
+        assert [r["client"] for r in out["refused"]] == ["Beta GmbH"]
+        [issued] = out["invoices"]
+        assert [m["invoice_number"] for m in out["invoice_matching"]["matched"]] == [
+            issued["invoice_number"]
+        ]
+        assert self._invoice_status(
+            runner, tmp_path, obj, issued["invoice_number"]) == "paid"
 
     @patch("istota.money.core.invoicing.generate_invoice_pdf")
     def test_equal_invoices_use_entry_then_client_entity(self, mock_pdf, runner, tmp_path):

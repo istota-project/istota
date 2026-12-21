@@ -6345,6 +6345,21 @@ class TestTaxIdentityRoundTrip:
 
 
 class TestTaxIdentityGranular:
+    def test_a_stored_nip_loses_its_dashes_when_only_the_jurisdiction_or_country_changes(
+        self, tmp_path,
+    ):
+        db_path = tmp_path / "money.db"
+        cs.upsert_company(db_path, "llc", name="LLC", tax_id="526-000-00-05")
+        cs.upsert_client(db_path, "krak", name="K", tax_id="526-000-00-05")
+        assert cs.load_invoicing(db_path).companies["llc"].tax_id == "526-000-00-05"
+
+        cs.upsert_company(db_path, "llc", jurisdiction="PL")
+        cs.upsert_client(db_path, "krak", country="PL")
+
+        config = cs.load_invoicing(db_path)
+        assert config.companies["llc"].tax_id == PL_NIP
+        assert config.clients["krak"].tax_id == PL_NIP
+
     def test_upsert_writes_and_reports_noop(self, tmp_path):
         db_path = tmp_path / "money.db"
         comp, state = cs.upsert_company(

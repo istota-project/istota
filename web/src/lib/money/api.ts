@@ -800,6 +800,8 @@ export function revenueRegisterCsvUrl(entity: string, year: number): string {
 export interface InvoiceRefusal {
   client_key: string;
   client: string;
+  /** The entity's key: a client billed by two entities can be refused under each. */
+  entity: string;
   error: string;
   detail: string;
 }

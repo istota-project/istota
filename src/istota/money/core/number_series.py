@@ -127,6 +127,22 @@ def pattern_error(pattern: str) -> str | None:
     return None
 
 
+def file_stem(number: str) -> str:
+    """A number as its PDF's name holds it: ``/`` is the one character it cannot."""
+    return number.replace("/", "_")
+
+
+def same_file_names(pattern: str, other: str) -> bool:
+    """Whether two patterns differ only by ``/`` against ``_`` or by ``{seq}``'s padding."""
+    if not other or pattern_error(pattern) or pattern_error(other):
+        return False
+
+    def shape(value: str) -> list[tuple[str, str]]:
+        return [(part.kind, file_stem(part.text)) for part in parse_pattern(value)]
+
+    return shape(pattern) == shape(other)
+
+
 def render(pattern: str, issue_date: date, seq: int) -> str:
     out: list[str] = []
     for part in parse_pattern(pattern):
@@ -174,6 +190,11 @@ def could_render(pattern: str, number: str) -> bool:
     need is cheaper than an invoice number issued twice.
     """
     return _regex(pattern).fullmatch(number) is not None
+
+
+def could_share_file_name(pattern: str, number: str) -> bool:
+    """`could_render`, read as PDF names, where ``/`` and ``_`` are alike."""
+    return could_render(file_stem(pattern), file_stem(number))
 
 
 def seq_of(pattern: str, number: str, issue_date: date) -> int | None:

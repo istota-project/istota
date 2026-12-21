@@ -1229,7 +1229,7 @@ async def api_invoices_generate(
         results = await asyncio.to_thread(run)
     except InvoicesRefused as exc:
         if not fields["dry_run"]:
-            return _refused_generation(request, user, config, exc)
+            return _refused_generation(request, user, user_ctx, config, exc)
         # A preview reports what issuing would refuse beside what it would issue.
         results, refused = exc.issued, exc.refused
     except EntrySelectionError as exc:
@@ -1237,7 +1237,7 @@ async def api_invoices_generate(
     except InvoiceIssueBusy as exc:
         return _error(str(exc), 503)
     except InvoiceTaxError as exc:
-        return _refused_generation(request, user, config, exc)
+        return _refused_generation(request, user, user_ctx, config, exc)
     except InvoiceRecordError as exc:
         return _error(str(exc), 500)
     if isinstance(results, JSONResponse):
@@ -1263,15 +1263,21 @@ async def api_invoices_generate(
     return out
 
 
-def _refused_generation(request: Request, user: dict, config, exc) -> JSONResponse:
+def _refused_generation(
+    request: Request, user: dict, user_ctx: UserContext, config, exc,
+) -> JSONResponse:
     """422 for a run refused on tax grounds: the code, every refusal, and what did issue."""
     issued = getattr(exc, "issued", [])
     _publish_exempt_limit(request, user, config, issued)
     for summary in issued:
         summary.pop("file", None)
+    extra = {}
+    matching = _match_after_change(request, user, user_ctx) if issued else {}
+    if matching:
+        extra["invoice_matching"] = matching
     return _error(
         exc.code, 422, detail=exc.message, refused=getattr(exc, "refused", []),
-        invoices=issued,
+        invoices=issued, **extra,
     )
 
 

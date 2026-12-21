@@ -112,7 +112,8 @@ def register_for(conn, config, entity: str, year: int, *, fetch: bool = True) ->
     Rows come from the entity's invoices that are not voided and carry a
     ``PL`` snapshot; a row's year is its revenue date's. ``conn`` is the
     store's connection. ``fetch`` lets ``fx.rate_before`` fetch a rate the
-    store lacks; a row whose rate cannot be had carries no PLN amount and
+    store lacks, and commits after each, so the store is not locked across the
+    next request; a row whose rate cannot be had carries no PLN amount and
     says so in its note. ``config`` names a client the snapshot does not.
     """
     pending: list[tuple[date, date, str, str, dict]] = []
@@ -145,6 +146,8 @@ def register_for(conn, config, entity: str, year: int, *, fetch: bool = True) ->
                 rate = fx.rate_before(conn, "NBP", currency, "PLN", when, fetch=fetch)
             except fx.FxRateUnavailable:
                 rate = None
+            if fetch:
+                conn.commit()
             if rate is None:
                 amount_pln = None
                 notes.append(f"no NBP rate for {currency} before {when.isoformat()}")

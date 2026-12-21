@@ -3164,13 +3164,13 @@ class TestPolishGeneration:
             ])
         return config_file, parse_invoicing_config(config_file), rendered
 
-    def _add(self, tmp_path, client, days_ago, qty=8):
+    def _add(self, tmp_path, client, days_ago, qty=8, **fields):
         from datetime import timedelta
 
         from istota.money.work import add_work_entry
 
         day = (date.today() - timedelta(days=days_ago)).isoformat()
-        add_work_entry(tmp_path, day, client, "consulting", qty=qty)
+        add_work_entry(tmp_path, day, client, "consulting", qty=qty, **fields)
 
     def test_a_generated_invoice_stores_and_prints_its_snapshot(self, tmp_path, monkeypatch):
         from istota.money.core.invoicing import generate_invoices_for_period
@@ -3197,18 +3197,54 @@ class TestPolishGeneration:
         from istota.money.core.invoicing import generate_invoices_for_period
         from istota.money.work import get_invoice
 
+        from istota.money import db
+        from istota.money.core import invoicing as invoicing_mod
+        from istota.money.work import add_work_entry, ensure_store
+
+        class IssueDay(date):
+            @classmethod
+            def today(cls):
+                return cls(2027, 7, 20)
+
         config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
-        self._add(tmp_path, "alpine", 3)
-        self._add(tmp_path, "alpine", 2)
-        today = date.today()
+        monkeypatch.setattr(invoicing_mod, "date", IssueDay)
+        with db.get_db(ensure_store(tmp_path)) as conn:
+            _store_rates(conn, [("USD", date(2027, 7, 19), "4.0000", "137/A/NBP/2027")])
+        add_work_entry(tmp_path, "2027-07-05", "alpine", "consulting", qty=8)
+        add_work_entry(tmp_path, "2027-07-06", "alpine", "consulting", qty=8)
 
         generate_invoices_for_period(
             config=config, config_path=config_file, accounting_path=tmp_path,
-            data_dir=tmp_path, client_filter="alpine", period=today.strftime("%Y-%m"),
+            data_dir=tmp_path, client_filter="alpine", period="2027-07",
         )
 
         sale = get_invoice(tmp_path, "INV-000001").tax["sale"]
-        assert sale == {"date": None, "period": [today.replace(day=1).isoformat(), today.isoformat()]}
+        assert sale == {"date": None, "period": ["2027-07-01", "2027-07-20"]}
+
+    def test_a_client_refused_under_two_entities_names_each(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
+
+        second = (
+            '[companies.studio]\nname = "Studio"\ncurrency = "PLN"\njurisdiction = "PL"\n'
+            f'tax_id = "{_NIP}"\nvat_status = "exempt_subjective"\n\n[clients.alpine]'
+        )
+        config_file, config, _rendered = self._setup(
+            tmp_path, monkeypatch, _PL_TOML.replace("[clients.alpine]", second),
+        )
+        self._add(tmp_path, "beta", 3)
+        self._add(tmp_path, "beta", 3, entity="studio")
+
+        with pytest.raises(InvoicesRefused) as caught:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path,
+            )
+
+        assert [(r["client_key"], r["entity"]) for r in caught.value.refused] == [
+            ("beta", "jdg"), ("beta", "studio"),
+        ]
+        assert "Beta GmbH (jdg): " in str(caught.value)
+        assert "Beta GmbH (studio): " in str(caught.value)
 
     def test_a_refused_client_is_skipped_and_the_others_issue(self, tmp_path, monkeypatch):
         from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
@@ -3938,6 +3974,47 @@ class TestNumberPatternStore:
         db_path, _ = _series_db(tmp_path, monkeypatch)
         with pytest.raises(ValueError, match="entity 'jdg' already numbers"):
             config_store.upsert_company(db_path, "main", number_pattern="FV/{seq}/{yyyy}")
+
+    @pytest.mark.parametrize("pattern", ["FV_{seq}/{yyyy}", "FV_{seq:3}_{yyyy}"])
+    def test_a_pattern_that_gives_another_entitys_pdf_names_is_refused(
+        self, tmp_path, monkeypatch, pattern,
+    ):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="entity 'jdg' uses .* one PDF file name"):
+            config_store.upsert_company(db_path, "main", number_pattern=pattern)
+        config_store.upsert_company(db_path, "main", number_pattern="FV-{seq}/{yyyy}")
+
+    def test_a_pattern_that_gives_an_issued_numbers_pdf_name_is_refused(
+        self, tmp_path, monkeypatch,
+    ):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/1/2027", "2027-07-31", "jdg:2027", 1)
+        config_store.upsert_company(db_path, "jdg", number_pattern="A/{seq}/{yyyy}")
+
+        with pytest.raises(ValueError, match="PDF file name of FV/1/2027"):
+            config_store.upsert_company(db_path, "main", number_pattern="FV_{seq}_{yyyy}")
+
+    def test_a_recorded_invoices_pdf_is_not_called_an_orphan(self, tmp_path):
+        from istota.money.core.invoicing import _refuse_taken_pdf_name
+        from istota.money.work import create_invoice, ensure_store, write_transaction
+
+        ensure_store(tmp_path)
+        pdf = tmp_path / "invoices" / "Invoice-FV_1-07_31_2027.pdf"
+        pdf.parent.mkdir()
+        pdf.write_text("theirs")
+        with write_transaction(tmp_path) as conn:
+            create_invoice(
+                conn, number="FV/1", client="alpine", entity="jdg", group_name="",
+                issue_date="2027-07-31", total=1.0, entry_uids=[], pdf_path=str(pdf),
+            )
+
+        with pytest.raises(FileExistsError, match="invoice FV/1 already has a PDF") as caught:
+            _refuse_taken_pdf_name(pdf, None, number="FV_1", data_dir=tmp_path)
+        assert "move it aside" not in str(caught.value)
 
     def test_a_pattern_that_could_give_another_entitys_number_is_refused(
         self, tmp_path, monkeypatch,

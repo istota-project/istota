@@ -138,6 +138,22 @@ describe('the revenue register page', () => {
     );
   });
 
+  it.each(['ok', 'warning', 'over'] as const)(
+    "says an earlier year's limit is used at level %s",
+    async (level) => {
+      vi.mocked(getBusinessSettings).mockResolvedValue(entities());
+      vi.mocked(getRevenueRegister).mockResolvedValue(
+        answer({ exempt_limit: limit({ level, fallback: true, limit_year: year - 1 }) }),
+      );
+      render(Page);
+      expect(
+        await screen.findByText(
+          new RegExp(`The limit for ${year} is not in Istota's data yet; this uses ${year - 1}'s`),
+        ),
+      ).toBeInTheDocument();
+    },
+  );
+
   it('reloads for another year', async () => {
     vi.mocked(getBusinessSettings).mockResolvedValue(entities());
     vi.mocked(getRevenueRegister).mockResolvedValue(answer());

@@ -1301,10 +1301,14 @@ def _refused_generation(ctx, config, e) -> None:
     for invoice_result in issued:
         for web_only in ("client_key", "entry_uids", "entry_descriptions"):
             invoice_result.pop(web_only, None)
-    _output({
+    result = {
         "status": "error", "error": e.message, "code": e.code,
         "refused": getattr(e, "refused", []), "invoices": issued,
-    })
+    }
+    matching = _match_after_change(ctx, config) if issued else {}
+    if matching:
+        result["invoice_matching"] = matching
+    _output(result)
 
 
 @invoice.command("list")

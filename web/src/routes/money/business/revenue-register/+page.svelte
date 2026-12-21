@@ -5,6 +5,7 @@
     getRevenueRegister,
     revenueRegisterCsvUrl,
     type EntityRow,
+    type ExemptLimitStatus,
     type RevenueRegisterResponse,
     type RevenueRegisterRow,
   } from '$lib/money/api';
@@ -87,6 +88,12 @@
   }
 </script>
 
+{#snippet limitYearNote(status: ExemptLimitStatus)}
+  {#if status.fallback}
+    The limit for {status.year} is not in Istota's data yet; this uses {status.limit_year}'s.
+  {/if}
+{/snippet}
+
 <div class="register-content">
   <LoadState
     {loading}
@@ -133,13 +140,12 @@
           {#if limitWarning}
             <Alert variant={limitWarning.variant} title={limitWarning.title}>
               {limitWarning.body}
+              {@render limitYearNote(limit)}
             </Alert>
           {:else}
             <Alert variant="info" title="VAT exemption">
               {exemptLimitSummary(limit)}
-              {#if limit.fallback}
-                The limit for {limit.year} is not in Istota's data yet; this uses {limit.limit_year}'s.
-              {/if}
+              {@render limitYearNote(limit)}
             </Alert>
           {/if}
         </div>

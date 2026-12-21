@@ -126,6 +126,25 @@ class TestRevenueDate:
 
 
 class TestRegister:
+    def test_fetched_rates_are_committed_before_the_next_request(self, conn, tmp_path, monkeypatch):
+        """ISSUE-1347: the write lock was held across every later row's request."""
+        import sqlite3
+
+        def fetch(source, currencies, start, end, *, client=None):
+            other = sqlite3.connect(tmp_path / "money.db", timeout=0)
+            other.execute("BEGIN IMMEDIATE")
+            other.close()
+            return [fx.FxRate("NBP", currencies[0], "PLN", end, Decimal("4.0"), "1/A/NBP/2027")]
+
+        monkeypatch.setattr(fx, "fetch_rates", fetch)
+        for number, day in (("FV/1/2027", "2027-03-31"), ("FV/2/2027", "2027-07-30")):
+            _invoice(conn, number, _snapshot(currency="USD", sale_date=day, issue=day))
+        conn.commit()
+
+        rows = register.register_for(conn, _config(), "jdg", 2027)
+
+        assert [r.amount_pln for r in rows] == [Decimal("4000.00")] * 2
+
     def test_a_usd_row_converts_at_the_nbp_table_before_the_revenue_date(self, conn):
         _rates(conn, [
             ("USD", date(2027, 7, 29), "4.1300", "145/A/NBP/2027"),
