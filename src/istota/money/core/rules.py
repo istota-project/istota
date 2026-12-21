@@ -1029,12 +1029,13 @@ def book_accounts(
 
     Posting: a `book` for this ledger, then one for every ledger, then the
     category's account for this ledger, then the uncategorized fallbacks the
-    import paths have always ended on. A `category_id` with no category
+    import paths have always ended on, rooted by the source category's kind
+    and else by the sign (ISSUE-1286). A `category_id` with no category
     (deleted outside the API) falls through to those; the caller reports it.
     Contra: a `book` for this ledger, then for every ledger, then
     `fallback_contra`. Ledgers compare lowercased.
     """
-    from .transactions import uncategorized_account
+    from .transactions import source_category_kind, uncategorized_account
 
     ledger_key = ledger.lower()
     posting = _booked(cls.book, ledger_key, "posting")
@@ -1046,7 +1047,9 @@ def book_accounts(
             inflow = _is_inflow(txn)
             source_category = getattr(txn, "category", "")
             if isinstance(source_category, str) and source_category:
-                posting = uncategorized_account(source_category, inflow=inflow)
+                posting = uncategorized_account(
+                    source_category, inflow=inflow, kind=source_category_kind(txn),
+                )
             else:
                 posting = "Income:Uncategorized" if inflow else "Expenses:Uncategorized"
     contra = _booked(cls.book, ledger_key, "contra")

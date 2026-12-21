@@ -8147,7 +8147,9 @@ def _shown(booking: tuple[bool, str | None]) -> str:
     return "skipped" if booking[0] else str(booking[1])
 
 
-_UNCATEGORIZED_ROOTS = ("Expenses:Uncategorized", "Income:Uncategorized")
+_UNCATEGORIZED_ROOTS = (
+    "Expenses:Uncategorized", "Income:Uncategorized", "Equity:Transfers:Uncategorized",
+)
 
 
 def _gains_an_account(

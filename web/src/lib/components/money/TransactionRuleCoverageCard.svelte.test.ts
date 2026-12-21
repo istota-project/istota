@@ -94,6 +94,19 @@ describe('TransactionRuleCoverageCard', () => {
     expect(screen.getByText('Software').closest('li')?.textContent).not.toMatch(/no rule/i);
   });
 
+  it('flags the income and transfer fallbacks as well as the expense one', async () => {
+    await mount([
+      value({ value: 'Paychecks', posted_account: 'Income:Uncategorized:Paychecks' }),
+      value({ value: 'Moves', posted_account: 'Equity:Transfers:Uncategorized:Moves' }),
+      value({ value: 'Bare', posted_account: 'Income:Uncategorized' }),
+      value(),
+    ]);
+    for (const name of ['Paychecks', 'Moves', 'Bare']) {
+      expect(screen.getByText(name).closest('li')?.textContent).toMatch(/no rule/i);
+    }
+    expect(screen.getByText('Software').closest('li')?.textContent).not.toMatch(/no rule/i);
+  });
+
   it('does not flag the bare Uncategorized-prefixed account of a real rule', async () => {
     // The fallback is `Expenses:Uncategorized` and `Expenses:Uncategorized:…`.
     // A user's own `Expenses:UncategorizedTravel` is a rule doing its job, and

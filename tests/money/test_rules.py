@@ -917,6 +917,50 @@ class TestBookAccounts:
         spend = mktxn(category="Example Paychecks", amount=-12.50)
         assert self._book(notes, txn=spend)[0] == "Expenses:Uncategorized:ExamplePaychecks"
 
+    @staticmethod
+    def _monarch(category, kind, amount):
+        group = {"type": kind} if kind is not None else None
+        return mktxn(category=category, amount=amount, raw={"category": {"name": category, "group": group}})
+
+    def test_the_source_category_type_decides_before_the_sign(self):
+        """ISSUE-1286: a refund in an expense category is money coming in, and
+        stays under Expenses as a negative expense rather than reading as income."""
+        notes = [{"type": "notes", "notes": "x"}]
+        refund = self._monarch("Example Hobby", "expense", 30.00)
+        assert self._book(notes, txn=refund)[0] == "Expenses:Uncategorized:ExampleHobby"
+        clawback = self._monarch("Example Paychecks", "income", -50.00)
+        assert self._book(notes, txn=clawback)[0] == "Income:Uncategorized:ExamplePaychecks"
+        for amount in (-200.00, 200.00):
+            moved = self._monarch("Example Move", "transfer", amount)
+            assert self._book(notes, txn=moved)[0] == "Equity:Transfers:Uncategorized:ExampleMove"
+
+    def test_a_missing_or_unknown_type_falls_back_to_the_sign(self):
+        notes = [{"type": "notes", "notes": "x"}]
+        for kind in (None, "", "something-new"):
+            assert self._book(notes, txn=self._monarch("Example Hobby", kind, 30.00))[0] == (
+                "Income:Uncategorized:ExampleHobby"
+            )
+        odd_raw = mktxn(category="Example Hobby", amount=30.00, raw={"category": "Example Hobby"})
+        assert self._book(notes, txn=odd_raw)[0] == "Income:Uncategorized:ExampleHobby"
+        listed = self._monarch("Example Hobby", None, 30.00)
+        listed.raw["category"]["group"] = {"type": ["expense"]}
+        assert self._book(notes, txn=listed)[0] == "Income:Uncategorized:ExampleHobby"
+
+    def test_monarchs_own_uncategorized_category_leaves_the_sign_to_decide(self):
+        """Monarch files a transaction it has not categorized under its own
+        Uncategorized category, whose group type says nothing about direction:
+        an unrecognised paycheck is still income."""
+        notes = [{"type": "notes", "notes": "x"}]
+        pay = self._monarch("Uncategorized", "expense", 2500.00)
+        assert self._book(notes, txn=pay)[0] == "Income:Uncategorized:Uncategorized"
+
+    def test_the_type_does_not_reach_past_a_category(self):
+        cat = mkcategory(4, account="Expenses:CategoryDefault")
+        txn = self._monarch("Example Hobby", "income", -12.50)
+        assert self._book([{"type": "category", "category_id": 4}], txn=txn, categories={4: cat})[0] == (
+            "Expenses:CategoryDefault"
+        )
+
     def test_a_missing_category_falls_back_to_uncategorized(self):
         assert self._book([{"type": "category", "category_id": 99}], categories={4: mkcategory(4)})[0] == (
             uncategorized_account("Software")

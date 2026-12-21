@@ -3765,6 +3765,49 @@ class TestSyncMonarchV2:
         # The correction posts to an account the ledger had not opened.
         assert text.count("open Expenses:Biz:Travel") == 1
 
+    def test_a_category_type_arriving_later_rewrites_no_booked_history(self, tmp_path):
+        """ISSUE-1286: a row booked by sign before the query asked for
+        `category.group.type` is not corrected when the type turns up. Only
+        the fallback rule changed, not the transaction."""
+        db_path = _v2_db(tmp_path)
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("2000-01-01 open Assets:Bank:Checking\n")
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        refund = {
+            "id": "mon-1", "date": "2026-07-13",
+            "merchant": {"name": "Example Outfitters"}, "category": {"name": "Example Hobby"},
+            "account": {"displayName": "Visa"},
+            "amount": 30.0, "notes": "", "tags": [],
+        }
+        typed = dict(refund, category={"name": "Example Hobby", "group": {"id": "g", "type": "expense"}})
+        fresh = dict(typed, id="mon-2", merchant={"name": "Example Outlet"})
+        conn = _conn(db_path)
+        try:
+            first = sync_monarch(
+                ledger, _v2_config(), db_conn=conn, transactions=[refund], rules=rules,
+            )
+            conn.commit()
+            later = sync_monarch(
+                ledger, _v2_config(), db_conn=conn, transactions=[typed, fresh], rules=rules,
+            )
+            conn.commit()
+            again = sync_monarch(
+                ledger, _v2_config(), db_conn=conn, transactions=[typed, fresh], rules=rules,
+            )
+            conn.commit()
+            posted = dict(conn.execute(
+                "SELECT monarch_transaction_id, posted_account FROM monarch_synced_transactions"
+            ).fetchall())
+        finally:
+            conn.close()
+        assert first["transaction_count"] == 1
+        assert later["category_changed_count"] == 0
+        assert again["category_changed_count"] == 0
+        assert posted == {
+            "mon-1": "Income:Uncategorized:ExampleHobby",
+            "mon-2": "Expenses:Uncategorized:ExampleHobby",
+        }
+
     def test_a_missing_category_falls_back_and_warns(self, tmp_path):
         import sqlite3
 
