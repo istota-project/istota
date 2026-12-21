@@ -125,7 +125,9 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3) 0;
+  /* Room above and below, so a notice does not press against the toolbar
+     over it or the list header under it. */
+  padding: var(--space-3) var(--space-3);
 }
 
 @media (max-width: 768px) {
