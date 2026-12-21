@@ -240,6 +240,98 @@ def test_a_literal_config_still_loads(tmp_path):
     assert list_open_accounts(ledger) == ["Assets:Cash"]
 
 
+# Every allowed plugin whose `__plugins__` holds a function that eval()s the
+# config: the three that do it themselves, and pedantic, which runs
+# check_commodity as one of its parts with the line's config (ISSUE-1343).
+_TAKES_A_LITERAL = {
+    "beancount.plugins.check_average_cost",
+    "beancount.plugins.check_commodity",
+    "beancount.plugins.commodity_attr",
+    "beancount.plugins.pedantic",
+}
+
+
+def test_every_plugin_that_reaches_an_eval_takes_only_a_literal():
+    from istota.money.core import bean_guard
+
+    # A call, so not a literal, and harmless if anything did evaluate it.
+    refused = {
+        name for name in bean_guard.ALLOWED_PLUGINS
+        if bean_guard.plugin_refusal(name, "dict()")
+    }
+    assert refused == _TAKES_A_LITERAL
+    assert all(bean_guard.plugin_refusal(name, "{}") is None for name in bean_guard.ALLOWED_PLUGINS)
+    assert all(bean_guard.plugin_refusal(name, None) is None for name in bean_guard.ALLOWED_PLUGINS)
+
+
+def test_a_config_on_pedantic_is_refused_on_load(tmp_path):
+    ledger = tmp_path / "main.beancount"
+    ledger.write_text(
+        'plugin "beancount.plugins.pedantic" "dict()"\n'
+        "2024-01-01 open Assets:Cash USD\n"
+    )
+    assert list_open_accounts(ledger) == []
+    ok, errors = run_bean_check(ledger)
+    assert ok is False
+    assert any('plugin "beancount.plugins.pedantic" must be a Python literal' in e for e in errors)
+
+
+def test_pedantic_with_no_config_still_loads(tmp_path):
+    ledger = tmp_path / "main.beancount"
+    ledger.write_text(
+        'plugin "beancount.plugins.pedantic"\n'
+        "2024-01-01 commodity USD\n"
+        "2024-01-01 open Assets:Cash USD\n"
+        "2024-01-01 open Expenses:Coffee USD\n"
+        '2024-01-02 * "Coffee"\n  Expenses:Coffee  3 USD\n  Assets:Cash\n'
+    )
+    assert run_bean_check(ledger) == (True, [])
+    assert list_open_accounts(ledger) == ["Assets:Cash", "Expenses:Coffee"]
+
+
+def test_the_guard_knows_every_beancount_plugin_function_that_evals():
+    # Read, not run: a beancount upgrade adding a code-running call to another
+    # plugin function has to be added to the guard's set before its config is
+    # safe. Every module a plugin line's functions come from is read, so a part
+    # a plugin of plugins takes from outside the allowlist is read too.
+    import ast
+    import importlib
+
+    from istota.money.core import bean_guard
+
+    # `compile` only bare: as an attribute it is `re.compile`.
+    name_sinks = {"eval", "exec", "compile", "__import__"}
+    attribute_sinks = {"eval", "exec", "__import__", "import_module"}
+    modules = set(bean_guard.ALLOWED_PLUGINS)
+    for name in bean_guard.ALLOWED_PLUGINS:
+        modules.update(function.__module__ for function in bean_guard.plugin_functions(name))
+    found = set()
+    for name in modules:
+        module = importlib.import_module(name)
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            for call in ast.walk(node):
+                if not isinstance(call, ast.Call):
+                    continue
+                func = call.func
+                if (
+                    (isinstance(func, ast.Name) and func.id in name_sinks)
+                    or (isinstance(func, ast.Attribute) and func.attr in attribute_sinks)
+                ):
+                    found.add(getattr(module, node.name))
+    assert found and found <= bean_guard.EVAL_CONFIG_FUNCTIONS
+
+
+def test_a_plugin_name_outside_the_allowlist_is_not_cached():
+    from istota.money.core import bean_guard
+
+    before = bean_guard._allowed_plugin_functions.cache_info().currsize
+    assert bean_guard.plugin_functions("not.a.beancount.plugin") == ()
+    assert bean_guard._allowed_plugin_functions.cache_info().currsize == before
+
+
 def test_a_plugin_by_prefix_is_not_enough(tmp_path):
     ledger = tmp_path / "main.beancount"
     ledger.write_text('plugin "beancount.plugins.auto_accounts_test"\n2024-01-01 open Assets:Cash USD\n')
