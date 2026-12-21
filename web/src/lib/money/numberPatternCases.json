@@ -1,0 +1,183 @@
+{
+  "about": "Invoice number patterns and the verdict on each. src/istota/money/core/number_series.py is the authoritative copy and web/src/lib/money/numberPattern.ts follows it; tests/money/test_invoicing.py::TestNumberPattern and numberPattern.test.ts both read this file, so the two fail together when they disagree. `error` is the whole message, null for a usable pattern. Patterns carry no surrounding whitespace, since the store strips a value before checking it and numberPatternError trims.",
+  "patterns": [
+    {
+      "pattern": "FV/{seq}/{yyyy}",
+      "error": null
+    },
+    {
+      "pattern": "{yyyy}-{mm}/{seq:4}",
+      "error": null
+    },
+    {
+      "pattern": "A.B_C-{seq}",
+      "error": null
+    },
+    {
+      "pattern": "{seq}",
+      "error": null
+    },
+    {
+      "pattern": "{seq:20}",
+      "error": null
+    },
+    {
+      "pattern": "inv-{seq}",
+      "error": null
+    },
+    {
+      "pattern": "FV/{yyyy}",
+      "error": "{seq} must appear exactly once"
+    },
+    {
+      "pattern": "{seq}/{seq}",
+      "error": "{seq} must appear exactly once"
+    },
+    {
+      "pattern": "{seq}{seq:3}",
+      "error": "{seq} must appear exactly once"
+    },
+    {
+      "pattern": "FV/{dd}/{seq}",
+      "error": "{dd} is not a token; use {seq}, {seq:N}, {yyyy} or {mm}"
+    },
+    {
+      "pattern": "{}{seq}",
+      "error": "{} is not a token; use {seq}, {seq:N}, {yyyy} or {mm}"
+    },
+    {
+      "pattern": "{SEQ}",
+      "error": "{SEQ} is not a token; use {seq}, {seq:N}, {yyyy} or {mm}"
+    },
+    {
+      "pattern": "{seq:123}",
+      "error": "{seq:123} is not a token; use {seq}, {seq:N}, {yyyy} or {mm}"
+    },
+    {
+      "pattern": "{seq:٣}",
+      "error": "{seq:٣} is not a token; use {seq}, {seq:N}, {yyyy} or {mm}"
+    },
+    {
+      "pattern": "FV {seq}",
+      "error": "' ' is not allowed; use letters, digits and / _ . - between the tokens"
+    },
+    {
+      "pattern": "FV#{seq}",
+      "error": "'#' is not allowed; use letters, digits and / _ . - between the tokens"
+    },
+    {
+      "pattern": "FV'{seq}",
+      "error": "\"'\" is not allowed; use letters, digits and / _ . - between the tokens"
+    },
+    {
+      "pattern": "FV\\{seq}",
+      "error": "'\\\\' is not allowed; use letters, digits and / _ . - between the tokens"
+    },
+    {
+      "pattern": "FV\t{seq}",
+      "error": "'\\t' is not allowed; use letters, digits and / _ . - between the tokens"
+    },
+    {
+      "pattern": "FŁ/{seq}",
+      "error": "'Ł' is not allowed; use letters, digits and / _ . - between the tokens"
+    },
+    {
+      "pattern": "FV😀{seq}",
+      "error": "'😀' is not allowed; use letters, digits and / _ . - between the tokens"
+    },
+    {
+      "pattern": "FV/{seq",
+      "error": "a { has no closing }"
+    },
+    {
+      "pattern": "FV}/{seq}",
+      "error": "a } has no opening {"
+    },
+    {
+      "pattern": "{seq:0}",
+      "error": "{seq:N} pads to 1 to 20 digits"
+    },
+    {
+      "pattern": "{seq:21}",
+      "error": "{seq:N} pads to 1 to 20 digits"
+    },
+    {
+      "pattern": "FV/{seq}/{mm}",
+      "error": "{mm} needs {yyyy} too, or the numbers repeat every year"
+    },
+    {
+      "pattern": "INV-{seq}",
+      "error": "INV- begins the shared INV-000001 sequence's numbers; use another prefix"
+    },
+    {
+      "pattern": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA{seq}",
+      "error": "its numbers could be longer than 256 characters"
+    },
+    {
+      "pattern": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA{seq}",
+      "error": null
+    }
+  ],
+  "could_render": [
+    {
+      "pattern": "FV/{seq}/{yyyy}",
+      "number": "FV/12/2027",
+      "expected": true
+    },
+    {
+      "pattern": "FV/{seq:3}/{yyyy}",
+      "number": "FV/12/2027",
+      "expected": false
+    },
+    {
+      "pattern": "FV/{seq:3}/{yyyy}",
+      "number": "FV/0012/2027",
+      "expected": true
+    },
+    {
+      "pattern": "F.{seq}",
+      "number": "FX12",
+      "expected": false
+    },
+    {
+      "pattern": "F.{seq}",
+      "number": "F.12",
+      "expected": true
+    },
+    {
+      "pattern": "{yyyy}-{mm}/{seq:4}",
+      "number": "2027-07/0012",
+      "expected": true
+    },
+    {
+      "pattern": "{yyyy}-{mm}/{seq:4}",
+      "number": "2027-7/0012",
+      "expected": false
+    },
+    {
+      "pattern": "A_B-{seq}",
+      "number": "A_B-1",
+      "expected": true
+    },
+    {
+      "pattern": "{seq}",
+      "number": "007",
+      "expected": true
+    },
+    {
+      "pattern": "{seq}",
+      "number": "",
+      "expected": false
+    },
+    {
+      "pattern": "FV/{seq}",
+      "number": "fv/1",
+      "expected": false
+    },
+    {
+      "pattern": "FV/{seq}",
+      "number": "FV/1\n",
+      "expected": false
+    }
+  ]
+}

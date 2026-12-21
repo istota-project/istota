@@ -1,5 +1,6 @@
 """Tests for money.core.invoicing module."""
 
+import json
 import sqlite3
 import types
 from datetime import date
@@ -3460,35 +3461,43 @@ class TestChargedVatIssue:
 # =============================================================================
 
 
+# The table web/src/lib/money/numberPattern.test.ts reads too, so the field's
+# copy of these rules fails beside this one when the two disagree.
+_PATTERN_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "web/src/lib/money/numberPatternCases.json")
+    .read_text(encoding="utf-8")
+)
+
+
+def _case_id(case: dict) -> str:
+    text = case["pattern"]
+    return ascii(text if len(text) <= 40 else f"{text[:20]}...{len(text)} chars")
+
+
 class TestNumberPattern:
-    @pytest.mark.parametrize("pattern", [
-        "FV/{seq}/{yyyy}",
-        "{yyyy}-{mm}/{seq:4}",
-        "A.B_C-{seq}",
-        "{seq}",
-    ])
-    def test_a_usable_pattern_has_no_error(self, pattern):
+    @pytest.mark.parametrize("case", _PATTERN_CASES["patterns"], ids=_case_id)
+    def test_the_shared_table_of_verdicts(self, case):
         from istota.money.core import number_series
 
-        assert number_series.pattern_error(pattern) is None
+        assert number_series.pattern_error(case["pattern"]) == case["error"]
 
-    @pytest.mark.parametrize("pattern, reason", [
-        ("FV/{yyyy}", "exactly once"),
-        ("{seq}/{seq}", "exactly once"),
-        ("FV/{dd}/{seq}", "{dd} is not a token"),
-        ("FV {seq}", "not allowed"),
-        ("FV#{seq}", "not allowed"),
-        ("FV/{seq", "no closing"),
-        ("FV}/{seq}", "no opening"),
-        ("{seq:0}", "1 to 20 digits"),
-        ("FV/{seq}/{mm}", "{mm} needs {yyyy}"),
-        ("INV-{seq}", "INV- begins"),
-        ("A" * 250 + "{seq}", "longer than 256"),
-    ])
-    def test_a_bad_pattern_says_why(self, pattern, reason):
+    @pytest.mark.parametrize("case", _PATTERN_CASES["could_render"], ids=_case_id)
+    def test_the_shared_table_of_numbers_a_pattern_could_give(self, case):
         from istota.money.core import number_series
 
-        assert reason in number_series.pattern_error(pattern)
+        assert number_series.could_render(case["pattern"], case["number"]) is case["expected"]
+
+    def test_the_table_covers_every_refusal(self):
+        """Each PatternError message the module can raise has a row, so a new rule gets one."""
+        from istota.money.core import number_series
+        from tests.support.drift import source_of
+
+        raised = source_of(number_series).count("raise PatternError(")
+        refusals = {
+            case["error"].split(" is not ")[-1] if "is not" in case["error"] else case["error"]
+            for case in _PATTERN_CASES["patterns"] if case["error"]
+        }
+        assert len(refusals) >= raised
 
     def test_render_and_series_key(self):
         from istota.money.core import number_series
