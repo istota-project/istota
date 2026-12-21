@@ -28,7 +28,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
 from .importers.base import is_iso_currency
@@ -47,6 +47,7 @@ BACKFILL_DAYS = 10
 # How far back a sync fills a gap after the job has not run for a while.
 MAX_CATCH_UP_DAYS = 366
 _MAX_BODY_BYTES = 1 << 20
+CROSS_PLACES = Decimal("0.000001")
 
 NBP_URL = "https://api.nbp.pl/api/exchangerates/rates/a/{code}/{start}/{end}/?format=json"
 ECB_URL = (
@@ -486,9 +487,51 @@ def _price_keys(text: str) -> set[tuple[str, str, str, str]]:
     return {(m[1], m[2], m[3], m[4]) for m in _PRICE_KEY_RE.finditer(text)}
 
 
-def write_price_file(folder: Path, rates: list[FxRate]) -> dict:
+def cross_rates(rates: list[FxRate], pairs) -> list[FxRate]:
+    """A derived rate for each ``(base, quote)`` pair, from one source and one date.
+
+    BQL's ``convert()`` never chains through a third currency, so a USD
+    ledger holding CHF cannot convert through NBP's ``price CHF x PLN`` and
+    ``price USD x PLN``. For each date on which a source published both
+    sides, ``base`` in ``quote`` is the one's value in the source's home
+    currency divided by the other's, rounded half-up to 6 places, written as
+    ``source: "<SOURCE> cross"`` with both tables in ``ref``. A pair holding
+    the source's home currency gets none: the published rate or its inverse
+    serves it.
+    """
+    # (source, date) -> code -> (home-currency units per one code, ref)
+    values: dict[tuple[str, date], dict[str, tuple[Decimal, str]]] = {}
+    for rate in rates:
+        if rate.source not in QUOTE_CURRENCY:
+            continue
+        day = values.setdefault((rate.source, rate.rate_date), {})
+        if rate.source == "NBP":
+            day[rate.base] = (rate.rate, rate.ref)
+        else:
+            day[rate.quote] = (Decimal(1) / rate.rate, rate.ref)
+    wanted = sorted(set(pairs))
+    derived: list[FxRate] = []
+    for (source, day), codes in sorted(values.items()):
+        home = QUOTE_CURRENCY[source]
+        for base, quote in wanted:
+            if base == quote or home in (base, quote) or base not in codes or quote not in codes:
+                continue
+            base_value, base_ref = codes[base]
+            quote_value, quote_ref = codes[quote]
+            derived.append(FxRate(
+                source=f"{source} cross", base=base, quote=quote, rate_date=day,
+                rate=(base_value / quote_value).quantize(CROSS_PLACES, rounding=ROUND_HALF_UP),
+                ref=f"{base} {base_ref}; {quote} {quote_ref}",
+            ))
+    return derived
+
+
+def write_price_file(folder: Path, rates: list[FxRate], *, pairs=()) -> dict:
     """Append each of ``rates`` the folder's price file does not hold yet.
 
+    ``pairs`` are the ``(held currency, operating currency)`` pairs the
+    folder's ledgers convert between, and each gets the derived rates
+    `cross_rates` makes from ``rates``, written beside the published ones.
     Under the ledger folder's lock, the lock every ledger write takes, with
     the file read and appended without following a link. Returns ``written``
     (prices appended) and ``prices`` (prices the file holds now).
@@ -497,6 +540,7 @@ def write_price_file(folder: Path, rates: list[FxRate]) -> dict:
     from .transactions import _append_entries_unlocked, _read_ledger_bytes
 
     path = Path(folder) / PRICE_FILE_NAME
+    every = list(rates) + cross_rates(rates, pairs)
     with _ledger_lock(path):
         existing = _read_ledger_bytes(path)
         text = existing.decode("utf-8") if existing is not None else ""
@@ -504,7 +548,7 @@ def write_price_file(folder: Path, rates: list[FxRate]) -> dict:
         entries: list[str] = []
         if existing is None:
             entries.append(_HEADER.rstrip("\n"))
-        for rate in sorted(rates, key=lambda r: (r.rate_date, r.source, r.base, r.quote)):
+        for rate in sorted(every, key=lambda r: (r.rate_date, r.source, r.base, r.quote)):
             key = (rate.rate_date.isoformat(), rate.base, rate.quote, rate.source)
             if key in keys:
                 continue
@@ -616,8 +660,14 @@ def run_sync(
     folders = sorted({path.parent for path in wanting.values()})
     written_folders: set[Path] = set()
     for folder in folders:
+        pairs = {
+            (code, operating)
+            for path, operating, foreign in needs.values()
+            if path.parent == folder and operating
+            for code in foreign
+        }
         try:
-            outcome = write_price_file(folder, rates)
+            outcome = write_price_file(folder, rates, pairs=pairs)
         except Exception as exc:  # noqa: BLE001 - retried next run; the rates are stored
             logger.warning("fx price file not written in %s", folder, exc_info=True)
             out["price_files"].append({"folder": folder.name, "error": f"{type(exc).__name__}: {exc}"})

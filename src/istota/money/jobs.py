@@ -48,10 +48,12 @@ def jobs_for_user(user_context, user_id: str, framework_db_path=None) -> list[di
 
     Returns dicts with ``name``, ``cron``, ``skill``, ``skill_args``
     (JSON-encoded ``list[str]``). Skips ``run-scheduled`` entirely when
-    neither monarch, invoicing nor a non-USD import account is configured
-    (nothing periodic to do). Monarch is configured by a legacy profile, or,
-    for a user on the store, by a Monarch session in the framework DB's
-    secrets. A non-USD import account needs the daily exchange rates.
+    neither monarch, invoicing, a non-USD import account nor a ledger holding
+    a foreign currency is configured (nothing periodic to do). Monarch is
+    configured by a legacy profile, or, for a user on the store, by a Monarch
+    session in the framework DB's secrets. A non-USD import account and a
+    ledger holding a currency other than its operating one need the daily
+    exchange rates.
     """
     has_periodic_work = bool(
         user_context.monarch_config_path or user_context.invoicing_config_path
@@ -67,6 +69,8 @@ def jobs_for_user(user_context, user_id: str, framework_db_path=None) -> list[di
             or _store_sync_configured(user_context.db_path, user_id, framework_db_path)
         )
     if not has_periodic_work:
+        has_periodic_work = _ledger_holds_foreign_currency(user_context)
+    if not has_periodic_work:
         return []
     return [
         {
@@ -77,6 +81,25 @@ def jobs_for_user(user_context, user_id: str, framework_db_path=None) -> list[di
         }
         for j in DEFAULT_JOBS
     ]
+
+
+def _ledger_holds_foreign_currency(user_context) -> bool:
+    """Whether a ledger holds an ISO currency other than its operating one.
+
+    Checked last, since it loads each ledger, and only when `[money]
+    fx_sources` names a source: with none the daily sync fetches nothing.
+    """
+    from pathlib import Path
+
+    from istota.money.core.ledger import foreign_currencies
+
+    if not getattr(user_context, "fx_sources", ()):
+        return False
+    for entry in user_context.ledgers or []:
+        path = Path(entry["path"])
+        if path.is_file() and foreign_currencies(path):
+            return True
+    return False
 
 
 def _store_sync_configured(db_path, user_id: str, framework_db_path) -> bool:

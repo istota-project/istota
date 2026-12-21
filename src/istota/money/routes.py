@@ -359,48 +359,31 @@ async def api_accounts(
     and income and expenses the year's total (ISSUE-1233). ``year_totals``
     sums only the year's postings instead, for every account, and lists only
     accounts posted to: what the taxes settings preview matches against.
+    The statements' answer also carries each account in the ledger's
+    operating currency when it holds another (`ledger.account_statement`).
     """
-    from istota.money.core.ledger import (
-        YearOutOfRange, account_rows_for_year, list_open_accounts, run_bean_query,
-    )
+    from istota.money.core.ledger import YearOutOfRange, account_statement, run_bean_query
 
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
     if not ledger_path:
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
-    if year and not year_totals:
+    if year and year_totals:
+        bql = f"SELECT account, sum(position) WHERE year = {int(year)} GROUP BY account ORDER BY account"
         try:
-            rows = account_rows_for_year(
-                ledger_path, year, today=_resolve_today(request, user["username"]),
-            )
-        except YearOutOfRange as e:
-            return JSONResponse({"status": "error", "error": str(e)}, status_code=400)
+            rows = run_bean_query(ledger_path, bql)
         except ValueError as e:
             return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
         return {"status": "ok", "accounts": rows}
 
-    where = f" WHERE year = {int(year)}" if year else ""
-    bql = f"SELECT account, sum(position){where} GROUP BY account ORDER BY account"
-
     try:
-        rows = run_bean_query(ledger_path, bql)
+        return account_statement(
+            ledger_path, year or None, today=_resolve_today(request, user["username"]),
+        )
+    except YearOutOfRange as e:
+        return JSONResponse({"status": "error", "error": str(e)}, status_code=400)
     except ValueError as e:
         return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
-
-    # On the all-time view, surface accounts that have been opened but
-    # not yet posted to. Without this, a freshly-seeded ledger renders
-    # as "No accounts found" because BQL aggregates over postings only.
-    if year is None:
-        seen = {r["account"] for r in rows}
-        try:
-            extra = list_open_accounts(ledger_path)
-        except Exception:
-            extra = []
-        for acct in extra:
-            if acct not in seen:
-                rows.append({"account": acct, "sum(position)": ""})
-        rows.sort(key=lambda r: r["account"])
-    return {"status": "ok", "accounts": rows}
 
 
 @router.get("/transactions")
@@ -552,9 +535,11 @@ async def api_transaction_update(
 
 @router.get("/report/{report_type}")
 async def api_report(
+    request: Request,
     report_type: str,
     ledger: str | None = None,
     year: int | None = None,
+    user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
 ):
     from istota.money.core.ledger import report
@@ -567,7 +552,9 @@ async def api_report(
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
     try:
-        return report(ledger_path, report_type, year)
+        return report(
+            ledger_path, report_type, year, today=_resolve_today(request, user["username"]),
+        )
     except ValueError as e:
         return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
 

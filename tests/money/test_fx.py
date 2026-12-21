@@ -342,6 +342,75 @@ class TestPriceFile:
         assert ledger.read_text().count(fx.INCLUDE_LINE) == 1
 
 
+USD_LEDGER_WITH_CHF = """option "operating_currency" "USD"
+
+2026-01-01 open Assets:Wise
+2026-01-01 open Equity:Opening
+
+2026-12-01 * "Opening"
+  Assets:Wise       1000.00 CHF
+  Equity:Opening   -1000.00 CHF
+"""
+
+
+class TestCrossRates:
+    def _nbp(self):
+        return [
+            FxRate("NBP", "CHF", "PLN", date(2026, 12, 18), Decimal("4.0471"), "246/A/NBP/2026"),
+            FxRate("NBP", "USD", "PLN", date(2026, 12, 18), Decimal("3.6120"), "246/A/NBP/2026"),
+            FxRate("NBP", "CHF", "PLN", date(2026, 12, 17), Decimal("4.0500"), "245/A/NBP/2026"),
+        ]
+
+    def test_chf_in_usd_is_chf_pln_over_usd_pln_from_one_table(self, tmp_path):
+        fx.write_price_file(tmp_path, self._nbp(), pairs={("CHF", "USD")})
+        text = (tmp_path / fx.PRICE_FILE_NAME).read_text()
+        expected = (Decimal("4.0471") / Decimal("3.6120")).quantize(Decimal("0.000001"))
+        assert expected == Decimal("1.120460")
+        assert (
+            f'2026-12-18 price CHF {expected} USD\n'
+            '  source: "NBP cross"\n'
+            '  ref: "CHF 246/A/NBP/2026; USD 246/A/NBP/2026"'
+        ) in text
+        # The 17th has no USD rate, so no cross rate for it.
+        assert text.count('source: "NBP cross"') == 1
+
+    def test_rounding_is_half_up_at_six_places(self):
+        rates = [
+            FxRate("NBP", "AAA", "PLN", date(2026, 12, 18), Decimal("1.0000005"), "t"),
+            FxRate("NBP", "BBB", "PLN", date(2026, 12, 18), Decimal("1"), "t"),
+        ]
+        derived = fx.cross_rates(rates, {("AAA", "BBB")})
+        assert [r.rate for r in derived] == [Decimal("1.000001")]
+
+    def test_a_pair_with_the_home_currency_needs_no_derived_rate(self):
+        assert fx.cross_rates(self._nbp(), {("USD", "PLN"), ("PLN", "USD")}) == []
+
+    def test_ecb_crosses_through_the_euro(self):
+        rates = [
+            FxRate("ECB", "EUR", "CHF", date(2026, 12, 18), Decimal("0.9398"), "ECB EXR D.CHF.EUR.SP00.A"),
+            FxRate("ECB", "EUR", "USD", date(2026, 12, 18), Decimal("1.0512"), "ECB EXR D.USD.EUR.SP00.A"),
+        ]
+        [derived] = fx.cross_rates(rates, {("CHF", "USD")})
+        assert derived.source == "ECB cross"
+        assert derived.rate == (Decimal("1.0512") / Decimal("0.9398")).quantize(Decimal("0.000001"))
+
+    def test_the_price_file_stays_idempotent_with_cross_rates(self, tmp_path):
+        assert fx.write_price_file(tmp_path, self._nbp(), pairs={("CHF", "USD")})["written"] == 4
+        assert fx.write_price_file(tmp_path, self._nbp(), pairs={("CHF", "USD")})["written"] == 0
+
+    def test_run_sync_writes_the_cross_rate_a_usd_ledger_holding_chf_needs(self, conn, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(USD_LEDGER_WITH_CHF)
+        for rate in self._nbp():
+            _insert(conn, rate.source, rate.base, rate.quote, rate.rate_date.isoformat(),
+                    str(rate.rate), rate.ref)
+        out = fx.run_sync(conn, ledgers=[{"name": "main", "path": ledger}], fx_sources=("NBP",),
+                          import_accounts=[], today=date(2026, 12, 18),
+                          client=_client(lambda request: httpx.Response(404)))
+        assert out["includes"] == [{"ledger": "main", "added": True}]
+        assert "price CHF 1.120460 USD" in (tmp_path / fx.PRICE_FILE_NAME).read_text()
+
+
 class TestInversePrice:
     def test_a_usd_ledger_converts_pln_through_price_usd_in_pln(self, tmp_path):
         """Only `price USD x PLN` lines; beancount's price map serves PLN -> USD."""
@@ -449,6 +518,30 @@ class TestJobSeeding:
             ledgers={"household": "Assets:PKO"}, currency="PLN",
         )
         assert [j["name"] for j in jobs_for_user(uctx, "alice")] == ["_module.money.run_scheduled"]
+
+    def test_a_ledger_holding_a_foreign_currency_seeds_the_daily_job(self, tmp_path):
+        from istota.money.cli import UserContext
+        from istota.money.jobs import jobs_for_user
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(USD_LEDGER_WITH_CHF)
+        ledgers = [{"name": "main", "path": ledger}]
+        uctx = UserContext(data_dir=tmp_path, db_path=tmp_path / "money.db", ledgers=ledgers,
+                           fx_sources=("NBP",))
+        assert [j["name"] for j in jobs_for_user(uctx, "alice")] == ["_module.money.run_scheduled"]
+        # With no source to fetch from, the job has nothing to do for it.
+        off = UserContext(data_dir=tmp_path, db_path=tmp_path / "money.db", ledgers=ledgers)
+        assert jobs_for_user(off, "alice") == []
+
+    def test_a_ledger_holding_only_tickers_seeds_nothing(self, tmp_path):
+        from istota.money.cli import UserContext
+        from istota.money.jobs import jobs_for_user
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(TICKER_LEDGER)
+        uctx = UserContext(data_dir=tmp_path, db_path=tmp_path / "money.db",
+                           ledgers=[{"name": "main", "path": ledger}], fx_sources=("NBP",))
+        assert jobs_for_user(uctx, "alice") == []
 
 
 _INVOICING = (

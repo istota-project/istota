@@ -247,13 +247,7 @@ def account_rows_for_year(ledger_path: Path, year: int, *, today: date) -> list[
     year. An account open by then with nothing to show is listed with an empty
     sum. A year with no representable end is :class:`YearOutOfRange`.
     """
-    try:
-        year_end = date(int(year) + 1, 1, 1)
-    except (ValueError, OverflowError):
-        raise YearOutOfRange(f"Year out of range: {year}") from None
-    bound = year_end
-    if int(year) == today.year:
-        bound = today + timedelta(days=1)
+    _year_end, bound = _year_bound(year, today)
     rows = run_bean_query(
         ledger_path,
         "SELECT account, sum(position) WHERE"
@@ -267,6 +261,213 @@ def account_rows_for_year(ledger_path: Path, year: int, *, today: date) -> list[
             rows.append({"account": account, "sum(position)": ""})
     rows.sort(key=lambda r: r["account"])
     return rows
+
+
+def _year_bound(year: int, today: date) -> tuple[date, date]:
+    """``(year_end, bound)``: balances run to the day before ``bound``."""
+    try:
+        year_end = date(int(year) + 1, 1, 1)
+    except (ValueError, OverflowError):
+        raise YearOutOfRange(f"Year out of range: {year}") from None
+    bound = year_end
+    if int(year) == today.year:
+        bound = today + timedelta(days=1)
+    return year_end, bound
+
+
+def all_time_rows(ledger_path: Path) -> list[dict]:
+    """Every account's all-time sum, plus each opened account with nothing posted."""
+    rows = run_bean_query(
+        ledger_path, "SELECT account, sum(position) GROUP BY account ORDER BY account",
+    )
+    seen = {r["account"] for r in rows}
+    try:
+        extra = list_open_accounts(ledger_path)
+    except Exception:  # noqa: BLE001 - the sums stand without the empty accounts
+        extra = []
+    for account in extra:
+        if account not in seen:
+            rows.append({"account": account, "sum(position)": ""})
+    rows.sort(key=lambda r: r["account"])
+    return rows
+
+
+def account_statement(ledger_path: Path, year: int | None, *, today: date) -> dict:
+    """The income statement and balance sheet's answer: rows, and figures in the ledger's currency.
+
+    With ``year`` the rows are `account_rows_for_year`'s and the balance date
+    is the day its balances run to; without, every account's all-time sum and
+    today. The answer always carries ``operating_currency``; a ledger holding
+    an ISO currency other than it also gets `converted_figures` on each row
+    and the answer.
+    """
+    if year is not None:
+        rows = account_rows_for_year(ledger_path, year, today=today)
+        year_end, bound = _year_bound(year, today)
+        rate_date = bound - timedelta(days=1)
+    else:
+        rows = all_time_rows(ledger_path)
+        year_end = bound = None
+        rate_date = today
+    operating, held = ledger_currencies(ledger_path)
+    answer: dict = {"status": "ok", "accounts": rows, "operating_currency": operating}
+    if not operating or not (held - {operating}):
+        return answer
+    figures = converted_figures(
+        ledger_path, operating, rate_date=rate_date, bound=bound,
+        year=year, year_end=year_end,
+    )
+    _attach_figures(rows, figures)
+    answer.update(
+        rate_date=rate_date.isoformat(),
+        translation=figures["translation"],
+        translation_unavailable=figures["translation_unavailable"],
+    )
+    return answer
+
+
+def _attach_figures(rows: list[dict], figures: dict) -> None:
+    for row in rows:
+        found = figures["accounts"].get(row["account"], {})
+        row["converted"] = found.get("converted")
+        row["unconverted"] = found.get("unconverted", [])
+
+
+_INCOME_EXPENSES = "account ~ '^(Income|Expenses):'"
+
+
+def _native(total: Decimal, currency: str) -> str:
+    return f"{total} {currency}"
+
+
+class _Figures:
+    """Per-account converted totals and native leftovers, as rows are folded in."""
+
+    def __init__(self) -> None:
+        self.converted: dict[str, Decimal] = {}
+        self.unconverted: dict[str, dict[str, Decimal]] = {}
+
+    def add(self, account: str, value: Decimal | None, native: tuple[Decimal, str] | None) -> None:
+        if value is not None:
+            self.converted[account] = self.converted.get(account, Decimal(0)) + value
+        if native is not None and native[0] != 0:
+            held = self.unconverted.setdefault(account, {})
+            held[native[1]] = held.get(native[1], Decimal(0)) + native[0]
+
+    def as_dict(self) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for account in set(self.converted) | set(self.unconverted):
+            value = self.converted.get(account)
+            out[account] = {
+                "converted": str(value) if value is not None else None,
+                "unconverted": [
+                    _native(total, currency)
+                    for currency, total in sorted(self.unconverted.get(account, {}).items())
+                    if total != 0
+                ],
+            }
+        return out
+
+
+def converted_figures(
+    ledger_path: Path, currency: str, *, rate_date: date, bound: date | None,
+    year: int | None, year_end: date | None = None, balance_sheet: bool = True,
+) -> dict:
+    """Each account in ``currency``, and the currency translation that ties them.
+
+    Income and expenses convert each posting's weight at its own date, as the
+    tax estimate does. Every other account converts at ``rate_date``: an ISO
+    currency its units, any other commodity held at cost its cost, so
+    securities are never valued at market here; a commodity held without a
+    cost does not convert. ``bound`` (exclusive) is where the balances stop,
+    None for all time; with ``year`` an income or expense account is that
+    year's postings, which may run past ``bound``. What does not convert is
+    left out of ``converted`` and listed per account in ``unconverted``.
+
+    ``translation`` is ``-(B + E)``: B the balance-sheet accounts at
+    ``rate_date``, E every income and expense posting before ``bound`` at its
+    own date. Each transaction balances by weight, so the residual is the
+    effect of exchange rates alone. It is None, with the currencies named in
+    ``translation_unavailable``, while anything B or E covers did not convert.
+    Without ``balance_sheet`` only income and expenses are read.
+    """
+    from .importers.base import is_iso_currency
+    from .tax import _converted_columns, _fold_converted_row
+
+    figures = _Figures()
+    missing: set[str] = set()
+    total = Decimal(0)
+
+    flow_where = [_INCOME_EXPENSES]
+    flow_targets = ["account"]
+    flow_groups = ["account"]
+    if year is not None:
+        flow_where.append(f"date < {year_end.isoformat()}")
+        flow_targets.append("year")
+        flow_groups.append("year")
+    if bound is not None:
+        flow_targets.append(f"date < {bound.isoformat()} AS through")
+        flow_groups.append("through")
+    flow_rows = run_bean_query(
+        ledger_path,
+        f"SELECT {', '.join(flow_targets)}, {_converted_columns(currency, 'date')}"
+        f" WHERE {' AND '.join(flow_where)}"
+        f" GROUP BY {', '.join(flow_groups)}, posted, converted",
+    )
+    for row in flow_rows:
+        account = row["account"].strip()
+        in_year = year is None or int(row["year"]) == int(year)
+        through = bound is None or row["through"].strip().upper() == "TRUE"
+        lacking: set[str] = set()
+        value = _fold_converted_row(row, currency, lacking)
+        if through:
+            total += value
+            missing |= lacking
+        if in_year:
+            native = (Decimal(row["posted_total"].strip()), row["posted"].strip()) if lacking else None
+            figures.add(account, None if lacking else value, native)
+
+    if balance_sheet:
+        day = rate_date.isoformat()
+        cost = f"convert(cost(position), '{currency}', {day})"
+        where = "account !~ '^(Income|Expenses):'"
+        if bound is not None:
+            where += f" AND date < {bound.isoformat()}"
+        balance_rows = run_bean_query(
+            ledger_path,
+            f"SELECT account, {_converted_columns(currency, day, 'units(position)')},"
+            f" currency(cost(position)) AS costed, sum(number(cost(position))) AS cost_total,"
+            f" currency({cost}) AS cost_converted, sum(number({cost})) AS cost_converted_total"
+            f" WHERE {where}"
+            " GROUP BY account, posted, converted, costed, cost_converted",
+        )
+        for row in balance_rows:
+            account = row["account"].strip()
+            posted = row["posted"].strip()
+            units = Decimal(row["posted_total"].strip())
+            if units == 0:
+                continue
+            lacking = set()
+            if is_iso_currency(posted):
+                value = _fold_converted_row(row, currency, lacking)
+            elif row["costed"].strip() != posted:
+                value = _fold_converted_row({
+                    "posted": row["costed"], "converted": row["cost_converted"],
+                    "posted_total": row["cost_total"],
+                    "converted_total": row["cost_converted_total"],
+                }, currency, lacking)
+            else:
+                lacking.add(posted)
+                value = Decimal(0)
+            total += value
+            missing |= lacking
+            figures.add(account, None if lacking else value, (units, posted) if lacking else None)
+
+    return {
+        "accounts": figures.as_dict(),
+        "translation": None if missing or not balance_sheet else str(Decimal(0) - total),
+        "translation_unavailable": sorted(missing),
+    }
 
 
 def bql_string(value: str) -> str:
@@ -402,8 +603,16 @@ def query(ledger_path: Path, bql: str) -> dict:
         return {"status": "error", "error": str(e)}
 
 
-def report(ledger_path: Path, report_type: str, year: int | None = None) -> dict:
-    """Generate a financial report."""
+def report(
+    ledger_path: Path, report_type: str, year: int | None = None, *, today: date | None = None,
+) -> dict:
+    """Generate a financial report.
+
+    The income statement and balance sheet also carry each account in the
+    ledger's operating currency when it holds another ISO currency (see
+    `converted_figures`); the balance sheet converts at the year's last day,
+    or ``today`` with no year, and adds the currency translation.
+    """
     if report_type == "income-statement":
         year_filter = f"\n            AND year = {year}" if year else ""
         bql = f"""
@@ -440,15 +649,43 @@ def report(ledger_path: Path, report_type: str, year: int | None = None) -> dict
 
     try:
         rows = run_bean_query(ledger_path, bql)
-        return {
+        result = {
             "status": "ok",
             "report_type": report_type,
             "year": year,
             "row_count": len(rows),
             "results": rows,
         }
+        if report_type != "cash-flow":
+            result.update(_report_figures(ledger_path, report_type, year, rows, today))
+        return result
     except ValueError as e:
         return {"status": "error", "error": str(e)}
+
+
+def _report_figures(
+    ledger_path: Path, report_type: str, year: int | None, rows: list[dict], today: date | None,
+) -> dict:
+    operating, held = ledger_currencies(ledger_path)
+    if not operating or not (held - {operating}):
+        return {"operating_currency": operating}
+    balance_sheet = report_type == "balance-sheet"
+    year_end = date(year + 1, 1, 1) if year else None
+    rate_date = year_end - timedelta(days=1) if year_end else (today or date.today())
+    figures = converted_figures(
+        ledger_path, operating, rate_date=rate_date,
+        bound=year_end if balance_sheet else None, year=year, year_end=year_end,
+        balance_sheet=balance_sheet,
+    )
+    _attach_figures(rows, figures)
+    out = {"operating_currency": operating}
+    if balance_sheet:
+        out.update(
+            rate_date=rate_date.isoformat(),
+            translation=figures["translation"],
+            translation_unavailable=figures["translation_unavailable"],
+        )
+    return out
 
 
 def lots(ledger_path: Path, symbol: str) -> dict:
