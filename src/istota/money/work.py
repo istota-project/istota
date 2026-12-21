@@ -516,6 +516,8 @@ def _invoice_from_row(
         issued_lines=dict(issued_lines or {}),
         currency=row["currency"],
         tax_json=row["tax_json"] or "{}",
+        series_key=row["series_key"] or "",
+        series_seq=row["series_seq"],
     )
 
 
@@ -606,6 +608,8 @@ def create_invoice(
     lines: dict[str, dict] | None = None,
     currency: str = "",
     tax: dict | None = None,
+    series_key: str = "",
+    series_seq: int | None = None,
 ) -> None:
     """Insert an open invoice and an active line per entry, on the caller's transaction.
 
@@ -617,6 +621,8 @@ def create_invoice(
     is the currency the invoice is issued in; ``''`` leaves it to the
     entity's, as on a row from before it was stored. ``tax`` is the tax
     snapshot (:func:`istota.money.core.vat.build_tax_snapshot`), stored once.
+    ``series_key`` and ``series_seq`` are the number's place in its entity's
+    series (:func:`istota.money.core.invoicing.allocate_number`).
 
     An unknown uid is a ``ValueError``; an entry that already has an active
     line, or a number already issued, is an ``sqlite3.IntegrityError``. The
@@ -629,12 +635,14 @@ def create_invoice(
     issued = _stamp_date(issue_date)
     conn.execute(
         "INSERT INTO invoices (number, client, entity, group_name, issue_date, total, "
-        "status, pdf_path, manual, created_at, income_lines, currency, tax_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
+        "status, pdf_path, manual, created_at, income_lines, currency, tax_json, "
+        "series_key, series_seq) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
         (number, client, entity, group_name, issued.isoformat(), total,
          str(pdf_path or ""), int(bool(manual)), created_at or _now(),
          json.dumps(income_lines or {}, sort_keys=True), currency or "",
-         json.dumps(tax or {}, ensure_ascii=False)),
+         json.dumps(tax or {}, ensure_ascii=False),
+         series_key or "", series_seq if series_key else None),
     )
     for uid in uids:
         line = (lines or {}).get(uid)
@@ -702,6 +710,28 @@ def _refuse_another_entity(number, row, on_invoice, wanted, config) -> None:
         )
 
 
+def _hand_series_place(conn, company, number: str, issue_date: date) -> tuple[str, int | None]:
+    """Where a hand-typed number sits in its entity's series, or ``("", None)``.
+
+    A number the entity's pattern renders on its issue date takes that place,
+    so the allocator never issues it again; anything else, or a place an
+    earlier pattern already filled, is stored outside every series.
+    """
+    from istota.money.core import number_series  # noqa: PLC0415
+
+    pattern = company.number_pattern
+    if not pattern:
+        return "", None
+    seq = number_series.seq_of(pattern, number, issue_date)
+    if seq is None:
+        return "", None
+    key = number_series.series_key(company.key, pattern, issue_date)
+    taken = conn.execute(
+        "SELECT 1 FROM invoices WHERE series_key = ? AND series_seq = ?", (key, seq),
+    ).fetchone()
+    return ("", None) if taken else (key, seq)
+
+
 def _attach(
     conn: sqlite3.Connection,
     number: str,
@@ -756,16 +786,21 @@ def _attach(
         client = (client_config_key(config, first.client) if config is not None else None) or first.client
         entity = entry_entity_key(config, first) if config is not None else first.entity
         currency = ""
+        key, seq = "", None
+        issued = issue_date or date.today()
         if config is not None:
             company = resolve_invoice_entity(config, entity, wanted)
             client_config = config.clients.get(client)
             currency = (
                 resolve_currency(company, config, client_config) if company is not None else ""
             )
+            if company is not None:
+                key, seq = _hand_series_place(conn, company, number, issued)
         create_invoice(
             conn, number=number, client=client, entity=entity,
-            group_name="", issue_date=issue_date or date.today(), total=0.0,
+            group_name="", issue_date=issued, total=0.0,
             entry_uids=[e.uid for e in wanted], pdf_path="", currency=currency,
+            series_key=key, series_seq=seq,
         )
     else:
         for entry in wanted:

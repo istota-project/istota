@@ -2074,7 +2074,7 @@ class TestConcurrentIssuers:
         pdf = Path(first["file"])
 
         # The second issuer read the highest number before the first committed.
-        monkeypatch.setattr(invoicing_mod, "highest_existing_invoice_number", lambda d: 0)
+        monkeypatch.setattr(invoicing_mod, "highest_existing_invoice_number", lambda d, **k: 0)
         with pytest.raises(invoicing_mod.InvoiceRecordError, match="INV-000001"):
             self._generate(tmp_path, config_file, config, "beta")
 
@@ -2148,7 +2148,7 @@ class TestConcurrentIssuers:
             )
 
         pdf = Path(create("acme")["file"])
-        monkeypatch.setattr(invoicing_mod, "highest_existing_invoice_number", lambda d: 0)
+        monkeypatch.setattr(invoicing_mod, "highest_existing_invoice_number", lambda d, **k: 0)
         config.next_invoice_number = 1
         with pytest.raises(invoicing_mod.InvoiceRecordError, match="INV-000001"):
             create("beta")
@@ -3210,3 +3210,361 @@ class TestPolishGeneration:
         (later,) = [e for e in load_work_entries(tmp_path) if not e.invoice]
         with pytest.raises(ValueError, match="tax content"):
             assign_invoice_number_by_uids(tmp_path, [later.uid], "INV-000001")
+
+
+# =============================================================================
+# Number series (spec money-currencies-and-eu-invoice-content, section 6)
+# =============================================================================
+
+
+class TestNumberPattern:
+    @pytest.mark.parametrize("pattern", [
+        "FV/{seq}/{yyyy}",
+        "{yyyy}-{mm}/{seq:4}",
+        "A.B_C-{seq}",
+        "{seq}",
+    ])
+    def test_a_usable_pattern_has_no_error(self, pattern):
+        from istota.money.core import number_series
+
+        assert number_series.pattern_error(pattern) is None
+
+    @pytest.mark.parametrize("pattern, reason", [
+        ("FV/{yyyy}", "exactly once"),
+        ("{seq}/{seq}", "exactly once"),
+        ("FV/{dd}/{seq}", "{dd} is not a token"),
+        ("FV {seq}", "not allowed"),
+        ("FV#{seq}", "not allowed"),
+        ("FV/{seq", "no closing"),
+        ("FV}/{seq}", "no opening"),
+        ("{seq:0}", "1 to 20 digits"),
+        ("FV/{seq}/{mm}", "{mm} needs {yyyy}"),
+        ("INV-{seq}", "INV- begins"),
+        ("A" * 250 + "{seq}", "longer than 256"),
+    ])
+    def test_a_bad_pattern_says_why(self, pattern, reason):
+        from istota.money.core import number_series
+
+        assert reason in number_series.pattern_error(pattern)
+
+    def test_render_and_series_key(self):
+        from istota.money.core import number_series
+
+        day = date(2027, 7, 31)
+        assert number_series.render("FV/{seq}/{yyyy}", day, 7) == "FV/7/2027"
+        assert number_series.render("{yyyy}{mm}-{seq:3}", day, 7) == "202707-007"
+        assert number_series.series_key("jdg", "FV/{seq}/{yyyy}", day) == "jdg:2027"
+        assert number_series.series_key("jdg", "{yyyy}{mm}-{seq}", day) == "jdg:2027-07"
+        assert number_series.series_key("jdg", "FV/{seq}", day) == "jdg"
+
+    def test_seq_of_reads_a_number_back_only_on_its_own_date(self):
+        from istota.money.core import number_series
+
+        assert number_series.seq_of("FV/{seq}/{yyyy}", "FV/7/2027", date(2027, 3, 1)) == 7
+        assert number_series.seq_of("FV/{seq}/{yyyy}", "FV/7/2027", date(2028, 3, 1)) is None
+        assert number_series.seq_of("FV/{seq:3}/{yyyy}", "FV/7/2027", date(2027, 3, 1)) is None
+        assert number_series.seq_of("FV/{seq}/{yyyy}", "INV-000007", date(2027, 3, 1)) is None
+
+
+_SERIES_TOML = (
+    'invoice_output = "invoices"\n'
+    'next_invoice_number = 5\n'
+    'default_entity = "main"\n\n'
+    '[companies.main]\nname = "Main Co"\n\n'
+    '[companies.jdg]\nname = "JDG"\nnumber_pattern = "FV/{seq}/{yyyy}"\n\n'
+    '[clients.acme]\nname = "Acme"\nterms = 30\n\n'
+    '[clients.alpine]\nname = "Alpine"\nterms = 30\nentity = "jdg"\n\n'
+    '[services.dev]\ndisplay_name = "Dev"\nrate = 100\ntype = "hours"\n'
+)
+
+
+def _series_setup(tmp_path, monkeypatch):
+    from istota.money.core import invoicing as invoicing_mod
+
+    config_file = tmp_path / "invoicing.toml"
+    config_file.write_text(f'accounting_path = "{tmp_path}"\n' + _SERIES_TOML)
+
+    def fake_pdf(html, output_path, **kwargs):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"%PDF-1.4")
+
+    monkeypatch.setattr(invoicing_mod, "generate_invoice_html", lambda *a, **k: "<html></html>")
+    monkeypatch.setattr(invoicing_mod, "generate_invoice_pdf", fake_pdf)
+    return config_file, parse_invoicing_config(config_file)
+
+
+def _series_row(tmp_path, number, issue, key="", seq=None, *, voided=False):
+    from istota.money.work import create_invoice, write_transaction
+
+    with write_transaction(tmp_path) as conn:
+        create_invoice(
+            conn, number=number, client="alpine", entity="jdg", group_name="",
+            issue_date=issue, total=1.0, entry_uids=[], pdf_path="",
+            series_key=key, series_seq=seq,
+        )
+        if voided:
+            conn.execute("UPDATE invoices SET status = 'voided' WHERE number = ?", (number,))
+
+
+def _allocate(tmp_path, config, entity, issue, **kwargs):
+    from istota.money.core.invoicing import allocate_number
+    from istota.money.work import _reading
+
+    with _reading(tmp_path) as conn:
+        return allocate_number(
+            conn, config, config.companies[entity], issue, data_dir=tmp_path, **kwargs,
+        )
+
+
+def _series_db(tmp_path, monkeypatch):
+    """The series config saved in the store beside the work log, as in istota."""
+    from istota.money import config_store
+    from istota.money.work import ensure_store
+
+    _, config = _series_setup(tmp_path, monkeypatch)
+    db_path = ensure_store(tmp_path)
+    config_store.save_invoicing(db_path, config)
+    return db_path, config
+
+
+class TestAllocateNumber:
+    def test_a_series_starts_at_one_and_counts_voided_numbers(self, tmp_path, monkeypatch):
+        _, config = _series_setup(tmp_path, monkeypatch)
+
+        assert _allocate(tmp_path, config, "jdg", date(2027, 7, 31)) == ("FV/1/2027", "jdg:2027", 1)
+        _series_row(tmp_path, "FV/1/2027", "2027-07-31", "jdg:2027", 1)
+        _series_row(tmp_path, "FV/2/2027", "2027-08-31", "jdg:2027", 2, voided=True)
+
+        assert _allocate(tmp_path, config, "jdg", date(2027, 9, 30)) == ("FV/3/2027", "jdg:2027", 3)
+
+    def test_the_series_resets_yearly_and_a_backdated_issue_continues_its_year(
+        self, tmp_path, monkeypatch,
+    ):
+        _, config = _series_setup(tmp_path, monkeypatch)
+        for seq in range(1, 8):
+            _series_row(tmp_path, f"FV/{seq}/2027", "2027-07-31", "jdg:2027", seq)
+
+        assert _allocate(tmp_path, config, "jdg", date(2028, 1, 5)) == ("FV/1/2028", "jdg:2028", 1)
+        _series_row(tmp_path, "FV/1/2028", "2028-01-05", "jdg:2028", 1)
+        assert _allocate(tmp_path, config, "jdg", date(2027, 12, 30)) == ("FV/8/2027", "jdg:2027", 8)
+
+    def test_a_number_taken_outside_the_series_is_skipped(self, tmp_path, monkeypatch):
+        _, config = _series_setup(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/1/2027", "2027-01-10")
+
+        assert _allocate(tmp_path, config, "jdg", date(2027, 7, 31)) == ("FV/2/2027", "jdg:2027", 2)
+
+    def test_a_legacy_entity_takes_inv_numbers_above_the_counter(self, tmp_path, monkeypatch):
+        _, config = _series_setup(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/99/2027", "2027-01-10", "jdg:2027", 99)
+
+        assert _allocate(tmp_path, config, "main", date(2027, 7, 31)) == ("INV-000005", "", None)
+        _series_row(tmp_path, "INV-000009", "2027-01-10")
+        assert _allocate(tmp_path, config, "main", date(2027, 7, 31)) == ("INV-000010", "", None)
+
+    def test_reserved_numbers_are_passed_over(self, tmp_path, monkeypatch):
+        _, config = _series_setup(tmp_path, monkeypatch)
+
+        assert _allocate(
+            tmp_path, config, "jdg", date(2027, 7, 31), reserved={"jdg:2027": 4},
+        )[0] == "FV/5/2027"
+        assert _allocate(tmp_path, config, "main", date(2027, 7, 31), reserved={"": 7})[0] == (
+            "INV-000008"
+        )
+
+    def test_the_series_position_is_unique_in_the_store(self, tmp_path, monkeypatch):
+        _series_setup(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/1/2027", "2027-07-31", "jdg:2027", 1)
+
+        with pytest.raises(sqlite3.IntegrityError):
+            _series_row(tmp_path, "FV/01/2027", "2027-07-31", "jdg:2027", 1)
+        # Legacy rows carry no position and never collide on it.
+        _series_row(tmp_path, "INV-000001", "2027-07-31")
+        _series_row(tmp_path, "INV-000002", "2027-07-31")
+
+    def test_an_existing_database_gains_the_columns_and_the_index(self, tmp_path):
+        from istota.money import db
+
+        path = tmp_path / "money.db"
+        db.init_db(path)
+        with sqlite3.connect(path) as conn:
+            columns = ", ".join(
+                row[1] for row in conn.execute("PRAGMA table_info(invoices)")
+                if row[1] not in ("series_key", "series_seq")
+            )
+            conn.execute(f"CREATE TABLE invoices_before AS SELECT {columns} FROM invoices")
+            conn.execute("DROP TABLE invoices")
+            conn.execute("ALTER TABLE invoices_before RENAME TO invoices")
+            conn.execute(
+                "INSERT INTO invoices (number, client, entity, issue_date, total, status, "
+                "created_at) VALUES ('INV-000001', 'acme', 'co', '2026-03-31', 800, 'open', "
+                "'2026-03-31T00:00:00')"
+            )
+        db.init_db(path)
+        with sqlite3.connect(path) as conn:
+            assert conn.execute("SELECT series_key, series_seq FROM invoices").fetchone() == (
+                "", None,
+            )
+            indexes = [row[1] for row in conn.execute("PRAGMA index_list(invoices)")]
+            assert "idx_invoices_series" in indexes
+
+
+class TestSeriesIssuing:
+    def test_generation_numbers_each_entity_in_its_own_series(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, get_invoice
+
+        config_file, config = _series_setup(tmp_path, monkeypatch)
+        add_work_entry(tmp_path, "2026-03-10", "acme", "dev", qty=1)
+        add_work_entry(tmp_path, "2026-03-10", "alpine", "dev", qty=2)
+        add_work_entry(tmp_path, "2026-03-11", "alpine", "dev", qty=3, separate=True)
+
+        results = generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path, data_dir=tmp_path,
+        )
+
+        year = date.today().year
+        numbers = sorted(r["invoice_number"] for r in results)
+        assert numbers == sorted(["INV-000005", f"FV/1/{year}", f"FV/2/{year}"])
+        record = get_invoice(tmp_path, f"FV/2/{year}")
+        assert (record.series_key, record.series_seq) == (f"jdg:{year}", 2)
+        assert Path(record.pdf_path).name.startswith(f"Invoice-FV_2_{year}-")
+        legacy = get_invoice(tmp_path, "INV-000005")
+        assert (legacy.series_key, legacy.series_seq) == ("", None)
+        assert Path(legacy.pdf_path).name.startswith("Invoice-000005-")
+        assert parse_invoicing_config(config_file).next_invoice_number == 6
+
+        import json
+
+        from istota.money import work_export
+
+        exported = json.loads(work_export.render(work_export.collect(tmp_path), "json"))
+        places = {i["number"]: (i["series_key"], i["series_seq"]) for i in exported["invoices"]}
+        assert places[f"FV/2/{year}"] == (f"jdg:{year}", 2)
+        assert places["INV-000005"] == ("", None)
+
+    def test_a_series_only_run_leaves_the_legacy_counter(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry
+
+        config_file, config = _series_setup(tmp_path, monkeypatch)
+        add_work_entry(tmp_path, "2026-03-10", "alpine", "dev", qty=2)
+
+        generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path, data_dir=tmp_path,
+        )
+        assert parse_invoicing_config(config_file).next_invoice_number == 5
+
+    def test_a_dry_run_previews_consecutive_series_numbers(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry, list_invoices
+
+        config_file, config = _series_setup(tmp_path, monkeypatch)
+        add_work_entry(tmp_path, "2026-03-10", "alpine", "dev", qty=2)
+        add_work_entry(tmp_path, "2026-03-11", "alpine", "dev", qty=3, separate=True)
+
+        results = generate_invoices_for_period(
+            config=config, config_path=config_file, accounting_path=tmp_path,
+            data_dir=tmp_path, dry_run=True,
+        )
+        year = date.today().year
+        assert sorted(r["invoice_number"] for r in results) == [f"FV/1/{year}", f"FV/2/{year}"]
+        assert list_invoices(tmp_path) == []
+
+    def test_concurrent_manual_issues_take_distinct_numbers(self, tmp_path, monkeypatch):
+        import threading
+
+        from istota.money.core.invoicing import create_manual_invoice
+        from istota.money.work import list_invoices
+
+        config_file, config = _series_setup(tmp_path, monkeypatch)
+        results: list = []
+        errors: list = []
+        start = threading.Barrier(2)
+
+        def issue():
+            start.wait()
+            try:
+                results.append(create_manual_invoice(
+                    config=config, data_dir=tmp_path, accounting_path=tmp_path,
+                    invoice_output_dir=tmp_path / "invoices", client_key="alpine",
+                    lines=[{"description": "x", "amount": 10}], config_path=config_file,
+                ))
+            except Exception as exc:  # surfaced by the assertion below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=issue) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        year = date.today().year
+        assert errors == []
+        assert sorted(r["invoice_number"] for r in results) == [f"FV/1/{year}", f"FV/2/{year}"]
+        assert sorted(r.series_seq for r in list_invoices(tmp_path)) == [1, 2]
+        assert parse_invoicing_config(config_file).next_invoice_number == 5
+
+    def test_a_hand_assigned_number_that_fits_the_pattern_holds_its_place(
+        self, tmp_path, monkeypatch,
+    ):
+        from istota.money.work import add_work_entry, get_invoice
+
+        _, config = _series_db(tmp_path, monkeypatch)
+        add_work_entry(
+            tmp_path, "2027-03-10", "alpine", "dev", qty=1,
+            invoice="FV/4/2027", invoice_date="2027-03-31",
+        )
+        add_work_entry(
+            tmp_path, "2027-03-10", "alpine", "dev", qty=1,
+            invoice="FV-odd", invoice_date="2027-03-31",
+        )
+
+        held = get_invoice(tmp_path, "FV/4/2027")
+        assert (held.series_key, held.series_seq) == ("jdg:2027", 4)
+        assert get_invoice(tmp_path, "FV-odd").series_key == ""
+        assert _allocate(tmp_path, config, "jdg", date(2027, 4, 30))[0] == "FV/5/2027"
+
+
+class TestNumberPatternStore:
+    def test_a_bad_pattern_is_refused(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="invalid number_pattern.*exactly once"):
+            config_store.upsert_company(db_path, "main", number_pattern="FV/{yyyy}")
+
+    def test_another_entitys_pattern_is_refused(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="entity 'jdg' already numbers"):
+            config_store.upsert_company(db_path, "main", number_pattern="FV/{seq}/{yyyy}")
+
+    def test_a_pattern_that_could_give_an_existing_number_is_refused(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/12/2027", "2027-07-31", "jdg:2027", 12)
+
+        with pytest.raises(ValueError, match="FV/12/2027"):
+            config_store.upsert_company(db_path, "jdg", number_pattern="FV/{seq:2}/{yyyy}")
+        # Saving the pattern the numbers came from is not a change of pattern.
+        _, state = config_store.upsert_company(
+            db_path, "jdg", number_pattern="FV/{seq}/{yyyy}", name="JDG renamed",
+        )
+        assert state == "updated"
+        config_store.upsert_company(db_path, "jdg", number_pattern="F/{seq}/{yyyy}")
+
+    def test_a_whole_config_save_holds_the_same_rules(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        config = config_store.load_invoicing(db_path)
+        config.companies["main"].number_pattern = "FV/{seq}/{yyyy}"
+        with pytest.raises(ValueError, match="already numbers"):
+            config_store.save_invoicing(db_path, config)
+        config.companies["main"].number_pattern = "{seq"
+        with pytest.raises(ValueError, match="no closing"):
+            config_store.save_invoicing(db_path, config)
+        assert config_store.load_invoicing(db_path).companies["main"].number_pattern == ""

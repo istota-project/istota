@@ -658,7 +658,7 @@ def _invoice_pdf_flags(records, tree) -> dict[str, bool]:
         if stored is not None:
             flags[record.number] = stored in names
             continue
-        number = parse_invoice_number(record.number)
+        number = None if record.series_key else parse_invoice_number(record.number)
         prefix = f"Invoice-{number:06d}-" if number is not None else None
         flags[record.number] = prefix is not None and any(
             name.startswith(prefix) for _, name in names
@@ -843,7 +843,7 @@ async def api_invoice_review_settle(
     return result
 
 
-@router.get("/invoices/{invoice_number}/payment-candidates")
+@router.get("/invoices/{invoice_number:path}/payment-candidates")
 async def api_invoice_payment_candidates(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
@@ -864,7 +864,7 @@ async def api_invoice_payment_candidates(
         return _error(str(exc), 409)
 
 
-@router.post("/invoices/{invoice_number}/match")
+@router.post("/invoices/{invoice_number:path}/match")
 async def api_invoice_match(
     invoice_number: str,
     request: Request,
@@ -944,7 +944,7 @@ async def api_invoice_review_dismiss(
     return result
 
 
-@router.post("/invoices/{invoice_number}/mark-paid")
+@router.post("/invoices/{invoice_number:path}/mark-paid")
 async def api_invoice_mark_paid(
     invoice_number: str,
     request: Request,
@@ -986,7 +986,7 @@ async def api_invoice_mark_paid(
     }
 
 
-@router.post("/invoices/{invoice_number}/mark-pending")
+@router.post("/invoices/{invoice_number:path}/mark-pending")
 async def api_invoice_mark_pending(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
@@ -1009,7 +1009,7 @@ async def api_invoice_mark_pending(
     return {"status": "ok", "invoice_number": invoice_number, "count": count}
 
 
-@router.get("/invoices/{invoice_number}/pdf")
+@router.get("/invoices/{invoice_number:path}/pdf")
 async def api_invoice_pdf(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
@@ -1050,15 +1050,19 @@ def _open_invoice_pdf(user_ctx: UserContext, config, invoice_number: str) -> tup
     from istota.money.core.invoicing import parse_invoice_number
     from istota.money.work import get_invoice
 
-    number = parse_invoice_number(invoice_number)
-    if number is None:
-        return None
     try:
         record = get_invoice(user_ctx.data_dir, invoice_number)
     except Exception:
         logger.warning("invoice pdf: could not read the invoice row", exc_info=True)
         record = None
     stored = record.pdf_path if record is not None else None
+    # The exact number first (a series number has no by-name lookup), then
+    # the legacy INV- lookup for a row that names no PDF.
+    number = parse_invoice_number(invoice_number)
+    if record is not None and record.series_key:
+        number = None
+    if number is None and not stored:
+        return None
     with _output_tree(user_ctx, config) as tree:
         if tree is None:
             return None
@@ -1234,7 +1238,7 @@ async def api_invoices_generate(
     return out
 
 
-@router.post("/invoices/{invoice_number}/void")
+@router.post("/invoices/{invoice_number:path}/void")
 async def api_invoice_void(
     invoice_number: str,
     request: Request,

@@ -171,6 +171,17 @@ describe('EntityForm', () => {
     expect(onSave).not.toHaveBeenCalled();
   });
 
+  it('refuses a number pattern without {seq} on the field', async () => {
+    const onSave = vi.fn();
+    mount({ entity: row(), onSave });
+    await fireEvent.input(screen.getByPlaceholderText('INV-000001'), {
+      target: { value: 'FV/{yyyy}' },
+    });
+    expect(screen.getByText('{seq} must appear exactly once')).toBeTruthy();
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it.each(['/etc/passwd', '../../secrets.png', '~/private.png'])(
     'refuses a logo path that escapes the accounting folder: %s',
     async (logo) => {

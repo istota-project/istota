@@ -231,7 +231,9 @@ class InvoiceRecord:
     voided lines included. ``issued_lines`` is each entry's line as issued, by
     uid; an invoice issued before line snapshots has none. ``currency`` is
     the currency it was issued in, ``''`` on a row from before that was
-    stored (``invoicing.invoice_currency`` resolves it).
+    stored (``invoicing.invoice_currency`` resolves it). ``series_key`` and
+    ``series_seq`` place the number in its entity's series
+    (``core/number_series.py``); ``''`` and None for a legacy ``INV-`` number.
     """
     number: str
     client: str
@@ -253,6 +255,8 @@ class InvoiceRecord:
     issued_lines: dict[str, dict] = field(default_factory=dict)
     currency: str = ""
     tax_json: str = "{}"
+    series_key: str = ""
+    series_seq: int | None = None
 
     @property
     def tax(self) -> dict:

@@ -2608,6 +2608,15 @@ class TestInvoiceRecordVoid:
         assert message in output["error"]
         assert self._listed(runner, tmp_path, invoicing_ctx) == before
 
+    def test_an_existing_series_number_is_taken_as_written(self, runner, tmp_path, invoicing_ctx):
+        from istota.money.work import add_work_entry
+
+        add_work_entry(invoicing_ctx.data_dir, "2026-08-01", "acme", "dev", qty=1,
+                       invoice="FV/1/2026")
+        output = self._record(runner, tmp_path, invoicing_ctx, "FV/1/2026")
+        assert output["status"] == "error"
+        assert "FV/1/2026 already exists" in output["error"]
+
     def test_a_refusal_writes_nothing_and_keeps_the_pdf(self, runner, tmp_path, invoicing_ctx):
         pdf = self._with_gap(runner, tmp_path, invoicing_ctx)
         output = self._record(runner, tmp_path, invoicing_ctx, "INV-000002",

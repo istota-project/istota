@@ -143,7 +143,11 @@ CREATE TABLE IF NOT EXISTS invoices (
     currency TEXT NOT NULL DEFAULT '',
     -- The tax snapshot frozen at issue (core/vat.build_tax_snapshot); '{}'
     -- for an entity without a jurisdiction. Never recomputed.
-    tax_json TEXT NOT NULL DEFAULT '{}'
+    tax_json TEXT NOT NULL DEFAULT '{}',
+    -- The entity's number series this number belongs to and its place in
+    -- it (core/number_series.py); '' and NULL on a legacy INV- number.
+    series_key TEXT NOT NULL DEFAULT '',
+    series_seq INTEGER
 );
 
 -- An entry is invoiced while it has an active line. The partial unique index
@@ -342,9 +346,17 @@ def init_db(db_path: Path | str) -> None:
             conn, "invoices",
             {"income_lines": "TEXT NOT NULL DEFAULT '{}'",
              "currency": "TEXT NOT NULL DEFAULT ''",
-             "tax_json": "TEXT NOT NULL DEFAULT '{}'"},
+             "tax_json": "TEXT NOT NULL DEFAULT '{}'",
+             "series_key": "TEXT NOT NULL DEFAULT ''",
+             "series_seq": "INTEGER"},
             commit=True,
         )
+        # After the columns, which an older table gains only above.
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_series "
+            "ON invoices(series_key, series_seq) WHERE series_key != ''"
+        )
+        conn.commit()
         sqlite_util.add_columns(conn, "invoice_lines", {"line": "TEXT"}, commit=True)
         _migrate_store_source_columns(conn)
         # Portfolio schema family (runtime import: portfolio pulls in the

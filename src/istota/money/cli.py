@@ -1717,17 +1717,25 @@ def invoice_record_void(ctx, invoice_number, client_key, issue_date, total, void
         format_invoice_number, parse_invoice_number, record_past_void,
     )
 
-    number = parse_invoice_number(invoice_number)
-    if number is None and invoice_number.strip().isdigit():
-        number = int(invoice_number)
-    if number is None:
-        _output({"status": "error", "error": f"Invalid invoice number: {invoice_number}"})
-        return
+    from istota.money.work import get_invoice
+
+    # A number the store already holds is taken as written, so it is refused
+    # as existing rather than read as INV-<n> (a series number has slashes).
+    if get_invoice(_require_data_dir(ctx), invoice_number) is not None:
+        wanted = invoice_number
+    else:
+        number = parse_invoice_number(invoice_number)
+        if number is None and invoice_number.strip().isdigit():
+            number = int(invoice_number)
+        if number is None:
+            _output({"status": "error", "error": f"Invalid invoice number: {invoice_number}"})
+            return
+        wanted = format_invoice_number(number)
     try:
         config, _, invoice_output_dir = _load_invoicing_config(ctx)
         with _invoice_output_tree(ctx, config) as tree:
             recorded = record_past_void(
-                config, _require_data_dir(ctx), format_invoice_number(number),
+                config, _require_data_dir(ctx), wanted,
                 invoice_output_dir=invoice_output_dir, client_key=client_key,
                 issue_date=issue_date.date(), total=total, voided_on=voided_on.date(),
                 entity=entity, reason=reason, replaced_by=replaced_by.split(","),

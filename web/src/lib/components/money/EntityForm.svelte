@@ -14,6 +14,7 @@
     VAT_STATUS_OPTIONS,
     nipError,
   } from '$lib/money/vatOptions';
+  import { numberPatternError } from '$lib/money/numberPattern';
   import {
     FormModal,
     FormGrid,
@@ -202,11 +203,13 @@
   });
   const polish = $derived(jurisdiction === 'PL');
   const taxIdError = $derived(polish ? nipError(taxId) : '');
+  const numberPatternProblem = $derived(numberPatternError(numberPattern));
   const canSave = $derived(
     !!name.trim() &&
       (isEdit || (!!key && !keyError)) &&
       !logoError &&
       !taxIdError &&
+      !numberPatternProblem &&
       (!detectionEnabled || detectionReady),
   );
 
@@ -307,7 +310,8 @@
 
     <Field
       label="Invoice numbers"
-      hint="A pattern with {'{seq}'} once, and optionally {'{yyyy}'} or {'{mm}'}, e.g. FV/{'{seq}'}/{'{yyyy}'}. Blank keeps the shared INV-000001 sequence."
+      hint="A pattern with {'{seq}'} once, and optionally {'{yyyy}'} to restart each year (add {'{mm}'} to restart each month), e.g. FV/{'{seq}'}/{'{yyyy}'}. Blank keeps the shared INV-000001 sequence."
+      error={numberPatternProblem}
     >
       <Input
         type="text"

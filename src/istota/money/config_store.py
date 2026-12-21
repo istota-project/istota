@@ -40,7 +40,7 @@ from istota.lib import sqlite_util
 from istota.lib.timestamps import iso_now
 from istota.money.core import categories as category_model
 from istota.money.core import rules as rule_engine
-from istota.money.core import vat
+from istota.money.core import number_series, vat
 from istota.money.core.importers.base import read_currency
 from istota.money.core.models import (
     ClientConfig,
@@ -855,6 +855,18 @@ def save_invoicing(
     _check_tax_collections(cfg)
     init_db(db_path)
     with _connect(db_path) as conn:
+        stored = {
+            row["key"]: row["number_pattern"] or ""
+            for row in conn.execute("SELECT key, number_pattern FROM invoicing_companies")
+        }
+        patterns = {key: comp.number_pattern for key, comp in cfg.companies.items()}
+        if not replace_collections:
+            patterns = {**stored, **patterns}
+        for key, comp in cfg.companies.items():
+            if comp.number_pattern != stored.get(key, ""):
+                _check_number_pattern_in_store(
+                    conn, key, comp.number_pattern, stored.get(key, ""), patterns,
+                )
         for key in _INVOICING_SCALAR_KEYS:
             value = _invoicing_scalar(cfg, key)
             if value is None:
@@ -1303,6 +1315,11 @@ def _check_entity_tax(
         value = _tax_value(out, name, skip)
         if value is not None:
             out[name] = value
+    pattern = _tax_value(out, "number_pattern", skip)
+    if pattern:
+        problem = number_series.pattern_error(pattern)
+        if problem:
+            raise ValueError(f"invalid number_pattern: {pattern!r} — {problem}")
     jurisdiction = _tax_value(out, "jurisdiction", skip)
     if jurisdiction is not None:
         jurisdiction = jurisdiction.upper()
@@ -1322,6 +1339,33 @@ def _check_entity_tax(
     polish = {**(current or {}), **out}.get("jurisdiction") == "PL"
     _check_nip(out, skip, current, "jurisdiction", polish)
     return out
+
+
+def _check_number_pattern_in_store(
+    conn: sqlite3.Connection, key: str, pattern: str, previous: str, others: dict[str, str],
+) -> None:
+    """Refuse a pattern another entity uses, or a new one that could repeat an issued number.
+
+    ``others`` maps every other entity's key to its pattern. Only a changed
+    pattern is held to the issued numbers, so re-saving the pattern they came
+    from passes (spec section 6, "Switching patterns").
+    """
+    if not pattern:
+        return
+    for other_key, other in sorted(others.items()):
+        if other_key != key and other == pattern:
+            raise ValueError(
+                f"invalid number_pattern: {pattern!r} — entity '{other_key}' already numbers "
+                "its invoices with it; add text that tells the two apart",
+            )
+    if pattern == previous or not _has_table(conn, "invoices"):
+        return
+    for (number,) in conn.execute("SELECT number FROM invoices ORDER BY number"):
+        if number_series.could_render(pattern, number):
+            raise ValueError(
+                f"invalid number_pattern: {pattern!r} — it could give {number}, which is "
+                "already an invoice number",
+            )
 
 
 def _is_iso_date(value: str) -> bool:
@@ -1544,7 +1588,16 @@ def upsert_company(
         fields = _validate_company_fields(
             fields, unchanged_fields(fields, merged if existing else None), merged,
         )
+        previous_pattern = merged["number_pattern"] if existing is not None else ""
         merged.update({k: v for k, v in fields.items() if v is not None})
+        if merged["number_pattern"] != previous_pattern:
+            _check_number_pattern_in_store(
+                conn, key, merged["number_pattern"], previous_pattern,
+                {
+                    row["key"]: row["number_pattern"] or ""
+                    for row in conn.execute("SELECT key, number_pattern FROM invoicing_companies")
+                },
+            )
         comp = CompanyConfig(
             key=key,
             name=merged["name"] or "",

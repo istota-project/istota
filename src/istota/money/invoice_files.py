@@ -145,17 +145,20 @@ class OutputTree:
             return None
         return parts[0], parts[1]
 
-    def find(self, number: int, pdf_path: str | None = None) -> InvoicePdf | None:
+    def find(self, number: int | None, pdf_path: str | None = None) -> InvoicePdf | None:
         """The row's stored PDF if it is a regular file here, else the first by name.
 
         The by-name lookup is ``find_invoice_pdf``'s: the first
-        ``Invoice-<n:06d>-*.pdf`` in the sorted year folders.
+        ``Invoice-<n:06d>-*.pdf`` in the sorted year folders. ``number`` is
+        None for a number outside the legacy sequence, which has no such lookup.
         """
         stored = self.stored_parts(pdf_path)
         if stored is not None:
             pdf = self._pdf(*stored)
             if pdf is not None:
                 return pdf
+        if number is None:
+            return None
         prefix = f"Invoice-{number:06d}-"
         for year, name in self.pdf_names():
             if name.startswith(prefix):
@@ -250,7 +253,7 @@ def remove_file(user_root: Path, path: Path) -> None:
 class _NoOutputTree:
     """A tree holding nothing: what a confined lookup sees when the walk refused."""
 
-    def find(self, number: int, pdf_path: str | None = None) -> InvoicePdf | None:
+    def find(self, number: int | None, pdf_path: str | None = None) -> InvoicePdf | None:
         return None
 
 

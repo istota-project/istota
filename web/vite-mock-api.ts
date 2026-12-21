@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { ROOM_COLORS } from './src/lib/roomColors';
 import { patternMatches } from './src/lib/money/taxPatterns';
 import { formatCents, partsToForm, shareCents } from './src/lib/money/splits';
+import { numberPatternCouldRender, numberPatternError } from './src/lib/money/numberPattern';
 
 /**
  * The dev server's vault state, mutated by the two write routes below.
@@ -13603,6 +13604,26 @@ const handlers: MockHandler[] = [
         const value = String(fields.logo).replace(/\\/g, '/');
         if (value.startsWith('/') || value.startsWith('~') || value.split('/').includes('..')) {
           return `invalid logo: ${JSON.stringify(fields.logo)} — expected a path inside the accounting folder, like invoices/logo.png`;
+        }
+      }
+      if (kind === 'company' && changed('number_pattern') && fields.number_pattern) {
+        // config_store._check_entity_tax and _check_number_pattern_in_store.
+        const pattern = String(fields.number_pattern).trim();
+        const label = `invalid number_pattern: ${JSON.stringify(pattern)}`;
+        const problem = numberPatternError(pattern);
+        if (problem) return `${label} — ${problem}`;
+        const other = entities.find(
+          (e) => e.key !== current?.key && (e.number_pattern ?? '') === pattern,
+        );
+        if (other) {
+          return `${label} — entity '${other.key}' already numbers its invoices with it; add text that tells the two apart`;
+        }
+        const issued = invoices
+          .map((i) => i.invoice_number)
+          .sort()
+          .find((number) => numberPatternCouldRender(pattern, number));
+        if (issued) {
+          return `${label} — it could give ${issued}, which is already an invoice number`;
         }
       }
       return null;

@@ -25,7 +25,7 @@ from pathlib import Path, PurePosixPath
 
 from istota.lib.file_lock import exclusive_lock
 
-from . import vat
+from . import number_series, vat
 from .ids import new_txn_id
 from .transactions import quote_string
 from .models import (
@@ -532,20 +532,78 @@ def parse_invoice_number(number_str: str) -> int | None:
 
 
 def highest_existing_invoice_number(data_dir: Path, *, conn=None) -> int:
-    """Return the highest invoice number ever issued (0 if none).
+    """Return the highest legacy ``INV-`` number ever issued (0 if none).
 
     Read from the ``invoices`` table, voided invoices included, so a voided
     number is never issued again. Deriving the next number from this (rather
-    than trusting a separate counter) self-heals counter drift.
+    than trusting a separate counter) self-heals counter drift. A row in an
+    entity's number series is not part of the legacy sequence.
     """
     from istota.money.work import list_invoices
 
     highest = 0
-    for inv in (record.number for record in list_invoices(data_dir, conn=conn)):
-        n = parse_invoice_number(inv)
+    for record in list_invoices(data_dir, conn=conn):
+        if record.series_key:
+            continue
+        n = parse_invoice_number(record.number)
         if n is not None and n > highest:
             highest = n
     return highest
+
+
+def allocate_number(
+    conn,
+    config: InvoicingConfig,
+    entity: CompanyConfig,
+    issue_date: date,
+    *,
+    data_dir: Path,
+    reserved: dict[str, int] | None = None,
+) -> tuple[str, str, int | None]:
+    """The next invoice number for ``entity``: ``(number, series_key, series_seq)``.
+
+    An entity with no ``number_pattern`` takes the legacy global sequence,
+    ``("INV-000042", "", None)``, at the higher of the stored counter and one
+    past the highest ``INV-`` number issued. With a pattern it is one past the
+    highest sequence number stored for the series key of ``issue_date``,
+    voided invoices included, so no number is reused; a rendered number that
+    already exists (typed by hand outside the series) is passed over.
+    ``reserved`` maps a series key (``""`` for the legacy sequence) to the
+    highest number this run has already handed out, for a run that issues
+    several or previews them. The caller holds :func:`invoice_issue_lock`.
+    """
+    reserved = reserved or {}
+    pattern = entity.number_pattern
+    if not pattern:
+        legacy = max(
+            config.next_invoice_number,
+            highest_existing_invoice_number(data_dir, conn=conn) + 1,
+            reserved.get("", 0) + 1,
+        )
+        return format_invoice_number(legacy), "", None
+    key = number_series.series_key(entity.key, pattern, issue_date)
+    row = conn.execute(
+        "SELECT MAX(series_seq) FROM invoices WHERE series_key = ?", (key,),
+    ).fetchone()
+    seq = max(row[0] or 0, reserved.get(key, 0)) + 1
+    while True:
+        number = number_series.render(pattern, issue_date, seq)
+        if conn.execute("SELECT 1 FROM invoices WHERE number = ?", (number,)).fetchone() is None:
+            return number, key, seq
+        logger.warning("invoice_series_number_taken series=%s seq=%d", key, seq)
+        seq += 1
+
+
+def invoice_pdf_filename(number: str, invoice_date: date) -> str:
+    """``Invoice-000042-07_31_2027.pdf`` for a legacy number, ``Invoice-FV_7_2027-…`` otherwise."""
+    legacy = parse_invoice_number(number)
+    if legacy is not None and number == format_invoice_number(legacy):
+        stem = f"{legacy:06d}"
+    else:
+        # A pattern's literals are [A-Za-z0-9/_.-], so the slash is the one
+        # character a file name cannot hold.
+        stem = number.replace("/", "_")
+    return f"Invoice-{stem}-{invoice_date.strftime('%m_%d_%Y')}.pdf"
 
 
 def persist_next_invoice_number(
@@ -576,16 +634,22 @@ def generate_invoice(
     client_config: ClientConfig,
     company: CompanyConfig,
     services: dict[str, ServiceConfig],
-    invoice_number: int,
+    invoice_number: int | str,
     invoice_date: date,
     *,
     currency: str,
 ) -> Invoice:
-    """Build an Invoice from work entries for a single group."""
+    """Build an Invoice from work entries for a single group.
+
+    ``invoice_number`` is the number as issued, or a legacy sequence integer.
+    """
     items = build_line_items(entries, services)
     total = round(sum(item.amount for item in items), 2)
     due_date = due_date_for(invoice_date, client_config.terms)
-    number_str = format_invoice_number(invoice_number)
+    number_str = (
+        format_invoice_number(invoice_number) if isinstance(invoice_number, int)
+        else invoice_number
+    )
 
     return Invoice(
         number=number_str, date=invoice_date, due_date=due_date,
@@ -675,6 +739,7 @@ def _generate_invoices(
 ) -> list[dict]:
     from istota.money.db import set_invoice_schedule_generation
     from istota.money.work import (
+        _reading,
         create_invoice,
         get_uninvoiced_entries,
         load_work_entries,
@@ -711,13 +776,10 @@ def _generate_invoices(
     base_dir = invoice_output_dir if invoice_output_dir is not None else accounting_path / config.invoice_output
     output_dir = base_dir / year
 
-    # Start at the higher of the stored counter and one past the highest invoice
-    # ever issued. The invoices table is ground truth, so this self-heals
-    # counter drift and prevents collisions across runs and clients.
-    invoice_number = max(
-        config.next_invoice_number,
-        highest_existing_invoice_number(data_dir) + 1,
-    )
+    # Numbers handed out by this run, by series key ("" the legacy sequence),
+    # so a run's invoices and a preview's numbers are consecutive.
+    reserved: dict[str, int] = {}
+    last_legacy_recorded: int | None = None
     results = []
     refused: list[dict] = []
 
@@ -765,19 +827,24 @@ def _generate_invoices(
         logo_path = _resolve_logo(accounting_path, entity.logo, user_root) if groups else None
 
         for (group_name, billable_entries), snapshot in zip(groups, snapshots):
+            with _reading(data_dir) as read_conn:
+                number_str, series_key, series_seq = allocate_number(
+                    read_conn, config, entity, invoice_date,
+                    data_dir=data_dir, reserved=reserved,
+                )
+            legacy_number = parse_invoice_number(number_str) if not series_key else None
+            reserved[series_key] = series_seq if series_key else legacy_number
             invoice = generate_invoice(
                 entries=billable_entries,
                 group_name=group_name,
                 client_config=client_config,
                 company=entity,
                 services=config.services,
-                invoice_number=invoice_number,
+                invoice_number=number_str,
                 invoice_date=invoice_date,
                 currency=currency,
             )
             invoice.tax = snapshot
-
-            number_str = format_invoice_number(invoice_number)
 
             summary = {
                 "invoice_number": invoice.number,
@@ -795,8 +862,7 @@ def _generate_invoices(
 
             if not dry_run:
                 html = generate_invoice_html(invoice, logo_path=logo_path)
-                pdf_filename = f"Invoice-{invoice_number:06d}-{invoice_date.strftime('%m_%d_%Y')}.pdf"
-                pdf_path = output_dir / pdf_filename
+                pdf_path = output_dir / invoice_pdf_filename(number_str, invoice_date)
                 summary["file"] = str(pdf_path)
 
                 # By uid: the entries were resolved before the PDF render, and
@@ -820,6 +886,8 @@ def _generate_invoices(
                             lines=line_snapshots(billable_entries, config.services),
                             currency=invoice.currency,
                             tax=snapshot,
+                            series_key=series_key,
+                            series_seq=series_seq,
                         )
                         if record_schedule and client_config.schedule == "monthly":
                             set_invoice_schedule_generation(conn, client_key)
@@ -832,9 +900,9 @@ def _generate_invoices(
                         "invoice_record_failed invoice=%s client=%s error=%s published=%s",
                         number_str, client_key, exc, published,
                     )
-                    if results:
+                    if last_legacy_recorded is not None:
                         persist_next_invoice_number(
-                            invoice_number, db_path=db_path, config_path=config_path,
+                            last_legacy_recorded + 1, db_path=db_path, config_path=config_path,
                         )
                     issued = ", ".join(r["invoice_number"] for r in results) or "none"
                     raise InvoiceRecordError(
@@ -844,11 +912,12 @@ def _generate_invoices(
                     ) from exc
 
             results.append(summary)
-            invoice_number += 1
+            if legacy_number is not None:
+                last_legacy_recorded = legacy_number
 
-    if not dry_run and results:
+    if not dry_run and last_legacy_recorded is not None:
         persist_next_invoice_number(
-            invoice_number, db_path=db_path, config_path=config_path,
+            last_legacy_recorded + 1, db_path=db_path, config_path=config_path,
         )
     if refused:
         raise InvoicesRefused(refused, issued=results)
@@ -1776,9 +1845,9 @@ def void_invoice_with_cleanup(
             record = get_invoice(data_dir, invoice_number, conn=conn)
             if record is not None:
                 if output_tree is not None:
-                    number = parse_invoice_number(invoice_number)
-                    if number is not None:
-                        pdf = output_tree.find(number, record.pdf_path)
+                    # A series number has no by-name lookup; its row names its PDF.
+                    number = None if record.series_key else parse_invoice_number(invoice_number)
+                    pdf = output_tree.find(number, record.pdf_path)
                 else:
                     found = None
                     if record.pdf_path and Path(record.pdf_path).is_file():
@@ -2039,14 +2108,13 @@ def _issue_manual_invoice(
     config_path: Path | None,
     user_root: Path | None = None,
 ) -> dict:
-    from istota.money.work import create_invoice, insert_entry, write_transaction
+    from istota.money.work import _reading, create_invoice, insert_entry, write_transaction
 
-    invoice_number = max(
-        config.next_invoice_number,
-        highest_existing_invoice_number(data_dir) + 1,
-    )
     invoice_date = date.today()
-    number_str = format_invoice_number(invoice_number)
+    with _reading(data_dir) as read_conn:
+        number_str, series_key, series_seq = allocate_number(
+            read_conn, config, resolved_entity, invoice_date, data_dir=data_dir,
+        )
 
     inv_entries = []
     line_tax_fields: dict[str, dict[str, str]] = {}
@@ -2088,7 +2156,7 @@ def _issue_manual_invoice(
     )
     pdf_path = (
         invoice_output_dir / str(invoice_date.year)
-        / f"Invoice-{invoice_number:06d}-{invoice_date.strftime('%m_%d_%Y')}.pdf"
+        / invoice_pdf_filename(number_str, invoice_date)
     )
     published = False
     try:
@@ -2108,6 +2176,8 @@ def _issue_manual_invoice(
                 lines=line_snapshots(inv_entries, config.services),
                 currency=inv.currency,
                 tax=tax,
+                series_key=series_key,
+                series_seq=series_seq,
             )
     except Exception as exc:
         # Never leave a PDF behind for an invoice that was not recorded, and
@@ -2116,7 +2186,10 @@ def _issue_manual_invoice(
             _remove_published_pdf(pdf_path, user_root)
         raise InvoiceRecordError(f"could not record {number_str}: {exc}") from exc
 
-    persist_next_invoice_number(invoice_number + 1, db_path=db_path, config_path=config_path)
+    if not series_key:
+        persist_next_invoice_number(
+            parse_invoice_number(number_str) + 1, db_path=db_path, config_path=config_path,
+        )
 
     return {
         "invoice_number": number_str,

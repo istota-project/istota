@@ -1231,3 +1231,63 @@ class TestTaxRefusalRoutes:
         assert resp.json()["error"] == "seller_vat_id_missing"
         assert fake_pdf == []
         assert _invoices_in_db(tmp_path) == []
+
+
+class TestSeriesNumbers:
+    """A series number holds slashes and is looked up by its exact string (section 6)."""
+
+    def _client(self, make_client, tmp_path):
+        cfg = tmp_path / "invoicing.toml"
+        cfg.write_text(
+            'accounting_path = "."\n'
+            'next_invoice_number = 1\n'
+            'invoice_output = "invoices"\n\n'
+            '[company]\nname = "My Co"\nnumber_pattern = "FV/{seq}/{yyyy}"\n\n'
+            '[clients.acme]\nname = "Acme Corp"\nterms = 30\n\n'
+            '[services.dev]\ndisplay_name = "Dev"\nrate = 150\n'
+        )
+        return make_client(cfg)
+
+    @staticmethod
+    def _url(number: str, action: str) -> str:
+        from urllib.parse import quote
+
+        return f"/api/money/invoices/{quote(number, safe='')}/{action}"
+
+    def test_a_manual_invoice_takes_the_series_number(self, make_client, tmp_path, fake_pdf):
+        client = self._client(make_client, tmp_path)
+
+        number = _issue(client)
+
+        assert number == f"FV/1/{date.today().year}"
+        assert fake_pdf[0].name.startswith(f"Invoice-FV_1_{date.today().year}-")
+        assert _issue(client) == f"FV/2/{date.today().year}"
+
+    def test_the_pdf_is_found_by_the_exact_number(self, make_client, tmp_path, fake_pdf):
+        client = self._client(make_client, tmp_path)
+        number = _issue(client)
+
+        resp = client.get(self._url(number, "pdf"))
+
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/pdf"
+        listed = client.get("/api/money/invoices").json()["invoices"]
+        assert [(i["invoice_number"], i["has_pdf"]) for i in listed] == [(number, True)]
+        assert client.get(self._url(f"{number}0", "pdf")).status_code == 404
+
+    def test_mark_paid_and_void_take_the_exact_number(self, make_client, tmp_path, fake_pdf):
+        client = self._client(make_client, tmp_path)
+        number = _issue(client)
+
+        paid = client.post(self._url(number, "mark-paid"), json={})
+        assert paid.status_code == 200
+        assert paid.json()["invoice_number"] == number
+        assert client.post(self._url(number, "mark-pending")).status_code == 200
+
+        voided = client.post(self._url(number, "void"), json={"reason": "wrong"})
+
+        assert voided.status_code == 200
+        assert voided.json()["invoice"]["status"] == "voided"
+        assert fake_pdf[0].with_name(f"{fake_pdf[0].stem}-VOID.pdf").is_file()
+        # A voided number stays used.
+        assert _issue(client) == f"FV/2/{date.today().year}"
