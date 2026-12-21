@@ -1874,7 +1874,7 @@ def create_income_posting(
     lines.append(f'  id: "{new_txn_id()}"')
     lines.append(f"  {bank_account}  {total:.2f} {currency}")
     for account, amount in sorted(income_lines.items()):
-        lines.append(f"  {account}  -{amount:.2f} {currency}")
+        lines.append(f"  {account}  {-amount:.2f} {currency}")
 
     return "\n".join(lines)
 

@@ -475,6 +475,18 @@ class TestIncomePosting:
         assert "Income:Consulting  -1500.00 USD" in result
         assert "Income:Dev  -875.00 USD" in result
 
+    def test_a_negative_invoice_books_plain_positive_credits(self):
+        """A correction's lines are negative; the posting must not print ``--100.00``."""
+        result = create_income_posting(
+            invoice_number="FV/5/2026", client_name="Gamma",
+            income_lines={"Income:Services": -100.0, "Liabilities:VAT:Payable": -23.0},
+            payment_date=date(2026, 12, 30), currency="PLN",
+        )
+        assert "Assets:Bank:Checking  -123.00 PLN" in result
+        assert "Income:Services  100.00 PLN" in result
+        assert "Liabilities:VAT:Payable  23.00 PLN" in result
+        assert "--" not in result
+
     def test_a_client_name_ending_in_a_backslash_is_quoted(self):
         result = create_income_posting(
             invoice_number="INV-000042",
