@@ -1706,8 +1706,9 @@ async def api_revenue_register(
     """A Polish entity's ryczałt revenue register, as JSON or as CSV in JPK_EWP's order.
 
     The same reading as ``istota money revenue-register``
-    (``core/revenue_register.register_view``). 404 for an unknown entity,
-    400 for one without the ``PL`` jurisdiction.
+    (``core/revenue_register.register_view``), except that it reads stored
+    NBP rates only, where the CLI fetches a missing one. 404 for an unknown
+    entity, 400 for one without the ``PL`` jurisdiction.
     """
     from istota.money import db
     from istota.money.core import revenue_register as register
@@ -1735,8 +1736,10 @@ async def api_revenue_register(
     def read():
         with db.get_db(ensure_store(data_dir)) as conn:
             if format == "csv":
-                return register.register_csv(register.register_for(conn, config, entity, year))
-            return register.register_view(conn, config, entity, year)
+                return register.register_csv(
+                    register.register_for(conn, config, entity, year, fetch=False),
+                )
+            return register.register_view(conn, config, entity, year, fetch=False)
 
     result = await asyncio.to_thread(read)
     if format == "csv":

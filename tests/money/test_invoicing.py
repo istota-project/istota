@@ -2815,7 +2815,19 @@ class TestTaxSnapshot:
 
         snapshot = self._build(fx_conn, entries=entries, issue=date(2027, 8, 3), period="2027-07")
 
-        assert snapshot["sale"] == {"date": None, "period": ["2027-07-01", "2027-07-31"]}
+        assert snapshot["sale"] == {"date": None, "period": ["2027-06-01", "2027-07-31"]}
+        assert snapshot["fx"]["rate_date"] == "2027-07-30"
+
+    def test_unbilled_work_before_the_period_month_reaches_back_to_its_month(self, fx_conn):
+        """Generation bills every unbilled entry up to the period's end, earlier months too."""
+        _store_rates(fx_conn, _JULY_RATES)
+        entries = _july_entries()
+        entries[0].date = date(2027, 6, 10)
+        entries[1].date = date(2027, 6, 20)
+
+        snapshot = self._build(fx_conn, entries=entries, issue=date(2027, 7, 31), period="2027-07")
+
+        assert snapshot["sale"] == {"date": None, "period": ["2027-06-01", "2027-07-31"]}
         assert snapshot["fx"]["rate_date"] == "2027-07-30"
 
     def test_work_on_one_day_is_a_sale_date(self, fx_conn):
@@ -3293,12 +3305,12 @@ def _series_setup(tmp_path, monkeypatch):
     return config_file, parse_invoicing_config(config_file)
 
 
-def _series_row(tmp_path, number, issue, key="", seq=None, *, voided=False):
+def _series_row(tmp_path, number, issue, key="", seq=None, *, voided=False, entity="jdg"):
     from istota.money.work import create_invoice, write_transaction
 
     with write_transaction(tmp_path) as conn:
         create_invoice(
-            conn, number=number, client="alpine", entity="jdg", group_name="",
+            conn, number=number, client="alpine", entity=entity, group_name="",
             issue_date=issue, total=1.0, entry_uids=[], pdf_path="",
             series_key=key, series_seq=seq,
         )
@@ -3541,20 +3553,46 @@ class TestNumberPatternStore:
         with pytest.raises(ValueError, match="entity 'jdg' already numbers"):
             config_store.upsert_company(db_path, "main", number_pattern="FV/{seq}/{yyyy}")
 
-    def test_a_pattern_that_could_give_an_existing_number_is_refused(self, tmp_path, monkeypatch):
+    def test_a_pattern_that_could_give_another_entitys_number_is_refused(
+        self, tmp_path, monkeypatch,
+    ):
         from istota.money import config_store
 
         db_path, _ = _series_db(tmp_path, monkeypatch)
         _series_row(tmp_path, "FV/12/2027", "2027-07-31", "jdg:2027", 12)
 
         with pytest.raises(ValueError, match="FV/12/2027"):
-            config_store.upsert_company(db_path, "jdg", number_pattern="FV/{seq:2}/{yyyy}")
+            config_store.upsert_company(db_path, "main", number_pattern="FV/{seq:2}/{yyyy}")
         # Saving the pattern the numbers came from is not a change of pattern.
         _, state = config_store.upsert_company(
             db_path, "jdg", number_pattern="FV/{seq}/{yyyy}", name="JDG renamed",
         )
         assert state == "updated"
         config_store.upsert_company(db_path, "jdg", number_pattern="F/{seq}/{yyyy}")
+
+    def test_an_entitys_own_number_outside_its_series_still_refuses(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, _ = _series_db(tmp_path, monkeypatch)
+        _series_row(tmp_path, "X/5/2027", "2027-07-31")
+
+        with pytest.raises(ValueError, match="X/5/2027"):
+            config_store.upsert_company(db_path, "jdg", number_pattern="X/{seq}/{yyyy}")
+
+    def test_switching_back_to_the_pattern_of_the_entitys_own_series(self, tmp_path, monkeypatch):
+        from istota.money import config_store
+
+        db_path, config = _series_db(tmp_path, monkeypatch)
+        _series_row(tmp_path, "FV/1/2027", "2027-07-31", "jdg:2027", 1)
+
+        config_store.upsert_company(db_path, "jdg", number_pattern="F/{seq}/{yyyy}")
+        config_store.upsert_company(db_path, "jdg", number_pattern="FV/{seq}/{yyyy}")
+
+        assert config_store.load_invoicing(db_path).companies["jdg"].number_pattern == (
+            "FV/{seq}/{yyyy}"
+        )
+        # The series goes on past the number it already holds.
+        assert _allocate(tmp_path, config, "jdg", date(2027, 8, 31))[0] == "FV/2/2027"
 
     def test_a_whole_config_save_holds_the_same_rules(self, tmp_path, monkeypatch):
         from istota.money import config_store

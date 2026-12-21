@@ -1353,6 +1353,28 @@ class TestRevenueRegisterRoute:
         assert lines[0].startswith("Lp,data wpisu,data uzyskania przychodu,nr dowodu")
         assert lines[1].endswith(",1000.00,")
 
+    def test_a_read_fetches_no_rate(self, make_client, tmp_path, monkeypatch):
+        """A GET reads the store: a row with no stored rate says so, nothing is fetched."""
+        from istota.money.core import fx
+        from istota.money.work import ensure_store
+        from tests.money.test_revenue_register import _invoice, _snapshot
+
+        client = self._client(make_client, tmp_path)
+        with money_db.get_db(ensure_store(tmp_path)) as conn:
+            _invoice(conn, "FV/7/2027", _snapshot(currency="USD", fx_rate="4.1458"),
+                     client="krak")
+        fetched: list = []
+        monkeypatch.setattr(fx, "fetch_rates", lambda *a, **k: fetched.append(a) or [])
+
+        body = client.get("/api/money/revenue-register?entity=jdg&year=2027").json()
+        csv_resp = client.get("/api/money/revenue-register?entity=jdg&year=2027&format=csv")
+
+        assert fetched == []
+        [row] = body["rows"]
+        assert row["amount_pln"] is None
+        assert "no NBP rate for USD" in row["note"]
+        assert csv_resp.status_code == 200
+
     def test_refusals(self, make_client, tmp_path):
         client = self._client(make_client, tmp_path)
         assert client.get("/api/money/revenue-register?entity=nope").status_code == 404

@@ -208,6 +208,35 @@ class TestLookups:
         found = fx.rate_before(conn, "NBP", "USD", "PLN", date(2026, 12, 14), fetch=False)
         assert found.rate_date == date(2026, 10, 1)
 
+    def test_a_newer_table_than_the_stored_one_is_fetched(self, conn):
+        """Art. 31a: the last working day before, not the last one stored."""
+        _insert(conn, "NBP", "USD", "PLN", "2026-12-14", "3.6291")
+        calls: list[str] = []
+        found = fx.rate_before(conn, "NBP", "USD", "PLN", date(2026, 12, 18),
+                               client=_client(_nbp_handler(calls)))
+        assert found.rate_date == date(2026, 12, 17)
+        assert found.ref == "245/A/NBP/2026"
+        assert len(calls) == 1 and "/2026-12-15/2026-12-17/" in calls[0]
+
+    def test_a_monday_with_fridays_table_stored_asks_for_nothing(self, conn):
+        _insert(conn, "NBP", "USD", "PLN", "2026-12-11", "3.6378")
+        found = fx.rate_before(conn, "NBP", "USD", "PLN", date(2026, 12, 14),
+                               client=_client(_no_network))
+        assert found.rate_date == date(2026, 12, 11)
+
+    def test_a_source_with_nothing_newer_leaves_the_stored_rate(self, conn):
+        _insert(conn, "NBP", "USD", "PLN", "2026-12-14", "3.6291")
+        found = fx.rate_before(conn, "NBP", "USD", "PLN", date(2026, 12, 18),
+                               client=_client(lambda request: httpx.Response(404)))
+        assert found.rate_date == date(2026, 12, 14)
+
+    def test_a_failed_fetch_for_a_newer_table_is_unavailable(self, conn):
+        """Whether a newer table exists is unknown, so the stored one is not assumed."""
+        _insert(conn, "NBP", "USD", "PLN", "2026-12-14", "3.6291")
+        with pytest.raises(FxRateUnavailable, match="HTTP 503"):
+            fx.rate_before(conn, "NBP", "USD", "PLN", date(2026, 12, 18),
+                           client=_client(lambda request: httpx.Response(503)))
+
 
 class TestStore:
     def test_a_conflicting_refetch_is_logged_and_the_stored_rate_stays(self, conn, caplog):
@@ -459,6 +488,67 @@ class TestRunSync:
         assert out["currencies"] == {} and out["includes"] == []
         assert not (tmp_path / fx.PRICE_FILE_NAME).exists()
         assert fx.INCLUDE_LINE not in ledger.read_text()
+
+    @pytest.mark.parametrize("parent, child", [
+        ("main", "main-2026"),  # the including ledger is discovered first
+        ("books", "a-2026"),    # the included one is
+    ])
+    def test_a_ledger_and_the_ledger_it_includes_load_the_prices_once(
+        self, conn, tmp_path, parent, child,
+    ):
+        from istota.money.core.ledger import run_bean_check
+
+        (tmp_path / f"{child}.beancount").write_text(
+            'option "operating_currency" "USD"\n\n'
+            "2026-01-01 open Assets:Wise\n2026-01-01 open Equity:Opening\n\n"
+            '2026-12-01 * "Opening"\n  Assets:Wise  100.00 EUR\n  Equity:Opening\n'
+        )
+        (tmp_path / f"{parent}.beancount").write_text(
+            f'option "operating_currency" "USD"\ninclude "{child}.beancount"\n\n'
+            '2026-12-02 * "Top-up"\n  Assets:Wise  50.00 EUR\n  Equity:Opening\n'
+        )
+        _insert(conn, "NBP", "USD", "PLN", "2026-12-18", "3.6120", "246/A/NBP/2026")
+        _insert(conn, "NBP", "EUR", "PLN", "2026-12-18", "4.2200", "246/A/NBP/2026")
+        ledgers = [{"name": name, "path": tmp_path / f"{name}.beancount"}
+                   for name in sorted((parent, child))]
+
+        out = fx.run_sync(conn, ledgers=ledgers, fx_sources=("NBP",), import_accounts=[],
+                          today=date(2026, 12, 18), client=_client(_no_network))
+
+        assert not any(entry.get("errors") for entry in out["includes"]), out["includes"]
+        for name in (parent, child):
+            ok, errors = run_bean_check(tmp_path / f"{name}.beancount")
+            assert ok, errors
+        again = fx.run_sync(conn, ledgers=ledgers, fx_sources=("NBP",), import_accounts=[],
+                            today=date(2026, 12, 18), client=_client(_no_network))
+        assert not any(entry.get("errors") for entry in again["includes"]), again["includes"]
+
+    def test_a_ledger_included_by_one_that_loads_the_prices_is_left_alone(self, conn, tmp_path):
+        """A new year file included by a ledger that already has the include."""
+        from istota.money.core.ledger import run_bean_check
+
+        child = tmp_path / "main-2027.beancount"
+        child.write_text(
+            'option "operating_currency" "USD"\n\n'
+            "2026-01-01 open Assets:Wise\n2026-01-01 open Equity:Opening\n\n"
+            '2026-12-01 * "Opening"\n  Assets:Wise  100.00 EUR\n  Equity:Opening\n'
+        )
+        parent = tmp_path / "main.beancount"
+        parent.write_text(
+            f'option "operating_currency" "USD"\n{fx.INCLUDE_LINE}\n'
+            'include "main-2027.beancount"\n'
+        )
+        _insert(conn, "NBP", "USD", "PLN", "2026-12-18", "3.6120", "246/A/NBP/2026")
+        _insert(conn, "NBP", "EUR", "PLN", "2026-12-18", "4.2200", "246/A/NBP/2026")
+        ledgers = [{"name": "main", "path": parent}, {"name": "main-2027", "path": child}]
+
+        out = fx.run_sync(conn, ledgers=ledgers, fx_sources=("NBP",), import_accounts=[],
+                          today=date(2026, 12, 18), client=_client(_no_network))
+
+        assert not any(entry.get("errors") for entry in out["includes"]), out["includes"]
+        assert fx.INCLUDE_LINE not in child.read_text()
+        ok, errors = run_bean_check(parent)
+        assert ok, errors
 
     def test_an_import_account_in_pln_makes_its_ledger_need_rates(self, conn, tmp_path):
         ledger = tmp_path / "household.beancount"

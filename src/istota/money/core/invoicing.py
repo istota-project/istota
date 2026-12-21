@@ -968,20 +968,22 @@ def sale_for_entries(
     """The sale an invoice states: the day of its work, or the calendar months it covers.
 
     ``{"date": "2027-07-30", "period": None}`` when every entry is on one
-    day. Otherwise ``{"date": None, "period": [start, end]}``: the month of
-    ``period`` (``YYYY-MM``, the generate run's) when given, else the first
-    day of the first entry's month to the last day of the last entry's. The
-    end is capped at the issue date, so July's invoice issued on 15 July
-    covers 1 to 15 July, but not when work is dated after the issue, which
-    the snapshot then refuses as an advance invoice.
+    day. Otherwise ``{"date": None, "period": [start, end]}``: with
+    ``period`` (``YYYY-MM``, the generate run's), from the first day of the
+    earlier of that month and the first entry's month to the end of that
+    month; else the first day of the first entry's month to the last day of
+    the last entry's. The end is capped at the issue date, so July's invoice
+    issued on 15 July covers 1 to 15 July, but not when work is dated after
+    the issue, which the snapshot then refuses as an advance invoice.
     """
     days = sorted(entry.date for entry in entries)
     if days[0] == days[-1]:
         return {"date": days[0].isoformat(), "period": None}
     if period:
         year, month = (int(part) for part in period.split("-"))
-        start = date(year, month, 1)
-        end = _month_end(start)
+        end = _month_end(date(year, month, 1))
+        # A run bills every unbilled entry up to the period's end, earlier months too.
+        start = min(date(year, month, 1), days[0].replace(day=1))
     else:
         start = days[0].replace(day=1)
         end = _month_end(days[-1])

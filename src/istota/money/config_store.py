@@ -1348,7 +1348,11 @@ def _check_number_pattern_in_store(
 
     ``others`` maps every other entity's key to its pattern. Only a changed
     pattern is held to the issued numbers, so re-saving the pattern they came
-    from passes (spec section 6, "Switching patterns").
+    from passes (spec section 6, "Switching patterns"). Numbers in this
+    entity's own series are not held against it: its series continues past
+    them and ``allocate_number`` passes over a number already taken, so a
+    pattern changed and changed back is accepted. Other entities' numbers,
+    legacy numbers and its own numbers outside a series still refuse.
     """
     if not pattern:
         return
@@ -1360,7 +1364,13 @@ def _check_number_pattern_in_store(
             )
     if pattern == previous or not _has_table(conn, "invoices"):
         return
-    for (number,) in conn.execute("SELECT number FROM invoices ORDER BY number"):
+    rows = conn.execute(
+        "SELECT number FROM invoices "
+        "WHERE series_key != ? AND substr(series_key, 1, ?) != ? "
+        "ORDER BY number",
+        (key, len(key) + 1, f"{key}:"),
+    )
+    for (number,) in rows:
         if number_series.could_render(pattern, number):
             raise ValueError(
                 f"invalid number_pattern: {pattern!r} — it could give {number}, which is "

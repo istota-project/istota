@@ -337,21 +337,26 @@ def rate_before(
 ) -> FxRate | None:
     """The latest rate dated before ``day``: the last working day before it.
 
-    Answered from the store when it holds one in the ``BACKFILL_DAYS`` before
-    ``day``. Otherwise, with ``fetch``, that window is fetched and stored
-    first, and a window still empty raises `FxRateUnavailable`. With
-    ``fetch=False`` it reads the store alone and may answer an older rate or
-    None.
+    With ``fetch``, a stored rate in the ``BACKFILL_DAYS`` before ``day`` is
+    answered only when no newer table can exist: it is dated the day before,
+    or no weekday lies between it and ``day``. Otherwise the days after it
+    (or the whole window, with none stored) are fetched and stored first. A
+    source with nothing newer (a 404 or an empty answer) leaves the stored
+    rate; a failed fetch, or a window still empty, raises `FxRateUnavailable`.
+    With ``fetch=False`` it reads the store alone and may answer an older
+    rate or None.
     """
     stored = _lookup(conn, source, base, quote, day, "<")
     floor = day - timedelta(days=BACKFILL_DAYS)
-    if stored is not None and stored.rate_date >= floor:
-        return stored
+    recent = stored is not None and stored.rate_date >= floor
     if not fetch:
         return stored
+    if recent and not _weekday_between(stored.rate_date, day):
+        return stored
+    start = stored.rate_date + timedelta(days=1) if recent else floor
     foreign = base if source == "NBP" else quote
     try:
-        rates = fetch_rates(source, [foreign], floor, day - timedelta(days=1), client=client)
+        rates = fetch_rates(source, [foreign], start, day - timedelta(days=1), client=client)
     except (FxFetchError, ValueError) as exc:
         raise FxRateUnavailable(source, foreign, day, detail=str(exc)) from exc
     store_rates(conn, rates)
@@ -359,6 +364,16 @@ def rate_before(
     if stored is None or stored.rate_date < floor:
         raise FxRateUnavailable(source, foreign, day)
     return stored
+
+
+def _weekday_between(after: date, before: date) -> bool:
+    """Whether a Monday to Friday lies strictly between the two days."""
+    current = after + timedelta(days=1)
+    while current < before:
+        if current.weekday() < 5:
+            return True
+        current += timedelta(days=1)
+    return False
 
 
 def stored_rates(conn, *, source: str | None = None) -> list[FxRate]:
@@ -602,18 +617,31 @@ def has_include(ledger_path: Path) -> bool:
     return data is not None and bool(_INCLUDE_RE.search(data.decode("utf-8", errors="replace")))
 
 
-def add_include(ledger_path: Path) -> dict:
+def include_tree(ledger_path: Path) -> frozenset[Path]:
+    """Every file the ledger loads, itself included, resolved."""
+    from .bean_guard import load_ledger
+
+    _entries, _errors, options = load_ledger(ledger_path)
+    files = {Path(name).resolve() for name in options.get("include", [])}
+    files.add(Path(ledger_path).resolve())
+    return frozenset(files)
+
+
+def add_include(ledger_path: Path, *, includers=()) -> dict:
     """``include "fx-prices.beancount"`` appended to the ledger once.
 
     Under the ledger's lock, and checked: the include stays only when it adds
-    no ``bean-check`` error the ledger did not have, so a ledger already
-    failing a balance assertion still gets its prices. Returns ``added`` and,
-    when refused, ``errors``.
+    no ``bean-check`` error the ledger did not have, nor one to any of
+    ``includers`` (the ledgers whose include tree holds this one, which load
+    the price file through it), so a ledger already failing a balance
+    assertion still gets its prices. Returns ``added`` and, when refused,
+    ``errors``.
     """
     from .edit import _ledger_lock, restore_snapshots
     from .ledger import run_bean_check
     from .transactions import _append_entries_unlocked, _read_ledger_bytes
 
+    checked = [Path(ledger_path), *(Path(p) for p in includers)]
     with _ledger_lock(ledger_path):
         original = _read_ledger_bytes(ledger_path)
         if original is None:
@@ -623,15 +651,17 @@ def add_include(ledger_path: Path) -> dict:
         prices = _read_ledger_bytes(Path(ledger_path).parent / PRICE_FILE_NAME)
         if not _price_keys(prices.decode("utf-8") if prices is not None else ""):
             return {"added": False, "errors": ["the price file holds no price yet"]}
-        _ok, before = run_bean_check(ledger_path)
+        before = {path: set(run_bean_check(path)[1]) for path in checked}
         snapshots = {Path(ledger_path): original}
+        new_errors: list[str] = []
         try:
             _append_entries_unlocked(ledger_path, [INCLUDE_LINE])
-            _ok, after = run_bean_check(ledger_path)
+            for path in checked:
+                _ok, after = run_bean_check(path)
+                new_errors.extend(line for line in after if line not in before[path])
         except BaseException:
             restore_snapshots(snapshots)
             raise
-        new_errors = [line for line in after if line not in set(before)]
         if new_errors:
             restore_snapshots(snapshots)
             return {"added": False, "errors": new_errors[:5]}
@@ -716,13 +746,50 @@ def run_sync(
         out["price_files"].append({"folder": folder.name, **outcome})
         if outcome["prices"]:
             written_folders.add(folder)
-    for key, path in sorted(wanting.items()):
-        if path.parent not in written_folders or has_include(path):
+    pending = {
+        key: path for key, path in wanting.items()
+        if path.parent in written_folders and not has_include(path)
+    }
+    if pending:
+        _add_includes(pending, by_name, out["includes"])
+    return out
+
+
+def _add_includes(pending: dict[str, Path], by_name: dict[str, dict], report: list) -> None:
+    """The include for each pending ledger, once per include tree.
+
+    A ledger whose tree, or the tree of a ledger including it, already loads
+    the price file is left alone: beancount refuses a file parsed twice, with
+    an error on the including ledger for every reader.
+    """
+    trees: dict[str, frozenset[Path]] = {}
+    for key, entry in by_name.items():
+        path = Path(entry["path"])
+        if not path.is_file():
             continue
         try:
-            outcome = add_include(path)
+            trees[key] = include_tree(path)
+        except Exception:  # noqa: BLE001 - an unreadable ledger is its own tree
+            trees[key] = frozenset({path.resolve()})
+
+    def includers(key: str) -> list[str]:
+        own = Path(by_name[key]["path"]).resolve()
+        return [other for other, tree in trees.items() if other != key and own in tree]
+
+    # An included ledger goes first, so the ledger including it then loads the
+    # prices through it and both have them.
+    for key in sorted(pending, key=lambda key: (-len(includers(key)), key)):
+        path = pending[key]
+        prices = (path.parent / PRICE_FILE_NAME).resolve()
+        above = includers(key)
+        if any(prices in trees.get(k, ()) for k in [key, *above]):
+            continue
+        try:
+            outcome = add_include(path, includers=[by_name[k]["path"] for k in above])
         except Exception as exc:  # noqa: BLE001 - retried next run
             logger.warning("fx include not added to %s", path.name, exc_info=True)
             outcome = {"added": False, "errors": [f"{type(exc).__name__}: {exc}"]}
-        out["includes"].append({"ledger": by_name[key]["name"], **outcome})
-    return out
+        report.append({"ledger": by_name[key]["name"], **outcome})
+        if outcome.get("added"):
+            for k in [key, *above]:
+                trees[k] = trees[k] | {prices}
