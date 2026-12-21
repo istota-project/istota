@@ -127,19 +127,25 @@ assert entry.read_text() == '/src/src\n', entry"
 
 # The console scripts `[project.scripts]` names, as the shims an install would
 # write, because tests resolve `istota-skill` beside `sys.executable` and a
-# native task's Bash calls it by name (ISSUE-827). Each shim reads its target
-# from pyproject.toml at run time, through the same bind; the list of names is
-# fixed here and held to `[project.scripts]` by tests/test_linux_runner.py.
-RUN for name in istota istota-scheduler istota-skill; do \
-        printf '%s\n' '#!/venv/bin/python' \
-            'import sys, tomllib' \
-            "name = '${name}'" \
-            "target = tomllib.load(open('/src/pyproject.toml', 'rb'))['project']['scripts'][name]" \
-            "module, _, func = target.partition(':')" \
-            'sys.exit(getattr(__import__(module, fromlist=[func]), func)())' \
+# native task's Bash calls it by name (ISSUE-827). Names and targets are read
+# here, from the pyproject.toml copied above, so this layer is rebuilt when they
+# change. Never at run time: a task's sandbox binds `/src/src` and `/venv` and
+# not the checkout root, so a shim reading `/src/pyproject.toml` failed in every
+# task (#1342; tests/test_confined_command.py's `linux` test runs one there).
+RUN /venv/bin/python -c "\
+import tomllib; \
+scripts = tomllib.load(open('pyproject.toml', 'rb'))['project']['scripts']; \
+assert scripts; \
+print('\n'.join(name + ' ' + target for name, target in scripts.items()))" \
+        > /tmp/console-scripts \
+    && while read -r name target; do \
+        printf '%s\n' '#!/venv/bin/python' 'import sys' \
+            "from ${target%%:*} import ${target#*:}" \
+            "sys.exit(${target#*:}())" \
             > "/venv/bin/${name}"; \
         chmod 0755 "/venv/bin/${name}"; \
-    done
+    done < /tmp/console-scripts \
+    && rm /tmp/console-scripts
 
 # ruff is in [dependency-groups] dev as of ISSUE-301 and so already arrives in
 # /venv above. Keeping the tool install anyway is deliberate: /root/.local/bin

@@ -462,6 +462,18 @@ class TestTheNamespace:
         assert success, result
         assert result == "gone"
 
+    def test_a_command_job_runs_istota_skill_by_name(self, db_path, tmp_path):
+        """The name a job or a task's Bash calls, resolved inside the namespace.
+        The test image's shims once read `/src/pyproject.toml` at run time,
+        which no sandbox binds (#1342)."""
+        config = self._sandboxed(db_path, tmp_path)
+        success, result = _execute_command_task(
+            _task('istota-skill kv namespaces 2>&1; echo "exit=$?"'), config,
+        )
+        assert success, result
+        assert result.endswith("exit=0"), result
+        assert '"status": "ok"' in result, result
+
     def test_a_command_job_reaches_its_own_home(self, db_path, tmp_path):
         config = self._sandboxed(db_path, tmp_path)
         home = config.workspace_path / "Users" / "alice"
