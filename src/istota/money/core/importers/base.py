@@ -76,3 +76,6 @@ class NormalizedTransaction:
     # account's mapping there, else the route's default contra. Set by the
     # store's classify paths for a `ledger_account` rule condition; '' elsewhere.
     ledger_account: str = ""
+    # The ISO 4217 code the source states the amount in. Both legs of the
+    # entry post in it; nothing converts at booking.
+    currency: str = "USD"

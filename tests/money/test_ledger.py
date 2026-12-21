@@ -15,6 +15,7 @@ from istota.money.core.ledger import (
     account_rows_for_year,
     ensure_accounts_open,
     list_open_accounts,
+    open_account_currencies,
     query,
     report,
     lots,
@@ -159,6 +160,24 @@ class TestListOpenAccounts:
         ledger = tmp_path / "main.beancount"
         ledger.write_text("")
         assert list_open_accounts(ledger) == []
+
+
+class TestOpenAccountCurrencies:
+    def test_each_open_with_its_currencies_and_unconstrained_as_empty(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2020-01-01 open Assets:Bank:Zloty PLN\n'
+            '2020-01-01 open Assets:Bank:Multi EUR,USD\n'
+            '2020-01-01 open Expenses:Food\n'
+        )
+        assert open_account_currencies(ledger) == {
+            "Assets:Bank:Zloty": frozenset({"PLN"}),
+            "Assets:Bank:Multi": frozenset({"EUR", "USD"}),
+            "Expenses:Food": frozenset(),
+        }
+
+    def test_an_unreadable_ledger_constrains_nothing(self, tmp_path):
+        assert open_account_currencies(tmp_path / "missing.beancount") == {}
 
 
 class TestEnsureAccountsOpen:

@@ -166,6 +166,24 @@ class TestFingerprint:
         b = intake.fingerprint(txn(account_name="A", description="B|C"), SOURCE)
         assert a != b
 
+    def test_a_usd_fingerprint_is_what_it_was_before_currencies(self):
+        # Computed before the column existed: a stored USD row must keep matching.
+        before = "7bdbf1fdeacf31b7fe4805788530ce0d8d95aa3bf24741e3fc86617d9b4c1a9c"
+        assert intake.fingerprint(txn(), SOURCE) == before
+        assert intake.fingerprint(txn(currency="USD"), SOURCE) == before
+
+    def test_another_currency_is_part_of_it(self):
+        pln = intake.fingerprint(txn(currency="PLN"), SOURCE)
+        assert pln != intake.fingerprint(txn(), SOURCE)
+        assert pln != intake.fingerprint(txn(currency="EUR"), SOURCE)
+
+    def test_a_staged_row_keeps_its_currency_and_an_older_one_reads_usd(self):
+        staged = intake._txn_to_json(txn(currency="PLN"))
+        assert intake._txn_from_json(staged).currency == "PLN"
+        older = json.loads(staged)
+        del older["currency"]
+        assert intake._txn_from_json(json.dumps(older)).currency == "USD"
+
     def test_occurrences_are_numbered_in_file_order(self):
         assert intake.number_occurrences(["a", "b", "a", "a", "c", "b"]) == [1, 1, 2, 3, 1, 2]
 
@@ -1173,9 +1191,11 @@ class TestCommitBooks:
         map_account(db_path, EVERYDAY)
         studio = ledger_path(db_path, "studio")
         ledger_files(db_path)
-        # The business contra only takes euros, so the dollar entry fails the check.
+        # A balance assertion the entry breaks makes it fail the check. (An
+        # `open` excluding its currency would hold it instead: TestCurrency.)
         studio.write_text(
-            LEDGER_TEXT.format(name="studio") + f"2000-01-01 open {BUSINESS_CONTRA} EUR\n"
+            LEDGER_TEXT.format(name="studio") + f"2000-01-01 open {BUSINESS_CONTRA}\n"
+            f"2026-12-31 balance {BUSINESS_CONTRA} 0.00 USD\n"
         )
         before = studio.read_bytes()
         result = import_rows(db_path, tmp_path, [software()])
@@ -4475,3 +4495,140 @@ class TestSplitRules:
         assert postings_of(monarch_entry(db_path, "studio", txn_id))[0] == (
             PHONE_STUDIO, Decimal("40.00"),
         )
+
+
+# -----------------------------------------------------------------------------
+# Currency: a row books in its own currency, and an `open` that excludes it
+# holds the row rather than breaking the ledger.
+# -----------------------------------------------------------------------------
+
+
+def in_currency(rows, currency):
+    from dataclasses import replace
+
+    return [replace(r, currency=currency) for r in rows]
+
+
+def constrain_household(db_path, currencies):
+    """Open the household contra for `currencies` only, as a user's ledger may."""
+    ledger_files(db_path)
+    path = ledger_path(db_path, "household")
+    text = path.read_text()
+    kept = "".join(
+        line for line in text.splitlines(keepends=True)
+        if not line.startswith(f"2000-01-01 open {HOUSEHOLD_CONTRA}")
+    )
+    path.write_text(kept + f"2000-01-01 open {HOUSEHOLD_CONTRA} {currencies}\n")
+
+
+class TestCurrency:
+    def test_a_pln_row_is_stored_and_books_in_pln_on_both_legs(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, in_currency(monarch_rows(monarch_payload("m-1", amount=-100.0)), "PLN"))
+
+        assert result.booking.appended == 1
+        (stored_row,) = stored(db_path)
+        assert stored_row["currency"] == "PLN"
+        entry = monarch_entry(db_path, "household", stored_row["id"])
+        assert {(p.account, str(p.units)) for p in entry.postings if p.account == HOUSEHOLD_CONTRA} == {
+            (HOUSEHOLD_CONTRA, "-100.00 PLN"),
+        }
+        assert {p.units.currency for p in entry.postings} == {"PLN"}
+        check_clean(db_path, "household")
+
+    def test_a_usd_row_stores_usd(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        assert stored(db_path)[0]["currency"] == "USD"
+
+    def test_the_same_row_in_two_currencies_imports_twice(self, db_path):
+        map_monarch(db_path)
+        (usd,) = monarch_rows(monarch_payload("m-1"))
+        (pln,) = in_currency(monarch_rows(monarch_payload("m-2")), "PLN")
+
+        result = ingest(db_path, [usd, pln])
+
+        assert result.inserted == 2
+        first, second = stored(db_path)
+        assert first["fingerprint"] != second["fingerprint"]
+        assert (first["occurrence"], second["occurrence"]) == (1, 1)
+        assert [first["currency"], second["currency"]] == ["USD", "PLN"]
+
+    def test_an_open_that_excludes_the_currency_holds_the_row(self, db_path):
+        map_monarch(db_path)
+        constrain_household(db_path, "USD")
+        before = ledger_bytes(db_path)
+
+        result = ingest(db_path, in_currency(monarch_rows(monarch_payload("m-1")), "PLN"))
+
+        txn_id = stored(db_path)[0]["id"]
+        assert result.booking.appended == 0
+        assert result.booking.held == 1
+        booking = bookings(db_path, txn_id)["household"]
+        assert (booking["state"], booking["reason"]) == ("held", "currency_not_allowed")
+        assert "held" in flags(db_path, txn_id)
+        assert detail(db_path, txn_id)["currency_not_allowed"] == {
+            "household": {"account": HOUSEHOLD_CONTRA, "currency": "PLN", "allowed": ["USD"]},
+        }
+        assert ledger_bytes(db_path) == before
+        check_clean(db_path, "household")
+
+    def test_book_into_does_not_release_it(self, db_path):
+        map_monarch(db_path)
+        constrain_household(db_path, "USD")
+        ingest(db_path, in_currency(monarch_rows(monarch_payload("m-1")), "PLN"))
+        txn_id = stored(db_path)[0]["id"]
+
+        release(db_path, intake.book_into, [txn_id], ledger="household")
+
+        assert bookings(db_path, txn_id)["household"]["reason"] == "currency_not_allowed"
+        assert imported_entries(db_path, "household") == {}
+
+    def test_widening_the_open_books_it_on_the_next_pass(self, db_path):
+        map_monarch(db_path)
+        constrain_household(db_path, "USD")
+        ingest(db_path, in_currency(monarch_rows(monarch_payload("m-1")), "PLN"))
+        txn_id = stored(db_path)[0]["id"]
+
+        constrain_household(db_path, "USD,PLN")
+        result = sync(db_path, txn_id)
+
+        assert result.appended == 1
+        assert bookings(db_path, txn_id)["household"]["state"] == "booked"
+        assert "held" not in flags(db_path, txn_id)
+        assert "currency_not_allowed" not in detail(db_path, txn_id)
+        assert {p.units.currency for p in monarch_entry(db_path, "household", txn_id).postings} == {"PLN"}
+        check_clean(db_path, "household")
+
+    def test_a_usd_row_into_a_usd_open_books_as_before(self, db_path):
+        map_monarch(db_path)
+        constrain_household(db_path, "USD")
+        result = ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        assert result.booking.appended == 1
+        assert "currency_not_allowed" not in detail(db_path, stored(db_path)[0]["id"])
+
+    def test_another_ledger_the_row_routes_to_is_unaffected(self, db_path):
+        two_routes(db_path)
+        map_monarch(db_path)
+        studio_tag_rule(db_path)
+        constrain_household(db_path, "USD")
+
+        ingest(db_path, in_currency(monarch_rows(studio_payload("m-1", "2026-12-02")), "PLN"))
+
+        txn_id = stored(db_path)[0]["id"]
+        states = {name: (b["state"], b["reason"]) for name, b in bookings(db_path, txn_id).items()}
+        assert states["household"] == ("held", "currency_not_allowed")
+        assert states["studio"] == ("booked", "")
+        assert set(detail(db_path, txn_id)["currency_not_allowed"]) == {"household"}
+
+    def test_the_import_preview_says_where_it_would_be_held(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        constrain_household(db_path, "EUR")
+        batch = stage(db_path, export(tmp_path, [coffee()]))
+
+        (preview_row,) = preview(db_path, batch.batch_id).rows
+
+        assert preview_row["ledgers"] == [{
+            "ledger": "household", "held": True, "state": "held",
+            "reason": "currency_not_allowed",
+        }]

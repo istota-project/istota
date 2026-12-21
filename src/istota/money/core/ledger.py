@@ -148,6 +148,25 @@ def list_open_accounts(
     })
 
 
+def open_account_currencies(ledger_path: Path) -> dict[str, frozenset[str]]:
+    """Each opened account with the currencies its ``open`` allows.
+
+    An empty frozenset means the ``open`` names none, so any currency posts.
+    An account the ledger does not open is absent. A ledger that cannot be
+    read constrains nothing here; the checked write that follows refuses it.
+    """
+    from beancount.core.data import Open
+
+    from .bean_guard import load_ledger
+
+    entries, _errors, _options = load_ledger(ledger_path)
+    return {
+        entry.account: frozenset(entry.currencies or ())
+        for entry in entries
+        if isinstance(entry, Open)
+    }
+
+
 # The date the shipped template opens its accounts at (data/main.beancount.tmpl).
 OPEN_DATE = "2000-01-01"
 OPENED_BY_KEY = "opened-by"
