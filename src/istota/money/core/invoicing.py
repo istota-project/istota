@@ -326,6 +326,21 @@ def invoice_currency(stored: str, entity: CompanyConfig, config: InvoicingConfig
     return stored or resolve_currency(entity, config)
 
 
+def record_currency(record, config: InvoicingConfig | None, entries=()) -> str:
+    """:func:`invoice_currency` for a stored :class:`InvoiceRecord`.
+
+    ``entries`` are its work entries, read only for a legacy row with neither a
+    currency nor an entity stored. A row whose entity is no longer configured
+    falls back to the default currency.
+    """
+    if record.currency or config is None:
+        return record.currency
+    entity = resolve_invoice_entity(config, record.entity, list(entries))
+    if entity is None:
+        return config.currency
+    return invoice_currency(record.currency, entity, config)
+
+
 # =============================================================================
 # Line items and grouping
 # =============================================================================
@@ -804,42 +819,44 @@ def _generate_invoices(
 
         # Every invoice of a client is checked before any is issued, so a
         # refusal skips the client whole and the other clients still issue.
-        snapshots: list[dict] = [{} for _ in groups]
-        if dry_run:
-            estimates = [
-                exempt_estimate(
+        # A preview runs the same check on stored rates and writes nothing.
+        # The exemption limit counts what the run issues before an invoice
+        # and has not stored yet: this client's earlier invoices, and in a
+        # preview the earlier clients' too.
+        pending: dict[int, Decimal] = {
+            tax_year: amount for (key, tax_year), amount in exempt_running.items()
+            if key == entity_key
+        }
+        snapshots: list[dict] = []
+        exempt_after: list[Decimal] = []
+        try:
+            for _, billable_entries in groups:
+                snapshot = tax_snapshot_for(
                     config, entity, client_config, billable_entries, invoice_date,
                     currency=currency, data_dir=data_dir,
-                    period=None if entry_uids else period,
+                    period=None if entry_uids else period, exempt_pending=pending,
+                    fetch=not dry_run,
                 )
-                for _, billable_entries in groups
-            ]
-        else:
-            try:
-                # This client's earlier invoices are not stored yet when the
-                # next one is checked against the exemption limit.
-                pending: dict[int, Decimal] = {}
-                snapshots = []
-                for _, billable_entries in groups:
-                    snapshot = tax_snapshot_for(
-                        config, entity, client_config, billable_entries, invoice_date,
-                        currency=currency, data_dir=data_dir,
-                        period=None if entry_uids else period, exempt_pending=pending,
+                snapshots.append(snapshot)
+                tax_year = vat.snapshot_tax_year(snapshot) if snapshot else 0
+                if snapshot:
+                    pending[tax_year] = (
+                        pending.get(tax_year, Decimal("0")) + vat.exempt_net_pln(snapshot)
                     )
-                    snapshots.append(snapshot)
-                    if snapshot:
-                        year = vat.snapshot_tax_year(snapshot)
-                        pending[year] = pending.get(year, Decimal("0")) + vat.exempt_net_pln(snapshot)
-            except vat.InvoiceTaxError as exc:
-                logger.info(
-                    "invoice_tax_refused client=%s entity=%s code=%s",
-                    client_key, entity_key, exc.code,
-                )
-                refused.append({
-                    "client_key": client_key, "client": client_config.name,
-                    "error": exc.code, "detail": exc.message,
-                })
-                continue
+                exempt_after.append(pending.get(tax_year, Decimal("0")))
+        except vat.InvoiceTaxError as exc:
+            logger.info(
+                "invoice_tax_refused client=%s entity=%s code=%s dry_run=%s",
+                client_key, entity_key, exc.code, dry_run,
+            )
+            refused.append({
+                "client_key": client_key, "client": client_config.name,
+                "error": exc.code, "detail": exc.message,
+            })
+            continue
+        if dry_run:
+            for tax_year, amount in pending.items():
+                exempt_running[(entity_key, tax_year)] = amount
 
         logo_path = _resolve_logo(accounting_path, entity.logo, user_root) if groups else None
 
@@ -873,6 +890,7 @@ def _generate_invoices(
                 "group": group_name,
                 "items": len(invoice.items),
                 "total": issued_total,
+                "currency": currency,
                 "terms": invoice.due_date.isoformat() if invoice.due_date else str(invoice.client.terms),
                 "entry_uids": [e.uid for e in billable_entries],
                 "entry_descriptions": [e.description for e in billable_entries],
@@ -929,22 +947,11 @@ def _generate_invoices(
                         issued=results,
                     ) from exc
 
-            if dry_run:
-                vat_due = vat_estimate(config, entity, client_config, billable_entries)
-                if vat_due:
-                    summary["total"] = float(Decimal(str(issued_total)) + vat_due)
-            if dry_run and estimates[index] is not None:
-                year, amount = estimates[index]
-                running_key = (entity_key, year)
-                if amount is not None:
-                    exempt_running[running_key] = exempt_running.get(running_key, Decimal("0")) + amount
-                summary["exempt_limit"] = _exempt_limit_view(
-                    entity, year, data_dir, pending=exempt_running.get(running_key, Decimal("0")),
-                    unpriced=amount is None,
-                )
-            elif snapshot and vat.exempt_net_pln(snapshot):
+            if snapshot and vat.exempt_net_pln(snapshot):
+                # An issued invoice is stored by now; a previewed one is pending.
                 summary["exempt_limit"] = _exempt_limit_view(
                     entity, vat.snapshot_tax_year(snapshot), data_dir,
+                    pending=exempt_after[index] if dry_run else Decimal("0"),
                 )
 
             results.append(summary)
@@ -1009,6 +1016,7 @@ def tax_snapshot_for(
     line_overrides: dict[str, dict] | None = None,
     period: str | None = None,
     exempt_pending: dict[int, Decimal] | None = None,
+    fetch: bool = True,
 ) -> dict:
     """The tax snapshot for an invoice about to be issued, ``{}`` with no jurisdiction.
 
@@ -1018,7 +1026,8 @@ def tax_snapshot_for(
 
     Opens the store only for an entity with one, for the NBP rate, which
     :func:`istota.money.core.fx.rate_before` fetches and stores when the store
-    has none recent enough. Raises :class:`istota.money.core.vat.InvoiceTaxError`.
+    has none recent enough, unless ``fetch`` is False (the preview). Raises
+    :class:`istota.money.core.vat.InvoiceTaxError`.
     """
     if entity.jurisdiction != "PL":
         return {}
@@ -1030,99 +1039,12 @@ def tax_snapshot_for(
             config, entity, client, entries, issue_date,
             sale_for_entries(entries, issue_date, period=period),
             currency=currency, conn=conn, line_overrides=line_overrides,
-            exempt_pending=exempt_pending,
+            exempt_pending=exempt_pending, fetch=fetch,
         )
-
-
-def vat_estimate(
-    config: InvoicingConfig,
-    entity: CompanyConfig,
-    client: ClientConfig,
-    entries: list[WorkEntry],
-) -> Decimal:
-    """The VAT a previewed invoice would charge, so the dry run shows the gross.
-
-    The snapshot's rule over the lines as they bill, with no rate fetched,
-    since the VAT is in the invoice's currency. Zero for an entity without a
-    jurisdiction or not registered for VAT, and for an invoice the snapshot
-    would refuse.
-    """
-    if entity.jurisdiction != "PL" or entity.vat_status != "registered":
-        return Decimal("0")
-    lines: list[tuple[str, Decimal]] = []
-    for entry in entries:
-        if entry.service == "_manual":
-            service = None
-            amount = manual_line_item(entry).amount
-        else:
-            service = config.services.get(entry.service)
-            if service is None:
-                continue
-            amount = entry_line_item(entry, service).amount
-        try:
-            treatment = vat.determine_treatment(entity, client, service)
-        except vat.InvoiceTaxError:
-            return Decimal("0")
-        net = Decimal(str(round(amount, 6))).quantize(Decimal("0.01"), ROUND_HALF_UP)
-        lines.append((treatment.rate_code, net))
-    return vat.charged_vat(lines)
-
-
-def exempt_estimate(
-    config: InvoicingConfig,
-    entity: CompanyConfig,
-    client: ClientConfig,
-    entries: list[WorkEntry],
-    issue_date: date,
-    *,
-    currency: str,
-    data_dir: Path,
-    period: str | None = None,
-) -> tuple[int, Decimal | None] | None:
-    """What a previewed invoice adds to an exempt entity's limit: ``(tax year, PLN)``.
-
-    For the dry run, which builds no snapshot and fetches nothing: the ``zw``
-    lines' net at the stored NBP rate the snapshot would take. The amount is
-    None when no rate is stored yet, and the answer None for an invoice with
-    no ``zw`` line, one the snapshot would refuse on other grounds, and any
-    entity that is not an exempt ``PL`` one.
-    """
-    if entity.jurisdiction != "PL" or entity.vat_status != "exempt_subjective":
-        return None
-    net = Decimal("0")
-    for entry in entries:
-        service = config.services.get(entry.service)
-        if service is None:
-            continue
-        try:
-            treatment = vat.determine_treatment(entity, client, service)
-        except vat.InvoiceTaxError:
-            return None
-        if treatment.rate_code == "zw":
-            net += Decimal(str(entry_line_item(entry, service).amount))
-    if not net:
-        return None
-    sale = sale_for_entries(entries, issue_date, period=period)
-    sale_end = date.fromisoformat(sale["date"] or sale["period"][1])
-    net = net.quantize(Decimal("0.01"), ROUND_HALF_UP)
-    if currency == "PLN":
-        return sale_end.year, net
-    from istota.money import db
-    from istota.money.core import fx
-    from istota.money.work import ensure_store
-
-    with db.get_db(ensure_store(data_dir)) as conn:
-        rate = fx.rate_before(
-            conn, "NBP", currency, "PLN", min(issue_date, sale_end), fetch=False,
-        )
-    if rate is None:
-        return sale_end.year, None
-    return sale_end.year, (net * rate.rate).quantize(Decimal("0.01"), ROUND_HALF_UP)
 
 
 def _exempt_limit_view(
-    entity: CompanyConfig, year: int, data_dir: Path, *,
-    pending: Decimal = Decimal("0"), unpriced: bool = False,
+    entity: CompanyConfig, year: int, data_dir: Path, *, pending: Decimal = Decimal("0"),
 ) -> dict | None:
     from istota.money import db
     from istota.money.work import ensure_store
@@ -1131,10 +1053,7 @@ def _exempt_limit_view(
         status = vat.exempt_limit_status(conn, entity, year, pending=pending)
     if status is None:
         return None
-    view = status.as_dict()
-    if unpriced:
-        view["unpriced"] = True
-    return view
+    return status.as_dict()
 
 
 class InvoicesRefused(vat.InvoiceTaxError):
@@ -1547,6 +1466,35 @@ def _dotted_date(value: str) -> str:
     return date.fromisoformat(value).strftime("%d.%m.%Y")
 
 
+_CSS_STRING_SAFE = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,:;/_-()"
+)
+
+
+def _css_string(text: str) -> str:
+    """``text`` as a quoted CSS string, every other character a six-digit escape.
+
+    It goes inside ``<style>``, where HTML escaping does not apply, so a quote,
+    a backslash or ``</style>`` in a name the user typed must not survive as itself.
+    """
+    # CSS swallows one space after a hex escape, so each escape carries its own.
+    escaped = "".join(ch if ch in _CSS_STRING_SAFE else f"\\{ord(ch):06x} " for ch in text)
+    return f'"{escaped}"'
+
+
+def _css_page_content(template: str) -> str:
+    """A ``{page}``/``{pages}`` label as a ``content`` value of strings and page counters."""
+    pieces = []
+    for token in re.split(r"(\{pages?\})", template):
+        if token == "{page}":
+            pieces.append("counter(page)")
+        elif token == "{pages}":
+            pieces.append("counter(pages)")
+        elif token:
+            pieces.append(_css_string(token))
+    return " ".join(pieces)
+
+
 def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
     """The layout of an invoice issued by a ``PL`` entity, rendered from its tax snapshot.
 
@@ -1580,6 +1528,15 @@ def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
         due_row = (label["due"], invoice.due_date.strftime("%d.%m.%Y"))
     else:
         due_row = (label["terms"], str(invoice.client.terms))
+
+    def phrases(text: str) -> str:
+        """A ``pl-en`` label as its Polish over its English, neither broken inside."""
+        parts = text.split(" / ")
+        return "<br>".join(
+            f'<span class="phrase">{esc(part)}{" /" if i < len(parts) - 1 else ""}</span>'
+            for i, part in enumerate(parts)
+        )
+
     meta_rows = [
         (label["number"], str(invoice.number)),
         (label["issue_date"], _dotted_date(tax["issue_date"])),
@@ -1587,9 +1544,15 @@ def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
         due_row,
     ]
     meta_html = "".join(
-        f'<div class="meta-row"><span class="meta-label">{esc(name)}:</span> {esc(value)}</div>'
+        f'<tr><td class="meta-label">{phrases(name)}</td>'
+        f'<td class="meta-value">{esc(value)}</td></tr>'
         for name, value in meta_rows
     )
+    if invoice.group_name:
+        meta_html += (
+            f'<tr><td class="meta-label">{phrases(label["reference"])}</td>'
+            f'<td class="meta-value meta-wrap">{esc(invoice.group_name)}</td></tr>'
+        )
 
     def party(title: str, data: dict, ids: list[tuple[str, str]]) -> str:
         id_html = "".join(
@@ -1624,7 +1587,7 @@ def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
         headers.append(label["discount"])
     headers += [label["net"], label["rate"]]
     head_html = "".join(
-        (f'<th class="right">{esc(name)}</th>' if i > 1 else f"<th>{esc(name)}</th>")
+        (f'<th class="right">{phrases(name)}</th>' if i > 1 else f"<th>{phrases(name)}</th>")
         for i, name in enumerate(headers)
     )
     rows_html = ""
@@ -1632,7 +1595,10 @@ def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
         detail = (
             f"<br><span class='item-desc'>{esc(line['detail'])}</span>" if line["detail"] else ""
         )
-        cells = [f"<td>{line['n']}</td>", f"<td>{esc(line['description'])}{detail}</td>"]
+        cells = [
+            f"<td>{line['n']}</td>",
+            f'<td class="desc">{esc(line["description"])}{detail}</td>',
+        ]
         if show_pkwiu:
             cells.append(f'<td class="right">{esc(line["pkwiu"])}</td>')
         cells += [
@@ -1668,10 +1634,11 @@ def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
         notes.append(f"{esc(label['exemption'])}: {esc(annotations['exemption'])}")
     rate = tax.get("fx")
     if rate:
-        notes.append(esc(label["fx_rate"].format(
-            ref=rate["ref"], date=_dotted_date(rate["rate_date"]), base=rate["base"],
-            rate=invoice_labels.format_number(rate["rate"], language),
-        )))
+        notes.append(esc(label["fx_rate"]).format(
+            ref=f'<span class="nowrap">{esc(rate["ref"])}</span>',
+            date=_dotted_date(rate["rate_date"]), base=esc(rate["base"]),
+            rate=esc(invoice_labels.format_number(rate["rate"], language)),
+        ))
         vat_pln = [Decimal(g["vat_pln"]) for g in tax["totals"] if g["vat_pln"] is not None]
         if vat_pln:
             notes.append(f"{esc(label['vat_pln'])}: {money(sum(vat_pln), 'PLN')}")
@@ -1693,17 +1660,14 @@ def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
         f"{payment_inner}</div>"
         if payment_inner else ""
     )
-    reference_html = (
-        f'<div class="meta-row"><span class="meta-label">{esc(label["reference"])}:</span> '
-        f"{esc(invoice.group_name)}</div>"
-        if invoice.group_name else ""
-    )
     seller_name = esc(seller["name"])
     heading = (
         f'<img class="company-logo" src="{_embed_logo(logo)}" alt="{seller_name}">'
         if logo is not None else f'<div class="company-name">{seller_name}</div>'
     )
     title = esc(label["invoice"])
+    footer_left = _css_string(f"{label['invoice']} {invoice.number} · {seller['name']}")
+    footer_right = _css_page_content(label["page"])
 
     return f"""<!DOCTYPE html>
 <html lang="{'en' if language == 'en' else 'pl'}">
@@ -1711,38 +1675,55 @@ def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
     <meta charset="utf-8">
     <title>{title} {esc(str(invoice.number))}</title>
     <style>
-        @page {{ size: A4; margin: 18mm; }}
+        @page {{
+            size: A4; margin: 18mm 18mm 20mm;
+            @bottom-left {{ content: {footer_left}; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 7.5pt; color: #7f8c8d; vertical-align: top; padding-top: 5mm; }}
+            @bottom-right {{ content: {footer_right}; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 7.5pt; color: #7f8c8d; vertical-align: top; padding-top: 5mm; white-space: nowrap; }}
+        }}
         body {{ font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 10pt; color: #333; margin: 0; padding: 0; }}
         .header {{ display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 28px; padding-bottom: 16px; border-bottom: 2px solid #2c3e50; }}
-        .company-name {{ font-size: 20pt; font-weight: bold; color: #2c3e50; }}
+        .heading {{ flex: 1 1 auto; padding-right: 16px; }}
+        .company-name {{ font-size: 18pt; font-weight: bold; color: #2c3e50; }}
         .company-logo {{ max-width: 200px; height: auto; }}
-        .invoice-meta {{ text-align: right; }}
-        .invoice-title {{ font-size: 16pt; font-weight: bold; color: #2c3e50; margin-bottom: 8px; }}
-        .meta-row {{ margin: 3px 0; }}
-        .meta-label {{ font-weight: bold; color: #7f8c8d; }}
+        .invoice-meta {{ flex: 0 0 auto; }}
+        .invoice-title {{ font-size: 16pt; font-weight: bold; color: #2c3e50; margin-bottom: 8px; text-align: right; }}
+        table.meta-grid {{ width: auto; margin: 0 0 0 auto; }}
+        table.meta-grid td {{ padding: 2px 0; border-bottom: none; vertical-align: baseline; }}
+        table.meta-grid td.meta-label {{ font-weight: bold; color: #7f8c8d; font-size: 9pt; }}
+        table.meta-grid td.meta-value {{ padding-left: 12px; white-space: nowrap; }}
+        table.meta-grid td.meta-wrap {{ white-space: normal; }}
+        .phrase {{ white-space: nowrap; }}
+        .nowrap {{ white-space: nowrap; }}
         .addresses {{ display: flex; justify-content: space-between; margin-bottom: 24px; }}
         .address-block {{ width: 47%; }}
         .section-label {{ font-weight: bold; color: #7f8c8d; text-transform: uppercase; font-size: 8pt; letter-spacing: 0.5px; margin-bottom: 6px; }}
         table {{ width: 100%; border-collapse: collapse; margin-bottom: 20px; }}
-        th {{ background: #2c3e50; color: white; padding: 6px 8px; text-align: left; font-size: 8pt; }}
+        th {{ background: #2c3e50; color: white; padding: 6px; text-align: left; font-size: 8pt; vertical-align: bottom; }}
         th.right {{ text-align: right; }}
-        td {{ padding: 6px 8px; border-bottom: 1px solid #e0e0e0; }}
+        td {{ padding: 6px; border-bottom: 1px solid #e0e0e0; }}
         td.right {{ text-align: right; }}
+        .items {{ font-size: 9pt; }}
+        .items th {{ font-size: 7.5pt; padding: 5px; }}
+        .items td {{ padding: 5px; white-space: nowrap; vertical-align: top; }}
+        .items td.desc {{ white-space: normal; width: 100%; }}
+        .items tr {{ break-inside: avoid; }}
         .item-desc {{ font-size: 8pt; color: #666; }}
-        .totals {{ width: 60%; margin-left: auto; }}
+        .summary {{ break-inside: avoid; }}
+        .totals {{ width: auto; margin-left: auto; }}
+        .totals td {{ white-space: nowrap; }}
         .totals tfoot td {{ font-weight: bold; border-bottom: none; }}
         .amount-due {{ font-size: 13pt; font-weight: bold; color: #2c3e50; text-align: right; margin-bottom: 20px; }}
+        .closing {{ break-inside: avoid; }}
         .note {{ margin: 3px 0; }}
         .payment {{ margin-top: 20px; padding: 12px; background: #f8f9fa; border-radius: 6px; border-left: 4px solid #2c3e50; }}
     </style>
 </head>
 <body>
     <div class="header">
-        <div>{heading}</div>
+        <div class="heading">{heading}</div>
         <div class="invoice-meta">
             <div class="invoice-title">{title}</div>
-            {meta_html}
-            {reference_html}
+            <table class="meta-grid">{meta_html}</table>
         </div>
     </div>
 
@@ -1751,24 +1732,27 @@ def _snapshot_invoice_html(invoice: Invoice, logo: LogoImage | None) -> str:
         <div class="address-block">{buyer_html}</div>
     </div>
 
-    <table>
+    <table class="items">
         <thead><tr>{head_html}</tr></thead>
         <tbody>{rows_html}
         </tbody>
     </table>
 
-    <div class="section-label">{esc(label["totals_by_rate"])}</div>
-    <table class="totals">
-        <thead><tr><th>{esc(label["rate"])}</th><th class="right">{esc(label["net"])}</th><th class="right">{esc(label["vat"])}</th><th class="right">{esc(label["gross"])}</th></tr></thead>
-        <tbody>{totals_html}
-        </tbody>
-        <tfoot><tr><td>{esc(label["total"])}</td><td class="right">{money(tax["net_total"])}</td><td class="right">{money(tax["vat_total"])}</td><td class="right">{money(tax["gross_total"])}</td></tr></tfoot>
-    </table>
+    <div class="summary">
+        <div class="section-label">{esc(label["totals_by_rate"])}</div>
+        <table class="totals">
+            <thead><tr><th>{phrases(label["rate"])}</th><th class="right">{phrases(label["net"])}</th><th class="right">{phrases(label["vat"])}</th><th class="right">{phrases(label["gross"])}</th></tr></thead>
+            <tbody>{totals_html}
+            </tbody>
+            <tfoot><tr><td>{esc(label["total"])}</td><td class="right">{money(tax["net_total"])}</td><td class="right">{money(tax["vat_total"])}</td><td class="right">{money(tax["gross_total"])}</td></tr></tfoot>
+        </table>
+        <div class="amount-due">{esc(label["amount_due"])}: {money(tax["gross_total"])}</div>
+    </div>
 
-    <div class="amount-due">{esc(label["amount_due"])}: {money(tax["gross_total"])}</div>
-
-    {notes_html}
-    {payment_html}
+    <div class="closing">
+        {notes_html}
+        {payment_html}
+    </div>
 </body>
 </html>"""
 
@@ -2373,6 +2357,7 @@ def _issue_manual_invoice(
         "client_key": client_key.lower(),
         "client": client_config.name,
         "total": round(total, 2),
+        "currency": currency,
         "due_date": due_date.isoformat() if due_date else str(client_config.terms),
         "file": str(pdf_path),
         "entry_uids": [e.uid for e in inv_entries],
@@ -2387,11 +2372,12 @@ def _issue_manual_invoice(
 _LISTED_STATUS = {"open": "outstanding", "paid": "paid", "voided": "voided"}
 
 
-def invoice_summary(record, config: InvoicingConfig | None) -> dict:
+def invoice_summary(record, config: InvoicingConfig | None, entries=()) -> dict:
     """One invoice as ``invoice list`` and ``GET /invoices`` show it.
 
     ``record`` is an :class:`InvoiceRecord`. The total is the stored snapshot,
-    never recomputed from the entries. An open invoice shows as
+    never recomputed from the entries, in ``currency`` (:func:`record_currency`,
+    which reads ``entries`` for a legacy row). An open invoice shows as
     ``outstanding``.
     """
     client_config = client_config_for(config, record.client) if config is not None else None
@@ -2401,6 +2387,7 @@ def invoice_summary(record, config: InvoicingConfig | None) -> dict:
         "client_key": record.client,
         "date": record.issue_date.isoformat(),
         "total": round(record.total, 2),
+        "currency": record_currency(record, config, entries),
         "status": _LISTED_STATUS.get(record.status, record.status),
         "voided_at": record.voided_at,
         "void_reason": record.void_reason,

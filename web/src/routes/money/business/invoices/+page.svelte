@@ -39,7 +39,7 @@
   import { formatDate } from '@minot/ui/dateFormat';
   import { viewer } from '$lib/fileViewer/store.svelte';
   import { isPlainClick } from '$lib/fileViewer/links';
-  import { formatDecimal as formatAmount } from '$lib/format';
+  import { formatMoney, formatTotals, totalsByCurrency } from '$lib/money/currency';
 
   let invoices: InvoiceRow[] = $state([]);
   let loading = $state(true);
@@ -176,7 +176,7 @@
   function paymentSummary(inv: InvoiceRow): string {
     const p = inv.payment;
     if (!p) return '';
-    return `${formatDate(p.date)} — ${p.payee || '(no payee)'} — $${formatAmount(p.amount)}`;
+    return `${formatDate(p.date)} — ${p.payee || '(no payee)'} — ${formatMoney(p.amount, inv.currency)}`;
   }
   let generateOpen = $state(false);
   let manualOpen = $state(false);
@@ -288,6 +288,15 @@
     ),
   );
 
+  // Per currency: an outstanding total never adds dollars to francs.
+  let outstandingTotals = $derived(
+    totalsByCurrency(
+      invoices.filter((inv) => inv.status === 'outstanding'),
+      (inv) => inv.total,
+      (inv) => inv.currency,
+    ),
+  );
+
   function displayStatus(status: string): string {
     if (status === 'outstanding') return 'posted';
     return status;
@@ -303,7 +312,10 @@
   <LoadState {loading} {error} empty={invoices.length === 0}>
     {#snippet header()}
       <div class="money-toolbar toolbar toolbar--bar control-row">
-        <span class="caption num">{invoiceCount} invoices ({outstandingCount} outstanding)</span>
+        <span class="caption num"
+          >{invoiceCount} invoices ({outstandingCount} outstanding{#if outstandingTotals.length > 0}:
+            {formatTotals(outstandingTotals)}{/if})</span
+        >
         <div class="hstack">
           <Button variant="secondary" onclick={() => (manualOpen = true)}>New manual invoice</Button
           >
@@ -317,7 +329,8 @@
             {#each reviews as review (review.ledger_txn_id)}
               <div class="payment-review">
                 <p>
-                  ${formatAmount(review.amount)} on {formatDate(review.txn_date)} — {review.payee}
+                  {formatMoney(review.amount, review.currency)} on {formatDate(review.txn_date)} —
+                  {review.payee}
                 </p>
                 <p class="muted">{review.account}</p>
                 <div class="review-actions">
@@ -328,8 +341,9 @@
                       disabled={!!busyReview}
                       onclick={() => handleReview(review, candidate.invoice_number)}
                     >
-                      Settle {candidate.invoice_number} ({candidate.client}, ${formatAmount(
+                      Settle {candidate.invoice_number} ({candidate.client}, {formatMoney(
                         candidate.total,
+                        candidate.currency,
                       )})
                     </Button>
                   {/each}
@@ -441,7 +455,7 @@
               ></span
             >
           {/if}
-          <span class="inv-amount num">${formatAmount(inv.total)}</span>
+          <span class="inv-amount num">{formatMoney(inv.total, inv.currency)}</span>
           <KebabMenu items={menuItems(inv)} ariaLabel="Actions for {inv.invoice_number}" />
         </div>
         {#if isExpanded}
@@ -456,6 +470,7 @@
               <div class="record-detail-row"><span class="detail-desc">Loading...</span></div>
             {:else if detailsCache.has(key)}
               {@const details = detailsCache.get(key)}
+              {@const currency = details?.currency || inv.currency}
               {#if details?.lines_at_current_rates}
                 <div class="record-detail-row">
                   <span class="detail-desc caption">Lines at current rates; total as issued.</span>
@@ -470,14 +485,17 @@
                     {/if}
                   </span>
                   <span class="detail-qty"
-                    >{formatQty(item.quantity)} &times; ${formatAmount(item.rate)}</span
+                    >{formatQty(item.quantity)} &times; {formatMoney(item.rate, currency)}</span
                   >
                   {#if item.discount > 0}
                     <span class="detail-discount"
-                      ><SignedValue value={-item.discount} prefix="$" /></span
+                      ><SignedValue
+                        value={-item.discount}
+                        format={(v) => formatMoney(v, currency)}
+                      /></span
                     >
                   {/if}
-                  <span class="detail-amount num">${formatAmount(item.amount)}</span>
+                  <span class="detail-amount num">{formatMoney(item.amount, currency)}</span>
                 </div>
               {/each}
             {/if}

@@ -30,6 +30,7 @@ function invoice(number: string, exempt_limit: ExemptLimitStatus | null): Genera
     group: 'consulting',
     items: 1,
     total: 1000,
+    currency: 'PLN',
     terms: '14',
     entry_uids: [],
     entry_descriptions: [],

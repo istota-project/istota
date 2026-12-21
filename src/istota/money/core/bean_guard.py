@@ -7,8 +7,10 @@ it, in five ways, and this module shuts each where beancount acts on it:
 - ``option "insert_pythonpath"`` puts the ledger's folder on ``sys.path`` and
   ``plugin "<name>"`` imports ``<name>``. ``aggregate_options_map`` is wrapped
   so the folder never reaches ``sys.path``, and the ledger is refused.
-- a plugin is one of beancount's own, by exact name. Three of them ``eval()``
-  their config string, so theirs must be a Python literal.
+- a plugin is one of beancount's own, by exact name. A plugin line's config
+  goes to every function in that plugin's ``__plugins__``, and three of those
+  functions ``eval()`` it, so the config of any plugin that runs one (theirs,
+  and ``pedantic``, which runs ``check_commodity``) must be a Python literal.
 - the pickle cache, ``.<ledger>.picklecache`` beside the ledger, is unpickled
   on every load: the loader is pointed at its uncached function.
 - every file the parser opens (the ledger, each ``include``) is opened through
@@ -28,6 +30,8 @@ file). The script imports only the stdlib-only ``istota.sandbox.confined``.
 from __future__ import annotations
 
 import ast
+import functools
+import importlib
 import io
 import os
 import sys
@@ -38,6 +42,7 @@ from pathlib import Path
 from beancount import loader
 from beancount.core import data
 from beancount.parser import parser
+from beancount.plugins import check_average_cost, check_commodity, commodity_attr
 
 from istota.sandbox import confined
 
@@ -62,11 +67,12 @@ ALLOWED_PLUGINS = frozenset({
     "beancount.plugins.sellgains",
     "beancount.plugins.unique_prices",
 })
-# These pass their config string to eval().
-_EVAL_CONFIG_PLUGINS = frozenset({
-    "beancount.plugins.check_average_cost",
-    "beancount.plugins.check_commodity",
-    "beancount.plugins.commodity_attr",
+# The plugin functions that pass their config string to eval(), whichever
+# plugin line reaches them.
+EVAL_CONFIG_FUNCTIONS = frozenset({
+    check_average_cost.validate_average_cost,
+    check_commodity.validate_commodity_directives,
+    commodity_attr.validate_commodity_attr,
 })
 QUERY_STATEMENTS = frozenset({"select", "balances", "journal", "print"})
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -125,10 +131,32 @@ def _aggregate_without_pythonpath(options_map, other_options_map):
     return aggregated
 
 
+def plugin_functions(name: str) -> tuple:
+    """The functions beancount calls, each with the line's config, for an
+    allowed plugin line naming ``name``; none for any other name.
+
+    Resolved as ``loader.run_transformations`` resolves them: a plugin of
+    plugins (``pedantic``, ``auto``) lists its parts' functions.
+    """
+    if name not in ALLOWED_PLUGINS:
+        return ()
+    return _allowed_plugin_functions(name)
+
+
+# Only allowed names reach the cache, so a ledger's plugin names cannot grow it.
+@functools.cache
+def _allowed_plugin_functions(name: str) -> tuple:
+    module = importlib.import_module(name)
+    return tuple(
+        getattr(module, function) if isinstance(function, str) else function
+        for function in module.__plugins__
+    )
+
+
 def plugin_refusal(name: str, config: object) -> str | None:
     if name not in ALLOWED_PLUGINS:
         return f'the ledger loads plugin "{name}"; only beancount\'s own plugins are allowed'
-    if name in _EVAL_CONFIG_PLUGINS and config is not None:
+    if config is not None and EVAL_CONFIG_FUNCTIONS.intersection(plugin_functions(name)):
         try:
             ast.literal_eval(config)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):

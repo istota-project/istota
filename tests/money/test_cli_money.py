@@ -145,6 +145,110 @@ class TestCompanyMutations:
         assert "STATE: removed" in out
 
 
+class TestTaxFieldFlags:
+    """The tax fields `core/vat.py` lists, settable here and checked by the store alone."""
+
+    # Fabricated, checksum-valid NIPs.
+    SELLER_NIP = "5260000005"
+    BUYER_NIP = "1234563218"
+
+    def test_every_tax_field_has_a_flag(self):
+        from istota.money.core import vat
+
+        for command, fields in (("company", vat.ENTITY_TAX_FIELDS),
+                                ("client", vat.CLIENT_TAX_FIELDS),
+                                ("service", vat.SERVICE_TAX_FIELDS)):
+            for name in fields:
+                flag = "--" + name.replace("_", "-")
+                assert flag in _argparse_help(["money", command, "update", "--help"]), flag
+
+    def test_an_entity_takes_its_tax_fields(self, patched_loader):
+        rc, out, err = _run([
+            "money", "company", "add", "--user", "u1", "--key", "jdg", "--name", "JDG",
+            "--jurisdiction", "pl", "--tax-id", "526-000-00-05",
+            "--vat-status", "registered", "--vat-id", f"PL{self.SELLER_NIP}",
+            "--number-pattern", "FV/{seq}/{yyyy}", "--bank-iban", "PL00 1111",
+            "--bank-swift", "TESTPLPW", "--business-start", "2027-07-01",
+            "--exemption-basis", "art. 113 ust. 9", "--vat-account", "Liabilities:VAT:Due",
+        ])
+        assert rc == 0, err
+        company = config_store.load_invoicing(patched_loader.db_path).companies["jdg"]
+        # The store normalizes, as it does for the web form.
+        assert (company.jurisdiction, company.tax_id) == ("PL", self.SELLER_NIP)
+        assert company.vat_status == "registered"
+        assert company.number_pattern == "FV/{seq}/{yyyy}"
+        assert company.business_start == "2027-07-01"
+        assert company.vat_account == "Liabilities:VAT:Due"
+
+    def test_an_empty_value_clears_a_field(self, patched_loader):
+        _run(["money", "company", "add", "--user", "u1", "--key", "jdg", "--name", "JDG",
+              "--number-pattern", "FV/{seq}/{yyyy}"])
+        rc, out, err = _run(["money", "company", "update", "--user", "u1", "--key", "jdg",
+                             "--number-pattern", ""])
+        assert rc == 0, err
+        assert config_store.load_invoicing(
+            patched_loader.db_path,
+        ).companies["jdg"].number_pattern == ""
+
+    @pytest.mark.parametrize("argv, message", [
+        (["company", "add", "--key", "jdg", "--jurisdiction", "PL", "--tax-id", "5260000006"],
+         "invalid tax_id"),
+        (["company", "add", "--key", "jdg", "--number-pattern", "FV/{yyyy}"],
+         "invalid number_pattern"),
+        (["company", "add", "--key", "jdg", "--vat-status", "exempt"], "invalid vat_status"),
+        (["client", "add", "--key", "krak", "--currency", "ZLOTY"], "invalid currency"),
+        (["client", "add", "--key", "krak", "--invoice-language", "de"],
+         "invalid invoice_language"),
+        (["service", "add", "--key", "dev", "--pkwiu", "62-02"], "invalid pkwiu"),
+        (["service", "add", "--key", "dev", "--ryczalt-rate", "11"], "invalid ryczalt_rate"),
+    ])
+    def test_a_bad_value_is_the_stores_refusal(self, patched_loader, argv, message):
+        command, action, *rest = argv
+        rc, _, err = _run(["money", command, action, "--user", "u1", *rest])
+        assert rc != 0
+        assert message in err
+        cfg = config_store.load_invoicing(patched_loader.db_path)
+        assert not (cfg.companies.get("jdg") or cfg.clients.get("krak") or cfg.services.get("dev"))
+
+    def test_a_client_takes_its_tax_fields(self, patched_loader):
+        rc, out, err = _run([
+            "money", "client", "add", "--user", "u1", "--key", "krak", "--name", "Krak",
+            "--country", "pl", "--tax-id", self.BUYER_NIP, "--no-is-business",
+            "--currency", "eur", "--vat-treatment", "zw", "--invoice-language", "pl-en",
+            "--vat-id", f"PL{self.BUYER_NIP}",
+        ])
+        assert rc == 0, err
+        client = config_store.load_invoicing(patched_loader.db_path).clients["krak"]
+        assert (client.country, client.tax_id, client.is_business) == ("PL", self.BUYER_NIP, False)
+        assert (client.currency, client.vat_treatment, client.invoice_language) == (
+            "EUR", "zw", "pl-en",
+        )
+        _run(["money", "client", "update", "--user", "u1", "--key", "krak", "--is-business"])
+        assert config_store.load_invoicing(patched_loader.db_path).clients["krak"].is_business
+
+    def test_a_service_takes_its_tax_fields(self, patched_loader):
+        rc, out, err = _run([
+            "money", "service", "add", "--user", "u1", "--key", "dev", "--display-name", "Dev",
+            "--rate", "100", "--type", "hours", "--vat-rate", "8", "--unit", "godz.",
+            "--pkwiu", "62.02.30.0", "--ryczalt-rate", "12",
+        ])
+        assert rc == 0, err
+        service = config_store.load_invoicing(patched_loader.db_path).services["dev"]
+        assert (service.vat_rate, service.unit, service.pkwiu, service.ryczalt_rate) == (
+            "8", "godz.", "62.02.30.0", "12",
+        )
+
+
+def _argparse_help(argv: list[str]) -> str:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    cli_money.add_subparser(sub)
+    out = io.StringIO()
+    with redirect_stdout(out), pytest.raises(SystemExit):
+        parser.parse_args(argv)
+    return out.getvalue()
+
+
 class TestServiceMutations:
     def test_service_create(self, patched_loader):
         rc, out, _ = _run([

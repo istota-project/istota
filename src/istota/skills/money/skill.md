@@ -329,6 +329,8 @@ istota-skill money invoice paid INV-000001 --date 2026-02-15 [--bank Assets:Bank
 # Create a manual single invoice
 istota-skill money invoice create acme --service consulting --qty 40
 istota-skill money invoice create acme --item "Travel expenses 340.50"
+# A Polish entity's manual line can state its unit, PKWiU and ryczałt rate (a service line takes its service's)
+istota-skill money invoice create krak --item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5'
 
 # Reopen a paid invoice, keeping the invoice number (inverse of `invoice paid`)
 istota-skill money invoice unpaid INV-000001
@@ -437,8 +439,18 @@ the counts without writing anything.
 
 These are managed with the operator CLI (`istota money client|company|service
 add|update|remove|list -u USER`) or from the web UI, in money Settings →
-Invoicing. Both surfaces enforce the same rules; four to know before
-proposing a change:
+Invoicing. The Polish tax fields have a flag each on `add` and `update`
+(and the company's `ensure`):
+
+- company: `--jurisdiction`, `--tax-id`, `--vat-id`, `--vat-status`,
+  `--exemption-basis`, `--number-pattern`, `--bank-iban`, `--bank-swift`,
+  `--business-start`, `--vat-account`
+- client: `--country`, `--tax-id`, `--vat-id`, `--is-business` /
+  `--no-is-business`, `--currency`, `--vat-treatment`, `--invoice-language`
+- service: `--vat-rate`, `--unit`, `--pkwiu`, `--ryczalt-rate`
+
+An empty value (`--number-pattern ""`) clears a field. Both surfaces enforce
+the same rules; four to know before proposing a change:
 
 - **Two fields are closed sets.** A service's `type` is `hours`, `days`, `flat`
   or `other`; a client's `schedule` is `on-demand` or `monthly`. A value outside

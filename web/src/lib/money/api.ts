@@ -494,6 +494,8 @@ export interface InvoiceRow {
   date: string;
   /** What the invoice billed when it was issued; never recomputed. */
   total: number;
+  /** The currency it was issued in; `total` and its payment's `amount` are in it. */
+  currency: string;
   /** `outstanding`, `paid` or `voided`. */
   status: string;
   paid_date?: string;
@@ -524,6 +526,7 @@ export interface PaymentCandidate {
   ledger_txn_id: string;
   date: string;
   amount: number;
+  currency: string;
   payee: string;
   account: string;
   ledger: string;
@@ -538,6 +541,8 @@ export interface PaymentCandidatesResponse {
   status: string;
   invoice_number: string;
   total: number;
+  /** The invoice's currency; every candidate is a credit in it. */
+  currency: string;
   bank_account: string;
   ledger: string;
   candidates: PaymentCandidate[];
@@ -567,12 +572,20 @@ export interface InvoiceCandidate {
   client: string;
   date: string;
   total: number;
+  currency: string;
   fits: boolean;
 }
 
 export interface InvoiceCandidatesResponse {
   status: string;
-  credit: { ledger_txn_id: string; date: string; amount: number; payee: string; account: string };
+  credit: {
+    ledger_txn_id: string;
+    date: string;
+    amount: number;
+    currency: string;
+    payee: string;
+    account: string;
+  };
   /** Set when the credit already paid an invoice. */
   paid_invoice: string | null;
   invoices: InvoiceCandidate[];
@@ -593,7 +606,9 @@ export interface InvoicePaymentReview {
   amount: number;
   payee: string;
   account: string;
-  candidate_details: { invoice_number: string; client: string; total: number }[];
+  /** The credit's currency, which is its candidates'; null with none left. */
+  currency: string | null;
+  candidate_details: { invoice_number: string; client: string; total: number; currency: string }[];
 }
 
 export interface InvoicesResponse {
@@ -648,6 +663,8 @@ export interface InvoiceDetailItem {
 export interface InvoiceDetailsResponse {
   status: string;
   invoice_number: string;
+  /** The invoice's currency, which every line's rate and amount are in. */
+  currency: string;
   /** Each line as issued, or recomputed for an invoice issued before lines were stored. */
   items: InvoiceDetailItem[];
   /** Some lines are at today's rates, so they may not add up to the total as issued. */
@@ -707,6 +724,8 @@ export interface GeneratedInvoice {
   group: string;
   items: number;
   total: number;
+  /** What it bills in: the client's currency, else the entity's. */
+  currency: string;
   terms: string;
   entity?: string;
   entry_uids: string[];
@@ -733,8 +752,6 @@ export interface ExemptLimitStatus {
   fallback: boolean;
   source: string;
   checked: string;
-  /** A preview invoice in a currency with no stored NBP rate, left out of `pending`. */
-  unpriced?: boolean;
 }
 
 export interface RevenueRegisterRow {
@@ -779,12 +796,22 @@ export function revenueRegisterCsvUrl(entity: string, year: number): string {
   return `${base}/api/money/revenue-register?${params.toString()}`;
 }
 
+/** A client a Polish entity's run would not invoice: `core/vat.InvoiceTaxError`'s code and message. */
+export interface InvoiceRefusal {
+  client_key: string;
+  client: string;
+  error: string;
+  detail: string;
+}
+
 export interface GenerateInvoicesResponse {
   status: string;
   dry_run: boolean;
   invoice_count: number;
   total: number;
   invoices: GeneratedInvoice[];
+  /** A preview's clients that issuing would refuse; `invoices` leaves them out. */
+  refused?: InvoiceRefusal[];
   /** No client is emailed. */
   notifications: 'none';
 }

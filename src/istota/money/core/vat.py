@@ -272,15 +272,6 @@ def vat_totals(
     return groups
 
 
-def charged_vat(lines: list[tuple[str, Decimal]]) -> Decimal:
-    """The VAT ``vat_totals`` charges on ``lines``, in their own currency.
-
-    For a figure that needs no PLN statement, so no NBP rate: PLN is passed
-    only because it is the one currency ``vat_totals`` states nothing more for.
-    """
-    return sum((group.vat for group in vat_totals(lines, currency="PLN")), Decimal("0.00"))
-
-
 # ---------------------------------------------------------------------------
 # The tax snapshot
 # ---------------------------------------------------------------------------
@@ -315,6 +306,7 @@ def build_tax_snapshot(
     conn,
     line_overrides: dict[str, dict] | None = None,
     exempt_pending: dict[int, Decimal] | None = None,
+    fetch: bool = True,
 ) -> dict:
     """The tax content of an invoice, frozen at issue into ``invoices.tax_json``.
 
@@ -325,7 +317,8 @@ def build_tax_snapshot(
     entered on a manual line (``unit``, ``pkwiu``, ``ryczalt_rate``), by
     entry uid. ``conn`` is the store's connection, for the NBP rate and the
     invoices already issued. ``exempt_pending`` is the PLN of ``zw`` sales the
-    same run issues before this invoice, by tax year.
+    same run issues before this invoice, by tax year. ``fetch=False`` reads
+    stored NBP rates only, for the generate preview, which writes nothing.
 
     Raises :class:`InvoiceTaxError` for an invoice that cannot be issued:
     the treatment's refusals, a missing NIP, work dated after the issue (an
@@ -403,9 +396,15 @@ def build_tax_snapshot(
     if currency != "PLN":
         basis = min(issue_date, sale_end)
         try:
-            rate = fx.rate_before(conn, "NBP", currency, "PLN", basis)
+            rate = fx.rate_before(conn, "NBP", currency, "PLN", basis, fetch=fetch)
         except fx.FxRateUnavailable as exc:
             raise InvoiceTaxError("fx_rate_unavailable", str(exc)) from exc
+        if rate is None:
+            raise InvoiceTaxError(
+                "fx_rate_unavailable",
+                f"No NBP {currency} rate before {basis.isoformat()} is stored yet; issuing "
+                "fetches it, or run fx sync first",
+            )
         fx_rate = rate.rate
         fx_block = {**rate.as_dict(), "basis_date": basis.isoformat()}
 

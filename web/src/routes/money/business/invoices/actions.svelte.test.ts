@@ -84,13 +84,14 @@ function preview(over: Record<string, unknown> = {}) {
   };
 }
 
-function generated(dryRun: boolean, invoices: unknown[]) {
+function generated(dryRun: boolean, invoices: unknown[], refused?: unknown[]) {
   return Response.json({
     status: 'ok',
     dry_run: dryRun,
     invoice_count: invoices.length,
     total: invoices.reduce((sum: number, inv: any) => sum + inv.total, 0),
     invoices,
+    ...(refused ? { refused } : {}),
     notifications: 'none',
   });
 }
@@ -498,6 +499,57 @@ describe('the generate dialog', () => {
     const dialog = await screen.findByRole('dialog');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }));
     expect(await within(dialog).findByText(/Nothing to invoice/)).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: /^Issue/ })).toBeDisabled();
+  });
+
+  const REFUSAL = {
+    client_key: 'beta',
+    client: 'Beta GmbH',
+    error: 'buyer_vat_id_missing',
+    detail: "Set this client's VAT number: a reverse-charge invoice must carry it",
+  };
+
+  it('shows a refused client beside the invoices that would issue', async () => {
+    handlers['/invoices/generate'] = (body) =>
+      body.dry_run
+        ? generated(true, [preview()], [REFUSAL])
+        : Response.json(
+            {
+              status: 'error',
+              error: REFUSAL.error,
+              detail: `${REFUSAL.client}: ${REFUSAL.detail}`,
+              refused: [REFUSAL],
+              invoices: [preview()],
+            },
+            { status: 422 },
+          );
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Generate invoices' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }));
+
+    const row = (await within(dialog).findByText(/reverse-charge invoice must carry it/)).closest(
+      'tr',
+    )!;
+    expect(within(row).getByText('Not issued')).toBeTruthy();
+    expect(within(row).getAllByText(/Beta GmbH/).length).toBeGreaterThan(0);
+    expect(within(dialog).getByText('INV-000012')).toBeTruthy();
+
+    // Issuing refuses the same client after issuing the rest: that is the preview.
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Issue 1 invoice' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('offers no issue when every client is refused, and says why', async () => {
+    handlers['/invoices/generate'] = (body) => generated(body.dry_run, [], [REFUSAL]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Generate invoices' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }));
+
+    expect(await within(dialog).findByText(/reverse-charge invoice must carry it/)).toBeTruthy();
+    expect(within(dialog).queryByText(/Nothing to invoice/)).toBeNull();
     expect(within(dialog).getByRole('button', { name: /^Issue/ })).toBeDisabled();
   });
 

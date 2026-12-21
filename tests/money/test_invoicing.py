@@ -1,5 +1,6 @@
 """Tests for money.core.invoicing module."""
 
+import json
 import sqlite3
 import types
 from datetime import date
@@ -3002,13 +3003,17 @@ class TestPolishInvoiceHtml:
             "Usługa niepodlegająca opodatkowaniu w Polsce (art. 28b ustawy o VAT) / "
             "Not subject to Polish VAT, place of supply outside Poland (Art. 28b)"
         ) in html
-        assert "Kurs NBP 146/A/NBP/2027 z 30.07.2027: 1 USD = 4,1458 PLN" in html
+        assert (
+            'Kurs NBP <span class="nowrap">146/A/NBP/2027</span> z 30.07.2027: 1 USD = 4,1458 PLN'
+        ) in html
         assert "VAT w PLN" not in html
 
     def test_pl_en_labels(self):
         html = generate_invoice_html(_snapshot_invoice())
         assert "Faktura / Invoice" in html
-        assert "Data wystawienia / Date of issue" in html
+        assert (
+            '<span class="phrase">Data wystawienia /</span><br><span class="phrase">Date of issue</span>'
+        ) in html
         assert "01.07.2027 - 31.07.2027" in html
         assert "PKWiU" in html and "62.02.30.0" in html
         assert ">np<" in html
@@ -3049,6 +3054,69 @@ class TestPolishInvoiceHtml:
         html = generate_invoice_html(_snapshot_invoice(buyer=buyer))
         assert "<b>Acme" not in html
         assert "&lt;b&gt;Acme &amp; Co&lt;/b&gt;" in html
+
+
+class TestPolishInvoiceLayout:
+    """The page furniture of a snapshot invoice: footer, page breaks, header grid, wrapping."""
+
+    def test_every_page_carries_the_number_the_seller_and_the_page_count(self):
+        seller = dict(_snapshot_invoice().tax["seller"], name="Józef Żółć-Ślęzak")
+        html = generate_invoice_html(_snapshot_invoice(seller=seller))
+        page_rule = html[html.index("@page"):html.index("body {")]
+        assert '@bottom-left { content: "Faktura / Invoice INV-000007 \\0000b7  J\\0000f3 zef' in page_rule
+        assert "\\00017b \\0000f3 \\000142 \\000107 -\\00015a l\\000119 zak" in page_rule
+        assert (
+            '@bottom-right { content: "Strona " counter(page) "/" counter(pages) '
+            '" / Page " counter(page) " of " counter(pages);'
+        ) in page_rule
+
+    def test_the_page_label_follows_the_invoice_language(self):
+        english = generate_invoice_html(_snapshot_invoice(language="en"))
+        polish = generate_invoice_html(_snapshot_invoice(language="pl"))
+        assert 'content: "Page " counter(page) " of " counter(pages);' in english
+        assert 'content: "Strona " counter(page) "/" counter(pages);' in polish
+
+    def test_a_name_cannot_close_the_style_element(self):
+        seller = dict(_snapshot_invoice().tax["seller"], name='Evil"; } </style><b>x')
+        html = generate_invoice_html(_snapshot_invoice(seller=seller))
+        style = html[html.index("<style>"):html.index("</style>")]
+        assert "Evil\\000022 ; \\00007d  \\00003c /style\\00003e \\00003c b\\00003e x" in style
+        assert html.count("</style>") == 1
+
+    def test_the_closing_block_is_kept_together(self):
+        html = generate_invoice_html(_snapshot_invoice())
+        assert ".closing { break-inside: avoid; }" in html
+        closing = html[html.index('<div class="closing">'):html.index("</body>")]
+        assert "Odwrotne obciążenie" in closing
+        assert "Kurs NBP" in closing
+        assert ".items tr { break-inside: avoid; }" in html
+
+    def test_the_nbp_table_number_does_not_break(self):
+        html = generate_invoice_html(_snapshot_invoice())
+        assert ".nowrap { white-space: nowrap; }" in html
+        assert html.count('<span class="nowrap">146/A/NBP/2027</span>') == 2
+
+    def test_the_header_is_a_label_value_grid(self):
+        html = generate_invoice_html(_snapshot_invoice(language="pl-en"))
+        grid = html[html.index('<table class="meta-grid">'):html.index("</table>")]
+        assert (
+            '<tr><td class="meta-label"><span class="phrase">Data wystawienia /</span><br>'
+            '<span class="phrase">Date of issue</span></td>'
+            '<td class="meta-value">31.07.2027</td></tr>'
+        ) in grid
+        assert '<td class="meta-value">01.07.2027 - 31.07.2027</td>' in grid
+        assert grid.count('<td class="meta-label">') == 4
+        assert "table.meta-grid td.meta-value { padding-left: 12px; white-space: nowrap; }" in html
+
+    def test_headers_break_only_between_the_polish_and_the_english(self):
+        html = generate_invoice_html(_snapshot_invoice())
+        assert (
+            '<th class="right"><span class="phrase">Cena jedn. netto /</span><br>'
+            '<span class="phrase">Unit net price</span></th>'
+        ) in html
+        assert '<td class="desc">' in html
+        english = generate_invoice_html(_snapshot_invoice(language="en"))
+        assert '<th class="right"><span class="phrase">Unit net price</span></th>' in english
 
 
 _PL_TOML = (
@@ -3163,16 +3231,58 @@ class TestPolishGeneration:
         assert get_invoice(tmp_path, "INV-000001").tax["buyer"]["country"] == "CH"
         assert parse_invoicing_config(config_file).next_invoice_number == 2
 
-    def test_the_dry_run_builds_no_snapshot(self, tmp_path, monkeypatch):
-        from istota.money.core.invoicing import generate_invoices_for_period
+    def test_the_dry_run_reports_the_refusal_issue_would_raise(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
+        from istota.money.work import list_invoices
+
+        config_file, config, rendered = self._setup(tmp_path, monkeypatch)
+        self._add(tmp_path, "alpine", 3)
+        self._add(tmp_path, "beta", 3)
+
+        with pytest.raises(InvoicesRefused) as previewed:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path, dry_run=True,
+            )
+        with pytest.raises(InvoicesRefused) as issued:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path, client_filter="beta",
+            )
+
+        assert previewed.value.refused == issued.value.refused
+        assert [(r["client_key"], r["error"]) for r in previewed.value.refused] == [
+            ("beta", "seller_vat_id_missing"),
+        ]
+        assert [r["client_key"] for r in previewed.value.issued] == ["alpine"]
+        assert rendered == []
+        assert list_invoices(tmp_path) == []
+
+    def test_the_dry_run_fetches_no_rate(self, tmp_path, monkeypatch):
+        """A preview reads stored rates only; with none stored it says so."""
+        from istota.money import db
+        from istota.money.core import fx
+        from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
+        from istota.money.work import ensure_store
 
         config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
-        self._add(tmp_path, "beta", 3)
-        results = generate_invoices_for_period(
-            config=config, config_path=config_file, accounting_path=tmp_path,
-            data_dir=tmp_path, dry_run=True,
-        )
-        assert [r["client_key"] for r in results] == ["beta"]
+        with db.get_db(ensure_store(tmp_path)) as conn:
+            conn.execute("DELETE FROM money_fx_rates")
+            conn.commit()
+        fetched: list = []
+        monkeypatch.setattr(fx, "fetch_rates", lambda *a, **k: fetched.append(a) or [])
+        self._add(tmp_path, "alpine", 3)
+
+        with pytest.raises(InvoicesRefused) as caught:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path, dry_run=True,
+            )
+
+        assert fetched == []
+        [refusal] = caught.value.refused
+        assert refusal["error"] == "fx_rate_unavailable"
+        assert "stored" in refusal["detail"]
 
     def test_an_entity_without_a_jurisdiction_stores_no_snapshot(self, tmp_path, monkeypatch):
         from istota.money.core.invoicing import generate_invoices_for_period
@@ -3457,6 +3567,24 @@ class TestChargedVatIssue:
         )
         assert summary["total"] == 2460.0
 
+    def test_the_dry_run_names_vat_asked_of_an_unregistered_entity(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
+
+        polish = TestPolishGeneration()
+        config_file, config, _rendered = polish._setup(
+            tmp_path, monkeypatch,
+            _PL_TOML + '\n[clients.gamma]\nname = "Gamma Sp. z o.o."\nterms = 14\n'
+            'country = "PL"\ntax_id = "1234563218"\ncurrency = "PLN"\nvat_treatment = "23"\n',
+        )
+        polish._add(tmp_path, "gamma", 3)
+
+        with pytest.raises(InvoicesRefused) as caught:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path, dry_run=True,
+            )
+        assert [r["error"] for r in caught.value.refused] == ["vat_charged_not_registered"]
+
     def test_an_invoice_without_vat_books_no_vat_line(self, tmp_path, monkeypatch):
         from istota.money.core.invoicing import generate_invoices_for_period
         from istota.money.work import get_invoice
@@ -3478,35 +3606,43 @@ class TestChargedVatIssue:
 # =============================================================================
 
 
+# The table web/src/lib/money/numberPattern.test.ts reads too, so the field's
+# copy of these rules fails beside this one when the two disagree.
+_PATTERN_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "web/src/lib/money/numberPatternCases.json")
+    .read_text(encoding="utf-8")
+)
+
+
+def _case_id(case: dict) -> str:
+    text = case["pattern"]
+    return ascii(text if len(text) <= 40 else f"{text[:20]}...{len(text)} chars")
+
+
 class TestNumberPattern:
-    @pytest.mark.parametrize("pattern", [
-        "FV/{seq}/{yyyy}",
-        "{yyyy}-{mm}/{seq:4}",
-        "A.B_C-{seq}",
-        "{seq}",
-    ])
-    def test_a_usable_pattern_has_no_error(self, pattern):
+    @pytest.mark.parametrize("case", _PATTERN_CASES["patterns"], ids=_case_id)
+    def test_the_shared_table_of_verdicts(self, case):
         from istota.money.core import number_series
 
-        assert number_series.pattern_error(pattern) is None
+        assert number_series.pattern_error(case["pattern"]) == case["error"]
 
-    @pytest.mark.parametrize("pattern, reason", [
-        ("FV/{yyyy}", "exactly once"),
-        ("{seq}/{seq}", "exactly once"),
-        ("FV/{dd}/{seq}", "{dd} is not a token"),
-        ("FV {seq}", "not allowed"),
-        ("FV#{seq}", "not allowed"),
-        ("FV/{seq", "no closing"),
-        ("FV}/{seq}", "no opening"),
-        ("{seq:0}", "1 to 20 digits"),
-        ("FV/{seq}/{mm}", "{mm} needs {yyyy}"),
-        ("INV-{seq}", "INV- begins"),
-        ("A" * 250 + "{seq}", "longer than 256"),
-    ])
-    def test_a_bad_pattern_says_why(self, pattern, reason):
+    @pytest.mark.parametrize("case", _PATTERN_CASES["could_render"], ids=_case_id)
+    def test_the_shared_table_of_numbers_a_pattern_could_give(self, case):
         from istota.money.core import number_series
 
-        assert reason in number_series.pattern_error(pattern)
+        assert number_series.could_render(case["pattern"], case["number"]) is case["expected"]
+
+    def test_the_table_covers_every_refusal(self):
+        """Each PatternError message the module can raise has a row, so a new rule gets one."""
+        from istota.money.core import number_series
+        from tests.support.drift import source_of
+
+        raised = source_of(number_series).count("raise PatternError(")
+        refusals = {
+            case["error"].split(" is not ")[-1] if "is not" in case["error"] else case["error"]
+            for case in _PATTERN_CASES["patterns"] if case["error"]
+        }
+        assert len(refusals) >= raised
 
     def test_render_and_series_key(self):
         from istota.money.core import number_series

@@ -216,6 +216,7 @@ describe('invoice amounts', () => {
     vi.mocked(getInvoiceDetails).mockResolvedValue({
       status: 'ok',
       invoice_number: 'INV-000001',
+      currency: 'USD',
       items: [
         { description: 'Work', detail: '', quantity: 1, rate: 100, discount: 10, amount: 90 },
       ],
@@ -249,6 +250,7 @@ describe('invoice amounts', () => {
     vi.mocked(getInvoiceDetails).mockResolvedValue({
       status: 'ok',
       invoice_number: 'INV-000002',
+      currency: 'USD',
       items: [
         { description: 'Dev', detail: '', quantity: 8, rate: 175, discount: 0, amount: 1400 },
       ],

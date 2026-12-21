@@ -81,9 +81,15 @@ def test_scheduled_review_delivers_and_settles_through_route(scenario):
     assert notices[0]["last_delivered_at"]
     assert "Private bank memo" in notices[0]["body"]
     assert "Private bank memo" not in str(send.call_args)
+    assert notices[0]["title"].startswith("Payment needs an invoice: $1,200.00 on ")
+    with client(config) as web:
+        [review] = web.get("/money/invoices").json()["payment_reviews"]
+    assert review["currency"] == "USD"
+    assert {c["currency"] for c in review["candidate_details"]} == {"USD"}
     with framework_db.get_db(config.db_path) as conn:
         items, total = store.list_open(config, conn, "alice")
         assert total == 1
+        assert "INV-000001 acme, $1,200.00" in items[0].body
         action = items[0].actions[0].to_dict()
         assert action["body"] == {"invoice_number": "INV-000001"}
         assert not sources.invalid_paths(items[0])
@@ -96,6 +102,29 @@ def test_scheduled_review_delivers_and_settles_through_route(scenario):
     assert work.get_entries_for_invoice(ctx.data_dir, "INV-000001")[0].paid_date == date.today()
     with db.get_db(ctx.db_path) as conn:
         assert db.list_payment_matches(conn)[0]["decided_by"] == "user"
+
+
+def test_a_review_names_amounts_in_the_invoice_currency(scenario):
+    from istota.notifications.resolvers import invoice_match
+
+    config, contexts = scenario
+    ctx = contexts["alice"]
+    sync(ctx, "sync-monarch")
+    # The candidates' currency is the credit's; the bell renders both in it.
+    with work.write_transaction(ctx.data_dir) as conn:
+        conn.execute("UPDATE invoices SET currency = 'CHF'")
+    with framework_db.get_db(config.db_path) as conn:
+        [item] = store.list_open(config, conn, "alice")[0]
+    assert item.title.startswith("Payment needs an invoice: CHF 1,200.00 on ")
+    assert "INV-000001 acme, CHF 1,200.00" in item.body
+
+    match = {"ledger_txn_id": "a" * 32, "status": "review", "txn_date": "2026-03-02",
+             "amount": 900.0, "currency": "EUR", "payee": "Client", "invoice_number": None,
+             "candidates": ["INV-000001"]}
+    with framework_db.get_db(config.db_path) as conn:
+        invoice_match.write(conn, "bob", match)
+    written = next(r for r in rows(config) if r["user_id"] == "bob")
+    assert written["title"] == "Payment needs an invoice: €900.00 on 2026-03-02"
 
 
 @pytest.mark.parametrize("decision", ["dismiss", "paid"])

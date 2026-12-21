@@ -3,42 +3,35 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ViteDevServer } from 'vite';
 import { numberPatternCouldRender, numberPatternError } from './numberPattern';
+import cases from './numberPatternCases.json';
 import { mockApi } from '../../../vite-mock-api';
 
-// The same cases as tests/money/test_invoicing.py::TestNumberPattern, so the
-// field's message is the store's.
+// The table tests/money/test_invoicing.py::TestNumberPattern reads too, so the
+// field's message is the store's, word for word.
+
+const label = (pattern: string) =>
+  JSON.stringify(pattern.length > 40 ? `${pattern.slice(0, 20)}...` : pattern);
 
 describe('numberPatternError', () => {
-  it.each(['', 'FV/{seq}/{yyyy}', '{yyyy}-{mm}/{seq:4}', 'A.B_C-{seq}', '{seq}'])(
-    'accepts %s',
-    (pattern) => {
-      expect(numberPatternError(pattern)).toBe('');
+  it.each(cases.patterns.map((c) => [label(c.pattern), c] as const))(
+    'gives %s the store verdict',
+    (_name, { pattern, error }) => {
+      expect(numberPatternError(pattern)).toBe(error ?? '');
     },
   );
 
-  it.each([
-    ['FV/{yyyy}', 'exactly once'],
-    ['{seq}/{seq}', 'exactly once'],
-    ['FV/{dd}/{seq}', '{dd} is not a token'],
-    ['FV {seq}', 'not allowed'],
-    ['FV#{seq}', 'not allowed'],
-    ['FV/{seq', 'no closing'],
-    ['FV}/{seq}', 'no opening'],
-    ['{seq:0}', '1 to 20 digits'],
-    ['FV/{seq}/{mm}', '{mm} needs {yyyy}'],
-    ['INV-{seq}', 'INV- begins'],
-    ['A'.repeat(250) + '{seq}', 'longer than 256'],
-  ])('refuses %s', (pattern, reason) => {
-    expect(numberPatternError(pattern)).toContain(reason);
+  it('reads blank as the shared INV- sequence, as the store does', () => {
+    expect(numberPatternError('')).toBe('');
   });
 });
 
 describe('numberPatternCouldRender', () => {
-  it('matches what the pattern could print and nothing else', () => {
-    expect(numberPatternCouldRender('FV/{seq}/{yyyy}', 'FV/12/2027')).toBe(true);
-    expect(numberPatternCouldRender('FV/{seq:3}/{yyyy}', 'FV/12/2027')).toBe(false);
-    expect(numberPatternCouldRender('F.{seq}', 'FX12')).toBe(false);
-  });
+  it.each(cases.could_render.map((c) => [label(c.pattern), JSON.stringify(c.number), c] as const))(
+    'answers %s for %s as the store does',
+    (_pattern, _number, { pattern, number, expected }) => {
+      expect(numberPatternCouldRender(pattern, number)).toBe(expected);
+    },
+  );
 });
 
 function mockServer() {

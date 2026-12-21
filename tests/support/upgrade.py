@@ -23,13 +23,27 @@ boots the *new* image over them.
 
 Two artifacts, produced two different ways, and the difference is deliberate:
 
-`config.toml` is captured by running the anchor's own `entrypoint.sh` in a
-throwaway container. Nothing in that script executes istota code before it
-writes the file — it is bash, curl and python3 — so the container can be built
-from the *current* image and the anchor's release image never has to be built.
-That matters: a month-old image is a ten-minute build whose failure (a moved
-base image, a yanked package) is a supply-chain finding with nothing to say
-about upgrades.
+`config.toml` is captured by running whatever the anchor's release wrote it
+with, in a throwaway container built from the *current* image, so the anchor's
+release image never has to be built. That matters: a month-old image is a
+ten-minute build whose failure (a moved base image, a yanked package) is a
+supply-chain finding with nothing to say about upgrades. Which program that is
+depends on the release (`config_writer`):
+
+  * up to the one-deployment-shape spec's Stage 3, the anchor's own
+    `entrypoint.sh` rendered it on boot. Nothing in that script executes istota
+    code before it writes the file — it is bash, curl and python3;
+  * from Stage 3 on, the entrypoint refuses to start without a config, and
+    `istota setup` wrote it once (ISSUE-1344). The capture runs the anchor's
+    own `istota setup --yes`, its `src/` ahead of the image's installed copy on
+    `PYTHONPATH`. That is the anchor's Python under the current image's
+    dependency set, which the database half below avoids; it is accepted here
+    because setup is the only writer such a release has, a reimplementation of
+    it would be a second writer that drifts, and a setup that cannot import
+    fails the capture as a harness error naming the import rather than as an
+    upgrade failure. Run without `--vm-dir`, setup writes the credentials into
+    `config.toml` itself; a VM install's `istota-stack setup` keeps them in
+    `secrets/`, so the tier does not upgrade a config that leaves them out.
 
 The database is built from the anchor's `schema.sql` instead, applied with
 plain `sqlite3`. Running the anchor's *Python* under the current image's
@@ -212,6 +226,23 @@ def capture_digest(env: dict[str, str]) -> str:
     """
     payload = json.dumps(env, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()[:12]
+
+
+def capture_key(env: dict[str, str], *, image: str, platform: str, writer: str) -> dict[str, str]:
+    """Everything a captured config is a function of, besides the commit.
+
+    The image and the platform, not just the environment: the anchor's scripts
+    come from `git archive` and are pinned by the commit, but the interpreter
+    running them (bash, python3, curl, and for setup the installed
+    dependencies) is the container's, and an emulated amd64 run and a native
+    one would otherwise share one cache entry. For a setup capture, the setup
+    arguments too, since they carry values `render_env` does not.
+    """
+    key = {**env, "__image": image, "__platform": platform, "__writer": writer}
+    if writer == "setup":
+        argv, _secrets = setup_command(env)
+        key["__setup_argv"] = "\0".join(argv)
+    return key
 
 
 def capture_dir(root: Path, commit: str, digest: str) -> Path:
@@ -439,6 +470,40 @@ def export_tree(repo: Path, commit: str, subdir: str, dest: Path) -> Path:
 # truncated fragment, from the first `cat >` onwards.
 CONFIG_WRITTEN_MARKER = "Config written to"
 
+
+def _tree_mentions(repo: Path, commit: str, pattern: str, path: str) -> bool:
+    """Whether any file under `path` at `commit` contains `pattern`, literally.
+
+    `git grep` exits 1 for no match, which is an answer; above 1 it could not
+    run, and that must not read as "absent".
+    """
+    found = _git(repo, "grep", "-q", "-F", pattern, commit, "--", path)
+    if found.returncode > 1:
+        raise UpgradeHarnessError(
+            f"git grep {pattern!r} {commit[:12]} -- {path} failed: {found.stderr.strip()}"
+        )
+    return found.returncode == 0
+
+
+def config_writer(repo: Path, commit: str) -> str:
+    """What wrote `config.toml` on a release: `"entrypoint"` or `"setup"`.
+
+    Read from the release's tree rather than from a tag list, so any ref works.
+    The render printed `CONFIG_WRITTEN_MARKER` from `entrypoint.sh` and later
+    from `render-config.sh`, both under `docker/istota/`; the commit that made
+    the config an input removed both, and added the container half of
+    `istota setup` that writes it.
+    """
+    if _tree_mentions(repo, commit, CONFIG_WRITTEN_MARKER, "docker/istota"):
+        return "entrypoint"
+    if _tree_mentions(repo, commit, "def run_container_setup", "src/istota/setup_wizard.py"):
+        return "setup"
+    raise UpgradeHarnessError(
+        f"{commit[:12]} neither renders config.toml in its entrypoint nor ships "
+        f"the container `istota setup`, so the harness knows no way to produce "
+        f"the config that release would have had"
+    )
+
 # The wrapper the capture container runs. The anchor's entrypoint goes to
 # completion or until the marker appears, whichever comes first; everything
 # after the config write is Nextcloud workspace seeding and an `exec` into a
@@ -493,6 +558,62 @@ fi
 cp {CONTAINER_CONFIG} /out/config.toml
 """
 
+# Where the anchor's `istota setup` writes inside the capture container. Not
+# `/data`, which the image declares as a volume: nothing here should outlive
+# the `--rm`.
+SETUP_DATA_DIR = "/tmp/setup"
+
+# The Nextcloud the setup-written config names. Setup makes no request to it,
+# so no stub is needed. Not `http://nextcloud`: that is the bundled Nextcloud's
+# name, which no release that takes its config as input ships, and the current
+# entrypoint refuses a config naming it.
+SETUP_NEXTCLOUD_URL = "https://nextcloud.example.invalid"
+
+# The wrapper the setup capture runs. `python -c` rather than the `istota`
+# console script, whose shebang is the image's interpreter importing the
+# installed package; with `-c`, `PYTHONPATH` puts the anchor's `src/` first.
+_SETUP_CAPTURE_SCRIPT = f"""
+set -u
+python -c 'import sys; sys.argv[0] = "istota"; from istota.cli import main; main()' \\
+    setup "$@" > /tmp/setup.log 2>&1
+status=$?
+if [ "$status" -ne 0 ] || [ ! -f {SETUP_DATA_DIR}/config/config.toml ]; then
+    echo "=== the anchor's istota setup did not write a config (exit $status) ===" >&2
+    tail -n 60 /tmp/setup.log >&2
+    exit 1
+fi
+cp {SETUP_DATA_DIR}/config/config.toml /out/config.toml
+"""
+
+
+def setup_command(env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    """`istota setup` arguments for a release, from `render_env`'s answers.
+
+    Returns the argv after `setup` and the credentials, which go through the
+    environment under the names setup reads them by, never argv. The same
+    user, bot account and developer skill the entrypoint capture renders; what
+    setup has no flag for (the GitLab URL, username and namespace on a release
+    that asks for none) takes the release's default, as it would for an
+    operator.
+    """
+    argv = [
+        "--yes",
+        "--shape", "container",
+        "--data-dir", SETUP_DATA_DIR,
+        "--user", env["USER_NAME"],
+        "--display-name", env["USER_DISPLAY_NAME"],
+        "--timezone", env["USER_TIMEZONE"],
+        "--user-email", env["USER_EMAIL"],
+        "--nextcloud-url", SETUP_NEXTCLOUD_URL,
+        "--nextcloud-user", env["BOT_USER"],
+        "--developer",
+    ]
+    secrets = {
+        "ISTOTA_NEXTCLOUD_APP_PASSWORD": env["BOT_PASSWORD"],
+        "ISTOTA_DEVELOPER_GITLAB_TOKEN": env["ISTOTA_DEVELOPER_GITLAB_TOKEN"],
+    }
+    return argv, secrets
+
 
 def capture_config(
     *,
@@ -506,88 +627,40 @@ def capture_config(
 ) -> Path:
     """The `config.toml` the anchor's release would have generated.
 
-    Runs the anchor's own `entrypoint.sh` — not a reimplementation of it, and
-    not the current one — in a container built from `image`. That the container
-    is the *new* image is deliberate and load-bearing: nothing in the entrypoint
-    executes istota code before the config write, so the anchor's own release
-    image would produce a byte-identical file for a ten-minute build.
+    Runs the anchor's own writer — not a reimplementation of it, and not the
+    current one — in a container built from `image`: its `entrypoint.sh` for a
+    release that rendered the config on boot, its `istota setup` for one that
+    takes the config as input (`config_writer`). That the container is the
+    *new* image is deliberate: for the entrypoint, nothing executes istota code
+    before the config write, so the anchor's own release image would produce a
+    byte-identical file for a ten-minute build; for setup, see the module
+    docstring.
 
     Cached, because the container costs about ten seconds and the answer is a
     pure function of the commit and the environment.
     """
-    # The image and the platform are part of the key, not just the environment.
-    # The capture runs the anchor's *scripts* — those come from `git archive`
-    # and are pinned by the commit — but the interpreter running them (bash,
-    # python3, curl) is the container's, and an emulated amd64 run and a native
-    # one would otherwise share one cache entry.
-    digest = capture_digest({**env, "__image": image, "__platform": platform})
+    writer = config_writer(repo, anchor.commit)
+    digest = capture_digest(capture_key(env, image=image, platform=platform, writer=writer))
     destination = capture_dir(cache_root, anchor.commit, digest)
     cached = destination / "config.toml"
     if cached.exists() and not refresh:
         return cached
 
-    stub = serve_nextcloud_stub(host="0.0.0.0")
     work = Path(tempfile.mkdtemp(prefix="istota-upgrade-"))
     try:
-        entrypoint_dir = export_tree(repo, anchor.commit, "docker/istota", work / "tree")
-        entrypoint = entrypoint_dir / "entrypoint.sh"
-        if not entrypoint.exists():
-            raise UpgradeHarnessError(
-                f"{anchor.ref} has no docker/istota/entrypoint.sh, so there is "
-                f"no release config to capture from it"
-            )
-        entrypoint.chmod(0o755)
-
         out = work / "out"
         out.mkdir()
-
-        container_env = dict(env)
-        container_env["NC_INTERNAL_URL"] = f"http://host.docker.internal:{stub.port}"
-
-        flag_dir = work / "flag"
-        flag_dir.mkdir()
-        (flag_dir / ".istota-provisioned").write_text(
-            _provisioning_flag(container_env)
-        )
-
-        argv = [
-            "docker", "run", "--rm",
-            "--add-host", "host.docker.internal:host-gateway",
-            "--entrypoint", "/bin/bash",
-            "-v", f"{entrypoint_dir}:/anchor:ro",
-            "-v", f"{flag_dir}:/flag:ro",
-            "-v", f"{out}:/out",
-        ]
-        if platform:
-            argv += ["--platform", platform]
-        # Credential-shaped values go as a bare `-e NAME` with the value handed
-        # to docker through our own environment. `-e NAME=value` puts it in
-        # argv, where any other user on the host reads it out of `ps`. Same rule
-        # as `tests/image/conftest.py:run_in`.
-        child_env = dict(os.environ)
-        for name, value in container_env.items():
-            if _looks_like_a_credential(name):
-                child_env[name] = value
-                argv += ["-e", name]
-            else:
-                argv += ["-e", f"{name}={value}"]
-        argv += [image, "-c", _CAPTURE_SCRIPT, "capture", "/anchor/entrypoint.sh"]
-
-        result = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=CAPTURE_TIMEOUT + 120,
-            env=child_env,
-        )
-        produced = out / "config.toml"
-        if result.returncode != 0 or not produced.exists():
-            raise UpgradeHarnessError(
-                f"capturing {anchor.ref}'s config.toml failed (exit "
-                f"{result.returncode}).\n--- stdout ---\n"
-                f"{_scrub(result.stdout, container_env)}\n--- stderr ---\n"
-                f"{_scrub(result.stderr, container_env)}"
+        if writer == "entrypoint":
+            _capture_from_entrypoint(
+                repo=repo, anchor=anchor, image=image, env=env,
+                platform=platform, work=work, out=out,
             )
+        else:
+            _capture_from_setup(
+                repo=repo, anchor=anchor, image=image, env=env,
+                platform=platform, work=work, out=out,
+            )
+        produced = out / "config.toml"
 
         # Written through a `.partial` sibling and `os.replace`d into place, for
         # the same reason the old entrypoint's render did it with the real config: the
@@ -609,6 +682,7 @@ def capture_config(
                 {
                     "ref": anchor.ref,
                     "commit": anchor.commit,
+                    "writer": writer,
                     "digest": digest,
                     "image": image,
                     "platform": platform or "native",
@@ -619,16 +693,118 @@ def capture_config(
         )
         return cached
     finally:
-        stub.close()
         # `ISTOTA_TEST_KEEP` is the tier-wide "leave the evidence" switch. There
         # are no containers to keep here — every run is `--rm` — but the export
-        # of the anchor's entrypoint and the captured output are exactly what a
+        # of the anchor's tree and the captured output are exactly what a
         # failed capture needs, and they are gone by the time the assertion is
         # read otherwise.
         if os.environ.get("ISTOTA_TEST_KEEP"):
             print(f"[upgrade] ISTOTA_TEST_KEEP: left the capture work dir at {work}")
         else:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def _capture_from_entrypoint(
+    *, repo: Path, anchor: Anchor, image: str, env: dict[str, str],
+    platform: str, work: Path, out: Path,
+) -> None:
+    """The anchor's `entrypoint.sh`, run to its config write against the stub."""
+    stub = serve_nextcloud_stub(host="0.0.0.0")
+    try:
+        entrypoint_dir = export_tree(repo, anchor.commit, "docker/istota", work / "tree")
+        entrypoint = entrypoint_dir / "entrypoint.sh"
+        if not entrypoint.exists():
+            raise UpgradeHarnessError(
+                f"{anchor.ref} has no docker/istota/entrypoint.sh, so there is "
+                f"no release config to capture from it"
+            )
+        entrypoint.chmod(0o755)
+
+        container_env = dict(env)
+        container_env["NC_INTERNAL_URL"] = f"http://host.docker.internal:{stub.port}"
+
+        flag_dir = work / "flag"
+        flag_dir.mkdir()
+        (flag_dir / ".istota-provisioned").write_text(
+            _provisioning_flag(container_env)
+        )
+
+        _run_capture_container(
+            anchor=anchor,
+            image=image,
+            platform=platform,
+            options=[
+                "--add-host", "host.docker.internal:host-gateway",
+                "-v", f"{entrypoint_dir}:/anchor:ro",
+                "-v", f"{flag_dir}:/flag:ro",
+                "-v", f"{out}:/out",
+            ],
+            container_env=container_env,
+            script=_CAPTURE_SCRIPT,
+            script_args=["/anchor/entrypoint.sh"],
+            out=out,
+        )
+    finally:
+        stub.close()
+
+
+def _capture_from_setup(
+    *, repo: Path, anchor: Anchor, image: str, env: dict[str, str],
+    platform: str, work: Path, out: Path,
+) -> None:
+    """The anchor's `istota setup --yes`, its own `src/` first on `PYTHONPATH`."""
+    src = export_tree(repo, anchor.commit, "src", work / "tree")
+    argv, secrets = setup_command(env)
+    _run_capture_container(
+        anchor=anchor,
+        image=image,
+        platform=platform,
+        options=[
+            "-v", f"{src}:/anchor/src:ro",
+            "-v", f"{out}:/out",
+        ],
+        container_env={"PYTHONPATH": "/anchor/src", **secrets},
+        script=_SETUP_CAPTURE_SCRIPT,
+        script_args=argv,
+        out=out,
+    )
+
+
+def _run_capture_container(
+    *, anchor: Anchor, image: str, platform: str, options: list[str],
+    container_env: dict[str, str], script: str, script_args: list[str], out: Path,
+) -> None:
+    """One `docker run --rm` of a capture script; raises unless it wrote `out/config.toml`."""
+    argv = ["docker", "run", "--rm", "--entrypoint", "/bin/bash", *options]
+    if platform:
+        argv += ["--platform", platform]
+    # Credential-shaped values go as a bare `-e NAME` with the value handed
+    # to docker through our own environment. `-e NAME=value` puts it in
+    # argv, where any other user on the host reads it out of `ps`. Same rule
+    # as `tests/image/conftest.py:run_in`.
+    child_env = dict(os.environ)
+    for name, value in container_env.items():
+        if _looks_like_a_credential(name):
+            child_env[name] = value
+            argv += ["-e", name]
+        else:
+            argv += ["-e", f"{name}={value}"]
+    argv += [image, "-c", script, "capture", *script_args]
+
+    result = subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=CAPTURE_TIMEOUT + 120,
+        env=child_env,
+    )
+    if result.returncode != 0 or not (out / "config.toml").exists():
+        raise UpgradeHarnessError(
+            f"capturing {anchor.ref}'s config.toml failed (exit "
+            f"{result.returncode}).\n--- stdout ---\n"
+            f"{_scrub(result.stdout, container_env)}\n--- stderr ---\n"
+            f"{_scrub(result.stderr, container_env)}"
+        )
 
 
 # What `docker/nextcloud`'s provisioning writes and the entrypoint `source`s.
