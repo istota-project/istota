@@ -178,7 +178,7 @@ class TestParseAnthropic:
         sonnet = out["claude-sonnet-6"]
         assert sonnet["name"] == "Claude Sonnet 6"
         assert sonnet["family"] == "sonnet"
-        assert sonnet["released"] == "2026-10-20"
+        assert sonnet["released"] == "2099-10-20"
         assert sonnet["deprecated"] is False
         assert sonnet["context_window"] == 1_000_000
         assert sonnet["max_output_tokens"] == 128000

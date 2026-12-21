@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Claude Opus 5.6 and Sonnet 5.6.** Both models are in the model list with their limits and prices, and `opus` and `sonnet` now mean them, as do the tiers built on those names. Name an earlier version in full to stay on it. Anthropic requires 30-day data retention for Opus 5.6, so an organization with zero data retention may need to stay on Opus 5.5.
 - **The tax estimator says what it covers.** Money → Taxes and its settings page now state that only US self-employment tax estimates are supported, and that the figures are for reference and estimation only, with no guarantee of accuracy. The docs and the assistant say the same.
 
 ### Removed
