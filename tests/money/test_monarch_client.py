@@ -330,6 +330,18 @@ class TestRequestShape:
         assert body["variables"]["filters"]["startDate"] == "2026-01-01"
         assert body["variables"]["filters"]["endDate"] == "2026-02-01"
 
+    @pytest.mark.asyncio
+    async def test_get_transactions_asks_for_the_category_group_type(self, monkeypatch):
+        """The store's uncategorized fallback reads `category.group.type`
+        (ISSUE-1286), so the query has to select it."""
+        _install_fake_session(monkeypatch, body=json.dumps({"data": {}}))
+        client = MonarchClient(MonarchCookieAuth(session_id="s", csrftoken="c"))
+
+        await client.get_transactions(start_date="2026-01-01", end_date="2026-02-01")
+
+        query = " ".join(json.loads(_FakeSession.last_call["data"])["query"].split())
+        assert "category { id name group { id type __typename } __typename }" in query
+
 
 # -----------------------------------------------------------------------------
 # MonarchClient — error handling
