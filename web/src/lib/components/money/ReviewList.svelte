@@ -27,6 +27,8 @@
     heldLine,
     sourceChangeLines,
     sourceChangeReasons,
+    splitPostingsLine,
+    splitUnfitLine,
     type ReviewGroup,
   } from '$lib/money/review';
 
@@ -36,9 +38,11 @@
    * Possible duplicates are booked or discarded, and a row Monarch re-created
    * replaces the old one or is kept beside it; a row missing from Monarch is
    * removed or kept; a row held for a ledger is accepted, which books it
-   * there, or left out. Every other row is accepted as it is, changed, or
-   * turned into a rule. Rows outside the duplicate, replaced and unmapped
-   * groups can be selected and accepted or left out of a ledger together.
+   * there, or left out. A row whose split does not fit opens Classify to
+   * change it. Every other row is accepted as it is, changed, or turned into
+   * a rule. A split row carries a Split badge and each ledger's postings.
+   * Rows outside the duplicate, replaced, unmapped and unfit-split groups can
+   * be selected and accepted or left out of a ledger together.
    *
    * Holds no data of its own: the page reads the rows and runs the actions.
    */
@@ -153,6 +157,9 @@
       };
     }
     if (key === 'unmapped_account') return { primary: null, more: [] };
+    if (key === 'split_unfit') {
+      return { primary: { label: 'Change the split', run: () => onChange(row) }, more: [] };
+    }
     // A held row's line already says which ledger it goes to, so Accept is
     // the one button: the page books it there as part of accepting.
     const more: RowAction[] = heldBookings(row).map((booking) => ({
@@ -285,6 +292,7 @@
               {@const acts = rowActions(row, group.key)}
               {@const label = row.skip ? 'Not imported' : (row.category_label ?? 'No category')}
               {@const href = categoryHref?.(row)}
+              {@const unfit = splitUnfitLine(row)}
               <tr class:working class:no-primary={!acts.primary}>
                 <td class="col-pick">
                   {#if pickable}
@@ -339,8 +347,15 @@
                       Monarch re-created it under a new id; decide under Replaced by Monarch.
                     </span>
                   {/if}
+                  {#if unfit}
+                    <span class="description detail why">{unfit}</span>
+                  {/if}
                   {#each held as booking (booking.ledger)}
                     <span class="description detail why">{heldLine(booking)}</span>
+                  {/each}
+                  {#each row.bookings.filter((b) => b.state !== 'removed') as booking (booking.ledger)}
+                    {@const postings = splitPostingsLine(row, booking)}
+                    {#if postings}<span class="description detail">{postings}</span>{/if}
                   {/each}
                   {#each row.bookings.filter((b) => b.state === 'diverged') as booking (booking.ledger)}
                     <span class="description detail why">{divergedLine(booking)}</span>
@@ -364,6 +379,9 @@
                       <Badge size="sm" variant={tagColor(tags, tag)} uppercase={false}>#{tag}</Badge
                       >
                     {/each}
+                    {#if row.splits?.length}
+                      <Badge size="sm" tone="subtle" uppercase={false}>Split</Badge>
+                    {/if}
                   </span>
                   {#if sourceCategory(row)}<span class="description detail source"
                       >{sourceCategory(row)}</span

@@ -53,6 +53,7 @@ beforeEach(() => {
       notes: null,
       skip: false,
       skip_ledgers: changes.skip_ledgers ?? [],
+      splits: changes.splits ?? [],
     },
     waiting_duplicate: false,
     ledgers: (changes.skip_ledgers ?? []).includes('main')
@@ -151,6 +152,7 @@ describe('ClassifyDrawer', () => {
         notes: null,
         skip: false,
         skip_ledgers: [],
+        splits: [],
       },
       waiting_duplicate: false,
       ledgers: [
@@ -353,6 +355,97 @@ describe('ClassifyDrawer', () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
+  describe('Split', () => {
+    function mountSplit(over: { businessTag?: string | null; transaction?: typeof ROW } = {}) {
+      render(ClassifyDrawer, {
+        transaction: over.transaction ?? ROW,
+        categories: REVIEW_CATEGORIES,
+        tags: REVIEW_TAGS,
+        ledgers: ['main', 'studio'],
+        businessTag: over.businessTag === undefined ? 'business' : over.businessTag,
+        onSaved,
+        onCancel,
+      });
+      return screen.getByRole('dialog', { name: 'Classify transaction' });
+    }
+
+    it('fills a business share, puts the cursor in its percentage, and saves the parts', async () => {
+      vi.mocked(reclassifyImportedTransaction).mockResolvedValue({
+        status: 'ok',
+        transaction: ROW,
+        booking: NO_BOOKING,
+      });
+      const dialog = mountSplit();
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Business share' }));
+      const share = within(dialog).getByLabelText('Part 1 share');
+      await waitFor(() => expect(document.activeElement).toBe(share));
+      await fireEvent.input(share, { target: { value: '50' } });
+      const parts = [{ percent: '50', tags: ['business'] }, { rest: true }];
+      await waitFor(() =>
+        expect(previewImportedTransaction).toHaveBeenLastCalledWith(41, { splits: parts }),
+      );
+      // Half of 21.00 is 10.50, which leaves 10.50 for the rest.
+      expect(
+        within(screen.getByRole('group', { name: 'The rest' })).getByText('10.50'),
+      ).toBeTruthy();
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(reclassifyImportedTransaction).toHaveBeenCalledWith(41, { splits: parts }),
+      );
+    });
+
+    it('offers no business share when the tax ledger takes no tagged transactions', () => {
+      const dialog = mountSplit({ businessTag: null });
+      expect(within(dialog).getByRole('button', { name: 'Split' })).toBeTruthy();
+      expect(within(dialog).queryByRole('button', { name: 'Business share' })).toBeNull();
+    });
+
+    it('names a ledger no part reaches, which the preview leaves out', async () => {
+      const dialog = mountSplit();
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Split' }));
+      expect(
+        await within(dialog).findByText('No entry in studio: no part of the split goes there.'),
+      ).toBeTruthy();
+    });
+
+    it('goes back to booking the transaction whole with Remove split', async () => {
+      const dialog = mountSplit();
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Split' }));
+      expect(within(dialog).getByRole('button', { name: 'Save' })).toHaveProperty(
+        'disabled',
+        false,
+      );
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove split' }));
+      expect(within(dialog).queryByRole('group', { name: 'Part 1' })).toBeNull();
+      expect(within(dialog).getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+    });
+
+    it("opens a row's split and shows a refused part beside it", async () => {
+      vi.mocked(reclassifyImportedTransaction).mockRejectedValue(
+        new ApiError(400, {
+          status: 'error',
+          error: 'the fixed amounts add up to more than the transaction',
+          field: 'splits[0].amount',
+        }),
+      );
+      const dialog = mountSplit({
+        transaction: importedRow({
+          ...ROW,
+          splits: [{ amount: '15.00', category_id: 12 }, { rest: true }],
+        }),
+      });
+      const share = within(dialog).getByLabelText('Part 1 share') as HTMLInputElement;
+      expect(share.value).toBe('15.00');
+      await fireEvent.input(share, { target: { value: '25.00' } });
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+      const first = screen.getByRole('group', { name: 'Part 1' });
+      expect(
+        await within(first).findByText('the fixed amounts add up to more than the transaction'),
+      ).toBeTruthy();
+      expect(onSaved).not.toHaveBeenCalled();
+    });
+  });
+
   it('shows the old sync entry and a left-out ledger read-only, and books into it', async () => {
     const preview = {
       status: 'ok',
@@ -364,6 +457,7 @@ describe('ClassifyDrawer', () => {
         notes: null,
         skip: false,
         skip_ledgers: [],
+        splits: [],
       },
       waiting_duplicate: false,
       ledgers: [

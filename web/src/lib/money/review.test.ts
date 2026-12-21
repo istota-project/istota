@@ -12,10 +12,41 @@ import {
   ruleProposal,
   sourceChangeLines,
   sourceChangeReasons,
+  splitPostingsLine,
 } from './review';
 import { DEFAULT_PRIORITY } from './rules';
 import { importedRow } from '$lib/components/money/reviewFixtures';
 import type { ResetPreviewLedger, TransactionRule } from './api';
+
+describe('splitPostingsLine', () => {
+  const row = importedRow({ amount: '120.00', splits: [{ amount: '62.40' }, { rest: true }] });
+  const booking = (
+    postings: { account: string; amount: string }[] | null,
+    amount: string | null,
+  ) => ({
+    ...row.bookings[0],
+    postings,
+    amount,
+  });
+
+  it('lists every posting of a whole entry with no share figure, refund or not', () => {
+    const line = splitPostingsLine(
+      row,
+      booking(
+        [
+          { account: 'Income:Refunds:Food', amount: '-62.40' },
+          { account: 'Income:Refunds:Home', amount: '-57.60' },
+        ],
+        '-120.00',
+      ),
+    );
+    expect(line).toBe('main: Income:Refunds:Food 62.40, Income:Refunds:Home 57.60');
+  });
+
+  it('is nothing for a booking of a row booked whole', () => {
+    expect(splitPostingsLine(row, booking(null, null))).toBeNull();
+  });
+});
 
 describe('groupReviewRows', () => {
   it('puts each row in the first group its flags reach, in the page order', () => {
@@ -59,6 +90,7 @@ describe('groupReviewRows', () => {
       'Possible duplicates',
       'Replaced by Monarch',
       'Unmapped account',
+      'Split does not fit',
       'Changed in Monarch',
       'Missing from Monarch',
       'Held for a ledger',

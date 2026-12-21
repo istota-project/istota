@@ -1705,7 +1705,8 @@ export type RuleAction =
   | { type: 'category'; category_id: number }
   | { type: 'notes'; notes: string }
   | { type: 'tags'; add: string[] }
-  | { type: 'book'; ledger?: string; slot: BookSlot; account: string };
+  | { type: 'book'; ledger?: string; slot: BookSlot; account: string }
+  | { type: 'split'; parts: SplitPart[] };
 
 export interface TransactionRule {
   id: number;
@@ -2707,7 +2708,26 @@ export type ReviewFlag =
   | 'model_unsure'
   | 'uncategorized'
   | 'model'
-  | 'diverged';
+  | 'diverged'
+  | 'split_unfit';
+
+/**
+ * One part of a split: a percent or a fixed amount of the transaction, or the
+ * one `rest` part, which takes what is left. Shares are strings with at most
+ * two decimal places, written positive; the transaction's sign applies to
+ * every part. A part with no `category_id` books to the row's category,
+ * `tags` add to the row's tags for this part (a tag a ledger routes on sends
+ * the part there), and `skip_ledgers` keeps this part out of those ledgers.
+ * The server leaves out an empty list or an unset category.
+ */
+export interface SplitPart {
+  percent?: string;
+  amount?: string;
+  rest?: true;
+  category_id?: number;
+  tags?: string[];
+  skip_ledgers?: string[];
+}
 
 export interface BookingResult {
   appended: number;
@@ -2798,6 +2818,8 @@ export interface ImportClassification {
   notes: string | null;
   skip: boolean;
   skip_ledgers: string[];
+  /** `[]` for a row booked whole. */
+  splits: SplitPart[];
   rule_ids: number[];
 }
 
@@ -3169,6 +3191,8 @@ export interface ReviewDetail {
   /** `replaced_by` is the row Monarch re-created this one as. */
   source_missing?: { since: string; replaced_by?: number };
   possible_duplicate?: { kind: 'replaced'; id: number };
+  /** The transaction's amount and what the split's parts before `rest` take, unsigned. */
+  split_unfit?: { total: string; fixed: string };
 }
 
 export interface ImportedTransaction {
@@ -3194,6 +3218,8 @@ export interface ImportedTransaction {
   notes: string | null;
   skip: boolean;
   skip_ledgers: string[];
+  /** The row's split as classified; `[]` for a row booked whole. */
+  splits: SplitPart[];
   /** Ledgers the user booked the row into past their cutover or a hold ("Book into"). */
   book_into: string[];
   class_method: ClassMethod;
@@ -3243,6 +3269,14 @@ export interface ImportedBooking {
    * is not yet accepted; null otherwise.
    */
   in_ledger?: LedgerEntryView | null;
+  /**
+   * A split row's entry as written: each posting with its amount, signed as
+   * the posting line is (an expense positive), and `amount`, their sum, which
+   * is less than the row's for a ledger that takes a share. Null for a row
+   * booked whole.
+   */
+  postings?: { account: string; amount: string }[] | null;
+  amount?: string | null;
 }
 
 /**
@@ -3306,6 +3340,12 @@ export interface ReclassifyInput {
   notes?: string | null;
   skip?: boolean;
   skip_ledgers?: string[];
+  /**
+   * Replaces the row's split; `[]` books it whole again. A split whose fixed
+   * amounts take more than the transaction is a 400 with `field`
+   * `splits[n].amount`, and any other refused part names its own path.
+   */
+  splits?: SplitPart[];
 }
 
 /** `flag` is a review flag or `any`; absent lists every stored row. */

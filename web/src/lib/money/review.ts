@@ -13,6 +13,7 @@ import type {
   TransactionRule,
 } from './api';
 import { DEFAULT_PRIORITY, MIN_PRIORITY } from './rules';
+import { unsignedAmount } from './splits';
 
 /**
  * A review group is a flag, except `replaced`: the possible duplicates that
@@ -41,6 +42,11 @@ export const REVIEW_GROUPS: { key: ReviewGroupKey; title: string; note: string }
     key: 'unmapped_account',
     title: 'Unmapped account',
     note: 'These came from a Monarch account no import account maps yet. They are stored and booked nowhere until you map the account.',
+  },
+  {
+    key: 'split_unfit',
+    title: 'Split does not fit',
+    note: 'The fixed amounts in these splits add up to more than the transaction, so nothing new is booked for them and their entries stay as they were. Change or remove the split, or change the rule that set it.',
   },
   {
     key: 'source_changed',
@@ -122,10 +128,11 @@ export function groupReviewRows(rows: ImportedTransaction[]): ReviewGroup[] {
 /**
  * Groups whose rows can be accepted together. A duplicate or a replacement
  * is decided one at a time, and accepting a row on an unmapped account
- * changes nothing until the account is mapped.
+ * changes nothing until the account is mapped, as accepting a split that does
+ * not fit changes nothing until the split does.
  */
 export const SELECTABLE_GROUPS: ReviewGroupKey[] = REVIEW_GROUPS.map((g) => g.key).filter(
-  (key) => !['possible_duplicate', 'replaced', 'unmapped_account'].includes(key),
+  (key) => !['possible_duplicate', 'replaced', 'unmapped_account', 'split_unfit'].includes(key),
 );
 
 /** The classification as short labels, for the row's chips. */
@@ -136,6 +143,33 @@ export function classificationChips(row: ImportedTransaction): string[] {
   chips.push(row.category_label ?? 'No category');
   for (const tag of row.tags) chips.push(`#${tag}`);
   return chips;
+}
+
+/** Why a row's split waits: what its fixed parts take against the whole, or null. */
+export function splitUnfitLine(row: ImportedTransaction): string | null {
+  const detail = row.review_detail?.split_unfit;
+  if (!detail) return null;
+  return `The split's shares take ${unsignedAmount(detail.fixed)} of a ${unsignedAmount(detail.total)} transaction.`;
+}
+
+/**
+ * What a split row's entry in one ledger books: each posting and its amount,
+ * and for a ledger that takes a share, how much of the whole that is
+ * (`Expenses:Phone 40.00, 40.00 of 80.00`). Null for a booking with no
+ * postings recorded, which a row booked whole has.
+ */
+export function splitPostingsLine(
+  row: ImportedTransaction,
+  booking: ImportedBooking,
+): string | null {
+  if (!booking.postings || booking.postings.length === 0) return null;
+  const postings = booking.postings
+    .map((p) => `${p.account} ${unsignedAmount(p.amount)}`)
+    .join(', ');
+  const whole = unsignedAmount(row.amount);
+  const share = booking.amount ? unsignedAmount(booking.amount) : whole;
+  const tail = share === whole ? '' : `, ${share} of ${whole}`;
+  return `${booking.ledger}: ${postings}${tail}`;
 }
 
 /** Where a row's category lists its transactions: a ledger account and a year. */

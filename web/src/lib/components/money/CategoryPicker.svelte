@@ -16,6 +16,8 @@
     invalid?: boolean;
     /** Only where the enclosing Field's label does not reach the input. */
     ariaLabel?: string;
+    /** What picking no category means here; a split part's is "Same as transaction". */
+    noneLabel?: string;
     onChange: (id: number | null) => void;
     /** "New category…" was picked. */
     onNew: () => void;
@@ -27,11 +29,12 @@
     kind = '',
     invalid = false,
     ariaLabel,
+    noneLabel,
     onChange,
     onNew,
   }: Props = $props();
 
-  const choices = $derived(categoryChoices(categories, { selectedId, kind }));
+  const choices = $derived(categoryChoices(categories, { selectedId, kind, noneLabel }));
   const selectedText = $derived.by(() => {
     const value = selectedId === null ? '' : String(selectedId);
     for (const [text, v] of choices.valueOf) if (v === value) return text;
@@ -72,7 +75,7 @@
   options={choices.labels}
   filter={(_, q) => filterCategoryChoices(choices, q, selectedText)}
   limit={choices.labels.length}
-  placeholder="Search categories"
+  placeholder={noneLabel ?? 'Search categories'}
   {invalid}
   {ariaLabel}
   onSelect={choose}

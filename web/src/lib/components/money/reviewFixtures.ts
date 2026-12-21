@@ -29,6 +29,7 @@ export function importedRow(over: Partial<ImportedTransaction> = {}): ImportedTr
     notes: null,
     skip: false,
     skip_ledgers: [],
+    splits: [],
     book_into: [],
     class_method: 'seed',
     rule_ids: [],
