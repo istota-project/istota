@@ -465,6 +465,41 @@ def asks_for_confirmation(result: str, *, approval_questions: bool = True) -> bo
     return any(_introduces_what_follows(p, approval_questions) for p in paragraphs[:-1])
 
 
+def consume_declared_ask(config: Config, task: db.Task) -> str | None:
+    """Read and remove the marker `sensitive_actions ask` left, if any.
+
+    ``None`` when the attempt declared no ask. Otherwise the last entry's
+    action, or ``""`` when the marker is there but unusable: the file shows the
+    model meant to ask, so it fails toward parking. Never raises; the retry
+    purge is the backstop for a marker that will not unlink.
+    """
+    from .executor import task_deferred_dir
+
+    path = task_deferred_dir(config, task) / f"task_{task.id}_confirmation_ask.json"
+    data = None
+    try:
+        data = deferred.read_json(path, missing=deferred.MISSING)
+    except (OSError, ValueError, RecursionError, UnicodeDecodeError) as e:
+        logger.warning("Task %d: unreadable approval ask marker: %s",
+                       task.id, type(e).__name__)
+        return ""
+    finally:
+        if data is not deferred.MISSING:
+            try:
+                deferred.unlink(path)
+            except OSError as e:
+                logger.warning("Task %d: could not remove the approval ask marker: %s",
+                               task.id, type(e).__name__)
+    if data is deferred.MISSING:
+        return None
+    entries = [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+    action = entries[-1].get("action") if entries else None
+    if isinstance(action, str) and action.strip():
+        return action
+    logger.warning("Task %d: approval ask marker has no usable entry", task.id)
+    return ""
+
+
 #: How much of the answer's end the confirmation classifier is shown.
 _CONFIRMATION_CLASSIFIER_CHARS = 1500
 CONFIRMATION_CLASSIFIER_ORIGIN = "confirmation_detector"
@@ -3789,6 +3824,9 @@ def run_task_inline(
         task, config, user_resources,
         event_writer=event_writer, workspace_dir=workspace_dir,
     )
+    # Nothing parks inline; consumed so the marker cannot outlive the run.
+    if consume_declared_ask(config, task) is not None:
+        logger.info("Task %d: declared an approval ask; inline runs do not park", task.id)
 
     # Same success-guards the daemon applies: API errors masquerading as
     # success, and malformed (leaked tool-call XML) output.
@@ -4250,6 +4288,7 @@ def _process_one_task(
     # slow-but-alive worker from a dead one (ISSUE-112). Covers the skill,
     # command, and brain paths; stops on exit even if execution raises.
     attempt_trace: str | None = None
+    declared_ask: str | None = None
     with _task_heartbeat(config, task_id):
         held_failure = None
         if not task.skill and not task.command:
@@ -4363,6 +4402,10 @@ def _process_one_task(
             success, result, actions_taken, execution_trace = execute_task(
                 task, config, user_resources, dry_run=dry_run, event_writer=event_writer,
             )
+            # Consumed before anything else, failure included: the drain is
+            # skipped on a park, so a marker left to it would re-park the
+            # confirmed re-run, and a failed attempt's would reach its retry.
+            declared_ask = consume_declared_ask(config, task)
             # A confirmed re-run keeps the parked attempt's work ahead of its
             # own, so the turn reads the same reloaded as it did live (ISSUE-592).
             # The park takes the attempt's own trace: merging the merged one
@@ -4723,8 +4766,11 @@ def _process_one_task(
         task.source_type not in _AUTOMATED_SOURCE_TYPES
         and task.scheduled_job_id is None
     )
-    is_confirmation_request = _may_park and asks_for_confirmation(
-        result, approval_questions=_attended,
+    # A declared ask (`sensitive_actions ask`) parks attended and unattended
+    # work alike: it is not an offer, so #1317's reason does not apply.
+    is_confirmation_request = _may_park and (
+        declared_ask is not None
+        or asks_for_confirmation(result, approval_questions=_attended)
     )
     if (_may_park and _attended and not is_confirmation_request and not dry_run
             and config.scheduler.confirmation_classifier):
@@ -4882,6 +4928,11 @@ def _process_one_task(
                     event_writer.finish()
                 return (task_id, False)
         if success:
+            # The action text is model content and stays out of `task_logs`,
+            # a cross-user admin surface.
+            if declared_ask is not None and not _may_park and not is_confirmation_request:
+                db.log_task(conn, task_id, "info",
+                            "Asked for approval on a surface that cannot hold the task")
             if is_confirmation_request:
                 # Set task to pending confirmation instead of completing
                 db.set_task_confirmation(
@@ -4900,6 +4951,8 @@ def _process_one_task(
                         request_id=authorization_question["id"], preview_digest=authorization_question["preview_digest"],
                     )
                 db.log_task(conn, task_id, "info", "Task awaiting user confirmation")
+                if declared_ask is not None and _may_park:
+                    db.log_task(conn, task_id, "info", "Parked on a declared approval ask")
                 # Talk confirmations post the prompt to the room; web/stream
                 # confirmations surface it via the `confirmation` task event
                 # (emitted below) and must not cross-post to Talk.
