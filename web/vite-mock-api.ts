@@ -13235,6 +13235,24 @@ const handlers: MockHandler[] = [
         currency: 'USD',
         invoice_language: 'pl-en',
       }),
+      // Fabricated, checksum-valid NIP.
+      newClient({
+        key: 'krak',
+        name: 'Krakowska Pracownia sp. z o.o.',
+        entity: 'jdg',
+        country: 'PL',
+        tax_id: '1234563218',
+        currency: 'PLN',
+        invoice_language: 'pl',
+      }),
+      // An EU business with no VAT number: the generate preview refuses it.
+      newClient({
+        key: 'beta',
+        name: 'Beta Werkstatt GmbH',
+        entity: 'jdg',
+        country: 'DE',
+        currency: 'EUR',
+      }),
     ];
 
     const defaults = {
@@ -13552,8 +13570,34 @@ const handlers: MockHandler[] = [
         invoice: 'INV-000041',
         paid_date: '2026-05-10',
       },
+      {
+        uid: 'work-7',
+        date: today(),
+        client: 'krak',
+        service: 'consulting',
+        qty: 40,
+        amount: null,
+        discount: 0,
+        description: 'Data pipeline audit',
+        entity: 'jdg',
+        invoice: '',
+        paid_date: null,
+      },
+      {
+        uid: 'work-8',
+        date: today(),
+        client: 'beta',
+        service: 'consulting',
+        qty: 8,
+        amount: null,
+        discount: 0,
+        description: 'Workshop',
+        entity: 'jdg',
+        invoice: '',
+        paid_date: null,
+      },
     ];
-    let nextWorkUid = 7;
+    let nextWorkUid = 9;
 
     function workAmount(w: Work): number | null {
       const svc = findService(w.service);
@@ -14099,9 +14143,22 @@ const handlers: MockHandler[] = [
           const key = w.separate ? `${w.client}:${w.uid}` : `${w.client}:${w.service}`;
           groups.set(key, [...(groups.get(key) ?? []), w]);
         }
+        const refused: { client_key: string; client: string; error: string; detail: string }[] = [];
+        for (const [key, entries] of [...groups.entries()]) {
+          const client = findClient(entries[0].client);
+          const entity = entities.find((e) => e.key === (client?.entity || 'main'));
+          const refusal = client && entity ? mockTaxRefusal(entity, client) : null;
+          if (!refusal) continue;
+          groups.delete(key);
+          if (!refused.some((r) => r.client_key === entries[0].client)) {
+            refused.push({ client_key: entries[0].client, client: client!.name, ...refusal });
+          }
+        }
+        let exemptPending = 0;
         let number = Number(nextInvoiceNumber().replace('INV-', ''));
         const generated = [...groups.values()].map((entries) => {
           const client = findClient(entries[0].client);
+          const entity = entities.find((e) => e.key === (client?.entity || 'main'));
           const total = entries.reduce((s, w) => s + (workAmount(w) ?? 0), 0);
           const invoice_number = `INV-${String(number++).padStart(6, '0')}`;
           return {
@@ -14114,6 +14171,18 @@ const handlers: MockHandler[] = [
             terms: '30',
             entry_uids: entries.map((w) => w.uid),
             entry_descriptions: entries.map((w) => w.description),
+            ...(entity?.jurisdiction === 'PL' &&
+            entity.vat_status === 'exempt_subjective' &&
+            client?.country === 'PL' &&
+            client.currency === 'PLN'
+              ? {
+                  exempt_limit: mockExemptLimit(
+                    entity,
+                    new Date().getFullYear(),
+                    (exemptPending += total),
+                  ),
+                }
+              : {}),
           };
         });
         if (!body.dry_run) {
@@ -14130,12 +14199,24 @@ const handlers: MockHandler[] = [
             });
           }
         }
+        // Issuing refuses a client after issuing the rest, as generation does.
+        if (refused.length && !body.dry_run) {
+          return {
+            __status: 422,
+            status: 'error',
+            error: refused[0].error,
+            detail: refused.map((r) => `${r.client}: ${r.detail}`).join('; '),
+            refused,
+            invoices: generated,
+          };
+        }
         return {
           status: 'ok',
           dry_run: body.dry_run,
           invoice_count: generated.length,
           total: generated.reduce((s, g) => s + g.total, 0),
           invoices: generated,
+          ...(body.dry_run ? { refused } : {}),
           notifications: 'none',
         };
       }
@@ -23986,20 +24067,6 @@ function mockRevenueRegister(
   }
   const order = ['17', '15', '14', '12.5', '12', '10', '8.5', '5.5', '3', '?'];
   const total = Object.values(byRate).reduce((s, v) => s + v, 0);
-
-  // Pro rata by days in the year business started, as core/vat.py does.
-  const full = 240000;
-  const day = 86400000;
-  const yearStart = Date.UTC(year, 0, 1);
-  const nextYear = Date.UTC(year + 1, 0, 1);
-  const start = entity.business_start
-    ? Date.parse(`${entity.business_start}T00:00:00Z`)
-    : Number.NaN;
-  const prorated = start > yearStart && start < nextYear;
-  const limit = prorated
-    ? Math.round(((full * ((nextYear - start) / day)) / ((nextYear - yearStart) / day)) * 100) / 100
-    : full;
-  const used = Math.round(limit * 0.804 * 100) / 100;
   return {
     entity: entity.key,
     entity_name: entity.name,
@@ -24013,23 +24080,112 @@ function mockRevenueRegister(
       total: total.toFixed(2),
       unconverted: 0,
     },
-    exempt_limit: {
-      entity: entity.key,
-      year,
-      limit: limit.toFixed(2),
-      full_limit: String(full),
-      prorated,
-      used: used.toFixed(2),
-      pending: '0.00',
-      total: used.toFixed(2),
-      percent: ((used / limit) * 100).toFixed(1),
-      level: 'warning',
-      limit_year: Math.min(year, 2027),
-      fallback: year > 2027,
-      source: 'art. 113 ust. 1, Act of 24 June 2025',
-      checked: '2026-12-21',
-    },
+    exempt_limit: mockExemptLimit(entity, year, 0),
   };
+}
+
+// The VAT exemption limit with 80.4% used, pro rata by days in the year
+// business started as core/vat.py does, plus what a preview is about to issue.
+function mockExemptLimit(
+  entity: { key: string; business_start?: string },
+  year: number,
+  pending: number,
+) {
+  const full = 240000;
+  const day = 86400000;
+  const yearStart = Date.UTC(year, 0, 1);
+  const nextYear = Date.UTC(year + 1, 0, 1);
+  const start = entity.business_start
+    ? Date.parse(`${entity.business_start}T00:00:00Z`)
+    : Number.NaN;
+  const prorated = start > yearStart && start < nextYear;
+  const limit = prorated
+    ? Math.round(((full * ((nextYear - start) / day)) / ((nextYear - yearStart) / day)) * 100) / 100
+    : full;
+  const used = Math.round(limit * 0.804 * 100) / 100;
+  const total = used + pending;
+  const share = total / limit;
+  return {
+    entity: entity.key,
+    year,
+    limit: limit.toFixed(2),
+    full_limit: String(full),
+    prorated,
+    used: used.toFixed(2),
+    pending: pending.toFixed(2),
+    total: total.toFixed(2),
+    percent: (share * 100).toFixed(1),
+    level: total > limit ? 'over' : share >= 0.8 ? 'warning' : 'ok',
+    limit_year: Math.min(year, 2027),
+    fallback: year > 2027,
+    source: 'art. 113 ust. 1, Act of 24 June 2025',
+    checked: '2026-12-21',
+  };
+}
+
+const EU_MEMBER_STATES = new Set(
+  'AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '),
+);
+
+// The refusals of core/vat.py's determine_treatment and build_tax_snapshot
+// that a client's own config decides, with the server's wording.
+function mockTaxRefusal(
+  entity: { jurisdiction?: string; tax_id?: string; vat_id?: string; vat_status?: string },
+  client: {
+    country?: string;
+    tax_id?: string;
+    vat_id?: string;
+    is_business?: boolean;
+    vat_treatment?: string;
+  },
+): { error: string; detail: string } | null {
+  if (entity.jurisdiction !== 'PL') return null;
+  if (!entity.tax_id) {
+    return {
+      error: 'seller_tax_id_missing',
+      detail: "Set this entity's NIP: an invoice must carry the seller's tax number",
+    };
+  }
+  if (client.vat_treatment) return null;
+  if (client.country === 'PL') {
+    if (client.is_business && !client.tax_id) {
+      return {
+        error: 'buyer_tax_id_missing',
+        detail: "Set this client's NIP: an invoice to a Polish business must carry it",
+      };
+    }
+    return null;
+  }
+  if (!client.country) {
+    return {
+      error: 'buyer_country_missing',
+      detail: "Set this client's country; the VAT treatment depends on where the buyer is",
+    };
+  }
+  if (!client.is_business) {
+    return {
+      error: 'consumer_abroad',
+      detail:
+        'Set a VAT treatment on this client; consumer services abroad are not determined automatically',
+    };
+  }
+  if (EU_MEMBER_STATES.has(client.country)) {
+    if (!entity.vat_id) {
+      return {
+        error: 'seller_vat_id_missing',
+        detail:
+          "Set this entity's VAT-UE number: services to a business in another EU country need VAT-UE registration (art. 97 ust. 3 ustawy o VAT)",
+      };
+    }
+    if (!client.vat_id) {
+      return {
+        error: 'buyer_vat_id_missing',
+        detail:
+          "Set this client's VAT number: a reverse-charge invoice to a business in another EU country must carry it",
+      };
+    }
+  }
+  return null;
 }
 
 function mockRevenueRegisterCsv(rows: ReturnType<typeof mockRevenueRegister>['rows']): string {
