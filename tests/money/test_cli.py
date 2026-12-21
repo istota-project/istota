@@ -541,6 +541,17 @@ class TestInvoiceCreate:
             assert "consumer services abroad" in output["error"]
         mock_pdf.assert_not_called()
 
+        preview = _invoke(runner, ["invoice", "generate", "--dry-run"],
+                          tmp_path=tmp_path, obj=invoicing_ctx)
+        assert preview.exit_code == 0, preview.output
+        output = json.loads(preview.output)
+        assert output["status"] == "ok"
+        assert output["invoices"] == []
+        [refusal] = output["refused"]
+        assert (refusal["client"], refusal["error"]) == ("Acme Corp", "consumer_abroad")
+        assert "consumer services abroad" in refusal["detail"]
+        mock_pdf.assert_not_called()
+
     def test_unknown_client_error(self, runner, tmp_path, invoicing_ctx):
         result = _invoke(runner, [
             "invoice", "create", "nonexistent", "-s", "dev", "-q", "1",

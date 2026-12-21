@@ -1232,7 +1232,7 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
     issued as it stands) is skipped; the run exits 1 naming it, with the
     invoices it did issue.
     """
-    from istota.money.core.invoicing import generate_invoices_for_period
+    from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
     from istota.money.core.vat import InvoiceTaxError
 
     try:
@@ -1242,6 +1242,7 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
         return
 
     data_dir = _require_data_dir(ctx)
+    refused: list[dict] = []
     try:
         # Each invoice records its monthly client's schedule state in the
         # transaction that issues it.
@@ -1254,22 +1255,18 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
             db_path=ctx.db_path, record_schedule=True,
             entry_uids=list(entry_uids) or None, user_root=ctx.user_root,
         )
+    except InvoicesRefused as e:
+        if not dry_run:
+            return _refused_generation(ctx, config, e)
+        # A preview reports what issuing would refuse beside what it would issue.
+        results, refused = e.issued, e.refused
     except InvoiceTaxError as e:
-        issued = getattr(e, "issued", [])
-        _publish_exempt_limit(ctx, config, issued)
-        for invoice_result in issued:
-            for web_only in ("client_key", "entry_uids", "entry_descriptions"):
-                invoice_result.pop(web_only, None)
-        _output({
-            "status": "error", "error": e.message, "code": e.code,
-            "refused": getattr(e, "refused", []), "invoices": issued,
-        })
-        return
+        return _refused_generation(ctx, config, e)
     except Exception as e:
         _output({"status": "error", "error": str(e)})
         return
 
-    if not results:
+    if not results and not refused:
         period_desc = f" for period {period}" if period and not entry_uids else ""
         _output({"status": "ok", "message": f"No uninvoiced entries found{period_desc}", "invoices": []})
         return
@@ -1282,6 +1279,8 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
         "dry_run": dry_run,
         "invoices": results,
     }
+    if dry_run:
+        result["refused"] = refused
     if period:
         result["period"] = period
     for invoice_result in results:
@@ -1293,6 +1292,19 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
         if matching:
             result["invoice_matching"] = matching
     _output(result)
+
+
+def _refused_generation(ctx, config, e) -> None:
+    """A run refused on tax grounds: the code, every refusal, and what did issue."""
+    issued = getattr(e, "issued", [])
+    _publish_exempt_limit(ctx, config, issued)
+    for invoice_result in issued:
+        for web_only in ("client_key", "entry_uids", "entry_descriptions"):
+            invoice_result.pop(web_only, None)
+    _output({
+        "status": "error", "error": e.message, "code": e.code,
+        "refused": getattr(e, "refused", []), "invoices": issued,
+    })
 
 
 @invoice.command("list")

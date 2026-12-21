@@ -1153,6 +1153,7 @@ async def api_invoices_generate(
         EntrySelectionError,
         InvoiceIssueBusy,
         InvoiceRecordError,
+        InvoicesRefused,
         generate_invoices_for_period,
         invoice_issue_lock,
     )
@@ -1202,21 +1203,20 @@ async def api_invoices_generate(
                 user_root=user_ctx.user_root,
             )
 
+    refused: list[dict] = []
     try:
         results = await asyncio.to_thread(run)
+    except InvoicesRefused as exc:
+        if not fields["dry_run"]:
+            return _refused_generation(request, user, config, exc)
+        # A preview reports what issuing would refuse beside what it would issue.
+        results, refused = exc.issued, exc.refused
     except EntrySelectionError as exc:
         return _error(str(exc), 404 if exc.code == "not_found" else 409)
     except InvoiceIssueBusy as exc:
         return _error(str(exc), 503)
     except InvoiceTaxError as exc:
-        issued = getattr(exc, "issued", [])
-        _publish_exempt_limit(request, user, config, issued)
-        for summary in issued:
-            summary.pop("file", None)
-        return _error(
-            exc.code, 422, detail=exc.message, refused=getattr(exc, "refused", []),
-            invoices=issued,
-        )
+        return _refused_generation(request, user, config, exc)
     except InvoiceRecordError as exc:
         return _error(str(exc), 500)
     if isinstance(results, JSONResponse):
@@ -1232,12 +1232,26 @@ async def api_invoices_generate(
         "invoices": results,
         "notifications": "none",
     }
+    if fields["dry_run"]:
+        out["refused"] = refused
     if results and not fields["dry_run"]:
         _publish_exempt_limit(request, user, config, results)
         matching = _match_after_change(request, user, user_ctx)
         if matching:
             out["invoice_matching"] = matching
     return out
+
+
+def _refused_generation(request: Request, user: dict, config, exc) -> JSONResponse:
+    """422 for a run refused on tax grounds: the code, every refusal, and what did issue."""
+    issued = getattr(exc, "issued", [])
+    _publish_exempt_limit(request, user, config, issued)
+    for summary in issued:
+        summary.pop("file", None)
+    return _error(
+        exc.code, 422, detail=exc.message, refused=getattr(exc, "refused", []),
+        invoices=issued,
+    )
 
 
 @router.post("/invoices/{invoice_number:path}/void")

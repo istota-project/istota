@@ -592,6 +592,7 @@ class TestGenerateRoute:
         assert invoice["entry_uids"] == [first.uid, second.uid]
         assert invoice["entry_descriptions"] == ["first", "second"]
         assert "file" not in invoice
+        assert data["refused"] == []
         assert fake_pdf == []
         assert _invoices_in_db(tmp_path) == []
         assert not _entry(tmp_path, "first").invoice
@@ -1222,6 +1223,29 @@ class TestTaxRefusalRoutes:
         assert body["invoices"] == []
         assert fake_pdf == []
         assert _invoices_in_db(tmp_path) == []
+
+    def test_the_preview_reports_the_refusal_beside_its_client(
+        self, make_client, tmp_path, fake_pdf,
+    ):
+        _add(tmp_path, "first")
+        client = self._client(make_client, tmp_path)
+
+        resp = client.post("/api/money/invoices/generate", json={"dry_run": True})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["invoices"] == []
+        assert body["invoice_count"] == 0
+        [refusal] = body["refused"]
+        assert refusal["client_key"] == "acme"
+        assert refusal["error"] == "seller_vat_id_missing"
+        assert "VAT-UE" in refusal["detail"]
+        assert fake_pdf == []
+        assert _invoices_in_db(tmp_path) == []
+        # Issuing still refuses exactly as before.
+        assert client.post(
+            "/api/money/invoices/generate", json={"dry_run": False},
+        ).status_code == 422
 
     def test_create(self, make_client, tmp_path, fake_pdf):
         resp = self._client(make_client, tmp_path).post("/api/money/invoices", json={

@@ -3112,16 +3112,58 @@ class TestPolishGeneration:
         assert get_invoice(tmp_path, "INV-000001").tax["buyer"]["country"] == "CH"
         assert parse_invoicing_config(config_file).next_invoice_number == 2
 
-    def test_the_dry_run_builds_no_snapshot(self, tmp_path, monkeypatch):
-        from istota.money.core.invoicing import generate_invoices_for_period
+    def test_the_dry_run_reports_the_refusal_issue_would_raise(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
+        from istota.money.work import list_invoices
+
+        config_file, config, rendered = self._setup(tmp_path, monkeypatch)
+        self._add(tmp_path, "alpine", 3)
+        self._add(tmp_path, "beta", 3)
+
+        with pytest.raises(InvoicesRefused) as previewed:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path, dry_run=True,
+            )
+        with pytest.raises(InvoicesRefused) as issued:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path, client_filter="beta",
+            )
+
+        assert previewed.value.refused == issued.value.refused
+        assert [(r["client_key"], r["error"]) for r in previewed.value.refused] == [
+            ("beta", "seller_vat_id_missing"),
+        ]
+        assert [r["client_key"] for r in previewed.value.issued] == ["alpine"]
+        assert rendered == []
+        assert list_invoices(tmp_path) == []
+
+    def test_the_dry_run_fetches_no_rate(self, tmp_path, monkeypatch):
+        """A preview reads stored rates only; with none stored it says so."""
+        from istota.money import db
+        from istota.money.core import fx
+        from istota.money.core.invoicing import InvoicesRefused, generate_invoices_for_period
+        from istota.money.work import ensure_store
 
         config_file, config, _rendered = self._setup(tmp_path, monkeypatch)
-        self._add(tmp_path, "beta", 3)
-        results = generate_invoices_for_period(
-            config=config, config_path=config_file, accounting_path=tmp_path,
-            data_dir=tmp_path, dry_run=True,
-        )
-        assert [r["client_key"] for r in results] == ["beta"]
+        with db.get_db(ensure_store(tmp_path)) as conn:
+            conn.execute("DELETE FROM money_fx_rates")
+            conn.commit()
+        fetched: list = []
+        monkeypatch.setattr(fx, "fetch_rates", lambda *a, **k: fetched.append(a) or [])
+        self._add(tmp_path, "alpine", 3)
+
+        with pytest.raises(InvoicesRefused) as caught:
+            generate_invoices_for_period(
+                config=config, config_path=config_file, accounting_path=tmp_path,
+                data_dir=tmp_path, dry_run=True,
+            )
+
+        assert fetched == []
+        [refusal] = caught.value.refused
+        assert refusal["error"] == "fx_rate_unavailable"
+        assert "stored" in refusal["detail"]
 
     def test_an_entity_without_a_jurisdiction_stores_no_snapshot(self, tmp_path, monkeypatch):
         from istota.money.core.invoicing import generate_invoices_for_period

@@ -804,42 +804,44 @@ def _generate_invoices(
 
         # Every invoice of a client is checked before any is issued, so a
         # refusal skips the client whole and the other clients still issue.
-        snapshots: list[dict] = [{} for _ in groups]
-        if dry_run:
-            estimates = [
-                exempt_estimate(
+        # A preview runs the same check on stored rates and writes nothing.
+        # The exemption limit counts what the run issues before an invoice
+        # and has not stored yet: this client's earlier invoices, and in a
+        # preview the earlier clients' too.
+        pending: dict[int, Decimal] = {
+            tax_year: amount for (key, tax_year), amount in exempt_running.items()
+            if key == entity_key
+        }
+        snapshots: list[dict] = []
+        exempt_after: list[Decimal] = []
+        try:
+            for _, billable_entries in groups:
+                snapshot = tax_snapshot_for(
                     config, entity, client_config, billable_entries, invoice_date,
                     currency=currency, data_dir=data_dir,
-                    period=None if entry_uids else period,
+                    period=None if entry_uids else period, exempt_pending=pending,
+                    fetch=not dry_run,
                 )
-                for _, billable_entries in groups
-            ]
-        else:
-            try:
-                # This client's earlier invoices are not stored yet when the
-                # next one is checked against the exemption limit.
-                pending: dict[int, Decimal] = {}
-                snapshots = []
-                for _, billable_entries in groups:
-                    snapshot = tax_snapshot_for(
-                        config, entity, client_config, billable_entries, invoice_date,
-                        currency=currency, data_dir=data_dir,
-                        period=None if entry_uids else period, exempt_pending=pending,
+                snapshots.append(snapshot)
+                tax_year = vat.snapshot_tax_year(snapshot) if snapshot else 0
+                if snapshot:
+                    pending[tax_year] = (
+                        pending.get(tax_year, Decimal("0")) + vat.exempt_net_pln(snapshot)
                     )
-                    snapshots.append(snapshot)
-                    if snapshot:
-                        year = vat.snapshot_tax_year(snapshot)
-                        pending[year] = pending.get(year, Decimal("0")) + vat.exempt_net_pln(snapshot)
-            except vat.InvoiceTaxError as exc:
-                logger.info(
-                    "invoice_tax_refused client=%s entity=%s code=%s",
-                    client_key, entity_key, exc.code,
-                )
-                refused.append({
-                    "client_key": client_key, "client": client_config.name,
-                    "error": exc.code, "detail": exc.message,
-                })
-                continue
+                exempt_after.append(pending.get(tax_year, Decimal("0")))
+        except vat.InvoiceTaxError as exc:
+            logger.info(
+                "invoice_tax_refused client=%s entity=%s code=%s dry_run=%s",
+                client_key, entity_key, exc.code, dry_run,
+            )
+            refused.append({
+                "client_key": client_key, "client": client_config.name,
+                "error": exc.code, "detail": exc.message,
+            })
+            continue
+        if dry_run:
+            for tax_year, amount in pending.items():
+                exempt_running[(entity_key, tax_year)] = amount
 
         logo_path = _resolve_logo(accounting_path, entity.logo, user_root) if groups else None
 
@@ -928,18 +930,11 @@ def _generate_invoices(
                         issued=results,
                     ) from exc
 
-            if dry_run and estimates[index] is not None:
-                year, amount = estimates[index]
-                running_key = (entity_key, year)
-                if amount is not None:
-                    exempt_running[running_key] = exempt_running.get(running_key, Decimal("0")) + amount
-                summary["exempt_limit"] = _exempt_limit_view(
-                    entity, year, data_dir, pending=exempt_running.get(running_key, Decimal("0")),
-                    unpriced=amount is None,
-                )
-            elif snapshot and vat.exempt_net_pln(snapshot):
+            if snapshot and vat.exempt_net_pln(snapshot):
+                # An issued invoice is stored by now; a previewed one is pending.
                 summary["exempt_limit"] = _exempt_limit_view(
                     entity, vat.snapshot_tax_year(snapshot), data_dir,
+                    pending=exempt_after[index] if dry_run else Decimal("0"),
                 )
 
             results.append(summary)
@@ -1004,6 +999,7 @@ def tax_snapshot_for(
     line_overrides: dict[str, dict] | None = None,
     period: str | None = None,
     exempt_pending: dict[int, Decimal] | None = None,
+    fetch: bool = True,
 ) -> dict:
     """The tax snapshot for an invoice about to be issued, ``{}`` with no jurisdiction.
 
@@ -1013,7 +1009,8 @@ def tax_snapshot_for(
 
     Opens the store only for an entity with one, for the NBP rate, which
     :func:`istota.money.core.fx.rate_before` fetches and stores when the store
-    has none recent enough. Raises :class:`istota.money.core.vat.InvoiceTaxError`.
+    has none recent enough, unless ``fetch`` is False (the preview). Raises
+    :class:`istota.money.core.vat.InvoiceTaxError`.
     """
     if entity.jurisdiction != "PL":
         return {}
@@ -1025,65 +1022,12 @@ def tax_snapshot_for(
             config, entity, client, entries, issue_date,
             sale_for_entries(entries, issue_date, period=period),
             currency=currency, conn=conn, line_overrides=line_overrides,
-            exempt_pending=exempt_pending,
+            exempt_pending=exempt_pending, fetch=fetch,
         )
-
-
-def exempt_estimate(
-    config: InvoicingConfig,
-    entity: CompanyConfig,
-    client: ClientConfig,
-    entries: list[WorkEntry],
-    issue_date: date,
-    *,
-    currency: str,
-    data_dir: Path,
-    period: str | None = None,
-) -> tuple[int, Decimal | None] | None:
-    """What a previewed invoice adds to an exempt entity's limit: ``(tax year, PLN)``.
-
-    For the dry run, which builds no snapshot and fetches nothing: the ``zw``
-    lines' net at the stored NBP rate the snapshot would take. The amount is
-    None when no rate is stored yet, and the answer None for an invoice with
-    no ``zw`` line, one the snapshot would refuse on other grounds, and any
-    entity that is not an exempt ``PL`` one.
-    """
-    if entity.jurisdiction != "PL" or entity.vat_status != "exempt_subjective":
-        return None
-    net = Decimal("0")
-    for entry in entries:
-        service = config.services.get(entry.service)
-        if service is None:
-            continue
-        try:
-            treatment = vat.determine_treatment(entity, client, service)
-        except vat.InvoiceTaxError:
-            return None
-        if treatment.rate_code == "zw":
-            net += Decimal(str(entry_line_item(entry, service).amount))
-    if not net:
-        return None
-    sale = sale_for_entries(entries, issue_date, period=period)
-    sale_end = date.fromisoformat(sale["date"] or sale["period"][1])
-    net = net.quantize(Decimal("0.01"), ROUND_HALF_UP)
-    if currency == "PLN":
-        return sale_end.year, net
-    from istota.money import db
-    from istota.money.core import fx
-    from istota.money.work import ensure_store
-
-    with db.get_db(ensure_store(data_dir)) as conn:
-        rate = fx.rate_before(
-            conn, "NBP", currency, "PLN", min(issue_date, sale_end), fetch=False,
-        )
-    if rate is None:
-        return sale_end.year, None
-    return sale_end.year, (net * rate.rate).quantize(Decimal("0.01"), ROUND_HALF_UP)
 
 
 def _exempt_limit_view(
-    entity: CompanyConfig, year: int, data_dir: Path, *,
-    pending: Decimal = Decimal("0"), unpriced: bool = False,
+    entity: CompanyConfig, year: int, data_dir: Path, *, pending: Decimal = Decimal("0"),
 ) -> dict | None:
     from istota.money import db
     from istota.money.work import ensure_store
@@ -1092,10 +1036,7 @@ def _exempt_limit_view(
         status = vat.exempt_limit_status(conn, entity, year, pending=pending)
     if status is None:
         return None
-    view = status.as_dict()
-    if unpriced:
-        view["unpriced"] = True
-    return view
+    return status.as_dict()
 
 
 class InvoicesRefused(vat.InvoiceTaxError):
