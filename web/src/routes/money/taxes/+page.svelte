@@ -1080,6 +1080,10 @@
             </Disclosure>
           </div>
 
+          <div class="disclaimer">
+            <TaxDisclaimer />
+          </div>
+
           <div class="provenance-footnote">
             <p class="micro-label">Where these rates come from</p>
             <div class="prov-block">
@@ -1106,8 +1110,6 @@
               <a href="{base}/money/settings/taxes">Override any of these in settings</a>
             </p>
           </div>
-
-          <TaxDisclaimer />
         </section>
       </div>
     {/if}
@@ -1249,6 +1251,10 @@
 
   .tax-content :global(.page-notice) {
     margin-bottom: var(--space-3);
+  }
+
+  .disclaimer {
+    margin-top: var(--space-3);
   }
 
   .provenance-footnote {
