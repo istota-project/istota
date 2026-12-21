@@ -484,7 +484,7 @@
         bind:value={draft.value.tags}
         options={tagOptions}
         placeholder="Add a tag"
-        emptyLabel="No tags match"
+        chips="below"
       />
     </Field>
 

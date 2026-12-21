@@ -169,7 +169,7 @@
               bind:value={part.tags}
               options={tagOptions}
               placeholder="None"
-              emptyLabel="No tags match"
+              chips="below"
             />
           </Field>
           <Field label="Keep out of" layout="compact" error={errs.skip_ledgers}>
@@ -177,7 +177,7 @@
               bind:value={part.skip_ledgers}
               options={ledgerOptions}
               placeholder="No ledger"
-              emptyLabel="No ledgers match"
+              chips="below"
             />
           </Field>
         </div>
@@ -242,11 +242,19 @@
     margin-left: auto;
   }
 
+  /* Three level columns, or one on a phone: a wrapping row left the third
+     field alone on a line, with edges that matched neither column above. */
   .part-fields {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
     gap: var(--space-2) var(--space-3);
+  }
+
+  @media (max-width: 640px) {
+    .part-fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .part-error {
