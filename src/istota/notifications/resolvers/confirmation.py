@@ -132,6 +132,18 @@ def body_for(confirmation_prompt: str | None) -> str:
     return flatten(confirmation_prompt or "")[:_BODY_CHARS]
 
 
+def _with_declared_action(question: str, task) -> str:
+    """``question`` with the line naming the action its park declared (#1345),
+    for the authenticated view only: a push carries the stored fixed text."""
+    from istota.confirmations import approval_line, declared_action
+
+    action = declared_action(task)
+    if action is None:
+        return question
+    line = approval_line(action)
+    return f"{question}\n\n{line}" if question else line
+
+
 def flagged_body(text: str | None) -> str:
     """A flagged hold's stored body, which the bell renders instead of the task's
     prompt: that prompt stays neutral because it reaches the model on a re-run."""
@@ -335,7 +347,7 @@ class ConfirmationResolver:
             label = _TEXT_SURFACE_LABELS.get(by_text, by_text)
             # The question too: when its text did not arrive, the bell is
             # where the owed push sends the user to read it (#638).
-            question = body_for(task.confirmation_prompt)
+            question = _with_declared_action(body_for(task.confirmation_prompt), task)
             reply = f"Reply by {label} to answer this question."
             return NotificationView(
                 title=_title(conn, row, task),
@@ -351,7 +363,7 @@ class ConfirmationResolver:
             title=_title(conn, row, task),
             body=(
                 flagged_body(row.body) if row.params.get(_FLAGGED_HOLD_PARAM)
-                else body_for(task.confirmation_prompt)
+                else _with_declared_action(body_for(task.confirmation_prompt), task)
             ),
             severity=row.severity,
             actions=(

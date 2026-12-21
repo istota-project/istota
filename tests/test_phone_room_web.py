@@ -416,6 +416,53 @@ class TestTheBellItem:
         # Where the text did not arrive, the owed push sends the user here (#638).
         assert "Delete the archive?" in view.body
 
+    @staticmethod
+    def _view(config, conn, task_id):
+        from istota.notifications.resolvers import confirmation
+        from istota.notifications.sources import NotificationRow
+
+        row = NotificationRow(
+            id=1, user_id="alice", source=confirmation.SOURCE,
+            dedup_key=confirmation.dedup_key(task_id), object_type="task",
+            object_id=str(task_id), severity="action_needed", actionable=True,
+            title="Sure?", body="",
+        )
+        return confirmation.RESOLVER.resolve(config, conn, row)
+
+    @pytest.mark.parametrize("surface", ["sms", "web"])
+    def test_a_declared_action_leads_the_entry(self, db_path, tmp_path, surface):
+        """#1345, on the by-text view and the buttons view alike."""
+        from istota.confirmations import trace_with_gate
+
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            if surface == "sms":
+                task_id = _mint(conn, config, "sms", text="delete it").task_id
+            else:
+                task_id = db.create_task(conn, prompt="tidy", user_id="alice",
+                                         source_type="web")
+            db.set_task_confirmation(
+                conn, task_id, "Delete five, or all six?",
+                execution_trace=trace_with_gate(
+                    None, None, prompt="Delete five, or all six?",
+                    action="Delete the five <b>finished</b> files",
+                ),
+            )
+            view = self._view(config, conn, task_id)
+        assert view.body.startswith(
+            "Delete five, or all six?\n\n"
+            "Approval asked for: Delete the five <b>finished</b> files"
+        )
+        assert bool(view.actions) == (surface == "web")
+
+    def test_a_park_without_one_reads_as_before(self, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(conn, prompt="tidy", user_id="alice", source_type="web")
+            db.set_task_confirmation(conn, task_id, "Delete the archive?")
+            view = self._view(config, conn, task_id)
+        assert view.body == "Delete the archive?"
+
 
 @web_only
 class TestAPreMintTask:
@@ -987,6 +1034,33 @@ class TestTheChatCardFollowsAnsweredByText:
         assert payload["answered_by_text"] == "sms"
         assert "confirm_digest" not in payload
         assert payload["prompt"] == "Sure?"
+        assert "approval_action" not in payload
+
+    async def test_a_declared_action_reaches_the_card_live_and_reloaded(
+        self, client, db_path, tmp_path,
+    ):
+        """#1345: the task stream's frame and the history's parked turn both
+        carry it, read off the live task when served."""
+        from istota.confirmations import trace_with_gate
+
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = _park_email(conn, config)
+            room = db.get_task(conn, task_id).conversation_token
+            db.set_task_confirmation(
+                conn, task_id, "Five, or all six?",
+                execution_trace=trace_with_gate(None, None, prompt="Five, or all six?",
+                                                action="Delete the five files"),
+            )
+            self._confirmation_frame(conn, task_id)
+        cookies = await _login(client)
+        payload = await self._frame(client, cookies, task_id)
+        assert payload["approval_action"] == "Delete the five files"
+        room_id = (await _rooms(client, cookies))[room]["id"]
+        resp = await client.get(f"/istota/api/chat/rooms/{room_id}/messages", cookies=cookies)
+        parked = [m for m in resp.json()["messages"]
+                  if m.get("task_id") == task_id and m.get("confirmation")]
+        assert [m.get("approval_action") for m in parked] == ["Delete the five files"]
 
     async def test_an_sms_relay_held_park_is_confirmed_with_the_bells_digest(
         self, client, db_path, tmp_path,

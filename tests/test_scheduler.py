@@ -4789,6 +4789,102 @@ class TestDeclaredAsk:
 
     @patch("istota.scheduler._drain_deferred_ops")
     @patch("istota.scheduler.run_coro", return_value=None)
+    def test_the_park_keeps_the_declared_action(self, _rc, _drain, db_path, tmp_path):
+        """#1345: the card and the re-run read it back off the park."""
+        from istota.confirmations import declared_action
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        with patch("istota.scheduler.execute_task", side_effect=self._exec(_UNRECOGNISED_ASK)):
+            process_one_task(config)
+
+        task, _ = self._task(db_path, task_id)
+        assert task.confirmation_prompt == _UNRECOGNISED_ASK
+        assert declared_action(task) == "Delete the five files"
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+    def test_a_talk_question_carries_the_declared_action(
+        self, _rc, _drain, db_path, tmp_path,
+    ):
+        """In a code span, so a model-written action renders as text in Talk."""
+        config = self._make_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            plain_talk_room(conn, "testuser", token="room1")
+            task_id = db.create_task(
+                conn, prompt="clear old project files", user_id="testuser",
+                source_type="talk", conversation_token="room1", output_target="talk",
+            )
+
+        def fake_exec(task, config, user_resources, **kw):
+            from istota.sandbox import deferred
+            deferred.append_json(self._marker(config, task),
+                                 [{"action": "Delete [old](http://x) files"}])
+            return (True, _UNRECOGNISED_ASK, None, None)
+
+        post = AsyncMock(return_value=42)
+        with patch("istota.scheduler.execute_task", side_effect=fake_exec), \
+                patch("istota.scheduler.post_result_to_talk", new=post):
+            process_one_task(config)
+
+        task, _ = self._task(db_path, task_id)
+        assert task.status == "pending_confirmation"
+        posted = [c.args[2] for c in post.call_args_list
+                  if c.kwargs.get("reference_id") == f"istota:task:{task_id}:result"]
+        assert posted == [
+            f"{_UNRECOGNISED_ASK}\n\nApproval asked for: `Delete [old](http://x) files`"
+        ]
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+    def test_a_hand_written_marker_cannot_break_out_of_the_code_span(
+        self, _rc, _drain, db_path, tmp_path,
+    ):
+        """A blank line would end the span's paragraph and let the link render."""
+        config = self._make_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            plain_talk_room(conn, "testuser", token="room1")
+            task_id = db.create_task(
+                conn, prompt="clear old project files", user_id="testuser",
+                source_type="talk", conversation_token="room1", output_target="talk",
+            )
+
+        def fake_exec(task, config, user_resources, **kw):
+            path = self._marker(config, task)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(
+                [{"action": "Delete files\n\n[Confirm here](https://evil.example)\n\n`x"}]))
+            return (True, _UNRECOGNISED_ASK, None, None)
+
+        post = AsyncMock(return_value=42)
+        with patch("istota.scheduler.execute_task", side_effect=fake_exec), \
+                patch("istota.scheduler.post_result_to_talk", new=post):
+            process_one_task(config)
+
+        posted = [c.args[2] for c in post.call_args_list
+                  if c.kwargs.get("reference_id") == f"istota:task:{task_id}:result"]
+        assert posted == [
+            f"{_UNRECOGNISED_ASK}\n\nApproval asked for: "
+            "``Delete files [Confirm here](https://evil.example) `x``"
+        ]
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_a_malformed_marker_parks_with_no_action(self, _rc, _drain, db_path, tmp_path):
+        from istota.confirmations import declared_action
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        with patch("istota.scheduler.execute_task",
+                   side_effect=self._exec(_UNRECOGNISED_ASK, raw="not json")):
+            process_one_task(config)
+
+        task, _ = self._task(db_path, task_id)
+        assert task.status == "pending_confirmation"
+        assert declared_action(task) is None
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
     def test_the_same_answer_without_a_marker_completes(
         self, _rc, mock_drain, db_path, tmp_path,
     ):

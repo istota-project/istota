@@ -8073,6 +8073,7 @@ def build_prompt(
     cli_skill_names: "frozenset[str] | set[str] | None" = None,
     skills_index: str | None = None,
     confirmation_context: str | None = None,
+    confirmed_action: str | None = None,
     knowledge_facts: str | None = None,
     conn: "db.sqlite3.Connection | None" = None,
     effective_prompt: str | None = None,
@@ -8449,7 +8450,19 @@ The following are relevant previous messages from this conversation:
 
     # Build confirmation context section (for re-executed confirmed tasks)
     confirmation_section = ""
-    if confirmation_context:
+    if confirmation_context and confirmed_action:
+        # The action the park declared (#1345): the yes was for that one, even
+        # when the answer offered several.
+        confirmation_section = f"""## Confirmed action
+
+The user approved: {confirmed_action}
+
+Carry out that action, and only that one. If it is sending an email you drafted, send it now via `istota-skill email send`. Do not re-draft or ask for confirmation again. Your previous output, for reference:
+
+{confirmation_context}
+
+"""
+    elif confirmation_context:
         confirmation_section = f"""## Confirmed action
 
 The user reviewed and approved your previous response. Your previous output:
@@ -10072,8 +10085,11 @@ def execute_task(
     # Build prompt
     # Detect confirmed tasks — pass their previous output as confirmation context
     _confirmation_context = None
+    _confirmed_action = None
     if task.confirmed_at and task.confirmation_prompt:
         _confirmation_context = task.confirmation_prompt
+        from istota.confirmations import declared_action
+        _confirmed_action = declared_action(task)
 
     composed = build_prompt(
         task, user_resources, config, skills_doc, conversation_context, user_memory,
@@ -10088,6 +10104,7 @@ def execute_task(
         cli_skill_names=cli_skill_names,
         skills_index=skills_index,
         confirmation_context=_confirmation_context,
+        confirmed_action=_confirmed_action,
         knowledge_facts=knowledge_facts_text,
         group_memory=group_memory,
         group_ids=task_group_ids,

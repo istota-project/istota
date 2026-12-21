@@ -3940,6 +3940,7 @@ def run_task_inline(
 
 def _whatsapp_confirmation_body(
     config: Config, result: str, task_id: int, *, bare: bool = True,
+    action: str | None = None,
 ) -> str:
     """A confirmation question plus the sentence that says how to answer it.
 
@@ -3961,6 +3962,9 @@ def _whatsapp_confirmation_body(
 
     ``bare=False`` names `!confirm <id>` instead, for a question a bare answer
     would not reach because another already waits in the chat.
+
+    A declared ``action`` (#1345) rides in the tail with the task id, shortened
+    to `confirmations.PHONE_ACTION_CHARS`, so the trim cannot take it either.
     """
     from .transport.whatsapp.outbound import (
         confirmation_body_budget,
@@ -3968,10 +3972,34 @@ def _whatsapp_confirmation_body(
     )
 
     budget = confirmation_body_budget(config)
-    tail = (f"\n\nTask #{task_id}. Reply YES or NO." if bare else
-            f"\n\nTask #{task_id}. Reply !confirm {task_id} yes or !confirm {task_id} no")
+    line = (confirmations.approval_line(confirmations.phone_action(action)) + "\n"
+            if action else "")
+    tail = (f"\n\n{line}Task #{task_id}. Reply YES or NO." if bare else
+            f"\n\n{line}Task #{task_id}. Reply !confirm {task_id} yes or !confirm {task_id} no")
     question = render_whatsapp(result, limit=max(1, budget - len(tail)))
     return f"{question}{tail}"
+
+
+def _sms_confirmation_body(
+    config: Config, result: str, task_id: int, *, action: str | None = None,
+) -> str:
+    """An SMS confirmation question plus the sentence that says how to answer it.
+
+    A declared ``action`` (#1345) goes above that sentence only when the whole
+    body still fits the segment budget unchanged: one non-GSM character halves
+    the budget, and the renderer cuts from the end, so a line that did not fit
+    would take the answer sentence with it.
+    """
+    plain = f"{result}\n\nTask #{task_id}. Reply YES or NO."
+    if not action:
+        return plain
+    from .transport.sms.outbound import render_sms
+
+    line = confirmations.approval_line(confirmations.phone_action(action))
+    body = f"{result}\n\n{line}\nTask #{task_id}. Reply YES or NO."
+    if render_sms(body, config.sms.max_segments).text != body:
+        return plain
+    return body
 
 
 def _in_private_email_room(config: Config, task: db.Task) -> bool:
@@ -4928,6 +4956,11 @@ def _process_one_task(
     # principal has no private room: that post answers nothing.
     shared_room_notice = False
 
+    # The action a declared ask named, kept with the park and carried by every
+    # text surface's question (#1345). Never for a relay, authorization or
+    # guest-proposal hold, which binds approval to its own preview.
+    park_action: str | None = None
+
     # A once-job that finished the text it still holds, which has to go from
     # CRON.md and the table: `(user_id, job_name, ran_text)`. Buffered rather than written in place, the same shape as
     # `notification_results` above. CRON.md is on the rclone mount, and a write
@@ -4994,6 +5027,8 @@ def _process_one_task(
                 db.log_task(conn, task_id, "info",
                             "Asked for approval on a surface that cannot hold the task")
             if is_confirmation_request:
+                if authorization_question is None and guest_route is None:
+                    park_action = confirmations.normalize_action(declared_ask)
                 # Set task to pending confirmation instead of completing
                 db.set_task_confirmation(
                     conn, task_id, result, actions_taken=actions_taken,
@@ -5002,6 +5037,7 @@ def _process_one_task(
                         prompt=("Location sharing awaiting private approval."
                                 if authorization_question and authorization_question["kind"] == "location_share"
                                 else result),
+                        action=park_action,
                     ),
                 )
                 if authorization_question:
@@ -5087,6 +5123,10 @@ def _process_one_task(
                         shared_room_notice = True
                 elif _talk_leg:
                     post_talk_message = result
+                    if park_action:
+                        post_talk_message += "\n\n" + confirmations.approval_line(
+                            park_action, markdown=True,
+                        )
 
                 # Both metered surfaces claim their prompt's ledger key here,
                 # so neither can reach the `task-result:` default at its send
@@ -5105,8 +5145,8 @@ def _process_one_task(
                 post_whatsapp_reference_id = f"confirmation-task:{task_id}:{_question_key}"
 
                 if _own_origin_sms:
-                    post_sms_message = (
-                        f"{result}\n\nTask #{task_id}. Reply YES or NO."
+                    post_sms_message = _sms_confirmation_body(
+                        config, result, task_id, action=park_action,
                     )
                 # A WhatsApp group's question went to the principal privately
                 # above; asking it in the group is what that prevents.
@@ -5139,6 +5179,7 @@ def _process_one_task(
                     post_whatsapp_message = _whatsapp_confirmation_body(
                         config, result, task_id,
                         bare=_reached is not None and _reached.id == task_id,
+                        action=park_action,
                     )
 
                 # The durable record of the question, written on this connection
@@ -6053,10 +6094,18 @@ def _process_one_task(
     if private_park is not None:
         from istota.rooms.private_replies import whatsapp_confirmation_body
         _dest = private_park.dest
-        _private_body = (
-            whatsapp_confirmation_body(private_park_body, task.id, bare=private_park_bare)
-            if _dest is not None and _dest.whatsapp else private_park_body
-        )
+        if _dest is not None and _dest.whatsapp:
+            _private_body = whatsapp_confirmation_body(
+                private_park_body, task.id, bare=private_park_bare, action=park_action,
+            )
+        elif park_action:
+            _talk_dest = _dest is not None and _dest.surface == "talk"
+            _private_body = private_park_body + "\n\n" + confirmations.approval_line(
+                park_action if _talk_dest else confirmations.phone_action(park_action),
+                markdown=_talk_dest,
+            )
+        else:
+            _private_body = private_park_body
         private_delivered = run_coro(private_replies.send_private(
             config, private_park, body=_private_body,
         ))

@@ -89,7 +89,7 @@ The argument is one line, at most 500 characters, saying what you will do once t
 
 `recorded` means the task waits for the user's answer whatever your wording, in a scheduled job too. One call per answer is enough. Run it only for a real request for approval: not for an offer of more help ("Want me to look at the other folder too?"), and not for a question that asks for information ("Which Sam did you mean?").
 
-A yes, typed or from the Confirm button, approves the parked answer as a whole, and the re-run is told to carry out the action you proposed. So name exactly one action in the ask, the one a yes will carry out. When you offer alternatives (keep one file or delete all six), name the default in the ask and list the others in prose; the user picks another by typing it, which starts a new turn.
+The user sees the action you declare beside the Confirm button and in the question on their phone, and a yes runs the task again told that this action, and only this one, was approved. So name exactly one action in the ask, the one a yes will carry out. When you offer alternatives (keep one file or delete all six), name the default in the ask and list the others in prose; the user picks another by typing it, which starts a new turn.
 
 ## Worked example
 

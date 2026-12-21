@@ -5643,7 +5643,8 @@ def _confirmation_card(conn, task) -> dict:
     it is served: ``answered_by_text`` (`confirmations.answered_by_text`, the
     bell's and the confirm routes' rule), and ``confirm_digest`` where the
     Confirm goes to the digest route as the bell's does
-    (`confirmations.preview_confirm_digest`)."""
+    (`confirmations.preview_confirm_digest`), and ``approval_action``, the
+    action a declared ask named (`confirmations.declared_action`, #1345)."""
     from istota import confirmations
 
     card: dict = {"answered_by_text": confirmations.answered_by_text(conn, task)}
@@ -5651,6 +5652,9 @@ def _confirmation_card(conn, task) -> dict:
         digest = confirmations.preview_confirm_digest(conn, task)
         if digest is not None:
             card["confirm_digest"] = digest
+    action = confirmations.declared_action(task)
+    if action is not None:
+        card["approval_action"] = action
     return card
 
 

@@ -42,6 +42,12 @@ _PREVIEW_CHARS = 60
 # The `execution_trace` entry a parked attempt ends on: the question it asked.
 GATE_TRACE_TYPE = "gate"
 
+# A declared action's cap, the `sensitive_actions ask` verb's own. The reader
+# applies it again because a model can write the marker file directly.
+ACTION_CHARS = 500
+# What a phone prompt keeps of it, so the line cannot crowd out the question.
+PHONE_ACTION_CHARS = 200
+
 
 def _trace_entries(raw: str | None) -> list | None:
     if not raw:
@@ -55,6 +61,7 @@ def _trace_entries(raw: str | None) -> list | None:
 
 def trace_with_gate(
     prior_trace: str | None, trace: str | None, *, prompt: str | None = None,
+    action: str | None = None,
 ) -> str | None:
     """An attempt's trace with the work of the parks before it kept in front.
 
@@ -69,6 +76,10 @@ def trace_with_gate(
     as streamed, so it becomes the gate entry: the rule the live `confirmation`
     event and `_trace_segments`' answer overwrite both follow. Never raises; an
     unreadable ``trace`` is returned as it came (ISSUE-592).
+
+    ``action`` is the one a declared ask named (#1345), kept on the gate entry
+    for :func:`declared_action`. The tasks row is its only home: it is model
+    content, so it never goes to `task_logs`.
     """
     prior = _trace_entries(prior_trace) or []
     cut = 0
@@ -90,8 +101,64 @@ def trace_with_gate(
     if prompt is not None:
         if body and isinstance(body[-1], dict) and body[-1].get("type") == "text":
             body.pop()
-        body.append({"type": GATE_TRACE_TYPE, "text": prompt})
+        gate = {"type": GATE_TRACE_TYPE, "text": prompt}
+        if action:
+            gate["action"] = action
+        body.append(gate)
     return json.dumps(prefix + body)
+
+
+def normalize_action(action: object) -> str | None:
+    """A declared action as every surface shows it: one line, capped, or None.
+
+    Applied at the park as well as on read, because a model can write the
+    marker file directly, past the verb's own rules, and a blank line in it
+    would end a Talk code span early.
+    """
+    if not isinstance(action, str):
+        return None
+    return " ".join(action.split())[:ACTION_CHARS] or None
+
+
+def declared_action(task: db.Task) -> str | None:
+    """The action ``task``'s last park declared with `sensitive_actions ask`,
+    or None.
+
+    Read off the last gate entry, so a later park that asked in prose names
+    nothing rather than the earlier action, and a confirmed re-run still reads
+    the action it was approved for. None for a relay or authorization hold,
+    which binds its approval to a preview digest instead. One line, capped.
+    """
+    if task.whatsapp_confirmation_request_id:
+        return None
+    gate = None
+    for entry in _trace_entries(task.execution_trace) or []:
+        if isinstance(entry, dict) and entry.get("type") == GATE_TRACE_TYPE:
+            gate = entry
+    return normalize_action(gate.get("action") if gate is not None else None)
+
+
+def approval_line(action: str, *, markdown: bool = False) -> str:
+    """The line a text surface carries under a question with a declared action.
+
+    It says what the bot asked for, not what a yes guarantees: the action is
+    model-written, no more trustworthy than the answer it came with. For a
+    surface that renders markdown the action is a code span, which nothing
+    inside it can turn into a link or formatting.
+    """
+    if markdown:
+        longest = max((len(run) for run in re.findall(r"`+", action)), default=0)
+        fence = "`" * (longest + 1)
+        pad = " " if action.startswith("`") or action.endswith("`") else ""
+        action = f"{fence}{pad}{action}{pad}{fence}"
+    return f"Approval asked for: {action}"
+
+
+def phone_action(action: str) -> str:
+    """``action`` cut to what a phone prompt keeps of it."""
+    if len(action) <= PHONE_ACTION_CHARS:
+        return action
+    return action[:PHONE_ACTION_CHARS - 1].rstrip() + "…"
 
 
 def pending_for_user(conn, user_id: str) -> list[db.Task]:

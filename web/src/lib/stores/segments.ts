@@ -214,6 +214,9 @@ export interface ChatMessage {
   // A relay hold no private room previews: Confirm posts this digest to the
   // bell's route rather than the room to the plain one.
   confirmDigest?: string;
+  // The one action the park declared (`sensitive_actions ask`, #1345), shown
+  // on the card. Model-written: rendered as text only.
+  approvalAction?: string | null;
   // The `seq` of the question this message parked on, when it arrived over
   // this message's own stream. Approving resumes the stream past it, keeping
   // the turn as rendered rather than rebuilding it from seq 0 (ISSUE-592).
@@ -679,18 +682,22 @@ export function messageCopyText(m: ChatMessage): string {
     .join('\n\n');
 }
 
-/** Who answers a parked question, read off a history row or a `confirmation`
- * frame: the server's `answered_by_text` and `confirm_digest`, the one parse
- * both carriers share. Anything but a non-empty string reads as absent. */
+/** Who answers a parked question, and what it declared, read off a history
+ * row or a `confirmation` frame: the server's `answered_by_text`,
+ * `confirm_digest` and `approval_action`, the one parse both carriers share.
+ * Anything but a non-empty string reads as absent. */
 export function confirmationCardFields(raw: {
   answered_by_text?: unknown;
   confirm_digest?: unknown;
-}): Pick<ChatMessage, 'answeredByText' | 'confirmDigest'> {
+  approval_action?: unknown;
+}): Pick<ChatMessage, 'answeredByText' | 'confirmDigest' | 'approvalAction'> {
   const byText = raw.answered_by_text;
   const digest = raw.confirm_digest;
+  const action = raw.approval_action;
   return {
     answeredByText: typeof byText === 'string' && byText ? byText : null,
     confirmDigest: typeof digest === 'string' && digest ? digest : undefined,
+    approvalAction: typeof action === 'string' && action ? action : null,
   };
 }
 

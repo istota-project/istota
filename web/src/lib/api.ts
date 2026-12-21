@@ -4273,6 +4273,8 @@ export interface ChatHistoryMessage {
   // On a relay hold no private room previews: the preview's digest, which
   // Confirm posts to the digest route the bell uses.
   confirm_digest?: string;
+  // On a parked question: the action its declared ask named (#1345).
+  approval_action?: string;
   created_at: string;
   // Finished task-backed turns carry their tool-use descriptions (in order)
   // and wall-clock duration so the action strip + timing persist across

@@ -116,7 +116,7 @@ Env `ISTOTA_USER_ID`, `ISTOTA_DEVBOX_CONTAINER`, `ISTOTA_DEVBOX_MAX_OUTPUT_BYTES
 
 ### `sensitive_actions/` - the declared approval ask
 - One verb, `ask ACTION`: whitespace collapsed, empty is `reason: empty_action`, over 500 characters `action_too_long` (both exit 1). With `ISTOTA_DEFERRED_DIR` and a digits-only `ISTOTA_TASK_ID` (`_turn_access.calling_task_id`, since the id is spliced into the filename) it appends `{"action": ...}` to `task_<id>_confirmation_ask.json` and prints `recorded`; without them `not_recorded`, exit 0, so a model does not retry. A failed append is `could not record the ask`, exit 1.
-- It reads nothing and checks no turn: the marker can only add a park, so a model writing the file itself gets the same result. The daemon side, consumed before the drain and not in it, is in scheduler.md ("The declared ask"). The action text is not persisted or shown on the card.
+- It reads nothing and checks no turn: the marker can only add a park, so a model writing the file itself gets the same result. The daemon side, consumed before the drain and not in it, is in scheduler.md ("The declared ask"). The park keeps the action on its gate entry and every surface shows it (#1345, scheduler.md "The declared ask").
 
 ### `kv/` - key-value store
 - `always_include`; writes deferred under sandbox. Deferred set ops carry only members or the count, and the scheduler re-reads at apply time so they compose.
