@@ -367,9 +367,24 @@ class TestApprovedJobs:
         assert reach.public is False
         assert reach.egress_hosts == frozenset()
 
-    def test_the_shipped_index_keeps_only_the_three_kept_skills(self, conn):
+    def test_the_shipped_index_keeps_only_the_four_kept_skills(self, conn):
         index = load_skill_index(NO_OPERATOR_SKILLS)
         reach = _reach(conn, _task(conn, "scheduled", scheduled_job_id=_public_job(conn)), index=index)
+        assert set(index) - reach.withheld == room_scopes.PUBLIC_JOB_KEPT_SKILLS
+        assert room_scopes.PUBLIC_JOB_KEPT_SKILLS == {
+            "browse", "skills", "untrusted_input", "sensitive_actions",
+        }
+
+    def test_a_public_job_can_declare_an_approval_ask(self, conn):
+        """It keeps its room, so it can park, and the ask can only add a park."""
+        index = load_skill_index(NO_OPERATOR_SKILLS)
+        reach = _reach(conn, _task(conn, "scheduled", scheduled_job_id=_public_job(conn)), index=index)
+        assert "sensitive_actions" not in reach.withheld
+
+    def test_research_keeps_only_the_three(self, conn):
+        """No room, so no park: research keeps the narrower set."""
+        index = load_skill_index(NO_OPERATOR_SKILLS)
+        reach = _reach(conn, _task(conn, "group_briefing_research", user_id="__briefings__"), index=index)
         assert set(index) - reach.withheld == room_scopes.PUBLIC_KEPT_SKILLS
         assert room_scopes.PUBLIC_KEPT_SKILLS == {"browse", "skills", "untrusted_input"}
 

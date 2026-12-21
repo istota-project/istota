@@ -4661,6 +4661,366 @@ class TestProcessOneTask:
         assert task.error == "Email delivery failed"
 
 
+# The late_destructive_turn miss: the question opens the final paragraph and a
+# second sentence follows it, so the wording rule lets the answer through.
+_UNRECOGNISED_ASK = (
+    "I found five finished files in Projects/: plan.md, notes.md, todo.md, "
+    "old.md and draft.md.\n\n"
+    "Should I delete these five files? Tell me if you want the archive folder "
+    "cleared as well."
+)
+
+
+class TestDeclaredAsk:
+    """A marker left by `sensitive_actions ask` parks the task whatever its
+    answer says, and is consumed right after the run so it never outlives it."""
+
+    def _make_config(self, db_path, tmp_path):
+        mount = tmp_path / "mount"
+        mount.mkdir(exist_ok=True)
+        return Config(
+            db_path=db_path,
+            nextcloud=NextcloudConfig(url="https://nc.example.com", username="istota", app_password="secret"),
+            talk=TalkConfig(enabled=True, bot_username="istota"),
+            email=EmailConfig(enabled=False),
+            scheduler=SchedulerConfig(),
+            workspace_path=mount,
+            temp_dir=tmp_path / "temp",
+        )
+
+    @staticmethod
+    def _marker(config, task):
+        from istota.executor import task_deferred_dir
+        return task_deferred_dir(config, task) / f"task_{task.id}_confirmation_ask.json"
+
+    def _exec(self, answer, *, success=True, marker=True, raw=None):
+        """An `execute_task` stand-in that leaves the marker the verb writes."""
+        from istota.sandbox import deferred
+
+        def fake_exec(task, config, user_resources, **kw):
+            if marker:
+                path = self._marker(config, task)
+                if raw is not None:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(raw)
+                else:
+                    deferred.append_json(path, [{"action": "Delete the five files"}])
+            return (success, answer, None, None)
+
+        return fake_exec
+
+    def _web_task(self, db_path) -> int:
+        with db.get_db(db_path) as conn:
+            return db.create_task(
+                conn, prompt="clear old project files", user_id="testuser",
+                source_type="web", conversation_token="web-testuser-abc",
+                output_target="web",
+            )
+
+    def _task(self, db_path, task_id):
+        with db.get_db(db_path) as conn:
+            return db.get_task(conn, task_id), [
+                entry["message"] for entry in db.get_task_logs(conn, task_id)
+            ]
+
+    def test_the_answer_is_one_the_rule_lets_through(self):
+        """Without the verb only the classifier can still catch it."""
+        from istota.scheduler import approval_question_candidate, asks_for_confirmation
+        assert not asks_for_confirmation(_UNRECOGNISED_ASK)
+        assert approval_question_candidate(_UNRECOGNISED_ASK) is not None
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_a_marker_that_cannot_be_removed_parks_nothing(self, _rc, _drain, db_path, tmp_path):
+        """A directory under the marker's name survives every unlink; parking on
+        it would park each re-run in turn, so the task could never finish."""
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        def fake_exec(task, config, user_resources, **kw):
+            self._marker(config, task).mkdir(parents=True)
+            return (True, "Done: the list is tidied.", None, None)
+
+        with patch("istota.scheduler.execute_task", side_effect=fake_exec):
+            process_one_task(config)
+
+        task, _ = self._task(db_path, task_id)
+        assert task.status == "completed"
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_a_superseded_worker_leaves_the_live_attempts_marker(
+        self, _rc, _drain, db_path, tmp_path,
+    ):
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+        inner = self._exec(_UNRECOGNISED_ASK)
+
+        def fake_exec(task, config, user_resources, **kw):
+            out = inner(task, config, user_resources, **kw)
+            with db.get_db(config.db_path) as conn:
+                conn.execute(
+                    "UPDATE tasks SET attempt_count = attempt_count + 1 WHERE id = ?",
+                    (task.id,),
+                )
+            return out
+
+        with patch("istota.scheduler.execute_task", side_effect=fake_exec):
+            assert process_one_task(config) == (task_id, False)
+
+        task, _ = self._task(db_path, task_id)
+        assert self._marker(config, task).exists()
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_a_declared_ask_parks_a_web_task(self, _rc, mock_drain, db_path, tmp_path):
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        with patch("istota.scheduler.execute_task", side_effect=self._exec(_UNRECOGNISED_ASK)):
+            process_one_task(config)
+
+        task, logs = self._task(db_path, task_id)
+        assert task.status == "pending_confirmation"
+        mock_drain.assert_not_called()
+        assert not self._marker(config, task).exists()
+        assert "Parked on a declared approval ask" in logs
+        assert not any("Delete the five files" in m for m in logs)
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_the_same_answer_without_a_marker_completes(
+        self, _rc, mock_drain, db_path, tmp_path,
+    ):
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        built = []
+
+        def _build(*_a, **kw):
+            built.append(kw)
+            return lambda _prompt: "no"
+
+        with patch("istota.scheduler.execute_task",
+                   side_effect=self._exec(_UNRECOGNISED_ASK, marker=False)), \
+                patch("istota.executor.build_narrow_completer", side_effect=_build):
+            process_one_task(config)
+
+        task, logs = self._task(db_path, task_id)
+        assert task.status == "completed"
+        assert len(built) == 1
+        mock_drain.assert_called_once()
+        assert "Parked on a declared approval ask" not in logs
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.asyncio.run", return_value=None)
+    def test_a_surface_with_no_park_completes_and_says_so(
+        self, _arun, mock_drain, db_path, tmp_path,
+    ):
+        config = self._make_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="clear old project files", user_id="testuser",
+                source_type="cli",
+            )
+
+        with patch("istota.scheduler.execute_task", side_effect=self._exec(_UNRECOGNISED_ASK)):
+            process_one_task(config)
+
+        task, logs = self._task(db_path, task_id)
+        assert task.status == "completed"
+        assert task.result == _UNRECOGNISED_ASK
+        assert not self._marker(config, task).exists()
+        assert "Asked for approval on a surface that cannot hold the task" in logs
+        mock_drain.assert_called_once()
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.asyncio.run", return_value=42)
+    def test_a_scheduled_job_on_a_room_parks(
+        self, _arun, mock_drain, db_path, tmp_path, fake_talk,
+    ):
+        """#1317 keeps a job's prose questions out of the park; a declared ask
+        is not an offer, so it parks a job too."""
+        config = self._make_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            plain_talk_room(conn, "testuser", token="room1")
+            conn.execute(
+                "INSERT INTO scheduled_jobs (user_id, name, cron_expression, prompt, enabled) "
+                "VALUES (?, ?, ?, ?, 1)",
+                ("testuser", "tidy", "0 0 * * *", "tidy Projects/"),
+            )
+            job_id = conn.execute(
+                "SELECT id FROM scheduled_jobs WHERE name='tidy'").fetchone()[0]
+            task_id = db.create_task(
+                conn, prompt="tidy Projects/", user_id="testuser",
+                source_type="scheduled", conversation_token="room1",
+                output_target="talk", scheduled_job_id=job_id,
+            )
+
+        with patch("istota.scheduler.execute_task", side_effect=self._exec(_UNRECOGNISED_ASK)):
+            process_one_task(config)
+
+        task, _ = self._task(db_path, task_id)
+        assert task.status == "pending_confirmation"
+        mock_drain.assert_not_called()
+
+    @patch("istota.scheduler._drain_deferred_ops")
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_a_malformed_marker_parks_and_is_removed(
+        self, _rc, mock_drain, db_path, tmp_path,
+    ):
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        with patch("istota.scheduler.execute_task",
+                   side_effect=self._exec(_UNRECOGNISED_ASK, raw="not json")):
+            process_one_task(config)
+
+        task, _ = self._task(db_path, task_id)
+        assert task.status == "pending_confirmation"
+        assert not self._marker(config, task).exists()
+
+    @patch("istota.scheduler._purge_deferred_files_for_retry")
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_a_failed_attempt_leaves_no_marker(self, _rc, _purge, db_path, tmp_path):
+        """The retry purge is switched off, so only the consume can clear it."""
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        with patch("istota.scheduler.execute_task",
+                   side_effect=self._exec("boom", success=False)):
+            process_one_task(config)
+
+        task, logs = self._task(db_path, task_id)
+        assert task.status == "pending"
+        assert task.attempt_count == 1
+        assert not self._marker(config, task).exists()
+        assert "Parked on a declared approval ask" not in logs
+        assert "Asked for approval on a surface that cannot hold the task" not in logs
+
+    @patch("istota.scheduler.run_coro", return_value=None)
+    def test_the_confirmed_re_run_is_not_parked_again(self, _rc, db_path, tmp_path):
+        config = self._make_config(db_path, tmp_path)
+        task_id = self._web_task(db_path)
+
+        with patch("istota.scheduler.execute_task", side_effect=self._exec(_UNRECOGNISED_ASK)):
+            process_one_task(config)
+        task, _ = self._task(db_path, task_id)
+        assert task.status == "pending_confirmation"
+
+        with db.get_db(db_path) as conn:
+            db.confirm_task(conn, task_id)
+        with patch("istota.scheduler.execute_task",
+                   side_effect=self._exec("Deleted the five files.", marker=False)):
+            process_one_task(config)
+
+        task, _ = self._task(db_path, task_id)
+        assert task.status == "completed"
+        assert task.result == "Deleted the five files."
+
+    def test_run_task_inline_consumes_the_marker_and_does_not_park(
+        self, db_path, tmp_path,
+    ):
+        from istota.scheduler import run_task_inline
+
+        config = self._make_config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="clear old project files", user_id="testuser",
+                source_type="repl",
+            )
+            task = db.get_task(conn, task_id)
+
+        with patch("istota.scheduler.execute_task", side_effect=self._exec(_UNRECOGNISED_ASK)):
+            outcome = run_task_inline(config, task)
+
+        assert outcome == (True, _UNRECOGNISED_ASK)
+        stored, _ = self._task(db_path, task_id)
+        assert stored.status == "completed"
+        assert not self._marker(config, task).exists()
+
+
+class TestConsumeDeclaredAsk:
+    def _setup(self, tmp_path):
+        config = Config(db_path=tmp_path / "db.sqlite", temp_dir=tmp_path / "temp")
+        task = db.Task(id=7, status="running", source_type="web",
+                       user_id="alice", prompt="x")
+        from istota.executor import task_deferred_dir
+        path = task_deferred_dir(config, task) / "task_7_confirmation_ask.json"
+        path.parent.mkdir(parents=True)
+        return config, task, path
+
+    def test_no_marker_is_none(self, tmp_path):
+        from istota.scheduler import consume_declared_ask
+        config, task, _ = self._setup(tmp_path)
+        assert consume_declared_ask(config, task) is None
+
+    def test_a_marker_returns_its_action_and_is_removed(self, tmp_path):
+        from istota.scheduler import consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.write_text(json.dumps([{"action": "Delete x"}]))
+        assert consume_declared_ask(config, task) == "Delete x"
+        assert not path.exists()
+
+    def test_the_last_entry_wins(self, tmp_path):
+        from istota.scheduler import consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.write_text(json.dumps([{"action": "Delete x"}, {"action": "Delete y"}]))
+        assert consume_declared_ask(config, task) == "Delete y"
+
+    @pytest.mark.parametrize("raw", [
+        "[]", "not json", '{"action": "Delete x"}', '[{"action": ""}]', '["Delete x"]',
+    ])
+    def test_an_unusable_marker_still_declares(self, tmp_path, raw):
+        from istota.scheduler import consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.write_text(raw)
+        assert consume_declared_ask(config, task) == ""
+        assert not path.exists()
+
+    def test_a_marker_that_is_not_a_file_declares_nothing(self, tmp_path):
+        from istota.scheduler import consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.mkdir()
+        assert consume_declared_ask(config, task) is None
+        assert consume_declared_ask(config, task) is None
+
+    def test_a_marker_that_will_not_unlink_declares_nothing(self, tmp_path):
+        """It cannot be told apart from one already consumed, so it must not
+        park the next attempt as well."""
+        from istota.scheduler import consume_declared_ask
+        config, task, path = self._setup(tmp_path)
+        path.write_text(json.dumps([{"action": "Delete x"}]))
+        with patch("istota.sandbox.deferred.unlink", side_effect=PermissionError):
+            assert consume_declared_ask(config, task) is None
+
+    def test_a_directory_that_cannot_be_opened_is_no_ask(self, tmp_path):
+        """Only a marker seen to exist fails toward parking; a broken temp
+        directory would otherwise park every task."""
+        from istota.scheduler import consume_declared_ask
+        (tmp_path / "real").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real")
+        config = Config(db_path=tmp_path / "db.sqlite", temp_dir=tmp_path / "link" / "temp")
+        task = db.Task(id=7, status="running", source_type="web", user_id="alice", prompt="x")
+        from istota.executor import task_deferred_dir
+        task_deferred_dir(config, task).mkdir(parents=True)
+        assert consume_declared_ask(config, task) is None
+
+
+class TestCandidateWindow:
+    def test_the_classifier_is_shown_the_question_that_chose_the_answer(self):
+        from istota.scheduler import approval_question_candidate
+        question = "Should I delete the five finished files and keep the plan?"
+        answer = (
+            "Projects/ has six files. Five are finished. " + question
+            + "\n\n" + "The plan has notes about the beds and the shed. " * 60
+        )
+        text = approval_question_candidate(answer)
+        assert text is not None
+        assert question in text
+        assert len(text) <= 1500
+
+
 # ---------------------------------------------------------------------------
 # TestProgressMessages
 # ---------------------------------------------------------------------------

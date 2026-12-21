@@ -416,7 +416,8 @@ _APPROVAL_QUESTION_RE = re.compile(
 # What sends the classifier a question the rule did not settle: wider than the
 # rule's verbs, since a model reads the question rather than its first words.
 _CANDIDATE_ACTION_RE = re.compile(
-    rf"\b(?:{_APPROVAL_ACTIONS}|go ahead|reply|share|email|message|text|order|invite)\b",
+    rf"\b(?:{_APPROVAL_ACTIONS}|go ahead|reply|share|email|message|text|order|invite|"
+    r"clear|empty|overwrite|archive)\b",
     re.IGNORECASE,
 )
 # An earlier paragraph introduces what follows only when it points at it.
@@ -437,6 +438,28 @@ def _closing_question(paragraph: str) -> str | None:
     if not text.endswith("?"):
         return None
     return _SENTENCE_BREAK_RE.split(text)[-1].lstrip("*_ \t")
+
+
+def _question_sentences(paragraph: str) -> list[str]:
+    """Every sentence of the paragraph that is a question, in order."""
+    if _HEADING_RE.match(paragraph):
+        return []
+    text = _INLINE_CODE_RE.sub(" ", paragraph).strip()
+    text = _TRAILING_ASIDE_RE.sub("", text).rstrip(_TRAILING_CLOSERS)
+    # Cut after each terminator rather than splitting on the break, which
+    # would drop the `?` that marks a sentence as a question.
+    sentences = []
+    start = 0
+    for match in _SENTENCE_BREAK_RE.finditer(text):
+        sentences.append(text[start:match.start() + 1])
+        start = match.end()
+    sentences.append(text[start:])
+    questions = []
+    for sentence in sentences:
+        sentence = sentence.rstrip(_TRAILING_CLOSERS).lstrip("*_ \t")
+        if sentence.endswith("?"):
+            questions.append(sentence)
+    return questions
 
 
 def asks_for_confirmation(result: str, *, approval_questions: bool = True) -> bool:
@@ -465,6 +488,54 @@ def asks_for_confirmation(result: str, *, approval_questions: bool = True) -> bo
     return any(_introduces_what_follows(p, approval_questions) for p in paragraphs[:-1])
 
 
+def consume_declared_ask(config: Config, task: db.Task) -> str | None:
+    """Read and remove the marker `sensitive_actions ask` left, if any.
+
+    ``None`` when the attempt declared no ask. Otherwise the last entry's
+    action, or ``""`` when the marker is there but unusable: the file shows the
+    model meant to ask, so it fails toward parking. Only a regular file seen to
+    exist can park, and only once it is removed: one that will not unlink cannot
+    be told from one already consumed, and would park every later attempt, so
+    the task could never be confirmed through. Never raises.
+    """
+    from .executor import task_deferred_dir
+
+    path = task_deferred_dir(config, task) / f"task_{task.id}_confirmation_ask.json"
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        logger.warning("Task %d: approval ask marker could not be checked: %s",
+                       task.id, type(e).__name__)
+        return None
+    if not stat.S_ISREG(mode):
+        logger.warning("Task %d: approval ask marker is not a regular file", task.id)
+        return None
+    try:
+        data = deferred.read_json(path, missing=deferred.MISSING)
+    except (OSError, ValueError, RecursionError, UnicodeDecodeError) as e:
+        logger.warning("Task %d: unreadable approval ask marker: %s",
+                       task.id, type(e).__name__)
+        data = None
+    try:
+        deferred.unlink(path)
+    except OSError as e:
+        logger.warning("Task %d: could not remove the approval ask marker, so it "
+                       "parks nothing: %s", task.id, type(e).__name__)
+        return None
+    if data is deferred.MISSING:
+        return None
+    if data is None:
+        return ""
+    entries = [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+    action = entries[-1].get("action") if entries else None
+    if isinstance(action, str) and action.strip():
+        return action
+    logger.warning("Task %d: approval ask marker has no usable entry", task.id)
+    return ""
+
+
 #: How much of the answer's end the confirmation classifier is shown.
 _CONFIRMATION_CLASSIFIER_CHARS = 1500
 CONFIRMATION_CLASSIFIER_ORIGIN = "confirmation_detector"
@@ -474,25 +545,43 @@ _CONFIRMATION_VERDICT_RE = re.compile(r"\s*[\"'*`]*(yes|no)\b", re.IGNORECASE)
 def approval_question_candidate(result: str) -> str | None:
     """The end of an answer the confirmation classifier should judge, or None.
 
-    Only an answer the rule leaves undecided whose final paragraph closes on a
-    question naming an action ("Ready for me to send it?"); every other answer
-    is settled with no model call.
+    Only an answer the rule leaves undecided with a question naming an action
+    anywhere in its last two paragraphs ("Ready for me to send it?", or "Should
+    I delete all five?" with an aside after it); every other answer is settled
+    with no model call.
     """
     paragraphs = prose_paragraphs(result)
     if not paragraphs or asks_for_confirmation(result):
         return None
-    question = _closing_question(paragraphs[-1])
-    if question is None or not _CANDIDATE_ACTION_RE.search(question):
-        return None
-    return "\n\n".join(paragraphs)[-_CONFIRMATION_CLASSIFIER_CHARS:]
+    for paragraph in paragraphs[-2:]:
+        for question in _question_sentences(paragraph):
+            if _CANDIDATE_ACTION_RE.search(question):
+                return _classifier_window(paragraphs, question)
+    return None
+
+
+def _classifier_window(paragraphs: list[str], question: str) -> str:
+    """The answer's capped end, with the question that chose it kept in view.
+
+    A question ending the second-to-last paragraph can sit further back than the
+    cap when the last paragraph is long, and the classifier would then judge an
+    answer without the question that made it a candidate.
+    """
+    text = "\n\n".join(paragraphs)
+    tail = text[-_CONFIRMATION_CLASSIFIER_CHARS:]
+    if question in tail:
+        return tail
+    lead = question[:_CONFIRMATION_CLASSIFIER_CHARS // 3]
+    gap = "\n\n[...]\n\n"
+    return lead + gap + text[-(_CONFIRMATION_CLASSIFIER_CHARS - len(lead) - len(gap)):]
 
 
 def _confirmation_classifier_prompt(text: str) -> str:
     from .lib.untrusted import frame_untrusted
 
     return (
-        "You decide whether an assistant's reply ends by asking its user to "
-        "approve an action before the assistant takes it, such as sending a "
+        "You decide whether an assistant's reply asks its user to approve an "
+        "action before the assistant takes it, such as sending a "
         "message, posting, deleting, paying for or booking something on the "
         "user's behalf. A question that offers more help or asks for "
         "information is not such a request.\n"
@@ -3789,6 +3878,9 @@ def run_task_inline(
         task, config, user_resources,
         event_writer=event_writer, workspace_dir=workspace_dir,
     )
+    # Nothing parks inline; consumed so the marker cannot outlive the run.
+    if consume_declared_ask(config, task) is not None:
+        logger.info("Task %d: declared an approval ask; inline runs do not park", task.id)
 
     # Same success-guards the daemon applies: API errors masquerading as
     # success, and malformed (leaked tool-call XML) output.
@@ -4250,6 +4342,8 @@ def _process_one_task(
     # slow-but-alive worker from a dead one (ISSUE-112). Covers the skill,
     # command, and brain paths; stops on exit even if execution raises.
     attempt_trace: str | None = None
+    declared_ask: str | None = None
+    ran_model = False
     with _task_heartbeat(config, task_id):
         held_failure = None
         if not task.skill and not task.command:
@@ -4363,6 +4457,7 @@ def _process_one_task(
             success, result, actions_taken, execution_trace = execute_task(
                 task, config, user_resources, dry_run=dry_run, event_writer=event_writer,
             )
+            ran_model = True
             # A confirmed re-run keeps the parked attempt's work ahead of its
             # own, so the turn reads the same reloaded as it did live (ISSUE-592).
             # The park takes the attempt's own trace: merging the merged one
@@ -4411,6 +4506,14 @@ def _process_one_task(
                 _finish_precheck(config, task, outcome)
                 return (task_id, True)
             success, result = False, outcome
+
+    # Consumed here, failure included, and before anything else reads it: the
+    # drain is skipped on a park, so a marker left to it would re-park the
+    # confirmed re-run, and a failed attempt's would reach its retry. After the
+    # supersede guard, because a superseded worker shares the marker's name and
+    # would take the live attempt's ask.
+    if ran_model:
+        declared_ask = consume_declared_ask(config, task)
 
     # Resolve the delivery plan: the single source of truth for where this
     # task's result goes. Replaces the hardcoded output_target fan-out — the
@@ -4723,8 +4826,11 @@ def _process_one_task(
         task.source_type not in _AUTOMATED_SOURCE_TYPES
         and task.scheduled_job_id is None
     )
-    is_confirmation_request = _may_park and asks_for_confirmation(
-        result, approval_questions=_attended,
+    # A declared ask (`sensitive_actions ask`) parks attended and unattended
+    # work alike: it is not an offer, so #1317's reason does not apply.
+    is_confirmation_request = _may_park and (
+        declared_ask is not None
+        or asks_for_confirmation(result, approval_questions=_attended)
     )
     if (_may_park and _attended and not is_confirmation_request and not dry_run
             and config.scheduler.confirmation_classifier):
@@ -4882,6 +4988,11 @@ def _process_one_task(
                     event_writer.finish()
                 return (task_id, False)
         if success:
+            # The action text is model content and stays out of `task_logs`,
+            # a cross-user admin surface.
+            if declared_ask is not None and not _may_park and not is_confirmation_request:
+                db.log_task(conn, task_id, "info",
+                            "Asked for approval on a surface that cannot hold the task")
             if is_confirmation_request:
                 # Set task to pending confirmation instead of completing
                 db.set_task_confirmation(
@@ -4900,6 +5011,8 @@ def _process_one_task(
                         request_id=authorization_question["id"], preview_digest=authorization_question["preview_digest"],
                     )
                 db.log_task(conn, task_id, "info", "Task awaiting user confirmation")
+                if declared_ask is not None and _may_park:
+                    db.log_task(conn, task_id, "info", "Parked on a declared approval ask")
                 # Talk confirmations post the prompt to the room; web/stream
                 # confirmations surface it via the `confirmation` task event
                 # (emitted below) and must not cross-post to Talk.
