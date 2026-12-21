@@ -6131,6 +6131,12 @@ def _process_one_task(
                 db.update_talk_response_id(conn, task_id, response_msg_id)
         except Exception as e:
             logger.debug("Failed to store talk_response_id for task %d: %s", task_id, e)
+    elif response_msg_id and is_failure_notify:
+        try:
+            with db.get_db(config.db_path) as conn:
+                db.record_failure_notice_talk_id(conn, task_id, response_msg_id)
+        except Exception as e:
+            logger.debug("Failed to store the failure notice id for task %d: %s", task_id, e)
 
     # Record the reply's Talk post id in the assistant message's external_ids
     # ledger. Two consumers: loop-prevention (explicit no-echo invariant for a

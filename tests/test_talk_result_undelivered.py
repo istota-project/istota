@@ -292,6 +292,29 @@ class TestATalkPostThatNeverLanded:
         assert _status(config, task_id) == "completed"
 
 
+@patch("istota.scheduler.run_coro", side_effect=asyncio.run)
+def test_a_failure_notice_s_post_is_recorded_apart_from_the_answer_s(
+    mock_run, config, fake_talk, plain,
+):
+    """Deleting the failed reply in web chat removes this post, and
+    `talk_response_id` may already hold an approval question's."""
+    task_id = _queue(config, plain.canonical, max_attempts=1)
+    with db.get_db(config.db_path) as conn:
+        db.update_talk_response_id(conn, task_id, 777)
+    _run(config, result="boom", success=False)
+
+    sent = [c.sent_id for c in fake_talk.calls
+            if c.method == "send_message"
+            and c.args.get("reference_id") == f"istota:task:{task_id}:result"]
+    with db.get_db(config.db_path) as conn:
+        row = conn.execute(
+            "SELECT status, talk_response_id, failure_notice_talk_id FROM tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+    assert sent and sent[-1] is not None
+    assert tuple(row) == ("failed", 777, sent[-1])
+
+
 # ---------------------------------------------------------------------------
 # The answer already in the room (ISSUE-909)
 # ---------------------------------------------------------------------------

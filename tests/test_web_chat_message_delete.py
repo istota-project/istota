@@ -382,18 +382,21 @@ class TestDeleteUnstoredAnswer:
             )
         assert await _roles(chat_client, cookies, room, task_id) == []
 
-    @pytest.mark.parametrize("private_park, reaches_talk", [(0, True), (1, False)])
-    async def test_deletes_the_notice_posted_to_talk(
-        self, chat_client, private_park, reaches_talk,
+    @pytest.mark.parametrize("status, fields, deleted", [
+        ("failed", {"failure_notice_talk_id": 4242}, 4242),
+        # Parked, approved, then failed: the question's post is not the notice.
+        ("failed", {"talk_response_id": 77, "failure_notice_talk_id": 4242}, 4242),
+        ("failed", {"talk_response_id": 77}, None),
+        ("cancelled", {"talk_response_id": 77}, None),
+    ])
+    async def test_only_the_failure_notice_is_deleted_from_talk(
+        self, chat_client, status, fields, deleted,
     ):
-        # A private park's Talk post is in the asker's own room, not this one.
         cookies = await _login(chat_client, "alice")
         room = await _default_room(chat_client, cookies)
         with db.get_db(_db_path()) as conn:
             db.add_room_binding(conn, room["token"], "talk", "TALKROOM")
-        task_id, _ = _turn(
-            room["token"], "failed", talk_response_id=4242, private_park=private_park,
-        )
+        task_id, _ = _turn(room["token"], status, **fields)
 
         client = MagicMock()
         client.delete_message = AsyncMock(return_value={})
@@ -403,10 +406,138 @@ class TestDeleteUnstoredAnswer:
             )
             await _drain_bg()
         assert resp.status_code == 200
-        if reaches_talk:
-            client.delete_message.assert_awaited_once_with("TALKROOM", 4242)
+        if deleted:
+            client.delete_message.assert_awaited_once_with("TALKROOM", deleted)
         else:
             client.delete_message.assert_not_awaited()
+
+    @pytest.mark.parametrize("case", ["former member", "former member, running", "not drawn"])
+    async def test_a_turn_the_caller_cannot_see_is_not_found(self, chat_client, case):
+        cookies = await _login(chat_client, "alice")
+        room = await _default_room(chat_client, cookies)
+        status = "running" if case.endswith("running") else "failed"
+        fields = {"source_type": "briefing"} if case == "not drawn" else {}
+        task_id, _ = _turn(room["token"], status, failure_notice_talk_id=4242, **fields)
+        with db.get_db(_db_path()) as conn:
+            db.add_room_binding(conn, room["token"], "talk", "TALKROOM")
+            if case != "not drawn":
+                conn.execute(
+                    "DELETE FROM room_members WHERE room_token = ? AND user_id = 'alice'",
+                    (room["token"],),
+                )
+
+        client = MagicMock()
+        client.delete_message = AsyncMock(return_value={})
+        with _fake_talk_class(client):
+            resp = await chat_client.delete(
+                f"/istota/api/chat/tasks/{task_id}/answer", cookies=cookies, headers=ORIGIN,
+            )
+            await _drain_bg()
+        assert resp.status_code == 404
+        client.delete_message.assert_not_awaited()
+        with db.get_db(_db_path()) as conn:
+            assert conn.execute(
+                "SELECT answer_deleted FROM tasks WHERE id = ?", (task_id,),
+            ).fetchone()[0] == 0
+
+
+class TestTheBotForgetsADeletedTurn:
+    """The other readers of a turn's task, which outlives its rows."""
+
+    async def _delete(self, chat_client, cookies, *ids):
+        client = MagicMock()
+        client.delete_message = AsyncMock(return_value={})
+        with _fake_talk_class(client):
+            for mid in ids:
+                resp = await chat_client.delete(
+                    f"/istota/api/chat/messages/{mid}", cookies=cookies, headers=ORIGIN,
+                )
+                assert resp.status_code == 200
+            await _drain_bg()
+
+    def _readers(self, token):
+        since = "2000-01-01 00:00:00"
+        with db.get_db(_db_path()) as conn:
+            return {
+                "history": [m.id for m in db.get_conversation_history(conn, token)],
+                "history from tasks": [
+                    m.id for m in db._conversation_history_from_tasks(conn, token, None, 10, None)
+                ],
+                "previous": [m.id for m in db.get_previous_tasks(conn, token)],
+                "channel memory": [
+                    t.id for t in db.get_completed_channel_tasks_since(conn, token, since)
+                ],
+                "user memory": [t.id for t in db.get_completed_tasks_since(conn, "alice", since)],
+            }
+
+    @pytest.mark.parametrize("halves", ["both", "question", "answer"])
+    async def test_no_reader_returns_it_and_the_rest_stays(self, chat_client, halves):
+        cookies = await _login(chat_client, "alice")
+        token = (await _default_room(chat_client, cookies))["token"]
+        gone, question = _turn(token, "completed")
+        answer = _add_msg(token, body="half an answer", task_id=gone)
+        kept, _ = _turn(token, "completed")
+        _add_msg(token, body="half an answer", task_id=kept)
+        assert all(ids == [gone, kept] for ids in self._readers(token).values())
+
+        await self._delete(chat_client, cookies, *{
+            "both": (question, answer), "question": (question,), "answer": (answer,),
+        }[halves])
+
+        assert self._readers(token) == {k: [kept] for k in self._readers(token)}
+        with db.get_db(_db_path()) as conn:
+            # The room must not fall back to the task rows over a deleted answer.
+            assert db._messages_caught_up(conn, token)
+
+    async def test_a_turn_on_the_room_s_old_token_is_marked_and_not_backfilled(self, chat_client):
+        cookies = await _login(chat_client, "alice")
+        token = (await _default_room(chat_client, cookies))["token"]
+        with db.get_db(_db_path()) as conn:
+            conn.execute(
+                "INSERT INTO room_token_migration (old_token, new_token, migrated_at) "
+                "VALUES ('old', ?, datetime('now'))",
+                (token,),
+            )
+        task_id, _ = _turn("old", "completed", question=False)
+        with db.get_db(_db_path()) as conn:
+            assert db.backfill_room_messages_from_tasks(conn, token, alias_owner="alice") == 2
+            ids = [r[0] for r in conn.execute(
+                "SELECT id FROM messages WHERE task_id = ?", (task_id,))]
+
+        await self._delete(chat_client, cookies, *ids)
+
+        with db.get_db(_db_path()) as conn:
+            assert db.backfill_room_messages_from_tasks(conn, token, alias_owner="alice") == 0
+        assert self._readers(token)["history"] == []
+
+    async def test_the_talk_cache_and_the_recall_index_drop_it(self, chat_client):
+        from istota.memory.search import index_conversation
+
+        cookies = await _login(chat_client, "alice")
+        token = (await _default_room(chat_client, cookies))["token"]
+        task_id, _ = _turn(token, "completed", question=False)
+        question = _add_msg(
+            token, role="user", body="do the thing", task_id=task_id, external_ids={"talk": "10"},
+        )
+        answer = _add_msg(token, body="done", task_id=task_id, external_ids={"talk": "12"})
+        with db.get_db(_db_path()) as conn:
+            db.add_room_binding(conn, token, "talk", "TALKROOM")
+            # The answer went out as two posts, and only the last id is recorded.
+            db.upsert_talk_messages(conn, "TALKROOM", [
+                {"id": 10, "message": "do the thing"},
+                {"id": 11, "message": "do", "referenceId": f"istota:task:{task_id}:result"},
+                {"id": 12, "message": "ne", "referenceId": f"istota:task:{task_id}:result"},
+                {"id": 13, "message": "unrelated"},
+            ])
+            for namespace in ("alice", f"channel:{token}"):
+                assert index_conversation(conn, namespace, task_id, "do the thing", "done")
+
+        await self._delete(chat_client, cookies, question, answer)
+
+        with db.get_db(_db_path()) as conn:
+            cached = db.get_cached_talk_messages(conn, "TALKROOM")
+            assert [m["id"] for m in cached if not m["deleted"]] == [13]
+            assert conn.execute("SELECT COUNT(*) FROM memory_chunks").fetchone()[0] == 0
 
 
 class TestDeletionTailOnEvents:

@@ -14163,6 +14163,32 @@ def _undeletable_message_ids(conn, username: str, rows) -> set[int]:
     return out
 
 
+def _room_talk_ref(conn, token: str) -> str | None:
+    from istota import db
+    return next(
+        (b.surface_ref for b in db.list_room_bindings(conn, token)
+         if b.surface == "talk"),
+        None,
+    )
+
+
+def _forget_deleted_half(
+    conn, *, role: str, task_id: int | None, talk_ref: str | None, talk_message_id,
+) -> None:
+    """Take a deleted message out of what later prompts are built from besides
+    the stored rows: the Talk message cache and the recall index, which holds
+    the turn whole and so loses it whole."""
+    from istota import db
+    from istota.memory.search import delete_turn_chunks
+
+    if talk_ref:
+        db.mark_cached_talk_turn_deleted(
+            conn, talk_ref, message_id=talk_message_id, task_id=task_id, role=role,
+        )
+    if task_id is not None:
+        delete_turn_chunks(conn, task_id)
+
+
 def _chat_delete_message(username: str, message_id: int) -> str | dict:
     """Hard-delete one transcript row for ``username``.
 
@@ -14186,7 +14212,7 @@ def _chat_delete_message(username: str, message_id: int) -> str | dict:
         if token is None or not db.is_room_member(conn, token, username):
             return "not_found"
         row = conn.execute(
-            "SELECT task_id FROM messages WHERE id = ?", (message_id,)
+            "SELECT task_id, role FROM messages WHERE id = ?", (message_id,)
         ).fetchone()
         task_id = row["task_id"] if row else None
         # In a room others read, a member removes their own turns and the
@@ -14201,12 +14227,13 @@ def _chat_delete_message(username: str, message_id: int) -> str | dict:
             if task is not None and task.status in _ACTIVE_TASK_STATUSES:
                 return "busy"
         talk_message_id = db.get_message_external_ids(conn, message_id).get("talk")
-        talk_ref = next(
-            (b.surface_ref for b in db.list_room_bindings(conn, token)
-             if b.surface == "talk"),
-            None,
-        )
+        talk_ref = _room_talk_ref(conn, token)
         db.delete_message(conn, message_id, username)
+        if row is not None and row["role"] in ("user", "assistant"):
+            _forget_deleted_half(
+                conn, role=row["role"], task_id=task_id,
+                talk_ref=talk_ref, talk_message_id=talk_message_id,
+            )
     logger.info(
         "message delete user=%s msg_id=%s room=%s", username, message_id, token,
     )
@@ -14220,30 +14247,48 @@ def _chat_delete_message(username: str, message_id: int) -> str | dict:
 def _chat_delete_unstored(username: str, task_id: int, role: str) -> str | dict:
     """Delete the half of a turn the transcript draws from its task.
 
-    Returns what `_chat_delete_message` does. Another user's task, an unknown
-    one and a stored half are all ``"not_found"``: a stored one is deleted by
-    its message id. The answer's Talk message is what the scheduler posted; a
-    private park's post is in another conversation, so it is left.
+    Returns what `_chat_delete_message` does. ``"not_found"`` for an unknown
+    task, another user's, one whose room the caller is not in or that room's
+    transcript never draws, and a stored half, which is deleted by its message
+    id. A failed answer's Talk message is its failure notice; a cancelled one
+    has none.
     """
     from istota import db
     with db.get_db(_config.db_path) as conn:
-        if not db.delete_unstored_half(conn, task_id, username, role):
-            task = db.get_task(conn, task_id)
-            busy = (
-                task is not None and task.user_id == username
-                and task.status in _ACTIVE_TASK_STATUSES
-            )
-            return "busy" if busy else "not_found"
         row = conn.execute(
-            "SELECT conversation_token, talk_message_id, talk_response_id, private_park "
-            "FROM tasks WHERE id = ?", (task_id,),
+            "SELECT status, source_type, conversation_token, talk_message_id, "
+            "talk_response_id, failure_notice_talk_id, private_park "
+            "FROM tasks WHERE id = ? AND user_id = ?", (task_id, username),
         ).fetchone()
-        token = row["conversation_token"]
-        talk_ref = next(
-            (b.surface_ref for b in db.list_room_bindings(conn, token)
-             if b.surface == "talk"),
-            None,
-        ) if token and (role == "user" or not row["private_park"]) else None
+        if row is None:
+            return "not_found"
+        # An email task's token is its thread's; its room is where its mail was stored.
+        token = (
+            db.room_for_task_turn(conn, task_id) if row["source_type"] == "email"
+            else row["conversation_token"]
+        )
+        if not token or not db.is_room_member(conn, token, username) or conn.execute(
+            f"SELECT 1 FROM tasks WHERE id = ? AND {db.TASK_ROOM_SCOPE_SQL}",
+            (task_id, token, token),
+        ).fetchone() is None:
+            return "not_found"
+        if row["status"] in _ACTIVE_TASK_STATUSES:
+            return "busy"
+        if not db.delete_unstored_half(conn, task_id, username, role):
+            return "not_found"
+        if role == "user":
+            talk_message_id = row["talk_message_id"]
+        elif row["status"] == "failed":
+            talk_message_id = row["failure_notice_talk_id"]
+        elif row["status"] == "completed" and not row["private_park"]:
+            talk_message_id = row["talk_response_id"]
+        else:
+            talk_message_id = None
+        talk_ref = _room_talk_ref(conn, token)
+        _forget_deleted_half(
+            conn, role=role, task_id=task_id,
+            talk_ref=talk_ref, talk_message_id=talk_message_id,
+        )
     logger.info(
         "unstored delete user=%s task_id=%s role=%s room=%s",
         username, task_id, role, token,
@@ -14251,9 +14296,7 @@ def _chat_delete_unstored(username: str, task_id: int, role: str) -> str | dict:
     return {
         "room_token": token,
         "talk_ref": talk_ref,
-        "talk_message_id": row[
-            "talk_message_id" if role == "user" else "talk_response_id"
-        ],
+        "talk_message_id": talk_message_id,
     }
 
 
