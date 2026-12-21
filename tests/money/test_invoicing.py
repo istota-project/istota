@@ -2859,8 +2859,9 @@ class TestTaxSnapshot:
         assert snapshot["currency"] == "PLN"
         assert snapshot["fx"] is None
 
-    def test_an_entity_without_a_jurisdiction_has_no_snapshot(self, fx_conn):
-        config = _pl_config(entity=_pl_entity(jurisdiction=""))
+    @pytest.mark.parametrize("jurisdiction", ["", "US"])
+    def test_an_entity_outside_poland_has_no_snapshot(self, fx_conn, jurisdiction):
+        config = _pl_config(entity=_pl_entity(jurisdiction=jurisdiction))
         assert self._build(fx_conn, config=config) == {}
 
     def test_a_polish_buyer_of_an_exempt_seller_gets_zw_and_the_exemption(self, fx_conn):

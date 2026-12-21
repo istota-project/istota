@@ -6378,6 +6378,15 @@ class TestTaxIdentityGranular:
         with pytest.raises(ValueError, match=where):
             cs.upsert_company(tmp_path / "money.db", "jdg", name="JDG", **fields)
 
+    def test_a_us_entity_keeps_its_own_tax_id_and_can_go_back_to_none(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.upsert_company(db_path, "llc", name="LLC", tax_id="12-3456789")
+        comp, state = cs.upsert_company(db_path, "llc", jurisdiction="us")
+        assert (state, comp.jurisdiction, comp.tax_id) == ("updated", "US", "12-3456789")
+        cs.save_invoicing(db_path, cs.load_invoicing(db_path))
+        assert cs.load_invoicing(db_path).companies["llc"].jurisdiction == "US"
+        assert cs.upsert_company(db_path, "llc", jurisdiction="")[0].jurisdiction == ""
+
     def test_a_nip_is_checked_only_for_a_polish_entity(self, tmp_path):
         db_path = tmp_path / "money.db"
         comp, _ = cs.upsert_company(db_path, "llc", name="LLC", tax_id="12-3456789")

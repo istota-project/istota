@@ -1018,13 +1018,13 @@ def tax_snapshot_for(
     exempt_pending: dict[int, Decimal] | None = None,
     fetch: bool = True,
 ) -> dict:
-    """The tax snapshot for an invoice about to be issued, ``{}`` with no jurisdiction.
+    """The tax snapshot for an invoice about to be issued, ``{}`` for a non-``PL`` entity.
 
     ``period`` is the generate run's ``YYYY-MM``, which names the sale's month
     (:func:`sale_for_entries`). ``exempt_pending`` is what the same run issues
     first, for the exemption limit (``vat.build_tax_snapshot``).
 
-    Opens the store only for an entity with one, for the NBP rate, which
+    Opens the store only for a ``PL`` entity, for the NBP rate, which
     :func:`istota.money.core.fx.rate_before` fetches and stores when the store
     has none recent enough, unless ``fetch`` is False (the preview). Raises
     :class:`istota.money.core.vat.InvoiceTaxError`.

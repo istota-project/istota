@@ -326,7 +326,7 @@
 
     <Field
       label="Tax jurisdiction"
-      hint="Poland adds the tax IDs, VAT treatment and the annotations Polish law requires to each invoice."
+      hint="Where this entity is taxed. United States and None issue a plain invoice. Poland adds the tax IDs, VAT treatment and the annotations Polish law requires."
     >
       <Select
         bind:value={jurisdiction}

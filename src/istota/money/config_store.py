@@ -1331,7 +1331,7 @@ def _check_entity_tax(
     if jurisdiction is not None:
         jurisdiction = jurisdiction.upper()
         _check_choice("jurisdiction", jurisdiction, vat.JURISDICTIONS,
-                      "PL or nothing (PL is the only one implemented)")
+                      "US, PL or nothing")
         out["jurisdiction"] = jurisdiction
     status = _tax_value(out, "vat_status", skip)
     if status is not None:

@@ -442,7 +442,8 @@ add|update|remove|list -u USER`) or from the web UI, in money Settings →
 Invoicing. The Polish tax fields have a flag each on `add` and `update`
 (and the company's `ensure`):
 
-- company: `--jurisdiction`, `--tax-id`, `--vat-id`, `--vat-status`,
+- company: `--jurisdiction` (`US`, `PL` or empty; only `PL` puts tax content
+  on an invoice), `--tax-id`, `--vat-id`, `--vat-status`,
   `--exemption-basis`, `--number-pattern`, `--bank-iban`, `--bank-swift`,
   `--business-start`, `--vat-account`
 - client: `--country`, `--tax-id`, `--vat-id`, `--is-business` /

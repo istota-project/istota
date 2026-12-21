@@ -128,7 +128,7 @@ class CompanyConfig:
     payment_detection_income_account: str = ""
     # Tax identity (core/vat.py). `number_pattern` names the invoice number
     # series, `business_start` dates the first year's exemption pro rata.
-    jurisdiction: str = ""  # "" or "PL"
+    jurisdiction: str = ""  # "", "US" or "PL"
     tax_id: str = ""  # the NIP for PL
     vat_id: str = ""  # VAT-UE, e.g. PL5260000005
     vat_status: str = ""  # "registered" | "exempt_subjective"

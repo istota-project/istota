@@ -129,6 +129,15 @@ describe('EntityForm', () => {
     expect(screen.getByText('NIP')).toBeTruthy();
   });
 
+  it('saves a United States entity with no Polish fields shown', async () => {
+    const onSave = vi.fn();
+    mount({ entity: row(), onSave });
+    await pick('Tax jurisdiction', 'United States');
+    expect(screen.queryByText('Polish tax details')).toBeNull();
+    await fireEvent.click(screen.getByText('Save'));
+    expect(onSave).toHaveBeenCalledWith('main', expect.objectContaining({ jurisdiction: 'US' }));
+  });
+
   it('sends the tax identity, bank details and number pattern', async () => {
     const onSave = vi.fn();
     mount({
