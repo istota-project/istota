@@ -16,7 +16,7 @@ The server stores only a SHA-256 digest of the code. The raw code leaves the ser
 2. The app scans the payload and runs ordinary discovery against `server` (`<server>api/mobile/config`). The manifest must list `1` in `auth.pairing.versions`.
 3. After the user confirms, the app generates a verifier, challenge and state exactly as for browser sign-in and posts `{pairing, challenge, state}` to `<server>auth/mobile/pair`.
 4. The server spends the code and, in the same transaction, creates an already-approved handoff request for the minting user. It answers `{request_id, code, state}`.
-5. The app runs the existing exchange (`POST /istota/auth/mobile/exchange`) and receipt (`GET /istota/api/mobile/session`), unchanged from [browser sign-in](../features/web-interface.md#ios-browser-sign-in).
+5. The app runs the existing exchange (`POST /istota/auth/mobile/exchange`) and receipt (`GET /istota/api/mobile/session`), unchanged from [browser sign-in](../../features/web-interface.md#ios-browser-sign-in).
 
 The pair route replaces only the browser half of the handoff. The request row it writes is the one a browser approval would leave, so the exchange cannot tell them apart.
 

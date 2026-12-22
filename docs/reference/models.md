@@ -37,7 +37,7 @@ A request carries the key of the provider it goes to.
 | Any other task | The install's |
 | Work for the install, such as the speech gate, the choice of context, the nightly memory pass and briefings | The install's |
 
-A user's own key is stored with [`istota secret ensure`](cli.md#secrets-encrypted-store), service `provider_keys`, with the provider's id as the key. A user cannot add an endpoint. With `[brain.claude_code] auth = "api_key"`, a user's `anthropic` key is also used by Claude Code in their tasks.
+A user's own key is stored with [`istota secret ensure`](cli/istota.md#secrets), service `provider_keys`, with the provider's id as the key. A user cannot add an endpoint. With `[brain.claude_code] auth = "api_key"`, a user's `anthropic` key is also used by Claude Code in their tasks.
 
 ## The model catalogue
 

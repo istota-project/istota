@@ -140,6 +140,6 @@ After a change of port, size or setup, run `istota-stack status` and `istota-sta
 
 ## Related
 
-- [`istota-stack` on the Mac](../../reference/cli.md#istota-stack-on-the-mac)
+- [`istota-stack` on the Mac](../../reference/cli/istota-stack-on-the-mac.md)
 - [About where Istota runs](../../explanation/deployment.md)
 - [The workspace](../../reference/files/workspace.md)

@@ -4,7 +4,7 @@ sidebar_label: Delivery routing
 
 # Delivery routing
 
-Where Istota sends what a user did not just ask for in a room: alerts, briefings, logs and results that have no room of their own. Users set it in Settings > Delivery. An operator sets it with [`istota user ensure`](cli.md#user-management) or a [settings plan](settings-plan.md).
+Where Istota sends what a user did not just ask for in a room: alerts, briefings, logs and results that have no room of their own. Users set it in Settings > Delivery. An operator sets it with [`istota user ensure`](cli/istota.md#user-management) or a [settings plan](settings-plan.md).
 
 ## Destinations
 

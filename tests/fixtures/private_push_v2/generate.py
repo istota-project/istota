@@ -225,7 +225,7 @@ def main() -> None:
     document = {
         "description": "Istota private push v2 test vectors. Every key here is a test key derived from its label "
                        "as SHA-256(label); none is used anywhere else. An xwing key's private_raw is its 32-byte "
-                       "X-Wing seed. See README.md and docs/reference/private-push-v2.md.",
+                       "X-Wing seed. See README.md and docs/reference/protocols/private-push-v2.md.",
         "version": VERSION,
         "suite": {"kem": "MLKEM768-X25519 (X-Wing), HPKE KEM ID 0x647a", "kdf": "HKDF-SHA256",
                   "aead": "AES-256-GCM", "mode": "base", "signature": "Ed25519"},

@@ -9,7 +9,7 @@
 
 <script lang="ts">
   /**
-   * A QR sign-in code for the Istota iPhone app (docs/reference/mobile-pairing-v1.md).
+   * A QR sign-in code for the Istota iPhone app (docs/reference/protocols/mobile-pairing-v1.md).
    *
    * Opening mints a code; the dialog then follows it with a bounded loop of
    * awaited status reads until the phone is connected, the code expires or is

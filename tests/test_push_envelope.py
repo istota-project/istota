@@ -1,4 +1,4 @@
-"""The private push envelope, version 1 (docs/reference/private-push-v1.md).
+"""The private push envelope, version 1 (docs/reference/protocols/private-push-v1.md).
 
 The fixture vectors in tests/fixtures/private_push_v1/ are the cross-repo
 contract: the iOS app and the relay test against the same file, so every one

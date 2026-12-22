@@ -1,0 +1,294 @@
+---
+sidebar_label: istota-stack on the VM
+---
+
+# istota-stack on the VM
+
+`istota-stack` controls the containers of an install: updates, setup, credentials, moves and disk space. `host/provision.sh` installs it on the machine. It works on `/srv/app/istota`, with the compose file of the deployed release in `/srv/app/istota/src`.
+
+Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-stack-on-the-mac.md) passes on every verb that it does not handle itself, without `sudo`. What is inside the containers has another command, [`istota`](istota.md).
+
+## Verbs
+
+| Verb | What it does |
+|---|---|
+| `update` | Verifies a release, builds it and switches to it. See [Update and rollback](#update-and-rollback) |
+| `rollback` | Goes back to the previous release, when that one can run the database |
+| `local-layers` | Builds Claude Code and Chrome on images that were loaded and not built |
+| `latest-tag` | Prints what `update --unsigned latest` would install |
+| `check-image` | Exits 2 when the image lacks what `config.toml` needs |
+| `release-key` | Prints the key that releases are verified against, and the retired ones |
+| `trust-signer` | Changes that key by hand |
+| `setup` | Asks the setup questions. See [Setup](#setup) |
+| `setup-code` | Prints the address and the code of a browser setup that is running |
+| `setup-cancel` | Ends one |
+| `apply` | Applies a settings plan. See [Settings and credentials](#settings-and-credentials) |
+| `config-apply` | Applies what an admin asked for in the web editor. A service runs it |
+| `put-files` | Writes credential files and the list of admins |
+| `push-key` | Makes or imports the key for private push previews |
+| `plugins` | Installs [skill plugins](../../plugins/installing.md), or lists them |
+| `up` | Starts the stack. See [Running the stack](#running-the-stack) |
+| `down` | Stops it |
+| `hold` | Keeps the containers off the network, or lets them back on |
+| `logs` | Prints the logs with secrets taken out |
+| `exec` | Runs a command in the daemon's container |
+| `compose` | Runs `docker compose` with the stack's files and settings |
+| `host-env` | Prints or sets a value of `host.env` |
+| `browser-grant-addresses` | Prints which private addresses the browser may reach. The firewall uses it |
+| `reclaim` | Lists what the stack left on the disk, or deletes it |
+| `import-bare-metal` | Brings in a bare-metal install. See [Moving an install in](#moving-an-install-in) |
+| `retire-bare-metal` | Deletes what the old Ansible role installed |
+| `restore` | Puts back a backup on a stack that was never set up |
+| `import-standalone` | Brings in a standalone install from a Mac |
+| `localize-workspace` | Moves a workspace out of Nextcloud onto the machine's disk |
+| `stage` | Takes a file that the Mac sent. The Mac's command uses it |
+| `unstage` | Deletes it again |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Done, or nothing to do |
+| 1 | Refused or failed. The reason is on stderr |
+| 2 | `apply`, `put-files` and `plugins sync`: something changed. `check-image`: build again. `restore` and `import-standalone`: done in part, and safe to run again |
+| 3 | `rollback`: the previous release cannot run the database. Nothing changed |
+| 64 | A usage error |
+| 65 | A release, a tag or a signature was refused |
+| 78 | `logs`: a file with a secret could not be read. Nothing was printed |
+
+`exec` and `compose` return the status of the command they ran.
+
+## One at a time
+
+A verb that changes something takes a lock. A second one waits up to ten minutes, and then fails and names the verb that holds it. `setup --web` does not wait. `config-apply` ends quietly and tries again later.
+
+These take no lock: `latest-tag`, `check-image`, `release-key`, `setup-code`, `setup-cancel`, `logs`, `exec`, `compose`, `stage`, `unstage`, `browser-grant-addresses`, `local-layers --status`, `plugins status`, and `hold`, `host-env KEY` and `reclaim` when they only print.
+
+## Update and rollback
+
+```bash
+istota-stack update                          # the newest signed release
+istota-stack update TAG                      # this one
+istota-stack update --unsigned TAG           # without checking the signature
+istota-stack update --unsigned latest        # the tip of main
+istota-stack update TAG --bundle FILE        # the tag from a git bundle, not from the network
+istota-stack update TAG --images DIR [--bundle FILE]   # with signed images, loaded and not built
+istota-stack rollback
+istota-stack latest-tag
+istota-stack check-image
+```
+
+**`--unsigned` runs code as root that nobody vouched for.** It drops the check for this one run. `--bundle` and `--images` cannot be combined with it.
+
+The running tasks are interrupted when the stack switches. Take [a backup](../../how-to/operate/back-up-the-stack.md) first: a new release can change the database so that the older one no longer runs it.
+
+### What update does
+
+With no tag, `update` picks the newest `vX.Y.Z` by version number, so `v0.10.0` is newer than `v0.9.9`.
+
+| Case | Result |
+|---|---|
+| The install already runs the newest release, or a later commit | Nothing is done |
+| The newest tag fails its check | Exit 65. An older release is never installed instead |
+| A tag is named | It is built again, even when it is the one running |
+| A branch, a commit, or a tag that is not signed with the release key | Refused with 65. `--unsigned` drops the checks of the signature, not the need for a tag |
+| `--unsigned latest` | The tip of `main`, recorded as `main-<first 12 hex of the commit>`. A rollback to it is not verified |
+| `--bundle FILE` | Takes the tag from the file, and never replaces a tag that is there |
+| `--images DIR` | Loads `images-TAG.tar` after checking the signed `images-TAG.json`: the tag, the archive's SHA-256 and the id of each image. A refused archive changes nothing. Then builds the [local layers](#local-layers) |
+
+The release's own `istota-stack` does the rest. It builds the images, writes `ISTOTA_TAG` and `ISTOTA_PREVIOUS_TAG` to `.env`, and starts the stack. When the release changed what `provision.sh` installs, that runs last.
+
+| If this fails | Then |
+|---|---|
+| The build | The old release goes on running, with the old files |
+| The stack does not come up | The new release stays in place. The machine is still provisioned, and the command fails |
+
+An update follows a change of the release key only when the tag carries it, signed by both keys. See [Release signing](../release-signing.md).
+
+`rollback` asks the previous release whether it can run the database, and exits 3 when it cannot. It needs that release's images. When they are gone, `istota-stack update <previous tag>` builds them. A tag that no longer names what the update recorded is refused with 65.
+
+### What update removes
+
+The images of the running and the previous release stay. Those of older releases are removed, and so are nameless images that the stack's builds left. Containers, volumes and other images stay.
+
+Docker's build cache is cut to about 2 GB before a build and after a failed one. After a build that worked, all cache it did not use is removed. **The cache is shared with other builds on the machine.** What was freed is in `/srv/app/istota/reclaimed.log`. A cleanup that fails is only a warning.
+
+### Local layers
+
+```bash
+istota-stack local-layers                    # build what is missing
+istota-stack local-layers --status           # one JSON line each: absent, building, ready or failed
+```
+
+A release's images do not hold Claude Code or Google Chrome, which may not be passed on. This builds them on the machine: Claude Code as `istota:TAG-cc` and Chrome as `istota-browser:TAG`. `ISTOTA_LOCAL_LAYERS` in `host.env` says which; both when it is not set. `update --images` runs it. A layer that fails leaves the stack on the release's own image, is tried again next time, and gives exit code 1.
+
+### The release key
+
+```bash
+istota-stack release-key [--json]            # the key, its fingerprint, the last rotation, retired keys
+istota-stack trust-signer [--force] KEY      # KEY is one line of an SSH public key
+```
+
+**Whoever holds this key can put any code on the machine.** `trust-signer` prints the fingerprint of the key and uses it from then on. Compare it with one you got another way. A key that was retired is refused without `--force`. See [How to verify and rotate the release key](../../how-to/operate/verify-and-rotate-the-release-key.md).
+
+## Setup
+
+```bash
+istota-stack setup [--force] [OPTIONS]       # in the terminal
+istota-stack setup --web [--local]           # in a browser: prints an address and a one-use code
+istota-stack setup --web --force [--local]   # change a running install in a browser
+istota-stack setup --desktop-app             # hand a local install to the Mac app
+istota-stack setup-code
+istota-stack setup-cancel
+```
+
+It needs a release that is installed. Without `--force`, it refuses when the install has a `config.toml`. `--local` serves the page at `localhost` only.
+
+**With `--force`, every setting in `config.toml` that no question covers goes back to its default.** Before it changes anything, `.env`, `host.env` and `rclone.conf` are copied to `/srv/app/istota/backups/setup-<time>/`, and `config.toml` to `config.toml.bak.<time>`. The newest ten of each stay.
+
+`setup --web --force` stops the stack while the page is open. If the run does not finish, because of Ctrl-C, `setup-cancel` or an idle hour, the old files are put back and the stack starts on them.
+
+The terminal setup only writes the files. It then prints the commands to run. [Setup questions](../setup-questions.md) has the questions, the options and what is written.
+
+## Settings and credentials
+
+```bash
+istota-stack apply PLAN [--secrets-file FILE] [--no-restart] [OPTIONS]
+istota-stack config-apply
+istota-stack put-files [--dry-run] < FILE.json
+istota-stack push-key create [--force]
+istota-stack push-key import [--force] < FILE
+istota-stack plugins sync [--force] [--no-restart]
+istota-stack plugins status
+istota-stack host-env KEY
+istota-stack host-env KEY=VALUE …
+```
+
+| For | Good to know |
+|---|---|
+| Applying a plan | Takes the [options of `istota apply`](../settings-plan.md#commands). **`--prune` deletes what the plan leaves out.** It prints one JSON result. When a change needs it, the stack restarts once. `--no-restart` leaves that to the next `apply` without the option. `--check` does not look at the install. The credentials file must be a plain file with mode 0600 |
+| Writing credential files | Reads `{"secrets": {"NAME": "VALUE"}, "admins": "TEXT"}` from stdin. `null` keeps the file that is there, or makes an empty one, and names that are left out stay. An empty string empties a credential. `admins` replaces the whole list. It restarts nothing, so restart the stack for a new credential to be used |
+| The push key | Neither form replaces a key without `--force`. After that, every device has to enroll again. `import` reads the key from stdin, and not from a terminal |
+| Plugins | Installs the wheels in `plugins/src/` and restarts the daemon and the web UI onto them. `status` lists the wheels and says whether they are the ones installed. See [what `plugins sync` does](../../plugins/installing.md#what-plugins-sync-does) |
+| A value of `host.env` | Keeps every other line. Nothing is restarted or provisioned: run `/srv/app/istota/src/host/provision.sh` for a value it reads. Setting `RELEASE_SIGNING_KEY` has the checks of `trust-signer` |
+
+## Running the stack
+
+```bash
+istota-stack up
+istota-stack down
+istota-stack exec COMMAND …
+istota-stack compose ARGUMENTS …
+istota-stack logs [--since 30m|24h|7d]
+istota-stack hold [on|off]
+istota-stack browser-grant-addresses
+```
+
+`down` interrupts running tasks. The stack starts again at the next boot unless `systemctl disable istota-stack` says otherwise. `up` refuses when there is no `config.toml`. `exec` runs as the daemon's user (uid 10001), and the stack must be up. **`compose` can delete containers and volumes**, as `docker compose` can.
+
+### What hold blocks
+
+`hold on` keeps the containers off every network but their own until `hold off`, also after a reboot. `hold` alone says whether it is on. Either change restarts a running stack.
+
+| | While the hold is on |
+|---|---|
+| Containers to anything outside, name lookups included | Blocked, also for connections that were open |
+| Containers to each other, and answers to someone who uses the web UI | Work |
+| Image builds | Work |
+| Programs on the machine outside containers: the Nextcloud mount, certificates, name lookups | Not blocked |
+| Container name lookups when the machine's own resolver is on `127.0.0.1` | Still answered, because Docker asks from the machine |
+
+`istota doctor` warns with `runtime.egress_hold`, and the checks that need the network fail.
+
+`up` refuses when the hold is on and its firewall table is gone, which a restart of `nftables.service` causes. `hold on` puts it back. To keep the machine itself off the network, use a firewall outside it. On a Mac there is none that could tell the VM's traffic from the Mac's.
+
+### What logs prints and redacts
+
+`logs` prints the containers' logs and the journal of the machine's Istota services, of the last 24 hours or since `--since`. In every line it replaces:
+
+- each value in the stack's secret files: `secrets/`, the master key and the web key in `data/`, a setup code, and the credentials in `.env` and `rclone-rc.env`. They read `[redacted]`
+- in every web address, the user name and password, and all that follows `?` or `#`
+
+When a secret file cannot be read, it prints nothing and exits 78. **A credential written directly in `config.toml` is not replaced.** `istota doctor --only security.inline_credentials` finds those. Messages and names of people are not secrets to it, so read the output before you pass it on.
+
+## Disk space
+
+```bash
+istota-stack reclaim                         # list, with sizes
+istota-stack reclaim --apply NAME …          # delete these; cannot be undone
+```
+
+### What reclaim lists
+
+| Name | What it is | When it is kept |
+|---|---|---|
+| `old-state-volume` | The state from before it moved to `/srv/app/istota/data`, **with its database** | A container uses it, a compose file names it, or the state folder does not have the same master key. The volume may then be the only copy |
+| `test-cache-volume` | A cache from a test run | A container uses it, or a compose file names it |
+| `legacy-browser-profile` | The old shared browser profile, with its sign-ins | It is not a plain folder |
+| `containerd-images` | Images from before Docker moved to overlay2 | |
+| `root-caches` | Root's `uv` and `npm` caches | |
+
+An item that is kept, or that cannot be deleted, stays, and the command exits 1. A name it does not know exits 64.
+
+It also reports space in Docker's store that no image or container accounts for, and leaves it. An update warns when that is over 5 GB; some difference is normal. `docker system prune -a` may not free it, and removes the images that `rollback` needs.
+
+## Moving an install in
+
+```bash
+istota-stack import-bare-metal DIR [OPTIONS]
+istota-stack retire-bare-metal --namespace NAME [--dry-run]
+istota-stack restore [--date YYYY-MM-DD] [--force] [--hold] < KEYFILE
+istota-stack import-standalone DIR --hostname HOST [--dry-run] < ENVFILE
+```
+
+`import-bare-metal`, `restore` and `import-standalone` refuse while a container of the stack runs. The last two are for a stack that was never set up.
+
+| For | Good to know |
+|---|---|
+| From a bare-metal install | Takes an export of the old machine. See [How to move from bare metal](../../how-to/install/move-from-bare-metal.md) and [the options](../bare-metal-import.md) |
+| Afterwards: `retire-bare-metal` | **Cannot be undone.** Deletes the old services, `/etc/NAME`, `/var/lib/NAME`, the old Docker project and firewall rules, and the old user with everything in `/srv/app/NAME`. Look at `--dry-run`, and keep a copy, before you run it. It refuses unless the new stack's service runs |
+| From a backup | Reads the master key from stdin, and the settings and databases from the backups in the workspace. It keeps this machine's release. `--force` accepts a backup whose database is empty. `--hold` turns [the hold](#what-hold-blocks) on first, so that the copy cannot read mail or send messages until you allow it. See [How to recover a lost installation](../../how-to/operate/recover-a-lost-installation.md) |
+| From a standalone install | Run it [from the Mac](istota-stack-on-the-mac.md#import-a-standalone-install), which prepares `DIR` |
+
+## Moving the workspace
+
+```bash
+istota-stack localize-workspace [--copy-only] [--resume] [--dry-run] [--no-note] [--accept-skipped]
+```
+
+[How to move to a local workspace](../../how-to/install/move-to-a-local-workspace.md) has the steps and the way back.
+
+| Option | Effect |
+|---|---|
+| `--dry-run` | Walks the files and reports. Changes nothing |
+| `--copy-only` | Stops the stack's writers and copies, and changes neither the settings nor the mount. **The writers stay stopped** |
+| `--resume` | Goes on with an earlier copy |
+| `--no-note` | Writes no `MOVED.md` |
+| `--accept-skipped` | Goes on although some files could not be copied. Without it, a terminal asks, and a script stops there |
+
+When it stops after the copy began, the stack is down. `istota-stack up` starts it on the old workspace, and `--resume` goes on.
+
+### What localize-workspace does
+
+1. Checks that `config.toml` uses the workspace in Nextcloud and was not written by `istota apply`, and that `/data/workspace` is empty or `--resume` was given. A refusal here stops nothing.
+2. Stops `daemon`, `web` and `whatsapp-baileys`. `nginx` and `signaling` go on.
+3. Copies `Users/`, `Channels/`, `Groups/` and `PERSONA.md` from `/mnt/shared` to `/data/workspace`. The bot's other Nextcloud files stay where they are: `Talk/`, folders that people shared with it, and `Backups/`.
+4. Rewrites `config.toml`: `workspace_path = "/data/workspace"`, no `workspace_mount_path`, and `auto_share_bot_dir = false`. The old file stays as `config/config.toml.pre-localize`.
+5. Writes `MOVED.md` into each user's bot folder in Nextcloud, which tells them that the folder is now an old copy. A user who has a file of that name keeps it and is named. This is the only change to the files in Nextcloud, and a failure here is only a warning.
+6. Sets `STORAGE=local` in `host.env` and runs `provision.sh`, which turns the mount off. It first waits up to two minutes for files that are still being uploaded. **A file that is not uploaded by then is named, and is uploaded only when the mount is started again.**
+7. Starts the stack and builds the memory index again.
+
+## Used by the Mac's command
+
+```bash
+istota-stack stage [--daemon] PATH
+istota-stack unstage PATH
+```
+
+`stage` moves a file or folder into a new folder under `/srv/app/istota/staging/` that only root can read, or with `--daemon` only the daemon's user, and prints where. `unstage` deletes it.
+
+## Used by
+
+- [How to manage the stack](../../how-to/operate/manage-the-stack.md)
+- [How to update Istota](../../how-to/operate/update.md)
+- [How to install Istota on a server](../../how-to/install/install-on-a-server.md)

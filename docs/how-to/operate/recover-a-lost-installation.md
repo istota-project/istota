@@ -393,5 +393,5 @@ Users may have to do some things again: pair WhatsApp, sign in to sites in the b
 ## Related
 
 - [Backups](../../reference/backups.md)
-- [What `hold` blocks](../../reference/cli.md#what-hold-blocks)
+- [What `hold` blocks](../../reference/cli/istota-stack.md#what-hold-blocks)
 - [How to back up and restore the configuration](back-up-and-restore-the-configuration.md)

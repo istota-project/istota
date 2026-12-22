@@ -4,7 +4,7 @@ sidebar_label: Usage records
 
 # Usage records
 
-What Istota records about each model call, and what the figures in `istota usage`, `!usage` and the admin dashboard mean. The commands are in the [command line reference](cli.md#usage-and-cost) and under [`!usage`](commands.md#usage-and-plan-limits).
+What Istota records about each model call, and what the figures in `istota usage`, `!usage` and the admin dashboard mean. The commands are in the [command line reference](cli/istota.md#usage-and-cost) and under [`!usage`](commands.md#usage-and-plan-limits).
 
 ## What is recorded
 

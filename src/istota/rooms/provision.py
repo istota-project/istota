@@ -186,7 +186,7 @@ class ProvisionedRecord:
     either. It is not silent — the room is reported ``user not a member``
     (``ProvisionedRoom.absent``), which is what separates it from ``existing``.
     Clearing the remembered token puts it back on the name-matching arm, which
-    adopts it and retries; ``docs/reference/cli.md`` carries the command.
+    adopts it and retries; ``docs/reference/cli/istota.md`` carries the command.
     """
 
     token: str

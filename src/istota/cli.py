@@ -4599,7 +4599,7 @@ def cmd_nextcloud_provision_rooms(args):
 def _bot_icon_die(exc: sqlite3.Error) -> None:
     """A database that cannot answer, reported the way every other refusal is.
 
-    `docs/reference/cli.md` sells `set` as the thing an Ansible play runs on
+    `docs/reference/cli/istota.md` sells `set` as the thing an Ansible play runs on
     every deploy, so the ordering of "code lands, play runs, migrations run"
     decides whether a database predating the `bot_avatar` table gives the play a
     clean refusal or a Python traceback out of `main()`.

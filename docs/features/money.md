@@ -19,7 +19,7 @@ istota-skill money edit-transaction …        # by stable id
 istota-skill money import-csv …
 ```
 
-The same operations are reachable operator-side as `istota money <op> -u USER`. See the [CLI reference](../reference/cli.md#money).
+The same operations are reachable operator-side as `istota money <op> -u USER`. See the [CLI reference](../reference/cli/istota.md#money).
 
 ### A ledger's settings page
 

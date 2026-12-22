@@ -142,7 +142,7 @@ uv run istota list [-s STATUS] [-u USER]              # List tasks
 uv run istota show <task-id>                          # Task details
 ```
 
-The full command surface is in the [CLI reference](../reference/cli.md).
+The full command surface is in the [CLI reference](../reference/cli/istota.md).
 
 ## Project layout
 
