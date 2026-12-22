@@ -33,7 +33,7 @@ How long points are kept is `location_ping_retention_days` in [`[scheduler]`](sc
 
 ## `[feeds]`
 
-This table has no settings. A feed on a private, loopback or reserved address is a `feeds` grant in [`[private_hosts]`](core.md#private_hosts). See [feeds](../../features/feeds.md).
+This table has no settings. A feed on a private, loopback or reserved address is a `feeds` grant in [`[private_hosts]`](core.md#private_hosts). See [feeds](../modules/feeds.md).
 
 ## `[money]`
 
@@ -106,4 +106,4 @@ A user, by id. `istota setup` writes one for the first admin. The table seeds a 
 ## Used by
 
 - [How to manage users](../../how-to/operate/manage-users.md)
-- [Money](../modules/money.md), [location](../../features/location.md) and [health](../../features/health.md)
+- [Money](../modules/money.md), [location](../modules/location.md) and [health](../modules/health.md)

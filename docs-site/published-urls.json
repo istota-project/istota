@@ -378,12 +378,36 @@
     "threads-and-notes",
     "connected-accounts-and-watching"
   ],
+  "/development/internals/feeds/": [
+    "storage",
+    "polling",
+    "retention",
+    "content"
+  ],
+  "/development/internals/health/": [
+    "storage",
+    "reading-a-document",
+    "writes-from-a-task",
+    "coverage",
+    "garmin"
+  ],
   "/development/internals/jobs/": [
     "from-the-file-to-the-table",
     "two-kinds-of-off",
     "firing",
     "commands",
     "writing-the-file-back"
+  ],
+  "/development/internals/location/": [
+    "storage",
+    "ingest-tokens",
+    "the-code",
+    "receiving-points",
+    "visits",
+    "the-tracker-card",
+    "sharing",
+    "garmin-import",
+    "the-time-zone"
   ],
   "/development/internals/messaging/": [
     "talk",
@@ -531,6 +555,14 @@
     "your-own-mailbox",
     "what-this-does-not-protect-against",
     "read-next"
+  ],
+  "/explanation/location/": [
+    "silence-is-not-departure",
+    "why-one-point-is-not-enough",
+    "what-a-watch-adds",
+    "being-asked-where-you-are",
+    "the-part-that-is-not-shared",
+    "related"
   ],
   "/explanation/models-and-brains/": [
     "two-brains",
@@ -1284,6 +1316,14 @@
     "take-it-back",
     "related"
   ],
+  "/how-to/connect/connect-garmin/": [
+    "sign-in",
+    "what-happens-now",
+    "if-garmin-asks-you-to-reconnect",
+    "disconnect",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/connect/connect-google-workspace/": [
     "set-the-limit",
     "make-the-oauth-client-at-google",
@@ -1800,6 +1840,14 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/records/follow-feeds/": [
+    "subscribe",
+    "read",
+    "move-your-subscriptions-in-or-out",
+    "unsubscribe",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/records/import-bank-transactions/": [
     "get-the-file",
     "import-on-the-web",
@@ -1807,6 +1855,12 @@
     "check-the-result",
     "undo-it",
     "for-the-operator-the-command-line",
+    "related"
+  ],
+  "/how-to/records/import-garmin-tracks/": [
+    "import-them",
+    "know-what-it-does-not-do",
+    "check-that-it-worked",
     "related"
   ],
   "/how-to/records/issue-polish-invoices/": [
@@ -1824,6 +1878,20 @@
     "let-istota-match-them",
     "payments-to-review",
     "undo-a-match",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/record-health-data/": [
+    "know-where-it-goes",
+    "set-up-your-profile",
+    "log-a-measurement",
+    "add-a-lab-report",
+    "add-visits-and-conditions",
+    "add-vaccinations",
+    "add-medications",
+    "keep-the-paperwork",
+    "prepare-for-a-new-doctor",
+    "delete-something",
     "check-that-it-worked",
     "related"
   ],
@@ -1847,6 +1915,13 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/records/share-your-location/": [
+    "share-it-once",
+    "let-the-room-ask-for-some-hours",
+    "end-it",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/records/sync-with-monarch/": [
     "sign-in",
     "start-the-first-sync",
@@ -1864,6 +1939,17 @@
     "delete-a-snapshot",
     "check-that-it-worked",
     "or-ask-the-bot",
+    "related"
+  ],
+  "/how-to/records/track-your-location/": [
+    "before-you-start",
+    "track-with-the-iphone-app",
+    "track-with-another-app",
+    "name-your-places",
+    "let-the-time-zone-follow-you",
+    "check-that-it-worked",
+    "stop-or-remove-a-device",
+    "ask-the-bot",
     "related"
   ],
   "/how-to/records/work-with-files/": [
@@ -2381,6 +2467,42 @@
     "used-by"
   ],
   "/reference/modules/": [],
+  "/reference/modules/feeds/": [
+    "kinds-of-feeds",
+    "settings",
+    "what-is-deleted",
+    "how-often-it-asks",
+    "in-the-reader",
+    "what-the-author-of-a-feed-can-do",
+    "with-the-bot",
+    "used-by"
+  ],
+  "/reference/modules/health/": [
+    "who-can-see-it",
+    "what-goes-to-the-model-provider",
+    "measurements",
+    "lab-reports",
+    "visits-and-conditions",
+    "vaccination-coverage",
+    "medications",
+    "documents",
+    "what-deleting-removes",
+    "used-by"
+  ],
+  "/reference/modules/location/": [
+    "who-can-see-it",
+    "what-leaves-the-server",
+    "pages",
+    "devices",
+    "on-the-iphone",
+    "the-address-for-points",
+    "places-and-visits",
+    "sharing-with-a-room",
+    "garmin-tracks",
+    "the-time-zone",
+    "how-long-it-is-kept",
+    "used-by"
+  ],
   "/reference/modules/money-invoicing/": [
     "entities-clients-and-services",
     "work-entries",

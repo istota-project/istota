@@ -491,7 +491,7 @@
       "where-personal-deliveries-go": "/reference/shared-rooms#deliveries",
       "who-can-change-what": "/reference/shared-rooms#who-can-change-what",
       "commands": "/reference/commands#shared-rooms",
-      "location-sharing": "/features/location#sharing-with-a-room"
+      "location-sharing": "/reference/modules/location#sharing-with-a-room"
     }
   },
   {
@@ -959,6 +959,46 @@
       "portfolio": "/reference/modules/money#portfolio",
       "experimental": "/reference/modules/money#experimental-commands",
       "configuration": "/reference/configuration/modules-and-users#money"
+    }
+  },
+  {
+    "from": "/features/location",
+    "to": "/how-to/records/track-your-location",
+    "anchors": {
+      "sharing-with-a-room": "/reference/modules/location#sharing-with-a-room",
+      "architecture": "/reference/modules/location#the-address-for-points",
+      "setup": "/how-to/records/track-your-location#before-you-start",
+      "tracking-on-the-device": "/reference/modules/location#on-the-iphone",
+      "places": "/reference/modules/location#places-and-visits",
+      "database": "/development/internals/location#storage",
+      "garmin-track-import": "/how-to/records/import-garmin-tracks",
+      "network-access": "/reference/modules/location#the-address-for-points",
+      "web-interface": "/reference/modules/location#pages",
+      "following-the-timezone-on-travel": "/reference/modules/location#the-time-zone"
+    }
+  },
+  {
+    "from": "/features/health",
+    "to": "/how-to/records/record-health-data",
+    "anchors": {
+      "features": "/reference/modules/health",
+      "setup": "/how-to/records/record-health-data#set-up-your-profile",
+      "database": "/development/internals/health#storage",
+      "web-pages": "/reference/web-interface#addresses",
+      "skill-cli": "/reference/skills-index#health",
+      "immunization-coverage-status": "/reference/modules/health#vaccination-coverage",
+      "privacy": "/reference/modules/health#who-can-see-it"
+    }
+  },
+  {
+    "from": "/features/feeds",
+    "to": "/how-to/records/follow-feeds",
+    "anchors": {
+      "reading": "/reference/modules/feeds#in-the-reader",
+      "subscriptions": "/how-to/records/follow-feeds#subscribe",
+      "entry-retention": "/reference/modules/feeds#what-is-deleted",
+      "polling-and-rate-limits": "/reference/modules/feeds#how-often-it-asks",
+      "storage": "/development/internals/feeds#storage"
     }
   },
   {

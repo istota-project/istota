@@ -1,0 +1,83 @@
+---
+sidebar_label: Track your location
+---
+
+# How to track your location
+
+This guide shows you how to have your phone send its position to Istota, how to name the places you go to, and how to stop.
+
+A record of where you were says more about you than most things. Read [who can see it](../../reference/modules/location.md#who-can-see-it) first. Two points matter most. Whoever runs the server can read it, also in the backups. And **there is no button to delete the points**: they go away by themselves after a time that the operator sets, one year unless changed.
+
+## Before you start
+
+The operator turns tracking on for the install, with "GPS location tracking" in `istota setup` or `enabled = true` under [`[location]`](../../reference/configuration/modules-and-users.md#location). Your phone has to reach the server over HTTPS. If Istota has no Location page, or its settings say "Location module is disabled", turn Location on in Settings > Preferences.
+
+## Track with the iPhone app
+
+1. In the [Istota app](../connect/connect-the-iphone-app.md), open Location, then the cog at the top. The page is called Location settings.
+2. On the card "This device", tap "Turn on location tracking".
+3. Allow the location when iOS asks. Choose "Always" when it offers that. If you allow it only while you use the app, nothing is recorded in the background. The card then shows "Allow always".
+4. Choose a profile. Detailed draws a continuous line, sends every minute and uses more battery. Places records only arrivals and departures and sends every five minutes.
+
+If you refused the location before, iOS does not ask again. Tap "Open iOS Settings" and allow it there. If the button is missing, the app is too old for this. Update it.
+
+The card also shows "Queued points", "Last sent" and "Last error". "Paused" means that iOS stopped the updates because the phone does not move. It goes on when you move.
+
+### Do not measure the position at home
+
+Under "Wifi zone" you can choose a saved place for the wifi that the phone is on now. While it is on that wifi, the app then reports the place itself and does no measuring, which saves battery. "Turn off" ends it. Such a point is called declared. It says that the phone was on the wifi, and somebody else using a phone there would look the same.
+
+## Track with another app
+
+Overland is an app for iPhone and Android that sends points to an address.
+
+1. In Location settings, on the card "Provision a device", choose "Create code". It is shown once.
+2. Copy the "Webhook URL" into Overland as its receiver endpoint. In the Istota app you can scan the code instead, with "Scan a code instead".
+
+**Treat the code and the address like a password.** Who has it can send points as you, and Istota then believes that you are there. It cannot be used to read anything. If you leave the page before you used it, make another and remove the first.
+
+## Name your places
+
+Open Location. On a phone, the list of places is behind the Places button at the top.
+
+- For a new place, choose "+ New place" and click on the map. Give it a name and a radius. A new place has a radius of 25 metres. That is small for a phone indoors, so make it larger for a home or an office.
+- To name a place where you were often, open History, choose a range such as "This month", and choose Discover. Click a yellow circle to name it. Dismiss hides one that you do not want.
+
+Naming a place also keeps its position from being looked up. When you open a day, Istota sends each stop that is at no saved place [to OpenStreetMap](../../reference/modules/location.md#what-leaves-the-server), to find its address. So name your home first.
+
+"Delete" in a place's form cannot be undone. The points stay and lose the name. Past visits stay under the old name.
+
+## Let the time zone follow you
+
+In Settings, tick "Update timezone when I travel". It is off unless you tick it. When you have been in another zone for an hour or more and are no longer travelling, Istota changes the zone and tells you. Your briefings and jobs then follow the new time. If you set it back by hand, Istota leaves it for a day.
+
+## Check that it worked
+
+Open Location > Today. The map shows where you are, and Location settings shows "last sent" beside the device. After a visit of some minutes, the day lists it. If nothing comes:
+
+| What you see | What to do |
+|---|---|
+| "last sent never" | The phone cannot reach the server, or the address was copied wrong. "Last error" on the phone says which |
+| "Set up again" on the card | The device was removed from the list. Tap it to add the phone again. What it held is then sent |
+| Points on the map, and no visits | They are too inexact. A point worse than 100 metres, unless the operator changed that, counts for no place |
+
+## Stop, or remove a device
+
+- To pause, tap Stop on the card "This device", and Start to go on.
+- To take a device's access away, choose Remove beside it under Devices in Location settings. Its next attempt is refused. This is right for a lost phone too, together with [the other steps](../connect/connect-the-iphone-app.md#if-you-lose-the-phone).
+- **Signing out or changing your password does not stop a tracker.** Remove it from the list.
+- Turning the Location module off hides the pages and keeps the data. **It also stops the cleanup of old points**, so they stay for as long as the module is off.
+
+## Ask the bot
+
+> Where was I last Tuesday afternoon?
+
+> Save the place where I am now as "Library".
+
+The bot can add, change and delete places, dismiss areas and import tracks without asking you first. It cannot delete points. What you ask in a shared room is answered there, for everyone in it to read.
+
+## Related
+
+- [How to share your location with a room](share-your-location.md)
+- [How to import tracks from a Garmin watch](import-garmin-tracks.md)
+- [About location](../../explanation/location.md)

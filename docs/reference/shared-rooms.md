@@ -218,7 +218,7 @@ A shared room is never the destination of a user's personal deliveries: alerts, 
 
 What is said in a shared room is not copied into anyone's personal memory by itself. It can go into the room's `CHANNEL.md`, which every member reads.
 
-Location sharing has [rules of its own](../features/location.md#sharing-with-a-room).
+Location sharing has [rules of its own](modules/location.md#sharing-with-a-room).
 
 ## While the bot is off
 
