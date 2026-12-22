@@ -8,13 +8,54 @@ const sidebars: SidebarsConfig = {
     'index',
     {
       type: 'category',
-      label: 'Getting started',
+      label: 'How-to guides',
       collapsed: false,
+      link: {
+        type: 'generated-index',
+        title: 'How-to guides',
+        description: 'Directions for getting one thing done, grouped by who does it and when.',
+        slug: '/how-to',
+      },
       items: [
-        'getting-started/quickstart-server',
-        'getting-started/mac-app',
-        'getting-started/local-install',
-        'getting-started/post-install',
+        {
+          type: 'category',
+          label: 'Install',
+          collapsed: false,
+          link: {
+            type: 'generated-index',
+            title: 'Install Istota, or move an install',
+            description: 'Set Istota up on a server or a Mac, check it, or bring an older install over.',
+            slug: '/how-to/install',
+          },
+          items: [
+            'how-to/install/install-on-a-server',
+            'how-to/install/install-the-mac-app',
+            'how-to/install/install-on-a-mac-from-the-command-line',
+            'how-to/install/check-a-new-install',
+            'how-to/install/move-a-command-line-install-into-the-mac-app',
+            'how-to/install/move-from-the-standalone-install',
+            'how-to/install/move-from-bare-metal',
+            'how-to/install/move-the-bundled-nextcloud',
+            'how-to/install/move-to-a-local-workspace',
+            'how-to/install/migrate-group-briefings',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Operate',
+          collapsed: false,
+          link: {
+            type: 'generated-index',
+            title: 'Operate an install',
+            description: 'Keep an install running: update it, manage it, back it up and restore it.',
+            slug: '/how-to/operate',
+          },
+          items: [
+            'how-to/operate/update',
+            'how-to/operate/manage-the-mac-vm',
+            'how-to/operate/back-up-and-restore-a-mac-install',
+          ],
+        },
       ],
     },
     {
@@ -121,10 +162,6 @@ const sidebars: SidebarsConfig = {
       items: [
         'deployment/running-the-stack',
         'deployment/security',
-        'deployment/migrating-from-bare-metal',
-        'deployment/migrating-group-briefings',
-        'deployment/moving-the-bundled-nextcloud',
-        'deployment/moving-to-a-local-workspace',
         'deployment/ansible',
       ],
     },
@@ -145,6 +182,9 @@ const sidebars: SidebarsConfig = {
       label: 'Reference',
       items: [
         'reference/cli',
+        'reference/setup-questions',
+        'reference/files/workspace',
+        'reference/bare-metal-import',
         'reference/commands',
         'reference/doctor-checks',
         'reference/skills-index',
@@ -154,6 +194,11 @@ const sidebars: SidebarsConfig = {
         'reference/private-push-v2',
         'reference/mobile-pairing-v1',
       ],
+    },
+    {
+      type: 'category',
+      label: 'Explanation',
+      items: ['explanation/deployment'],
     },
   ],
 };

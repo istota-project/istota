@@ -215,7 +215,7 @@ Istota has one deployment: the istota stack on a Debian 13 machine dedicated to 
 - **Three ingress modes.** nginx listens on loopback only (`local`, the Mac's mode), on a private address behind your own reverse proxy (`proxied`), or on ports 80 and 443 with its own certificate (`direct`).
 - **State, config and credentials** are host directories under `/srv/app/istota`: `data/` (the databases, the master key and a local workspace) is bound at `/data`, `config/` is bound read-only into every service, and each credential is a file under `secrets/` mounted as a compose secret. The web config editor writes a request that `istota-stack` on the host applies, so no running service writes the config itself.
 
-[Running the stack](../deployment/running-the-stack.md) covers the server, and [Local install](../getting-started/local-install.md) the Mac. [Security](../deployment/security.md) describes the sandbox and the local VM's trust model.
+[Running the stack](../deployment/running-the-stack.md) covers the server, and [Local install](../how-to/install/install-on-a-mac-from-the-command-line.md) the Mac. [Security](../deployment/security.md) describes the sandbox and the local VM's trust model.
 
 ## Design decisions
 

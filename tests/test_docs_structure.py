@@ -121,6 +121,14 @@ PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
 
 #: The ones a stage has sorted, whether they moved or kept their path.
 SORTED = frozenset({
+    "deployment/migrating-from-bare-metal",
+    "deployment/migrating-group-briefings",
+    "deployment/moving-the-bundled-nextcloud",
+    "deployment/moving-to-a-local-workspace",
+    "getting-started/local-install",
+    "getting-started/mac-app",
+    "getting-started/post-install",
+    "getting-started/quickstart-server",
 })
 
 #: A page here may sit outside the layout and is not held to the title and
@@ -289,8 +297,13 @@ def address_problems(root: Path) -> list[str]:
     # tell which of two old pages a reader came from. That is harmless only when
     # both entries send the section to one place.
     anchors = {without_slash(entry["from"]): entry.get("anchors", {}) for entry in moved}
+    # A page made since the restructure began is no old page: the sections it keeps
+    # from the page that moved to it are the same sections, not rivals.
+    old_urls = {page_url(page) for page in PAGES_BEFORE_THE_RESTRUCTURE}
     arrivals: dict[tuple[str, str], list[str]] = {}
     for old, new in destination.items():
+        if old == new and old not in old_urls:
+            continue
         for section in published.get(old, []):
             arrivals.setdefault((new, section), []).append(old)
     for (new, section), olds in arrivals.items():
@@ -533,21 +546,21 @@ def test_addresses_report_a_lost_page_and_a_bad_move(tmp_path):
 def test_addresses_report_two_old_pages_with_one_section_name(tmp_path):
     root = tree(
         tmp_path,
-        docs={"reference/new": "", "reference/stays": ""},
+        docs={"reference/new": "", "reference/cli": ""},
         moved=[
             {"from": "/features/a", "to": "/reference/new"},
             {"from": "/features/b", "to": "/reference/new"},
-            {"from": "/features/c", "to": "/reference/stays"},
-            {"from": "/features/c", "to": "/reference/stays"},
+            {"from": "/features/c", "to": "/reference/cli"},
+            {"from": "/features/c", "to": "/reference/cli"},
         ],
         published={
             "/features/a/": ["settings", "a"], "/features/b/": ["settings", "b"],
-            "/features/c/": ["limits"], "/reference/stays/": ["limits"],
+            "/features/c/": ["limits"], "/reference/cli/": ["limits"], "/reference/new/": ["a"],
         },
     )
     assert address_problems(root) == [
         "/features/c: 2 entries in moved-pages.json",
-        "/reference/stays#limits: ambiguous, /features/c and /reference/stays both had it",
+        "/reference/cli#limits: ambiguous, /features/c and /reference/cli both had it",
         "/reference/new#settings: ambiguous, /features/a and /features/b both had it",
     ]
 

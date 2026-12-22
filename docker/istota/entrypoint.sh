@@ -76,7 +76,7 @@ if url and urlsplit(url).hostname == "nextcloud":
         refusals.append(
             f"config.toml names the bundled Nextcloud ({url}), which this compose file no longer runs. "
             "Move it, unchanged, into a compose project of its own and point [nextcloud] url at it, or "
-            "switch to local storage; see docs/deployment/moving-the-bundled-nextcloud.md.")
+            "switch to local storage; see docs/how-to/install/move-the-bundled-nextcloud.md.")
 mount_path = config.workspace_mount_path
 expected = expected_fstype(config.storage_is_nextcloud) if mount_path is not None else ""
 workspace = config.workspace_path if config.storage_is_nextcloud else mount_path

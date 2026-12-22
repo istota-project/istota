@@ -1,11 +1,106 @@
 [
   {
     "from": "/getting-started/quickstart-docker",
-    "to": "/getting-started/quickstart-server"
+    "to": "/how-to/install/install-on-a-server"
   },
   {
     "from": "/deployment/docker",
     "to": "/deployment/running-the-stack"
+  },
+  {
+    "from": "/getting-started/quickstart-server",
+    "to": "/how-to/install/install-on-a-server",
+    "anchors": {
+      "requirements": "/how-to/install/install-on-a-server#before-you-start",
+      "checking-the-release-key": "/how-to/install/install-on-a-server#check-the-release-key",
+      "what-the-wizard-asks": "/reference/setup-questions",
+      "day-to-day": "/reference/cli#istota-stack-on-the-vm",
+      "updating": "/how-to/operate/update",
+      "on-a-mac": "/how-to/install/install-on-a-mac-from-the-command-line",
+      "managing-the-machine-from-ansible": "/deployment/ansible",
+      "coming-from-a-bare-metal-install": "/how-to/install/move-from-bare-metal",
+      "next-steps": "/how-to/install/check-a-new-install"
+    }
+  },
+  {
+    "from": "/getting-started/mac-app",
+    "to": "/how-to/install/install-the-mac-app",
+    "anchors": {
+      "requirements": "/how-to/install/install-the-mac-app#before-you-start",
+      "first-run": "/how-to/install/install-the-mac-app#set-up-istota",
+      "day-to-day": "/how-to/operate/manage-the-mac-vm",
+      "updates": "/how-to/operate/update#in-the-mac-app",
+      "command-line-tools": "/how-to/install/install-the-mac-app#install-the-command-line-tools",
+      "backups-and-recovery": "/how-to/operate/back-up-and-restore-a-mac-install",
+      "moving-a-command-line-install": "/how-to/install/move-a-command-line-install-into-the-mac-app",
+      "removing-it": "/how-to/operate/manage-the-mac-vm#remove-it",
+      "security": "/deployment/security#the-mac-app",
+      "choosing-between-the-app-and-the-command-line": "/explanation/deployment#the-mac-app-or-the-command-line"
+    }
+  },
+  {
+    "from": "/getting-started/local-install",
+    "to": "/how-to/install/install-on-a-mac-from-the-command-line",
+    "anchors": {
+      "requirements": "/how-to/install/install-on-a-mac-from-the-command-line#before-you-start",
+      "what-istota-takes-on-your-mac": "/explanation/deployment#what-the-vm-takes-from-the-mac",
+      "what-create-does": "/reference/cli#what-create-does",
+      "setting-up": "/reference/setup-questions",
+      "changing-the-setup": "/how-to/operate/manage-the-mac-vm#change-the-setup",
+      "the-workspace-folder": "/reference/files/workspace#on-a-mac",
+      "where-the-folder-may-be": "/reference/cli#what-create-refuses",
+      "day-to-day": "/how-to/operate/manage-the-mac-vm",
+      "updating": "/how-to/operate/update#on-a-mac-from-the-command-line",
+      "changing-the-web-port": "/how-to/operate/manage-the-mac-vm#change-the-web-port",
+      "changing-the-vms-size": "/how-to/operate/manage-the-mac-vm#change-the-vms-size",
+      "reaching-a-service-on-your-mac": "/how-to/operate/manage-the-mac-vm#reach-a-service-on-the-mac",
+      "sleep-and-missed-jobs": "/how-to/operate/manage-the-mac-vm#keep-scheduled-jobs-running",
+      "backups-and-recovery": "/how-to/operate/back-up-and-restore-a-mac-install",
+      "moving-from-the-standalone-install": "/how-to/install/move-from-the-standalone-install",
+      "what-the-vm-protects-and-what-it-does-not": "/explanation/deployment#what-the-vm-is-for-on-a-mac",
+      "developing-on-a-checkout": "/development/setup#a-full-deployment-on-a-mac",
+      "removing-it": "/how-to/operate/manage-the-mac-vm#remove-it"
+    }
+  },
+  {
+    "from": "/getting-started/post-install",
+    "to": "/how-to/install/check-a-new-install",
+    "anchors": {
+      "claude-authentication": "/how-to/install/check-a-new-install#if-claude-is-not-signed-in",
+      "open-the-web-app": "/how-to/install/check-a-new-install#check-it",
+      "invite-the-bot-to-talk": "/how-to/install/check-a-new-install#check-it",
+      "test-execution": "/how-to/install/check-a-new-install#check-it",
+      "service-management": "/how-to/install/check-a-new-install#if-the-stack-is-not-running",
+      "user-workspace": "/reference/files/workspace#layout",
+      "what-to-try-next": "/how-to/install/check-a-new-install#next"
+    }
+  },
+  {
+    "from": "/deployment/migrating-from-bare-metal",
+    "to": "/how-to/install/move-from-bare-metal",
+    "anchors": {
+      "what-moves": "/reference/bare-metal-import#what-moves",
+      "what-the-import-rewrites": "/reference/bare-metal-import#what-the-import-rewrites",
+      "secrets": "/reference/bare-metal-import#secrets",
+      "before-the-day": "/how-to/install/move-from-bare-metal#before-you-start",
+      "what-a-rehearsal-import-switches-off": "/reference/bare-metal-import#what-a-rehearsal-switches-off"
+    }
+  },
+  {
+    "from": "/deployment/moving-the-bundled-nextcloud",
+    "to": "/how-to/install/move-the-bundled-nextcloud"
+  },
+  {
+    "from": "/deployment/moving-to-a-local-workspace",
+    "to": "/how-to/install/move-to-a-local-workspace",
+    "anchors": {
+      "what-the-move-does": "/reference/cli#what-localize-workspace-does",
+      "the-commands-underneath": "/reference/cli#workspace"
+    }
+  },
+  {
+    "from": "/deployment/migrating-group-briefings",
+    "to": "/how-to/install/migrate-group-briefings"
   },
   {
     "from": "/development/setup",

@@ -8,7 +8,7 @@ There is one deployment: the istota stack on a Debian 13 machine or VM dedicated
 
 Inside the machine the stack's services are containers, and a container cannot build a bubblewrap namespace under Docker's defaults, and `CAP_SYS_ADMIN` is not what it is missing: the default seccomp profile blocks `unshare`, and `docker-default`'s AppArmor profile denies `mount`. The stack's `daemon` service carries a narrow grant instead: a seccomp profile that is Docker's default plus the six calls bwrap needs, an AppArmor profile that is `docker-default` plus `mount` and `pivot_root`, `systempaths=unconfined`, and no capabilities once a short root phase is over. That grant is acceptable only on a host that runs nothing else, which is why the machine is dedicated. [Running tasks sandboxed](running-the-stack.md#running-tasks-sandboxed) has the details. On Linux, a daemon whose sandbox cannot be built refuses to start rather than run tasks unconfined.
 
-macOS has no bubblewrap. On a Mac the stack runs in the [local VM](../getting-started/local-install.md), a Lima VM with the same sandbox as a server; [The local VM](#the-local-vm) below covers what its boundary does and does not protect. `istota serve` on a Mac checkout runs tasks unsandboxed; it is a development configuration, not a deployment. The scheduler logs a `SECURITY UNSUPPORTED CONFIGURATION` warning at startup when it runs that way with more than one user configured.
+macOS has no bubblewrap. On a Mac the stack runs in the [local VM](../how-to/install/install-on-a-mac-from-the-command-line.md), a Lima VM with the same sandbox as a server; [The local VM](#the-local-vm) below covers what its boundary does and does not protect. `istota serve` on a Mac checkout runs tasks unsandboxed; it is a development configuration, not a deployment. The scheduler logs a `SECURITY UNSUPPORTED CONFIGURATION` warning at startup when it runs that way with more than one user configured.
 
 If you run without the sandbox, you accept that:
 
@@ -149,7 +149,7 @@ A member's turn in a room more than one person reads runs with that member's ful
 
 Other participants' messages in a shared room's history reach the model inside an untrusted-content fence, since a co-member's message could otherwise try to steer a turn that runs at full reach. Confirmations still gate side effects.
 
-**Without the bubblewrap sandbox none of the filesystem half applies.** Under `istota serve` on macOS, what a guest's turn loses is removed from the prompt, the skill list, the proxy's allowlist and the environment, but the task's own tools can still read and write the host's files on disk, including `CRON.md`, whose jobs run as the host. `istota doctor` reports a warning (`security.room_scope_confinement`) on that shape. If guests should not be able to reach a host's files, run [the stack](../getting-started/quickstart-server.md), where the sandbox applies.
+**Without the bubblewrap sandbox none of the filesystem half applies.** Under `istota serve` on macOS, what a guest's turn loses is removed from the prompt, the skill list, the proxy's allowlist and the environment, but the task's own tools can still read and write the host's files on disk, including `CRON.md`, whose jobs run as the host. `istota doctor` reports a warning (`security.room_scope_confinement`) on that shape. If guests should not be able to reach a host's files, run [the stack](../how-to/install/install-on-a-server.md), where the sandbox applies.
 
 ## Credential proxy
 
@@ -308,7 +308,7 @@ Off by default where there is no sandbox and network proxy for it to rely on (`s
 
 ## The local VM
 
-The [local install](../getting-started/local-install.md) runs the stack in a Lima VM on a Mac, with a folder in the user's home (`~/Istota` by default) as the workspace. Inside the VM everything on this page applies unchanged. What the VM adds is a boundary between the stack and the Mac, and that boundary has a direction.
+The [local install](../how-to/install/install-on-a-mac-from-the-command-line.md) runs the stack in a Lima VM on a Mac, with a folder in the user's home (`~/Istota` by default) as the workspace. Inside the VM everything on this page applies unchanged. What the VM adds is a boundary between the stack and the Mac, and that boundary has a direction.
 
 **It protects the Mac from the VM, not the VM from the Mac.** Any process running as the Mac user can run `limactl shell istota sudo ...`, which is root in the VM. Such a process can read the database, the config and the secrets files, or write a `CRON.md` into the workspace folder, and the folder gives it nothing it did not already have. Treat a compromise of the Mac account as a compromise of the install.
 

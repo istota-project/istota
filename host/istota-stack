@@ -3447,7 +3447,7 @@ LOCAL_WORKSPACE=/data/workspace
 LOCALIZE_WRITERS="daemon web whatsapp-baileys"
 
 # The offline move from the rclone mount to /data/workspace on the state volume
-# (docs/deployment/moving-to-a-local-workspace.md). The copy, the config edit
+# (docs/how-to/install/move-to-a-local-workspace.md). The copy, the config edit
 # and the reindex are `istota workspace` verbs run as uid 10001, so root reads
 # and writes nothing under config/ or the mount. A config `istota apply` wrote,
 # and a destination the copy would refuse, are refused before anything stops;
@@ -3535,7 +3535,7 @@ cmd_localize_workspace() {
     cmd_up
     stack_exec istota workspace reindex --forget-root "$CONTAINER_MOUNT" \
         || log "WARNING: the memory reindex failed; run \`istota-stack exec istota workspace reindex --forget-root ${CONTAINER_MOUNT}\` again."
-    log "the workspace is now ${LOCAL_WORKSPACE}. To go back, follow \"Going back\" in docs/deployment/moving-to-a-local-workspace.md: it restores config/config.toml.pre-localize, removes the MOVED.md notes and the index rows under ${LOCAL_WORKSPACE}."
+    log "the workspace is now ${LOCAL_WORKSPACE}. To go back, follow \"Going back\" in docs/how-to/install/move-to-a-local-workspace.md: it restores config/config.toml.pre-localize, removes the MOVED.md notes and the index rows under ${LOCAL_WORKSPACE}."
 }
 
 # Read-only: origin is asked, not fetched, so the checkout and its refs stay as

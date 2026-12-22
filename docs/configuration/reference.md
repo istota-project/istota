@@ -13,7 +13,7 @@ Complete reference for `config/config.toml`. See `config/config.example.toml` in
 | `effort` | `""` | **Deprecated** (ISSUE-418), migrated the same way as `model` above. |
 | `db_path` | `"data/istota.db"` | SQLite database path |
 | `module_data_dir` | derived | Root for per-user module DBs (feeds, health, location, money); defaults to `{db_path.parent}/modules`. It must be local disk, not the Nextcloud mount: SQLite's WAL keeps an mmap'd `-shm` file that raises SIGBUS on the rclone FUSE mount, which would leave the databases on the slower DELETE journal mode. A path under `workspace_mount_path` is refused at runtime. The user-facing files (health uploads, money ledgers, feed exports) stay in the workspace; only the `.db` files live here |
-| `workspace_path` | `workspace_mount_path` | On-disk root of the bot's file tree. Required when `[nextcloud] url` is set. On the stack `istota setup` writes `/data/workspace` for a local workspace and `/mnt/shared` for a mounted one; change it with `istota-stack setup --force`, or move a mounted workspace to local storage with `istota-stack localize-workspace` (see [Moving to a local workspace](../deployment/moving-to-a-local-workspace.md)) |
+| `workspace_path` | `workspace_mount_path` | On-disk root of the bot's file tree. Required when `[nextcloud] url` is set. On the stack `istota setup` writes `/data/workspace` for a local workspace and `/mnt/shared` for a mounted one; change it with `istota-stack setup --force`, or move a mounted workspace to local storage with `istota-stack localize-workspace` (see [Moving to a local workspace](../how-to/install/move-to-a-local-workspace.md)) |
 | `workspace_mount_path` | not set | The mountpoint the workspace lives on, when it is one (the rclone mount of Nextcloud, or a host folder shared into a VM); doctor and the backup guard check it is mounted. With a `[nextcloud] url`, set means the workspace is the bot's Nextcloud files and the bot describes them that way; unset means a plain local workspace, and Talk and the `nextcloud` skill still work. On the stack `istota setup` writes `/mnt/shared` when the workspace is the rclone mount (`--workspace mount`, the default with a Nextcloud URL) or the local VM's shared folder (`--storage host-folder`), and leaves it unset for a local workspace. It has to agree with `STORAGE` in the VM's `host.env`: the daemon refuses to start when the mount is not the kind `STORAGE` names. `nextcloud_mount_path` is read as its old name, with a warning; both set to different paths is a load error |
 | `skills_dir` | `"config/skills"` | Operator skill overrides directory |
 | `disabled_skills` | `[]` | Instance-wide skills to exclude |
@@ -29,7 +29,7 @@ Complete reference for `config/config.toml`. See `config/config.example.toml` in
 | `username` | `""` | Bot's Nextcloud username |
 | `app_password` | `""` | Nextcloud app password |
 | `share_default_expire_days` | `14` | Default expiry on links the bot creates |
-| `dav_prefix` | `""` | Where the storage root sits in the bot's Nextcloud tree; prefixed onto every DAV/OCS path. Empty when the workspace is the root of the bot's files; otherwise the folder that holds it, which `istota setup` asks for. A Nextcloud moved out of an old stack uses `"Shared Files"` (see [Moving the bundled Nextcloud](../deployment/moving-the-bundled-nextcloud.md)) |
+| `dav_prefix` | `""` | Where the storage root sits in the bot's Nextcloud tree; prefixed onto every DAV/OCS path. Empty when the workspace is the root of the bot's files; otherwise the folder that holds it, which `istota setup` asks for. A Nextcloud moved out of an old stack uses `"Shared Files"` (see [Moving the bundled Nextcloud](../how-to/install/move-the-bundled-nextcloud.md)) |
 | `auto_share_bot_dir` | `true` | Share the bot workspace back to the user over OCS at boot. False where the deployment already mounts it into the user's tree |
 
 ### `[nextcloud.sharing]`
@@ -638,7 +638,7 @@ Module-owned shared blocks generated once globally under the reserved `__system_
 
 ## `[[default_briefings]]`
 
-Deprecated migration input, with the old personal `name`/`cron`/`output`/`blocks` shape. Existing effective defaults are preserved once during upgrade; new accounts receive no copied defaults. Import disabled All users definitions and review cutover with `istota briefings migrate`. DB edits win after import. See [Migrating group briefings](../deployment/migrating-group-briefings.md). New authoring uses Briefings or the `group_briefings` settings-plan section.
+Deprecated migration input, with the old personal `name`/`cron`/`output`/`blocks` shape. Existing effective defaults are preserved once during upgrade; new accounts receive no copied defaults. Import disabled All users definitions and review cutover with `istota briefings migrate`. DB edits win after import. See [Migrating group briefings](../how-to/install/migrate-group-briefings.md). New authoring uses Briefings or the `group_briefings` settings-plan section.
 
 ## `[developer]`
 

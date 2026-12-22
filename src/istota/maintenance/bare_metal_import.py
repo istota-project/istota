@@ -54,7 +54,7 @@ jobs, briefings, shared blocks, ntfy credentials, the old host's queue), every
 transport credential and both forge tokens are withheld (written empty, over
 whatever ``istota setup`` left in the file), the Baileys session is not copied,
 and the record says it was a rehearsal. The full list, with what each switch
-stops, is in ``docs/deployment/migrating-from-bare-metal.md``.
+stops, is in ``docs/how-to/install/move-from-bare-metal.md``.
 
 An online export (``export-bare-metal.sh --no-stop``) is a copy of a bot that
 is still running, so it is refused unless ``--rehearsal`` is given.

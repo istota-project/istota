@@ -6468,7 +6468,7 @@ def main():
 
     # workspace (with subparsers)
     ws_parser = subparsers.add_parser(
-        "workspace", help="Move a mounted workspace onto local storage (docs/deployment/moving-to-a-local-workspace.md)",
+        "workspace", help="Move a mounted workspace onto local storage (docs/how-to/install/move-to-a-local-workspace.md)",
     )
     ws_subparsers = ws_parser.add_subparsers(dest="workspace_action", required=True)
     ws_localize = ws_subparsers.add_parser(

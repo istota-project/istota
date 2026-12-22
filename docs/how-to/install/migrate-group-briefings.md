@@ -1,8 +1,20 @@
-# Migrating group briefings
+---
+sidebar_label: Migrate group briefings
+---
 
-Upgrading installs the schema and preserves effective legacy defaults. It does not activate imported group briefings or retire publishing scripts automatically. Production cutover is a separate operator action: supply the current prompts, script intent, consumer inventory and per-user dispositions, review the report, and then run the commands below. The development tests do not certify a production cutover.
+# How to migrate group briefings
 
-Run commands with the installation’s configuration, for example `istota -c /data/config/config.toml briefings ...`. On the stack, the VM's `istota` command runs the CLI in the daemon container, which already reads that file, so `istota briefings ...` is enough. Back up the framework database and personal Briefings databases before cutover. Run `istota init` during the normal upgrade before starting the scheduler; on the stack the daemon container's entrypoint runs it at every start, so `istota-stack update` covers it. Initialization reads configuration without DB overlays, applies migrations, then captures legacy state; ordinary configuration loads refuse an old database that still needs initialization.
+This guide shows you how to replace two older ways of sharing a briefing with a group briefing: the `[[default_briefings]]` in `config.toml` that gave every user a copy, and a scheduled job that publishes a shared block. Upgrading keeps the old ones working and changes nothing by itself.
+
+You need to be an installation admin and, for an ordinary group, one of its owners. Before you start, collect the prompts and scripts you use now, and the briefings, jobs and scripts that read what they publish. Istota cannot find every reader of a script's output.
+
+Run the commands on the machine, or in Terminal on a Mac. Before a cutover, take a backup of the databases, since a cutover cancels queued tasks and a rollback does not bring them back:
+
+```bash
+istota-stack exec python -m istota.maintenance.db_backup
+```
+
+An install that does not run the stack has to run `istota init` after an upgrade and before the scheduler starts. The stack does this at every start.
 
 ## Former default briefings
 
@@ -81,4 +93,11 @@ istota briefings migrate rollback --producer-user alice --name news-publisher --
 
 Sending or uncertain group deliveries block rollback. Resolve their outcome first. Publisher rollback also refuses if the old job changed after cutover. Rollback does not recall sent copies, remove published history, recreate cancelled tasks or replay missed occurrences. Re-enabling a source or removing an exclusion does not backfill skipped delivery. This workflow rolls back schedule ownership, not the database schema or software release; use the deployment backup/rollback procedure for those.
 
-After production cutover, record the chosen timezone, imported definition and revision, candidate dispositions, producer/consumer replacements, cancelled and already-completed outcomes, and any unresolved deliveries in the operator’s private operations notes. No production prompts, scripts, recipients or credentials belong in the repository.
+## Check that it worked
+
+Open Briefings and see that the group briefing is enabled and that nobody still has an enabled copy of the old one. After its next scheduled time, check that the edition arrived once. Then write down, in your own notes, the definition and its revision, the choices you made for each user, and any delivery that is still uncertain. A rollback needs them.
+
+## Related
+
+- [Briefings](../../features/briefings.md)
+- [`istota briefings`](../../reference/cli.md#briefings)

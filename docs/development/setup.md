@@ -69,11 +69,11 @@ npm --prefix web run dev         # optional: the Vite dev server, proxying the A
 
 A config elsewhere than the checkout's `config/config.toml` is named with the global `-c`, which goes before the subcommand: `uv run istota -c ~/.config/istota/config.toml serve`.
 
-To run what operators run, sandbox included, use the Lima VM from the [quickstart](../getting-started/quickstart-server.md#on-a-mac). `scripts/test-vm.sh` drives the same template for the `vm` test tier.
+To run what operators run, sandbox included, use the Lima VM from the [Mac install](../how-to/install/install-on-a-mac-from-the-command-line.md). `scripts/test-vm.sh` drives the same template for the `vm` test tier.
 
 ## A full deployment on a Mac
 
-The [local VM](../getting-started/local-install.md) has the same shape as a server: the istota stack on a Debian 13 VM, set up by `provision.sh` and managed by `istota-stack`, sandbox included. A throwaway VM built from a checkout is therefore the way to try a whole deployment by hand, first-run setup included, before a release. Give it its own instance name so it never touches an install you already run. The name also keys its state file under `~/.config/istota-stack/` and its Keychain entry.
+The [local VM](../how-to/install/install-on-a-mac-from-the-command-line.md) has the same shape as a server: the istota stack on a Debian 13 VM, set up by `provision.sh` and managed by `istota-stack`, sandbox included. A throwaway VM built from a checkout is therefore the way to try a whole deployment by hand, first-run setup included, before a release. Give it its own instance name so it never touches an install you already run. The name also keys its state file under `~/.config/istota-stack/` and its Keychain entry.
 
 ```bash
 export ISTOTA_LIMA_INSTANCE=istota-try
@@ -81,7 +81,7 @@ export ISTOTA_MAC_BIN_DIR="$(mktemp -d)"   # keeps an installed istota-stack fro
 host/mac/istota-stack create --repo "$PWD" --workspace ~/IstotaTry --port 8181
 ```
 
-`create` copies the VM's `istota-stack`, `istota` and Lima template over an install it finds in `~/.local/bin`, even when run from a checkout; the empty `ISTOTA_MAC_BIN_DIR` keeps it away from an install you already run. `--repo` installs from the checkout rather than a signed release ([developing on a checkout](../getting-started/local-install.md#developing-on-a-checkout)). The first `create` builds the images and takes several minutes, then opens the setup page in the browser; `--terminal-setup` asks the questions in the terminal instead. Give the VM a `--port` no other install holds (8181 above; `create` refuses a held one). The setup page and the web UI both use that port. Without `--cpus`, `--memory` or `--disk`, `create` makes a new VM with 4 CPUs, 4 GiB of memory and a disk of up to 40 GiB, without asking, and refuses one with less than 25 GiB free under `LIMA_HOME`; `set-size` changes a made VM.
+`create` copies the VM's `istota-stack`, `istota` and Lima template over an install it finds in `~/.local/bin`, even when run from a checkout; the empty `ISTOTA_MAC_BIN_DIR` keeps it away from an install you already run. `--repo` mounts the checkout read-only, provisions from it at every boot, and installs `update --unsigned latest`, or the `--tag` you give, rather than a signed release. The first `create` builds the images and takes several minutes, then opens the setup page in the browser; `--terminal-setup` asks the questions in the terminal instead. Give the VM a `--port` no other install holds (8181 above; `create` refuses a held one). The setup page and the web UI both use that port. Without `--cpus`, `--memory` or `--disk`, `create` makes a new VM with 4 CPUs, 4 GiB of memory and a disk of up to 40 GiB, without asking, and refuses one with less than 25 GiB free under `LIMA_HOME`; `set-size` changes a made VM.
 
 To try the re-run, `host/mac/istota-stack setup --web --force` opens the page again over the configured stack, and Ctrl-C in the middle should put the previous setup back and start the stack. That signal crossing `limactl shell` is the one part no test reaches.
 

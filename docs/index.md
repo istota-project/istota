@@ -66,9 +66,9 @@ This view shares the humanist premise of [Common Task](https://commontask.org/):
 
 ## Installation
 
-Istota has one deployment: a stack of containers on a Debian 13 machine of its own, built from a signed release, with bubblewrap and per-task cgroups, and managed with one command, `istota-stack`. The machine can be a VPS, a VM on your own hardware, or a Lima VM on a Mac, and the stack is the same on each. Nextcloud is optional. The [quickstart](getting-started/quickstart-server.md) covers a server. On an Apple silicon Mac, the [Mac app](getting-started/mac-app.md) sets up the VM for you, and the [local install](getting-started/local-install.md) does the same from the command line.
+Istota has one deployment: a stack of containers on a Debian 13 machine of its own, built from a signed release, with bubblewrap and per-task cgroups, and managed with one command, `istota-stack`. The machine can be a VPS, a VM on your own hardware, or a Lima VM on a Mac, and the stack is the same on each. Nextcloud is optional. Start with [how to install it on a server](how-to/install/install-on-a-server.md), and see [About where Istota runs](explanation/deployment.md) for the reasons and the choices. On an Apple silicon Mac, the [Mac app](how-to/install/install-the-mac-app.md) sets up the VM for you, and the [local install](how-to/install/install-on-a-mac-from-the-command-line.md) does the same from the command line.
 
-The older standalone install, an unsandboxed single-user process, was removed. `istota-stack import-standalone` moves an existing one into the local VM: see [Moving from the standalone install](getting-started/local-install.md#moving-from-the-standalone-install).
+The older standalone install, an unsandboxed single-user process, was removed. `istota-stack import-standalone` moves an existing one into the local VM: see [Moving from the standalone install](how-to/install/move-from-the-standalone-install.md).
 
 ## Explore the documentation
 
