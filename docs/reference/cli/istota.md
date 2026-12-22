@@ -489,7 +489,7 @@ istota nextcloud provision-rooms --user USER [--room NAME] [--no-seed | --reseed
 istota nextcloud provision-rooms --user USER --adopt NAME=TOKEN
 ```
 
-[Nextcloud](../../features/nextcloud.md) has the names for `--check`.
+[Nextcloud](../nextcloud.md) has the names for `--check`.
 
 `provision-rooms` makes the Talk rooms `general`, `logs` and `alerts` for a user and sends the logs and alerts to them. The stack does this for the first admin. It is safe to run again.
 

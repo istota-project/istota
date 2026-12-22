@@ -68,7 +68,7 @@ The bot's folder and `config/` in it must be real folders. When one of them is a
 | Groups | A folder for each of your groups | [Yes](../groups.md#shared-files). The one of All users only by admins |
 | Configuration, Skill instructions | `USER.md`, `CRON.md`, `TASKS.md`, `HEARTBEAT.md`, and the [overlays](skill-overlays.md) | Edit, with a check |
 | Scripts, Prompt files | What is in `scripts/`, and the jobs that use it | No |
-| From other servers | Folders [shared with Istota](../../features/sharing.md#folders-shared-with-istota) | No, except to accept or decline |
+| From other servers | Folders [shared with Istota](../sharing.md#folders) | No, except to accept or decline |
 | Linked folders | Folders the operator added for you | No |
 | Connections | Your own Nextcloud, and Google Drive | No |
 
