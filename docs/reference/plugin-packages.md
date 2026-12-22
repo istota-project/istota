@@ -30,7 +30,7 @@ Istota checks names, layout and manifest. It does not check the code.
 
 ## Manifest
 
-The fields between the `---` lines of `skill.md`. Each is on one line.
+The fields between the `---` lines of `skill.md`. Each is on one line, except that a list may have one `- ` item per line.
 
 | Field | Default | For |
 |---|---|---|
@@ -57,7 +57,7 @@ Not allowed:
 
 ### Environment variables
 
-`env` is a JSON list on one line. An entry has these keys and no others:
+`env` is a JSON list on one line, or one `- {…}` entry per line, each a whole JSON object. An entry has these keys and no others:
 
 | Key | Value |
 |---|---|
@@ -160,7 +160,7 @@ sudo istota-stack plugins sync [--force] [--no-restart]
 
 1. It refuses anything in `plugins/src/` that is not a wheel, or that someone other than root owns or can write.
 2. It compares the wheels with the last sync. If they are the same it ends, unless `--force` is given.
-3. In a container of its own, it installs them, without libraries and without an index to download from. It refuses a wheel that is no plugin, whose name the image has, or that holds more than one package.
+3. In a container of its own, it installs them, without libraries and without an index to download from. It refuses a wheel that is no plugin, whose name the image has, or that holds more than one package. It also refuses a plugin whose `env` cannot be read.
 4. Only then does it replace what was installed, and restarts the daemon and the web UI. A stack that is down stays down.
 
 | Exit status | Meaning |

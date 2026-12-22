@@ -22,7 +22,7 @@ The skill's name is its directory's name. A `name` key has no effect. A boolean 
 | `requires_capability` | list | Hidden unless the install has all of them: `browser`, `devbox`, `whatsapp`, `nextcloud`, `servarr` (at least one app is set up) or `web` (the web app has a public address) |
 | `exclude_memory` | bool | A task with this skill loads no memory |
 | `exclude_persona` | bool | A task with this skill loads no persona |
-| `env` | JSON array | The [variables](#where-a-value-comes-from) that its program needs |
+| `env` | list of JSON objects | The [variables](#where-a-value-comes-from) that its program needs |
 | `shared_room` | string | `private` (the default) or `safe` |
 | `egress` | string | `external` (the default) or `local` |
 
@@ -47,7 +47,7 @@ The body of `skill.md` can use these. They are filled in when the skill is loade
 
 ## Where a value comes from
 
-Each entry in `env` has a `var`, the name in the program's environment, and a `from`:
+`env` is a JSON array on one line, or one `- {…}` entry per line. If any entry cannot be read, the skill gets no variables, and a warning in the log names it. Each entry has a `var`, the name in the program's environment, and a `from`:
 
 | `from` | Value |
 | --- | --- |

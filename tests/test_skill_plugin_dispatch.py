@@ -723,6 +723,16 @@ class TestTheTreeCheck:
         assert len(reasons) == 1, reasons
         assert reasons[0].startswith(f"{hook}:"), reasons
 
+    def test_a_malformed_env_is_a_reason_that_names_no_value(self, plugin_builder):
+        """The loader would refuse the plugin after the restart (ISSUE-1411)."""
+        plugin = plugin_builder.installed(activate=False)
+        md = next(plugin.site.glob("*/skill.md"))
+        md.write_text("---\ndescription: x\nenv:\n  - var: PRIVATE_NAME\n    from: secret\n---\nbody\n")
+        reasons = skill_module.check_tree(plugin.site)
+        assert len(reasons) == 1, reasons
+        assert "skill.md" in reasons[0] and "env" in reasons[0] and md.parent.name in reasons[0]
+        assert "PRIVATE_NAME" not in reasons[0]
+
     def test_the_artifact_tiers_wheel_unpacks_to_a_clean_tree(self, plugin_builder, tmp_path):
         """The wheel the image and vm tiers install: its filename, a RECORD whose
         hashes match, and a tree `check_tree` passes once unpacked."""

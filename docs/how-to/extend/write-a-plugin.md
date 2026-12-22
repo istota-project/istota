@@ -68,7 +68,7 @@ On a failure the answer is `{"status": "error", "error": "..."}` and the exit st
 - `cli: true` says that there is a program.
 - `env` asks for the user's secret `token` in the service `plugin_example`, as the variable `PLUGIN_EXAMPLE_TOKEN`. **Mark every secret `"sensitive":true`.** Without that, the bot sees the value, and it is shown on the settings page.
 
-Write each field on one line. Say what each command returns and when to use it. If the program returns text that somebody else wrote, such as a web page or a message, add `companion_skills: [untrusted_input]`, so the bot treats it with care. [Plugin packages](../../reference/plugin-packages.md#manifest) lists the fields.
+Write each field on one line. `env` may instead have one entry per line, `- {…}`. Say what each command returns and when to use it. If the program returns text that somebody else wrote, such as a web page or a message, add `companion_skills: [untrusted_input]`, so the bot treats it with care. [Plugin packages](../../reference/plugin-packages.md#manifest) lists the fields.
 
 ## Write the program
 

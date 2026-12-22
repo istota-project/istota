@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A browser drops its offline copy of a room that was deleted elsewhere.** If chat was closed there at the time, the last 50 messages stayed in the browser for up to 30 days. They now go when chat is next opened with a connection. Text you had not sent stays.
 - **The notice about missing exchange rates opens the ledgers page.** Its button led to a page that does not exist.
 - **Devboxes can no longer send raw packets.** An earlier change meant to take this away left Docker's default in place, so code with root in a devbox could forge a source address and get a one-way packet past the network rules. It applies when the devbox is next recreated, which `istota-stack update` does.
+- **A skill's `env` can have one entry per line, and a mistake in it is reported.** Written that way the list was read as nothing, so the skill ran without its variables and nothing said so. An `env` with an entry that cannot be read, or that has an unknown field such as a misspelled `sensitive`, is now refused whole, with an `env_refused` warning that names the skill. `istota-stack plugins sync` refuses a plugin with such an `env`.
 
 ## [0.58.0] - 2026-12-22
 
