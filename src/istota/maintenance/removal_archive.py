@@ -924,6 +924,30 @@ def _archive_browser_profile(config: "Config", archive: Archive, user_id: str,
         report.done.append(f"browser profile: {where}")
 
 
+def _note_shared_addresses(config: "Config", report: RemovalReport) -> None:
+    """The geocode caches have no user column, so nobody's rows can be picked out."""
+    from istota import db
+
+    try:
+        with closing(connect_read_only(config.db_path)) as conn:
+            if not db.has_cached_geocodes(conn):
+                return
+    except sqlite3.Error as exc:
+        # The removal itself is done; a remark must not end it unreported.
+        report.kept.append(f"looked-up addresses, if there are any: not checked ({exc})")
+        return
+    days = config.scheduler.location_ping_retention_days
+    until = (
+        f"each is deleted {days} days after it was looked up"
+        if days > 0 else "nothing deletes them"
+    )
+    report.kept.append(
+        "looked-up addresses of stops and calendar events: they are stored for all "
+        "users together, without a name, "
+        f"so this user's cannot be told apart; {until} (`location_ping_retention_days`)"
+    )
+
+
 def _reject_case_variant(config: "Config", user_id: str) -> None:
     """Refuse an id nobody has that differs only in case from a user's.
 
@@ -984,6 +1008,7 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     if not archive.path.exists():
         report.found = False
         return report
+    _note_shared_addresses(config, report)
     if not report.problems:
         mark_complete(archive)
         report.complete = True

@@ -276,7 +276,7 @@ Location tables live in a per-user `location.db`, not in the framework DB. The m
 | `dismissed_clusters` | Clusters the user chose not to save as places |
 | `schema_meta` | Schema version |
 
-The two Nominatim caches (`geocode_cache`, `reverse_geocode_cache`) remain in the framework `istota.db` for cross-user dedup.
+The two Nominatim caches (`geocode_cache`, `reverse_geocode_cache`) remain in the framework `istota.db` for cross-user dedup. They have no user column. Rows older than `location_ping_retention_days` are deleted.
 
 ### Health (per-user health.db)
 

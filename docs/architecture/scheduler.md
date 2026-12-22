@@ -286,7 +286,7 @@ Runs every `briefing_check_interval`:
 - Delete temp files older than `temp_file_retention_days` (7)
 - On a local workspace with Nextcloud, remove Talk attachment folders past `[talk] attachment_retention_days`
 - Sweep native-brain session transcripts by age and total size (`[brain.native.session_log]` `retention_days` and `max_total_gb`)
-- Delete location pings older than `location_ping_retention_days` (365) from each per-user `location.db`
+- Delete location pings older than `location_ping_retention_days` (365) from the `location.db` of every configured user, whether or not their location module is on, and rows past the same age from the two shared geocode caches
 - Reconcile visits from pings (batch cleanup of visit state-machine drift)
 - Delete old Claude session logs
 - Notify users about held outbound drafts left unanswered for 24 hours
