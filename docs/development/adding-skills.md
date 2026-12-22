@@ -110,11 +110,11 @@ run_skill_main(main)
 
 Every `__main__.py` has this one shape, pinned by `tests/test_skill_cli_facade.py`. `run_skill_main` keeps `load_config`'s warnings about the config document off the skill's stderr, then exits with what `main()` returns.
 
-Pattern: `build_parser()` + `main()`, JSON output, credentials via env vars. See [credentials](../configuration/credentials.md) for the two-tier model and how to wire new credentials into the proxy.
+Pattern: `build_parser()` + `main()`, JSON output, credentials via env vars. See [how credentials reach a skill](#how-credentials-reach-a-skill).
 
 ## 4. Declare env vars in the manifest
 
-The skill's `env:` block is the **only** place env vars should be wired. The hardcoded credential-injection block in `executor.py` is gone; `build_skill_env()` walks every loaded skill's manifest and resolves each `EnvSpec` against the task's `EnvContext`. The `derive_*` helpers (see [credentials](../configuration/credentials.md#how-credentials-flow-at-runtime)) compute the proxy strip-set, auth map, and lookup allowlist directly from these manifests — no executor edits, no separate `_PROXY_CREDENTIAL_VARS` / `_CREDENTIAL_SKILL_MAP` to keep in sync.
+The skill's `env:` block is the **only** place env vars should be wired. The hardcoded credential-injection block in `executor.py` is gone; `build_skill_env()` walks every loaded skill's manifest and resolves each `EnvSpec` against the task's `EnvContext`. The `derive_*` helpers (see [below](#how-credentials-reach-a-skill)) compute the proxy strip-set, auth map, and lookup allowlist directly from these manifests — no executor edits, no separate `_PROXY_CREDENTIAL_VARS` / `_CREDENTIAL_SKILL_MAP` to keep in sync.
 
 ```yaml
 env:
@@ -152,6 +152,47 @@ If your skill reads user files (notes, todos, reminders), read them by **workspa
 | `proxy_only: true` | Withhold from Claude's env and hand to the proxy, *without* credential semantics: no auto-authorization, no manifest lookup, no per-skill scoping. For non-secret values the model still must not hold — today, paths to SQLite files (`HEALTH_DB_PATH`, `LOCATION_DB_PATH`). Mutually exclusive with `sensitive`; the credential split runs first, so a spec marked both routes as a credential |
 | `fallback_var: "FOO"` | Read `os.environ["FOO"]` if primary resolution fails. Honored on the value path only — auto-authorization disables fallbacks so an instance-wide `EnvironmentFile` value can't fan out to per-user auth |
 | `gate_has_discovered_calendars: true` | Only resolve when CalDAV discovery returned at least one calendar. A scheduled skill task runs discovery only for a skill that declares a spec with this flag |
+
+## How credentials reach a skill
+
+```
+config.toml / env vars / encrypted secrets table
+        |
+        v
+  build_skill_env(skill_index, ctx)     every manifest's EnvSpecs, resolved
+        |
+        v
+  _split_credential_env(...)            sensitive values, then proxy-only ones
+        |                 |
+        |                 +--> the task's environment, without either
+        v
+  SkillProxy(credential_env, derive_skill_credential_map(...), derive_lookup_allowlist(...))
+        |
+        v
+  the skill's subprocess, with what its manifest declares
+```
+
+Nothing lists the credentials by hand. Five pure functions in `executor.py` read the manifests:
+
+| Function | Returns |
+|---|---|
+| `derive_credential_set(skill_index)` | Every variable marked `sensitive: true` |
+| `derive_proxy_only_set(skill_index)` | `ISTOTA_DB_PATH`, `ISTOTA_TASK_ATTEMPT` and the `proxy_only: true` variables |
+| `derive_authorized_skills(selected, skill_index, ctx, hook_env=None)` | The selected skills, and every skill whose sensitive specs resolve for this task. `hook_env` carries what a `setup_env` hook made; without it such a credential cannot authorize its own skill |
+| `derive_skill_credential_map(authorized, skill_index)` | What the proxy may inject into each skill |
+| `derive_lookup_allowlist(authorized, skill_index)` | What `istota-credential env` may answer, less `_PROXY_LOOKUP_BLOCKED`. A plugin's variables, and config values without `by_name`, are never served by name |
+
+A skill is authorized when its credential resolves for the user, not when it was selected for the prompt. Otherwise a missed keyword would look like a broken account. Fallbacks are off in this step, so that a value in the daemon's environment does not authorize a skill for everybody.
+
+A few credentials reach one skill without a manifest entry: the servarr keys, the browser API token for `browse` and `markets`, and the provider key for `code_review`. They are injected into that skill alone.
+
+### Add a credential for an integration
+
+1. **Whose account is it?** The bot's own is a credential of the install, a user's is the user's ([About credentials](../explanation/credentials.md#whose-account-it-is)).
+2. **The install's**: add the field to its config dataclass, an entry in `SECRET_ENV_OVERRIDES` and a secret file, and an `env:` entry with `from: "config"` and `sensitive: true`.
+3. **A user's**: add the service and its keys to `credentials/schema.py`, and an `env:` entry with `from: "secret"`. Mark it `sensitive: true` unless it is an address.
+4. **OAuth** needs a route for the redirect, and a place for the tokens: a table such as `google_oauth_tokens`, or a stored secret for the refresh token.
+5. Add a row to [Credentials](../reference/credentials.md). `tests/test_docs_inventories.py` fails without one.
 
 ## External skill packages
 

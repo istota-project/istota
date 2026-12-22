@@ -107,7 +107,7 @@ These controls limit the damage a mistaken or manipulated model can cause. They 
 
 On a Mac, these controls run inside the Lima VM. Running the development server (`uv run istota serve`) directly on macOS does not provide the same isolation.
 
-Read the [security model](docs/explanation/security.md) and [credential broker documentation](docs/configuration/credentials.md#credential-broker) for the boundaries and exceptions.
+Read the [security model](docs/explanation/security.md) and [how credentials are kept from the model](docs/explanation/credentials.md) for the boundaries and exceptions.
 
 ## Emissaries
 
@@ -130,7 +130,7 @@ Two main model paths are supported:
 
 Changing the backend leaves your application data and task system in place. A hosted provider receives the prompts and tool results sent to it. A local model keeps those inference requests local; connected services still receive the traffic needed to use them.
 
-See [native brain configuration](docs/configuration/native-brain.md) and the [`[brain]` reference](docs/reference/configuration/models-and-brain.md#brain). A model server on the Mac itself also needs the local VM's explicit [host-port allowance](docs/how-to/operate/manage-the-mac-vm.md#reach-a-service-on-the-mac).
+See [choosing a model provider](docs/how-to/connect/choose-a-model-provider.md) and the [`[brain]` reference](docs/reference/configuration/models-and-brain.md#brain). A model server on the Mac itself also needs the local VM's explicit [host-port allowance](docs/how-to/operate/manage-the-mac-vm.md#reach-a-service-on-the-mac).
 
 ## One install for several people
 

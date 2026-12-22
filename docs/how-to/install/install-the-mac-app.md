@@ -15,7 +15,7 @@ You need:
 - A Mac with Apple silicon (M1 or later). Intel Macs are not supported.
 - macOS 14 or later.
 - 25 GB free on the startup disk, and preferably more: the VM's disk can grow to 40 GiB.
-- A way to pay for a model: a Claude Code token from `claude setup-token`, or an Anthropic or OpenRouter API key. To use a model server on the Mac, such as Ollama or LM Studio, set up with one of these, then [open its port](../operate/manage-the-mac-vm.md#reach-a-service-on-the-mac) and change the [model settings](../../configuration/native-brain.md).
+- A way to pay for a model: a Claude Code token from `claude setup-token`, or an Anthropic or OpenRouter API key. To use a model server on the Mac, such as Ollama or LM Studio, set up with one of these, then [open its port](../operate/manage-the-mac-vm.md#reach-a-service-on-the-mac) and change the [model settings](../connect/choose-a-model-provider.md#use-a-model-server-or-a-gateway-of-your-own).
 
 ## Install
 

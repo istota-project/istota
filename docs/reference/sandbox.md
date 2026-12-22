@@ -102,7 +102,7 @@ With `[security.credential_broker] enforce_reveal = false`, a task can ask by na
 - the servarr API keys and the browser API token
 - any variable of a skill plugin
 
-[Credential broker](../configuration/credentials.md#credential-broker) has the rules for the credentials that users store.
+[Stored credentials](credentials.md#stored-credentials) has the rules for the ones that users add.
 
 ### Who may use the socket
 
@@ -187,7 +187,7 @@ A job that asks for public access gets it with no approval, under the default `[
 - **The server name.** A tunnel must open with TLS for the host it was opened to. Plain bytes, another name or no name end it. A tunnel to an IP address may send no name. A client that uses Encrypted Client Hello is refused.
 - **Plain HTTP** passes only through the credential broker.
 
-TLS stays end to end, except on a connection to a host that is bound to a credential the task was granted. There the [credential broker](../configuration/credentials.md#credential-broker) ends it. Inside any other tunnel, the proxy cannot see the HTTP `Host` header.
+TLS stays end to end, except on a connection to a host that is bound to a credential the task was granted. There the credential broker ends it, as [described below](#when-the-credential-broker-ends-the-connection). Inside any other tunnel, the proxy cannot see the HTTP `Host` header.
 
 | Limit | Value |
 |---|---|
@@ -196,6 +196,18 @@ TLS stays end to end, except on a connection to a host that is bound to a creden
 | Time a tunnel may stay open | No limit while the task runs |
 
 A refused host gets a 403 with the reason in `X-Istota-Refused`: `host_not_allowed`, `address_not_public` or `plain_http_not_brokered`, or one of the broker's own. A host refused to a limited job or assignment is recorded, so that its owner can approve it.
+
+### When the credential broker ends the connection
+
+This happens for a host that is bound to a credential in the task's access, and for no other.
+
+1. The broker answers the task with a certificate for that host, made by a certificate authority of its own and valid for 24 hours (`leaf_validity_hours`). The authority is in `credential-broker/` beside the database, which no task sees.
+2. The task trusts it through `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS`, which point at a read-only file with the system's roots and this one. Nothing outside the sandbox trusts it.
+3. The broker makes its own TLS connection to the host and checks its certificate against the daemon's roots. The host name in the TLS handshake and in the `Host` header must be the one the tunnel was opened for. Both sides use HTTP/1.1.
+4. For each request it looks up the access again, and replaces a placeholder in an allowed header.
+5. The value is taken out of the answer. An answer up to `scan_max_bytes` (1 MiB) is read whole first. A longer one is passed on as it arrives, with its last bytes held back, so the end of a slow stream can come late.
+
+Records of use name the task, the credential and the result, and never a value.
 
 ### What is not on the list
 

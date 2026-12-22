@@ -14,7 +14,7 @@ Where Istota sends what a user did not just ask for in a room: alerts, briefings
 | `web` | The user's [default room](#the-default-room) in web chat, as a system message |
 | `email` | Their address |
 | `sms`, `whatsapp` | Their phone, where the surface is set up for them |
-| `ntfy` | Their ntfy topic. It is a [credential](../configuration/credentials.md), not part of the profile |
+| `ntfy` | Their ntfy topic. It is a [credential](credentials.md), not part of the profile |
 | `<surface>:<room>` | One room, such as `web:<room token>` or `talk:<conversation token>` |
 
 Several are separated with commas. A personal message never goes to a room that others are in, or to an incognito room, even when the room is named. The web app refuses to save such a room, or one that the user is not in. A route that was set elsewhere and names one is dropped at delivery.

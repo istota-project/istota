@@ -28,7 +28,7 @@ TLS uses the system trust store. For a site with a locally signed certificate, p
 
 ## What each user sets
 
-One credential per install, added in Settings → Credentials or imported from the `istota/` group of a KeePass file (see [Credentials](../configuration/credentials.md)). Nothing else: there is no site file.
+One credential per install, added in Settings → Credentials or imported from the `istota/` group of a KeePass file (see [Credentials](../how-to/connect/add-a-credential.md)). Nothing else: there is no site file.
 
 The credential's name is `wordpress_` followed by the site's name, which is what `--site` takes: an entry `wordpress_blog` is `--site blog`. A user with one such entry never needs `--site`; with several, every call names one. Site names are lowercase letters, digits and underscores, starting with a letter.
 

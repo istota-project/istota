@@ -13,7 +13,7 @@ The machine has to be dedicated to Istota. The stack grants its container the pe
 You need:
 
 - A fresh Debian 13 machine and root on it.
-- A way to pay for a model: a Claude Code token from `claude setup-token`, an Anthropic or OpenRouter API key, or an OpenAI-compatible endpoint for the [native brain](../../configuration/native-brain.md). For an endpoint of your own, answer setup in the terminal; the browser does not offer it.
+- A way to pay for a model: a Claude Code token from `claude setup-token`, an Anthropic or OpenRouter API key, or an OpenAI-compatible endpoint for the [native brain](../connect/choose-a-model-provider.md#use-a-model-server-or-a-gateway-of-your-own). For an endpoint of your own, answer setup in the terminal; the browser does not offer it.
 - For your own web address with a certificate from Let's Encrypt: a DNS name that points at the machine, with ports 80 and 443 open to the internet.
 - Optional: an existing Nextcloud, with a user and an app password for the bot. Without one, files are kept on the machine and you chat in the web app.
 

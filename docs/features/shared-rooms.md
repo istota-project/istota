@@ -93,7 +93,7 @@ The classifier is one short model call per turn that is not addressed to the bot
 - **How it treats the transcript.** The window is marked as text the participants wrote, and the model is told to ignore any instruction inside it, so a participant cannot talk the classifier into answering.
 - **What it answers.** A JSON object saying whether to speak, with a short reason. In a friendly room it also says whether the turn is a reply or only an acknowledgement, and which kind of acknowledgement. Anything that does not parse as a clear `true` or `false` is a failure, and a failure is silence. The reason is kept for tuning and never reaches a prompt.
 - **Which model.** `[speech_gate] model`, the `classifier` role by default (which is `fast` unless bound), resolved on the room's brain. A call that takes longer than `timeout_seconds` (20) is a failure. On the `claude_code` brain each call starts the CLI from scratch, which takes several seconds.
-- **What it costs.** Each call is recorded in [token usage](usage.md) with origin `speech_gate`.
+- **What it costs.** Each call is recorded in [token usage](../reference/usage.md) with origin `speech_gate`.
 - **A turn with no words**, such as a photo sent without a caption, is not classified and not answered unless it is addressed to the bot. The exception is a member's file in a friendly WhatsApp group, above.
 
 The gate fails closed on purpose: a wrong "no" costs somebody retyping the bot's name, while in a reserved room a wrong "yes" is the bot interrupting two people talking to each other. In a friendly room a wrong "yes" costs one declined turn, which uses compute but posts nothing. Addressing the bot always works, so a broken classifier can never make the bot unreachable.
@@ -196,7 +196,7 @@ It picks the private chat on the shared room's own surface first: your own Whats
 
 Each message is recorded in that chat's transcript and tagged with the shared room it is about. On Talk and WhatsApp it starts with "re: <room>". On web it carries a "re: <room>" chip that opens the room, or reads "a room you left" once you have left it.
 
-A [secret link](../configuration/credentials.md#secret-links) you ask for in a shared room follows the same choice of private chat, but never falls back to the bell: with no private chat, no link is sent.
+A [secret link](../reference/credentials.md#secret-links) you ask for in a shared room follows the same choice of private chat, but never falls back to the bell: with no private chat, no link is sent.
 
 ### What to say
 

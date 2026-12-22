@@ -384,7 +384,7 @@ features = []
 # leaf_validity_hours = 24         # positive lifetime for per-host TLS certificates
 # Manifest env reads (including forge tokens) are refused too; skills still get their env.
 # The CA stays in daemon state. Only sandbox commands receive its trust bundle.
-# See docs/configuration/credentials.md, "Credential broker".
+# See docs/explanation/credentials.md and docs/reference/credentials.md.
 
 # [security.network]
 # enabled = true                   # --unshare-net + CONNECT proxy (requires sandbox)
@@ -1551,7 +1551,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # max_discovery_fetches_per_minute = 30  # across every sender
 
 # ============================================================================
-# Secret links (docs/configuration/credentials.md)
+# Secret links (docs/how-to/connect/enter-a-secret-from-a-link.md)
 # ============================================================================
 # A single-use link to a form on [site] hostname, sent to a user's private chat
 # when they ask to give Istota a password or key, so the value never passes

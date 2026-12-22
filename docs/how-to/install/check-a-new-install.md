@@ -66,7 +66,7 @@ This applies when you pay with a Claude subscription and skipped the token in se
 
 Do not use `claude login` inside the container. The daemon takes the credential only from the token, and removes any other Claude Code credentials file when it starts.
 
-If setup wrote a config for an API key or another provider, change the model settings first; see [Models](../../configuration/models.md).
+If setup wrote a config for an API key or another provider, change the model settings first; see [How to choose a model provider](../connect/choose-a-model-provider.md).
 
 ## Next
 

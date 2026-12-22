@@ -208,23 +208,60 @@ class TestTheSecretOverrideInventory:
         variable would force those in; asserting per section catches what
         actually went wrong — a whole credential-holding service with no row.
 
-        Scoped to the table rows, and that scoping is the assertion. Searched
-        file-wide it cannot see a deleted row for any section the surrounding
-        prose happens to name, which is three of the nine: `[caldav]` is in the
-        paragraph below the table, `[web]` in the `token_storage` sentence, and
-        `[nextcloud]` in the CalDAV row's own "derived from" text. Measured —
-        delete the CalDAV row and a file-wide search stays green.
+        Scoped to the rows of the install's own table, and that scoping is the
+        assertion: a search of the whole page finds a section that the prose or
+        another table happens to name, and misses the deleted row.
         """
-        doc = (ROOT / "docs" / "configuration" / "credentials.md").read_text()
-        rows = [ln for ln in doc.splitlines() if ln.startswith("|")]
-        missing = sorted({
-            section for _v, section, _f in secret_overrides()
-            if not any(f"[{section}]" in row for row in rows)
-        })
+        missing = sections_without_a_row(CREDENTIALS_PAGE.read_text())
         assert not missing, (
             "config sections with an env override but no row in "
-            "docs/configuration/credentials.md: " + ", ".join(missing)
+            "docs/reference/credentials.md: " + ", ".join(missing)
         )
+
+    def test_a_deleted_row_is_reported(self):
+        """Each section in turn, with every row that names it taken out: two
+        rows may name one section, and then either of them answers for it."""
+        doc = CREDENTIALS_PAGE.read_text()
+        for section in sorted({s for _v, s, _f in secret_overrides()}):
+            assert section in sections_without_a_row(without_rows(doc, f"[{section}]"))
+
+
+CREDENTIALS_PAGE = ROOT / "docs" / "reference" / "credentials.md"
+
+
+def table_rows(doc: str, heading: str) -> list[str]:
+    """The table rows under one `##` heading of a page."""
+    _before, found, rest = doc.partition(f"\n## {heading}\n")
+    assert found, f"no section {heading!r}"
+    return [ln for ln in rest.partition("\n## ")[0].splitlines() if ln.startswith("|")]
+
+
+def without_rows(doc: str, text: str) -> str:
+    return "".join(
+        ln for ln in doc.splitlines(keepends=True)
+        if not (ln.startswith("|") and text in ln)
+    )
+
+
+def sections_without_a_row(doc: str) -> list[str]:
+    rows = table_rows(doc, "Credentials of the install")
+    return sorted({
+        section for _v, section, _f in secret_overrides()
+        if not any(f"[{section}]" in row for row in rows)
+    })
+
+
+def services_without_a_row(doc: str, services: dict[str, str]) -> list[str]:
+    # The service and key columns: what a row is used by names other services.
+    rows = "\n".join(
+        "|".join(row.split("|")[1:3])
+        for row in table_rows(doc, "Services a user connects")
+    ).casefold()
+    return sorted(
+        service for service, label in services.items()
+        if service.replace("_", " ").casefold() not in rows
+        and not (label and label.casefold() in rows)
+    )
 
 
 class TestThePerUserServiceInventory:
@@ -275,21 +312,22 @@ class TestThePerUserServiceInventory:
         gives: searched file-wide, several of these are named in the surrounding
         prose and a deleted row would not be seen.
         """
-        doc = (ROOT / "docs" / "configuration" / "credentials.md").read_text()
-        rows = "\n".join(
-            ln for ln in doc.splitlines() if ln.startswith("|")
-        ).casefold()
-
-        missing = sorted(
-            service
-            for service, label in self.services().items()
-            if service.replace("_", " ").casefold() not in rows
-            and not (label and label.casefold() in rows)
-        )
+        missing = services_without_a_row(CREDENTIALS_PAGE.read_text(), self.services())
         assert not missing, (
-            "declared in secret_schema, absent from the tables in "
-            "docs/configuration/credentials.md: " + ", ".join(missing)
+            "declared in secret_schema, absent from the table in "
+            "docs/reference/credentials.md: " + ", ".join(missing)
         )
+
+    def test_a_deleted_row_is_reported(self):
+        """Each service in turn, with the one row that is about it taken out."""
+        doc = CREDENTIALS_PAGE.read_text()
+        services = self.services()
+        for service in services:
+            cut = without_rows(doc, f"`{service}`:")
+            if cut == doc:  # signed in to rather than typed, so it has no key names
+                cut = without_rows(doc, f"| {services[service]} |")
+            assert cut != doc, f"no row of its own for {service}"
+            assert service in services_without_a_row(cut, services)
 
     def test_the_guard_reads_a_populated_schema(self):
         """Non-vacuity. Every assertion above is an absence, so a schema that

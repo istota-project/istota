@@ -65,7 +65,7 @@ Calendars and folders shared with Istota over open protocols. See [sharing](../.
 |---|---|---|
 | `max_upload_mb` | `25` | Largest file in one media upload |
 
-Sites and their passwords are [credentials](../../configuration/credentials.md) of each user. A site on a private address needs a `wordpress` grant in [`[private_hosts]`](core.md#private_hosts). See [WordPress](../../features/wordpress.md).
+Sites and their passwords are [credentials](../credentials.md) of each user. A site on a private address needs a `wordpress` grant in [`[private_hosts]`](core.md#private_hosts). See [WordPress](../../features/wordpress.md).
 
 ## `[servarr]`
 
