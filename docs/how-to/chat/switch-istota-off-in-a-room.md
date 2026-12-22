@@ -48,6 +48,14 @@ For an email thread:
 - A guest who switched it off agrees by mail, on the first line. This counts only if the mail passes the sender check (DMARC).
 - Nobody can leave an email thread. If a guest does not agree, or their mail cannot pass the check, the bot stays off there. Start a new thread to use it again.
 
+If you delete the room of a thread that is switched off, the bot stays off on the thread: it answers no new mail there and still does not read the thread for you. To switch it on again:
+
+1. In your private chat with the bot, send `!room threads`. It lists these threads, with the subject as long as the bot has it, and who switched each one off.
+2. Send `!room threads on 1`, with the number from the list.
+3. If somebody else switched it off, ask them to agree by mail as above. The answer in your chat names them.
+
+The next mail on the thread then makes a new room.
+
 ## Check that it worked
 
 On Talk, web chat and WhatsApp, look for the bot's message: "is now switched off in this room" or "is back on in this room". Web chat also shows "This room is switched off" under the last message, with who switched it off.
