@@ -94,13 +94,33 @@ Every surface that names a model reads one catalogue. A model is named by a refe
 2. A provider's declared `models`.
 3. The provider's discovered list, fetched in the background.
 4. The shipped Anthropic list, a file in the istota package.
-5. A conservative default (200k context, no price) for a model nothing knows.
+5. A conservative default (200k context, no price, no known output limit) for a model nothing knows.
 
 ```toml
 [models.overrides."openrouter/z-ai/glm-5.3-flash"]
 context_window = 202752
 reasoning = true
 ```
+
+### Output cap
+
+Two fields on a model's entry decide how much output the native brain asks for. Both can be set in `[models.overrides]` or on a declared model.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `max_output_tokens` | from the provider or the shipped list | What the model can produce. `0` means not known |
+| `output_cap` | `0` | What Istota asks for on this model, higher or lower than the global setting. `0` means `[brain.native] max_tokens` (32000) |
+
+```toml
+[models.overrides."anthropic/<model id>"]
+output_cap = 64000
+```
+
+The number sent is the cap, lowered to the model's `max_output_tokens` where that is known and to a quarter of the context window. With the default of 32000, a model with a 32,768-token window is asked for 8192. The window rule applies to `output_cap` too: 64000 on a 200,000-token window sends 50000.
+
+Thinking counts toward the cap. Effort does not change it, so a model that runs at `xhigh` or `max` may need a higher `output_cap`.
+
+`output_cap` has no effect on the `claude_code` brain, where the `claude` CLI picks its own cap. An override's `output_cap` that is not a positive whole number is ignored. Doctor's `models.catalogue` warns about one, and about an override's `output_cap` above the model's known limit.
 
 ### The shipped Anthropic list
 
@@ -111,7 +131,7 @@ Istota ships a list of Anthropic's chat models with their limits, prices, effort
 The daemon fetches provider model lists in the background, never inside a task. A `model-catalogue` check every 15 minutes refreshes any list older than the provider's `discover_ttl_hours`, and at a first start the providers with no list yet are fetched together within ten seconds before tasks run. Each list is cached in `model-catalogue/<provider>.json` beside the database. The native brain and the web process only read those files.
 
 - The built-in `openrouter` provider is fetched only when native uses it or it has a deployment key, so an install that never configured OpenRouter sends it nothing.
-- A provider of your own is fetched whenever `discover` is on. Its `/models` endpoint gives ids only, so fill in context windows and reasoning with `models` or `[models.overrides]`.
+- A provider of your own is fetched whenever `discover` is on. Its `/models` endpoint gives ids only, so fill in context windows, output limits and reasoning with `models` or `[models.overrides]`.
 - Anthropic's own list is fetched only with a model-listing key (below). It adds new models and marks retired ones as soon as Anthropic lists them; prices still come from the shipped list, and a model the shipped list lacks is costed at zero until it is added.
 
 A failed fetch keeps the previous list, an empty answer is treated as a failure, and a model that drops out of a list stays known for seven days. The admin dashboard's Models card shows each provider's last fetch and last error, and doctor's `models.catalogue` check reports stale lists and refused keys.

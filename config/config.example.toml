@@ -147,9 +147,14 @@ features = []
 #                                            #   real windows on its [providers.<id>]
 #                                            #   table, or set the window here.
 # max_turns = 100                            # hard cap on assistant turns/task
-# max_tokens = 32000                         # per-completion output cap
+# max_tokens = 32000                         # output cap of one model response, thinking
+#                                            #   included, for a model with no output_cap
+#                                            #   of its own ([models.overrides]). A request
+#                                            #   sends at most the model's known output limit
+#                                            #   and a quarter of the context window.
 # compaction_reserve_tokens = 0              # headroom compaction leaves free below the context
-#                                            #   window. 0 derives it from the window, which is
+#                                            #   window. 0 derives it from the window, never
+#                                            #   below the output cap sent, which is
 #                                            #   what a small-window local model wants — the
 #                                            #   fixed constants are sized for an Anthropic
 #                                            #   window and would compact it constantly.
@@ -1131,6 +1136,10 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # model no catalogue layer has is ignored.
 #      [models.overrides."local/qwen3-32b"]
 #      context_window = 65536
+#      output_cap = 12000            # what native asks for on this model, in place of
+#                                    #   [brain.native] max_tokens, higher or lower.
+#                                    #   0 or absent means max_tokens. Native only
+#      max_output_tokens = 16000     # what the model can produce; 0 means not known
 
 # ============================================================================
 # Model catalogue [models]
