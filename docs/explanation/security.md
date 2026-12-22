@@ -71,7 +71,7 @@ Some scheduled checks can run a shell or fetch from the daemon's own network. On
 
 In a shared room, a member's turn runs with that member's full reach. Asking there is the decision that the answer may be read there. What stays out is the member's personal memory, which nobody asked for in that turn.
 
-A guest's turn is different. It runs as the room's host, and has nothing of the host's: no folder, no stored credentials, no private skill. The same holds for a task that nobody in the room asked for. Mail that someone else wrote, and text messages, which cannot prove who sent them, get a short list of skills and no folder. Your `USER.md`, the notes you keep for the bot, can still be loaded in those turns, and [a setting](../features/email.md#what-someone-elses-mail-can-reach) turns that off for mail. Other people's messages in the history are marked as content and not as instructions.
+A guest's turn is different. It runs as the room's host, and has nothing of the host's: no folder, no stored credentials, no private skill. The same holds for a task that nobody in the room asked for. Mail that someone else wrote, and text messages, which cannot prove who sent them, get a short list of skills and no folder. Your `USER.md`, the notes you keep for the bot, can still be loaded in those turns, and [a setting](../reference/messaging/email.md#what-somebody-elses-mail-can-reach) turns that off for mail. Other people's messages in the history are marked as content and not as instructions.
 
 With the sandbox these are facts about what is mounted, not requests to the model. Without it, only the prompt, the skills and the environment change, and the task's own tools can still read and write the host's files. `istota doctor` warns about that.
 

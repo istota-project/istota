@@ -151,7 +151,7 @@ None of these stops their scheduled jobs, or messages on Talk, email, SMS or Wha
 
 The page does not let you disable the last admin who can sign in, or remove their email login.
 
-In the terminal, `sudo istota auth disable alice` does the same as the second one, for a user with an email sign-in, and `sudo istota auth enable alice` undoes it. The terminal does not stop you from disabling the last admin.
+In the terminal, `sudo istota auth disable alice` does the same as the second one, for a user with an email sign-in, and `sudo istota auth enable alice` undoes it. For the last admin who can sign in, the terminal refuses too, unless you add `--force`.
 
 ## Remove a user
 

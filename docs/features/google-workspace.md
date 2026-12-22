@@ -1,6 +1,6 @@
 # Google Workspace
 
-Access Google Drive, Gmail, Calendar, Sheets, Docs, and Chat through the [Google Workspace CLI](https://github.com/googleworkspace/cli) (`gws`). The bot runs `gws` through the skill wrapper, `istota-skill google_workspace`, which returns structured JSON. [Contacts](contacts.md) uses the same Google connection through its own skill and the People API, and so does the [email skill's Gmail account](email.md#gmail), which is how the bot sends Gmail.
+Access Google Drive, Gmail, Calendar, Sheets, Docs, and Chat through the [Google Workspace CLI](https://github.com/googleworkspace/cli) (`gws`). The bot runs `gws` through the skill wrapper, `istota-skill google_workspace`, which returns structured JSON. [Contacts](contacts.md) uses the same Google connection through its own skill and the People API, and so does the [email skill's Gmail account](../reference/messaging/email.md#connected-accounts), which is how the bot sends Gmail.
 
 The operator configures one OAuth client ID and secret for the instance. Each user then connects their own Google account and chooses which services Istota may access. Configuring the client does not grant access to any account or to an entire Workspace organization. Personal Google accounts can connect too, if the OAuth app's audience allows them.
 
@@ -151,7 +151,7 @@ The bot invokes `istota-skill google_workspace <args>` (the skill wrapper); the 
 
 ### Gmail
 
-A user who connected Gmail also has a Gmail account in the [email skill](email.md#gmail), with no second step. The bot sends, replies to and forwards Gmail there, through the same [outbound approval gate](email.md#the-outbound-approval-gate) as every other mail: "Send an email from my Gmail to user@example.com" is held as a draft when the policy says so, and approving the draft sends it from Gmail.
+A user who connected Gmail also has a Gmail account in the [email skill](../reference/messaging/email.md#connected-accounts), with no second step. The bot sends, replies to and forwards Gmail there, through the same [outbound approval gate](../reference/messaging/email.md#which-outgoing-mail-waits) as every other mail: "Send an email from my Gmail to user@example.com" is held as a draft when the policy says so, and approving the draft sends it from Gmail.
 
 `gws` does not send Gmail. `gmail +send`, `+reply`, `+reply-all`, `+forward`, `users messages send` and `users drafts send` are refused before `gws` runs (`gws_argument_refused`), and the refusal names the email command to use instead. Mail sent through `gws` never met the approval gate, which is why the path was removed rather than kept beside the new one. Reading Gmail, labels and creating a draft the user sends from Gmail themselves still work through `gws`.
 
@@ -159,7 +159,7 @@ A user who connected Gmail also has a Gmail account in the [email skill](email.m
 
 Sending from Gmail needs Gmail at read and write, which is `gmail.modify` in `scopes`. The default ceiling holds `gmail.readonly` only, so the operator has to add it, as before.
 
-A scheduled job can answer mail that arrives in Gmail: its precheck runs `email watch --account gmail` and its prompt runs only when there is something new (see [watching a connected account](email.md#watching-a-connected-account)). Such a job usually runs as a correspondent, without the Google Workspace skill, and its Gmail token is asked of Google for Gmail alone.
+A scheduled job can answer mail that arrives in Gmail: its precheck runs `email watch --account gmail` and its prompt runs only when there is something new (see [watching a connected account](../reference/messaging/email.md#watching-an-account)). Such a job usually runs as a correspondent, without the Google Workspace skill, and its Gmail token is asked of Google for Gmail alone.
 
 ## Settings
 

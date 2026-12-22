@@ -71,6 +71,10 @@ This applies only when the optional Ansible management role manages the VM. Then
    istota-stack exec istota workspace reindex --forget-root /mnt/shared
    ```
 
+### If it is refused and there is no plan
+
+An older version put the plan's header on a `config.toml` that was changed on the Configuration page or imported from another install. The verb recognizes a change from the page while the page's history still has it, which is 180 days, and if the file was not edited since. Otherwise it is refused like a plan's file. If you keep no plan for this install, delete the comment lines at the top of `/srv/app/istota/config/config.toml` and run the verb again.
+
 ## After the move
 
 Check that `istota doctor` ends with no `FAIL`, that your files are in the web UI under Files, and that the bot answers a message.

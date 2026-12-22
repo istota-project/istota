@@ -483,6 +483,7 @@ class TestTheDeferredDrain:
 # the real proxy on the private channel (`test_email_skill_accounts`' fixtures).
 
 from tests import test_email_skill_accounts as accounts_tests  # noqa: E402
+from tests.support.gmail_headers import gmail_block, received_by_gmail  # noqa: E402
 
 store = accounts_tests.store
 channel = accounts_tests.channel
@@ -497,6 +498,13 @@ STRANGER = "lee@example.org"
 THREAD = GMAIL_TRIGGER["thread_id"]
 TRIGGER_ID = GMAIL_TRIGGER["message_id"]
 JOB_SENT_ID = "m0job"
+
+
+def _unstamped(message):
+    """``message`` with Gmail's block removed again."""
+    headers = message["payload"]["headers"]
+    first = next(i for i, h in enumerate(headers) if h["name"] == "Subject")
+    del headers[:first]
 
 
 def _thread_messages():
@@ -518,6 +526,8 @@ def _thread_messages():
     ]
     for minute, m in enumerate(thread):
         m["internalDate"] = str(1780000000000 + minute * 60_000)
+        if "SENT" not in m["labelIds"]:
+            received_by_gmail(m)
     return thread
 
 
@@ -813,6 +823,113 @@ class TestTheThreadFilter:
         posture["start"]()
         code, out = run(capsys, "thread", TRIGGER_ID)
         assert sorted(m["id"] for m in out["messages"]) == sorted([TRIGGER_ID, JOB_SENT_ID, "m1fol"])
+
+    # `From` alone is the sender's to write (#1378): a later message counts as the
+    # sender's only when Gmail itself recorded a DMARC pass for that domain.
+
+    @pytest.mark.parametrize("results", [
+        pytest.param("spf=pass smtp.mailfrom=x@evil.example;       dmarc=fail (p=REJECT "
+                     "sp=REJECT dis=NONE) header.from=example.org", id="dmarc-fail"),
+        pytest.param("dkim=pass header.i=@evil.example header.s=s1 header.b=aB1;       "
+                     "spf=pass (google.com: domain of x@evil.example designates 192.0.2.9 as "
+                     "permitted sender) smtp.mailfrom=x@evil.example", id="passes-for-another-domain"),
+        pytest.param("dkim=pass header.i=@evil.example;       dmarc=pass (p=NONE) "
+                     "header.from=evil.example", id="dmarc-of-another-domain"),
+        pytest.param("dmarc=pass (p=NONE)", id="pass-tied-to-no-domain"),
+    ])
+    def test_a_later_message_gmail_did_not_verify_is_left_out(
+        self, posture, gmail_api, capsys, results,
+    ):
+        forged = gmail_api["messages"]["m1fol"]
+        _unstamped(forged)
+        received_by_gmail(forged, "evil.example", results)
+        _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert code == 0, out
+        assert [m["id"] for m in out["messages"]] == [TRIGGER_ID, JOB_SENT_ID]
+        assert out["left_out"] == 1
+        assert "Gmail" in out["incomplete"]
+
+    def test_a_verified_message_that_came_with_an_arc_chain_is_shown(
+        self, posture, gmail_api, capsys,
+    ):
+        later = gmail_api["messages"]["m1fol"]
+        _unstamped(later)
+        received_by_gmail(later, results=(
+            "dkim=pass header.i=@example.org header.s=s1 header.b=aB1;       arc=pass (i=1 "
+            "spf=pass spfdomain=example.org dkim=pass dkdomain=example.org dmarc=pass "
+            "fromdomain=example.org);       dmarc=pass (p=NONE) header.from=example.org"
+        ))
+        _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert "m1fol" in [m["id"] for m in out["messages"]]
+
+    @pytest.mark.parametrize("shape", [
+        "below-a-fail", "no-stamp-of-gmails", "fetched-from-another-mailbox",
+        "no-header-at-all",
+    ])
+    def test_a_forged_stamp_does_not_verify(self, posture, gmail_api, capsys, shape):
+        """The sender can copy Gmail's block word for word. What they cannot do is
+        put it above what a server wrote on receipt."""
+        forged = gmail_api["messages"]["m1fol"]
+        _unstamped(forged)
+        if shape == "no-stamp-of-gmails":
+            forged["payload"]["headers"][:0] = [gmail_block("example.org")[-1]]
+        elif shape != "no-header-at-all":
+            received_by_gmail(forged)
+        if shape == "below-a-fail":
+            received_by_gmail(forged, "evil.example",
+                               "dmarc=fail (p=NONE) header.from=example.org")
+        elif shape == "fetched-from-another-mailbox":
+            forged["payload"]["headers"][:0] = [
+                {"name": "Received", "value": "by 2002:a05:1:2:: with POP3 id p1"},
+                {"name": "Received", "value": "from evil.example (evil.example [192.0.2.9]) "
+                                              "by mx.other.example with ESMTP id z9"},
+            ]
+        _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert code == 0, out
+        assert [m["id"] for m in out["messages"]] == [TRIGGER_ID, JOB_SENT_ID]
+        assert out["left_out"] == 1
+
+    def test_a_from_naming_two_people_does_not_verify(self, posture, gmail_api, capsys):
+        """Gmail's verdict names one domain, not which of the two it read."""
+        _set_sender(gmail_api["messages"]["m1fol"], f"{STRANGER}, x@evil.example")
+        _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert "m1fol" not in [m["id"] for m in out["messages"]]
+        assert out["left_out"] == 1
+
+    def test_an_unverified_trigger_is_shown_none_of_the_senders_later_mail(
+        self, posture, gmail_api, capsys,
+    ):
+        """The other way round: mail under Lee's address that Gmail did not verify
+        starts the job, and Lee's genuine mail stays out of the turn answering it."""
+        trigger = gmail_api["messages"][TRIGGER_ID]
+        _unstamped(trigger)
+        received_by_gmail(trigger, "evil.example", "dmarc=fail (p=NONE) header.from=example.org")
+        _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert code == 0, out
+        assert [m["id"] for m in out["messages"]] == [TRIGGER_ID, JOB_SENT_ID]
+        assert out["left_out"] == 1
+        assert "the message you are answering" in out["incomplete"]
+        assert out["sender_verified"] is False
+
+    def test_nothing_left_out_says_nothing(self, posture, gmail_api, capsys):
+        """Dana's and the user's mail on the thread is not counted: that it is
+        there is not the sender's to learn."""
+        _record_job_sends(posture)
+        posture["start"]()
+        code, out = run(capsys, "thread", TRIGGER_ID)
+        assert "m1fol" in [m["id"] for m in out["messages"]]
+        assert "left_out" not in out and "incomplete" not in out
+        assert out["sender_verified"] is True
 
     def test_control_an_owner_turn_sees_the_whole_thread(self, channel, gmail_api, capsys):
         code, out = run(capsys, "thread", TRIGGER_ID, "--account", "gmail")

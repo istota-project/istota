@@ -39,7 +39,7 @@ A new install has email sign-in, unless you chose otherwise in setup. If you wan
 
 4. Do the same for the others, here or in Admin > Users under Edit settings. [How to manage users](manage-users.md) has both.
 
-A user with an address can sign in with a password, or with a six-digit code that is mailed to them. Codes, invitations and "Forgot password?" need [the bot's mail](../../features/email.md) to be set up.
+A user with an address can sign in with a password, or with a six-digit code that is mailed to them. Codes, invitations and "Forgot password?" need [the bot's mail](../connect/set-up-the-bot-mailbox.md) to be set up.
 
 ## Let people sign in with Nextcloud
 

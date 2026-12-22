@@ -289,6 +289,28 @@ describe('offline cache — rooms, config and pruning', () => {
     expect(survivors).not.toContain('alice:stamped-wrong');
   });
 
+  it('drops the transcripts of rooms no longer listed, for that user alone', async () => {
+    const db = await freshDb();
+    for (const [user, token] of [
+      ['alice', 'kept'],
+      ['alice', 'gone'],
+      ['bob', 'gone'],
+      // `alice`'s prefix is a prefix of this user's keys too.
+      ['alice:room:x', 'gone'],
+    ]) {
+      await db.writeTranscript(user, { roomId: 1, roomToken: token, messages: [row(1)] });
+    }
+
+    await db.keepTranscripts(null, ['kept']);
+    expect(await db.readTranscript('alice', 'gone')).not.toBeNull();
+    await db.keepTranscripts('alice', ['kept']);
+
+    expect(await db.readTranscript('alice', 'gone')).toBeNull();
+    expect(await db.readTranscript('alice', 'kept')).not.toBeNull();
+    expect(await db.readTranscript('bob', 'gone')).not.toBeNull();
+    expect(await db.readTranscript('alice:room:x', 'gone')).not.toBeNull();
+  });
+
   it('does not let one user id run into another across the key separator', async () => {
     const db = await freshDb();
     // `${userId}:${roomToken}` has no infix, so `a` + `b:tok` and `a:b` + `tok`

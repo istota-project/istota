@@ -115,6 +115,12 @@ _DMARC_RESULTS = frozenset({
 # lookbehind keeps a `header.dmarc=` property from counting.
 _DMARC_RAW = re.compile(r"(?<![.\w])dmarc(?:\s*/\s*\d+)?\s*=", re.IGNORECASE)
 
+# The comment a receiver puts after `arc=`: the ARC chain's own results, a
+# `dmarc=` among them. It is not our verdict and hides none, so the count above
+# leaves it out. Only a comment with no `;`, quote or nesting qualifies, since one
+# that swallowed a methodspec holds the `;` before it.
+_ARC_RESULT_COMMENT = re.compile(r"(;\s*arc\s*=\s*[a-z]+\s*)\([^();\"\\]*\)", re.IGNORECASE)
+
 # Alert dedup: (user_id, sender, verdict) → epoch seconds of the last alert.
 # In-process and deliberately not persisted — a daemon restart re-alerting is
 # harmless, and this needs no schema. The WARNING log is never deduped, so the
@@ -259,7 +265,8 @@ def _dmarc_result(authentication_results: str | None) -> str | None:
     # `header.d=` and `smtp.mailfrom=` are enough, and the answer would otherwise
     # be "no verdict" — silent under the default config — or a `pass` they append
     # afterwards. Cheaper than the unbalanced attack and quieter.
-    if unbalanced or len(_DMARC_RAW.findall(authentication_results)) != len(results):
+    counted = _ARC_RESULT_COMMENT.sub(r"\1", authentication_results)
+    if unbalanced or len(_DMARC_RAW.findall(counted)) != len(results):
         return "malformed"
 
     return "pass" if results else None
@@ -575,17 +582,31 @@ def _strict_dmarc_refusal(config: Config, email, sender: str) -> str | None:
     on (`mail_card.stored_sender_authenticated`). `sender_check_for` is the
     card's badge and is looser, on purpose.
     """
-    authserv_id = config.email.authserv_id
+    return strict_sender_refusal(
+        email.authentication_results_headers, config.email.authserv_id, sender,
+    )
+
+
+def strict_sender_refusal(
+    headers: "tuple[str, ...]", authserv_id: str, sender: str,
+) -> str | None:
+    """`_strict_dmarc_refusal` over the headers alone, for mail read from another
+    account, whose server stamps an id of its own (the email skill's Gmail arm).
+
+    ``headers`` are every ``Authentication-Results`` of one message, topmost first.
+    """
     if not (authserv_id or "").strip():
         return "unavailable"
     from_domain = _address_domain(sender)
-    headers = tuple(email.authentication_results_headers)
+    if from_domain is None:
+        return "no_sender_domain"
+    headers = tuple(headers)
     # Stricter than the canary's reading, because this one approves. The pass
     # has to be the topmost header, which our MTA prepends last: a header
     # lower down carrying our id may be one the sender wrote, so it can veto
     # (the full read below) but never supply the pass. That holds only if the
     # MTA strips inbound headers naming its own id (RFC 8601 section 5), which
-    # docs/features/email.md states as a requirement.
+    # docs/how-to/connect/set-up-the-bot-mailbox.md states as a requirement.
     if not headers or not _our_headers(headers[:1], authserv_id):
         return "unstamped"
     top = _authentication_verdict(headers[:1], authserv_id, from_domain).verdict
@@ -712,7 +733,8 @@ _AUTHSERV_ID_ADVICE = (
     "\n\nThis check can be tightened. It currently reads whichever "
     "Authentication-Results header arrived on top, which a sender can write. "
     "Setting email.authserv_id to your own mail server's authserv-id scopes it "
-    "to that server's stamp and discards every other. See docs/features/email.md; "
+    "to that server's stamp and discards every other. See "
+    "docs/how-to/connect/set-up-the-bot-mailbox.md; "
     "the value is logged the next time a message authenticates cleanly."
 )
 
@@ -2116,7 +2138,9 @@ def poll_emails(config: Config) -> list[int]:
                     #     and a thread room switched off records nothing: no
                     #     attachment fetched, no participant, no transcript row
                     #     and no task. Only the ledger row that stops the mail
-                    #     being read again is written, with nothing of it. A
+                    #     being read again is written, with nothing of it but
+                    #     the room and, from one of the thread's people, its
+                    #     Message-ID (`dropped_mail_link`, #1377). A
                     #     From proves nothing: an `off` is heard anyway, since
                     #     a forged one only silences the bot, but an `on` is a
                     #     vetoer's agreement only, and only from a sender the
@@ -2150,6 +2174,11 @@ def poll_emails(config: Config) -> list[int]:
                             db.mark_email_processed(
                                 conn, email_id=envelope.id,
                                 sender_email=envelope.sender,
+                                thread_id=thread_room.token,
+                                message_id=email_threads.dropped_mail_link(
+                                    conn, thread_room.token, envelope.sender,
+                                    email.message_id,
+                                ),
                                 routing_method="room_veto" if heard else "room_off",
                                 uidvalidity=uidvalidity,
                             )

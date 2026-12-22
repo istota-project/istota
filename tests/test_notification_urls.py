@@ -20,7 +20,9 @@ a typo here is a button that silently 404s.
 
 from __future__ import annotations
 
+import ast
 import re
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +46,9 @@ try:
     _has_web_deps = True
 except ImportError:
     _has_web_deps = False
+
+
+REPO = Path(__file__).resolve().parents[1]
 
 
 # Values a source could plausibly be tricked into keying on, each of which
@@ -302,6 +307,74 @@ def test_every_emitted_path_names_a_real_api_route(config, conn):
         assert any(p.match(prefix + path) for p in patterns), (
             f"{path!r} names no route on api_router"
         )
+
+
+def _page_links() -> dict[str, list[str]]:
+    """Every absolute path the resolver modules spell, but an action's POST
+    endpoint: ``{path: [module:line]}``, with ``1`` for each interpolation.
+
+    Read from the source rather than from resolved rows, so a new resolver is
+    covered without anybody seeding a row for it.
+    """
+    found: dict[str, list[str]] = {}
+    for file in sorted((REPO / "src/istota/notifications/resolvers").glob("*.py")):
+        tree = ast.parse(file.read_text())
+        skipped = {
+            id(inner) for node in ast.walk(tree)
+            if (isinstance(node, ast.keyword) and node.arg == "endpoint")
+            or (isinstance(node, ast.FunctionDef) and node.name.endswith("_endpoint"))
+            for inner in ast.walk(node)
+        } | {
+            id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)
+            for part in node.values
+        }
+        for node in ast.walk(tree):
+            if id(node) in skipped:
+                continue
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(p.value if isinstance(p, ast.Constant) else "1" for p in node.values)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value
+            else:
+                continue
+            if sources.is_safe_path(text):
+                found.setdefault(text, []).append(f"{file.name}:{node.lineno}")
+    return found
+
+
+@pytest.mark.skipif(not _has_web_deps, reason="web dependencies not installed")
+def test_every_link_is_a_page_or_a_server_redirect():
+    """ISSUE-1374: the exchange rate notice opened `/money/ledgers`, an API
+    path with no page. A link is a page of the frontend, or a redirect the
+    server answers, which the client must then know to load in full."""
+    from istota.webui import app as web_app
+
+    routes = REPO / "web/src/routes"
+    pages = {
+        "/" + "/".join(p for p in page.parent.relative_to(routes).parts if not p.startswith("("))
+        for page in routes.rglob("+page.svelte")
+    }
+    prefix = web_app.auth_router.prefix
+    redirects = [
+        re.compile(re.sub(r"\{[^}]+\}", "[^/]+", route.path.removeprefix(prefix)))
+        for route in web_app.auth_router.routes if getattr(route, "path", None)
+    ]
+    block = re.search(
+        r"SERVER_ACTION_PREFIXES = \[(.*?)\]", (REPO / "web/src/lib/api.ts").read_text(), re.S,
+    )
+    full_loads = tuple(re.findall(r"'([^']+)'", block.group(1)))
+    assert full_loads
+
+    links = _page_links()
+    # Both kinds, or the scan has stopped seeing them.
+    assert {"/money/business/invoices", "/chat/r/1/t/1"} <= links.keys()
+    dead = {
+        path: where for path, where in links.items()
+        if path not in pages and not (
+            path.startswith(full_loads) and any(r.fullmatch(path) for r in redirects)
+        )
+    }
+    assert not dead
 
 
 @pytest.mark.skipif(not _has_web_deps, reason="web dependencies not installed")

@@ -8494,8 +8494,8 @@ async def admin_whatsapp_pairing_start(
             detail=(
                 "the pairing relay would be written inside a directory the "
                 f"task sandbox binds ({blocked}); set [whatsapp.baileys] "
-                "pairing_relay_path to a directory outside it, or pair from a "
-                "terminal with `istota whatsapp pair`"
+                "pairing_relay_path to a directory outside it and restart "
+                "istota"
             ),
         )
     try:
@@ -9966,54 +9966,94 @@ def _chat_delete_room(username: str, room_id: int) -> str:
         # about the room go with it.
         members = db.list_room_members(conn, room.token)
         aliases = db._room_ref_tokens(conn, room.token, include_surface_refs=False)
-        incognito_tasks = _incognito_room_tasks(conn, reg)
+        residue = _incognito_room_residue(conn, reg, aliases)
         db.delete_web_chat_room(conn, room_id, username)
         token = room.token
-    if incognito_tasks is not None:
-        _wipe_incognito_room(username, token, incognito_tasks)
+    if residue is not None:
+        _wipe_incognito_room(username, token, residue)
     from istota import storage
     try:
         storage.delete_room_notes_for(_config, members, token, aliases=aliases)
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("chat room delete: room notes cleanup failed: %s", exc)
-    # Best-effort: drop the channel's CHANNEL.md directory. Outside the DB
-    # transaction; a filesystem failure leaves the dir but doesn't fail the API.
-    if _config.workspace_path:
-        channel_dir = _config.workspace_path / "Channels" / token
-        try:
-            shutil.rmtree(channel_dir, ignore_errors=True)
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.warning("chat room delete: CHANNEL.md cleanup failed: %s", exc)
+    # Best-effort: drop the channel's directory, its CHANNEL.md and uploads.
+    # Outside the DB transaction; a filesystem failure leaves the dir but
+    # doesn't fail the API.
+    _remove_channel_dir(token)
     return "ok"
 
 
-def _incognito_room_tasks(conn, reg) -> list | None:
-    """The tasks an incognito room's delete has to clear files for, read before
-    their rows go. None for any other room, whose files stay as they always have."""
-    from istota import db
+def _remove_channel_dir(token: str) -> None:
+    """Remove a deleted room's folder. Never raises."""
+    if not _config.workspace_path:
+        return
+    channel_dir = _config.workspace_path / "Channels" / token
+    try:
+        shutil.rmtree(channel_dir)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("chat room delete: folder not removed whole: %s", type(exc).__name__)
+        shutil.rmtree(channel_dir, ignore_errors=True)
 
+
+@dataclass(frozen=True)
+class _RoomResidue:
+    """What finds an incognito room's files once its rows are gone."""
+
+    tokens: tuple[str, ...]
+    task_ids: frozenset[int]
+    #: Host paths its turns carried, as stored.
+    attachments: tuple[str, ...]
+
+
+def _json_strings(raw: str | None) -> list[str]:
+    try:
+        items = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return []
+    return [item for item in items if isinstance(item, str)] if isinstance(items, list) else []
+
+
+def _incognito_room_residue(conn, reg, tokens: list[str]) -> _RoomResidue | None:
+    """What an incognito room's delete has to clear files for, read before its
+    rows go. None for any other room, whose files stay as they always have.
+
+    The messages are read beside the tasks because retention deletes a task
+    after a week and never a message (ISSUE-1375).
+    """
     if reg is None or not reg.incognito:
         return None
-    rows = conn.execute(
-        "SELECT id FROM tasks WHERE conversation_token = ?", (reg.token,),
-    ).fetchall()
-    return [db.get_task(conn, row[0]) for row in rows]
+    marks = ", ".join("?" for _ in tokens)
+    task_ids: set[int] = set()
+    attachments: list[str] = []
+    for task_id, raw in conn.execute(
+        f"SELECT id, attachments FROM tasks WHERE conversation_token IN ({marks})", tokens,
+    ):
+        task_ids.add(task_id)
+        attachments += _json_strings(raw)
+    for task_id, raw in conn.execute(
+        f"SELECT task_id, attachment_paths FROM messages WHERE room_token IN ({marks})", tokens,
+    ):
+        if task_id is not None:
+            task_ids.add(task_id)
+        if _config.workspace_path:
+            attachments += [
+                str(_config.workspace_path / path.lstrip("/")) for path in _json_strings(raw)
+            ]
+    return _RoomResidue(tuple(tokens), frozenset(task_ids), tuple(dict.fromkeys(attachments)))
 
 
-def _wipe_incognito_room(username: str, token: str, tasks: list) -> None:
+def _wipe_incognito_room(username: str, token: str, residue: _RoomResidue) -> None:
     """What deleting an incognito room removes beyond the rows and `Channels/<token>`:
     indexed chunks, held drafts, inbox rows, the sent-mail ledger's rows for its
-    tasks, session transcripts and the files uploaded in it.
+    tasks, session transcripts, its tasks' prompt files and the files uploaded in it.
 
     Best-effort after the commit, like the `CHANNEL.md` removal. A failure is
     logged by kind, and never with a path, which can carry an upload's name.
     """
     from istota import db
     from istota.memory.search import delete_namespace_chunks
-    from istota.session.session_log import resolve_session_log_dir
-    from istota.session.session_log_read import find_logs
-    from istota.workspace.listing import ListingError
-    from istota.workspace.writes import delete_entry
 
     try:
         with db.get_db(_config.db_path) as conn:
@@ -10023,27 +10063,116 @@ def _wipe_incognito_room(username: str, token: str, tasks: list) -> None:
             conn.execute("DELETE FROM sent_emails WHERE conversation_token = ?", (token,))
     except Exception as exc:
         logger.warning("incognito room delete: rows not removed: %s", type(exc).__name__)
+    _wipe_incognito_logs(username, residue)
+    _wipe_incognito_task_dirs(username, residue)
+    _wipe_incognito_uploads(username, residue)
+
+
+def _wipe_incognito_logs(username: str, residue: _RoomResidue) -> None:
+    """The room's transcripts, by the room each one names in its header. One
+    whose header says no room goes by its task id."""
+    from istota.session.session_log import resolve_session_log_dir
+    from istota.session.session_log_read import find_logs, parse_log_name, read_header
+
     log_root = resolve_session_log_dir(_config.db_path, _config.brain.native.session_log.dir)
-    roots = _chat_upload_roots(username)
-    for task in tasks:
-        for log in find_logs(log_root, username, task_id=task.id):
-            try:
-                log.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.warning("incognito room delete: log not removed: %s", type(exc).__name__)
-        for name in task.attachments or []:
-            path = Path(name)
-            root = next((r for r in roots if path.is_relative_to(r) and path != r), None)
-            if root is None or ".." in path.parts:
+    for log in find_logs(log_root, username):
+        room = (read_header(log) or {}).get("conversation_token")
+        if room:
+            ours = room in residue.tokens
+        else:
+            name = parse_log_name(log.name)
+            ours = name is not None and name["task_id"] in residue.task_ids
+        if not ours:
+            continue
+        try:
+            log.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("incognito room delete: log not removed: %s", type(exc).__name__)
+
+
+def _wipe_incognito_task_dirs(username: str, residue: _RoomResidue) -> None:
+    """The daemon's own directories of the room's tasks: the prompt, copies of
+    the attachments, and the CLI's session. No task can write above them.
+
+    Then the copies `executor._audio_in_reach` made of its voice notes, in the
+    user's temp dir, which a task can write, so by descriptor."""
+    from istota.executor import get_task_control_dir, get_task_harness_dir
+    from istota.sandbox.confined import open_dir
+
+    for task_id in residue.task_ids:
+        for resolve in (get_task_control_dir, get_task_harness_dir):
+            path = resolve(_config, username, task_id)
+            if path is None:
                 continue
-            # Walked from above the task-writable tree, as admission does, so a
-            # link swapped in there cannot aim this at another file.
-            anchor = _config.temp_dir if root == roots[-1] else _config.workspace_path
-            parts = path.relative_to(anchor).parts
             try:
-                delete_entry(anchor, list(parts[:-1]), parts[-1])
-            except (OSError, ValueError, ListingError) as exc:
-                logger.warning("incognito room delete: upload not removed: %s", type(exc).__name__)
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("incognito room delete: task files not removed: %s", type(exc).__name__)
+    copies = tuple(f"-{Path(name).name}" for name in residue.attachments)
+    dir_fd = open_dir(_config.temp_dir, username, "transcribe") if copies else None
+    if dir_fd is None:
+        return
+    try:
+        for name in os.listdir(dir_fd):
+            if not name.endswith(copies):
+                continue
+            try:
+                os.unlink(name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("incognito room delete: audio copy not removed: %s", type(exc).__name__)
+    except OSError as exc:
+        logger.warning("incognito room delete: audio copies not read: %s", type(exc).__name__)
+    finally:
+        os.close(dir_fd)
+
+
+def _wipe_incognito_uploads(username: str, residue: _RoomResidue) -> None:
+    """The files the room's turns carried from the user's upload folders, which
+    hold every room's. The ones in the room's own folder go with it.
+
+    A file another room's message, a task or a held mail names is kept. Asked
+    by its name, which carries a random suffix, after the room's rows are gone;
+    a question that cannot be answered keeps every file.
+    """
+    from istota import db
+    from istota.workspace.listing import ListingError
+    from istota.workspace.writes import delete_entry
+
+    roots = _chat_upload_roots(username)
+    found: list[tuple[Path, tuple[str, ...]]] = []
+    for name in residue.attachments:
+        path = Path(name)
+        root = next((r for r in roots if path.is_relative_to(r) and path != r), None)
+        if root is None or ".." in path.parts:
+            continue
+        # Walked from above the task-writable tree, as admission does, so a
+        # link swapped in there cannot aim this at another file.
+        anchor = _config.temp_dir if root == roots[-1] else _config.workspace_path
+        found.append((anchor, path.relative_to(anchor).parts))
+    if not found:
+        return
+    try:
+        with db.get_db(_config.db_path) as conn:
+            in_use = "\n".join(row[0] for row in conn.execute(
+                "SELECT attachment_paths FROM messages WHERE attachment_paths LIKE '%web-chat%' "
+                "UNION ALL SELECT attachments FROM tasks WHERE attachments LIKE '%web-chat%' "
+                "UNION ALL SELECT attachments FROM outbound_drafts WHERE attachments LIKE '%web-chat%'"
+            ))
+    except sqlite3.Error as exc:
+        logger.warning("incognito room delete: uploads not removed: %s", type(exc).__name__)
+        return
+    for anchor, parts in found:
+        # As JSON spells it, since that is what the columns hold.
+        if json.dumps(parts[-1])[1:-1] in in_use:
+            continue
+        try:
+            delete_entry(anchor, list(parts[:-1]), parts[-1])
+        except (OSError, ValueError, ListingError) as exc:
+            logger.warning("incognito room delete: upload not removed: %s", type(exc).__name__)
 
 
 def _chat_member_room(conn, username: str, room_id: int):
@@ -12316,8 +12445,30 @@ def _chat_upload_roots(username: str) -> list[Path]:
     ]
 
 
-def _validate_chat_attachments(username: str, paths: list) -> list[str] | None:
+def _incognito_upload_root(conn, token: str) -> Path | None:
+    """Where an incognito room keeps its own uploads, None for any other room."""
+    from istota.transport.web.room_uploads import incognito_folder
+
+    if not _config.workspace_path:
+        return None
+    folder = incognito_folder(conn, token)
+    return _config.workspace_path.joinpath(*folder) if folder is not None else None
+
+
+def _chat_room_upload_root(token: str) -> Path | None:
+    from istota import db
+
+    with db.get_db(_config.db_path) as conn:
+        return _incognito_upload_root(conn, token)
+
+
+def _validate_chat_attachments(
+    username: str, paths: list, room_root: Path | None = None,
+) -> list[str] | None:
     """Accept files under the upload roots by spelling, refusing symlinks.
+
+    ``room_root`` is the folder the room being sent to keeps uploads in
+    (`_incognito_upload_root`), accepted for a send in that room alone.
 
     Anchor the descriptor walk above the task-writable upload directories, so
     a link cannot move both the allowed root and the attachment together.
@@ -12326,6 +12477,9 @@ def _validate_chat_attachments(username: str, paths: list) -> list[str] | None:
     if not paths:
         return []
     roots = _chat_upload_roots(username)
+    temp_root = roots[-1]
+    if room_root is not None:
+        roots = [room_root, *roots]
     out: list[str] = []
     for p in paths:
         if not isinstance(p, str) or not p or "\0" in p:
@@ -12336,7 +12490,7 @@ def _validate_chat_attachments(username: str, paths: list) -> list[str] | None:
         root = next((r for r in roots if path.is_relative_to(r)), None)
         if root is None or path == root:
             return None
-        anchor = _config.temp_dir if root == roots[-1] else _config.workspace_path
+        anchor = _config.temp_dir if root == temp_root else _config.workspace_path
         parts = path.relative_to(anchor).parts
         dir_fd = None
         try:
@@ -12462,7 +12616,7 @@ def _chat_create_web_task(
     answer: `relay_answer` is the exact text offered, and the task is created
     by `message_relays.accept_room_reply` in this same transaction.
 
-    In a shared room the uploads move into the room's shared folder
+    In a shared or incognito room the uploads move into the room's folder
     (`transport.web.room_uploads`) once every refusal above has passed and
     the send is not a replay, and back again if no turn was stored.
     ``attachments_out`` receives the paths a stored turn carries.
@@ -14951,7 +15105,11 @@ async def chat_send_message(
     if len(text) > _config.web.chat.max_prompt_chars:
         return JSONResponse({"error": "message too long"}, status_code=400)
 
-    attachments = _validate_chat_attachments(username, data.get("attachments") or [])
+    raw_attachments = data.get("attachments") or []
+    room_root = (
+        await asyncio.to_thread(_chat_room_upload_root, room.token) if raw_attachments else None
+    )
+    attachments = _validate_chat_attachments(username, raw_attachments, room_root)
     if attachments is None:
         return JSONResponse({"error": "invalid attachment path"}, status_code=400)
     # Display labels for the transcript's attachment chips. The stored filename
@@ -16569,12 +16727,16 @@ def _attachment_stem(filename: str, limit: int = 48) -> str:
     return filename_parts(filename, ascii_only=True, max_stem=limit)[0]
 
 
-def _save_chat_attachment(username: str, filename: str, data: bytes) -> str:
+def _save_chat_attachment(
+    username: str, filename: str, data: bytes, folder: Path | None = None,
+) -> str:
+    """Store one upload under today's date in ``folder``, a path below the
+    workspace, or where `_chat_attachment_dir` says. Returns its host path."""
     import uuid
     from datetime import date
     ext = filename_parts(filename)[1].lower()
     day = date.today().isoformat()
-    dest_dir = _chat_attachment_dir(username, day)
+    dest_dir = folder / day if folder is not None else _chat_attachment_dir(username, day)
     # Lead with the uploaded name so the inbox is browsable (a voice message
     # reads as `voice-20260726-131512-a3f91c02.weba`, not a bare UUID), and
     # keep a random suffix so two same-named uploads in one day can't collide.
@@ -16590,15 +16752,47 @@ def _save_chat_attachment(username: str, filename: str, data: bytes) -> str:
     return str(dest_dir / name)
 
 
+def _save_room_attachment(
+    username: str, room_id: int, filename: str, data: bytes,
+) -> str | None:
+    """Store an upload made in one room, or None when the user has no such room.
+
+    Only an incognito room keeps it apart (ISSUE-1375); every other upload
+    waits in the user's inbox until it is sent. The room is asked for again
+    after the write, since a delete in between has already cleared its folder.
+    """
+    from istota import db
+
+    with db.get_db(_config.db_path) as conn:
+        # One snapshot: a delete between the two reads would pass the room off
+        # as an ordinary one.
+        conn.execute("BEGIN")
+        handle = _own_handle(conn, username, room_id)
+        if handle is None:
+            return None
+        folder = _incognito_upload_root(conn, handle.token)
+    path = _save_chat_attachment(username, filename, data, folder)
+    if folder is not None:
+        with db.get_db(_config.db_path) as conn:
+            gone = db.get_room(conn, handle.token) is None
+        if gone:
+            _remove_channel_dir(handle.token)
+            return None
+    return path
+
+
 @api_router.post("/chat/attachments")
 async def chat_upload_attachment(
     file: UploadFile = File(...),
+    room: int | None = None,
     user: dict = Depends(_require_api_auth),
     _csrf: None = Depends(_verify_origin),
 ):
     """Upload one file for a chat message. Lands in the user's
-    ``inbox/web-chat/YYYY-MM-DD/`` and returns the path the next message
-    should reference."""
+    ``inbox/web-chat/YYYY-MM-DD/``, or in the room's own folder when ``room``
+    (the id of the room it is attached in) is incognito, and returns the path
+    the next message should reference. The web client sends ``room`` for an
+    incognito room only: the iOS shell's uploader refuses a URL with a query."""
     chat = _config.web.chat
     name = file.filename or "upload"
     # Checked on the extension the stored file will carry, so the allowlist and
@@ -16617,9 +16811,14 @@ async def chat_upload_attachment(
 
     username = user["username"]
     try:
-        path = await asyncio.to_thread(_save_chat_attachment, username, name, data)
+        if room is None:
+            path = await asyncio.to_thread(_save_chat_attachment, username, name, data)
+        else:
+            path = await asyncio.to_thread(_save_room_attachment, username, room, name, data)
     except (OSError, ListingError):
         return JSONResponse({"error": "attachment could not be saved"}, status_code=400)
+    if path is None:
+        return JSONResponse({"error": "room not found"}, status_code=404)
     # `workspace_path` is what `/chat/files` takes, so the composer can link the
     # chip it renders optimistically instead of waiting for the turn to come
     # back from history. None on a mountless deployment, where nothing is

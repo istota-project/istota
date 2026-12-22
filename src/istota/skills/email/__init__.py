@@ -144,6 +144,9 @@ class EmailEnvelope:
     # the same mailbox session as the fetch, so it costs no extra connection.
     # 0 means "not reported" (a caller that built the envelope by hand).
     uidvalidity: int = 0
+    # Carried for ownership resolution as well: a thread's first mail names its
+    # room by its own id alone.
+    message_id: str | None = None
 
 
 @dataclass
@@ -182,6 +185,9 @@ class Email:
     calendar_parts: tuple[bytes, ...] = ()
     # Gmail's own thread id; None for IMAP, which has none.
     thread_id: str | None = None
+    # Whether Gmail's own DMARC check passed for the From domain, where `email
+    # watch` asked it (`_gmail_sender_verified`); None everywhere else.
+    sender_verified: bool | None = None
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -473,6 +479,7 @@ def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         cc=tuple(msg.cc) if msg.cc else (),
         references=_decoded_header_str(msg, "references"),
         in_reply_to=_decoded_header_str(msg, "in-reply-to"),
+        message_id=_decoded_header_str(msg, "message-id"),
     )
 
 
@@ -586,6 +593,7 @@ def _bare_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         cc=field(lambda: tuple(msg.cc), ()),
         references=field(lambda: _decoded_header_str(msg, "references"), None),
         in_reply_to=field(lambda: _decoded_header_str(msg, "in-reply-to"), None),
+        message_id=field(lambda: _decoded_header_str(msg, "message-id"), None),
     )
 
 
@@ -2500,9 +2508,9 @@ def _scope_context() -> "tuple[object, str]":
 def _scope_conn(app_config):
     """Yield a framework-DB connection for thread-match ownership, or None.
 
-    Read-only in the sandbox. On any failure to open, yields None and logs —
-    callers that need a definitive ownership answer (shared/all scopes) treat
-    None as "cannot verify" and refuse rather than risk a leak.
+    On any failure to open, yields None and logs. Every caller refuses then, in
+    every scope: neither whose mail a message is nor whether its thread is
+    switched off can be told.
     """
     from ... import db
     cm = None
@@ -2526,37 +2534,55 @@ def _scope_conn(app_config):
 def _scope_filter(app_config, user_id, scope, conn, items):
     """Keep only items owned by ``user_id`` (mine) / nobody (shared) / both (all).
 
-    Mail owned by another user is dropped in every scope. ``items`` may be
-    EmailEnvelope or Email — both duck-type for ownership resolution.
+    Mail owned by another user is dropped in every scope, and so is mail on a
+    thread the bot is switched off in (#1377). ``items`` may be EmailEnvelope or
+    Email — both duck-type for ownership resolution.
     """
     from istota.mail.ownership import owner_in_scope, resolve_email_owner
+    from istota.transport.email.threads import in_switched_off_thread
     kept = []
     for item in items:
         owner = resolve_email_owner(app_config, conn, item)
-        if owner_in_scope(owner, scope, user_id):
+        if not owner_in_scope(owner, scope, user_id):
+            continue
+        if not in_switched_off_thread(conn, app_config, item):
             kept.append(item)
     return kept
 
 
-def _requires_verified_ownership(scope: str) -> bool:
-    """shared/all must positively verify ownership; a missing DB is fail-closed.
+def _threads_left_out(conn, user_id: str, scope: str) -> dict:
+    """What a listing did not cover because the bot is switched off there."""
+    from istota.transport.email.threads import switched_off_threads
+    # A thread room's mail is its host's, so `shared` never holds any.
+    tokens = switched_off_threads(conn, user_id) if scope != "shared" else []
+    if not tokens:
+        return {}
+    return {
+        "switched_off_rooms": tokens,
+        # Said of every such listing, never worked out from the dropped mail.
+        "incomplete": (
+            "the bot is switched off in these email threads, so their mail was "
+            "left out. It still counts towards --limit, so other mail may be "
+            "missing too: ask again with a higher --limit before saying there "
+            "is none"
+        ),
+    }
 
-    Without the thread arm we can't tell an emissary reply (owned by user A via
-    a sent-mail thread) from unowned mail, so returning it as "shared" would
-    leak A's reply to everyone. ``mine`` only ever under-includes without the
-    DB, which is safe.
-    """
-    return scope in ("shared", "all")
+
+def _room_switched_off_error(email_id) -> dict:
+    return error_envelope(
+        "the bot is switched off in that email thread, so its messages cannot "
+        "be read or searched until it is switched on again there",
+        reason="room_switched_off", id=email_id,
+    )
 
 
 def _ownership_unavailable_error():
-    return {
-        "status": "error",
-        "error": (
-            "cannot verify mail ownership (database unavailable); refusing to "
-            "return shared mail"
-        ),
-    }
+    return error_envelope(
+        "cannot verify mail ownership or whether the bot is switched off in its "
+        "thread (database unavailable), so nothing was read",
+        reason="room_state_unavailable",
+    )
 
 
 def _mine_thread_terms(conn, user_id):
@@ -2656,11 +2682,17 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     return terms[0] if len(terms) == 1 else OR(*terms)
 
 
-def _listing(account: Account, folder: str, scope: str | None, envelopes) -> dict:
-    """The envelope `list`, `search` and `from-senders` answer with."""
+def _listing(
+    account: Account, folder: str, scope: str | None, envelopes, left_out: dict | None = None,
+) -> dict:
+    """The envelope `list`, `search` and `from-senders` answer with.
+
+    ``left_out`` is `_threads_left_out`'s answer, for the bot mailbox.
+    """
     result = {"status": "ok", "account": account.slug, "folder": folder}
     if account.is_bot:
         result["scope"] = scope
+    result.update(left_out or {})
     result.update({
         "count": len(envelopes),
         "untrusted": True,
@@ -2790,6 +2822,63 @@ def _gmail_email(message: dict) -> Email:
         display_names=display_names,
         thread_id=thread_id if isinstance(thread_id, str) else None,
     )
+
+
+# The host Gmail names itself as, in the `Received` it writes when it accepts a
+# message and in its `Authentication-Results`, Workspace mailboxes included.
+_GMAIL_MX = "mx.google.com"
+
+
+def _gmail_stamped(message: dict) -> bool:
+    """Whether the topmost ``Authentication-Results`` is one Gmail wrote on receipt.
+
+    Its id alone does not say so: the sender can write that, and mail Gmail did
+    not take in over SMTP (fetched from another mailbox, imported) has no stamp of
+    Gmail's above it. On receipt Gmail puts its stamp straight under its own
+    ``Received: from ... by mx.google.com``, with only its internal ``by ...``
+    hops higher up. A copy of that whole block in mail that came another way sits
+    below the ``Received: from`` of the server that took it in.
+    """
+    from istota.transport.email.inbound import _split_methodspecs
+
+    received: list[list[str]] = []
+    for header in (message.get("payload") or {}).get("headers") or []:
+        if not isinstance(header, dict) or not isinstance(header.get("value"), str):
+            continue
+        name = str(header.get("name") or "").lower()
+        if name == "authentication-results":
+            break
+        if name == "received":
+            # Comments out: a server repeats what the sender called itself there.
+            received.append(_split_methodspecs(header["value"])[0][0].lower().split())
+    else:
+        return False
+    if not received:
+        return False
+    *internal, accepted = received
+    return (
+        len(accepted) > 3 and accepted[0] == "from"
+        and accepted[2:4] == ["by", _GMAIL_MX] and accepted.count("by") == 1
+        and all(hop[:1] == ["by"] for hop in internal)
+    )
+
+
+def _gmail_sender_verified(message: dict) -> bool:
+    """Whether Gmail itself recorded a DMARC pass for the domain in ``From``.
+
+    The bot mailbox's strict rule (`inbound.strict_sender_refusal`) on the one
+    address the message is from. It proves the domain, not the person, and a
+    domain with no DMARC policy never passes.
+    """
+    from istota.transport.email.inbound import strict_sender_refusal
+
+    headers = _gmail_headers(message)
+    senders = getaddresses(headers.get("from", []))
+    if len(senders) != 1 or not _gmail_stamped(message):
+        return False
+    return strict_sender_refusal(
+        tuple(headers.get("authentication-results", [])), _GMAIL_MX, senders[0][1],
+    ) is None
 
 
 def _gmail_envelope(message: dict) -> EmailEnvelope:
@@ -2974,7 +3063,7 @@ def cmd_list(args):
     # of the `mine` prefilter is built from the user's own sent message ids, so
     # the criteria need it too, not just the ownership filter downstream.
     with _scope_conn(app_config) as conn:
-        if conn is None and _requires_verified_ownership(scope):
+        if conn is None:
             return _ownership_unavailable_error()
 
         # For --scope mine, push the ownership down to the server so the fetch
@@ -2992,27 +3081,34 @@ def cmd_list(args):
             folder=folder, limit=args.limit, config=email_config, criteria=criteria,
         )
         envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
+        left_out = _threads_left_out(conn, user_id, scope)
 
-    return _listing(account, folder, scope, envelopes)
+    return _listing(account, folder, scope, envelopes, left_out)
 
 
-def _read_scoped(app_config, user_id, scope, email_config, email_id, folder=_DEFAULT_FOLDER):
-    """Fetch one email and enforce scope. Returns (email, error_dict_or_None)."""
+def _read_scoped(app_config, user_id, scope, email_config, email_id, folder=_DEFAULT_FOLDER,
+                 *, shows_text: bool = True):
+    """Fetch one email and enforce scope. Returns (email, error_dict_or_None).
+
+    ``shows_text`` False is for ``mark`` and ``delete``, which return nothing of
+    the message and so still work on a thread the bot is switched off in.
+    """
     try:
         email = read_email(email_id, folder=folder, config=email_config)
     except RuntimeError:
         return None, {"status": "not_found", "id": email_id}
 
     with _scope_conn(app_config) as conn:
-        # shared/all need a positive ownership verdict (the thread arm needs the
-        # DB); mine only ever under-includes without it, so it's safe to proceed.
-        if conn is None and _requires_verified_ownership(scope):
+        if conn is None:
             return None, _ownership_unavailable_error()
         from istota.mail.ownership import owner_in_scope, resolve_email_owner
+        from istota.transport.email.threads import in_switched_off_thread
         owner = resolve_email_owner(app_config, conn, email)
         if not owner_in_scope(owner, scope, user_id):
             # Never reveal that another user's mail exists.
             return None, {"status": "not_found", "id": email_id}
+        if shows_text and in_switched_off_thread(conn, app_config, email):
+            return None, _room_switched_off_error(email_id)
     return email, None
 
 
@@ -3106,13 +3202,15 @@ def cmd_search(args):
     envelopes = search_emails(
         args.query, folder=folder, limit=args.limit, config=account.config,
     )
+    left_out = None
     if account.is_bot:
         app_config, user_id = _scope_context()
         with _scope_conn(app_config) as conn:
-            if conn is None and _requires_verified_ownership(scope):
+            if conn is None:
                 return _ownership_unavailable_error()
             envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
-    return _listing(account, folder, scope, envelopes)
+            left_out = _threads_left_out(conn, user_id, scope)
+    return _listing(account, folder, scope, envelopes, left_out)
 
 
 def _thread_members(root: Email, candidates: list[Email]) -> list[Email]:
@@ -3163,7 +3261,8 @@ def cmd_thread(args):
     if _is_gmail_account(account):
         posture, trigger = _posture_trigger()
         if posture:
-            return _thread_envelope(account, folder, _posture_thread(account, trigger))
+            members, left_out = _posture_thread(account, trigger)
+            return _thread_envelope(account, folder, members, left_out)
         members, err = _gmail_thread(account, args.id)
         if err is not None:
             return err
@@ -3178,21 +3277,17 @@ def cmd_thread(args):
     members = _thread_members(root, candidates)
 
     if account.is_bot:
-        # Defensive: never surface a thread member owned by another user.
+        # Never surface a member owned by another user or on a switched-off thread.
         app_config, user_id = _scope_context()
         with _scope_conn(app_config) as conn:
             if conn is None:
                 return _ownership_unavailable_error()
-            from istota.mail.ownership import owner_in_scope, resolve_email_owner
-            members = [
-                m for m in members
-                if owner_in_scope(resolve_email_owner(app_config, conn, m), scope, user_id)
-            ]
+            members = _scope_filter(app_config, user_id, scope, conn, members)
 
     return _thread_envelope(account, folder, members)
 
 
-def _posture_thread(account: Account, trigger: dict) -> list[Email]:
+def _posture_thread(account: Account, trigger: dict) -> tuple[list[Email], dict]:
     """The trigger's Gmail thread as a job answering it may see (#1325 decision 7).
 
     Gmail threads a stranger's mail into an existing thread when it carries one of
@@ -3204,6 +3299,13 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
     it alone showed a spoofed participant's earlier mail; before the job has
     replied the turn sees only the trigger. Gmail's ``internalDate`` is its own
     receive time, where the ``Date`` header is the sender's.
+
+    Those later messages also need `_gmail_sender_verified`, and so does the
+    trigger they are matched to (#1378): otherwise anyone could speak there as the
+    sender, or be answered with the sender's mail in view. The job's own replies are
+    kept either way, so it is not without its context where the domain has no DMARC
+    policy. The second value is fields for the envelope: whether the trigger was
+    verified, and how many messages were left out for this.
     """
     from ...mail import gmail_api
 
@@ -3217,9 +3319,11 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
     thread = gmail_api.get_thread(account.gmail_token, thread_id, format="full")
     messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
     sender = None
+    trigger_verified = False
     for message in messages:
         if message.get("id") == message_id:
             sender = _gmail_email(message).sender.lower()
+            trigger_verified = _gmail_sender_verified(message)
     if sender is None or sender == "unknown":
         sender = None
     job_sends = _posture_job_sends(thread_id)
@@ -3228,6 +3332,7 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
     ]
     known_send_times = [t for t in send_times if t is not None]
     first_send = min(known_send_times) if known_send_times else None
+    unverified = 0
     kept = []
     for message in messages:
         email = _gmail_email(message)
@@ -3239,9 +3344,34 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
             and not labels & {"SENT", "DRAFT"}
             and received is not None and received > first_send
         )
-        if email.id == message_id or email.id in job_sends or later_from_the_sender:
+        if email.id == message_id or email.id in job_sends:
             kept.append(email)
-    return kept
+        elif later_from_the_sender:
+            if trigger_verified and _gmail_sender_verified(message):
+                kept.append(email)
+            else:
+                unverified += 1
+    return kept, _unverified_left_out(unverified, trigger_verified)
+
+
+def _unverified_left_out(count: int, trigger_verified: bool) -> dict:
+    """Whether Gmail verified the trigger's sender, and what was left out for want of it."""
+    verified = {"sender_verified": trigger_verified}
+    if not count:
+        return verified
+    if trigger_verified:
+        why = (
+            "later messages under the sender's address were left out: Gmail's own "
+            "check (DMARC) did not confirm that they came from that address's domain. "
+            "They may be forged, or the domain may publish no DMARC policy"
+        )
+    else:
+        why = (
+            "later messages under the sender's address were left out: Gmail's own "
+            "check (DMARC) did not confirm that the message you are answering came "
+            "from that address's domain, so whoever wrote it may be somebody else"
+        )
+    return {**verified, "left_out": count, "incomplete": why}
 
 
 def _gmail_received_at(message: dict) -> int | None:
@@ -3273,11 +3403,14 @@ def _posture_job_sends(thread_id: str) -> set[str]:
         return set()
 
 
-def _thread_envelope(account: Account, folder: str, members: list[Email]) -> dict:
+def _thread_envelope(
+    account: Account, folder: str, members: list[Email], left_out: dict | None = None,
+) -> dict:
     return {
         "status": "ok",
         "account": account.slug,
         "folder": folder,
+        **(left_out or {}),
         "count": len(members),
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,
@@ -3384,14 +3517,16 @@ def cmd_from_senders(args):
     envelopes = list_emails(
         folder=folder, limit=limit, config=account.config, criteria=criteria,
     )
+    left_out = None
     if account.is_bot:
         app_config, user_id = _scope_context()
         with _scope_conn(app_config) as conn:
-            if conn is None and _requires_verified_ownership(scope):
+            if conn is None:
                 return _ownership_unavailable_error()
             envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
+            left_out = _threads_left_out(conn, user_id, scope)
 
-    return _listing(account, folder, scope, envelopes)
+    return _listing(account, folder, scope, envelopes, left_out)
 
 
 def cmd_newsletters(args):
@@ -4298,7 +4433,7 @@ def cmd_mark(args):
         app_config, user_id = _scope_context()
         # Only act on mail you can read (yours or shared) — never another user's.
         _, err = _read_scoped(app_config, user_id, "all", account.config, args.id,
-                              folder=folder)
+                              folder=folder, shows_text=False)
         if err is not None:
             return err
         mark_email(args.id, args.action, folder=folder, config=account.config)
@@ -4320,7 +4455,7 @@ def cmd_delete(args):
         return _confirmation_required("delete", args.id, "deleting it")
     app_config, user_id = _scope_context()
     email_config = _config_from_env()
-    _, err = _read_scoped(app_config, user_id, "all", email_config, args.id)
+    _, err = _read_scoped(app_config, user_id, "all", email_config, args.id, shows_text=False)
     if err is not None:
         return err
     ok = delete_email(args.id, folder=_DEFAULT_FOLDER, config=email_config)
@@ -4445,7 +4580,9 @@ def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
                 if e.status == 404:
                     return None
                 raise
-            return _gmail_email(message)
+            email = _gmail_email(message)
+            email.sender_verified = _gmail_sender_verified(message)
+            return email
 
         return watch.gmail_next(
             account.gmail_token, cursor, client=client, label_id=label_id,
@@ -4552,9 +4689,11 @@ def _watch_message(email: Email, max_body_chars: int) -> dict:
     body = email.body_text
     if not body and email.body_html:
         body = plain_part(email.body_html, content_type="html")
+    verified = {} if email.sender_verified is None else {"sender_verified": email.sender_verified}
     return {
         "id": str(email.id),
         "from": email.sender,
+        **verified,
         "to": list(email.to),
         "cc": list(email.cc),
         "subject": email.subject,

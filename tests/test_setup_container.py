@@ -2248,6 +2248,13 @@ class TestAnInstallMovedIntoTheApp:
         assert loaded.briefings.newsletter_max_links_per_source == 7
         assert loaded.web.auth == ["local_code", "email"]
 
+    def test_it_does_not_make_the_config_a_plans(self, stack):
+        """The edit leaves the line saying who wrote the file (#1371)."""
+        first = self._config(stack).read_text().splitlines()[0]
+        assert "written once by `istota setup`" in first
+        assert self._run(stack) == 0
+        assert self._config(stack).read_text().splitlines()[0] == first
+
     def test_a_second_run_changes_nothing(self, stack):
         assert self._run(stack) == 0
         files = [self._config(stack), stack / "vm" / ".env", stack / "vm" / "host.env"]
@@ -2349,3 +2356,114 @@ class TestAnInstallMovedIntoTheApp:
         self._config(stack).unlink()
         with pytest.raises(setup_wizard.SetupError, match="config.toml"):
             self._run(stack)
+
+
+class TestMovingTheLocalPort:
+    """`istota setup --forwarded-port N`: the Mac's `set-port` (#1363). The
+    port moves in config.toml, `.env` and host.env, and nothing else does."""
+
+    ANSWERS = dict(user_id="alice", hostname="localhost:8181", ingress="local", host_folder=True,
+                   brain_kind="native", native_base_url="https://llm.example.test/v1",
+                   native_model="model-x", native_api_key="native-key")
+
+    @pytest.fixture
+    def stack(self, tmp_path, monkeypatch, _no_credentials_in_env):
+        monkeypatch.delenv("ISTOTA_SETUP_SHAPE", raising=False)
+        self._write(tmp_path)
+        return tmp_path
+
+    def _write(self, root: Path, **answers) -> None:
+        setup_wizard.write_container_setup(
+            ContainerAnswers(**{**self.ANSWERS, **answers}), data_dir=root / "data", vm_dir=root / "vm",
+            out=lambda *_: None,
+        )
+        env = root / "vm" / ".env"
+        env.write_text(env.read_text() + "BROWSER_MEM_LIMIT=2g\n")
+        host = root / "vm" / "host.env"
+        host.write_text(host.read_text() + "HOST_LOOPBACK_ALLOW=11434\nLOCAL_FORWARD_PORT=8181\n")
+
+    @staticmethod
+    def _files(root: Path) -> list[Path]:
+        return [root / "data" / "config" / "config.toml", root / "vm" / ".env", root / "vm" / "host.env"]
+
+    @staticmethod
+    def _run(root: Path, port: int = 8282, **extra) -> int:
+        args = SimpleNamespace(shape="container", vm_dir=str(root / "vm"), data_dir=str(root / "data"),
+                               forwarded_port=port, **extra)
+        return setup_wizard.run_setup(args, out=lambda *_: None)
+
+    def test_only_the_port_moves(self, stack):
+        config, env, host = self._files(stack)
+        config.write_text(
+            config.read_text().replace('hostname = "localhost:8181"',
+                                       'hostname = "localhost:8181"\nother = "kept"')
+            + "\n[briefings]\nnewsletter_max_links_per_source = 7\n"
+        )
+        document = tomllib.loads(config.read_text())
+        old_env, old_host = _env(env.read_text()), _env(host.read_text())
+        others = {path: path.read_bytes() for path in stack.rglob("*")
+                  if path.is_file() and path not in self._files(stack)}
+
+        assert self._run(stack) == 0
+
+        document["site"]["hostname"] = "localhost:8282"
+        assert tomllib.loads(config.read_text()) == document
+        assert config.read_text().startswith("# Istota configuration, written once by `istota setup`")
+        fresh = setup_wizard.stack_env_values(ContainerAnswers(**{**self.ANSWERS, "hostname": "localhost:8282"}))
+        assert _env(env.read_text()) == {**old_env, "DOMAIN": fresh["DOMAIN"],
+                                         "NGINX_PUBLISH": fresh["NGINX_PUBLISH"]}
+        assert fresh["NGINX_PUBLISH"] == "127.0.0.1:8282:80"
+        assert _env(host.read_text()) == {**old_host, "DOMAIN": fresh["DOMAIN"], "LOCAL_FORWARD_PORT": "8282"}
+        assert {path: path.read_bytes() for path in others} == others
+        backup = list(config.parent.glob("config.toml.bak.*"))
+        assert len(backup) == 1 and 'hostname = "localhost:8181"' in backup[0].read_text()
+
+    def test_a_value_the_loader_only_warns_about_does_not_stop_it(self, stack):
+        """The daemon runs on such a config, so moving its port must work."""
+        config = self._files(stack)[0]
+        config.write_text(config.read_text().replace("[scheduler]", '[scheduler]\npoll_interval = "often"', 1))
+        assert 'poll_interval = "often"' in config.read_text()
+        assert self._run(stack) == 0
+        document = tomllib.loads(config.read_text())
+        assert document["site"]["hostname"] == "localhost:8282"
+        assert document["scheduler"]["poll_interval"] == "often"
+
+    @pytest.mark.parametrize(("uri", "moved"), [
+        ("http://localhost:8181/istota/callback", "http://localhost:8282/istota/callback"),
+        ("https://bot.example.test/istota/callback", "https://bot.example.test/istota/callback"),
+    ])
+    def test_the_nextcloud_redirect_setup_wrote_moves_and_another_stays(self, stack, uri, moved):
+        config = self._files(stack)[0]
+        document = tomllib.loads(config.read_text())
+        document["web"]["oauth2_redirect_uri"] = uri
+        header = apply.setup_config_header(inline_credentials=False)
+        config.write_text(apply.render_config(document, header=header))
+        assert self._run(stack) == 0
+        text = config.read_text()
+        assert tomllib.loads(text)["web"]["oauth2_redirect_uri"] == moved
+        assert text.split("\n", 1)[0] == header.split("\n", 1)[0]
+
+    def test_a_second_run_changes_nothing(self, stack):
+        assert self._run(stack) == 0
+        before = {path: path.read_bytes() for path in stack.rglob("*") if path.is_file()}
+        assert self._run(stack) == 0
+        assert {path: path.read_bytes() for path in stack.rglob("*") if path.is_file()} == before
+
+    @pytest.mark.parametrize("case", ["other ingress", "no config", "broken config", "force", "port 0"])
+    def test_a_refusal_changes_nothing(self, stack, case):
+        config, _env_path, host = self._files(stack)
+        extra, port = {}, 8282
+        if case == "other ingress":
+            host.write_text(host.read_text().replace("INGRESS=local", "INGRESS=proxied"))
+        elif case == "no config":
+            config.unlink()
+        elif case == "broken config":
+            config.write_text("not toml [")
+        elif case == "force":
+            extra = {"force": True}
+        else:
+            port = 0
+        before = {path: path.read_bytes() for path in stack.rglob("*") if path.is_file()}
+        with pytest.raises(setup_wizard.SetupError):
+            self._run(stack, port, **extra)
+        assert {path: path.read_bytes() for path in stack.rglob("*") if path.is_file()} == before

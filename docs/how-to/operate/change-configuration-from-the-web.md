@@ -25,6 +25,8 @@ You can cancel a change only while the page says "Waiting for the host…".
 
 A comment that you wrote in `config.toml` by hand is lost with the first change made here. The page warns when there are any. The machine keeps the text from before each change to `config.toml`, comments included, as `config/config.toml.bak.<time>`. A change of only credentials or admins makes no such file.
 
+The first line of `config.toml` says what wrote it last. Up to version 0.58.0, a change made here left a line saying that a plan is the source of truth, even where there is none. The next change to a setting here corrects it.
+
 ## Edit a table, or the whole file
 
 A table such as `[models.aliases]` is edited as TOML that holds that one key. To go back to what Istota ships, choose Reset. An empty list is something else: `shared_blocks = []` means no shared blocks.

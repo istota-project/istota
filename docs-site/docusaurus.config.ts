@@ -69,7 +69,7 @@ const config: Config = {
           sidebarPath: './sidebars.ts',
           // The function form, not a string: with `path: '../docs'` the string
           // form is joined with that literal and every link comes out as
-          // `.../edit/main/../docs/features/talk.md`. `docPath` is already
+          // `.../edit/main/../docs/reference/messaging/talk.md`. `docPath` is already
           // relative to the docs directory.
           editUrl: ({docPath}) =>
             `https://github.com/istota-project/istota/edit/main/docs/${docPath}`,
@@ -89,7 +89,6 @@ const config: Config = {
         {type: 'doc', docId: 'how-to/install/install-on-a-server', label: 'Install', position: 'left'},
         {type: 'doc', docId: 'architecture/overview', label: 'Architecture', position: 'left'},
         {type: 'doc', docId: 'features/skills', label: 'Features', position: 'left'},
-        {to: '/messaging', label: 'Messaging', position: 'left'},
         {type: 'doc', docId: 'reference/configuration/index', label: 'Configuration', position: 'left'},
         {type: 'doc', docId: 'reference/cli/istota', label: 'Reference', position: 'left'},
         {

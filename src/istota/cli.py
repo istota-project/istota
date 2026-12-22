@@ -1874,6 +1874,8 @@ def cmd_auth(args):
 
         user_id = args.user_id
         identity = web_auth.get_identity(db_path, user_id)
+        # The admin page's rule; --force leaves it out.
+        admins = None if getattr(args, "force", False) else set(config.admin_users)
         state = "updated"
         if action == "add":
             email = web_auth.normalize_email(args.email)
@@ -1924,7 +1926,11 @@ def cmd_auth(args):
             if wants_link:
                 _auth_issue_link(config, identity, "enrol", args.print_link)
         elif action == "remove":
-            state = "updated" if web_auth.delete_identity(db_path, user_id) else "unchanged"
+            # The guard refuses a user with no identity, where this is "unchanged".
+            guarded = admins if identity is not None else None
+            state = "updated" if web_auth.delete_identity(
+                db_path, user_id, protected_admins=guarded,
+            ) else "unchanged"
         else:
             if identity is None:
                 raise ValueError("No email identity for this user; use `istota auth add` first")
@@ -1945,10 +1951,13 @@ def cmd_auth(args):
                     print(f"warning: {minted.pending} pending sign-ins for this address; the code is for the newest. "
                           "Confirm the request time with the user before reading it out.", file=sys.stderr)
             elif action in ("disable", "enable"):
-                web_auth.set_disabled(db_path, user_id, action == "disable")
+                web_auth.set_disabled(db_path, user_id, action == "disable", protected_admins=admins)
             elif action == "logout-all":
                 web_auth.bump_epoch(db_path, user_id)
         print(f"state={state}")
+    except web_auth.LastAdminError as exc:
+        print(f"Error: {exc}. Use --force to do it anyway.", file=sys.stderr)
+        sys.exit(1)
     except (ValueError, EOFError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -2880,8 +2889,9 @@ def _whatsapp_attach_refusal(config) -> str | None:
             f"The pairing code would be published to {relay}, which the task "
             f"sandbox binds ({bound}) — a model task could read it and link "
             "itself as a device. Point [whatsapp.baileys] pairing_relay_path "
-            "outside it, or stop the scheduler and pair from this terminal, "
-            "which writes no relay file at all."
+            "outside it and restart istota. Only on an install without "
+            "containers can you stop the daemon and any sidecar unit instead "
+            "and pair from this terminal, which writes no relay file at all."
         )
     return None
 
@@ -3483,8 +3493,7 @@ def cmd_whatsapp_pair(args):
     stopped the socket is gone and the probe is silent — while a sidecar run as
     its own systemd unit or compose service is still running and still holding
     the session directory. Own-sidecar mode therefore names the sidecar as well
-    as the daemon before it spawns anything, as do the two doctor/alert
-    remedies. A real guard is an advisory lock inside the session directory
+    as the daemon before it spawns anything. A real guard is an advisory lock inside the session directory
     taken by whichever process opens it, which needs a lock on the Node side
     and belongs with the unit that runs it.
 
@@ -4397,7 +4406,7 @@ def cmd_workspace_localize_config(args) -> int:
     try:
         if args.check:
             text = wl.read_config_text(Path(target))
-            if wl.localized_config_text(text, args.workspace) is None:
+            if wl.localized_config_text(text, args.workspace, wl.config_owner(Path(target))) is None:
                 print(f"{target}: already a local workspace")
             else:
                 print(f"{target}: can be moved to {args.workspace}")
@@ -5911,6 +5920,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Make an existing local install the Mac app's: login codes, host.env's "
         "ISTOTA_DESKTOP_APP and the local cookie setting (container; needs --vm-dir)",
     )
+    # The Mac's VM_PROBE looks for this option's name in the deployed cli.py.
+    setup_parser.add_argument(
+        "--forwarded-port", type=int, metavar="N",
+        help="Move an existing local install to localhost:N, every other setting kept "
+        "(the Mac's `istota-stack set-port`; container; needs --vm-dir)",
+    )
 
     # serve (combined local launcher: scheduler + web in one process)
     serve_parser = subparsers.add_parser(
@@ -6150,6 +6165,10 @@ def build_parser() -> argparse.ArgumentParser:
     for verb in ("disable", "enable", "logout-all", "remove"):
         auth_mutation = auth_subparsers.add_parser(verb, allow_abbrev=False)
         auth_mutation.add_argument("user_id")
+        if verb in ("disable", "remove"):
+            auth_mutation.add_argument(
+                "--force", action="store_true", help="Also for the last admin who can sign in",
+            )
 
     web_parser = subparsers.add_parser("web", help="The web UI", allow_abbrev=False)
     web_subparsers = web_parser.add_subparsers(dest="web_action", required=True)

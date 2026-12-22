@@ -31,6 +31,7 @@ const db = vi.hoisted(() => ({
   writeTranscript: vi.fn(),
   appendTranscriptRows: vi.fn(),
   deleteTranscript: vi.fn(),
+  keepTranscripts: vi.fn(),
   removeCachedMessages: vi.fn(),
   readRooms: vi.fn(),
   writeRooms: vi.fn(),
@@ -244,6 +245,8 @@ describe('chat store — attachments in the outbox', () => {
     await s.init();
     await vi.waitFor(() => expect(api.sendChatMessage).toHaveBeenCalled());
 
+    // This room is an ordinary one, so neither upload names it.
+    expect(api.uploadChatAttachment.mock.calls.map((c: any[]) => c[1])).toEqual([null, null]);
     // In order, and the second upload starts with the first already resolved.
     expect(api.uploadChatAttachment.mock.calls.map((c: any[]) => c[0].name)).toEqual([
       'one.m4a',
