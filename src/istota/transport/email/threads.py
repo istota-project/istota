@@ -31,9 +31,9 @@ a task on a thread hash, mirrored into a room only by the existing routing.
   no message threads into (`thread_binding`).
 - **Participants** are the union of From/To/Cc over the thread, bot addresses
   removed. Nobody leaves by being dropped from a Cc: the union is who has read
-  the thread. The first message's people are the epoch baseline; anyone new on
-  a later message always splits (D3), since email has no history
-  acknowledgment.
+  the thread. The first message's people are the epoch baseline;
+  anyone new on a later message is recorded as a join, which hides nothing
+  (#1395).
 - **Membership** is the host alone, for good (ISSUE-606). The thread is the
   host's correspondence: another istota user on it is a correspondent like
   anyone else, and the web refuses to add them as a member. Every admitted
