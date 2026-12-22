@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from istota import db, user_profiles
+from istota.apply import IMPORTED_CONFIG_HEADER
 from istota.config import load_config
 from istota.maintenance import standalone_import as si
 from istota.setup_wizard import SECRET_NAMES
@@ -300,6 +301,7 @@ class TestAnImport:
 
     def test_the_config_is_the_stacks_with_the_users_choices(self, imported, monkeypatch):
         target, _ = imported
+        assert target.config.read_text().startswith(IMPORTED_CONFIG_HEADER)
         doc = tomllib.loads(target.config.read_text())
         assert doc["db_path"] == "/data/db/istota.db"
         assert doc["temp_dir"] == "/data/tmp"

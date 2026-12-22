@@ -679,7 +679,9 @@ def _run(args, *, env_text: str, out, err, scratch: contextlib.ExitStack) -> int
         )
         settle_master_key(source, target, plan)
         try:
-            section = apply_module.plan_config(rewrite.document, target.config_path)
+            section = apply_module.plan_config(
+                rewrite.document, target.config_path, header=apply_module.IMPORTED_CONFIG_HEADER,
+            )
         except apply_module.PlanError as exc:
             raise Refusal(f"the rewritten config does not validate: {exc}") from None
         if args.dry_run:

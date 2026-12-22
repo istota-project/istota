@@ -375,6 +375,64 @@ class TestLocalizeConfig:
         assert path.read_text() == text
         assert not (tmp_path / "config.toml.pre-localize").exists()
 
+    def _changed_from_the_web(self, tmp_path, *, header, diff="-a\n+b", status="applied"):
+        """A config as one change on Admin > Configuration left it."""
+        db_path = tmp_path / "istota.db"
+        body = f'db_path = "{db_path}"\n' + WIZARD_CONFIG.split("\n\n", 1)[1]
+        path = tmp_path / "config.toml"
+        path.write_text(header + body.replace('username = "istota"', 'username = "istota"\napp_password = "pw"'))
+        conn = _init_db(db_path)
+        conn.execute(
+            "INSERT INTO config_change_requests (status, admin_id, base_digest, document_toml, "
+            "changed_sections_json, secret_names_json, diff_text, created_at) "
+            "VALUES (?, 'alice', 'd', ?, '[]', '[]', ?, '2026-12-01T00:00:00Z')",
+            (status, body.replace('username = "istota"', 'username = "istota"\napp_password = "<unchanged>"'), diff),
+        )
+        conn.commit()
+        conn.close()
+        return path
+
+    @staticmethod
+    def _marker(path, managed, source):
+        apply.write_managed(path.parent, {"config": (managed, source)})
+
+    def test_a_web_changes_own_header_moves(self, tmp_path):
+        path = self._changed_from_the_web(tmp_path, header=apply.WEB_CONFIG_HEADER)
+        self._marker(path, False, "web")
+        assert wl.localize_config(path, "/data/workspace") is True
+        assert path.read_text().startswith(apply.WEB_CONFIG_HEADER)
+
+    @pytest.mark.parametrize("status", ["applied", "failed"])
+    def test_a_web_change_from_before_1371_moves_and_loses_the_plans_header(self, tmp_path, status):
+        path = self._changed_from_the_web(tmp_path, header=apply.CONFIG_HEADER, status=status)
+        self._marker(path, False, "web")
+        assert wl.localize_config(path, "/data/workspace") is True
+        text = path.read_text()
+        assert text.startswith(apply.WEB_CONFIG_HEADER) and wl.APPLY_HEADER_MARK not in text
+        assert tomllib.loads(text)["nextcloud"]["app_password"] == "pw"
+
+    def test_a_plan_that_wrote_after_the_web_change_still_owns_the_file(self, tmp_path):
+        """A snapshot plan leaves the marker saying `web`."""
+        path = self._changed_from_the_web(tmp_path, header=apply.CONFIG_HEADER)
+        self._marker(path, False, "web")
+        path.write_text(path.read_text().replace('bot_name = "Istota"', 'bot_name = "Other"'))
+        with pytest.raises(wl.LocalizeRefused, match="delete the comment lines"):
+            wl.localize_config(path, "/data/workspace")
+
+    def test_a_web_change_of_only_a_credential_does_not_claim_a_plans_file(self, tmp_path):
+        path = self._changed_from_the_web(tmp_path, header=apply.CONFIG_HEADER, diff="")
+        self._marker(path, False, "web")
+        with pytest.raises(wl.LocalizeRefused, match="the plan owns it"):
+            wl.localize_config(path, "/data/workspace")
+
+    @pytest.mark.parametrize("managed,source", [(True, "plan"), (False, "ansible")])
+    def test_a_plan_that_changed_nothing_still_owns_the_file(self, tmp_path, managed, source):
+        """Such an apply leaves the header alone and writes only the marker."""
+        path = self._changed_from_the_web(tmp_path, header=apply.WEB_CONFIG_HEADER)
+        self._marker(path, managed, source)
+        with pytest.raises(wl.LocalizeRefused, match="the plan owns it"):
+            wl.localize_config(path, "/data/workspace")
+
     def test_a_config_without_nextcloud_is_refused(self, tmp_path):
         path = tmp_path / "config.toml"
         path.write_text('workspace_path = "/data/workspace"\n')

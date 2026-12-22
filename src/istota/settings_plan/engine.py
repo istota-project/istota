@@ -160,7 +160,8 @@ def _unit_path(unit):
 
 def _plan_config(plan, user, context, options):
     expected = _file_digest(context.config_path)
-    section = apply.plan_config(plan.config, context.config_path, backup=context.backup)
+    section = apply.plan_config(plan.config, context.config_path, backup=context.backup,
+                                header=apply.config_header(plan.meta.source))
     # Refuse a file edited during the read/compare itself too.
     if expected != _file_digest(context.config_path):
         raise ExecutionError("state_changed", ["config"])

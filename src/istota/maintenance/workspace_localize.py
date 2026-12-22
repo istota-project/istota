@@ -17,8 +17,8 @@ runs in order with the stack's writers stopped:
 - `localize_config` (`istota workspace localize-config`): the wizard's
   `config.toml` with `workspace_path` set to the local tree,
   `workspace_mount_path` (or its old name) removed and `auto_share_bot_dir` off, the previous
-  file kept as `config.toml.pre-localize`. A config `istota apply` wrote is
-  refused: the plan owns it and would undo the edit.
+  file kept as `config.toml.pre-localize`. A config a plan owns is refused:
+  the plan would undo the edit (`_check_owner`).
 - `write_notes` (`istota workspace moved-note`): `MOVED.md` in each user's bot
   folder on the old tree, the only write to it, refused while the config still
   names that tree as the workspace, so it runs once the config edit has landed.
@@ -48,11 +48,12 @@ import sqlite3
 import stat
 import tomllib
 from collections.abc import Iterable
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from istota.lib import toml_write
+from istota.lib import sqlite_util, toml_write
 from istota.lib.atomic_write import replace_at, write_bytes_atomic, write_text_atomic
 
 EXIT_OK = 0
@@ -64,7 +65,8 @@ TOP_LEVEL_DIRS = ("Users", "Channels", "Groups")
 TOP_LEVEL_FILES = ("PERSONA.md",)
 NOTE_NAME = "MOVED.md"
 PRE_LOCALIZE_SUFFIX = ".pre-localize"
-#: The first line `istota apply` writes into a config it owns (`apply.CONFIG_HEADER`).
+#: The first line `istota apply` writes into a config it owns
+#: (`apply.CONFIG_HEADER`). A change from the web carried it too, until #1371.
 APPLY_HEADER_MARK = "written by `istota apply` from a plan"
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -485,23 +487,74 @@ def write_report(report: Report, path: Path) -> None:
 # --- the config ---------------------------------------------------------------
 
 
-def localized_config_text(text: str, workspace: str) -> str | None:
+def _leading_comments(text: str) -> str:
+    comments = []
+    for line in text.splitlines():
+        if not line.startswith("#"):
+            break
+        comments.append(line)
+    return "\n".join(comments) + "\n\n" if comments else ""
+
+
+def _web_wrote(document: dict) -> bool:
+    """Whether the framework database records `document` as a web change."""
+    from istota.config_editor import requests
+
+    db_path = document.get("db_path")
+    if not isinstance(db_path, str) or not Path(db_path).is_file():
+        return False
+    try:
+        with closing(sqlite_util.connect_read_only(db_path)) as conn:
+            return requests.wrote_config(conn, document)
+    except (sqlite3.Error, tomllib.TOMLDecodeError):
+        return False
+
+
+def _check_owner(header: str, document: dict, workspace: str, owner: dict) -> str:
+    """The leading comments to keep, or `LocalizeRefused` for a plan's config.
+
+    `owner` is the `config` entry of `managed.json`. A plan that changed
+    nothing leaves the header alone, so the entry is asked first.
+    """
+    from istota import apply
+
+    source = owner.get("source")
+    move = (
+        f"Move by changing the plan: workspace_path = \"{workspace}\", no workspace_mount_path, "
+        "[nextcloud] auto_share_bot_dir = false, and STORAGE local"
+    )
+    if owner.get("managed") is True or source == "ansible":
+        raise LocalizeRefused(f"managed.json says a plan manages config.toml; the plan owns it. {move}")
+    if APPLY_HEADER_MARK not in header:
+        return header
+    if source in (None, apply.WEB_SOURCE) and _web_wrote(document):
+        return apply.WEB_CONFIG_HEADER
+    raise LocalizeRefused(
+        f"config.toml was written by `istota apply`; the plan owns it. {move}. If no plan is kept for "
+        "this install, delete the comment lines at the top of config.toml and run this again"
+    )
+
+
+def config_owner(config_path: Path) -> dict:
+    """The `config` entry of the `managed.json` beside `config_path`, or empty."""
+    from istota import apply
+
+    entry = apply.read_managed(config_path.parent).get("config")
+    return entry if isinstance(entry, dict) else {}
+
+
+def localized_config_text(text: str, workspace: str, owner: dict) -> str | None:
     """The config text with the workspace local, or None when it already is.
 
-    Raises `LocalizeRefused` for a config `istota apply` owns, and for one with
-    no Nextcloud to keep (a local install has nothing to move).
+    `owner` is `config_owner`'s answer. Raises `LocalizeRefused` for a config
+    a plan owns, and for one with no Nextcloud to keep (a local install has
+    nothing to move).
     """
-    head = text.splitlines()[:5]
-    if any(APPLY_HEADER_MARK in line for line in head):
-        raise LocalizeRefused(
-            "config.toml was written by `istota apply`; the plan owns it. Move by changing the plan: "
-            f"workspace_path = \"{workspace}\", no workspace_mount_path, "
-            "[nextcloud] auto_share_bot_dir = false, and STORAGE local"
-        )
     try:
         document = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise LocalizeRefused(f"config.toml does not parse: {exc}") from exc
+    header = _check_owner(_leading_comments(text), document, workspace, owner)
     nextcloud = document.get("nextcloud")
     if not isinstance(nextcloud, dict) or not nextcloud.get("url"):
         raise LocalizeRefused("config.toml has no [nextcloud] url: there is no mount to move from")
@@ -517,12 +570,6 @@ def localized_config_text(text: str, workspace: str) -> str | None:
         document.pop(key)
     document["workspace_path"] = workspace
     nextcloud["auto_share_bot_dir"] = False
-    comments = []
-    for line in text.splitlines():
-        if not line.startswith("#"):
-            break
-        comments.append(line)
-    header = "\n".join(comments) + "\n\n" if comments else ""
     return header + toml_write.dumps(document)
 
 
@@ -547,7 +594,7 @@ def localize_config(path: Path, workspace: str) -> bool:
     """
     raw, info = _read_config(path)
     text = raw.decode("utf-8")
-    new = localized_config_text(text, workspace)
+    new = localized_config_text(text, workspace, config_owner(path))
     if new is None:
         return False
     mode = stat.S_IMODE(info.st_mode)

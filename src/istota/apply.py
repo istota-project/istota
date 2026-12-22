@@ -71,6 +71,22 @@ CONFIG_HEADER = (
     "# apply that changes anything. Reference: config/config.example.toml.\n\n"
 )
 
+#: The header of a file the web config editor changed. No plan stands behind it.
+WEB_CONFIG_HEADER = (
+    "# Istota configuration, last written by a change on Admin > Configuration.\n"
+    "# Yours to edit. The next change made there keeps the values and drops the\n"
+    "# comments. Reference: config/config.example.toml.\n\n"
+)
+
+#: The header of a file `istota migrate` brought over from another install.
+IMPORTED_CONFIG_HEADER = (
+    "# Istota configuration, written once by an `istota migrate` import.\n"
+    "# Yours to edit: nothing regenerates it. Reference: config/config.example.toml.\n\n"
+)
+
+#: The `[meta] source` of a plan the web config editor hands the host.
+WEB_SOURCE = "web"
+
 #: The ownership record beside `config.toml`, and the resources it names.
 #: `host/istota-stack`'s `PUT_FILES_PY` writes the `secrets` and `admins`
 #: entries with its own copy of this logic, since it runs on the host with no
@@ -330,8 +346,19 @@ def validate_config(document: dict) -> list[str]:
     return [problem["message"] for problem in result.problems]
 
 
-def render_config(document: dict) -> str:
-    return CONFIG_HEADER + toml_write.dumps(document)
+def render_config(document: dict, *, header: str = CONFIG_HEADER) -> str:
+    return header + toml_write.dumps(document)
+
+
+def _first_header_line(text: str) -> str:
+    """The first line of a header istota wrote, as a header of its own."""
+    first = text.split("\n", 1)[0].rstrip()
+    return f"{first}\n\n" if first.startswith("# Istota configuration, ") else ""
+
+
+def config_header(source: str) -> str:
+    """The header for a config whose plan's `[meta] source` is `source`."""
+    return WEB_CONFIG_HEADER if source == WEB_SOURCE else CONFIG_HEADER
 
 
 def _parsed_or_empty(text: str) -> dict:
@@ -426,7 +453,9 @@ def scrub_moved_credentials(copy: Path, environ=None) -> bool:
     The file wins over an inline value, so the inline copy is never read while
     the file is set and a rollback to the scrubbed copy loads the same
     credential (ISSUE-769). A copy that does not parse is left as it is. The
-    rewrite goes through the plan renderer, so comments and key order go too.
+    rewrite keeps the header's first line, which says who wrote the file; every
+    other comment goes, since one can hold an old credential, and so does the
+    key order.
     """
     try:
         data = copy.read_bytes()
@@ -447,7 +476,8 @@ def scrubbed_config(data: bytes, environ=None) -> bytes | None:
 
     environ = os.environ if environ is None else environ
     try:
-        document = tomllib.loads(data.decode("utf-8"))
+        text = data.decode("utf-8")
+        document = tomllib.loads(text)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         return None
     moved = [
@@ -458,7 +488,7 @@ def scrubbed_config(data: bytes, environ=None) -> bytes | None:
         return None
     for path in moved:
         _unset_everywhere(document, path)
-    return render_config(document).encode("utf-8")
+    return render_config(document, header=_first_header_line(text)).encode("utf-8")
 
 
 def newest_credential_move(environ=None, secrets_dir: Path | None = None) -> float | None:
@@ -548,14 +578,16 @@ def write_config_with_backup(
         _scrub_backups(config_path)
 
 
-def plan_config(document: object, config_path: Path, *, backup: int | None = None) -> SectionPlan:
+def plan_config(
+    document: object, config_path: Path, *, backup: int | None = None, header: str = CONFIG_HEADER,
+) -> SectionPlan:
     if not isinstance(document, dict):
         raise PlanError.authored("[config] must be a table holding config.toml")
     warnings = validate_config(document)
     current = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     if _same_document(current, document):
         return SectionPlan("config", changed=False, warnings=warnings)
-    new_text = render_config(document)
+    new_text = render_config(document, header=header)
     diff = diff_documents(
         _parsed_or_empty(current), document,
         fromfile=f"a/{config_path.name}", tofile=f"b/{config_path.name}",

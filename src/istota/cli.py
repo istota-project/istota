@@ -4354,7 +4354,7 @@ def cmd_workspace_localize_config(args) -> int:
     try:
         if args.check:
             text = wl.read_config_text(Path(target))
-            if wl.localized_config_text(text, args.workspace) is None:
+            if wl.localized_config_text(text, args.workspace, wl.config_owner(Path(target))) is None:
                 print(f"{target}: already a local workspace")
             else:
                 print(f"{target}: can be moved to {args.workspace}")
