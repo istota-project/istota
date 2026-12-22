@@ -1082,7 +1082,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # headers likewise, ISTOTA_PROVIDER_<ID>_EXTRA_HEADERS, a JSON object that
 # replaces the table. An operator's own provider keeps its key here, in this
 # 0600 file. A user may hold their own key for a provider:
-# `istota secret ensure -s provider_keys -k <id>`.
+# `istota secret ensure --user <user> --service provider_keys --key <id> --value-stdin`.
 #      [providers.openrouter]
 #      api_key = ""                  # prefer the stack secret
 #
@@ -1608,7 +1608,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # ntfy Push Notifications
 # ============================================================================
 # ntfy is a per-user connected service, configured by each user via the web
-# settings UI (`/istota/settings`) or `istota secret ensure -s ntfy ...`.
+# settings UI (`/istota/settings`) or
+# `istota secret ensure --user <user> --service ntfy --key topic --value-stdin`.
 # There is no operator-shared block — each user supplies their own server,
 # topic, and (optional) auth.
 
