@@ -51,6 +51,12 @@ def test_both_stages_install_the_pin_and_nothing_fetches_current():
     assert "stable_current" not in text
 
 
+def test_the_api_logs_the_line_the_script_waits_for():
+    source = (BROWSER / "browse_api.py").read_text()
+    assert '"Challenge solve on %s: cleared %s"' in source and '"after a press" if did_press' in source
+    assert "cleared after a press" in (REPO / "scripts" / "bump-chrome.sh").read_text()
+
+
 def test_compose_cannot_override_the_pin():
     assert "CHROME_VERSION" not in (REPO / "docker" / "docker-compose.yml").read_text()
 
@@ -69,7 +75,7 @@ def bump(tmp_path):
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
 
-    def run(arg, answer='{"status": "ok"}', log="Challenge solve on 1a2b: cleared", **env):
+    def run(arg, answer='{"status": "ok"}', log="Challenge solve on 1a2b: cleared after a press", **env):
         result = subprocess.run(
             ["bash", str(root / "scripts" / "bump-chrome.sh"), arg], capture_output=True, text=True, timeout=60,
             env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "STUB_CALLS": str(tmp_path / "calls"),
@@ -97,7 +103,8 @@ def test_a_version_that_clears_every_run_moves_the_pin_and_the_record(bump):
 @pytest.mark.parametrize("answer, log, said", [
     ('{"status": "captcha", "challenge_press": "still_challenged"}', "Challenge detected", "still_challenged"),
     ("", "Challenge detected", "no answer"),
-    ('{"status": "ok"}', "Challenge resolved", "met no challenge"),
+    ('{"status": "ok"}', "Challenge resolved", "pressed no challenge"),
+    ('{"status": "ok"}', "Challenge solve on 1a2b: cleared without a press", "pressed no challenge"),
 ])
 def test_anything_else_leaves_the_pin(bump, answer, log, said):
     result, pin, verified = bump(NEW, answer=answer, log=log)

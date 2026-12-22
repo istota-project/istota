@@ -81,9 +81,9 @@ print(data.get("status") or "no answer", data.get("challenge_press") or data.get
         echo "bump-chrome: the pin stays at $old" >&2
         exit 1
     fi
-    # A page that never asked for a press would pass and show nothing.
-    if ! grep -q "Challenge solve on .*: cleared" <<<"$(docker logs "$container" 2>&1)"; then
-        echo "bump-chrome: run $run met no challenge to press, so it tests nothing; try CHROME_CHECK_URL" >&2
+    # A run that needed no press would pass and show nothing.
+    if ! grep -q "Challenge solve on .*: cleared after a press" <<<"$(docker logs "$container" 2>&1)"; then
+        echo "bump-chrome: run $run pressed no challenge, so it tests nothing; try CHROME_CHECK_URL" >&2
         exit 1
     fi
     echo "bump-chrome: run $run of $runs cleared the challenge"
