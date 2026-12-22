@@ -244,6 +244,19 @@ class TestTheRecordSequence:
         assert records[-1]["duration_ms"] >= 0
 
 
+class TestTheHeaderRecordsTheOutputCap:
+    def test_the_number_sent_and_the_number_configured(self, tmp_path):
+        root = tmp_path / "logs"
+        provider = MockProvider([_text_turn("ok")])
+        # A quarter of the window is below the configured cap.
+        _brain(provider, root, max_tokens=20000, context_window=40000).execute(
+            _req("hi", tmp_path)
+        )
+        header = _read(root)[0]
+        assert header["max_tokens"] == provider.calls[0]["max_tokens"] == 10000
+        assert header["max_tokens_configured"] == 20000
+
+
 class TestTheHeaderNamesTheWireApiAndThinking:
     """The header says which wire API a run used and whether thinking was
     requested, so a transcript says what reached the model."""

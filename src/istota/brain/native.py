@@ -116,7 +116,15 @@ from istota.session.session_log import (
 from istota.session.usage import TaskUsage, cache_write_multiplier_for_ttl
 
 from ._aliases import CANONICAL_ROLES, split_effort
-from ._resolve import Resolution, alias_keys, clamp_effort_level, effort_wire_value, resolve_selection
+from ._resolve import (
+    Resolution,
+    alias_keys,
+    clamp_effort_level,
+    effective_output_cap,
+    effort_wire_value,
+    resolve_selection,
+    wanted_output_cap,
+)
 from ._roles import current_alias_table
 from ._tool_harness import (
     extract_urls as _extract_urls,  # noqa: F401 — the provenance corpus, read by tests here
@@ -1692,6 +1700,21 @@ class NativeBrain:
         # old fold sent.
         effort = (req.effort or self._config.effort or "").strip()
         model_info = self._model_info(model)
+        # Resolved once and held, so a catalogue refresh mid-task cannot change
+        # what later turns ask for.
+        attempt_window = self._config.context_window or model_info.context_window
+        output_cap = effective_output_cap(
+            model_info, self._config.max_tokens, attempt_window
+        )
+        wanted_cap = wanted_output_cap(model_info, self._config.max_tokens)
+        if output_cap < wanted_cap:
+            logger.info(
+                "native output cap lowered: model=%s wanted=%d sent=%d limit=%s",
+                model,
+                wanted_cap,
+                output_cap,
+                "model" if output_cap == model_info.max_output_tokens else "window",
+            )
         effort_level = clamp_effort_level(model_info, effort)
         reasoning_effort = effort_wire_value(model_info, effort_level)
         if effort and effort_level is None:
@@ -1736,10 +1759,10 @@ class NativeBrain:
                 # names none.
                 "api": getattr(self._provider, "wire_api", ""),
                 "max_turns": self._max_turns(req),
-                "max_tokens": self._config.max_tokens,
-                "context_window": (
-                    self._config.context_window or self._model_info(model).context_window
-                ),
+                # The cap sent, which the model's record and window can lower.
+                "max_tokens": output_cap,
+                "max_tokens_configured": self._config.max_tokens,
+                "context_window": attempt_window,
                 # The provider's resolved answer, not the config's tri-state:
                 # `make_provider` reads `None` as "on for api.anthropic.com",
                 # which is the default deployment, so recording the config
@@ -2618,7 +2641,7 @@ class NativeBrain:
             # mutation (Write/Edit/Bash are sequential) or two calls to the same
             # path serializes via _execute_tool_batch's existing guards.
             tool_execution="parallel",
-            max_tokens=self._config.max_tokens,
+            max_tokens=output_cap,
             reasoning_effort=reasoning_effort,
             thinking=thinking,
             render_tool_images=supports_vision,

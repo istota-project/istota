@@ -17,6 +17,7 @@ from istota.brain import BrainRequest, make_brain
 from istota.brain._events import TextEvent
 from istota.brain.native import NativeBrain
 from istota.config import BrainConfig, NativeBrainConfig
+from istota.llm.catalog import get_model_info, set_model_overrides
 from istota.llm.provider import (
     StreamDone,
     StreamError,
@@ -111,6 +112,71 @@ class TestTextCompletion:
         )
         _brain(provider, **cfg).execute(_req("hi", tmp_path))
         assert provider.calls[0]["max_tokens"] == sent
+
+    @pytest.mark.parametrize(
+        "override, cfg, sent",
+        [
+            ({"output_cap": 64000, "context_window": 1_000_000}, {}, 64000),
+            ({"max_output_tokens": 8192}, {}, 8192),
+            ({"context_window": 32768}, {}, 8192),
+            ({"output_cap": 64000}, {"context_window": 40000}, 10000),
+        ],
+        ids=["per-model-cap", "model-limit", "model-window", "configured-window"],
+    )
+    def test_request_cap_follows_the_model_record(self, tmp_path, override, cfg, sent):
+        set_model_overrides({"claude-sonnet-4-6": override})
+        provider = MockProvider(
+            [AssistantMessage(content=[TextContent(text="ok")], stop_reason="end_turn")]
+        )
+        _brain(provider, **cfg).execute(_req("hi", tmp_path))
+        assert provider.calls[0]["max_tokens"] == sent
+
+    def test_a_catalogue_swap_mid_attempt_does_not_change_the_cap(self, tmp_path):
+        class _SwappingProvider(MockProvider):
+            async def stream(self, *args, **kw):
+                set_model_overrides({"claude-sonnet-4-6": {"output_cap": 5000}})
+                async for event in super().stream(*args, **kw):
+                    yield event
+
+        set_model_overrides({"claude-sonnet-4-6": {"output_cap": 20000}})
+        call = ToolCallContent(
+            id="c1", name="Write", arguments={"file_path": "out.txt", "content": "hi"}
+        )
+        provider = _SwappingProvider(
+            [
+                AssistantMessage(content=[call], stop_reason="tool_use"),
+                AssistantMessage(content=[TextContent(text="ok")], stop_reason="end_turn"),
+            ]
+        )
+        _brain(provider).execute(_req("go", tmp_path, tools=["Write"]))
+        assert [c["max_tokens"] for c in provider.calls] == [20000, 20000]
+        assert get_model_info("claude-sonnet-4-6").output_cap == 5000
+
+    @pytest.mark.parametrize(
+        "override, limit",
+        [({"max_output_tokens": 8192}, "model"), ({"context_window": 32768}, "window")],
+    )
+    def test_a_lowered_cap_is_logged_once_with_its_limit(
+        self, tmp_path, caplog, override, limit
+    ):
+        set_model_overrides({"claude-sonnet-4-6": override})
+        provider = MockProvider(
+            [AssistantMessage(content=[TextContent(text="ok")], stop_reason="end_turn")]
+        )
+        with caplog.at_level("INFO", logger="istota.brain.native"):
+            _brain(provider).execute(_req("hi", tmp_path))
+        lines = [r.getMessage() for r in caplog.records if "output cap" in r.getMessage()]
+        assert len(lines) == 1
+        for part in ("claude-sonnet-4-6", "32000", "8192", f"limit={limit}"):
+            assert part in lines[0]
+
+    def test_an_unlowered_cap_is_not_logged(self, tmp_path, caplog):
+        provider = MockProvider(
+            [AssistantMessage(content=[TextContent(text="ok")], stop_reason="end_turn")]
+        )
+        with caplog.at_level("INFO", logger="istota.brain.native"):
+            _brain(provider).execute(_req("hi", tmp_path))
+        assert not [r for r in caplog.records if "output cap" in r.getMessage()]
 
     def test_max_tokens_truncation_marker(self, tmp_path):
         # NB-15: a final answer cut off at the output-token cap is delivered with
