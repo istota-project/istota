@@ -48,7 +48,6 @@ const SURFACE_FILES = [
   'lib/components/money/ImportAccountsCard.svelte',
   'lib/components/money/ImportLayoutsCard.svelte',
   'lib/components/money/LedgerDetail.svelte',
-  'lib/components/money/LedgerRouteForm.svelte',
   'lib/components/money/LedgersCard.svelte',
   'lib/components/money/MonarchCard.svelte',
   'lib/components/money/MonarchSwitch.svelte',

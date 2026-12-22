@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { HeaderSave } from '@minot/ui';
+import { notifyError } from '@minot/ui/stores/notices';
 import LedgerDetail from './LedgerDetail.svelte';
 import {
   ApiError,
@@ -239,9 +241,31 @@ afterEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
+// The app bar's Save is rendered by the money layout, so it is mounted beside.
 async function mount(name = 'studio') {
+  render(HeaderSave);
   render(LedgerDetail, { name });
   await screen.findByRole('heading', { name: 'What it takes' });
+}
+
+const saveButton = () => screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+
+async function type(field: HTMLElement, value: string) {
+  await fireEvent.input(field, { target: { value } });
+}
+
+async function saveChanges() {
+  await waitFor(() => expect(saveButton().disabled).toBe(false));
+  await fireEvent.click(saveButton());
+}
+
+async function pick(within_: HTMLElement, label: RegExp, optionName: string) {
+  await fireEvent.keyDown(within(within_).getByRole('button', { name: label }), { key: 'Enter' });
+  // bits-ui select items commit on pointerup, not click.
+  const option = await screen.findByRole('option', { name: optionName });
+  await fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  await fireEvent.pointerUp(option, { pointerType: 'mouse' });
+  await fireEvent.click(option);
 }
 
 function section(title: string): HTMLElement {
@@ -252,10 +276,15 @@ describe('LedgerDetail', () => {
   it('shows what the ledger takes, its cutover and the profile it adopts', async () => {
     await mount();
     const takes = section('What it takes');
-    expect(within(takes).getByText('Transactions tagged #business')).toBeTruthy();
-    expect(within(takes).getByText('2026-12-01')).toBeTruthy();
+    expect(within(takes).getByText('Transactions with a tag')).toBeTruthy();
+    expect(within(takes).getByText('#business')).toBeTruthy();
+    expect(within(takes).getByLabelText(/Books from/)).toHaveProperty('value', '2026-12-01');
     expect(within(takes).getByText('studio-monarch')).toBeTruthy();
-    expect(within(takes).getByText('Equity:Owner-Contributions')).toBeTruthy();
+    expect(within(takes).getByLabelText(/Default contra account/)).toHaveProperty(
+      'value',
+      'Equity:Owner-Contributions',
+    );
+    expect(saveButton().disabled).toBe(true);
   });
 
   it('still loads before the rule migration has run', async () => {
@@ -263,9 +292,7 @@ describe('LedgerDetail', () => {
       new ApiError(409, { error: 'transaction rules are not migrated yet' }),
     );
     await mount();
-    expect(
-      within(section('What it takes')).getByText('Transactions tagged #business'),
-    ).toBeTruthy();
+    expect(within(section('What it takes')).getByText('Transactions with a tag')).toBeTruthy();
   });
 
   it('says what uses the ledger, linking to where each is set', async () => {
@@ -295,61 +322,38 @@ describe('LedgerDetail', () => {
     expect(within(used).getByText('12 booked')).toBeTruthy();
   });
 
-  it('lists every category with its account in this ledger, marking the defaults', async () => {
+  it('shows the account each row books here, with what a blank one books in grey', async () => {
     await mount();
-    const mapping = section('Account mapping');
-    const software = within(mapping).getByText('Software').closest('tr')!;
-    expect(within(software).getByText('Expenses:Studio:Software')).toBeTruthy();
-    expect(within(software).queryByText('default')).toBeNull();
-    const groceries = within(mapping).getByText('Food › Groceries').closest('tr')!;
-    expect(within(groceries).getByText('Expenses:Food:Groceries')).toBeTruthy();
-    expect(within(groceries).getByText('default')).toBeTruthy();
+    const mapping = within(section('Account mapping'));
+    expect(mapping.getByLabelText('Software')).toHaveProperty('value', 'Expenses:Studio:Software');
+    const groceries = mapping.getByLabelText('Food › Groceries') as HTMLInputElement;
+    expect(groceries.value).toBe('');
+    expect(groceries.placeholder).toBe('Expenses:Food:Groceries');
     // Archived categories are left out.
-    expect(within(mapping).queryByText('Old')).toBeNull();
-    const daily = within(mapping).getByText('Daily card').closest('tr')!;
-    expect(within(daily).getByText('Equity:Owner-Contributions')).toBeTruthy();
-    expect(within(daily).getByText('route default')).toBeTruthy();
+    expect(mapping.queryByLabelText('Old')).toBeNull();
+    const daily = mapping.getByLabelText('Daily card') as HTMLInputElement;
+    expect(daily.value).toBe('');
+    expect(daily.placeholder).toBe('Equity:Owner-Contributions');
   });
 
-  it("sets a category's account here, keeping its accounts in other ledgers", async () => {
+  it('saves every changed account at once, keeping the accounts of other ledgers', async () => {
     await mount();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit Food › Groceries' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Food › Groceries in studio' });
-    await fireEvent.input(within(dialog).getByLabelText(/Account in studio/), {
-      target: { value: 'Expenses:Personal-Expense' },
+    const mapping = within(section('Account mapping'));
+    await type(mapping.getByLabelText('Food › Groceries'), 'Expenses:Personal-Expense');
+    await type(mapping.getByLabelText('Software'), '');
+    await type(mapping.getByLabelText('Daily card'), 'Liabilities:Card:Daily');
+    expect(updateCategory).not.toHaveBeenCalled();
+    await saveChanges();
+    await waitFor(() => expect(updateImportAccount).toHaveBeenCalled());
+    expect(updateCategory).toHaveBeenCalledWith(2, {
+      ledger_accounts: { other: 'Expenses:Other', studio: 'Expenses:Personal-Expense' },
     });
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() =>
-      expect(updateCategory).toHaveBeenCalledWith(2, {
-        ledger_accounts: { other: 'Expenses:Other', studio: 'Expenses:Personal-Expense' },
-      }),
-    );
-  });
-
-  it('clears a category account back to the default', async () => {
-    await mount();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit Software' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Software in studio' });
-    await fireEvent.input(within(dialog).getByLabelText(/Account in studio/), {
-      target: { value: '' },
+    expect(updateCategory).toHaveBeenCalledWith(1, { ledger_accounts: {} });
+    expect(updateCategory).toHaveBeenCalledTimes(2);
+    expect(updateImportAccount).toHaveBeenCalledWith(5, {
+      ledgers: { household: 'Liabilities:Card:Daily', studio: 'Liabilities:Card:Daily' },
     });
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(updateCategory).toHaveBeenCalledWith(1, { ledger_accounts: {} }));
-  });
-
-  it("sets an import account's contra here, keeping the other ledgers", async () => {
-    await mount();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit Daily card' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Daily card in studio' });
-    await fireEvent.input(within(dialog).getByLabelText(/Account in studio/), {
-      target: { value: 'Liabilities:Card:Daily' },
-    });
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() =>
-      expect(updateImportAccount).toHaveBeenCalledWith(5, {
-        ledgers: { household: 'Liabilities:Card:Daily', studio: 'Liabilities:Card:Daily' },
-      }),
-    );
+    expect(replaceLedgerRoutes).not.toHaveBeenCalled();
   });
 
   it('lists only the rules scoped to this ledger, and counts the shared ones', async () => {
@@ -371,13 +375,8 @@ describe('LedgerDetail', () => {
 
   it('edits what the ledger takes, sending the cutover it changed', async () => {
     await mount();
-    await fireEvent.click(screen.getByRole('button', { name: 'Edit what studio takes' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Edit studio' });
-    expect(within(dialog).getByText(/studio-monarch/)).toBeTruthy();
-    await fireEvent.input(within(dialog).getByLabelText(/Books from/), {
-      target: { value: '2026-11-15' },
-    });
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await type(screen.getByLabelText(/Books from/), '2026-11-15');
+    await saveChanges();
     await waitFor(() => expect(replaceLedgerRoutes).toHaveBeenCalled());
     const sent = vi.mocked(replaceLedgerRoutes).mock.calls[0][0];
     expect(sent.find((r) => r.ledger === 'studio')).toMatchObject({
@@ -387,6 +386,52 @@ describe('LedgerDetail', () => {
     expect(sent.find((r) => r.ledger === 'household')).not.toHaveProperty('books_from');
   });
 
+  it('cannot save a tagged ledger until it has a tag and a contra', async () => {
+    vi.mocked(getTags).mockResolvedValue({
+      status: 'ok',
+      tags: [{ id: 1, name: 'business', archived: false } as never],
+    });
+    await mount('household');
+    const takes = section('What it takes');
+    await pick(takes, /^Takes/, 'Transactions with a tag');
+    await within(takes).findByText('Pick a tag to save.');
+    expect(saveButton().disabled).toBe(true);
+    await pick(takes, /^Tag/, '#business');
+    expect(saveButton().disabled).toBe(true);
+    await type(within(takes).getByLabelText(/Default contra account/), 'Equity:Owner');
+    await saveChanges();
+    await waitFor(() => expect(replaceLedgerRoutes).toHaveBeenCalled());
+  });
+
+  it('keeps a refused part unsaved, beside its field, and saves the rest', async () => {
+    vi.mocked(replaceLedgerRoutes).mockRejectedValue(
+      new ApiError(400, { error: 'not an account', field: 'routes[1].default_contra' }),
+    );
+    vi.mocked(setShowTransfers).mockImplementation(async () => {
+      const ledgers = LEDGERS.map((l) => ({ ...l, show_transfers: l.name === 'studio' }));
+      vi.mocked(getLedgerSettings).mockResolvedValue({ status: 'ok', ledgers });
+      return { status: 'ok', ledgers };
+    });
+    await mount();
+    const contra = screen.getByLabelText(/Default contra account/) as HTMLInputElement;
+    await type(contra, 'nope');
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Show transfers in Transactions' }));
+    await saveChanges();
+    expect(await screen.findByText('not an account')).toBeTruthy();
+    await waitFor(() =>
+      expect(notifyError).toHaveBeenCalledWith(
+        'Some changes to studio were not saved. What it takes: not an account',
+        expect.anything(),
+      ),
+    );
+    expect(contra.value).toBe('nope');
+    expect(saveButton().disabled).toBe(false);
+    // The transfers setting landed, so a second save sends only the route.
+    await saveChanges();
+    await waitFor(() => expect(replaceLedgerRoutes).toHaveBeenCalledTimes(2));
+    expect(setShowTransfers).toHaveBeenCalledTimes(1);
+  });
+
   it('says so for a ledger that does not exist', async () => {
     render(LedgerDetail, { name: 'nowhere' });
     expect(await screen.findByText(/No ledger is named nowhere/)).toBeTruthy();
@@ -394,11 +439,14 @@ describe('LedgerDetail', () => {
 });
 
 describe('LedgerDetail tax ledger', () => {
-  it('turns "use for tax calculations" on, moving it from another ledger', async () => {
+  it('moves "use for tax calculations" from another ledger on save', async () => {
     const before = LEDGERS.map((l) => ({ ...l, tax_ledger: l.name === 'household' }));
     vi.mocked(getLedgerSettings).mockResolvedValue({ status: 'ok', ledgers: before });
-    const after = LEDGERS.map((l) => ({ ...l, tax_ledger: l.name === 'studio' }));
-    vi.mocked(setTaxLedger).mockResolvedValue({ status: 'ok', ledgers: after });
+    vi.mocked(setTaxLedger).mockImplementation(async () => {
+      const ledgers = LEDGERS.map((l) => ({ ...l, tax_ledger: l.name === 'studio' }));
+      vi.mocked(getLedgerSettings).mockResolvedValue({ status: 'ok', ledgers });
+      return { status: 'ok', ledgers };
+    });
     await mount();
     const taxes = section('Taxes');
     const box = within(taxes).getByRole('checkbox', {
@@ -407,37 +455,14 @@ describe('LedgerDetail tax ledger', () => {
     expect(box.checked).toBe(false);
     expect(within(taxes).getByText('Now household. Turning this on moves it here.')).toBeTruthy();
     await fireEvent.click(box);
+    expect(within(taxes).getByText('Saving moves it here from household.')).toBeTruthy();
+    expect(setTaxLedger).not.toHaveBeenCalled();
+    await saveChanges();
+    expect(
+      await within(taxes).findByRole('link', { name: /Choose which of its accounts/ }),
+    ).toBeTruthy();
     expect(setTaxLedger).toHaveBeenCalledWith('studio', true);
-    await waitFor(() => expect(box.checked).toBe(true));
-    expect(within(taxes).getByRole('link', { name: /Choose which of its accounts/ })).toBeTruthy();
-  });
-});
-
-describe('LedgerDetail transfers', () => {
-  it('turns transfers on for this ledger', async () => {
-    vi.mocked(setShowTransfers).mockResolvedValue({
-      status: 'ok',
-      ledgers: LEDGERS.map((l) => ({ ...l, show_transfers: l.name === 'studio' })),
-    });
-    await mount();
-    const box = screen.getByRole('checkbox', {
-      name: 'Show transfers in Transactions',
-    }) as HTMLInputElement;
-    expect(box.checked).toBe(false);
-    await fireEvent.click(box);
-    expect(setShowTransfers).toHaveBeenCalledWith('studio', true);
-    await waitFor(() => expect(box.disabled).toBe(false));
     expect(box.checked).toBe(true);
-  });
-
-  it('puts the box back when the change is refused', async () => {
-    vi.mocked(setShowTransfers).mockRejectedValue(new Error('no'));
-    await mount();
-    const box = screen.getByRole('checkbox', {
-      name: 'Show transfers in Transactions',
-    }) as HTMLInputElement;
-    await fireEvent.click(box);
-    await waitFor(() => expect(box.disabled).toBe(false));
-    expect(box.checked).toBe(false);
+    await waitFor(() => expect(saveButton().disabled).toBe(true));
   });
 });

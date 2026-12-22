@@ -1,16 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { base } from '$app/paths';
-  import {
-    Button,
-    Card,
-    Checkbox,
-    EmptyState,
-    Field,
-    FormModal,
-    Input,
-    LoadState,
-  } from '@minot/ui';
+  import { Button, Card, Checkbox, EmptyState, Field, Input, LoadState, Select } from '@minot/ui';
+  import { createDraft } from '@minot/ui/ui/draft.svelte';
+  import { useHeaderSave } from '@minot/ui/stores/headerSave';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import {
     ApiError,
@@ -21,6 +14,7 @@
     getLedgers,
     getTags,
     getTransactionRules,
+    replaceLedgerRoutes,
     setShowTransfers,
     setTaxLedger,
     updateCategory,
@@ -33,17 +27,26 @@
     type TransactionRule,
   } from '$lib/money/api';
   import { fieldError } from '$lib/money/categories';
+  import {
+    ROUTE_FIELDS,
+    refusedRouteField,
+    routesWithLedger,
+    type RouteForm,
+  } from '$lib/money/ledgerRoutes';
   import { describeRule } from '$lib/money/rules';
-  import LedgerRouteForm from './LedgerRouteForm.svelte';
   import RuleSentence from './RuleSentence.svelte';
   import TransactionRuleEditor from './TransactionRuleEditor.svelte';
 
   /**
-   * One ledger as it sees the shared settings: what it takes, the account
-   * each category and import account books in it, and the rules that act in
-   * it alone. A view, not a second rule set: every edit goes through the
-   * writer the Ledgers, Categories and Transactions sections use, and the
-   * rules every ledger shares are counted and left on the Transactions page.
+   * One ledger's settings: what it takes from imports, whether it lists
+   * transfers and feeds the tax estimate, the account each category and import
+   * account books in it, and the rules that act in it alone.
+   *
+   * Everything but the rules is held as edits until the app bar's Save, and
+   * each part goes through the writer its own section uses. A part that is
+   * refused keeps its edits and stays unsaved; the others land. A rule is a
+   * record with its own editor, and the rules every ledger shares are counted
+   * and left on the Transactions page.
    */
   interface Props {
     /** The ledger's name, as the URL carries it. */
@@ -69,7 +72,8 @@
   const route = $derived(routesView?.routes.find((r) => r.ledger === key) ?? null);
   const shownCategories = $derived(categories.filter((c) => !c.archived));
 
-  async function load() {
+  /** Read everything again, keeping the edits not in `saved`. */
+  async function load(saved: FormKey[] = []) {
     try {
       const [settings, routes, categoryResp, accountResp, ruleResp, tagResp] = await Promise.all([
         getLedgerSettings(),
@@ -90,6 +94,7 @@
       rules = ruleResp.rules;
       tags = tagResp.tags;
       loadError = '';
+      syncForm(saved);
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Failed to load the ledger';
     } finally {
@@ -106,13 +111,6 @@
       ledgerNames = [];
     }
   });
-
-  function takesLabel(row: LedgerSettingsRow): string {
-    if (row.takes === 'tagged') return `Transactions tagged #${row.tag}`;
-    if (row.takes === 'none') return 'Nothing';
-    if (routesView?.default_route?.ledger === key) return 'Everything (default)';
-    return 'Everything';
-  }
 
   function plural(n: number, one: string, many: string): string {
     return `${n} ${n === 1 ? one : many}`;
@@ -141,121 +139,224 @@
     return parts.filter((p) => !!p);
   }
 
-  // ----- what it takes -----
+  // ----- the form -----
 
-  let editingRoute = $state(false);
+  interface LedgerForm extends RouteForm {
+    show_transfers: boolean;
+    tax_ledger: boolean;
+  }
+  type FormKey = keyof LedgerForm;
 
-  async function routeSaved(view: LedgerRoutesView) {
-    routesView = view;
-    editingRoute = false;
-    await load();
+  const form = createDraft<LedgerForm>({
+    takes: 'none',
+    tag: '',
+    default_contra: '',
+    hold_model_routing: true,
+    books_from: '',
+    show_transfers: false,
+    tax_ledger: false,
+  });
+  let errors: Partial<Record<FormKey, string>> = $state({});
+  let saving = $state(false);
+
+  /** Take the loaded ledger as saved, laying the edits not in `saved` back over it. */
+  function syncForm(saved: FormKey[]) {
+    if (!ledger) return;
+    const edits: Partial<LedgerForm> = { ...form.changed() };
+    for (const field of saved) delete edits[field];
+    form.reset({
+      takes: ledger.takes,
+      tag: ledger.tag,
+      default_contra: ledger.default_contra,
+      hold_model_routing: ledger.hold_model_routing,
+      books_from: route?.books_from ?? '',
+      show_transfers: ledger.show_transfers,
+      tax_ledger: ledger.tax_ledger,
+    });
+    Object.assign(form.value, edits);
   }
 
-  // ----- taxes -----
+  const takesOptions = [
+    { value: 'all', label: 'Everything' },
+    { value: 'tagged', label: 'Transactions with a tag' },
+    { value: 'none', label: 'Nothing' },
+  ];
+
+  const tagOptions = $derived.by(() => {
+    const names = tags.filter((t) => !t.archived).map((t) => t.name);
+    const current = form.value.tag;
+    if (current && !names.includes(current)) names.push(current);
+    return names.map((tag) => ({ value: tag, label: `#${tag}` }));
+  });
+
+  const missingTag = $derived(form.value.takes === 'tagged' && !form.value.tag);
+  const missingContra = $derived(
+    form.value.takes === 'tagged' && !form.value.default_contra.trim(),
+  );
 
   const otherTaxLedger = $derived(
     ledgers.find((l) => l.tax_ledger && l.name.toLowerCase() !== key) ?? null,
   );
-  let savingTax = $state(false);
-
-  async function toggleTaxLedger(enabled: boolean) {
-    if (!ledger) return;
-    savingTax = true;
-    try {
-      const view = await setTaxLedger(ledger.name, enabled);
-      ledgers = view.ledgers;
-      notifySuccess(
-        enabled
-          ? `Tax calculations now read ${ledger.name}`
-          : `No ledger is used for tax calculations`,
-        NOTICE,
-      );
-    } catch (e) {
-      notifyError(e instanceof Error ? e.message : 'Failed to change the tax ledger', NOTICE);
-      await load();
-    } finally {
-      savingTax = false;
+  const taxDescription = $derived.by(() => {
+    if (ledger?.archived_at) return 'An archived ledger cannot be used for tax calculations.';
+    if (otherTaxLedger) {
+      return form.value.tax_ledger
+        ? `Saving moves it here from ${otherTaxLedger.name}.`
+        : `Now ${otherTaxLedger.name}. Turning this on moves it here.`;
     }
-  }
-
-  // ----- transactions page -----
-
-  let savingTransfers = $state(false);
-
-  async function toggleTransfers(enabled: boolean) {
-    if (!ledger) return;
-    savingTransfers = true;
-    try {
-      const view = await setShowTransfers(ledger.name, enabled);
-      ledgers = view.ledgers;
-      notifySuccess(
-        enabled
-          ? `Transactions now lists transfers in ${ledger.name}`
-          : `Transactions no longer lists transfers in ${ledger.name}`,
-        NOTICE,
-      );
-    } catch (e) {
-      notifyError(e instanceof Error ? e.message : 'Failed to change the setting', NOTICE);
-      await load();
-    } finally {
-      savingTransfers = false;
-    }
-  }
+    if (form.value.tax_ledger) return undefined;
+    return 'With no ledger used, the estimate counts no self-employment income.';
+  });
 
   // ----- account mapping -----
 
   type Target = { kind: 'category'; item: Category } | { kind: 'account'; item: ImportAccount };
 
-  let target = $state<Target | null>(null);
-  let targetOpen = $state(false);
-  let targetValue = $state('');
-  let targetError = $state('');
+  // Typed accounts by row, each held until it is saved.
+  let accountEdits: Record<string, string> = $state({});
+  let accountErrors: Record<string, string> = $state({});
+
+  const targets = $derived<Target[]>([
+    ...shownCategories.map((item) => ({ kind: 'category' as const, item })),
+    ...accounts.map((item) => ({ kind: 'account' as const, item })),
+  ]);
+  const changedTargets = $derived(
+    targets.filter((t) => accountValue(t).trim() !== storedAccount(t)),
+  );
+
+  function targetId(t: Target): string {
+    return `${t.kind}:${t.item.id}`;
+  }
 
   function targetLabel(t: Target): string {
     return t.kind === 'category' ? t.item.label : t.item.label || t.item.source_account;
   }
 
-  function startEdit(t: Target) {
-    targetError = '';
-    targetValue = (t.kind === 'category' ? t.item.ledger_accounts[key] : t.item.ledgers[key]) ?? '';
-    target = t;
-    targetOpen = true;
+  function storedAccount(t: Target): string {
+    return (t.kind === 'category' ? t.item.ledger_accounts[key] : t.item.ledgers[key]) ?? '';
+  }
+
+  function accountValue(t: Target): string {
+    return accountEdits[targetId(t)] ?? storedAccount(t);
+  }
+
+  /** What a blank row books: the category's default, or the ledger's contra. */
+  function fallbackAccount(t: Target): string {
+    if (t.kind === 'category') return t.item.account;
+    return (form.value.takes !== 'none' && form.value.default_contra.trim()) || 'No account';
   }
 
   /** The map with this ledger's entry set, or dropped when blank. */
   function withThisLedger(map: Record<string, string>, value: string): Record<string, string> {
     const next = { ...map };
-    if (value.trim()) next[key] = value.trim();
+    if (value) next[key] = value;
     else delete next[key];
     return next;
   }
 
-  async function saveTarget() {
-    const t = target;
-    if (!t) return;
-    targetError = '';
+  // ----- save -----
+
+  async function saveRoute() {
+    // The list is written whole, so it is read again first: another ledger's
+    // route may have changed since this page opened.
+    const current = await getLedgerRoutes();
+    const routes = routesWithLedger(current, key, form.value, 'books_from' in form.changed());
+    try {
+      await replaceLedgerRoutes(routes);
+    } catch (e) {
+      const refusal = fieldError(e);
+      const field = refusal && refusedRouteField(refusal.field, routes, key);
+      if (refusal && field) errors[field] = refusal.message;
+      throw e;
+    }
+  }
+
+  async function saveAccount(t: Target) {
+    const id = targetId(t);
+    const value = accountValue(t).trim();
     try {
       if (t.kind === 'category') {
         await updateCategory(t.item.id, {
-          ledger_accounts: withThisLedger(t.item.ledger_accounts, targetValue),
+          ledger_accounts: withThisLedger(t.item.ledger_accounts, value),
         });
       } else {
-        await updateImportAccount(t.item.id, {
-          ledgers: withThisLedger(t.item.ledgers, targetValue),
-        });
+        await updateImportAccount(t.item.id, { ledgers: withThisLedger(t.item.ledgers, value) });
       }
     } catch (e) {
       const refusal = fieldError(e);
-      if (refusal) {
-        targetError = refusal.message;
-        return false;
-      }
+      if (refusal) accountErrors[id] = refusal.message;
       throw e;
     }
-    notifySuccess(`Saved ${targetLabel(t)} in ${name}`, NOTICE);
-    target = null;
-    await load();
   }
+
+  async function save() {
+    if (saving || !ledger || missingTag || missingContra) return;
+    saving = true;
+    errors = {};
+    accountErrors = {};
+    const ledgerName = ledger.name;
+    const changed = form.changed();
+    const { show_transfers, tax_ledger } = form.value;
+    const saved: FormKey[] = [];
+    const failures: string[] = [];
+
+    async function attempt(label: string, write: () => Promise<unknown>, onSaved: () => void) {
+      try {
+        await write();
+        onSaved();
+      } catch (e) {
+        failures.push(`${label}: ${e instanceof Error ? e.message : 'save failed'}`);
+      }
+    }
+
+    try {
+      if (ROUTE_FIELDS.some((field) => field in changed)) {
+        await attempt('What it takes', saveRoute, () => saved.push(...ROUTE_FIELDS));
+      }
+      if ('show_transfers' in changed) {
+        await attempt(
+          'Show transfers',
+          () => setShowTransfers(ledgerName, show_transfers),
+          () => saved.push('show_transfers'),
+        );
+      }
+      if ('tax_ledger' in changed) {
+        await attempt(
+          'Use for tax calculations',
+          () => setTaxLedger(ledgerName, tax_ledger),
+          () => saved.push('tax_ledger'),
+        );
+      }
+      const savedAccounts: string[] = [];
+      for (const target of changedTargets) {
+        await attempt(
+          targetLabel(target),
+          () => saveAccount(target),
+          () => savedAccounts.push(targetId(target)),
+        );
+      }
+      await load(saved);
+      for (const id of savedAccounts) delete accountEdits[id];
+    } finally {
+      saving = false;
+    }
+    if (failures.length > 0) {
+      notifyError(`Some changes to ${ledgerName} were not saved. ${failures[0]}`, NOTICE);
+    } else {
+      notifySuccess(`Saved ${ledgerName}`, NOTICE);
+    }
+  }
+
+  useHeaderSave(() =>
+    ledger && !loadError
+      ? {
+          dirty: form.dirty || changedTargets.length > 0,
+          saving,
+          save,
+          disabled: missingTag || missingContra,
+        }
+      : null,
+  );
 
   // ----- rules -----
 
@@ -299,7 +400,7 @@
   }
 </script>
 
-<LoadState loading={!loaded} error={loadError} onRetry={load}>
+<LoadState loading={!loaded} error={loadError} onRetry={() => load()}>
   {#if !ledger}
     <EmptyState actionLabel="Back to Ledgers" actionHref="{base}/money/settings/ledgers"
       >No ledger is named {name}.</EmptyState
@@ -309,55 +410,93 @@
       title="What it takes"
       description="Which imported transactions book into this ledger, and from when."
     >
-      {#snippet actions()}
-        <Button
-          variant="secondary"
-          size="sm"
-          onclick={() => (editingRoute = true)}
-          ariaLabel="Edit what {ledger.name} takes">Edit</Button
+      <Field
+        label="Takes"
+        layout="inline"
+        error={errors.takes}
+        description={routesView?.default_route?.ledger === key && form.value.takes === 'all'
+          ? 'The default while no ledger has been told what to take.'
+          : undefined}
+      >
+        <Select bind:value={form.value.takes} options={takesOptions} fullWidth />
+      </Field>
+      {#if form.value.takes === 'tagged'}
+        <Field
+          label="Tag"
+          layout="inline"
+          error={errors.tag}
+          warning={missingTag
+            ? tagOptions.length === 0
+              ? 'Create a tag under Categories first.'
+              : 'Pick a tag to save.'
+            : undefined}
         >
-      {/snippet}
-      <dl class="kv detail-facts">
-        <dt>Takes</dt>
-        <dd>{takesLabel(ledger)}</dd>
-        {#if ledger.takes !== 'none'}
-          <dt>Default contra</dt>
-          <dd>
-            {#if ledger.default_contra}<code class="code-chip">{ledger.default_contra}</code
-              >{:else}<span class="muted">none</span>{/if}
-          </dd>
-          <dt>Books from</dt>
-          <dd>
-            {#if route?.books_from}{route.books_from}{:else}<span class="muted">every date</span
-              >{/if}
-          </dd>
-        {/if}
-        {#if route?.adopts_profile}
-          <dt>Adopts</dt>
-          <dd>
-            The Monarch profile <span>{route.adopts_profile}</span>: what it booked stays as it is
-          </dd>
-        {/if}
-        {#if ledger.takes === 'tagged'}
-          <dt>Classifier tags</dt>
-          <dd>
-            {ledger.hold_model_routing
-              ? 'Held for review until you accept them'
-              : 'Booked when the classifier adds the tag'}
-          </dd>
-        {/if}
-        {#if usage(ledger).length > 0}
-          <dt>Used by</dt>
-          <dd>
-            {#each usage(ledger) as part, i (part.text)}
-              {#if i > 0}<span class="muted"> · </span>{/if}
-              {#if part.href}<a class="link-quiet" href={part.href}>{part.text}</a>{:else}<span
-                  >{part.text}</span
-                >{/if}
-            {/each}
-          </dd>
-        {/if}
-      </dl>
+          <Select
+            bind:value={form.value.tag}
+            options={tagOptions}
+            placeholder="Pick a tag"
+            fullWidth
+          />
+        </Field>
+      {/if}
+      {#if form.value.takes !== 'none'}
+        <Field
+          label="Default contra account"
+          layout="inline"
+          optional={form.value.takes !== 'tagged'}
+          error={errors.default_contra}
+          warning={missingContra ? 'A ledger that takes a tag needs one to save.' : undefined}
+          description="Where the other side books when an import account names no account for this ledger."
+        >
+          <Input
+            bind:value={form.value.default_contra}
+            monospace
+            autocomplete="off"
+            placeholder="Equity:Owner-Contributions"
+            invalid={!!errors.default_contra}
+          />
+        </Field>
+        <Field
+          label="Books from"
+          layout="inline"
+          optional
+          error={errors.books_from}
+          description="An imported row dated before it is held for review just before the date and left out before that, unless you book it into this ledger yourself."
+        >
+          <Input type="date" bind:value={form.value.books_from} invalid={!!errors.books_from} />
+        </Field>
+      {/if}
+      {#if form.value.takes === 'tagged'}
+        <Field
+          label="Hold classifier tags"
+          layout="inline"
+          checkbox
+          description="A tag the classifier added waits for review until you accept it. A tag from one of your rules always books at once."
+        >
+          <Checkbox bind:checked={form.value.hold_model_routing} />
+        </Field>
+      {/if}
+      {#if route?.adopts_profile || usage(ledger).length > 0}
+        <dl class="kv detail-facts">
+          {#if route?.adopts_profile}
+            <dt>Adopts</dt>
+            <dd>
+              The Monarch profile <span>{route.adopts_profile}</span>: what it booked stays as it is
+            </dd>
+          {/if}
+          {#if usage(ledger).length > 0}
+            <dt>Used by</dt>
+            <dd>
+              {#each usage(ledger) as part, i (part.text)}
+                {#if i > 0}<span class="muted">{' · '}</span>{/if}
+                {#if part.href}<a class="link-quiet" href={part.href}>{part.text}</a>{:else}<span
+                    >{part.text}</span
+                  >{/if}
+              {/each}
+            </dd>
+          {/if}
+        </dl>
+      {/if}
     </Card>
 
     <Card
@@ -367,9 +506,7 @@
       <Checkbox
         label="Show transfers in Transactions"
         description="List entries that move money between accounts, like transfers and card payments, along with income and expenses."
-        checked={ledger.show_transfers}
-        disabled={savingTransfers}
-        onchange={(checked: boolean) => void toggleTransfers(checked)}
+        bind:checked={form.value.show_transfers}
       />
     </Card>
 
@@ -379,16 +516,9 @@
     >
       <Checkbox
         label="Use for tax calculations"
-        description={ledger.archived_at
-          ? 'An archived ledger cannot be used for tax calculations.'
-          : !ledger.tax_ledger && otherTaxLedger
-            ? `Now ${otherTaxLedger.name}. Turning this on moves it here.`
-            : ledger.tax_ledger
-              ? undefined
-              : 'No ledger is used now, so the estimate counts no self-employment income.'}
-        checked={ledger.tax_ledger}
-        disabled={savingTax || !!ledger.archived_at}
-        onchange={(checked: boolean) => void toggleTaxLedger(checked)}
+        description={taxDescription}
+        bind:checked={form.value.tax_ledger}
+        disabled={!!ledger.archived_at}
       />
       {#if ledger.tax_ledger}
         <p class="caption">
@@ -399,86 +529,42 @@
       {/if}
     </Card>
 
+    {#snippet accountRow(target: Target)}
+      {@const id = targetId(target)}
+      <li>
+        <Field label={targetLabel(target)} layout="inline" error={accountErrors[id]}>
+          <Input
+            value={accountValue(target)}
+            oninput={(e) => (accountEdits[id] = e.currentTarget.value)}
+            monospace
+            autocomplete="off"
+            placeholder={fallbackAccount(target)}
+            invalid={!!accountErrors[id]}
+          />
+        </Field>
+      </li>
+    {/snippet}
+
     <Card
       title="Account mapping"
-      description="The account each category and each import account books in this ledger. A category with no account of its own here books its default account."
+      description="The account each category and each import account books in this ledger. Leave one blank to book the account shown in grey: the category's default, or this ledger's default contra."
     >
       <h3>Categories</h3>
-      <div class="table-scroll">
-        <table class="table table--flush">
-          <thead>
-            <tr>
-              <th>Category</th>
-              <th class="col-grow">Account in {ledger.name}</th>
-              <th class="col-actions"><span class="visually-hidden">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each shownCategories as category (category.id)}
-              <tr>
-                <td>{category.label}</td>
-                <td class="col-grow">
-                  {#if category.ledger_accounts[key]}
-                    <code class="code-chip">{category.ledger_accounts[key]}</code>
-                  {:else}
-                    <code class="code-chip">{category.account}</code>
-                    <span class="caption">default</span>
-                  {/if}
-                </td>
-                <td class="col-actions">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onclick={() => startEdit({ kind: 'category', item: category })}
-                    ariaLabel="Edit {category.label}">Edit</Button
-                  >
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+      <ul class="divided-list">
+        {#each targets.filter((t) => t.kind === 'category') as target (target.item.id)}
+          {@render accountRow(target)}
+        {/each}
+      </ul>
 
       <h3>Import accounts</h3>
       {#if accounts.length === 0}
         <EmptyState size="sm">No import accounts yet.</EmptyState>
       {:else}
-        <div class="table-scroll">
-          <table class="table table--flush">
-            <thead>
-              <tr>
-                <th>Import account</th>
-                <th class="col-grow">Account in {ledger.name}</th>
-                <th class="col-actions"><span class="visually-hidden">Actions</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each accounts as account (account.id)}
-                <tr>
-                  <td>{account.label || account.source_account}</td>
-                  <td class="col-grow">
-                    {#if account.ledgers[key]}
-                      <code class="code-chip">{account.ledgers[key]}</code>
-                    {:else if ledger.default_contra}
-                      <code class="code-chip">{ledger.default_contra}</code>
-                      <span class="caption">route default</span>
-                    {:else}
-                      <span class="muted">none</span>
-                    {/if}
-                  </td>
-                  <td class="col-actions">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onclick={() => startEdit({ kind: 'account', item: account })}
-                      ariaLabel="Edit {account.label || account.source_account}">Edit</Button
-                    >
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+        <ul class="divided-list">
+          {#each targets.filter((t) => t.kind === 'account') as target (target.item.id)}
+            {@render accountRow(target)}
+          {/each}
+        </ul>
       {/if}
     </Card>
 
@@ -514,39 +600,6 @@
     </Card>
   {/if}
 </LoadState>
-
-{#if editingRoute && ledger}
-  <LedgerRouteForm
-    {ledger}
-    {routesView}
-    {tags}
-    onSaved={routeSaved}
-    onCancel={() => (editingRoute = false)}
-  />
-{/if}
-
-{#if target}
-  <FormModal
-    bind:open={targetOpen}
-    title="{targetLabel(target)} in {name}"
-    width="440px"
-    onSubmit={saveTarget}
-    onCancel={() => (target = null)}
-  >
-    <Field
-      label="Account in {name}"
-      optional
-      error={targetError}
-      description={target.kind === 'category'
-        ? `Blank books the default account, ${target.item.account}.`
-        : ledger?.default_contra
-          ? `Blank books the route's default contra, ${ledger.default_contra}.`
-          : 'Blank leaves this ledger without an account for it.'}
-    >
-      <Input bind:value={targetValue} monospace autocomplete="off" invalid={!!targetError} />
-    </Field>
-  </FormModal>
-{/if}
 
 {#if newRule}
   <TransactionRuleEditor
