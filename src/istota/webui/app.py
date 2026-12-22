@@ -18755,7 +18755,8 @@ async def _read_wallet_body(request: Request, operation: str) -> dict:
     return body
 
 
-_WALLET_PURCHASE_TIMES = ("created_at", "updated_at", "authorized_at", "expires_at", "last_filled_at")
+_WALLET_PURCHASE_TIMES = ("created_at", "updated_at", "authorized_at", "expires_at", "last_filled_at",
+                          "budget_released_at")
 
 
 def _wallet_settings(user_id: str) -> dict:
@@ -18767,9 +18768,14 @@ def _wallet_settings(user_id: str) -> dict:
 
     with db.get_db(_config.db_path) as conn:
         recent = purchases.list_purchases(conn, user_id, limit=50)
+        releasable = purchases.releasable_ids(conn, user_id)
+        # This page is the only place to release one, so newer rows must not push it off.
+        older = releasable - {purchase["id"] for purchase in recent}
+        recent += [purchases.get_purchase(conn, user_id, ident) for ident in sorted(older, reverse=True)]
         for purchase in recent:
             task = db.get_task(conn, purchase["task_id"])
             purchase["room_token"] = canonical_token(conn, task.conversation_token) if task and task.user_id == user_id else None
+            purchase["releasable"] = purchase["id"] in releasable
             purchase["extra_hosts"] = json.loads(purchase["extra_hosts"])
             for column in _WALLET_PURCHASE_TIMES:
                 purchase[column] = _iso_utc(purchase[column])
@@ -18800,6 +18806,8 @@ def _mutate_wallet(user_id: str, operation: str, ident: int | None, fields: dict
                 raise cards.CardError("", "Invalid spending policy") from None
         elif operation == "cancel":
             purchases.cancel(conn, user_id=user_id, purchase_id=ident)
+        elif operation == "release":
+            purchases.release_from_budget(conn, user_id=user_id, purchase_id=ident)
         return {"ok": True}
 
 
@@ -18823,8 +18831,9 @@ async def _write_wallet(request: Request, user_id: str, operation: str, ident: s
         return JSONResponse({"detail": str(exc), "field": exc.field or None}, status_code=status)
     except WalletRefusal as exc:
         status = 404 if exc.reason == "purchase_not_found" else 400
-        return JSONResponse({"detail": "Purchase not found" if status == 404 else "Purchase is not open",
-                             "field": None}, status_code=status)
+        detail = {"purchase_not_found": "Purchase not found",
+                  "purchase_not_releasable": "Purchase cannot be released"}.get(exc.reason, "Purchase is not open")
+        return JSONResponse({"detail": detail, "field": None}, status_code=status)
     except HTTPException:
         raise
     except Exception as exc:
@@ -18869,6 +18878,12 @@ async def settings_wallet_policy(request: Request, user: dict = Depends(_require
 async def settings_wallet_purchase_cancel(ident: str, request: Request, user: dict = Depends(_require_api_auth),
                                           _csrf: None = Depends(_verify_origin)):
     return await _write_wallet(request, user["username"], "cancel", ident)
+
+
+@api_router.post("/settings/wallet/purchases/{ident}/release")
+async def settings_wallet_purchase_release(ident: str, request: Request, user: dict = Depends(_require_api_auth),
+                                           _csrf: None = Depends(_verify_origin)):
+    return await _write_wallet(request, user["username"], "release", ident)
 
 
 # --- Connected mail accounts ---------------------------------------------------

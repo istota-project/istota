@@ -7205,6 +7205,23 @@ const mockWallet = {
       approval: null,
       state: 'held',
       created_at: '2026-10-06 12:00:00',
+      releasable: false,
+      budget_released_at: null as string | null,
+    },
+    {
+      id: 2,
+      task_id: 2,
+      room_token: null,
+      card_id: 1 as number | null,
+      card_label: 'Everyday',
+      merchant_host: 'parts.example',
+      amount_cents: 1850,
+      currency: 'USD',
+      approval: 'auto',
+      state: 'failed',
+      created_at: '2026-10-05 12:00:00',
+      releasable: true,
+      budget_released_at: null as string | null,
     },
   ],
 };
@@ -7853,6 +7870,15 @@ function mockWalletRoutes(url: string, method: string, body: any): unknown | und
     if (!['held', 'authorized', 'filled'].includes(purchase.state))
       return { __status: 400, detail: 'Purchase is not open' };
     purchase.state = 'cancelled';
+    return { ok: true };
+  }
+  const release = url.match(/^\/istota\/api\/settings\/wallet\/purchases\/(\d+)\/release$/);
+  if (release && method === 'POST') {
+    const purchase = mockWallet.purchases.find((p) => p.id === Number(release[1]));
+    if (!purchase) return { __status: 404, detail: 'Purchase not found' };
+    if (!purchase.releasable) return { __status: 400, detail: 'Purchase cannot be released' };
+    purchase.releasable = false;
+    purchase.budget_released_at = '2026-10-06T12:00:00Z';
     return { ok: true };
   }
   return undefined;
