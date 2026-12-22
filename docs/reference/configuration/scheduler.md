@@ -92,9 +92,9 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 | `confirmation_classifier` | `true` | When the end of an answer asks about an action, such as sending or deleting, and the built-in rule does not see a request for approval, ask a model whether it is one, so that the task waits. It sees the last 1,500 characters. Off, or when the call fails, the answer is delivered as usual. Scheduled jobs, briefings and subtasks use the built-in rule alone |
 | `confirmation_model` | `"classifier"` | Alias or model for that call |
 | `confirmation_timeout_seconds` | `20.0` | Seconds it may take |
-| `stale_pending_warn_minutes` | `30` | Log a warning for a task that has waited this long |
-| `stale_pending_fail_hours` | `2` | Fail a task that has waited this long. `0` fails waiting tasks at the next check |
-| `max_retry_age_minutes` | `60` | A stuck task older than this is failed and not run again |
+| `stale_pending_warn_minutes` | `30` | Log a warning for a task that has waited this long since it could last run |
+| `stale_pending_fail_hours` | `2` | Fail a task that has waited this long since it could last run. A yes to a confirmation, a retry or a restart starts the wait again. `0` fails waiting tasks at the next check |
+| `max_retry_age_minutes` | `60` | A stuck task is failed, and not run again, when you asked for it longer ago than this. A yes to its confirmation counts as asking again |
 | `worker_heartbeat_seconds` | `60` | How often a running worker reports that it is alive. `0` turns this off |
 | `worker_stuck_minutes` | `10` | Take a task back from a worker that has been silent this long. Lower recovers faster from a crash, and may run a task twice when a worker is only slow |
 | `scheduled_job_max_consecutive_failures` | `5` | Suspend a scheduled job after this many failures in a row. `0` never does |

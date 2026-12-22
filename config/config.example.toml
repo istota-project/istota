@@ -867,7 +867,8 @@ confirmation_timeout_minutes = 120
 # confirmation_timeout_seconds = 20.0
 # Log warnings for tasks pending longer than N minutes (default: 30)
 stale_pending_warn_minutes = 30
-# Auto-fail tasks pending longer than N hours (default: 2)
+# Auto-fail tasks pending longer than N hours (default: 2). Both count from when
+# the task last became runnable: a yes, a retry or a restart starts it again.
 stale_pending_fail_hours = 2
 # How often a running worker pings liveness, in seconds (default: 60; 0 disables).
 # Reclaim uses this heartbeat to tell a slow-but-alive worker from a dead one.
@@ -953,7 +954,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # worktree_reap_interval = 21600               # removes developer worktrees whose work has landed
 # sandbox_cache_sweep_interval = 21600         # bounds the per-user package caches
 # db_backup_retention = 7                      # newest dated snapshot dirs kept (0 = keep all)
-# max_retry_age_minutes = 60                   # don't retry stuck tasks older than this
+# max_retry_age_minutes = 60                   # don't retry stuck tasks asked for (or confirmed) longer ago than this
 # temp_file_retention_days = 7                 # delete temp files older than this (0 = never)
 # location_ping_retention_days = 365           # delete location pings and looked-up addresses older than this (0 = never)
 # scheduled_job_max_consecutive_failures = 5   # auto-disable a job after this many failures (0 = never)

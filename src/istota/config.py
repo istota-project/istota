@@ -890,7 +890,7 @@ class SchedulerConfig:
     confirmation_timeout_seconds: float = 20.0
     stale_pending_warn_minutes: int = 30  # log warning for tasks pending longer than this
     stale_pending_fail_hours: int = 2  # auto-fail tasks pending longer than this
-    max_retry_age_minutes: int = 60  # don't retry stuck tasks older than this
+    max_retry_age_minutes: int = 60  # don't retry stuck tasks asked for (or confirmed) longer ago than this
     worker_heartbeat_seconds: int = 60  # running worker pings liveness this often (0 disables)
     worker_stuck_minutes: int = 10  # reclaim a heartbeating worker's task after this much heartbeat silence (higher = fewer false-dead reclaims of a slow-but-alive worker, slower genuine-crash recovery)
     task_retention_days: int = 7  # delete completed/failed/cancelled tasks older than this
