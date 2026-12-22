@@ -16,9 +16,9 @@ Results are grouped by source. Use the up and down arrows to select a result, En
 | Feeds | Entry titles, authors and article text | The entry reader |
 | Health | Your documents, lab panels and markers, encounters, diagnoses and immunizations | The matching health record |
 | Location | Saved place names, categories and notes, ignoring case and accents | The place on the map |
-| Transactions | Payees and narrations in your default ledger | Transactions for that account and year |
+| Transactions | Payees and narrations of income and expenses in your default ledger, and of transfers when that ledger shows them | Transactions for that account and year |
 
-Module sources appear only when that module is available and enabled for you. Transactions run only after you choose **Search Transactions** or select Transactions in the source dropdown, because querying a ledger takes longer than the other sources. This uses the transactions page's filter: regular expressions and `#tag` queries work, and words are joined into one filter. There is no partial-match fallback for transactions. Results are posting rows, so one transaction split across accounts can appear more than once.
+Module sources appear only when that module is available and enabled for you. Transactions run only after you choose **Search Transactions** or select Transactions in the source dropdown, because querying a ledger takes longer than the other sources. This uses the transactions page's filter: regular expressions and `#tag` queries work, and words are joined into one filter. Transfers between accounts are found only when **Show transfers in Transactions** is on for the ledger ([Money](money.md#transfers-on-the-transactions-page)). There is no partial-match fallback for transactions. Results are posting rows, so one transaction split across accounts can appear more than once.
 
 Search uses your current room membership. Shared-room messages include other participants' turns that you can already read. Archived rooms, dismissed rooms and hidden email threads are excluded. Channel memory includes notes filed under a room's earlier identifiers. Health reference material, such as general biomarker explanations, is not searched.
 

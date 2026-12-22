@@ -83,6 +83,11 @@ export interface TransactionRow {
   paid_invoice?: string | null;
   /** The entry's beancount tags, without the `#`. */
   tags?: string[];
+  /**
+   * The entry has no income or expense posting. This is its one row, on the
+   * account the money leaves where the entry has one.
+   */
+  transfer?: boolean;
 }
 
 export interface TransactionsResponse {
@@ -91,6 +96,8 @@ export interface TransactionsResponse {
   total: number;
   page: number;
   per_page: number;
+  /** No account is selected and the ledger's setting leaves transfers out. */
+  transfers_hidden: boolean;
 }
 
 /**
@@ -2441,6 +2448,8 @@ export interface LedgerSettingsRow {
   hold_model_routing: boolean;
   /** The one ledger tax calculations read SE income from. */
   tax_ledger: boolean;
+  /** Its transaction list includes entries with no income or expense posting. */
+  show_transfers: boolean;
   counts: {
     monarch_profiles: number;
     import_accounts: number;
@@ -2501,6 +2510,14 @@ export async function setTaxLedger(
   enabled: boolean,
 ): Promise<{ status: string; ledgers: LedgerSettingsRow[] }> {
   return writeJson(`/config/ledgers/${encodeURIComponent(name)}/tax`, 'PUT', { enabled });
+}
+
+/** Whether the ledger's transaction list includes transfers. Any number of ledgers can. */
+export async function setShowTransfers(
+  name: string,
+  enabled: boolean,
+): Promise<{ status: string; ledgers: LedgerSettingsRow[] }> {
+  return writeJson(`/config/ledgers/${encodeURIComponent(name)}/transfers`, 'PUT', { enabled });
 }
 
 export interface LedgerRouteInput {

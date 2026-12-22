@@ -386,6 +386,7 @@ def init_db(db_path: Path | str) -> None:
             "books_from": "TEXT",
             "adopts_profile": "TEXT NOT NULL DEFAULT ''",
             "tax_ledger": "INTEGER NOT NULL DEFAULT 0",
+            "show_transfers": "INTEGER NOT NULL DEFAULT 0",
         })
         # At most one ledger is the tax ledger (ISSUE-1296).
         conn.execute(
@@ -6509,7 +6510,10 @@ def _route_dict(row: sqlite3.Row) -> dict:
 
 
 def _settings_dict(row: sqlite3.Row) -> dict:
-    return {**_route_dict(row), "sort": row["sort"], "tax_ledger": bool(row["tax_ledger"])}
+    return {
+        **_route_dict(row), "sort": row["sort"], "tax_ledger": bool(row["tax_ledger"]),
+        "show_transfers": bool(row["show_transfers"]),
+    }
 
 
 def _lookback_days(conn: sqlite3.Connection) -> tuple[int, dict[str, int]]:
@@ -7033,6 +7037,7 @@ def unarchive_ledger(db_path: Path | str, ledger: Any, *, known_ledgers) -> dict
                 "ledger": key, "takes": "none", "tag": "", "default_contra": "",
                 "hold_model_routing": True, "archived_at": None, "sort": None,
                 "books_from": None, "adopts_profile": "", "tax_ledger": False,
+                "show_transfers": False,
             }
         return _settings_dict(row)
 
@@ -7050,10 +7055,10 @@ def place_new_ledger(db_path: Path | str, ledger: str, *, known_ledgers) -> dict
         conn.execute("BEGIN IMMEDIATE")
         _pin_order(conn, [n for n in known_ledgers if str(n).lower() != key])
         _insert_settings_row(conn, key, 0)
-        # Nor is it the tax ledger an earlier file of the same name was.
+        # Nor does it take the settings an earlier file of the same name had.
         conn.execute(
-            "UPDATE ledger_routes SET sort = ?, archived_at = NULL, tax_ledger = 0 "
-            "WHERE ledger = ?",
+            "UPDATE ledger_routes SET sort = ?, archived_at = NULL, tax_ledger = 0, "
+            "show_transfers = 0 WHERE ledger = ?",
             (_next_sort(conn), key),
         )
         return _settings_row(conn, key)
@@ -7175,6 +7180,44 @@ def _current_tax_ledger(conn: sqlite3.Connection) -> str | None:
     return None if row is None else row["ledger"]
 
 
+# -----------------------------------------------------------------------------
+# Transfers on the Transactions page
+# -----------------------------------------------------------------------------
+
+
+def shows_transfers(db_path: Path | str | None, ledger: Any) -> bool:
+    """Whether `ledger`'s transaction list includes entries with no Income or
+    Expenses posting (ISSUE-1348). Off with no store or no row."""
+    if db_path is None:
+        return False
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT show_transfers FROM ledger_routes WHERE ledger = ?", (str(ledger).lower(),),
+        ).fetchone()
+    return row is not None and bool(row["show_transfers"])
+
+
+def set_show_transfers(
+    db_path: Path | str, ledger: Any, enabled: bool, *, known_ledgers,
+) -> bool:
+    """Set whether `ledger`'s transaction list includes transfers.
+
+    Any number of ledgers can have it on. Raises `UnknownLedgerError` for a
+    name that is not one of `known_ledgers`; pass them in the current order,
+    so a ledger's first row does not move it. Returns the stored value.
+    """
+    key, known = _known_or_refuse(ledger, known_ledgers)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _pin_order(conn, known)
+        conn.execute(
+            "UPDATE ledger_routes SET show_transfers = ? WHERE ledger = ?", (int(enabled), key),
+        )
+    return bool(enabled)
+
+
 def ledger_counts(db_path: Path | str) -> dict[str, dict]:
     """Per lowercased ledger: what names it, for the Ledgers page.
 
@@ -7258,6 +7301,7 @@ def ledgers_view(db_path: Path | str, ledgers: list[dict]) -> list[dict]:
             "default_contra": row.get("default_contra", ""),
             "hold_model_routing": bool(row.get("hold_model_routing", True)),
             "tax_ledger": bool(row.get("tax_ledger")) and archived_at is None,
+            "show_transfers": bool(row.get("show_transfers")),
             "counts": counts.get(key, empty),
         })
     return out

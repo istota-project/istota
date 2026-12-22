@@ -316,6 +316,9 @@ const MOCK_EMPTY_MONEY = process.env.VITE_MOCK_EMPTY === 'money';
  */
 const mockImportedRows: any[] = [];
 
+/** The ledgers whose transaction list shows transfers: set by the ledgers mock, read by the list. */
+const mockTransferLedgers = new Set<string>(['main']);
+
 /** A category's label and accounts, set by the categories mock that owns them. */
 let mockCategoryInfo: (
   id: number,
@@ -13313,6 +13316,8 @@ const handlers: MockHandler[] = [
       position: string;
       id: string;
       tags: string[];
+      /** A transfer's other side; the mock's stand-in for having no income or expense posting. */
+      other?: string;
     }
     const transactions: Txn[] = [
       {
@@ -13362,8 +13367,20 @@ const handlers: MockHandler[] = [
         flag: '*',
         payee: 'Transfer',
         narration: 'To savings',
-        account: 'Assets:Savings',
-        position: '500.00 USD',
+        account: 'Assets:Checking',
+        position: '-500.00 USD',
+        other: 'Assets:Savings',
+      },
+      {
+        id: 'mock-8',
+        tags: ['business'],
+        date: '2026-05-22',
+        flag: '*',
+        payee: 'Example Bank Visa',
+        narration: 'Card payment, thank you',
+        account: 'Assets:Example-Bank:Checking',
+        position: '-1240.35 USD',
+        other: 'Liabilities:Card:Visa',
       },
       {
         id: 'mock-6',
@@ -14756,6 +14773,11 @@ const handlers: MockHandler[] = [
       if (path === '/transactions' && method === 'GET') {
         let rows = transactions;
         const account = q.get('account');
+        const transfersHidden =
+          !account &&
+          !q.get('exact_account') &&
+          !mockTransferLedgers.has(q.get('ledger')?.toLowerCase() || 'main');
+        if (transfersHidden) rows = rows.filter((t) => !t.other);
         if (account) {
           const pattern = new RegExp(account, 'i');
           rows = rows.filter((t) => pattern.test(t.account));
@@ -14784,12 +14806,15 @@ const handlers: MockHandler[] = [
           )?.id ?? null;
         return {
           status: 'ok',
-          transactions: rows
-            .slice(start, start + perPage)
-            .map((t) => ({ ...t, imported_id: importedId(t.id) })),
+          transactions: rows.slice(start, start + perPage).map(({ other, ...t }) => ({
+            ...t,
+            ...(other && { transfer: true }),
+            imported_id: importedId(t.id),
+          })),
           total: rows.length,
           page,
           per_page: perPage,
+          transfers_hidden: transfersHidden,
         };
       }
 
@@ -14800,7 +14825,12 @@ const handlers: MockHandler[] = [
           status: 'ok',
           postings: [
             { account, position },
-            { account: 'Assets:Checking', position: '' },
+            {
+              account:
+                transactions.find((t) => t.account === account && t.other)?.other ??
+                'Assets:Checking',
+              position: '',
+            },
           ],
         };
       }
@@ -20488,6 +20518,7 @@ const handlers: MockHandler[] = [
           default_contra: s.default_contra,
           hold_model_routing: s.hold_model_routing,
           tax_ledger: !!s.tax_ledger && !s.archived_at,
+          show_transfers: mockTransferLedgers.has(name),
           counts: {
             monarch_profiles: name === 'main' || name === 'business' ? 1 : 0,
             import_accounts: accounts.filter((a) => a.ledgers[name]).length,
@@ -22161,6 +22192,17 @@ const handlers: MockHandler[] = [
         } else {
           s.tax_ledger = false;
         }
+        return { status: 'ok', ledgers: ledgersView() };
+      }
+
+      const transfersFlag = path.match(/^\/config\/ledgers\/([^/]+)\/transfers$/);
+      if (transfersFlag && method === 'PUT') {
+        const name = decodeURIComponent(transfersFlag[1]).toLowerCase();
+        if (!files.includes(name)) return refuse(`no ledger named ${name}`, undefined, 404);
+        if (typeof body?.enabled !== 'boolean')
+          return refuse('enabled is true or false', 'enabled');
+        if (body.enabled) mockTransferLedgers.add(name);
+        else mockTransferLedgers.delete(name);
         return { status: 'ok', ledgers: ledgersView() };
       }
 

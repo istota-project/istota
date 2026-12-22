@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Transfers can show on the Transactions page.** With no account selected, the page listed only income and expenses, so a transfer or card payment was missing with nothing to say so. Turn on "Show transfers in Transactions" on a ledger's settings page to list each one as a single row. While it is off, an empty list says transfers are hidden and links to the setting.
+
 ### Changed
 
 - **Money's ledger pages load faster.** Statements, account lists and transactions read a ledger once per request instead of up to five times, and an unchanged ledger is answered from memory. An edit made anywhere shows on the next load. Reading a large ledger no longer holds up everyone else's pages.

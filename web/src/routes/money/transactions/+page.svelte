@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { base } from '$app/paths';
   import { latest } from '@minot/ui/ui/latest';
   import {
     getTransactions,
@@ -59,6 +60,7 @@
   let loading = $state(true);
   let error = $state('');
   let total = $state(0);
+  let transfersHidden = $state(false);
   let currentPage = $state(1);
   let perPage = 100;
 
@@ -282,6 +284,7 @@
       if (!current()) return;
       transactions = resp.transactions;
       total = resp.total;
+      transfersHidden = resp.transfers_hidden;
       // Clear expand state on reload
       expandedKeys = new Set();
       postingsCache = new Map();
@@ -360,7 +363,18 @@
       </div>
     {/snippet}
     {#snippet emptyState()}
-      <EmptyState>No transactions found.</EmptyState>
+      <EmptyState>
+        No transactions found.
+        {#if transfersHidden && $selectedLedger}
+          <br />
+          Transfers between accounts are hidden. Show them in
+          <a
+            class="settings-link"
+            href="{base}/money/settings/ledgers/ledger?name={encodeURIComponent($selectedLedger)}"
+            >{$selectedLedger}'s settings</a
+          >.
+        {/if}
+      </EmptyState>
     {/snippet}
     <div class="record-list txn-scroll" class:faded={loading} bind:this={scroller}>
       {#each grouped as group (group.date)}
@@ -370,7 +384,8 @@
         {#each group.rows as txn, i (group.date + '-' + i)}
           {@const key = txnKey(txn)}
           {@const isExpanded = expandedKeys.has(key)}
-          {@const direction = accountDirection(txn.account)}
+          <!-- A transfer keeps the ledger's sign: negative is money leaving the account. -->
+          {@const direction = txn.transfer ? undefined : accountDirection(txn.account)}
           <div
             class="record-row"
             class:is-expanded={isExpanded}
@@ -413,7 +428,7 @@
               class="txn-amount num"
               data-direction={direction}
               style:color={direction && signedColor(direction)}
-              >{displayBalance(txn.position, txn.account)}</span
+              >{txn.transfer ? txn.position : displayBalance(txn.position, txn.account)}</span
             >
             <KebabMenu items={rowMenu(txn)} />
           </div>
@@ -497,6 +512,10 @@
 {/if}
 
 <style>
+  .settings-link {
+    color: var(--accent-blue);
+  }
+
   .txn-content {
     display: flex;
     flex-direction: column;

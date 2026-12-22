@@ -569,16 +569,21 @@ def list_ledgers(ctx):
     _require_active_user(ctx)
     if ctx.ledgers:
         tax_ledger = None
+        shows_transfers: set[str] = set()
         if ctx.db_path is not None:
-            from istota.money.config_store import get_tax_ledger
+            from istota.money.config_store import get_tax_ledger, list_ledger_settings
 
             tax_ledger = get_tax_ledger(ctx.db_path)
+            shows_transfers = {
+                row["ledger"] for row in list_ledger_settings(ctx.db_path) if row["show_transfers"]
+            }
         _output({
             "status": "ok",
             "ledger_count": len(ctx.ledgers),
             "ledgers": [
                 {"name": e["name"], "path": str(e["path"]),
-                 "tax_ledger": str(e["name"]).lower() == tax_ledger}
+                 "tax_ledger": str(e["name"]).lower() == tax_ledger,
+                 "show_transfers": str(e["name"]).lower() in shows_transfers}
                 for e in ctx.ledgers
             ],
         })

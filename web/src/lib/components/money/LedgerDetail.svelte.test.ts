@@ -12,6 +12,7 @@ import {
   getTransactionRuleCoverage,
   getTransactionRules,
   replaceLedgerRoutes,
+  setShowTransfers,
   setTaxLedger,
   updateCategory,
   updateImportAccount,
@@ -36,6 +37,7 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   getTransactionRules: vi.fn(),
   previewTransactionRule: vi.fn(),
   replaceLedgerRoutes: vi.fn(),
+  setShowTransfers: vi.fn(),
   setTaxLedger: vi.fn(),
   updateCategory: vi.fn(),
   updateImportAccount: vi.fn(),
@@ -66,6 +68,7 @@ const LEDGERS: LedgerSettingsRow[] = [
     default_contra: '',
     hold_model_routing: true,
     tax_ledger: false,
+    show_transfers: false,
     counts: COUNTS,
   },
   {
@@ -78,6 +81,7 @@ const LEDGERS: LedgerSettingsRow[] = [
     default_contra: 'Equity:Owner-Contributions',
     hold_model_routing: true,
     tax_ledger: false,
+    show_transfers: false,
     counts: COUNTS,
   },
 ];
@@ -406,5 +410,34 @@ describe('LedgerDetail tax ledger', () => {
     expect(setTaxLedger).toHaveBeenCalledWith('studio', true);
     await waitFor(() => expect(box.checked).toBe(true));
     expect(within(taxes).getByRole('link', { name: /Choose which of its accounts/ })).toBeTruthy();
+  });
+});
+
+describe('LedgerDetail transfers', () => {
+  it('turns transfers on for this ledger', async () => {
+    vi.mocked(setShowTransfers).mockResolvedValue({
+      status: 'ok',
+      ledgers: LEDGERS.map((l) => ({ ...l, show_transfers: l.name === 'studio' })),
+    });
+    await mount();
+    const box = screen.getByRole('checkbox', {
+      name: 'Show transfers in Transactions',
+    }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    await fireEvent.click(box);
+    expect(setShowTransfers).toHaveBeenCalledWith('studio', true);
+    await waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(true);
+  });
+
+  it('puts the box back when the change is refused', async () => {
+    vi.mocked(setShowTransfers).mockRejectedValue(new Error('no'));
+    await mount();
+    const box = screen.getByRole('checkbox', {
+      name: 'Show transfers in Transactions',
+    }) as HTMLInputElement;
+    await fireEvent.click(box);
+    await waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(false);
   });
 });

@@ -21,6 +21,7 @@
     getLedgers,
     getTags,
     getTransactionRules,
+    setShowTransfers,
     setTaxLedger,
     updateCategory,
     updateImportAccount,
@@ -174,6 +175,30 @@
       await load();
     } finally {
       savingTax = false;
+    }
+  }
+
+  // ----- transactions page -----
+
+  let savingTransfers = $state(false);
+
+  async function toggleTransfers(enabled: boolean) {
+    if (!ledger) return;
+    savingTransfers = true;
+    try {
+      const view = await setShowTransfers(ledger.name, enabled);
+      ledgers = view.ledgers;
+      notifySuccess(
+        enabled
+          ? `Transactions now lists transfers in ${ledger.name}`
+          : `Transactions no longer lists transfers in ${ledger.name}`,
+        NOTICE,
+      );
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : 'Failed to change the setting', NOTICE);
+      await load();
+    } finally {
+      savingTransfers = false;
     }
   }
 
@@ -333,6 +358,19 @@
           </dd>
         {/if}
       </dl>
+    </Card>
+
+    <Card
+      title="Transactions page"
+      description="What the Transactions page lists for this ledger when no account is selected."
+    >
+      <Checkbox
+        label="Show transfers in Transactions"
+        description="List entries that move money between accounts, like transfers and card payments, along with income and expenses."
+        checked={ledger.show_transfers}
+        disabled={savingTransfers}
+        onchange={(checked: boolean) => void toggleTransfers(checked)}
+      />
     </Card>
 
     <Card
