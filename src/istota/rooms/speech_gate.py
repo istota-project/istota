@@ -242,9 +242,9 @@ def _flatten_body(value: object, limit: int) -> str:
 
 
 def window_turns(
-    messages: Iterable[db.Message], *, bot_name: str, max_message_chars: int,
+    messages: Iterable[db.Message], *, bot_name: str,
 ) -> list[WindowTurn]:
-    """Transcript rows as window turns, oldest first.
+    """Transcript rows as window turns, oldest first, bodies uncapped.
 
     The author label wins over the user id, the tiebreak the ``messages``
     schema states. A turn with neither is labelled ``someone`` rather than
@@ -259,7 +259,7 @@ def window_turns(
             name = _flatten(bot_name, 60) or "bot"
             turns.append(WindowTurn(
                 author=f"{name} (assistant)",
-                text=_flatten_body(msg.body, max_message_chars),
+                text=_flatten(msg.body, 0),
                 is_bot=True,
                 asks=_flatten(msg.body, 0).endswith("?"),
                 own_words=is_bots_own_words(getattr(msg, "delivery_reference", None)),
@@ -268,23 +268,46 @@ def window_turns(
             author = msg.author_label or msg.author_user_id or "someone"
             turns.append(WindowTurn(
                 author=_flatten(author, 60) or "someone",
-                text=_flatten_body(msg.body, max_message_chars),
+                text=_flatten(msg.body, 0),
                 is_bot=False,
             ))
     return turns
 
 
-def pending_turn(author: str, text: object, *, max_message_chars: int) -> WindowTurn:
-    """A human turn that is not stored yet, as the classifier sees it.
+def pending_turn(author: str, text: object) -> WindowTurn:
+    """A human turn that is not stored yet; :func:`load_window` caps it.
 
     A member's captionless file arrives as the stand-in line the transaction
     will store (#675), which is how the unopened-file fact sees it.
     """
     return WindowTurn(
         author=_flatten(author, 60) or "someone",
-        text=_flatten_body(text, max_message_chars),
+        text=_flatten(text, 0),
         is_bot=False,
     )
+
+
+def cap_turns(
+    turns: Sequence[WindowTurn], *, max_message_chars: int,
+    recent_message_chars: int,
+) -> list[WindowTurn]:
+    """The window's turns, each cut to the cap for its place in it.
+
+    The newest turn, the one before it and the bot's most recent message get
+    ``recent_message_chars``: they are what the newest message is about, and a
+    remark on the middle of a long report is unreadable without the middle.
+    Older turns only show who is talking to whom.
+    """
+    recent = {len(turns) - 1, len(turns) - 2}
+    recent.add(next(
+        (i for i in range(len(turns) - 1, -1, -1) if turns[i].is_bot), -1,
+    ))
+    return [
+        dataclasses.replace(turn, text=_flatten_body(
+            turn.text, recent_message_chars if i in recent else max_message_chars,
+        ))
+        for i, turn in enumerate(turns)
+    ]
 
 
 def load_window(
@@ -294,6 +317,7 @@ def load_window(
     bot_name: str,
     window_messages: int,
     max_message_chars: int,
+    recent_message_chars: int,
     pending: Sequence[WindowTurn] = (),
 ) -> list[WindowTurn]:
     """The last ``window_messages`` conversation turns of a room, oldest first.
@@ -317,10 +341,11 @@ def load_window(
             conn, room_token, limit=room_rows, roles=("user", "assistant"),
             after_id=db.front_stage_cutoff(conn, room_token).message_id,
         )
-        stored = window_turns(
-            messages, bot_name=bot_name, max_message_chars=max_message_chars,
-        )
-    return stored + pending
+        stored = window_turns(messages, bot_name=bot_name)
+    return cap_turns(
+        stored + pending, max_message_chars=max_message_chars,
+        recent_message_chars=recent_message_chars,
+    )
 
 
 _warned_dispositions: set[str] = set()

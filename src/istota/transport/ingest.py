@@ -503,13 +503,13 @@ def classify_ahead(
                 author_user_id, resolved_label = resolve_author(config, author_id, None)
                 pending.append(speech_gate.pending_turn(
                     label or resolved_label or author_user_id or author_id, body,
-                    max_message_chars=gate.max_message_chars,
                 ))
             turns = speech_gate.load_window(
                 conn, room_token,
                 bot_name=config.bot_name,
                 window_messages=gate.window_messages,
                 max_message_chars=gate.max_message_chars,
+                recent_message_chars=gate.recent_message_chars,
                 pending=pending,
             )
         completer = build_speech_gate_completer(
