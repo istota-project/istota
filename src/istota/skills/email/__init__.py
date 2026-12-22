@@ -144,6 +144,9 @@ class EmailEnvelope:
     # the same mailbox session as the fetch, so it costs no extra connection.
     # 0 means "not reported" (a caller that built the envelope by hand).
     uidvalidity: int = 0
+    # Carried for ownership resolution as well: a thread's first mail names its
+    # room by its own id alone.
+    message_id: str | None = None
 
 
 @dataclass
@@ -473,6 +476,7 @@ def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         cc=tuple(msg.cc) if msg.cc else (),
         references=_decoded_header_str(msg, "references"),
         in_reply_to=_decoded_header_str(msg, "in-reply-to"),
+        message_id=_decoded_header_str(msg, "message-id"),
     )
 
 
@@ -586,6 +590,7 @@ def _bare_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
         cc=field(lambda: tuple(msg.cc), ()),
         references=field(lambda: _decoded_header_str(msg, "references"), None),
         in_reply_to=field(lambda: _decoded_header_str(msg, "in-reply-to"), None),
+        message_id=field(lambda: _decoded_header_str(msg, "message-id"), None),
     )
 
 
@@ -2500,9 +2505,9 @@ def _scope_context() -> "tuple[object, str]":
 def _scope_conn(app_config):
     """Yield a framework-DB connection for thread-match ownership, or None.
 
-    Read-only in the sandbox. On any failure to open, yields None and logs —
-    callers that need a definitive ownership answer (shared/all scopes) treat
-    None as "cannot verify" and refuse rather than risk a leak.
+    On any failure to open, yields None and logs. Every caller refuses then, in
+    every scope: neither whose mail a message is nor whether its thread is
+    switched off can be told.
     """
     from ... import db
     cm = None
@@ -2526,37 +2531,55 @@ def _scope_conn(app_config):
 def _scope_filter(app_config, user_id, scope, conn, items):
     """Keep only items owned by ``user_id`` (mine) / nobody (shared) / both (all).
 
-    Mail owned by another user is dropped in every scope. ``items`` may be
-    EmailEnvelope or Email — both duck-type for ownership resolution.
+    Mail owned by another user is dropped in every scope, and so is mail on a
+    thread the bot is switched off in (#1377). ``items`` may be EmailEnvelope or
+    Email — both duck-type for ownership resolution.
     """
     from istota.mail.ownership import owner_in_scope, resolve_email_owner
+    from istota.transport.email.threads import in_switched_off_thread
     kept = []
     for item in items:
         owner = resolve_email_owner(app_config, conn, item)
-        if owner_in_scope(owner, scope, user_id):
+        if not owner_in_scope(owner, scope, user_id):
+            continue
+        if not in_switched_off_thread(conn, app_config, item):
             kept.append(item)
     return kept
 
 
-def _requires_verified_ownership(scope: str) -> bool:
-    """shared/all must positively verify ownership; a missing DB is fail-closed.
+def _threads_left_out(conn, user_id: str, scope: str) -> dict:
+    """What a listing did not cover because the bot is switched off there."""
+    from istota.transport.email.threads import switched_off_threads
+    # A thread room's mail is its host's, so `shared` never holds any.
+    tokens = switched_off_threads(conn, user_id) if scope != "shared" else []
+    if not tokens:
+        return {}
+    return {
+        "switched_off_rooms": tokens,
+        # Said of every such listing, never worked out from the dropped mail.
+        "incomplete": (
+            "the bot is switched off in these email threads, so their mail was "
+            "left out. It still counts towards --limit, so other mail may be "
+            "missing too: ask again with a higher --limit before saying there "
+            "is none"
+        ),
+    }
 
-    Without the thread arm we can't tell an emissary reply (owned by user A via
-    a sent-mail thread) from unowned mail, so returning it as "shared" would
-    leak A's reply to everyone. ``mine`` only ever under-includes without the
-    DB, which is safe.
-    """
-    return scope in ("shared", "all")
+
+def _room_switched_off_error(email_id) -> dict:
+    return error_envelope(
+        "the bot is switched off in that email thread, so its messages cannot "
+        "be read or searched until it is switched on again there",
+        reason="room_switched_off", id=email_id,
+    )
 
 
 def _ownership_unavailable_error():
-    return {
-        "status": "error",
-        "error": (
-            "cannot verify mail ownership (database unavailable); refusing to "
-            "return shared mail"
-        ),
-    }
+    return error_envelope(
+        "cannot verify mail ownership or whether the bot is switched off in its "
+        "thread (database unavailable), so nothing was read",
+        reason="room_state_unavailable",
+    )
 
 
 def _mine_thread_terms(conn, user_id):
@@ -2656,11 +2679,17 @@ def _mine_criteria(app_config, email_config, user_id, conn=None):
     return terms[0] if len(terms) == 1 else OR(*terms)
 
 
-def _listing(account: Account, folder: str, scope: str | None, envelopes) -> dict:
-    """The envelope `list`, `search` and `from-senders` answer with."""
+def _listing(
+    account: Account, folder: str, scope: str | None, envelopes, left_out: dict | None = None,
+) -> dict:
+    """The envelope `list`, `search` and `from-senders` answer with.
+
+    ``left_out`` is `_threads_left_out`'s answer, for the bot mailbox.
+    """
     result = {"status": "ok", "account": account.slug, "folder": folder}
     if account.is_bot:
         result["scope"] = scope
+    result.update(left_out or {})
     result.update({
         "count": len(envelopes),
         "untrusted": True,
@@ -2974,7 +3003,7 @@ def cmd_list(args):
     # of the `mine` prefilter is built from the user's own sent message ids, so
     # the criteria need it too, not just the ownership filter downstream.
     with _scope_conn(app_config) as conn:
-        if conn is None and _requires_verified_ownership(scope):
+        if conn is None:
             return _ownership_unavailable_error()
 
         # For --scope mine, push the ownership down to the server so the fetch
@@ -2992,27 +3021,34 @@ def cmd_list(args):
             folder=folder, limit=args.limit, config=email_config, criteria=criteria,
         )
         envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
+        left_out = _threads_left_out(conn, user_id, scope)
 
-    return _listing(account, folder, scope, envelopes)
+    return _listing(account, folder, scope, envelopes, left_out)
 
 
-def _read_scoped(app_config, user_id, scope, email_config, email_id, folder=_DEFAULT_FOLDER):
-    """Fetch one email and enforce scope. Returns (email, error_dict_or_None)."""
+def _read_scoped(app_config, user_id, scope, email_config, email_id, folder=_DEFAULT_FOLDER,
+                 *, shows_text: bool = True):
+    """Fetch one email and enforce scope. Returns (email, error_dict_or_None).
+
+    ``shows_text`` False is for ``mark`` and ``delete``, which return nothing of
+    the message and so still work on a thread the bot is switched off in.
+    """
     try:
         email = read_email(email_id, folder=folder, config=email_config)
     except RuntimeError:
         return None, {"status": "not_found", "id": email_id}
 
     with _scope_conn(app_config) as conn:
-        # shared/all need a positive ownership verdict (the thread arm needs the
-        # DB); mine only ever under-includes without it, so it's safe to proceed.
-        if conn is None and _requires_verified_ownership(scope):
+        if conn is None:
             return None, _ownership_unavailable_error()
         from istota.mail.ownership import owner_in_scope, resolve_email_owner
+        from istota.transport.email.threads import in_switched_off_thread
         owner = resolve_email_owner(app_config, conn, email)
         if not owner_in_scope(owner, scope, user_id):
             # Never reveal that another user's mail exists.
             return None, {"status": "not_found", "id": email_id}
+        if shows_text and in_switched_off_thread(conn, app_config, email):
+            return None, _room_switched_off_error(email_id)
     return email, None
 
 
@@ -3106,13 +3142,15 @@ def cmd_search(args):
     envelopes = search_emails(
         args.query, folder=folder, limit=args.limit, config=account.config,
     )
+    left_out = None
     if account.is_bot:
         app_config, user_id = _scope_context()
         with _scope_conn(app_config) as conn:
-            if conn is None and _requires_verified_ownership(scope):
+            if conn is None:
                 return _ownership_unavailable_error()
             envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
-    return _listing(account, folder, scope, envelopes)
+            left_out = _threads_left_out(conn, user_id, scope)
+    return _listing(account, folder, scope, envelopes, left_out)
 
 
 def _thread_members(root: Email, candidates: list[Email]) -> list[Email]:
@@ -3178,16 +3216,12 @@ def cmd_thread(args):
     members = _thread_members(root, candidates)
 
     if account.is_bot:
-        # Defensive: never surface a thread member owned by another user.
+        # Never surface a member owned by another user or on a switched-off thread.
         app_config, user_id = _scope_context()
         with _scope_conn(app_config) as conn:
             if conn is None:
                 return _ownership_unavailable_error()
-            from istota.mail.ownership import owner_in_scope, resolve_email_owner
-            members = [
-                m for m in members
-                if owner_in_scope(resolve_email_owner(app_config, conn, m), scope, user_id)
-            ]
+            members = _scope_filter(app_config, user_id, scope, conn, members)
 
     return _thread_envelope(account, folder, members)
 
@@ -3384,14 +3418,16 @@ def cmd_from_senders(args):
     envelopes = list_emails(
         folder=folder, limit=limit, config=account.config, criteria=criteria,
     )
+    left_out = None
     if account.is_bot:
         app_config, user_id = _scope_context()
         with _scope_conn(app_config) as conn:
-            if conn is None and _requires_verified_ownership(scope):
+            if conn is None:
                 return _ownership_unavailable_error()
             envelopes = _scope_filter(app_config, user_id, scope, conn, envelopes)
+            left_out = _threads_left_out(conn, user_id, scope)
 
-    return _listing(account, folder, scope, envelopes)
+    return _listing(account, folder, scope, envelopes, left_out)
 
 
 def cmd_newsletters(args):
@@ -4298,7 +4334,7 @@ def cmd_mark(args):
         app_config, user_id = _scope_context()
         # Only act on mail you can read (yours or shared) — never another user's.
         _, err = _read_scoped(app_config, user_id, "all", account.config, args.id,
-                              folder=folder)
+                              folder=folder, shows_text=False)
         if err is not None:
             return err
         mark_email(args.id, args.action, folder=folder, config=account.config)
@@ -4320,7 +4356,7 @@ def cmd_delete(args):
         return _confirmation_required("delete", args.id, "deleting it")
     app_config, user_id = _scope_context()
     email_config = _config_from_env()
-    _, err = _read_scoped(app_config, user_id, "all", email_config, args.id)
+    _, err = _read_scoped(app_config, user_id, "all", email_config, args.id, shows_text=False)
     if err is not None:
         return err
     ok = delete_email(args.id, folder=_DEFAULT_FOLDER, config=email_config)

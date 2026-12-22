@@ -205,7 +205,7 @@ istota user ensure --name USER [OPTIONS]     # create a user, or change the give
 istota user remove --name USER               # take the user out of the install
 ```
 
-**`user remove` asks for no confirmation and there is no command that undoes it.** It signs the user out everywhere, stops their work, deletes their credentials, and moves the rest into an archive that it prints. It exits 2 when a step could not finish. Run it again then, and it goes on with the same archive. [What removing a user keeps](../user-removal.md) lists both halves.
+**`user remove` asks for no confirmation and there is no command that undoes it.** It signs the user out everywhere, stops their work, deletes their credentials, and moves the rest into an archive that it prints. It exits 1 when there is no such user, and 2 when a step could not finish. After a 2, run it again, and it goes on with the same archive. [What removing a user keeps](../user-removal.md) lists both halves.
 
 ### Options of user ensure
 
@@ -253,14 +253,16 @@ istota auth set-password USER [--password-stdin]   # asks for it, or reads it fr
 istota auth invite USER [--send | --print-link]    # a link to set the first password
 istota auth reset USER [--send | --print-link]     # a link to set a new one
 istota auth sign-in-code USER                # a code for the sign-in the user has open
-istota auth disable USER                     # refuse sign-in and end the sessions
+istota auth disable USER [--force]           # refuse sign-in and end the sessions
 istota auth enable USER
 istota auth logout-all USER                  # end the sessions
-istota auth remove USER                      # take the sign-in away; the user and their data stay
+istota auth remove USER [--force]            # take the sign-in away; the user and their data stay
 istota web login-code [--user USER]          # a one-use code for the Mac app
 ```
 
 Sign-in with an email address, for an install whose `[web] auth` has it. `invite` and `reset` send the link by mail unless `--print-link` prints it. **Whoever has the link can set the password**, so give a printed one to the user directly.
+
+`disable` and `remove` refuse the last admin with an enabled email sign-in, as the Users page does. The message names the admin, and the exit code is 1. `--force` does it anyway. `istota auth enable USER` undoes a `disable`.
 
 `sign-in-code` is for a user whose mail does not arrive. The code works only in the browser that asked for it. Anyone can ask in a user's name, so compare the time it prints with the user before you read the code out.
 
@@ -843,6 +845,7 @@ The stack runs `init` when it starts. It exits 3 and writes nothing when a newer
 istota setup --vm-dir DIR [OPTIONS]          # the questions in the terminal
 istota setup --web [--local] [--force] --vm-dir DIR   # in a browser
 istota setup --desktop-app --vm-dir DIR      # hand a local install to the Mac app
+istota setup --forwarded-port N --vm-dir DIR # move a local install to localhost:N, nothing else
 istota setup --snapshot DIR --vm-dir DIR     # copies for a browser setup that does not finish
 istota setup --restore DIR --vm-dir DIR
 ```

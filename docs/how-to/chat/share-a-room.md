@@ -44,7 +44,7 @@ A group in which nobody has an account is ignored. By default you approve each a
 
 If you, the host, leave the group, the bot leaves it too. The room then goes from everyone's list in web chat.
 
-The host can also add people with an account to the room in web chat, under Members, as in a web room. **They read everything the group wrote there, and WhatsApp does not show them as members.** Tell the group before you do it.
+The people in the room are the people in the group. Nobody can be added from web chat.
 
 ## Use it on an email thread
 
@@ -55,7 +55,7 @@ Put the bot's address in To. The thread becomes a room for you alone, and everyb
 - **A web room you were added to:** press Leave, under Members in the room's settings.
 - **A web room you created:** you cannot leave it. Remove the others, or delete the room.
 - **To remove somebody from your web room:** press Remove beside their name. While they have a task running there, or a question waiting for their answer, it is refused. Have them stop or answer it, then try again.
-- **A Talk or WhatsApp group:** leave it, or remove the person, in that app. Somebody whom the host added to a WhatsApp group's room in web chat is removed there.
+- **A Talk or WhatsApp group:** leave it, or remove the person, in that app. In an earlier version the host could add somebody to a WhatsApp group's room in web chat. They lose the room when Istota next reads the group's list. If they are still under Members, press Remove beside their name.
 
 Whoever left no longer sees the room in web chat. Their messages stay, and the others can still read them. What they saw or saved before, they keep. So do you when you leave: your own notes about the room stay in your files.
 

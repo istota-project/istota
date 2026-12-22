@@ -12,7 +12,7 @@ import pytest
 
 from istota import db
 from istota.skills.nextcloud import main
-from tests.support.rooms import plain_talk_room
+from tests.support.rooms import plain_talk_room, switch_bot
 from tests.test_nextcloud_skill_room_reach import _nc_env, db_path  # noqa: F401
 
 
@@ -178,3 +178,17 @@ def test_a_room_withholding_files_hides_the_bots_notices_from_an_admin(capsys, m
 def test_an_activity_filter_cannot_walk_to_another_endpoint(capsys):
     out, code = _run(capsys, ["activity", "list", "--type", "../../../../spreed/api/v4/room"])
     assert code == 1 and out["reason"] == "bad_activity_filter"
+
+
+def test_a_notification_from_a_switched_off_room_is_not_shown(capsys, db_path):  # noqa: F811
+    # A Talk notification quotes the message (#1366).
+    with db.get_db(db_path) as conn:
+        switch_bot(conn, "grp", "off")
+    out, _ = _run(capsys, ["notify", "list"])
+    assert [n["id"] for n in out["notifications"]] == [1]
+    out, code = _run(capsys, ["notify", "get", "3"])
+    assert code == 1 and out["reason"] == "not_your_notification"
+    assert "switched off" in out["error"]
+    # A dismissal shows no text, so the entry can still be cleared.
+    out, _ = _run(capsys, ["notify", "dismiss-all"])
+    assert out["dismissed"] == [1, 3]

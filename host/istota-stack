@@ -3482,7 +3482,7 @@ cmd_localize_workspace() {
         || die "host.env does not say STORAGE=nextcloud: the workspace is not the rclone mount, so there is nothing to move."
     if [ -z "$copy_only" ] && [ -z "$dry_run" ]; then
         oneshot "$(main_service)" istota workspace localize-config --check --workspace "$LOCAL_WORKSPACE" \
-            || die "config.toml cannot be moved here (above); nothing was stopped. A config written by \`istota apply\` moves by its plan: run \`istota-stack localize-workspace --copy-only\`, then set istota_storage: local, workspace_path = \"${LOCAL_WORKSPACE}\", no workspace_mount_path and auto_share_bot_dir = false in the plan, and apply it."
+            || die "config.toml cannot be moved here (above); nothing was stopped. If a plan is kept for this config, the move goes through it: run \`istota-stack localize-workspace --copy-only\`, then set istota_storage: local, workspace_path = \"${LOCAL_WORKSPACE}\", no workspace_mount_path and auto_share_bot_dir = false in the plan, and apply it."
     fi
     if [ -z "$dry_run" ]; then
         oneshot "$(main_service)" istota workspace localize --check \
