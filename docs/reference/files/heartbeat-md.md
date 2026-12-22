@@ -47,10 +47,10 @@ Under `[[checks]]`.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `name` | Required | Shown in the alert. Give each check its own. A check without a name or a type is left out, and nothing says so |
+| `name` | Required | Shown in the alert. Give each check its own. A check without a name or a type is left out, and the editor under Files > Configuration says so |
 | `type` | Required | One of the [types below](#check-types). Any other fails, and alerts |
 | `interval_minutes` | Every sweep | Run the check only this often |
-| `cooldown_minutes` | `default_cooldown_minutes` | Shortest time between two alerts of this check. `0` counts as not set |
+| `cooldown_minutes` | `default_cooldown_minutes` | Shortest time between two alerts of this check. With `0`, it alerts at every run that fails |
 | `channel` | The user's [`alert` destination](../delivery-routing.md#purposes) | Where this check's alerts go, such as `email`, `ntfy` or `web:<room token>` |
 
 ## Check types

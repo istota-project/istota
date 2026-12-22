@@ -36,11 +36,13 @@ Istota reads the file about every minute, or when it sees that the file changed 
 | An empty `toml` block | The user has no jobs. All are deleted |
 | No file, no `toml` block, or a block with only comments | Counts as not filled in. If the user has jobs, they are written into the file |
 | A block that is not valid TOML, or is never closed | Nothing changes. The jobs known before keep running |
-| Some entries that do not load beside others that do | The others are taken over. An entry that does not load is deleted as a job until it is corrected, and its approvals with it, except as the next row says |
+| Some entries that do not load beside others that do | The others are taken over. The job of an entry that does not load is kept as it was, with its approvals, and does not run until the entry is corrected |
 | A `prompt_file` that cannot be read just now | The job is kept as it was |
-| Only entries that do not load | Nothing changes, except that a job with a `prompt_file` or `room` that is not allowed is deleted |
+| Only entries that do not load | The same. If no name can be read in any of them, nothing changes and the jobs known before keep running |
+| An entry whose name cannot be read, beside others | It may be any job that the file no longer names, so those jobs are kept and do not run until it is corrected |
+| A `prompt_file` or a `room` that is not allowed, or a `command` from somebody who may not set it | The job is deleted, and its approvals with it |
 
-Errors are shown on Settings > Scheduled jobs, by the editor under Files > Configuration, which does not save a file with an error, by `istota apply`, and by `istota-skill schedules check`, which the bot runs after an edit.
+Errors are shown on Settings > Scheduled jobs, by the editor under Files > Configuration, which does not save a file with an error, by `istota apply`, and by `istota-skill schedules check`, which the bot runs after an edit. A row under the bell tells the owner of the file once about each mistake, five at most at a time.
 
 ## Fields
 
@@ -48,7 +50,7 @@ A field that is not in this table is ignored without an error. "Reported" means 
 
 | Field | Type | Default | Values | An invalid value |
 |---|---|---|---|---|
-| `name` | string | Required | Any text that is unique in the file. Names that begin with `_module.` are reserved | Missing: the entry does not load, reported. Used twice: only the first entry runs, reported. Reserved: the entry never runs, logged |
+| `name` | string | Required | Any text that is unique in the file. Names that begin with `_module.` are reserved | Missing: the entry does not load, reported. Used twice: only the first entry runs, reported. Reserved: the entry never runs, reported |
 | `cron` | string | Required | Five fields: minute, hour, day of the month, month, day of the week. Sunday is 0 or 7. With both a day of the month and a day of the week, either is enough | The entry does not load, reported. A schedule that can never come, such as `0 0 31 2 *`, loads and never runs, logged |
 | `timezone` | string | The user's own time zone | `"user"`, `"UTC"`, or a zone name such as `"Europe/Warsaw"`, with upper and lower case as written there. [More](#time-zone) | The entry does not load, reported. It never falls back to another zone |
 | `prompt` | string | | What the bot is to do | An entry needs exactly one of `prompt`, `prompt_file` and `command`. Otherwise it does not load, reported |
@@ -94,7 +96,7 @@ Without `timezone`, with an empty one or with `"user"`, a job follows the user's
 | The hour that is skipped in spring | A run in it happens once, when the clock jumps. A job at 02:30 runs at 03:00 that day |
 | The hour that comes twice in autumn | A job with `*` as its hour runs in both. Any other runs in the first only |
 
-A change to `cron` or `timezone` counts from the moment it is read. A time that has already passed by then is not caught up.
+A change to `cron` or `timezone` counts from the moment it is read. A time that has already passed by then is not caught up, except for a [one-time job](#one-time-jobs).
 
 Briefings, shared blocks and the nightly memory run follow the same rules.
 
@@ -103,7 +105,7 @@ Briefings, shared blocks and the nightly memory run follow the same rules.
 - A run more than an hour late is skipped, and the job goes on with its next time. The operator sets this with [`cron_max_staleness_minutes`](../configuration/scheduler.md), and on a Mac install it is 12 hours. With `0`, a late run always happens. Of several missed runs of a job, only one happens.
 - A `once` job that has never run is not skipped, however late it is.
 - While a run of the job is queued or working, no second one starts. A time that comes meanwhile is made up for once when the run has ended, if it is not too late by then.
-- A new job starts with its first time after Istota has read it. A time earlier that day is not made up for.
+- A new job starts with its first time after Istota has read it. A time earlier that day is not made up for, except for a [one-time job](#one-time-jobs).
 
 ## Runs that fail
 
@@ -126,9 +128,15 @@ A change to `timezone`, `target`, `room`, `model`, `effort`, `brain` or a true-o
 
 ## One-time jobs
 
-A `once` job runs once at its next time. After a run that worked it is deleted, from the file too. It stays when its text was changed during the run or when `once` was turned off, and it stays in a file that Istota cannot change safely.
+A `once` job runs once at its next time. After a run that worked it is deleted, from the file too. It stays when its text was changed during the run or when `once` was turned off. It also stays in a file that Istota cannot change safely, and then does not run again.
 
-After a run that was given up it stays in the file as well, and comes due again at the next time that `cron` names. For a fixed date that is a year later.
+For a fixed date, such as `30 14 17 2 *`, there are more rules, because its next time is a year later:
+
+- If the time passed within the hour before Istota read the entry, the job runs at once. Where the operator set [`cron_max_staleness_minutes`](../configuration/scheduler.md) to less than an hour, that limit counts.
+- If it passed longer ago, the job waits for the next year. The owner is told under the bell, and `istota-skill schedules check` gives a warning. The same goes for a date that is really about a year ahead.
+- After a run that was given up, stopped or refused, the job is suspended. Run now, or a new `cron`, `timezone` or text, starts it again.
+
+A `once` job without a fixed date comes due again at its next time after a run that was given up.
 
 A `once` job that waits for an approval of its `egress` or `reach` does not run until it has it, however late that is. It cannot be started by hand either.
 
@@ -214,7 +222,7 @@ How far a job gets without approval is the operator's setting [`scheduled_job_ma
 
 **Under `full`, any task that can write `CRON.md` can make a job with full access**, a limited task included. That job has the browser profile, every skill and every public host, and its mail follows the user's setting. `istota doctor` warns.
 
-A job with `reach = "limited"` is limited under every setting, unless wider access was approved for its text. A job that waits for approval runs as `limited` until it has it, unless it is a `once` job.
+A job with `reach = "limited"` is limited under every setting. A job that waits for approval runs as `limited` until it has it, unless it is a `once` job.
 
 | `egress` entry | Asks for |
 |---|---|
@@ -228,10 +236,11 @@ A limited job cannot add a feed or a bookmark, change what a briefing or a share
 
 | Approval | Ends when |
 |---|---|
-| A host, a `host:port` or a skill | It is removed, or the job is deleted or gets another name |
-| Public access, full access, mail | The same, and when the job's text changes: `prompt`, the text of a `prompt_file`, `command`, `precheck`, `send_mail`, `mail_posture`, `publish_shared_kv` or `publish_shared_kv_trusted` |
+| A host, a `host:port` or a skill | It is removed on the job's page, or taken out of `egress` in the file, or the job is deleted or gets another name |
+| Public access, full access | `reach` in the file asks for less, or is taken out |
+| Public access, full access, mail | It is removed, the job is deleted or gets another name, or the job's text changes: `prompt`, the text of a `prompt_file`, `command`, `precheck`, `send_mail`, `mail_posture`, `publish_shared_kv` or `publish_shared_kv_trusted` |
 
-A change to the schedule, the model or the delivery ends none, and neither does switching the job off. **A change of `reach` in the file ends none either.** To narrow a job that has full access, choose Limited on its page, which takes the approval away and writes the file. To remove a job from the file and add it again later is to start without approvals.
+A change to the schedule, the model or the delivery ends none, and neither does switching the job off. A change to `reach` or `egress` in the file can only take access away. It counts from the next time the file is read. A run that waits then gets the narrower access, and one that is under way keeps what it started with. To write the old value back asks again. To remove a job from the file and add it again later is to start without approvals.
 
 ## Mail
 

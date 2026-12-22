@@ -10,9 +10,9 @@ Open Settings > Scheduled jobs. **If the page says "CRON.md has a problem"**, be
 
 | You see | Go to |
 |---|---|
-| Suspended | [It failed too often](#suspended) |
+| Suspended | [It failed too often](#suspended), or it runs once and its time is over |
 | Disabled | Somebody switched it off. Choose Enable |
-| Not running | It has a command that only an admin may set. Ask an admin, or use a prompt |
+| Not running | Its entry in the file has a mistake, names a room that you are not in, or has a command that only an admin may set. The line under its name says which. [Correct it](#the-file-has-a-problem) |
 | Waiting for the next sync | Wait a minute and load the page again. If it stays, [the file has a problem](#the-file-has-a-problem) |
 | Needs your decision | [It waits for you](#it-waits-for-you) |
 | Running, and it does not run | [It runs at another time](#running-but-nothing-happens) |
@@ -47,7 +47,7 @@ Enable a job only once the cause is gone. A job that sends or deletes does that 
 
 Your jobs are in one file, `CRON.md`. The page lists what is wrong in it.
 
-**Do not leave this for later.** An entry that cannot be read is dropped as a job until it is corrected, and what you approved for it is forgotten. If the whole block cannot be read, all jobs go on as they last were, and no change takes effect.
+**Do not leave this for later.** A job whose entry cannot be read does not run until you correct it. What you approved for it is kept. If it names a room that you are not in, or a prompt file outside your folder, the job is dropped and its approvals are forgotten. If the whole block cannot be read, all jobs go on as they last were, and no change takes effect.
 
 1. Follow the link, or open Files, then Configuration under the bot's name, then `CRON.md`.
 2. Correct what the message names. Common ones:
@@ -63,7 +63,7 @@ Your jobs are in one file, `CRON.md`. The page lists what is wrong in it.
    | cannot read prompt_file | A file in your own folder that exists |
 
 3. Save. While something is wrong, the page does not save and says what.
-4. Look at the list again a minute later. Approve again what the job asks for.
+4. Look at the list again a minute later. If a job was dropped, approve again what it asks for.
 
 You can also ask the bot to repair the file.
 
@@ -76,10 +76,10 @@ Dismissing does not release a job that runs once. Take out what it asks for, or 
 ## Running, but nothing happens
 
 - **Look at Next run** on the job's page. If it is not when you expect, look at Schedule and Timezone.
-- **The job is new.** A time that had passed when you saved it is not made up for.
+- **The job is new.** A time that had passed when you saved it is not made up for, except within the last hour for a job that runs once.
 - **Istota was not running at the time.** A run more than an hour late is left out, and the next one comes as usual. On a Mac it is twelve hours.
 - **An earlier run is still going.** No second one starts beside it. `!status` lists it, and `!stop` with its number ends it.
-- **It runs once, and failed.** It now waits for the same date next year. Choose Run now.
+- **It runs once, and Next run is a year away.** Its time had passed when it was read. Change its schedule.
 - **You left its room.** The job is then taken out of the schedule, and its approvals are forgotten. Choose another place under Delivery. If you are let into the room again, the job starts by itself within an hour.
 
 ## It runs, and you see nothing
@@ -91,7 +91,7 @@ Dismissing does not release a job that runs once. Take out what it asks for, or 
 ## It is not in the list
 
 - It ran once and is done. Such a job removes itself.
-- Its entry in the file cannot be read. The page then says so [at the top](#the-file-has-a-problem).
+- It is new, and its entry in the file cannot be read. The page then says so [at the top](#the-file-has-a-problem).
 - Its name begins with `_module.`, which is reserved. Give it another in `CRON.md`.
 
 ## Check that it works

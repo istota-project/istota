@@ -975,6 +975,17 @@ class TestCmdCron:
         if expected == "SUSPENDED":
             assert "2026-08-30 04:05" in result
 
+    async def test_the_listing_says_that_a_job_whose_entry_does_not_load_is_held(
+        self, make_config,
+    ):
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            _insert_job(conn, "digest", "0 9 * * *", "p", file_error="cron is not a schedule")
+            result = await cmd_cron(_ctx(config, conn))
+
+        assert "[NOT RUNNING" in result
+        assert "[enabled]" not in result
+
     async def test_the_listing_says_when_the_user_switched_a_job_off(
         self, make_config,
     ):
