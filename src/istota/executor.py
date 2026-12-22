@@ -6990,6 +6990,7 @@ def _recall_playbooks(
     task: db.Task,
     prompt: str,
     skip_memory: bool = False,
+    dry_run: bool = False,
 ) -> str | None:
     """Recall learned playbooks relevant to the task's effective prompt (Part B).
 
@@ -7028,8 +7029,9 @@ def _recall_playbooks(
 
     # Stamp use-recency onto each recalled playbook file so the sleep cycle's
     # retention prune keys on last-use, not last-write (ISSUE-174 Concern 3).
+    # A dry run is no use of one.
     now = time.time()
-    for r in results:
+    for r in [] if dry_run else results:
         source_id = getattr(r, "source_id", None)
         if not source_id:
             continue
@@ -9313,6 +9315,7 @@ def _load_group_memory(
     config: Config,
     conn: "db.sqlite3.Connection | None",
     group_ids: list[str],
+    *, dry_run: bool = False,
 ) -> str | None:
     """Each resolved group's ``GROUP.md`` under a ``### <display name>`` heading.
 
@@ -9322,7 +9325,7 @@ def _load_group_memory(
 
     Seeds a group's directory on first use, which is what covers a group
     created before ``istota group create`` seeded one, and what makes its
-    ``Groups/<id>`` bind exist. Never raises.
+    ``Groups/<id>`` bind exist. A dry run seeds none. Never raises.
     """
     if not group_ids:
         return None
@@ -9337,7 +9340,8 @@ def _load_group_memory(
     for group_id in group_ids:
         name = _header_scalar(names.get(group_id) or "").strip() or group_id
         try:
-            ensure_group_directories(config, group_id, display_name=name)
+            if not dry_run:
+                ensure_group_directories(config, group_id, display_name=name)
             content = read_group_memory(config, group_id)
         except Exception:  # noqa: BLE001 — graceful degradation
             content = None
@@ -9751,7 +9755,7 @@ def execute_task(
             selected_skills = [*selected_skills, "untrusted_input"]
 
     # Persist selected skills for conversation stickiness
-    if task.id and selected_skills:
+    if task.id and selected_skills and not dry_run:
         def _save_skills(c: "db.sqlite3.Connection") -> None:
             db.save_task_selected_skills(c, task.id, selected_skills)
         try:
@@ -9932,7 +9936,7 @@ def execute_task(
     if not _skip_user_md:
         try:
             user_memory = read_user_memory_v2(config, task.user_id)
-            if user_memory is None:
+            if user_memory is None and not dry_run:
                 # Try to create directories (memory file may just not exist yet)
                 ensure_user_directories_v2(config, task.user_id)
         except Exception:
@@ -9950,14 +9954,14 @@ def execute_task(
     # material in front of a task already holding open web.
     if not any(m.exclude_memory for m in _selected_metas) and not _reach.public:
         task_group_ids = _resolve_task_groups(config, task, conn)
-        group_memory = _load_group_memory(config, conn, task_group_ids)
+        group_memory = _load_group_memory(config, conn, task_group_ids, dry_run=dry_run)
 
     # Load channel memory if in a conversation
     channel_memory = None
     if task.conversation_token and ROOM_NOTES_WITHHELD not in _withheld:
         try:
             channel_memory = read_channel_memory(config, task.conversation_token)
-            if channel_memory is None:
+            if channel_memory is None and not dry_run:
                 ensure_channel_directories(config, task.conversation_token)
         except Exception:
             pass  # Graceful degradation
@@ -9999,6 +10003,7 @@ def execute_task(
     # gated on config.playbooks.enabled inside the helper.
     playbooks_text = _recall_playbooks(
         config, conn, task, retrieval_query, skip_memory=_skip_recalled_memory,
+        dry_run=dry_run,
     )
 
     # Load knowledge graph facts (filtered by relevance to prompt)

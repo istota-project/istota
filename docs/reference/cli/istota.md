@@ -115,7 +115,7 @@ istota job run USER NAME [--briefing]        # queue a scheduled job now, or a b
 
 `run` takes pending tasks until none is left, or one with `--once`. `--briefings` queues the briefings that are due first.
 
-**Do not use `run --dry-run` on an install that people use.** It calls no model, but it is not a rehearsal. For each pending task it sends the whole prompt, with what Istota remembers about the user, to the place where the answer would go, and records the task as completed. `command` and skill jobs run for real. To see a prompt without any effect, use `istota task --dry-run`.
+`run --dry-run` changes nothing. For each pending task it prints the prompt, or the command or skill of a job, and leaves the task pending for the daemon. No model is called, no job runs, nothing is sent, and `--briefings` queues nothing. For a briefing, it reads the sources first. A prompt holds what Istota remembers about the user, so mind where the output goes.
 
 `job run` queues the job as it is defined now and leaves its schedule alone. The daemon runs it. It exits 1 while another run of the job is queued or running, within five minutes of the last run, for a job named `_module.*`, and for a `once` job that waits for approval.
 

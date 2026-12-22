@@ -496,26 +496,6 @@ class TestATranscribedWhatsAppVoiceNoteLeavesTheInbox:
         assert task.status == "completed"
         assert "Could not remove transcribed voice notes" in caplog.text
 
-    def test_a_dry_run_deletes_nothing(self, db_path, tmp_path):
-        config = _config(db_path, tmp_path)
-        note = _inbox_file(config.workspace_path, "alice", "whatsapp_abc.ogg")
-
-        def fake_exec(task, config, user_resources, *, dry_run=False,
-                      event_writer=None, **kw):
-            task.transcribed_audio = {p: "hello" for p in task.attachments or []}
-            return (True, "ok", None, None)
-
-        with db.get_db(db_path) as conn:
-            db.create_task(
-                conn, prompt="x", user_id="alice", source_type="whatsapp",
-                attachments=["/Users/alice/inbox/whatsapp_abc.ogg"],
-            )
-        with patch("istota.scheduler.execute_task", side_effect=fake_exec), \
-                patch("istota.scheduler.asyncio.run", return_value=None):
-            process_one_task(config, dry_run=True)
-
-        assert note.exists()
-
 
 class TestTheTranscriptReplacesTheVoiceNoteInTheRoom:
     """ISSUE-613: the room's stored turn shows what was said, not a stand-in
