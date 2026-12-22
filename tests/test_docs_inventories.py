@@ -1026,3 +1026,45 @@ class TestTheChatCommandPage:
         assert self.problems(doc.replace("| `!flagged` |", "| `!flags` |")) == [
             "!flagged: not in the table", "!flags: a row for no command",
         ]
+
+
+class TestTheWebAppPage:
+    PAGE = ROOT / "docs" / "reference" / "web-interface.md"
+    ROUTES = ROOT / "web" / "src" / "routes"
+
+    @classmethod
+    def routes(cls) -> set[str]:
+        """The address of each page folder. A `(group)` folder is in no address."""
+        return {
+            "/" + "/".join(
+                part for part in page.parent.relative_to(cls.ROUTES).parts
+                if not part.startswith("(")
+            )
+            for page in cls.ROUTES.rglob("+page.svelte")
+        }
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        rows = re.findall(r"^\| `(/[^`]*)` \|", section_of(doc, "Addresses"), re.M)
+        routes = cls.routes()
+        return sorted(
+            [f"{r}: not in the table" for r in routes - set(rows)]
+            + [f"{r}: a row for no page" for r in set(rows) - routes]
+            + [f"{r}: twice" for r in set(rows) if rows.count(r) > 1]
+        )
+
+    def test_the_table_is_the_route_folders(self):
+        routes = self.routes()
+        assert {"/", "/login", "/admin/logs"} <= routes
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_a_deleted_a_stale_and_a_doubled_row_are_reported(self):
+        doc = self.PAGE.read_text()
+        for route in ("/", "/login", "/chat", "/health/labs/panel"):
+            gone = without_line(doc, f"| `{route}` |") + f"\nSee `{route}`.\n"
+            assert self.problems(gone) == [f"{route}: not in the table"]
+        row = "| `/chat` |"
+        assert self.problems(doc.replace(row, f"| `/nothing` | | |\n{row}", 1)) == [
+            "/nothing: a row for no page",
+        ]
+        assert self.problems(doc.replace(row, f"{row} | |\n{row}", 1)) == ["/chat: twice"]

@@ -45,7 +45,7 @@ Chosen when the question is asked. The first that applies:
 
 If the destination changes before the question is sent, the question fails. It is not sent elsewhere.
 
-A question in a room is shown in web chat, and in Talk if the room is open there. It is in the recipient's [notifications](../features/notifications.md) until it closes. The push names the asker and not the question. A question by WhatsApp or SMS has no push of its own.
+A question in a room is shown in web chat, and in Talk if the room is open there. It is in the recipient's [notifications](notifications.md) until it closes. The push names the asker and not the question. A question by WhatsApp or SMS has no push of its own.
 
 ## What is shared
 

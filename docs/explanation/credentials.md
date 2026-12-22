@@ -34,7 +34,7 @@ The operator is another matter. Whoever runs the machine has the master key and 
 
 You do, for your credentials. A credential without access is stored and nothing more. The bot can ask you for one, and can make a new password for the conversation you are in, but it cannot widen its own access.
 
-A credential you add in Settings leaves out scheduled tasks unless you allow them, because nobody is watching when they run. An [import from KeePass](../how-to/connect/import-and-export-credentials.md) is wider: it allows them. Guests, tasks that nobody asked for, and tasks that answer somebody else's mail get no credential at all, whatever you set.
+A credential you add in Settings leaves out scheduled tasks unless you allow them, because nobody is watching when they run. An [import from KeePass](../how-to/connect/import-and-export-credentials.md) is wider: it allows them for an entry it adds, and the preview says so first. It gives nothing to a credential you had added without access. Guests, tasks that nobody asked for, and tasks that answer somebody else's mail get no credential at all, whatever you set.
 
 ## What it does not protect against
 

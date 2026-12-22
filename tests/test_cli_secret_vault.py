@@ -256,3 +256,87 @@ def test_export_and_import_use_a_terminal_and_shared_modules(tmp_path, monkeypat
     _cmd_secret_file(config, args)
     assert secrets_store.get_secret(path, "alice", "vault_entries", "example") == "first-value"
     assert password not in capsys.readouterr().out
+
+
+def test_import_names_the_entries_that_get_access(tmp_path, monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+    from istota.cli import _cmd_secret_file
+    from istota.config import Config, UserConfig
+    from tests.test_kdbx_import import PASSPHRASE as FILE_PASSPHRASE, kdbx
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    path = tmp_path / "test.db"
+    db.init_db(path)
+    source = tmp_path / "logins.kdbx"
+    source.write_bytes(kdbx([{"title": "shop", "url": "https://shop.example"}, {"title": "siteless"}]))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda _: FILE_PASSPHRASE)
+    _cmd_secret_file(Config(db_path=path, users={"alice": UserConfig()}), SimpleNamespace(
+        action="import", user="alice", path=str(source), keyfile=None, include_changed=False))
+    out = capsys.readouterr().out
+    assert "new: shop\n  gets access in all rooms" in out
+    assert "new: siteless\nImported" in out
+    assert "New access in all rooms and in scheduled tasks: shop\n" in out
+
+
+def test_import_names_the_fields_it_keeps_and_removes(tmp_path, monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+    from istota.cli import _cmd_secret_file
+    from istota.config import Config, UserConfig
+    from tests.test_kdbx_import import PASSPHRASE as FILE_PASSPHRASE, kdbx, seed
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    path = tmp_path / "test.db"
+    db.init_db(path)
+    seed(path, "shop", "live-password")
+    seed(path, "shop_pin", "1234", owner="shop")
+    source = tmp_path / "logins.kdbx"
+    source.write_bytes(kdbx([{"title": "shop", "username": "new-user", "password": ""}]))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda _: FILE_PASSPHRASE)
+    _cmd_secret_file(Config(db_path=path, users={"alice": UserConfig()}), SimpleNamespace(
+        action="import", user="alice", path=str(source), keyfile=None, include_changed=True))
+    assert "changed: shop\n  keeps the stored value\n  removes the stored pin\n" in capsys.readouterr().out
+    assert secrets_store.get_secret(path, "alice", "vault_entries", "shop") == "live-password"
+
+
+@pytest.mark.parametrize("case, sentence", [
+    ("empty", "this user has no credentials to export"),
+    ("wrong_key", "a stored credential cannot be decrypted"),
+    ("no_key", "the credential store has no usable master key"),
+    ("short_key", "the credential store has no usable master key"),
+    ("no_out", "--out is required"),
+    ("file_exists", "FileExistsError"),
+])
+def test_export_says_why_it_failed(tmp_path, monkeypatch, capsys, case, sentence):
+    import sys
+    from types import SimpleNamespace
+    from istota.cli import _cmd_secret_file
+    from istota.config import Config, UserConfig
+    from istota.credentials import kdbx_export
+    from tests.test_kdbx_import import seed
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    path = tmp_path / "test.db"
+    db.init_db(path)
+    if case != "empty":
+        seed(path, "example", "first-value")
+    if case == "wrong_key":
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "b" * 64)
+    if case == "no_key":
+        monkeypatch.delenv("ISTOTA_SECRET_KEY")
+    if case == "short_key":
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 31)
+    out = tmp_path / "export.kdbx"
+    if case == "file_exists":
+        out.write_bytes(b"")
+    monkeypatch.setattr(kdbx_export, "INTERACTIVE", kdbx_export.ExportOptions(1024, 1, 1))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    with pytest.raises(SystemExit) as exc:
+        _cmd_secret_file(Config(db_path=path, users={"alice": UserConfig()}), SimpleNamespace(
+            action="export", user="alice", out=None if case == "no_out" else str(out)))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: credential export failed") and sentence in err
+    assert str(tmp_path) not in err

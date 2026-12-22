@@ -75,4 +75,4 @@ Send `!status`. It lists your running and waiting tasks. In a room with several 
 
 - [Commands](../../reference/commands.md)
 - [How to choose a model for a room](choose-a-model-for-a-room.md)
-- [Notifications](../../features/notifications.md)
+- [Notifications](../../reference/notifications.md)

@@ -3363,12 +3363,18 @@ cmd_import_standalone() {
 # the workspace is a mount, db_backup's rule: the rclone mount, or a host folder
 # with its marker. Run as uid 10001, whose the workspace is, through directory
 # fds that follow no link. Best-effort: a failure is a warning, never the
-# calling verb's. Called by update, setup and apply. Nothing is copied before
-# setup has written config.toml: the Mac's restore runs update on a new VM,
+# calling verb's. rclone's own timeouts end a write to a Nextcloud that does
+# not answer, and COPY_STACK_ENV_TIMEOUT is the backstop behind them. Called by
+# update, setup, apply and every `up`: a first setup on Nextcloud runs before
+# provision.sh has mounted the workspace, so the `up` after it is what copies
+# (#1354). Nothing is copied before setup has written config.toml: the Mac's
+# restore runs update on a new VM,
 # whose bare .env and host.env would replace the day's set it is about to read.
+COPY_STACK_ENV_TIMEOUT=60
 COPY_STACK_ENV_PY='
-import os, sys
-root, date, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
+import os, signal, sys
+root, date, timeout, pairs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+signal.alarm(int(timeout))
 dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 fd = os.open(root, dir_flags)
 try:
@@ -3403,16 +3409,20 @@ copy_stack_env_out() {
     storage="$(env_get "$HOST_ENV" STORAGE)"
     case "$storage" in host-folder|nextcloud) ;; *) return 0 ;; esac
     [ -f "${CONFIG_DIR}/config.toml" ] || return 0
-    mountpoint -q "$MOUNT_DIR" 2>/dev/null || return 0
+    if ! mountpoint -q "$MOUNT_DIR" 2>/dev/null; then
+        log "${MOUNT_DIR} is not mounted, so .env and host.env were not copied into the workspace's Backups/config/; the next \`istota-stack up\` with it mounted copies them."
+        return 0
+    fi
     if [ "$storage" = host-folder ] \
             && { [ -L "${MOUNT_DIR}/.istota-workspace" ] || [ ! -f "${MOUNT_DIR}/.istota-workspace" ]; }; then
+        log "WARNING: ${MOUNT_DIR} has no .istota-workspace, so .env and host.env were not copied into it."
         return 0
     fi
     day="$(date -u +%F)"
     if [ "$(id -u)" -eq 0 ]; then
         drop=(setpriv "--reuid=${ISTOTA_UID}" "--regid=${ISTOTA_UID}" --clear-groups --no-new-privs)
     fi
-    ${drop[@]+"${drop[@]}"} python3 -I -c "$COPY_STACK_ENV_PY" "$MOUNT_DIR" "$day" \
+    ${drop[@]+"${drop[@]}"} python3 -I -c "$COPY_STACK_ENV_PY" "$MOUNT_DIR" "$day" "$COPY_STACK_ENV_TIMEOUT" \
             "stack.env=${ENV_FILE}" "host.env=${HOST_ENV}" 2>&1 \
         || log "WARNING: could not copy .env and host.env into ${MOUNT_DIR}/Backups/config/${day}; a restore from this workspace would not have them."
 }
@@ -4179,6 +4189,8 @@ cmd_up() {
     # loop on it; say what to do instead.
     [ -f "${CONFIG_DIR}/config.toml" ] || die "no ${CONFIG_DIR}/config.toml yet: set istota up first, in a browser with \`istota-stack setup --web\` or \`systemctl start istota-setup\`, or in the terminal with \`istota-stack setup\`."
     load_apparmor || die "the AppArmor profile did not load; the stack was not started."
+    # Before the containers, so doctor's boot run finds the copies.
+    copy_stack_env_out
     stack_up
     # The first certificate: nginx serves the ACME challenge on port 80 from its
     # bootstrap template until one exists, and certbot's deploy hook restarts it

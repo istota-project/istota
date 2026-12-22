@@ -15,6 +15,9 @@ and the room is registered here, never by `record_inbound`.
 - **The host** is the istota user whose bound number added the bot, else the
   first principal on the roster. A group with no istota user in it is not
   registered: there is nobody a guest's turn could run as.
+- **The room's people are the group's** (#1367), as a Talk room's are Talk's:
+  web takes no member, and a roster that says who everyone is takes out a
+  reader the group does not list (`_drop_unlisted`), with a notice to them.
 - **D14.** When the host leaves the group the room loses its host, is
   archived, and the bot leaves the group: the result carries the JID for the
   bridge to act on after the commit.
@@ -50,6 +53,7 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from istota import confirmations, db
+from istota.notifications.resolvers import task_alert
 from istota.rooms import ack_reaction, catch_up
 from istota.rooms import policy as room_policy
 from istota.rooms import veto as room_veto
@@ -360,8 +364,13 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
         return WhatsAppEventResult("group_left")
     people: list[tuple[str, str, str | None, str | None]] = []
     seen: set[str] = set()
+    # An entry shown only by LID, or one that could not be read, could be any
+    # of the room's users, so a roster with one proves nobody's absence.
+    everyone_named = roster.complete
     for member in roster.members:
         ref, lid = _member_refs(member)
+        if not ref or ref == lid:
+            everyone_named = False
         if not ref or ref in seen:
             continue
         seen.add(ref)
@@ -387,17 +396,18 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
         # Archived because the bot was removed, and it is back.
         db.set_room_archived(conn, room.token, False)
     db.observe_external_room_name(conn, room.token, SURFACE, roster.subject)
-    before = _whatsapp_refs_by_user(conn, room.token)
+    before = _whatsapp_refs_by_user(conn, room.token, ever=True)
     baseline = db.audience_baseline_pending(conn, room.token, SURFACE)
     _sync(conn, config, room.token, people, acknowledged=baseline)
     if baseline:
         db.mark_audience_baseline(conn, room.token, SURFACE)
-    departed = _departed(before, people)
+    departed = _departed(before, people) if everyone_named else set()
     if host in departed:
         # Anyone who left with the host leaves the room; the host keeps the
         # archived room's transcript.
         for user_id in departed - {host}:
             db.drop_web_room_member(conn, room.token, user_id)
+        _drop_unlisted(conn, room, people, everyone_named, keep=host)
         # D14: the host left the group, so the bot leaves it too. The room
         # keeps its transcript, loses its host and is archived; the leave
         # itself is a frame the bridge writes after this commits.
@@ -415,18 +425,90 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
         # `remove_room_member` alone is the per-user hide, which keeps the
         # handle the web routes answer through (#1058).
         db.drop_web_room_member(conn, room.token, user_id)
+    _drop_unlisted(conn, room, people, everyone_named)
     return WhatsAppEventResult("roster_synced")
 
 
-def _whatsapp_refs_by_user(conn, room_token: str) -> dict[str, set[str]]:
-    """Each istota user's present WhatsApp refs in the room."""
+def _drop_unlisted(
+    conn, room: db.Room,
+    people: list[tuple[str, str, str | None, str | None]],
+    everyone_named: bool, *, keep: str | None = None,
+) -> None:
+    """Take out of the room any reader the group does not list (#1367).
+
+    Web used to let the creator add one, whom nobody in the group could see.
+    Call after `_sync`. An empty roster drops nobody, nor does one with an
+    entry that names no number. A user whose recorded number is on the list
+    stays even where the group could not match them to it yet. Somebody with
+    no recorded number may be one of the guests and nothing says so: they lose
+    the room, and the notice tells them what brings it back. ``keep`` is a
+    host whose own departure `apply_roster` is settling.
+    """
+    present = group_users(conn, room.token)
+    unlisted = db.room_reader_ids(conn, room.token) - present - {keep}
+    if not unlisted:
+        return
+    if not people or not everyone_named:
+        logger.warning(
+            "whatsapp.group.unlisted_kept room=%s count=%d: the roster does "
+            "not say who everyone is", room.token, len(unlisted),
+        )
+        return
+    listed = {identity_rules.jid_number(ref) for ref, _, _, _ in people} - {""}
+    for user_id in sorted(unlisted):
+        binding = db.get_whatsapp_binding(conn, user_id)
+        if binding is not None and listed & {
+            binding.bootstrap_phone_number, identity_rules.jid_number(binding.jid or ""),
+        }:
+            logger.warning(
+                "whatsapp.group.unlisted_kept room=%s user=%s: their number is "
+                "in the group and not matched to them yet", room.token, user_id,
+            )
+            continue
+        # Only a host who took the seat from web gets here: one who left the
+        # group is `apply_roster`'s D14.
+        room_policy.lose_host(conn, room.token, user_id)
+        db.drop_web_room_member(conn, room.token, user_id)
+        task_alert.write(
+            conn, user_id,
+            dedup_key=task_alert.whatsapp_group_unlisted_key(room.token),
+            title="You no longer have a WhatsApp group's room",
+            body=(
+                f"The room of {f'the WhatsApp group {room.name}' if room.name else 'a WhatsApp group'} "
+                "is only for people in the group, and the group does not list your number. "
+                "If you are in the group, ask an administrator to check your WhatsApp "
+                "number. The room comes back with your next message in the group."
+            ),
+        )
+        logger.info(
+            "whatsapp.group.unlisted_dropped room=%s user=%s", room.token, user_id,
+        )
+
+
+def group_users(conn, room_token: str) -> set[str]:
+    """The istota users WhatsApp lists in the group, as last recorded."""
+    return set(_whatsapp_refs_by_user(conn, room_token))
+
+
+def _whatsapp_refs_by_user(
+    conn, room_token: str, *, ever: bool = False,
+) -> dict[str, set[str]]:
+    """Each istota user's present WhatsApp refs in the room.
+
+    ``ever`` adds the ended ones of whoever still reads the room. `_sync` ends
+    a row on any roster, one that judges nobody gone included, so a departure
+    that roster hid has to be found by a later one.
+    """
     refs: dict[str, set[str]] = {}
     for row in conn.execute(
         "SELECT user_id, surface_ref FROM room_participants WHERE room_token = ? "
-        "AND surface = ? AND user_id IS NOT NULL AND left_at IS NULL",
-        (room_token, SURFACE),
+        "AND surface = ? AND user_id IS NOT NULL AND (? OR left_at IS NULL)",
+        (room_token, SURFACE, ever),
     ):
         refs.setdefault(row["user_id"], set()).add(row["surface_ref"])
+    if ever:
+        readers = db.room_reader_ids(conn, room_token)
+        refs = {user: held for user, held in refs.items() if user in readers}
     return refs
 
 
@@ -438,12 +520,10 @@ def _departed(
 
     Judged by the refs they were present under, not by whether this roster's
     entries still resolve to them: a number whose binding changed is still
-    the same person in the group. And nobody is judged gone while the roster
-    holds an entry WhatsApp shows only by LID, which could be any of them —
-    a wrong answer here archives the room and leaves the group for good.
+    the same person in the group. Not asked of a roster with an entry that
+    names no number, which could be any of them — a wrong answer here archives
+    the room and leaves the group for good.
     """
-    if any(lid and ref == lid for ref, lid, _, _ in people):
-        return set()
     present_refs = {ref for ref, _, _, _ in people} | {
         lid for _, lid, _, _ in people if lid
     }

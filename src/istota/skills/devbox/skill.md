@@ -95,4 +95,4 @@ Where a token is provided at all, it enters the container, and any process there
 - Reading a file that's already in your workspace → use `Read` directly.
 - Calling an HTTP API → use `Bash` with `curl` (works in the main sandbox via the CONNECT proxy).
 - Running a one-line `python -c '...'` → main sandbox has Python; only reach for the devbox when you need extra packages or freedom.
-- Network diagnostics needing raw sockets: `ping`, `traceroute`, `mtr`, `tcpdump`. The container no longer holds `CAP_NET_RAW`, so those do not work. Tools that use ordinary sockets (`dig`, `curl`, `nc`, `openssl s_client`) are unaffected.
+- Network diagnostics needing raw sockets, such as `tcpdump`, `mtr` and an `nmap` SYN scan. The container does not hold `CAP_NET_RAW`, so those do not work, with `sudo` either. Tools that use ordinary sockets (`dig`, `curl`, `nc`, `openssl s_client`) are unaffected.

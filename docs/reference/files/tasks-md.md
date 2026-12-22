@@ -28,7 +28,7 @@ Lines with other markers, and all other text, are left alone.
 ## Rules
 
 - A task is one line. It starts with `-` and the marker, and can be indented.
-- Upper and lower case and extra spaces do not count when two lines are compared, and the bot gets the text in lower case. Something where case matters, such as a link with capitals, belongs in chat.
+- Upper and lower case and extra spaces do not count when two lines are compared. The bot gets the text as you typed it. Two open lines that differ only in this run once, with the text of the first.
 - A line runs once. To run it again, add it again, or change its marker back to `[ ]`. While an earlier run of the same text is queued or running, it is not started a second time.
 - A finished line stays as it was when the same text runs again.
 - Times are in the user's time zone.
