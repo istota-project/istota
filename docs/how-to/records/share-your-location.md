@@ -6,7 +6,7 @@ sidebar_label: Share your location
 
 This guide shows you how to tell the people in a room where you are, once or for some hours, and how to end it.
 
-You need [tracking](track-your-location.md) on your phone. It works in shared rooms on the web, in Nextcloud Talk, and in WhatsApp groups on a paired number. It does not work by email or SMS.
+You need [tracking](track-your-location.md) on your phone. It works in shared rooms on the web, in Nextcloud Talk, and in WhatsApp groups on a paired number. You cannot share by email or SMS.
 
 ## Share it once
 
@@ -42,7 +42,7 @@ The room can only have members with an account on this install. If somebody else
 
 ## End it
 
-In the room, write "Stop sharing my location". To end all of them, write "Stop sharing everywhere" in any chat on the web, in Talk or in WhatsApp. That also withdraws time shares that wait for your approval. **It does not withdraw a single share that waits: decline that one yourself.** Both work at once, also when tracking is off. By SMS or email you cannot stop a share.
+In the room, write "Stop sharing my location". To end all of them, write "Stop sharing everywhere" in any chat with the bot, also by SMS or email. Both also withdraw what waits for your approval, a time share or a single one, and a single one that you approved and that is not posted yet. Both work at once, also when tracking is off.
 
 It also ends by itself: at the time you set, when somebody joins or leaves the room, when the room is archived, and when the bot is switched off in it. Then you have to approve a new one.
 

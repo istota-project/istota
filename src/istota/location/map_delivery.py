@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -155,7 +156,8 @@ def _share_failure_state(exc: BaseException) -> str:
     return "uncertain"
 
 
-def _post_to_talk(config: "Config", card: Card, rendered: "RenderedMap", talk_token: str) -> str:
+def _post_to_talk(config: "Config", card: Card, rendered: "RenderedMap", talk_token: str,
+                  withdrawn: Callable[[], bool] | None = None) -> str:
     from istota.async_runtime import run_coro
     from istota.nextcloud.talk_files import upload_copy
     from istota.transport.talk import TalkTransport
@@ -165,6 +167,9 @@ def _post_to_talk(config: "Config", card: Card, rendered: "RenderedMap", talk_to
             remote = upload_copy(config, talk_token, path, MAP_FILENAME)
     except Exception as exc:
         return _record(config, card.id, "talk", "failed", f"upload_failed:{type(exc).__name__}")
+    # The upload is in the bot's own folder; only the share shows it to the room.
+    if withdrawn is not None and withdrawn():
+        return _record(config, card.id, "talk", "skipped", "owner_stop")
     try:
         run_coro(TalkTransport(config).share_file(talk_token, remote))
     except Exception as exc:
@@ -174,12 +179,14 @@ def _post_to_talk(config: "Config", card: Card, rendered: "RenderedMap", talk_to
     return _record(config, card.id, "talk", "sent")
 
 
-def deliver_talk_maps(config: "Config", *, message_id: int, talk_token: str) -> list[str]:
+def deliver_talk_maps(config: "Config", *, message_id: int, talk_token: str,
+                      withdrawn: Callable[[], bool] | None = None) -> list[str]:
     """Share each map attached to ``message_id`` into the Talk conversation ``talk_token``.
 
     For after the message's text has been posted there. Only cards recorded
     for the room that conversation is bound to; returns each attempted card's
-    final state, in order. Never raises.
+    final state, in order. Never raises. ``withdrawn`` is asked once a
+    picture is drawn and uploaded, which takes seconds; a true answer shares nothing.
 
     Runs `run_coro` for the share, so call it from a thread that is not the
     runtime loop's (the scheduler's, or `asyncio.to_thread`).
@@ -207,7 +214,7 @@ def deliver_talk_maps(config: "Config", *, message_id: int, talk_token: str) -> 
         if isinstance(rendered, str):
             states.append(rendered)
             continue
-        states.append(_post_to_talk(config, card, rendered, talk_token))
+        states.append(_post_to_talk(config, card, rendered, talk_token, withdrawn))
     return states
 
 

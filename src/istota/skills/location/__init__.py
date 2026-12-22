@@ -134,8 +134,8 @@ def _manage_sharing(args, *, stop):
         raise RequestError("task_unavailable")
     try:
         with db.get_db(Path(path)) as conn:
-            task = sharing._interactive_task(
-                conn, load_config(), actor_user_id=actor, task_id=int(task_id))
+            own_turn = sharing.stopping_task if stop else sharing._interactive_task
+            task = own_turn(conn, load_config(), actor_user_id=actor, task_id=int(task_id))
             own = canonical_token(conn, task.conversation_token)
             shared = private_replies.is_shared_room(conn, own, is_group_chat=task.is_group_chat)
             now = datetime.now(timezone.utc)

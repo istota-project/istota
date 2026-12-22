@@ -891,7 +891,9 @@ async def present_question(config, *, task, success: bool) -> bool:
             parked = park_question(conn, config, task=task)
             if parked is None:
                 current = db.get_task(conn, task.id)
-                if current is not None and current.status == "cancelled":
+                # Still running means the hold was closed since it was read
+                # above, so nothing else would settle this task.
+                if current is not None and current.status in ("cancelled", "running"):
                     raise RequestError("cancelled")
                 return True
             confirmation.write(conn, task.user_id, task_id=task.id,
