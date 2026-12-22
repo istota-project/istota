@@ -140,6 +140,22 @@ class TestTaxLedgerFlag:
         view = {row["name"]: row["tax_ledger"] for row in cs.ledgers_view(db_path, ledgers)}
         assert view == {"household": False, "studio": True}
 
+    def test_the_ledgers_view_shows_a_cutover_kept_while_it_takes_nothing(self, tmp_path):
+        db_path = _db(tmp_path)
+        known = ["household", "studio"]
+        ledgers = [_ledger("household"), _ledger("studio")]
+        cs.replace_ledger_routes(
+            db_path, [{"ledger": "studio", "takes": "all", "books_from": "2026-12-01"}],
+            known_ledgers=known,
+        )
+        cs.replace_ledger_routes(
+            db_path, [{"ledger": "household", "takes": "all"}], known_ledgers=known,
+        )
+        view = {row["name"]: row for row in cs.ledgers_view(db_path, ledgers)}
+        assert view["studio"]["takes"] == "none"
+        assert view["studio"]["books_from"] == "2026-12-01"
+        assert view["household"]["books_from"] is None
+
 
 class TestSeedTaxLedger:
     def test_an_existing_user_gets_the_first_ledger_so_the_estimate_is_unchanged(self, tmp_path):

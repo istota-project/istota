@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { HeaderSave } from '@minot/ui';
-import { notifyError } from '@minot/ui/stores/notices';
+import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
 import LedgerDetail from './LedgerDetail.svelte';
 import {
   ApiError,
@@ -435,6 +435,109 @@ describe('LedgerDetail', () => {
   it('says so for a ledger that does not exist', async () => {
     render(LedgerDetail, { name: 'nowhere' });
     expect(await screen.findByText(/No ledger is named nowhere/)).toBeTruthy();
+  });
+});
+
+describe('LedgerDetail saving over changes made elsewhere', () => {
+  it("sends every other ledger's route, and its own unchanged fields, as stored now", async () => {
+    await mount();
+    vi.mocked(getLedgerRoutes).mockResolvedValue({
+      ...ROUTES,
+      routes: [
+        { ...ROUTES.routes[0], default_contra: 'Equity:Changed' },
+        { ...ROUTES.routes[1], default_contra: 'Equity:Also-Changed' },
+      ],
+    });
+    await type(screen.getByLabelText(/Books from/), '2026-11-15');
+    await saveChanges();
+    await waitFor(() => expect(replaceLedgerRoutes).toHaveBeenCalled());
+    const sent = vi.mocked(replaceLedgerRoutes).mock.calls[0][0];
+    expect(sent.map((r) => r.default_contra)).toEqual(['Equity:Changed', 'Equity:Also-Changed']);
+    expect(sent[1].books_from).toBe('2026-11-15');
+  });
+
+  it("keeps a row's accounts in other ledgers as stored now", async () => {
+    await mount();
+    vi.mocked(getCategories).mockResolvedValue({
+      status: 'ok',
+      categories: [CATEGORIES[0], { ...CATEGORIES[1], ledger_accounts: { other: 'Expenses:New' } }],
+    });
+    vi.mocked(getImportAccounts).mockResolvedValue({
+      status: 'ok',
+      import_accounts: [ACCOUNTS[0], { ...ACCOUNTS[1], ledgers: { household: 'Assets:New' } }],
+    });
+    await type(screen.getByLabelText('Food › Groceries'), 'Expenses:Here');
+    await type(screen.getByLabelText('Daily card'), 'Liabilities:Here');
+    await saveChanges();
+    await waitFor(() => expect(updateImportAccount).toHaveBeenCalled());
+    expect(updateCategory).toHaveBeenCalledWith(2, {
+      ledger_accounts: { other: 'Expenses:New', studio: 'Expenses:Here' },
+    });
+    expect(updateImportAccount).toHaveBeenCalledWith(5, {
+      ledgers: { household: 'Assets:New', studio: 'Liabilities:Here' },
+    });
+  });
+
+  it('keeps what is typed while a save runs', async () => {
+    let finish = () => {};
+    vi.mocked(updateCategory).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ status: 'ok', category: CATEGORIES[1] });
+        }),
+    );
+    await mount();
+    const contra = screen.getByLabelText(/Default contra account/) as HTMLInputElement;
+    const groceries = screen.getByLabelText('Food › Groceries') as HTMLInputElement;
+    await type(screen.getByLabelText(/Books from/), '2026-11-15');
+    await type(groceries, 'Expenses:First');
+    await saveChanges();
+    await waitFor(() => expect(updateCategory).toHaveBeenCalled());
+    await type(contra, 'Equity:Typed-Later');
+    await type(groceries, 'Expenses:Second');
+    finish();
+    await waitFor(() => expect(notifySuccess).toHaveBeenCalled());
+    expect(contra.value).toBe('Equity:Typed-Later');
+    expect(groceries.value).toBe('Expenses:Second');
+    expect(saveButton().disabled).toBe(false);
+  });
+});
+
+describe('LedgerDetail limits', () => {
+  it('does not let the first ledger take nothing while no other ledger routes', async () => {
+    vi.mocked(getLedgerRoutes).mockResolvedValue({ ...ROUTES, routes: [ROUTES.routes[0]] });
+    await mount('household');
+    await pick(section('What it takes'), /^Takes/, 'Nothing');
+    expect(await screen.findByText(/Set another one first/)).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it('shows a cutover kept from when the ledger took something', async () => {
+    vi.mocked(getLedgerSettings).mockResolvedValue({
+      status: 'ok',
+      ledgers: [LEDGERS[0], { ...LEDGERS[1], takes: 'none', tag: '', books_from: '2026-12-01' }],
+    });
+    vi.mocked(getLedgerRoutes).mockResolvedValue({ ...ROUTES, routes: [ROUTES.routes[0]] });
+    await mount();
+    await pick(section('What it takes'), /^Takes/, 'Everything');
+    expect(await screen.findByLabelText(/Books from/)).toHaveProperty('value', '2026-12-01');
+  });
+
+  it('names every part that failed', async () => {
+    vi.mocked(setShowTransfers).mockRejectedValue(new Error('server error'));
+    vi.mocked(setTaxLedger).mockRejectedValue(new Error('server error'));
+    vi.mocked(updateCategory).mockRejectedValue(new Error('not an account'));
+    await mount();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Show transfers in Transactions' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Use for tax calculations' }));
+    await type(screen.getByLabelText('Food › Groceries'), 'nope');
+    await saveChanges();
+    await waitFor(() =>
+      expect(notifyError).toHaveBeenCalledWith(
+        'Some changes to studio were not saved. Show transfers, Use for tax calculations: server error; Food › Groceries: not an account',
+        expect.anything(),
+      ),
+    );
   });
 });
 

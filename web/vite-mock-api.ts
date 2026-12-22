@@ -20517,6 +20517,7 @@ const handlers: MockHandler[] = [
           tag: s.tag,
           default_contra: s.default_contra,
           hold_model_routing: s.hold_model_routing,
+          books_from: s.books_from ?? null,
           tax_ledger: !!s.tax_ledger && !s.archived_at,
           show_transfers: mockTransferLedgers.has(name),
           counts: {

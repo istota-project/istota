@@ -19,6 +19,36 @@ export const ROUTE_FIELDS = [
 ] as const satisfies readonly (keyof RouteForm)[];
 
 /**
+ * One ledger's route as stored now, with only the fields the user changed laid
+ * over it, so a page open for a while does not send back an old value.
+ */
+export function mergedRoute(
+  view: LedgerRoutesView,
+  ledger: string,
+  changed: Partial<RouteForm>,
+): RouteForm {
+  const stored =
+    view.routes.find((r) => r.ledger === ledger) ??
+    (view.default_route?.ledger === ledger ? view.default_route : null);
+  const form: RouteForm = {
+    takes: stored?.takes ?? 'none',
+    tag: stored?.tag ?? '',
+    default_contra: stored?.default_contra ?? '',
+    hold_model_routing: stored?.hold_model_routing ?? true,
+    books_from: stored?.books_from ?? '',
+  };
+  for (const field of ROUTE_FIELDS) {
+    if (field in changed) Object.assign(form, { [field]: changed[field] });
+  }
+  return form;
+}
+
+/** Whether another ledger routes, archived ones aside: with none, the first ledger takes everything. */
+export function othersRoute(view: LedgerRoutesView, ledger: string): boolean {
+  return view.routes.some((r) => r.ledger !== ledger && !r.archived_at);
+}
+
+/**
  * The whole route list with one ledger's route replaced, as the PUT takes it.
  * That ledger's route goes last, and is left out when it takes nothing.
  *

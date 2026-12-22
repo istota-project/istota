@@ -29,6 +29,8 @@
   import { fieldError } from '$lib/money/categories';
   import {
     ROUTE_FIELDS,
+    mergedRoute,
+    othersRoute,
     refusedRouteField,
     routesWithLedger,
     type RouteForm,
@@ -72,8 +74,8 @@
   const route = $derived(routesView?.routes.find((r) => r.ledger === key) ?? null);
   const shownCategories = $derived(categories.filter((c) => !c.archived));
 
-  /** Read everything again, keeping the edits not in `saved`. */
-  async function load(saved: FormKey[] = []) {
+  /** Read everything again, keeping the edits `saved` does not hold. */
+  async function load(saved: Partial<LedgerForm> = {}) {
     try {
       const [settings, routes, categoryResp, accountResp, ruleResp, tagResp] = await Promise.all([
         getLedgerSettings(),
@@ -159,17 +161,24 @@
   let errors: Partial<Record<FormKey, string>> = $state({});
   let saving = $state(false);
 
-  /** Take the loaded ledger as saved, laying the edits not in `saved` back over it. */
-  function syncForm(saved: FormKey[]) {
+  /**
+   * Take the loaded ledger as saved, laying the unsaved edits back over it.
+   * `saved` holds the values just written: a field that no longer matches was
+   * edited while the save ran, and is still an edit.
+   */
+  function syncForm(saved: Partial<LedgerForm>) {
     if (!ledger) return;
     const edits: Partial<LedgerForm> = { ...form.changed() };
-    for (const field of saved) delete edits[field];
+    for (const field of Object.keys(saved) as FormKey[]) {
+      if (form.value[field] === saved[field]) delete edits[field];
+      else Object.assign(edits, { [field]: form.value[field] });
+    }
     form.reset({
       takes: ledger.takes,
       tag: ledger.tag,
       default_contra: ledger.default_contra,
       hold_model_routing: ledger.hold_model_routing,
-      books_from: route?.books_from ?? '',
+      books_from: ledger.books_from ?? route?.books_from ?? '',
       show_transfers: ledger.show_transfers,
       tax_ledger: ledger.tax_ledger,
     });
@@ -193,6 +202,15 @@
   const missingContra = $derived(
     form.value.takes === 'tagged' && !form.value.default_contra.trim(),
   );
+
+  // With no other ledger routing, the server gives the first one everything.
+  const mustTake = $derived(
+    form.value.takes === 'none' &&
+      !!ledger?.default &&
+      !!routesView &&
+      !othersRoute(routesView, key),
+  );
+  const unsaveable = $derived(missingTag || missingContra || mustTake);
 
   const otherTaxLedger = $derived(
     ledgers.find((l) => l.tax_ledger && l.name.toLowerCase() !== key) ?? null,
@@ -256,11 +274,12 @@
 
   // ----- save -----
 
-  async function saveRoute() {
-    // The list is written whole, so it is read again first: another ledger's
-    // route may have changed since this page opened.
+  async function saveRoute(changed: Partial<LedgerForm>) {
+    // The list is written whole, so it is read again first: any ledger's route
+    // may have changed since this page opened.
     const current = await getLedgerRoutes();
-    const routes = routesWithLedger(current, key, form.value, 'books_from' in form.changed());
+    const merged = mergedRoute(current, key, changed);
+    const routes = routesWithLedger(current, key, merged, 'books_from' in changed);
     try {
       await replaceLedgerRoutes(routes);
     } catch (e) {
@@ -271,9 +290,26 @@
     }
   }
 
-  async function saveAccount(t: Target) {
-    const id = targetId(t);
-    const value = accountValue(t).trim();
+  /**
+   * The rows as stored now. A write replaces a row's accounts in every ledger,
+   * so it starts from these rather than from what the page loaded.
+   */
+  async function readTargets(rows: Target[]): Promise<Target[]> {
+    const [categoryResp, accountResp] = await Promise.all([
+      rows.some((t) => t.kind === 'category') ? getCategories() : null,
+      rows.some((t) => t.kind === 'account') ? getImportAccounts() : null,
+    ]);
+    return rows.map((t): Target => {
+      if (t.kind === 'category') {
+        const item = categoryResp?.categories.find((c) => c.id === t.item.id);
+        return item ? { kind: 'category', item } : t;
+      }
+      const item = accountResp?.import_accounts.find((a) => a.id === t.item.id);
+      return item ? { kind: 'account', item } : t;
+    });
+  }
+
+  async function saveAccount(t: Target, value: string) {
     try {
       if (t.kind === 'category') {
         await updateCategory(t.item.id, {
@@ -284,64 +320,97 @@
       }
     } catch (e) {
       const refusal = fieldError(e);
-      if (refusal) accountErrors[id] = refusal.message;
+      if (refusal) accountErrors[targetId(t)] = refusal.message;
       throw e;
     }
   }
 
+  /** Every failed part with its reason, the parts sharing one named together. */
+  function describeFailures(failures: { label: string; message: string }[]): string {
+    const byMessage = new Map<string, string[]>();
+    for (const { label, message } of failures) {
+      byMessage.set(message, [...(byMessage.get(message) ?? []), label]);
+    }
+    return [...byMessage].map(([message, labels]) => `${labels.join(', ')}: ${message}`).join('; ');
+  }
+
   async function save() {
-    if (saving || !ledger || missingTag || missingContra) return;
+    if (saving || !ledger || unsaveable) return;
     saving = true;
     errors = {};
     accountErrors = {};
     const ledgerName = ledger.name;
-    const changed = form.changed();
-    const { show_transfers, tax_ledger } = form.value;
-    const saved: FormKey[] = [];
-    const failures: string[] = [];
+    // Fields stay editable while the save runs, so it works from what they
+    // held when it started.
+    const sent: LedgerForm = { ...form.value };
+    const changed: Partial<LedgerForm> = { ...form.changed() };
+    const rows = [...changedTargets];
+    const sentAccounts = Object.fromEntries(rows.map((t) => [targetId(t), accountValue(t)]));
+    const saved: Partial<LedgerForm> = {};
+    const savedAccounts: string[] = [];
+    const failures: { label: string; message: string }[] = [];
 
     async function attempt(label: string, write: () => Promise<unknown>, onSaved: () => void) {
       try {
         await write();
         onSaved();
       } catch (e) {
-        failures.push(`${label}: ${e instanceof Error ? e.message : 'save failed'}`);
+        failures.push({ label, message: e instanceof Error ? e.message : 'save failed' });
       }
     }
 
     try {
       if (ROUTE_FIELDS.some((field) => field in changed)) {
-        await attempt('What it takes', saveRoute, () => saved.push(...ROUTE_FIELDS));
+        await attempt(
+          'What it takes',
+          () => saveRoute(changed),
+          () => {
+            for (const field of ROUTE_FIELDS) Object.assign(saved, { [field]: sent[field] });
+          },
+        );
       }
       if ('show_transfers' in changed) {
         await attempt(
           'Show transfers',
-          () => setShowTransfers(ledgerName, show_transfers),
-          () => saved.push('show_transfers'),
+          () => setShowTransfers(ledgerName, sent.show_transfers),
+          () => (saved.show_transfers = sent.show_transfers),
         );
       }
       if ('tax_ledger' in changed) {
         await attempt(
           'Use for tax calculations',
-          () => setTaxLedger(ledgerName, tax_ledger),
-          () => saved.push('tax_ledger'),
+          () => setTaxLedger(ledgerName, sent.tax_ledger),
+          () => (saved.tax_ledger = sent.tax_ledger),
         );
       }
-      const savedAccounts: string[] = [];
-      for (const target of changedTargets) {
+      let current: Target[] = [];
+      if (rows.length > 0) {
+        await attempt(
+          'Account mapping',
+          async () => (current = await readTargets(rows)),
+          () => {},
+        );
+      }
+      for (const target of current) {
+        const id = targetId(target);
         await attempt(
           targetLabel(target),
-          () => saveAccount(target),
-          () => savedAccounts.push(targetId(target)),
+          () => saveAccount(target, sentAccounts[id].trim()),
+          () => savedAccounts.push(id),
         );
       }
       await load(saved);
-      for (const id of savedAccounts) delete accountEdits[id];
+      for (const id of savedAccounts) {
+        if (accountEdits[id] === sentAccounts[id]) delete accountEdits[id];
+      }
     } finally {
       saving = false;
     }
     if (failures.length > 0) {
-      notifyError(`Some changes to ${ledgerName} were not saved. ${failures[0]}`, NOTICE);
+      notifyError(
+        `Some changes to ${ledgerName} were not saved. ${describeFailures(failures)}`,
+        NOTICE,
+      );
     } else {
       notifySuccess(`Saved ${ledgerName}`, NOTICE);
     }
@@ -353,7 +422,7 @@
           dirty: form.dirty || changedTargets.length > 0,
           saving,
           save,
-          disabled: missingTag || missingContra,
+          disabled: unsaveable,
         }
       : null,
   );
@@ -414,6 +483,9 @@
         label="Takes"
         layout="inline"
         error={errors.takes}
+        warning={mustTake
+          ? 'The first ledger takes everything until another ledger takes something. Set another one first.'
+          : undefined}
         description={routesView?.default_route?.ledger === key && form.value.takes === 'all'
           ? 'The default while no ledger has been told what to take.'
           : undefined}
