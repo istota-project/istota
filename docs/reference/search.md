@@ -20,7 +20,7 @@ It opens with the magnifier in the bar, with Cmd+K or Ctrl+K, or with `/` outsid
 | Feeds | Titles, authors and texts | The entry |
 | Health | Your documents, lab reports and values, visits, diagnoses, immunizations and medications. Not the general explanations | The record |
 | Location | Names, categories and notes of saved places | The place on the map |
-| Transactions | Payees and notes of income and expenses in your default ledger. Transfers only when the ledger [shows them](../features/money.md#transfers-on-the-transactions-page) | The transactions of that account and year |
+| Transactions | Payees and notes of income and expenses in your default ledger. Transfers only when the ledger [shows them](modules/money-transactions.md#the-transactions-page) | The transactions of that account and year |
 
 The sources from Briefings down are there when you use that module. Transactions are searched only when you ask for them.
 
