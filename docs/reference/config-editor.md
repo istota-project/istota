@@ -20,7 +20,7 @@ One request is open at a time. Credentials in it are encrypted with the master k
 | `applied` | Written, and the stack restarted |
 | `unchanged` | There was nothing to change. Nothing was restarted |
 | `refused` | A check failed. Nothing was written |
-| `failed` | A step failed after others were written. The stack was restarted |
+| `failed` | A step failed. The output says what was written before it. If anything was, the stack was restarted |
 | `cancelled` | Cancelled before it was taken |
 
 The machine checks the whole request before it writes anything. Then it writes the credentials and the admins, then `config.toml`, of which it keeps the newest ten previous versions as `config/config.toml.bak.<time>`, then a restored push signing key, and restarts the stack.

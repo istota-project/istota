@@ -34,7 +34,7 @@ If people sign in with Nextcloud and email sign-in is off, make the user with th
 sudo istota user ensure --name alice --display-name Alice --tz Europe/Warsaw
 ```
 
-They can sign in at once. Their background work starts after the next restart, so restart the stack when no task is running.
+They can sign in at once. No restart is needed.
 
 The first time you add a second user, name an admin in [the admins file](#choose-who-is-an-admin) before you do. As long as that file is empty, the sole user counts as an admin, and with two users nobody does.
 
@@ -68,7 +68,41 @@ A user's tasks see their own folder in the workspace. To add another:
 sudo istota resource ensure --user alice --type folder --path /shared/Projects --name Projects
 ```
 
-Tasks can read it. For writing too, add `--permissions readwrite`. The folder can hold other people's files, and then this user's tasks can read or change them. Restart the stack to apply it. There is no command to take the folder away again. A [settings plan](apply-and-snapshot-settings.md#remove-what-is-not-in-the-plan) does it: take a snapshot of this user, delete the folder from `resources`, and apply it with `--prune`.
+Tasks can read it. For writing too, add `--permissions readwrite`. The folder can hold other people's files, and then this user's tasks can read or change them. Restart the stack to apply it. There is no command to take the folder away again. A [settings plan](apply-and-snapshot-settings.md#remove-what-is-not-in-the-plan) does it. The plan names the folders that stay, and `--prune` deletes the others:
+
+1. See which folders the user has:
+
+   ```bash
+   sudo istota resource list --user alice
+   ```
+
+2. Write `alice.toml` with one line for each folder that stays. They keep their name and permissions:
+
+   ```toml
+   [meta]
+   version = 1
+
+   [users.alice]
+   resources = [
+     { type = "folder", path = "/shared/Other" },
+   ]
+   ```
+
+   If none stays, write `resources = []`. Do not leave the line out: a plan that says nothing about folders deletes none, and reports no changes.
+
+3. Look at the dry run. It must show a `delete` for the folder, and nothing else:
+
+   ```bash
+   sudo istota-stack apply alice.toml --dry-run --prune
+   ```
+
+4. Apply it. The stack restarts, which interrupts running tasks:
+
+   ```bash
+   sudo istota-stack apply alice.toml --prune
+   ```
+
+`sudo istota resource list --user alice` no longer shows the folder.
 
 ## Choose who is an admin
 

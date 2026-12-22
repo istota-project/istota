@@ -13,10 +13,10 @@ The commands are for a server. On a Mac, leave out `sudo`: `istota` and `istota-
 ## Save the settings
 
 ```bash
-(umask 077; sudo istota snapshot > settings.toml)
+(umask 077; sudo istota snapshot > new.toml) && mv new.toml settings.toml
 ```
 
-Check that the command exits 0 and that the file is not empty. After a refusal the message is on the screen, and the file is empty.
+After a refusal the message is on the screen, and an earlier `settings.toml` stays as it was.
 
 Do not use the `-o` option here. On the stack it writes the file inside the container.
 
@@ -49,9 +49,13 @@ If you want to change a few things only, delete the rest from the plan. A sectio
 sudo istota-stack apply settings.toml --backup 10
 ```
 
-`--backup 10` keeps the present `config.toml` as `config/config.toml.bak.<time>`, with the newest ten such files. **Without it no copy is kept.** It covers `config.toml` only. To be able to go back on users' settings, take a snapshot first.
+`--backup 10` keeps the present `config.toml` as `config/config.toml.bak.<time>`, with the newest ten such files. **Without it no copy is kept.** It covers `config.toml` only. To be able to go back on users' settings, take a snapshot first, under another name than the plan you are about to apply:
 
-The stack restarts once, if one of the changes needs it, and that interrupts running tasks. To choose the moment yourself, add `--no-restart`. The restart is then taken by the next `apply` without that option, or do it with `sudo istota-stack down && sudo istota-stack up`.
+```bash
+(umask 077; sudo istota snapshot > before.toml)
+```
+
+The stack restarts once, if [one of the changes needs it](../../reference/settings-plan.md#commands), and that interrupts running tasks. To choose the moment yourself, add `--no-restart`. The restart is then taken by the next `apply` without that option, or do it with `sudo istota-stack down && sudo istota-stack up`.
 
 Exit codes are the same: 0 and 2 are success, 1 is not.
 
@@ -84,7 +88,7 @@ sudo istota-stack apply settings.toml --dry-run --prune
 sudo istota-stack apply settings.toml --prune --backup 10
 ```
 
-It deletes only within a list that the plan has: with `briefings = []` for Alice, it deletes all of her briefings. It never deletes a user. Nothing keeps what it deletes, so take a snapshot first.
+It deletes only within a list that the plan has. With `briefings = []` for Alice, it deletes all of her briefings. With no `briefings` at all, it deletes none, so to remove the last item of a list, leave the empty list in the plan. It never deletes a user. Nothing keeps what it deletes, so take a snapshot to `before.toml` first, as above.
 
 `--prune --prune-secrets` deletes stored credentials too, in the services that a user's `secrets` names. A deleted credential cannot be brought back from a snapshot, which holds no values.
 
@@ -122,6 +126,7 @@ A play replaces changes made on the Configuration page. If someone changed somet
 
 ## If an apply fails
 
+- **It exits 1 and prints no JSON document**: the images are older than the `istota-stack` command. Run `sudo istota-stack update` first.
 - **Nothing was written** when the result has `partial` as `false`. Most refusals are of this kind. Correct the field that `errors` names, and run it again.
 - **Some of it was written** when `partial` is `true`. The document lists what was completed, what failed and what was skipped. The stack was not restarted. Correct the cause, apply the same plan again, then restart the stack.
 - **`state_changed`** means that someone changed a setting in the meantime. Run it again.

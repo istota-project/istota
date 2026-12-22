@@ -23,7 +23,7 @@ Keep the page open. It follows the change through the restart, and reports "Appl
 
 You can cancel a change only while the page says "Waiting for the host…".
 
-A comment that you wrote in `config.toml` by hand is lost with the first change made here. The page warns when there are any. The text before the change, comments included, is in the newest `config/config.toml.bak.<time>` on the machine.
+A comment that you wrote in `config.toml` by hand is lost with the first change made here. The page warns when there are any. The machine keeps the text from before each change to `config.toml`, comments included, as `config/config.toml.bak.<time>`. A change of only credentials or admins makes no such file.
 
 ## Edit a table, or the whole file
 
@@ -43,7 +43,7 @@ Under History, choose Restore on an applied change. The page opens it as a new c
 
 The banner gives the reason:
 
-- **"This install has no config applier"**, or its directory is missing. A program on the machine makes the changes, and it was not set up. On a server, set it up and restart when no task is running:
+- **"This install has no config applier"**, or its directory is missing. A program on the machine makes the changes, and it was not set up. On a Mac, `istota-stack update` sets it up. On a server, set it up and restart when no task is running:
 
   ```bash
   sudo /srv/app/istota/src/host/provision.sh
@@ -71,10 +71,12 @@ sudo istota-stack config-apply
 
 If another `istota-stack` command is running, the change waits for it. The timer tries again every five minutes.
 
+If the command prints nothing and the page still shows the change as waiting, the web app could not announce it. The machine then finds it within an hour. To go faster, cancel it and submit it again.
+
 ## If the change is refused or fails
 
 - **"The host refused the change. Nothing was written."** The reason is under it. The usual one is that somebody changed `config.toml` on the machine after you opened the page. Reload, and make your change again.
-- **"The change failed part way."** Some of it was written, and Istota was restarted with that. The output lists what was "written before the failure". Correct the cause and submit again, or put the previous file back as below.
+- **"The change failed part way."** The output says what was "written before the failure". If anything was, Istota was restarted with it. Correct the cause and submit again, or [undo it on the machine](#if-istota-does-not-come-back-or-you-cannot-sign-in).
 - **The page says that `config.toml` cannot be read.** Nothing can be changed here until it can. Correct the file on the machine, or put the previous one back.
 
 ## If Istota does not come back, or you cannot sign in
@@ -82,21 +84,43 @@ If another `istota-stack` command is running, the change waits for it. The timer
 After three minutes without Istota, the page tells you to repair it on the machine.
 
 1. Look at what is wrong: `sudo istota-stack status`, then `sudo istota-stack compose logs --tail 50 daemon web`.
-2. List the kept files, newest first. The newest is the text before your change:
+2. Undo what the change wrote. That is one or more of the three below. Do only those that your change touched.
+
+### A setting
+
+1. List the kept files, newest first. The time in the name is in UTC:
 
    ```bash
    sudo sh -c 'ls -t /srv/app/istota/config/config.toml.bak.*'
    ```
 
-3. Put it back and restart:
+2. See what putting the newest back would change:
 
    ```bash
-   sudo install -m 0600 -o 10001 -g 10001 \
-       /srv/app/istota/config/config.toml.bak.<time> /srv/app/istota/config/config.toml
+   cd /srv/app/istota/config
+   sudo diff config.toml.bak.<time> config.toml
+   ```
+
+   It must show your change and nothing else. If it shows something else, the file is from before an earlier change, and putting it back would undo that one. Then correct the one setting in `config.toml` by hand instead, and go on with the restart in step 4.
+
+3. Keep the present file, and put the old one back:
+
+   ```bash
+   sudo cp -p config.toml config.toml.before-undo
+   sudo install -m 0600 -o 10001 -g 10001 config.toml.bak.<time> config.toml
+   ```
+
+4. Restart. `up` alone would leave the running programs on the settings they have:
+
+   ```bash
    sudo istota-stack down && sudo istota-stack up
    ```
 
-This brings back `config.toml` only, not the credentials or the admins that the same change wrote. Set those again:
+5. When you can sign in again, delete `config.toml.before-undo`. It can hold credentials.
+
+### A credential, the admins or a password
+
+No kept file has these. Set them again:
 
 - **A wrong credential**: [replace it](manage-the-stack.md#replace-a-credential).
 - **Not an admin any more**: write [the admins file](manage-users.md#from-the-machine).

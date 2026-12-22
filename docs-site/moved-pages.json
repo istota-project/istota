@@ -280,7 +280,12 @@
     "anchors": {
       "per-user-toml-settings": "/reference/configuration/modules-and-users#usersid",
       "user-workspace-files": "/reference/files/workspace#layout",
-      "admin-vs-non-admin": "/reference/configuration#what-an-admin-can-do"
+      "admin-vs-non-admin": "/reference/configuration#what-an-admin-can-do",
+      "resources-folder-mounts": "/how-to/operate/manage-users#give-a-user-a-folder-outside-the-workspace",
+      "briefings": "/features/briefings",
+      "delivery-routing": "/reference/delivery-routing",
+      "tasksmd-format": "/reference/files/tasks-md",
+      "per-skill-overlays": "/reference/files/skill-overlays"
     }
   },
   {

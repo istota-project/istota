@@ -39,7 +39,7 @@ Both `istota` commands need the name of the configuration file, in `-c` or `ISTO
 | `--continue-on-error` | Goes on with the other users when one fails. A plan that is refused beforehand is still refused |
 | `--input-format plan\|role-vars` | `role-vars` reads the variables of the Ansible role instead of a plan |
 
-`istota-stack apply` takes the same options. It always prints the result as JSON on stdout and its own messages on stderr. It adds `--no-restart`, which leaves a restart that is needed to the next `apply` without the option. The plan and the credentials file are read on the machine, and on a Mac, on the Mac. The credentials file must be a regular file with mode 0600.
+`istota-stack apply` takes the same options. It always prints the result as JSON on stdout and its own messages on stderr. It adds `--no-restart`, which leaves a restart that is needed to the next `apply` without the option. New values of credentials, the content of briefings, `CRON.md` and `HEARTBEAT.md` need no restart. The plan and the credentials file are read on the machine, and on a Mac, on the Mac. The credentials file must be a regular file with mode 0600.
 
 ## Exit codes
 
