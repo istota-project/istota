@@ -100,6 +100,7 @@ In a room with several people, where the [reference on shared rooms](shared-room
 - `!room model`, `!room effort`, `!room guests`, `!room speak`, `!room disposition`, `!room group` and `!brain` can be changed by the host only, and `!brain` only by a host who is an admin. The others can look.
 - `!room host` makes you the host of a room that has none. A host who is present stays.
 - `!stop`, `!steer`, `!retry`, `!resume` and `!confirm` are for your own tasks. An admin can also stop, retry, resume and look at (`!more`) another user's task by its id. In the room of a group they are not in, they can only stop it. A guest's commands are ignored.
+- `!retry` and `!resume` answer into the room the task was asked in, so they are refused for a room its author has left and for one where the bot is switched off. A guest's request that the host runs again keeps the reach of a guest.
 
 These are about you and not about the room, so in a shared room, a group's room and an incognito room they answer only that you should use your private chat: `!confirm`, `!status`, `!usage`, `!memory user`, `!memory facts`, the list of `!cron`, `!search`, the list of `!trust`, `!drafts`, `!flagged`, `!unflag` and `!room notes`. `!more`, `!retry` and `!resume` reach a task of another room, or one from before somebody joined, only from there. Every `!relay` command needs a private chat that Istota has verified.
 
@@ -111,7 +112,7 @@ What the values mean: [`!room guests`](shared-rooms.md#guest-replies), [`!room s
 
 `!brain` says which brain the room runs on, what decided it, and what happens when that brain is not available. `!brain KIND` offers what the operator listed in [`[brain] room_selectable`](configuration/models-and-brain.md#brain), which is empty to begin with.
 
-It holds for everyone's messages in the room, on Talk, web chat and by phone. It does not hold for mail in the room or for scheduled work that posts there. A job has [`brain` in `CRON.md`](../features/scheduling.md).
+It holds for everyone's messages in the room, on Talk, web chat and by phone. It does not hold for mail in the room or for scheduled work that posts there. A job has [`brain` in `CRON.md`](files/cron-md.md#fields).
 
 - **A room with a brain of its own has no backup.** When that brain is not available, a message fails and says why. `!brain default` brings the backup back.
 - A brain that names models differently clears the room's model. The answer says so.

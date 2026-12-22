@@ -9,9 +9,10 @@
 #   scripts/test-stack-negative-control.sh user-keyring
 #   scripts/test-stack-negative-control.sh bundle-skip-verify   # row M5, update --bundle
 #   scripts/test-stack-negative-control.sh images-skip-signature   # row M10, update --images
-#   scripts/test-stack-negative-control.sh rotation   # the three release key rotation controls
+#   scripts/test-stack-negative-control.sh rotation   # the four release key rotation controls
 #   scripts/test-stack-negative-control.sh rotation-without-to-signature
 #   scripts/test-stack-negative-control.sh rotation-adopted-before-tag-verifies
+#   scripts/test-stack-negative-control.sh retired-key-trusted
 #   scripts/test-stack-negative-control.sh rollback-without-object-pin   # rollback across a key rotation
 #   scripts/test-stack-negative-control.sh no-drop    # row 5's wrapper half, image tier
 #   scripts/test-stack-negative-control.sh rollback   # the upgrade tier's rollback case
@@ -480,13 +481,14 @@ rotation_without_to_signature() {
 rotation_adopted_before_tag_verifies() {
     # The walk's head key is adopted before the tag is checked against it, so
     # a tag the head key did not sign still moves host.env, the history and
-    # allowed_signers before the refusal. Exactly the three refusals that
+    # allowed_signers before the refusal. Exactly the five refusals that
     # follow a good record go red; every other refusal stops the walk before
     # it reaches a new key, so there is nothing to adopt.
     local copy
     copy="$(mutate rotation-adopted-before-tag-verifies '    object="$(RELEASE_TAG_SIGNERS="${scratch}/allowed_signers" verify_release_tag "$tag")" || rc=$?
     if [ "$rc" -ne 0 ]; then
         [ -z "$stopped" ] || rotation_log "the release key did not move: ${stopped}"
+        [ -z "$object" ] || echo "$object"
         exit "$rc"
     fi
     adopt_release_key "$head" "$followed"
@@ -495,12 +497,39 @@ rotation_adopted_before_tag_verifies() {
     object="$(RELEASE_TAG_SIGNERS="${scratch}/allowed_signers" verify_release_tag "$tag")" || rc=$?
     if [ "$rc" -ne 0 ]; then
         [ -z "$stopped" ] || rotation_log "the release key did not move: ${stopped}"
+        [ -z "$object" ] || echo "$object"
         exit "$rc"
     fi')"
     run_rotation rotation-adopted-before-tag-verifies "$copy" \
         "${ROTATION_TESTS}::TestARefusedRotationChangesNothing::test_a_sequence_gap" \
         "${ROTATION_TESTS}::TestARefusedRotationChangesNothing::test_a_tag_signed_by_a_third_key" \
-        "${ROTATION_TESTS}::TestARefusedRotationChangesNothing::test_a_tag_signed_by_the_old_key_carrying_a_record_to_the_new"
+        "${ROTATION_TESTS}::TestARefusedRotationChangesNothing::test_a_tag_signed_by_the_old_key_carrying_a_record_to_the_new" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_a_rotation_that_ends_on_it_is_refused" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_a_key_the_deployed_release_rotated_away_from_is_refused"
+}
+
+retired_key_trusted() {
+    # No key counts as retired when a signature is checked, so a tag or an
+    # images manifest signed by one installs. The rotation signed by a retired
+    # key stays refused: verify_and_rotate_release_tag reads the history itself.
+    local copy
+    copy="$(mutate retired-key-trusted '    [ -n "$1" ] || return 1
+    if [ -e "${SRC}/.git/index" ]; then
+=>
+    return 1
+    if [ -e "${SRC}/.git/index" ]; then')"
+    run_rotation retired-key-trusted "$copy" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_its_release_is_refused[named]" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_its_release_is_refused[newest]" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_whatever_retired_it[rotation]" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_whatever_retired_it[provision]" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_the_newest_release_already_running_is_refused_too" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_its_bundle_and_its_images_are_refused" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_the_current_keys_release_waits_for_trust_signer" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_a_second_line_in_allowed_signers_does_not_bring_it_back" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_a_rotation_that_ends_on_it_is_refused" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_a_key_the_deployed_release_rotated_away_from_is_refused" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_a_rollback_with_no_recorded_object_is_refused"
 }
 
 no_drop() {
@@ -544,7 +573,8 @@ case "$mode" in
     rollback-without-object-pin) rollback_without_object_pin ;;
     rotation-without-to-signature) rotation_without_to_signature ;;
     rotation-adopted-before-tag-verifies) rotation_adopted_before_tag_verifies ;;
-    rotation) rotation_without_to_signature; rotation_adopted_before_tag_verifies; rollback_without_object_pin ;;
+    retired-key-trusted) retired_key_trusted ;;
+    rotation) rotation_without_to_signature; rotation_adopted_before_tag_verifies; retired_key_trusted; rollback_without_object_pin ;;
     no-drop) no_drop ;;
     setup-web) setup_unmarked; setup_mint_in_staging; setup_no_lock; setup_no_restore; setup_server_in_foreground ;;
     setup-unmarked) setup_unmarked ;;

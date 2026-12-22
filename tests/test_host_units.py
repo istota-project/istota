@@ -2617,7 +2617,7 @@ class TestTheLimaTemplate:
         provision = script.index('"${SRC}/host/provision.sh"')
         assert script.index("git clone --quiet --no-checkout") < verify < checkout < provision
         # Nothing from the clone runs before the verification.
-        assert script.count("${SRC}/") == 2
+        assert script.replace(section, "").count("${SRC}/") == 2
         assert script.index("printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\"") < verify
 
     def test_a_release_is_bootstrapped_once(self, doc):
@@ -2752,6 +2752,22 @@ class TestTheTemplatesApplianceProvision:
             f'releases namespaces="git,istota-images" {rotation.pub(new)}\n')
         (line,) = (world["stack"] / "release-key-history").read_text().splitlines()
         assert line.startswith(f"1 {rotation.fp(old)} {rotation.fp(new)} ") and line.endswith(" rotation")
+
+    def test_a_release_older_than_the_branchs_last_rotation_is_provisioned(self, tmp_path):
+        """The clone's HEAD is the branch's tip, which has since rotated away
+        from the release's key too. Nothing is deployed from it, so it retires
+        nothing on this VM."""
+        world, old, new = self._rotated(tmp_path)
+        origin, src = tmp_path / "origin", world["stack"] / "src"
+        rotation.write_record(origin / "host" / "release-keys", 2, new, rotation.keygen(tmp_path / "next_key"))
+        self._git(origin, "add", "-A")
+        self._git(origin, "commit", "-q", "-m", "rotate again")
+        self._git(src, "fetch", "-q", "origin", "main")
+        self._git(src, "update-ref", "HEAD", "FETCH_HEAD")
+        result = self._run(tmp_path, world, rotation.pub(old))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert world["mark"].read_text() == f"provision ran from {self.TAG}\n"
+        assert f"RELEASE_SIGNING_KEY={rotation.pub(new)}\n" in (world["stack"] / "host.env").read_text()
 
     def test_a_rerun_after_the_rotation_keeps_the_new_key(self, tmp_path):
         """The provision script runs at every boot until it has finished once.

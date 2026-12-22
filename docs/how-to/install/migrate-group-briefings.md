@@ -99,5 +99,5 @@ Open Briefings and see that the group briefing is enabled and that nobody still 
 
 ## Related
 
-- [Briefings](../../features/briefings.md)
+- [Briefings](../../reference/briefings.md)
 - [`istota briefings`](../../reference/cli/istota.md#briefings)

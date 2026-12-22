@@ -3513,7 +3513,7 @@ async def cmd_more(ctx: CommandContext):
 # tasks qualify. No weak surface is in it, so `!retry` and `!resume` are refused
 # there (#1383): a copy keeps the original's source type, and re-running a task
 # of a strong surface from SMS would start a turn at that surface's reach.
-_RETRYABLE_SOURCE_TYPES = ("talk", "email", "repl", "web")
+_RETRYABLE_SOURCE_TYPES = ("talk", "email", "repl", "web", "whatsapp")
 
 # Automated occurrences of a job the user defined. Re-running one queues a fresh
 # occurrence of the job's *current* definition rather than cloning the failed
@@ -3550,6 +3550,50 @@ def retry_refusal(config, user_id: str, task: "db.Task") -> str | None:
         return f"Task #{task.id} completed successfully — there's nothing to retry."
     if task.status not in ("failed", "cancelled"):
         return f"Task #{task.id} is {task.status} and can't be retried."
+    return None
+
+
+def _author_left_room(conn, room_token: str, user_id: str) -> bool:
+    """Whether ``user_id`` is out of the room, not only out of its web list.
+
+    Hiding a Talk room or removing a WhatsApp group in web chat deletes the
+    member row while the person is still in the conversation, so a present
+    participant row decides first.
+    """
+    rows, present = conn.execute(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE left_at IS NULL) "
+        "FROM room_participants WHERE room_token = ? AND user_id = ? "
+        "AND kind = 'principal'",
+        (room_token, user_id),
+    ).fetchone()
+    if rows:
+        return present == 0
+    return not (db.is_room_member(conn, room_token, user_id)
+                or db.is_room_dismissed(conn, room_token, user_id))
+
+
+def _rerun_room_refusal(conn, user_id: str, task: "db.Task") -> str | None:
+    """Why a copy of ``task`` may not answer into its room any more, else None.
+
+    A task id reaches from any room and the copy answers where the original was
+    asked, so a former member could post into a group they left, and an answer
+    to a room that is switched off would be dropped once it was written.
+    """
+    from istota.rooms.veto import is_vetoed
+    from istota.transport.routing import is_whatsapp_group_room
+
+    if not task.conversation_token:
+        return None
+    room = db.get_room(conn, db._canonical_room_token(conn, task.conversation_token))
+    if room is None:
+        return None
+    if _author_left_room(conn, room.token, task.user_id):
+        who = "you are" if task.user_id == user_id else "its author is"
+        return f"Task #{task.id} is in a room {who} no longer in."
+    if is_vetoed(conn, room.token):
+        return f"Task #{task.id} is in a room where I am switched off."
+    if room.archived and is_whatsapp_group_room(conn, room.token):
+        return f"Task #{task.id} is in a WhatsApp group that is archived, so its answer can't be sent."
     return None
 
 
@@ -3813,6 +3857,9 @@ def retry_task(
         return refusal
     if task.source_type in _RUN_NOW_SOURCE_TYPES:
         return _run_job_now(conn, config, task, resume)
+    refusal = _rerun_room_refusal(conn, user_id, task)
+    if refusal is not None:
+        return refusal
 
     preview = task.prompt[:80] + "..." if len(task.prompt) > 80 else task.prompt
     progress = _render_prior_progress(task) if resume else None

@@ -53,7 +53,7 @@ sudo istota-stack update v0.55.0
 sudo istota-stack update
 ```
 
-**If an update is refused** because the tag's signature does not match, nothing was changed. Read the line before the refusal, which says where following the records stopped. Do not use `--unsigned` to get past it.
+**If an update is refused** because the tag's signature does not match, nothing was changed. Read the line before the refusal, which says where following the records stopped. Do not use `--unsigned` to get past it. If the refusal says that a key is retired on this machine, see [If no key is trusted after a restore](#if-no-key-is-trusted-after-a-restore).
 
 ## Replace the key by hand
 
@@ -96,9 +96,9 @@ Do this when the project says that its key is compromised, or when the machine s
    sudo istota-stack update
    ```
 
-   If it says `already on vX.Y.Z`, it installed nothing: the machine still runs a release from the old key, and there is no newer one yet. Run it again when a release signed by the new key is out.
+   If it says that the machine `still runs vX.Y.Z` and exits with 65, it installed nothing: that release is from the old key, and there is no newer one yet. Run it again when a release signed by the new key is out.
 
-   If it says `git fetch failed` after you changed the repository, and the machine can reach it, the new repository probably has a tag of its own under a name that the machine already knows. Take over its tags, and name the release. Its signature is checked as usual:
+   If it says `git fetch failed` after you changed the repository, and names tags that the checkout already has, the new repository has tags of its own under those names. Take over its tags, and name the release. Its signature is checked as usual:
 
    ```bash
    sudo git -C /srv/app/istota/src fetch --tags --force origin
@@ -117,11 +117,11 @@ You can also change `RELEASE_SIGNING_KEY` in `host.env` and run `provision.sh`. 
 
 ## If no key is trusted after a restore
 
-When both `host.env` and `allowed_signers` name retired keys, `provision.sh` warns and writes neither. Do not run `update` in this state. Give the machine the current key with `trust-signer` first, as above.
+When both `host.env` and `allowed_signers` name retired keys, `provision.sh` warns and writes neither, and `update` refuses releases with exit 65 and names `trust-signer`. Give the machine the current key with `trust-signer`, as above, then update.
 
 ## Check that it worked
 
-`sudo istota-stack release-key` prints the new fingerprint, and the old one on a `retired=` line. `sudo istota-stack update` accepts a release signed by the new key. If the machine already runs the newest release, `update` says `already on vX.Y.Z` and checks no signature.
+`sudo istota-stack release-key` prints the new fingerprint, and the old one on a `retired=` line. `sudo istota-stack update` accepts a release signed by the new key. If the machine already runs the newest release, `update` says `already on vX.Y.Z` once it has checked that release against the new key.
 
 ## Related
 
