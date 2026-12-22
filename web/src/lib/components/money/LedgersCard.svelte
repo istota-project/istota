@@ -26,26 +26,23 @@
     getLedgerRoutes,
     getLedgerSettings,
     getLedgers,
-    getTags,
     setLedgerOrder,
     unarchiveLedger,
     type LedgerReference,
     type LedgerRoute,
     type LedgerRoutesView,
     type LedgerSettingsRow,
-    type Tag,
   } from '$lib/money/api';
   import { availableLedgers } from '$lib/money/stores/ledger';
   import { fieldError } from '$lib/money/categories';
-  import LedgerRouteForm from './LedgerRouteForm.svelte';
 
   /**
    * The user's ledgers, in order: which one is the default and what each
    * takes from an import, one line each.
    *
-   * A ledger is a file; this card creates one, orders them, edits a ledger's
-   * route (`LedgerRouteForm`) and archives it. Each ledger's name opens its
-   * own page, which holds the rest: its contra, what it adopts, what uses it.
+   * A ledger is a file; this card creates one, orders them and archives them.
+   * Everything set for one ledger is on its own page (`LedgerDetail`), which
+   * its name and Edit both open.
    */
 
   const NOTICE = { key: 'money:ledgers' };
@@ -54,7 +51,6 @@
 
   let ledgers: LedgerSettingsRow[] = $state([]);
   let routesView = $state<LedgerRoutesView | null>(null);
-  let tags: Tag[] = $state([]);
   let checks: Record<string, Check> = $state({});
   let loaded = $state(false);
   let loadError = $state('');
@@ -102,14 +98,7 @@
     }
   }
 
-  onMount(async () => {
-    await load();
-    try {
-      tags = (await getTags({ includeArchived: false })).tags;
-    } catch {
-      tags = [];
-    }
-  });
+  onMount(load);
 
   function takesLabel(row: LedgerSettingsRow): string {
     if (row.takes === 'none') return 'Nothing';
@@ -142,16 +131,6 @@
     } finally {
       moving = false;
     }
-  }
-
-  // ----- edit route -----
-
-  let editing = $state<LedgerSettingsRow | null>(null);
-
-  async function routeSaved(view: LedgerRoutesView) {
-    routesView = view;
-    editing = null;
-    await load();
   }
 
   function routeOf(row: LedgerSettingsRow): LedgerRoute | null {
@@ -275,8 +254,7 @@
         disabled: index === active.length - 1 || moving,
         onSelect: () => move(row, 1),
       },
-      { label: 'Edit', onSelect: () => (editing = row) },
-      { label: 'Open its page', href: pageHref(row) },
+      { label: 'Edit', href: pageHref(row) },
       { label: 'Archive', danger: true, onSelect: () => askArchive(row) },
     ];
   }
@@ -343,18 +321,6 @@
     {/if}
   </LoadState>
 </Card>
-
-{#if editing}
-  {#key editing.name}
-    <LedgerRouteForm
-      ledger={editing}
-      {routesView}
-      {tags}
-      onSaved={routeSaved}
-      onCancel={() => (editing = null)}
-    />
-  {/key}
-{/if}
 
 {#if adding}
   <FormModal

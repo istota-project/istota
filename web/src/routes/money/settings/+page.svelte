@@ -208,7 +208,7 @@
               </li>
               <li>Copy the value of <code>session_id</code> into the field below.</li>
               <li>Copy the value of <code>csrftoken</code> into the field below.</li>
-              <li>Click <strong>Save</strong>.</li>
+              <li>Click <strong>Save changes</strong> at the top of the page.</li>
             </ol>
           </Disclosure>
         </div>
