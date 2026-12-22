@@ -1,8 +1,8 @@
 """The browser's Chrome against Google's stable releases (#930).
 
 The release history parser and the `browser.chrome_version` doctor check. The
-build half, which keys the image's Chrome layers on the stable version, is in
-tests/test_istota_stack.py (`TestTheChromeVersion`) and the image tier.
+image installs the version `docker/browser/Dockerfile` pins, which is covered by
+tests/test_chrome_pin.py, `TestTheChromeVersion` and the image tier.
 """
 
 from __future__ import annotations
@@ -191,6 +191,7 @@ class TestTheDoctorCheck:
         assert "156.0.8078.47" in result.detail and "157.0.8103.38" in result.detail
         assert "for 10 days" in result.detail
         assert "istota-stack update" in result.remedy
+        assert "scripts/bump-chrome.sh 157.0.8103.38" in result.remedy
 
     def test_an_unreadable_history_still_names_the_version(self, monkeypatch):
         from istota.doctor import OK

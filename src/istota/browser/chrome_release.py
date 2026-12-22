@@ -2,11 +2,10 @@
 
 The browser image is the only way its Chrome gets updated, so the daemon asks
 Google's version history API which stable releases there have been and when
-each started serving. `browser.chrome_version` in doctor reads it. The build
-half, which keys the image's Chrome layers on the current stable version, is
-`resolve_chrome_stable` in `host/istota-stack`, reading the same listing by the
-same rule: a release counts once it serves every user (`fraction` 1), since
-Google also lists a staged rollout's arms there.
+each started serving. `browser.chrome_version` in doctor reads it. The image
+installs the version `docker/browser/Dockerfile` pins, not the newest (#1394).
+A release counts once it serves every user (`fraction` 1), since Google also
+lists a staged rollout's arms there.
 """
 
 from __future__ import annotations
