@@ -34,6 +34,7 @@ const db = vi.hoisted(() => ({
   writeTranscript: vi.fn(),
   appendTranscriptRows: vi.fn(),
   deleteTranscript: vi.fn(),
+  keepTranscripts: vi.fn(),
   removeCachedMessages: vi.fn(),
   readRooms: vi.fn(),
   writeRooms: vi.fn(),
