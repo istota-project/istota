@@ -9,6 +9,8 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "docs-lost-tokens.
 BEFORE = """\
 # Old
 
+It also names `kept_in_mdx`.
+
 Set `poll_interval` or `--only`, and read `/data/gone`.
 
 ```bash
@@ -59,6 +61,7 @@ def test_it_lists_what_went_and_only_that(tmp_path):
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "old.md").write_text(BEFORE)
     _git(tmp_path, "init", "-q")
+    (tmp_path / "docs" / "stays.mdx").write_text("Set `kept_in_mdx`.")
     _git(tmp_path, "add", "docs")
     _git(tmp_path, "commit", "-qm", "before")
     (tmp_path / "docs" / "old.md").unlink()

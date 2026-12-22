@@ -94,14 +94,15 @@ def git(root: Path, *args: str) -> str | None:
 
 def pages_at(root: Path, commit: str) -> dict[str, str]:
     listing = git(root, "ls-tree", "-r", "-z", "--name-only", commit, "--", "docs") or ""
-    names = [name for name in listing.split("\0") if name.endswith(".md")]
+    names = [name for name in listing.split("\0") if name.endswith((".md", ".mdx"))]
     return {name: git(root, "show", f"{commit}:{name}") or "" for name in names}
 
 
 def pages_now(root: Path) -> dict[str, str]:
     return {
         path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
-        for path in (root / "docs").rglob("*.md")
+        for path in (root / "docs").rglob("*")
+        if path.suffix in (".md", ".mdx")
     }
 
 

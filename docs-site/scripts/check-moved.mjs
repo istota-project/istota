@@ -67,6 +67,7 @@ function targetProblem(pages, target) {
 function check(pages, published, moved) {
   const problems = [];
   const entries = new Map(moved.map((entry) => [withSlash(entry.from), entry]));
+  const sentTo = new Map(); // Keyed as movedAnchors.ts keys it.
 
   for (const {from, to, anchors = {}} of moved) {
     const pageProblem = targetProblem(pages, to);
@@ -74,6 +75,12 @@ function check(pages, published, moved) {
     for (const [anchor, target] of Object.entries(anchors)) {
       const problem = targetProblem(pages, target);
       if (problem) problems.push(`${from}#${anchor} is sent to ${problem}`);
+      const landing = `${withSlash(to)}#${anchor}`;
+      const other = sentTo.get(landing);
+      if (other !== undefined && other !== target) {
+        problems.push(`${landing} is sent to both ${other} and ${target}, and only the last would apply`);
+      }
+      sentTo.set(landing, target);
       // movedAnchors.ts leaves a hash alone when the page has it, so this
       // entry would never apply and the reader would land on the other section.
       if (pages.get(withSlash(to))?.ids.has(anchor)) {

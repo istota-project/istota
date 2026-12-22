@@ -273,13 +273,16 @@ def address_problems(root: Path) -> list[str]:
             problems.append(f"{old}: moved to {new}, but is still a page")
 
     # The browser knows only the address it landed on and the hash, so it cannot
-    # tell which of two old pages a reader came from.
+    # tell which of two old pages a reader came from. That is harmless only when
+    # both entries send the section to one place.
+    anchors = {without_slash(entry["from"]): entry.get("anchors", {}) for entry in moved}
     arrivals: dict[tuple[str, str], list[str]] = {}
     for old, new in destination.items():
         for section in published.get(old, []):
             arrivals.setdefault((new, section), []).append(old)
     for (new, section), olds in arrivals.items():
-        if len(olds) > 1:
+        targets = {anchors.get(old, {}).get(section) for old in olds}
+        if len(olds) > 1 and (None in targets or len(targets) > 1):
             problems.append(f"{new}#{section}: ambiguous, {' and '.join(sorted(olds))} both had it")
     return problems
 
@@ -291,7 +294,7 @@ def dead_path_references(root: Path, files: list[str]) -> list[str]:
     dead = []
     for name in files:
         path = root / name
-        if name.startswith(("docs/", *PATH_REFERENCE_EXEMPT)) or path.is_symlink() or not path.is_file():
+        if name.startswith(PATH_REFERENCE_EXEMPT) or path.is_symlink() or not path.is_file():
             continue
         content = path.read_bytes()
         if b"docs/" not in content:
@@ -343,7 +346,7 @@ NONE_WAITING: frozenset[str] = frozenset()
 def tree(root: Path, docs: dict[str, str] | None = None, sidebar: str = "",
          moved: list | None = None, published: dict | None = None) -> Path:
     site = root / "docs-site"
-    site.mkdir()
+    site.mkdir(parents=True)
     (root / "docs").mkdir()
     for page, text in (docs or {}).items():
         path = root / "docs" / f"{page}.md"
@@ -466,6 +469,25 @@ def test_addresses_report_two_old_pages_with_one_section_name(tmp_path):
     ]
 
 
+def test_two_old_pages_may_send_one_section_name_to_one_place(tmp_path):
+    def moves(first: str, second: str) -> list:
+        return [
+            {"from": "/features/a", "to": "/reference/new", "anchors": {"settings": first}},
+            {"from": "/features/b", "to": "/reference/new", "anchors": {"settings": second}},
+        ]
+
+    published = {"/features/a/": ["settings"], "/features/b/": ["settings"]}
+    docs = {"reference/new": "", "reference/other": ""}
+    same = tree(tmp_path / "same", docs=docs, published=published,
+                moved=moves("/reference/other#settings", "/reference/other#settings"))
+    differ = tree(tmp_path / "differ", docs=docs, published=published,
+                  moved=moves("/reference/other#settings", "/reference/other"))
+    assert address_problems(same) == []
+    assert address_problems(differ) == [
+        "/reference/new#settings: ambiguous, /features/a and /features/b both had it",
+    ]
+
+
 def test_a_path_to_a_page_that_is_gone_is_reported(tmp_path):
     root = tree(tmp_path, docs={"reference/real": ""})
     # Built here, so that this file does not itself name a page that is gone.
@@ -541,6 +563,22 @@ def test_check_moved_reports_each_section_that_does_not(tmp_path):
         "check-moved: /#cut: not on /, and moved-pages.json does not say where it went",
         "check-moved: /old/#lost: not on /new/, and moved-pages.json does not say where it went",
         "check-moved: /gone/: the page is gone and moved-pages.json does not say where",
+    ]
+
+
+def test_check_moved_reports_one_section_sent_to_two_places(tmp_path):
+    site = built_site(
+        tmp_path, {**BUILT, "older": STUB},
+        moved=[
+            {"from": "/old", "to": "/new", "anchors": {"same": "/other", "split": "/other#arrived"}},
+            {"from": "/older", "to": "/new", "anchors": {"same": "/other", "split": "/other"}},
+        ],
+        published={},
+    )
+    result = check_moved(site)
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        "check-moved: /new/#split is sent to both /other#arrived and /other, and only the last would apply",
     ]
 
 
