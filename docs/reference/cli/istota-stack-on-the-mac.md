@@ -166,9 +166,9 @@ istota-stack destroy [--force] [--purge]
 
 It refuses when the Keychain has no copy of the master key, or when the running VM has another one. `--force` skips that check. The backups are then lost if you have no other copy of the key.
 
-**`--purge` also deletes the workspace folder with every file and backup in it, the key and the saved options.** It first prints what it will delete. It keeps a folder without its marker, one that is reached through a link, and one that another VM uses, and with the folder also the key.
+**`--purge` also deletes the workspace folder with every file and backup in it, the key and the saved options.** It first prints what it will delete. It keeps a folder without its marker, one that is reached through a link, and one that another VM uses, and with the folder also the key. It keeps the key of a VM whose folder it cannot find, too.
 
-`--purge` does not check that the Keychain has the VM's key. **If it keeps the folder and your Keychain has no right copy of the key, the backups in the folder cannot be read again.** Run `istota-stack create` first, which copies the key of a running VM or says that they differ. `--purge` asks for the VM's name with `--force` too.
+When `--purge` keeps the folder, it makes the same check of the key as `destroy`, and refuses with 78 before it deletes anything. `--force` skips that check too. **The backups in the kept folder are then lost if you have no other copy of the key.** To copy the key of a running VM into the Keychain, run `istota-stack create`. `--purge` asks for the VM's name with `--force` too.
 
 ## Import a standalone install
 

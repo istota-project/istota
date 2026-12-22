@@ -2447,6 +2447,111 @@ class TestDestroyPurge:
         assert not (made.home / "Istota").exists()
 
 
+class TestDestroyPurgeOfAKeptFolder:
+    """#1364: a folder --purge keeps keeps its backups, so the VM that may hold
+    the only copy of their key goes under `destroy`'s own check."""
+
+    OTHER_KEY = "ab" * 32
+
+    @pytest.fixture(params=["no marker", "through a link", "used by another VM"])
+    def kept(self, mac, request) -> Mac:
+        assert _create(mac).returncode == 0
+        mac.calls_path.unlink()
+        folder = mac.home / "Istota"
+        state = TestDestroyPurge.state_file(mac)
+        if request.param == "no marker":
+            (folder / ".istota-workspace").unlink()
+        elif request.param == "through a link":
+            link = mac.home / "Linked"
+            link.symlink_to(folder)
+            state.write_text(state.read_text().replace(f"WORKSPACE={_resolved(folder)}", f"WORKSPACE={link}"))
+            assert str(link) in state.read_text()
+        else:
+            TestDestroyPurge.lima_yaml(mac.home / ".lima" / "other", folder)
+        (folder / "notes.txt").write_text("mine")
+        return mac
+
+    @staticmethod
+    def _nothing_went(mac: Mac, keychain: dict) -> None:
+        assert not any(c[:1] == ["delete"] for c in mac.calls("limactl"))
+        assert not any(c[:1] == ["delete-generic-password"] for c in mac.calls("security"))
+        assert mac.state()["keychain"] == keychain
+        assert (mac.home / "Istota" / "notes.txt").read_text() == "mine"
+        assert TestDestroyPurge.state_file(mac).exists()
+
+    def test_without_a_key_copy_it_refuses(self, kept):
+        kept.set(keychain={})
+        result = kept.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "cannot be decrypted without this key" in result.stderr and "--force" in result.stderr
+        assert "Type istota" not in result.stderr
+        self._nothing_went(kept, {})
+
+    def test_with_another_vms_key_it_refuses(self, kept):
+        keychain = {"istota.local/secret-key-istota": self.OTHER_KEY}
+        kept.set(keychain=keychain)
+        result = kept.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert KEY not in result.stdout + result.stderr and self.OTHER_KEY not in result.stdout + result.stderr
+        self._nothing_went(kept, keychain)
+
+    def test_with_a_vm_key_it_cannot_read_it_refuses(self, kept):
+        kept.set(key_rc=1)
+        result = kept.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        self._nothing_went(kept, {"istota.local/secret-key-istota": KEY})
+
+    def test_force_goes_on_and_does_not_claim_a_key(self, kept):
+        kept.set(keychain={})
+        result = kept.run("destroy", "--purge", "--force", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ["delete", "--force", "istota"] in kept.calls("limactl")
+        assert (kept.home / "Istota" / "notes.txt").read_text() == "mine"
+        assert "WARNING" in result.stderr and "cannot be decrypted without this key" in result.stderr
+        assert "the Keychain key its backups need" not in result.stderr
+        assert "Keychain key" not in result.stdout
+
+    def test_force_keeps_a_key_that_is_not_this_vms(self, kept):
+        keychain = {"istota.local/secret-key-istota": self.OTHER_KEY}
+        kept.set(keychain=keychain)
+        result = kept.run("destroy", "--purge", "--force", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert kept.state()["keychain"] == keychain
+        assert "WARNING" in result.stderr
+        assert "the Keychain key its backups need" not in result.stderr
+
+    @pytest.mark.parametrize("lost", ["moved", "not recorded"])
+    def test_a_folder_that_is_not_found_keeps_the_key(self, mac, lost):
+        """The VM's folder is moved, on a disk that is not mounted, or no
+        longer in the state: its backups still need the key."""
+        assert _create(mac).returncode == 0
+        folder = mac.home / "Istota"
+        TestDestroyPurge.lima_yaml(mac.home / ".lima" / "istota", folder)
+        if lost == "moved":
+            folder.rename(mac.home / "Unplugged")
+        else:
+            TestDestroyPurge.state_file(mac).unlink()
+        keychain = {"istota.local/secret-key-istota": KEY}
+        mac.set(keychain={})
+        result = mac.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert not any(c[:1] == ["delete"] for c in mac.calls("limactl"))
+        mac.set(keychain=keychain)
+        result = mac.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == keychain
+        assert str(folder.name) in result.stderr and "Keychain key" in result.stderr
+        assert (folder if lost == "not recorded" else mac.home / "Unplugged").is_dir()
+
+    def test_with_the_vm_gone_the_leftovers_still_go(self, kept):
+        """No VM holds a key any more, so there is nothing left to protect."""
+        kept.set(instance=None, keychain={})
+        result = kept.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not TestDestroyPurge.state_file(kept).exists()
+        assert "Keychain key" not in result.stdout + result.stderr
+
+
 BACKUP_DATE = "2026-10-10"
 
 

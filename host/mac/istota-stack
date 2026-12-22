@@ -1920,28 +1920,37 @@ cmd_destroy() {
         esac
         shift
     done
-    local status folder rc=0
+    local status folder problem
     status="$(instance_status)"
     if [ -n "$purge" ]; then
-        purge_instance "$status"
+        purge_instance "$status" "$force"
         return 0
     fi
     [ -n "$status" ] || fail 1 "there is no Lima instance ${INSTANCE}."
     folder="$(workspace_or_default)"
     if [ -z "$force" ]; then
-        keychain_has_item \
-            || fail "$EX_CONFIG" "the login Keychain holds no copy of ${INSTANCE}'s master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): the snapshots in ${folder} cannot be decrypted without this key. \`istota-stack create\` copies it while the VM runs; --force deletes the VM regardless."
-        # Stopped, the VM's key cannot be read; the item's presence is all there is.
-        if [ "$status" = Running ]; then
-            keychain_is_vms_key || rc=$?
-            case "$rc" in
-                1) fail "$EX_CONFIG" "the login Keychain's master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}) is not ${INSTANCE}'s, from an earlier VM: the snapshots in ${folder} cannot be decrypted without this key. Rename that item in Keychain Access and run \`istota-stack create\`, which copies this VM's key; --force deletes the VM regardless." ;;
-                2) fail "$EX_CONFIG" "could not read ${INSTANCE}'s master key to check that the login Keychain's copy is it. Start the stack (\`istota-stack up\`) and run this again; --force deletes the VM regardless." ;;
-            esac
-        fi
+        problem="$(keychain_key_problem "$status" "$folder")"
+        [ -z "$problem" ] || fail "$EX_CONFIG" "${problem}; --force deletes the VM regardless."
     fi
     delete_instance
     log "deleted ${INSTANCE}. Left in place: the workspace ${folder} and the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})."
+}
+
+# Why deleting the VM ($1 its status) could leave the snapshots in the folder
+# $2 without their key, or nothing when the login Keychain holds it. Stopped,
+# the VM's key cannot be read; the item's presence is all there is.
+keychain_key_problem() {
+    local status="$1" folder="$2" rc=0
+    if ! keychain_has_item; then
+        echo "the login Keychain holds no copy of ${INSTANCE}'s master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): the snapshots in ${folder} cannot be decrypted without this key. \`istota-stack create\` copies it while the VM runs"
+        return 0
+    fi
+    [ "$status" = Running ] || return 0
+    keychain_is_vms_key || rc=$?
+    case "$rc" in
+        1) echo "the login Keychain's master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}) is not ${INSTANCE}'s, from an earlier VM: the snapshots in ${folder} cannot be decrypted without this key. Rename that item in Keychain Access and run \`istota-stack create\`, which copies this VM's key" ;;
+        2) echo "could not read ${INSTANCE}'s master key to check that the login Keychain's copy is it. Start the stack (\`istota-stack up\`) and run this again" ;;
+    esac
 }
 
 # The instance, once the user has typed its name.
@@ -2055,15 +2064,31 @@ purge_key_refusal() {
 
 # destroy --purge: the VM if there is one, then what a plain destroy leaves.
 # The state file goes last, so a run that stops partway can be run again. A
-# folder kept keeps the Keychain key too: its snapshots cannot be read without it.
+# folder kept keeps the Keychain key too: its snapshots cannot be read without
+# it. So a VM is not deleted beside a kept folder unless `destroy`'s own key
+# check passes or $2, --force, is given.
 purge_instance() {
+    local force="$2" key_problem="" kept_key=""
     local status="$1" folder refusal="" key="" key_refusal="" state="" old="" answer=""
     folder="$(state_get WORKSPACE)"
     if [ -n "$folder" ] && { [ -e "$folder" ] || [ -L "$folder" ]; }; then
         refusal="$(purge_folder_refusal "$folder")" || true
         if [ "$refusal" = may-delete ]; then refusal=""; else refusal="${refusal:-it could not be checked}"; fi
+    elif [ -n "$status" ]; then
+        # The folder this VM backed up into is somewhere: moved, on a disk that
+        # is not mounted, or not recorded. Its backups still need the key.
+        refusal="the saved settings name a folder that is not there"
+        [ -n "$folder" ] || refusal="the saved settings do not name it"
+        folder="$(vm_workspace)"
     else
         folder=""
+    fi
+    if [ -n "$refusal" ]; then
+        [ -z "$status" ] || key_problem="$(keychain_key_problem "$status" "$folder")"
+        if [ -n "$key_problem" ] && [ -z "$force" ]; then
+            fail "$EX_CONFIG" "--purge keeps ${folder} (${refusal}), and ${key_problem}; --force deletes the VM regardless. Nothing was deleted."
+        fi
+        if keychain_has_item; then kept_key=1; fi
     fi
     if [ -z "$refusal" ] && keychain_has_item; then
         key_refusal="$(purge_key_refusal)" || true
@@ -2081,7 +2106,14 @@ purge_instance() {
         [ -z "$folder" ] || [ -n "$refusal" ] || echo "  the workspace ${folder}, with every file and backup in it"
         [ -z "$key" ] || echo "  the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})"
         [ -z "$state" ] || echo "  ${STATE_FILE}"
-        [ -z "$refusal" ] || echo "It keeps ${folder}, and the Keychain key its backups need: ${refusal}."
+        if [ -n "$refusal" ]; then
+            if [ -n "$kept_key" ] && [ -z "$key_problem" ]; then
+                echo "It keeps ${folder}, and the Keychain key its backups need: ${refusal}."
+            else
+                echo "It keeps ${folder}: ${refusal}."
+            fi
+        fi
+        [ -z "$key_problem" ] || echo "WARNING: ${key_problem}."
         [ -z "$key_refusal" ] || echo "It keeps the master key in the login Keychain (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): ${key_refusal}."
         [ -z "$old" ] || echo "It leaves ${OLD_STATE_FILE}, which an earlier version of this script wrote."
         printf '[istota-stack] Type %s to go on: ' "$INSTANCE"
@@ -2098,7 +2130,7 @@ purge_instance() {
     fi
     [ -z "$state" ] || rm -f -- "$STATE_FILE"
     log "purged ${INSTANCE}."
-    [ -z "$refusal" ] || log "kept ${folder} and the Keychain key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): ${refusal}."
+    [ -z "$refusal" ] || log "kept ${folder}${kept_key:+ and the Keychain key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT})}: ${refusal}."
     [ -z "$key_refusal" ] || log "kept the Keychain key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}): ${key_refusal}."
     [ -z "$old" ] || log "left ${OLD_STATE_FILE}."
 }
