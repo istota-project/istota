@@ -391,6 +391,10 @@ def bump_epoch(db_path: Path, user_id: str) -> int:
     return _change_credential(db_path, user_id)
 
 
+class LastAdminError(ValueError):
+    """The change would leave no admin who can sign in by email."""
+
+
 def _protect_last_admin(conn: sqlite3.Connection, identity: Identity, admins: set[str] | None) -> None:
     folded_admins = {admin.casefold() for admin in admins or ()}
     if identity.disabled or identity.user_id.casefold() not in folded_admins:
@@ -398,7 +402,9 @@ def _protect_last_admin(conn: sqlite3.Connection, identity: Identity, admins: se
     enabled = conn.execute("""SELECT i.user_id FROM web_auth_identities i
         JOIN user_profiles p ON p.user_id = i.user_id WHERE i.disabled = 0""")
     if not any(row["user_id"].casefold() in folded_admins and row["user_id"] != identity.user_id for row in enabled):
-        raise ValueError("Cannot remove or disable the last enabled admin identity")
+        raise LastAdminError(
+            f"Cannot remove or disable the login of {identity.user_id}, the last enabled admin identity"
+        )
 
 
 def delete_identity(db_path: Path, user_id: str, *, protected_admins: set[str] | None = None) -> bool:

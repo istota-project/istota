@@ -318,3 +318,34 @@ def test_sign_in_code_warns_when_several_requests_are_pending(config, identity, 
 def test_sign_in_code_without_a_pending_request_refuses(config, identity, invoke):
     code, out, err = invoke("sign-in-code", "alice")
     assert code == 1 and "No pending sign-in" in err and "code=" not in out
+
+
+@pytest.mark.parametrize("verb", ["disable", "remove"])
+def test_last_admin_needs_force(config, identity, invoke, verb):
+    """The admin page's rule (#1370): an admin with no other enabled admin left."""
+    config.admin_users = {"alice", "bob"}
+    code, out, err = invoke(verb, "alice")
+    assert code == 1 and "state=" not in out
+    assert "alice" in err and "last enabled admin" in err and "--force" in err
+    assert web_auth.get_identity(config.db_path, "alice") == identity
+
+    code, out, err = invoke(verb, "alice", "--force")
+    assert (code, err) == (0, "") and "state=updated" in out
+    after = web_auth.get_identity(config.db_path, "alice")
+    assert after is None if verb == "remove" else after.disabled
+
+
+@pytest.mark.parametrize("verb", ["disable", "remove"])
+def test_an_admin_with_another_enabled_needs_no_force(config, identity, invoke, verb):
+    config.admin_users = {"alice", "bob"}
+    user_profiles.ensure_profile(config.db_path, "bob")
+    web_auth.upsert_identity(config.db_path, "bob", "bob@example.com")
+    assert invoke(verb, "alice")[0] == 0
+    # Again: neither verb is refused where there is nothing left to take away.
+    assert invoke(verb, "alice")[0] == 0
+    assert invoke(verb, "bob")[0] == 1
+
+
+@pytest.mark.parametrize("verb", ["enable", "logout-all"])
+def test_force_only_where_it_means_something(identity, invoke, verb):
+    assert invoke(verb, "alice", "--force")[0] == 2
