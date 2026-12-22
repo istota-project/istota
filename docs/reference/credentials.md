@@ -267,7 +267,7 @@ A reply that quotes the link's message shows the bot "the secret link message" i
 | Changed | The name is there, and a value, a site, a header or a tag differs | No |
 | Unchanged | The same | Cannot be |
 | Conflicts | The name belongs to a generated, deployment or other credential | Cannot be |
-| Skipped | The name cannot be used, two entries make the same name, a field is empty or over 8 KiB, or the two-factor secret cannot be read. A skipped field of a changed entry is removed when you import that entry | Cannot be |
+| Skipped | The name cannot be used, two entries make the same name, a field is empty or over 8 KiB, or the two-factor secret cannot be read. A stored field that is empty, too large or unreadable in the file stays when you import a changed entry. One that two entries fill in differently is removed | Cannot be |
 
 An entry without a title is left out and not listed. A file protected by a hardware key cannot be opened, and a backup of the installation is refused.
 

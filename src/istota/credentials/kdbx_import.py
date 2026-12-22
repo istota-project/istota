@@ -32,6 +32,10 @@ class ImportItem:
     default_selected: bool
     #: Importing this entry gives tasks access to it, in every room and on a schedule.
     gets_access: bool = False
+    #: Stored fields the file has blank or unreadable: importing leaves the stored value.
+    kept_fields: tuple[str, ...] = ()
+    #: Stored fields the file does not have: importing deletes them.
+    removed_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -89,10 +93,60 @@ def _entries(read):
     return entries
 
 
-def _entry_hosts(owner, members):
+def _kept_names(read, owner, current, members):
+    """Stored fields the file has but gives no usable value for, so none is deleted (ISSUE-1360)."""
+    if owner in read.generated:
+        copy = read.generated[owner]
+        held = {name for field, name in generated.entry_names(owner).items() if copy.get(field) == ""}
+    elif read.truncated == "name":
+        # The read stopped inside an entry, so an absent field may only be an unread one.
+        held = current
+    else:
+        held = read.held
+    return (held & current) - set(members)
+
+
+def _overlay(conn, user_id, read, owner, members, current):
+    """``members`` with their final bindings, and the kept fields with theirs.
+
+    A kept field takes the entry's new sites and headers, since an entry has one
+    set of both. It maps to None, and keeps its own, where several entries
+    produce the field and none of them can say which sites it belongs to.
+    """
+    kept = {}
+    for name in _kept_names(read, owner, current, members):
+        policy = (read.generated_bindings.get(owner) if owner in read.generated
+                  else read.bindings.get(name))
+        if policy is None or (owner not in read.generated and policy.get("credential") != owner):
+            kept[name] = None
+            continue
+        stored = bindings.get_binding(conn, user_id, name)
+        kept[name] = {**policy, "credential": owner,
+                      "source": "generated" if owner in read.generated else "local",
+                      "kind": (stored or policy).get("kind", "value")}
+    url_name = owner + "_url"
+    if kept.get(url_name) is None:
+        return members, kept
+    # The stored address stays, so the site it names stays bound too.
+    url = store.get_secret(None, user_id, _SERVICE, url_name, connection=conn)
+    sites = bindings.parse_binding(url or "", {}, [], source="local")["hosts"]
+
+    def bound(binding):
+        return {**binding, "hosts": sorted({*binding["hosts"], *sites})}
+
+    return ({name: (value, bound(binding)) for name, (value, binding) in members.items()},
+            {name: binding and bound(binding) for name, binding in kept.items()})
+
+
+def _entry_hosts(conn, user_id, owner, members, kept):
     """The sites the entry's grant will cover: ``bindings.get_entry_binding`` after the write."""
-    binding = members[owner] if owner in members else next(iter(members.values()))
-    return binding[1]["hosts"]
+    if owner in members:
+        binding = members[owner][1]
+    elif owner in kept:
+        binding = kept[owner] or bindings.get_binding(conn, user_id, owner)
+    else:
+        binding = next(iter(members.values()))[1]
+    return binding["hosts"] if binding else []
 
 
 def _preview(conn, user_id, read, entries):
@@ -111,6 +165,7 @@ def _preview(conn, user_id, read, entries):
         origin = "generated" if owner in read.generated else "entry"
         expected_source = "generated" if origin == "generated" else "local"
         current = set(groups.get(owner, []))
+        members, kept = _overlay(conn, user_id, read, owner, members, current)
         reason = None
         # Generated creation reserves every member, even fields absent in this copy.
         destinations = set(generated.entry_names(owner).values()) if origin == "generated" else set(members)
@@ -126,10 +181,10 @@ def _preview(conn, user_id, read, entries):
             if origin == "generated" and name in current and binding is None:
                 reason = "name_taken_local"
                 break
-        changed = set()
-        for name in current | set(members):
-            incoming = members.get(name)
-            if incoming is None or name not in current:
+        removed = tuple(sorted(_field(owner, name) for name in current - set(members) - set(kept)))
+        changed = set(removed)
+        for name, incoming in members.items():
+            if name not in current:
                 changed.add(_field(owner, name))
                 continue
             value, binding = incoming
@@ -155,10 +210,13 @@ def _preview(conn, user_id, read, entries):
         hosts = tuple(sorted({h for _, binding in members.values() for h in binding["hosts"]}))
         gets_access = (origin == "entry" and status in ("new", "changed") and grants.import_grants(
             conn, user_id, owner, new=status == "new", declined=owner in read.no_auto_grant,
-            scoped=read.scoped, hosts=_entry_hosts(owner, members)))
+            scoped=read.scoped, hosts=_entry_hosts(conn, user_id, owner, members, kept)))
         items.append(ImportItem(owner, origin, tuple(_field(owner, n) for n in members), hosts,
                                 status, tuple(sorted(changed)) if status == "changed" else (),
-                                reason, status == "new", gets_access))
+                                reason, status == "new", gets_access,
+                                tuple(sorted(_field(owner, name) for name in kept))
+                                if status in ("changed", "unchanged") else (),
+                                removed if status == "changed" else ()))
     named = {item.name for item in items}
     skipped = list(read.skipped)
     for name in sorted(read.held):
@@ -207,10 +265,11 @@ def apply(db_path, user_id, data: bytes, passphrase: str, *, selected: Sequence[
             if item is None or item.status not in ("new", "changed"):
                 not_imported[owner] = item.status if item else "not_found"
                 continue
-            members = entries[owner]
+            current = set(groups.get(owner, []))
+            members, kept = _overlay(conn, user_id, read, owner, entries[owner], current)
             if migration:
                 # The final automatic import cannot replace a user-owned value.
-                occupied = set(groups.get(owner, [])) | set(members) | {owner}
+                occupied = current | set(members) | {owner}
                 if item.origin == "generated" and item.status != "new":
                     continue
                 if item.origin == "entry" and any(
@@ -245,7 +304,10 @@ def apply(db_path, user_id, data: bytes, passphrase: str, *, selected: Sequence[
                 owners.append(owner)
                 if item.status == "new":
                     new.add(owner)
-            for name in (() if migration else set(groups.get(owner, [])) - set(members)):
+            for name, binding in kept.items():
+                if binding is not None:
+                    bindings.put_binding(conn, user_id, name, binding)
+            for name in (() if migration else current - set(members) - set(kept)):
                 store.delete_secret(None, user_id, _SERVICE, name, connection=conn, actor=actor)
             imported.append(owner)
             changed += item.status == "changed"
@@ -330,8 +392,9 @@ class VaultRead:
     no_auto_grant: frozenset[str] = frozenset()
     #: Entries directly under ``generated/``: owner name -> ``password``,
     #: ``username``, ``url``, ``otp``. Not names in the namespace: since
-    #: ISSUE-686 they are the mirror of credentials the table owns, compared by
-    generated: dict[str, dict[str, str]] = dataclass_field(default_factory=dict)
+    #: ISSUE-686 they are the mirror of credentials the table owns. "" is a field
+    #: the file has blank or unreadable, None one it does not have.
+    generated: dict[str, dict[str, str | None]] = dataclass_field(default_factory=dict)
     generated_bindings: dict[str, dict] = dataclass_field(default_factory=dict)
 
     def __repr__(self) -> str:
@@ -450,6 +513,8 @@ class _Walk:
     #: Entry names the sync must not grant on its own (ISSUE-590).
     no_auto_grant: set[str] = dataclass_field(default_factory=set)
     otp_names: set[str] = dataclass_field(default_factory=set)
+    #: Two-factor names whose source could not be read, so no value was produced.
+    unreadable_otp: set[str] = dataclass_field(default_factory=set)
     #: Mirror copies under `generated/`; a name produced twice is dropped.
     generated: dict[str, dict[str, str]] = dataclass_field(default_factory=dict)
     generated_bindings: dict[str, dict] = dataclass_field(default_factory=dict)
@@ -611,6 +676,7 @@ def _map_groups(kp, digest: str) -> VaultRead:
             )
             continue
         services[name] = value
+    held |= walk.unreadable_otp - walk.candidates.keys()
 
     return VaultRead(
         digest=digest,
@@ -621,7 +687,7 @@ def _map_groups(kp, digest: str) -> VaultRead:
         scoped=scoped,
         skipped=tuple(walk.skipped),
         generated_count=generated_count,
-        bindings={name: (walk.bindings[name] if len(walk.candidates[name]) == 1
+        bindings={name: (walk.bindings[name] if len(walk.candidates.get(name, ())) < 2
                          else {"hosts": [], "headers": [], "revealable": False, "source": "vault",
                                "kind": "totp" if name in walk.otp_names else "value"})
                   for name in services.keys() | held},
@@ -696,6 +762,7 @@ def _take_entry(walk: _Walk, entry, group_path: tuple[str, ...]) -> None:
             fields.append((None, None))
 
     otp_value = None
+    otp_unreadable = False
     otp_uri = entry.otp
     try:
         if otp_uri:
@@ -713,6 +780,7 @@ def _take_entry(walk: _Walk, entry, group_path: tuple[str, ...]) -> None:
     except totp.TotpError as exc:
         if otp_uri:
             fields.append((None, None))
+        otp_unreadable = True
         label = slug_name((*path, "totp")) or _original(path)
         walk.skipped.append((label, f"{SKIP_UNUSABLE_OTP}: {exc.code}"))
         logger.warning("vault: %s OTP source skipped (%s)", _label(label), exc.code)
@@ -721,8 +789,13 @@ def _take_entry(walk: _Walk, entry, group_path: tuple[str, ...]) -> None:
         # A mirror copy of a credential Istota generated (ISSUE-686): kept
         # apart so the apply can neither write it over the table nor sweep
         # the table's row when the copy is missing.
-        _take_generated_copy(walk, slug_name(path), entry, otp_value)
+        _take_generated_copy(walk, slug_name(path), entry, "" if otp_unreadable else otp_value)
         return
+
+    otp_name = slug_name((*path, "totp"))
+    if otp_unreadable and otp_name is not None:
+        walk.unreadable_otp.add(otp_name)
+        walk.bindings.setdefault(otp_name, {**binding, "credential": slug_name(path), "kind": "totp"})
 
     otp_index = len(fields)
     if otp_value is not None:
@@ -793,14 +866,14 @@ def _take_generated_copy(walk: _Walk, name: str, entry, otp_value: str | None) -
         return
     from istota.credentials.generated import RECOVERY_FIELD, RECOVERY_FORMAT_FIELD
     recovery = next((str(raw or "").strip() for field_name, raw in entry.custom_properties.items()
-                     if str(field_name).casefold() == RECOVERY_FIELD.casefold()), "")
+                     if str(field_name).casefold() == RECOVERY_FIELD.casefold()), None)
     from istota.credentials.broker.bindings import parse_binding
     walk.generated_bindings[name] = parse_binding(entry.url, entry.custom_properties, entry.tags, source="generated")
     walk.generated[name] = {
         "password": str(entry.password or "").strip(),
         "username": str(entry.username or "").strip(),
         "url": str(entry.url or "").strip(),
-        "otp": otp_value or "",
+        "otp": otp_value,
         "recovery": recovery,
         "recovery_format": entry.custom_properties.get(RECOVERY_FORMAT_FIELD, ""),
     }

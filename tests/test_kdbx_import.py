@@ -70,7 +70,9 @@ def test_preview_groups_and_selected_apply(database, caplog):
         "conflict": "conflict", "empty": "skipped"}
     assert items["new"].default_selected
     assert not items["changed"].default_selected
-    assert set(items["changed"].changed_fields) == {"value", "username"}
+    # The file has no username for it, which is not a request to delete the stored one (ISSUE-1360).
+    assert items["changed"].changed_fields == ("value",)
+    assert items["changed"].kept_fields == ("username",)
     assert items["conflict"].reason == "name_taken_config"
     assert "fresh-value" not in repr(asdict(preview))
     result = kdbx_import.apply(database, "alice", data, PASSPHRASE,
@@ -78,12 +80,12 @@ def test_preview_groups_and_selected_apply(database, caplog):
                                expected_digest=preview.digest, actor="import")
     assert result.imported == ["new", "changed"]
     assert result.not_imported == {"conflict": "conflict", "same": "unchanged"}
-    assert store.get_secret(database, "alice", "vault_entries", "changed_username") is None
+    assert store.get_secret(database, "alice", "vault_entries", "changed_username") == "old-user"
     assert store.get_secret(database, "alice", "vault_entries", "untouched") == "keep-me"
     with db.get_db(database) as conn:
         assert bindings.get_binding(conn, "alice", "new")["source"] == "local"
         assert conn.execute("SELECT count(*) FROM credential_audit").fetchone()[0] == 3
-        assert conn.execute("SELECT count(*) FROM secrets_history WHERE actor='import'").fetchone()[0] == 2
+        assert conn.execute("SELECT count(*) FROM secrets_history WHERE actor='import'").fetchone()[0] == 1
         assert PASSPHRASE not in "\n".join(conn.iterdump())
     assert PASSPHRASE not in caplog.text
 
@@ -244,3 +246,102 @@ def test_generated_import_checks_reserved_member_names(database):
     result = kdbx_import.apply(database, "alice", data, PASSPHRASE, selected=["generated_account"],
                                expected_digest=p.digest, actor="import")
     assert result.not_imported == {"generated_account": "conflict"}
+
+
+def _stored(database, name):
+    return store.get_secret(database, "alice", "vault_entries", name)
+
+
+def _import_all(database, data):
+    from istota.credentials import kdbx_import
+    preview = kdbx_import.preview(database, "alice", data, PASSPHRASE)
+    selected = [i.name for i in preview.items if i.status in ("new", "changed")]
+    kdbx_import.apply(database, "alice", data, PASSPHRASE, selected=selected,
+                      expected_digest=preview.digest, actor="import")
+    return {i.name: i for i in preview.items}
+
+
+def test_a_blank_password_keeps_the_stored_one(database):
+    seed(database, "shop", "live-password", url="https://shop.example")
+    seed(database, "shop_username", "old-user", owner="shop", url="https://shop.example")
+    item = _import_all(database, kdbx([{"title": "shop", "username": "new-user", "password": "",
+                                        "url": "https://new.example"}]))["shop"]
+    assert item.kept_fields == ("value",)
+    assert item.changed_fields == ("url", "username")
+    assert item.removed_fields == ()
+    assert _stored(database, "shop") == "live-password"
+    assert _stored(database, "shop_username") == "new-user"
+    with db.get_db(database) as conn:
+        # One entry has one set of sites: the kept password goes where the file says.
+        assert bindings.get_binding(conn, "alice", "shop")["hosts"] == ["new.example"]
+
+
+def test_an_oversize_username_keeps_the_stored_one(database):
+    seed(database, "shop", "old-password")
+    seed(database, "shop_username", "old-user", owner="shop")
+    items = _import_all(database, kdbx([{"title": "shop", "username": "x" * 9000, "password": "new"}]))
+    assert items["shop_username"].reason == credential_read.SKIP_OVERSIZE_VALUE
+    assert items["shop"].kept_fields == ("username",)
+    assert _stored(database, "shop") == "new"
+    assert _stored(database, "shop_username") == "old-user"
+
+
+@pytest.mark.parametrize("generated_entry", [False, True])
+def test_an_unreadable_two_factor_secret_keeps_the_stored_one(database, generated_entry):
+    entry = {"title": "portal", "url": "https://portal.example", "generated": generated_entry}
+    _import_all(database, kdbx([{**entry, "otp": OTP}]))
+    name = "generated_portal" if generated_entry else "portal"
+    before = _stored(database, name + "_totp")
+    assert before
+    item = _import_all(database, kdbx([{**entry, "password": "new", "otp": "otpauth://hotp/x?secret=JBSWY3DP"}]))[name]
+    assert item.kept_fields == ("otp",)
+    assert _stored(database, name) == "new"
+    assert _stored(database, name + "_totp") == before
+    with db.get_db(database) as conn:
+        assert bindings.daemon_only_refusal(conn, "alice", name + "_totp") == "credential_is_otp_seed"
+
+
+@pytest.mark.parametrize("generated_entry", [False, True])
+def test_a_blank_address_keeps_the_stored_site(database, generated_entry):
+    entry = {"title": "portal", "username": "alice", "generated": generated_entry}
+    _import_all(database, kdbx([{**entry, "url": "https://portal.example"}]))
+    name = "generated_portal" if generated_entry else "portal"
+    item = _import_all(database, kdbx([{**entry, "username": "", "password": "new"}]))[name]
+    assert item.kept_fields == ("url", "username")
+    assert item.hosts == ("portal.example",)
+    assert _stored(database, name + "_url") == "https://portal.example"
+    assert _stored(database, name + "_username") == "alice"
+    with db.get_db(database) as conn:
+        for member in (name, name + "_url", name + "_username"):
+            binding = bindings.get_binding(conn, "alice", member)
+            assert binding["hosts"] == ["portal.example"]
+            assert binding["source"] == ("generated" if generated_entry else "local")
+
+
+def test_a_field_the_file_no_longer_has_is_removed_and_named(database):
+    seed(database, "shop", "old-password")
+    seed(database, "shop_pin", "1234", owner="shop")
+    seed(database, "shop_totp", OTP, owner="shop")
+    item = _import_all(database, kdbx([{"title": "shop", "password": "new"}]))["shop"]
+    assert item.removed_fields == ("otp", "pin")
+    assert _stored(database, "shop_pin") is None
+    assert _stored(database, "shop_totp") is None
+
+
+def test_a_read_that_stopped_inside_an_entry_removes_nothing(database, monkeypatch):
+    seed(database, "shop", "old-password")
+    seed(database, "shop_pin", "1234", owner="shop")
+    monkeypatch.setattr(credential_read, "VAULT_MAX_NAMES", 2)
+    item = _import_all(database, kdbx([{"title": "shop", "password": "new"}]))["shop"]
+    assert item.removed_fields == ()
+    assert _stored(database, "shop_pin") == "1234"
+
+
+def test_two_entries_making_one_name_leave_a_kept_field_on_its_old_site(database):
+    seed(database, "shop", "live-password", url="https://shop.example")
+    data = kdbx([{"title": "shop", "password": "", "url": "https://other.example", "otp": OTP},
+                 {"title": "Shop", "password": "one-value", "username": "alice"}])
+    _import_all(database, data)
+    assert _stored(database, "shop") == "live-password"
+    with db.get_db(database) as conn:
+        assert bindings.get_binding(conn, "alice", "shop")["hosts"] == ["shop.example"]

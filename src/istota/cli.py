@@ -1476,6 +1476,11 @@ def _cmd_secret_file(config, args) -> None:
             preview = kdbx_import.preview(config.db_path, args.user, data, passphrase, keyfile=keyfile)
             for item in preview.items:
                 print(f"{item.status}: {names.label_for_display(item.name)}")
+                for verb, fields in (("keeps the stored", item.kept_fields),
+                                     ("removes the stored", item.removed_fields)):
+                    if fields:
+                        labels = ", ".join(names.label_for_display(field) for field in fields)
+                        print(f"  {verb} {labels}")
                 if item.gets_access:
                     print("  gets access in all rooms and in scheduled tasks when imported")
             selected = [item.name for item in preview.items if item.status == "new"

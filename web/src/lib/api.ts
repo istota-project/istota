@@ -7512,6 +7512,10 @@ export interface KeepassImportItem {
   default_selected: boolean;
   /** Importing it gives tasks access, in all rooms and on a schedule. */
   gets_access: boolean;
+  /** Stored fields that are empty or unreadable in the file, so they stay. */
+  kept_fields: string[];
+  /** Stored fields the file has no usable value for, so importing deletes them. */
+  removed_fields: string[];
 }
 
 export interface KeepassImportPreview {

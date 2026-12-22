@@ -278,3 +278,25 @@ def test_import_names_the_entries_that_get_access(tmp_path, monkeypatch, capsys)
     assert "new: shop\n  gets access in all rooms" in out
     assert "new: siteless\nImported" in out
     assert "New access in all rooms and in scheduled tasks: shop\n" in out
+
+
+def test_import_names_the_fields_it_keeps_and_removes(tmp_path, monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+    from istota.cli import _cmd_secret_file
+    from istota.config import Config, UserConfig
+    from tests.test_kdbx_import import PASSPHRASE as FILE_PASSPHRASE, kdbx, seed
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    path = tmp_path / "test.db"
+    db.init_db(path)
+    seed(path, "shop", "live-password")
+    seed(path, "shop_pin", "1234", owner="shop")
+    source = tmp_path / "logins.kdbx"
+    source.write_bytes(kdbx([{"title": "shop", "username": "new-user", "password": ""}]))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda _: FILE_PASSPHRASE)
+    _cmd_secret_file(Config(db_path=path, users={"alice": UserConfig()}), SimpleNamespace(
+        action="import", user="alice", path=str(source), keyfile=None, include_changed=True))
+    assert "changed: shop\n  keeps the stored value\n  removes the stored pin\n" in capsys.readouterr().out
+    assert secrets_store.get_secret(path, "alice", "vault_entries", "shop") == "live-password"
