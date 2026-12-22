@@ -267,7 +267,8 @@ if verb == "shell":
         out(f"tag={vm.get('tag', '')}\nunsigned={vm.get('unsigned', '')}\n"
             f"key={vm.get('host_env', {}).get('RELEASE_SIGNING_KEY', '')}\n"
             f"publish={vm.get('publish', '')}\n"
-            f"config={1 if vm.get('config') else 0}\nadmin={vm.get('admin', '')}\n")
+            f"config={1 if vm.get('config') else 0}\nadmin={vm.get('admin', '')}\n"
+            f"moves_port={0 if state.get('old_release') else 1}\n")
         sys.exit(0)
     if command[:2] == ["systemctl", "is-active"]:
         sys.exit(state.get("stack_active_rc", 0))
@@ -346,6 +347,10 @@ if verb == "shell":
             if "--hostname" in stack:
                 port = stack[stack.index("--hostname") + 1].rpartition(":")[2]
                 vm["publish"] = f"127.0.0.1:{port}:80"
+            if "--forwarded-port" in stack:
+                port = stack[stack.index("--forwarded-port") + 1]
+                vm["publish"] = f"127.0.0.1:{port}:80"
+                vm.setdefault("host_env", {})["LOCAL_FORWARD_PORT"] = port
         save()
         sys.exit(rc)
     if stack[:1] == ["hold"]:
@@ -1727,7 +1732,8 @@ class TestSetPort:
     the port lives: Lima's forward, host.env, the setup's hostname and nginx's
     publish, and the Mac's state."""
 
-    SETUP = ["setup", "--yes", "--force", "--ingress", "local", "--hostname", "localhost:8282"]
+    # Never `setup --force`, which writes config.toml anew (#1363).
+    SETUP = ["setup", "--forwarded-port", "8282"]
 
     @pytest.fixture
     def running(self, mac):
@@ -1741,10 +1747,10 @@ class TestSetPort:
         assert result.returncode == 0, result.stdout + result.stderr
         calls = running.calls("limactl")
         stack = [["shell", "--workdir", "/", "istota", "sudo", "istota-stack", *c] for c in
-                 (["host-env", "LOCAL_FORWARD_PORT=8282"], self.SETUP, ["down"])]
+                 (self.SETUP, ["down"])]
         edit = next(c for c in calls if c[:1] == ["edit"])
-        assert calls.index(stack[0]) < calls.index(stack[1]) < calls.index(stack[2])
-        assert calls.index(stack[2]) < calls.index(["stop", "istota"]) < calls.index(edit)
+        assert calls.index(stack[0]) < calls.index(stack[1])
+        assert calls.index(stack[1]) < calls.index(["stop", "istota"]) < calls.index(edit)
         assert calls.index(edit) < calls.index(["start", "--tty=false", "istota"])
         assert "--tty=false" in edit and edit[-1] == "istota"
         expression = edit[edit.index("--set") + 1]
@@ -1763,7 +1769,7 @@ class TestSetPort:
         setup = calls.index(["shell", "--workdir", "/", "istota", "sudo", "istota-stack", *self.SETUP])
         down = calls.index(["shell", "--workdir", "/", "istota", "sudo", "istota-stack", "down"])
         # The unit starts the stack at boot; it is taken down before the setup.
-        assert edit < start < down < setup < calls.index(["stop", "istota"])
+        assert start < down < setup < calls.index(["stop", "istota"]) < edit
         assert "PORT=8282\n" in _state_file(running)
         assert running.state()["instance"]["status"] == "Stopped"
 
@@ -1773,6 +1779,34 @@ class TestSetPort:
         assert result.returncode == 3, result.stdout + result.stderr
         assert running.state()["instance"]["status"] == "Stopped"
         assert "set-port 8282" in result.stderr
+
+    @pytest.mark.parametrize("status", ["Running", "Stopped"])
+    def test_a_release_that_would_reset_settings_is_refused(self, running, status):
+        """A VM on a release without `setup --forwarded-port` could only move
+        by `setup --force`; the port stays where it is instead."""
+        running.set(old_release=True, instance={"name": "istota", "status": status})
+        before = running.state()["vm"]["host_env"]
+        result = running.run("set-port", "8282")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "update" in result.stderr and "Nothing was changed" in result.stderr
+        assert "goes on from where this stopped" not in result.stderr
+        # The Mac app shows the last line of the output.
+        assert "Update Istota first" in result.stderr.splitlines()[-1]
+        assert not any(c[:1] == ["setup"] for c in running.stack_calls())
+        assert running.state()["vm"]["host_env"] == before
+        assert not any(c[:1] == ["edit"] for c in running.calls("limactl"))
+        assert "PORT=8181\n" in _state_file(running)
+        assert running.state()["instance"]["status"] == status
+
+    def test_a_stopped_vm_whose_forward_does_not_move_is_finished_by_a_re_run(self, running):
+        running.set(instance={"name": "istota", "status": "Stopped"}, edit_rc=1)
+        assert running.run("set-port", "8282").returncode == 1
+        assert running.state()["instance"]["status"] == "Stopped"
+        assert "PORT=8181\n" in _state_file(running)
+        running.set(edit_rc=0)
+        assert running.run("set-port", "8282").returncode == 0
+        assert "PORT=8282\n" in _state_file(running)
+        assert running.state()["instance"]["status"] == "Stopped"
 
     def test_a_taken_port_is_refused_and_nothing_changes(self, running):
         running.set(port_holders={"8282": "ollama"})
@@ -1901,6 +1935,16 @@ class TestTheProbe:
         lines = result.stdout.splitlines()
         assert "tag=v1.2.0" in lines
         assert "publish=127.0.0.1:8181:80" in lines
+
+    @pytest.mark.parametrize("known", [True, False])
+    def test_it_says_whether_the_release_moves_the_port_alone(self, tmp_path, known):
+        cli = tmp_path / "src" / "src" / "istota" / "cli.py"
+        cli.parent.mkdir(parents=True)
+        text = (REPO / "src" / "istota" / "cli.py").read_text()
+        cli.write_text(text if known else text.replace("--forwarded-port", "--gone"))
+        probe = _vm_probe_text().replace("s=/srv/app/istota", f"s={tmp_path}")
+        result = subprocess.run(["sh", "-c", probe], capture_output=True, text=True, timeout=30)
+        assert f"moves_port={int(known)}" in result.stdout.splitlines()
 
     def test_no_env_reports_an_empty_publish(self, tmp_path):
         probe = _vm_probe_text().replace("s=/srv/app/istota", f"s={tmp_path}")
@@ -2445,6 +2489,111 @@ class TestDestroyPurge:
         assert result.returncode == 0, result.stdout + result.stderr
         assert made.state()["keychain"] == {}
         assert not (made.home / "Istota").exists()
+
+
+class TestDestroyPurgeOfAKeptFolder:
+    """#1364: a folder --purge keeps keeps its backups, so the VM that may hold
+    the only copy of their key goes under `destroy`'s own check."""
+
+    OTHER_KEY = "ab" * 32
+
+    @pytest.fixture(params=["no marker", "through a link", "used by another VM"])
+    def kept(self, mac, request) -> Mac:
+        assert _create(mac).returncode == 0
+        mac.calls_path.unlink()
+        folder = mac.home / "Istota"
+        state = TestDestroyPurge.state_file(mac)
+        if request.param == "no marker":
+            (folder / ".istota-workspace").unlink()
+        elif request.param == "through a link":
+            link = mac.home / "Linked"
+            link.symlink_to(folder)
+            state.write_text(state.read_text().replace(f"WORKSPACE={_resolved(folder)}", f"WORKSPACE={link}"))
+            assert str(link) in state.read_text()
+        else:
+            TestDestroyPurge.lima_yaml(mac.home / ".lima" / "other", folder)
+        (folder / "notes.txt").write_text("mine")
+        return mac
+
+    @staticmethod
+    def _nothing_went(mac: Mac, keychain: dict) -> None:
+        assert not any(c[:1] == ["delete"] for c in mac.calls("limactl"))
+        assert not any(c[:1] == ["delete-generic-password"] for c in mac.calls("security"))
+        assert mac.state()["keychain"] == keychain
+        assert (mac.home / "Istota" / "notes.txt").read_text() == "mine"
+        assert TestDestroyPurge.state_file(mac).exists()
+
+    def test_without_a_key_copy_it_refuses(self, kept):
+        kept.set(keychain={})
+        result = kept.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "cannot be decrypted without this key" in result.stderr and "--force" in result.stderr
+        assert "Type istota" not in result.stderr
+        self._nothing_went(kept, {})
+
+    def test_with_another_vms_key_it_refuses(self, kept):
+        keychain = {"istota.local/secret-key-istota": self.OTHER_KEY}
+        kept.set(keychain=keychain)
+        result = kept.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert KEY not in result.stdout + result.stderr and self.OTHER_KEY not in result.stdout + result.stderr
+        self._nothing_went(kept, keychain)
+
+    def test_with_a_vm_key_it_cannot_read_it_refuses(self, kept):
+        kept.set(key_rc=1)
+        result = kept.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        self._nothing_went(kept, {"istota.local/secret-key-istota": KEY})
+
+    def test_force_goes_on_and_does_not_claim_a_key(self, kept):
+        kept.set(keychain={})
+        result = kept.run("destroy", "--purge", "--force", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ["delete", "--force", "istota"] in kept.calls("limactl")
+        assert (kept.home / "Istota" / "notes.txt").read_text() == "mine"
+        assert "WARNING" in result.stderr and "cannot be decrypted without this key" in result.stderr
+        assert "the Keychain key its backups need" not in result.stderr
+        assert "Keychain key" not in result.stdout
+
+    def test_force_keeps_a_key_that_is_not_this_vms(self, kept):
+        keychain = {"istota.local/secret-key-istota": self.OTHER_KEY}
+        kept.set(keychain=keychain)
+        result = kept.run("destroy", "--purge", "--force", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert kept.state()["keychain"] == keychain
+        assert "WARNING" in result.stderr
+        assert "the Keychain key its backups need" not in result.stderr
+
+    @pytest.mark.parametrize("lost", ["moved", "not recorded"])
+    def test_a_folder_that_is_not_found_keeps_the_key(self, mac, lost):
+        """The VM's folder is moved, on a disk that is not mounted, or no
+        longer in the state: its backups still need the key."""
+        assert _create(mac).returncode == 0
+        folder = mac.home / "Istota"
+        TestDestroyPurge.lima_yaml(mac.home / ".lima" / "istota", folder)
+        if lost == "moved":
+            folder.rename(mac.home / "Unplugged")
+        else:
+            TestDestroyPurge.state_file(mac).unlink()
+        keychain = {"istota.local/secret-key-istota": KEY}
+        mac.set(keychain={})
+        result = mac.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert not any(c[:1] == ["delete"] for c in mac.calls("limactl"))
+        mac.set(keychain=keychain)
+        result = mac.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert mac.state()["keychain"] == keychain
+        assert str(folder.name) in result.stderr and "Keychain key" in result.stderr
+        assert (folder if lost == "not recorded" else mac.home / "Unplugged").is_dir()
+
+    def test_with_the_vm_gone_the_leftovers_still_go(self, kept):
+        """No VM holds a key any more, so there is nothing left to protect."""
+        kept.set(instance=None, keychain={})
+        result = kept.run("destroy", "--purge", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not TestDestroyPurge.state_file(kept).exists()
+        assert "Keychain key" not in result.stdout + result.stderr
 
 
 BACKUP_DATE = "2026-10-10"

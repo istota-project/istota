@@ -5911,6 +5911,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Make an existing local install the Mac app's: login codes, host.env's "
         "ISTOTA_DESKTOP_APP and the local cookie setting (container; needs --vm-dir)",
     )
+    # The Mac's VM_PROBE looks for this option's name in the deployed cli.py.
+    setup_parser.add_argument(
+        "--forwarded-port", type=int, metavar="N",
+        help="Move an existing local install to localhost:N, every other setting kept "
+        "(the Mac's `istota-stack set-port`; container; needs --vm-dir)",
+    )
 
     # serve (combined local launcher: scheduler + web in one process)
     serve_parser = subparsers.add_parser(
