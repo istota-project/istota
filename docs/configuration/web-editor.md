@@ -83,4 +83,4 @@ A credential moved to its secret file is removed from every `config.toml.bak.<ti
 - A request still waiting after two minutes: check `systemctl status istota-config-apply.path istota-config-apply.timer` on the host, or run `istota-stack config-apply` by hand. `istota doctor --only web.config_applier` warns about a request pending for ten minutes or taken for an hour.
 - The web does not come back after a change: on the host, run `istota-stack apply` with an earlier plan, or copy `config/config.toml.bak.<timestamp>` back as uid 10001 and run `istota-stack up`.
 
-Legacy `[[default_briefings]]` is read-only migration input. Create group definitions in Briefings and use the [migration workflow](../deployment/migrating-group-briefings.md) to retire old defaults.
+Legacy `[[default_briefings]]` is read-only migration input. Create group definitions in Briefings and use the [migration workflow](../how-to/install/migrate-group-briefings.md) to retire old defaults.

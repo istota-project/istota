@@ -34,13 +34,13 @@ sudo bash install.sh --server
 
 The installer verifies a signed release tag, provisions the machine, builds the images, and prints an address and one-use code for browser setup. The setup page configures your first user, model, storage, and connections, then starts the stack. The setup page uses a self-signed certificate, so your browser warns before opening it; compare the certificate's fingerprint with the one the installer printed. Add `--terminal-setup` to use the terminal wizard instead.
 
-[Server quickstart](docs/getting-started/quickstart-server.md)
+[Install on a server](docs/how-to/install/install-on-a-server.md)
 
 ### Local on a Mac
 
 Requires a Mac with Apple silicon (M1 or later); Intel Macs are not supported. The Mac app needs nothing else installed: [download it](https://stacks.cynium.com/istota-mac/download.html), drag it into Applications and open it. It needs macOS 14 or later and 25 GB free. It carries the VM's disk, the images and a signed release, walks you through setup in its own window, and updates from the menu bar.
 
-[The Mac app](docs/getting-started/mac-app.md)
+[Install the Mac app](docs/how-to/install/install-the-mac-app.md)
 
 To run the same VM from the command line instead, you need Lima 2.0 or later. With Homebrew installed:
 
@@ -53,9 +53,9 @@ bash install.sh --local
 
 Run this as your normal user. It creates a dedicated Debian VM and opens setup in your browser (`--terminal-setup` runs it in the terminal). The web app is available at `http://localhost:8080/istota/`. Your workspace is `~/Istota`, accessible from Finder; databases stay inside the VM, with snapshots written to the workspace. A copy of the credential master key is stored in your login Keychain.
 
-[Local install, requirements, and recovery](docs/getting-started/local-install.md)
+[Install from the command line](docs/how-to/install/install-on-a-mac-from-the-command-line.md)
 
-The older standalone single-user install was removed. The Mac app offers to import one at first run, and `istota-stack import-standalone` moves an existing one into the local VM; see [moving from the standalone install](docs/getting-started/local-install.md#moving-from-the-standalone-install).
+The older standalone single-user install was removed. The Mac app offers to import one at first run, and `istota-stack import-standalone` moves an existing one into the local VM; see [how to move from the standalone install](docs/how-to/install/move-from-the-standalone-install.md).
 
 ### After setup
 
@@ -130,7 +130,7 @@ Two main model paths are supported:
 
 Changing the backend leaves your application data and task system in place. A hosted provider receives the prompts and tool results sent to it. A local model keeps those inference requests local; connected services still receive the traffic needed to use them.
 
-See [native brain configuration](docs/configuration/native-brain.md) and the [`[brain]` reference](docs/configuration/reference.md#brain). A model server on the Mac itself also needs the local VM's explicit [host-port allowance](docs/getting-started/local-install.md#reaching-a-service-on-your-mac).
+See [native brain configuration](docs/configuration/native-brain.md) and the [`[brain]` reference](docs/configuration/reference.md#brain). A model server on the Mac itself also needs the local VM's explicit [host-port allowance](docs/how-to/operate/manage-the-mac-vm.md#reach-a-service-on-the-mac).
 
 ## One install for several people
 

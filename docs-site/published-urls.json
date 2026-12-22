@@ -365,6 +365,25 @@
     "testing-skills",
     "tdd-workflow"
   ],
+  "/development/writing-documentation/": [
+    "which-type-a-passage-is",
+    "where-a-page-goes",
+    "what-each-type-must-be",
+    "on-every-page",
+    "add-a-page",
+    "move-split-or-merge-a-page",
+    "build-and-check-the-site",
+    "record-new-addresses"
+  ],
+  "/explanation/deployment/": [
+    "why-the-machine-is-dedicated",
+    "why-images-are-built-on-the-machine",
+    "what-the-vm-is-for-on-a-mac",
+    "what-the-vm-takes-from-the-mac",
+    "the-mac-app-or-the-command-line",
+    "with-or-without-nextcloud",
+    "read-next"
+  ],
   "/features/assignments/": [
     "who-can-use-it",
     "starting-one",
@@ -772,6 +791,113 @@
     "coming-from-a-bare-metal-install",
     "next-steps"
   ],
+  "/how-to/": [],
+  "/how-to/install/": [],
+  "/how-to/install/check-a-new-install/": [
+    "check-it",
+    "if-the-stack-is-not-running",
+    "if-claude-is-not-signed-in",
+    "next",
+    "related"
+  ],
+  "/how-to/install/install-on-a-mac-from-the-command-line/": [
+    "before-you-start",
+    "install",
+    "check-the-release-key",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/install/install-on-a-server/": [
+    "before-you-start",
+    "install",
+    "check-the-release-key",
+    "install-another-way",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/install/install-the-mac-app/": [
+    "before-you-start",
+    "install",
+    "set-up-istota",
+    "install-the-command-line-tools",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/install/migrate-group-briefings/": [
+    "former-default-briefings",
+    "publishing-jobs-and-shared-content",
+    "restart-delivery-and-rollback",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/install/move-a-command-line-install-into-the-mac-app/": [
+    "before-you-start",
+    "move-it",
+    "remove-the-old-install",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/install/move-from-bare-metal/": [
+    "before-you-start",
+    "rehearsal",
+    "cutover",
+    "rollback",
+    "remove-the-old-install",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/install/move-from-the-standalone-install/": [
+    "before-you-start",
+    "move-it",
+    "if-it-stops",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/install/move-the-bundled-nextcloud/": [
+    "keep-the-nextcloud-in-a-project-of-its-own",
+    "switch-to-local-storage",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/install/move-to-a-local-workspace/": [
+    "before-you-start",
+    "running-it",
+    "a-vm-the-management-role-manages",
+    "after-the-move",
+    "going-back",
+    "related"
+  ],
+  "/how-to/operate/": [],
+  "/how-to/operate/back-up-and-restore-a-mac-install/": [
+    "check-that-your-backups-are-complete",
+    "restore",
+    "look-at-a-restored-install-before-it-runs",
+    "if-the-restore-refuses",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/manage-the-mac-vm/": [
+    "start-stop-and-look-at-it",
+    "start-it-when-you-log-in",
+    "keep-scheduled-jobs-running",
+    "change-the-web-port",
+    "change-the-vms-size",
+    "reach-a-service-on-the-mac",
+    "change-the-setup",
+    "remove-it",
+    "check-that-it-worked",
+    "related",
+    "sign-in-and-out-in-the-app"
+  ],
+  "/how-to/operate/update/": [
+    "on-a-server",
+    "on-a-mac-from-the-command-line",
+    "in-the-mac-app",
+    "go-back",
+    "follow-main-instead-of-releases",
+    "check-that-it-worked",
+    "related"
+  ],
   "/messaging/": [],
   "/plugins/installing/": [
     "on-the-stack",
@@ -801,6 +927,14 @@
     "5-build-install-try-it",
     "the-rules",
     "known-gaps"
+  ],
+  "/reference/bare-metal-import/": [
+    "what-moves",
+    "what-the-import-rewrites",
+    "secrets",
+    "exit-codes",
+    "what-a-rehearsal-switches-off",
+    "used-by"
   ],
   "/reference/cli/": [
     "istota",
@@ -864,6 +998,13 @@
     "secret-overrides",
     "the-stack"
   ],
+  "/reference/files/workspace/": [
+    "location",
+    "layout",
+    "what-stays-outside-it",
+    "on-a-mac",
+    "used-by"
+  ],
   "/reference/mobile-pairing-v1/": [
     "what-a-code-is",
     "flow",
@@ -903,6 +1044,14 @@
     "opening",
     "other-payloads",
     "test-vectors"
+  ],
+  "/reference/setup-questions/": [
+    "in-the-browser",
+    "in-the-terminal",
+    "answers-that-decide-more-than-one-thing",
+    "what-it-writes",
+    "running-it-again",
+    "used-by"
   ],
   "/reference/skills-index/": [
     "always-included",

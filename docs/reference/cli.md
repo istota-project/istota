@@ -138,7 +138,7 @@ Only `folder` is declarable (an out-of-workspace sandbox mount) after the Resour
 
 ### Briefings
 
-`istota briefings` is the unified tree. Group definitions live in the framework DB and use `group list --group-id ID --actor USER` or `group save --group-id ID --actor USER --file definition.json --revision N`. Revision 0 creates a disabled draft; later saves require the current revision. The actor must be a current owner, or an admin for All users. See [group migration commands](../deployment/migrating-group-briefings.md) for `migrate report|import|review|cutover|rollback` and their required flags.
+`istota briefings` is the unified tree. Group definitions live in the framework DB and use `group list --group-id ID --actor USER` or `group save --group-id ID --actor USER --file definition.json --revision N`. Revision 0 creates a disabled draft; later saves require the current revision. The actor must be a current owner, or an admin for All users. See [group migration commands](../how-to/install/migrate-group-briefings.md) for `migrate report|import|review|cutover|rollback` and their required flags.
 
 For personal briefings, schedule and delivery are framework-owned (`briefing_configs`); content (blocks and their sources) lives in the per-user briefings module DB.
 
@@ -364,7 +364,7 @@ istota workspace moved-note --from /mnt/shared [--remove]                       
 istota workspace reindex --forget-root /mnt/shared                                      # Rebuild the memory index on the new paths
 ```
 
-The four steps of `istota-stack localize-workspace`, which runs them in order with the stack stopped. `localize` exits 0 copied, 1 refused, 2 copied with entries skipped, 3 stopped on an I/O error; `--check` only answers whether it would start, and `--resume` continues an earlier copy, keeping a destination file of the same size and modification time. `localize-config` keeps the old file as `config.toml.pre-localize`. `moved-note` refuses while the config still names `--from` as the workspace, and `--remove` takes the notes off again when going back; either exits 2 when a user's own `MOVED.md` was left in place. See [Moving to a local workspace](../deployment/moving-to-a-local-workspace.md).
+The four steps of `istota-stack localize-workspace`, which runs them in order with the stack stopped. `localize` exits 0 copied, 1 refused, 2 copied with entries skipped, 3 stopped on an I/O error; `--check` only answers whether it would start, and `--resume` continues an earlier copy, keeping a destination file of the same size and modification time. `localize-config` keeps the old file as `config.toml.pre-localize`. `localize` refuses unless the config is in full integration with `--from` as its workspace, and without `--scheduler-stopped` unless it is a dry run or `--check`. `reindex` refuses an old root that contains the current workspace. `moved-note` refuses while the config still names `--from` as the workspace, and `--remove` takes the notes off again when going back; either exits 2 when a user's own `MOVED.md` was left in place or a user got no note. See [Moving to a local workspace](../how-to/install/move-to-a-local-workspace.md).
 
 ### Memory index
 
@@ -563,7 +563,7 @@ istota setup --desktop-app --vm-dir DIR      # Make an existing local install th
 istota serve [--host HOST] [--port N] [--env-file PATH]   # Scheduler loop + web server in one process
 ```
 
-On the stack, `istota-stack setup` runs `istota setup --vm-dir` inside the image; it writes `config.toml`, the admins file, the master key and, in the `--vm-dir`, the stack's `.env`, `host.env` and `secrets/`. `istota setup --help` lists every flag. In the image, `--workspace mount|local` says where the workspace lives when `--nextcloud-url` is given (default `mount`, the rclone mount); `--storage host-folder` is the local VM's shared folder and is kept on a re-run without the flag. A `--force` re-run starts from what the stack's files say: every question defaults to the current answer, a credential prompt says Enter keeps the current one, and `--yes` with no flags writes the same files again. It backs up `config.toml` to `config.toml.bak.<time>` first, keeping the newest ten, and refuses a config it could not write back (a `[brain] kind` other than `claude_code` or `native`, a compose profile setup does not know). `--web` serves the setup page instead of asking in the terminal, over HTTPS on a one-use code, or plain HTTP on port 8080 inside the container with `--local`. It refuses when a config already exists, unless `--force` is given, which makes it the re-run page, filled in from the current files; then it refuses when there is no config, when the config does not parse, or when the user is not one id both in the admins file and with a `[users.<id>]` block. `--snapshot DIR` copies `config.toml`, `managed.json` and the secret files aside, and `--restore DIR` puts them back and removes the copy; `istota-stack setup --web --force` runs both. `--desktop-app` changes an install that already exists and takes no `--web` or `--force`: it refuses unless `host.env` says `INGRESS=local` and a `config.toml` exists, then sets `ISTOTA_DESKTOP_APP` in `host.env`, the local session-cookie setting in `.env`, and adds `local_code` to `[web] auth`. Outside the image (which sets `ISTOTA_SETUP_SHAPE=container`) and without `--vm-dir`, it refuses and writes nothing: the standalone install it used to set up was removed, and a Mac takes the [local install](../getting-started/local-install.md).
+On the stack, `istota-stack setup` runs `istota setup --vm-dir` inside the image; it writes `config.toml`, the admins file, the master key and, in the `--vm-dir`, the stack's `.env`, `host.env` and `secrets/`. `istota setup --help` lists every flag. In the image, `--workspace mount|local` says where the workspace lives when `--nextcloud-url` is given (default `mount`, the rclone mount); `--storage host-folder` is the local VM's shared folder and is kept on a re-run without the flag. A `--force` re-run starts from what the stack's files say: every question defaults to the current answer, a credential prompt says Enter keeps the current one, and `--yes` with no flags writes the same files again. It backs up `config.toml` to `config.toml.bak.<time>` first, keeping the newest ten, and refuses a config it could not write back (a `[brain] kind` other than `claude_code` or `native`, a compose profile setup does not know). `--web` serves the setup page instead of asking in the terminal, over HTTPS on a one-use code, or plain HTTP on port 8080 inside the container with `--local`. It refuses when a config already exists, unless `--force` is given, which makes it the re-run page, filled in from the current files; then it refuses when there is no config, when the config does not parse, or when the user is not one id both in the admins file and with a `[users.<id>]` block. `--snapshot DIR` copies `config.toml`, `managed.json` and the secret files aside, and `--restore DIR` puts them back and removes the copy; `istota-stack setup --web --force` runs both. `--desktop-app` changes an install that already exists and takes no `--web` or `--force`: it refuses unless `host.env` says `INGRESS=local` and a `config.toml` exists, then sets `ISTOTA_DESKTOP_APP` in `host.env`, the local session-cookie setting in `.env`, and adds `local_code` to `[web] auth`. Outside the image (which sets `ISTOTA_SETUP_SHAPE=container`) and without `--vm-dir`, it refuses and writes nothing: the standalone install it used to set up was removed, and a Mac takes the [local install](../how-to/install/install-on-a-mac-from-the-command-line.md).
 
 `istota serve` runs the scheduler loop and web server in one process (default bind `127.0.0.1`, port from `[web]`). It is the development loop on a Mac checkout; see [development setup](../development/setup.md). There is no `istota update`: the stack is updated with `istota-stack update`.
 
@@ -648,7 +648,7 @@ istota migrate role-vars --host-env FILE [--stack-env FILE] -o FILE|-   # the de
 
 `workspace-paths` runs on the stack through the `istota` wrapper. `role-vars` is for an estate using the optional management role. With `--old-vars` it is the move from the old bare-metal role: it runs from a checkout and writes the new role's variables (credentials included, 0600) from the old role's decrypted variables and the migrated VM's files. Without `--old-vars` it prints only the deployment variables a VM's `host.env` and `.env` hold, which have no credentials, so `-o -` writes them to stdout; `ansible/README.md` uses it to compare a VM with its inventory.
 
-`restore-workspace` puts back the master key, `config.toml`, the admins file, the `.env` and `host.env` copies and the databases from the workspace's `Backups/`, refusing before it writes anything when a check fails. `import-standalone` writes a stack config from the standalone one, moves every `istota.env` credential into the secrets files, restores the databases and rebases their stored paths. Both exit 0 when done, 1 when refused with nothing written, 2 when partial. See [Local install](../getting-started/local-install.md#backups-and-recovery).
+`restore-workspace` puts back the master key, `config.toml`, the admins file, the `.env` and `host.env` copies and the databases from the workspace's `Backups/`, refusing before it writes anything when a check fails. `import-standalone` writes a stack config from the standalone one, moves every `istota.env` credential into the secrets files, restores the databases and rebases their stored paths. Both exit 0 when done, 1 when refused with nothing written, 2 when partial. See [Local install](../how-to/operate/back-up-and-restore-a-mac-install.md#restore).
 
 ## istota-scheduler
 
@@ -741,9 +741,19 @@ Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `im
 
 Exit codes: 0 done, 1 a failure, 2 `apply` changed the config (or `check-image` wants a rebuild, or `plugins sync` installed a change), 3 the previous image refused the database (`rollback`), 64 a usage error (a malformed `logs --since` included), 65 a tag refused, 78 a secret file `logs` cannot read, with nothing printed. `exec` and `compose` return the command's own status.
 
+### What localize-workspace does
+
+1. Checks that `config.toml` can be moved: it is in full integration, and `istota apply` did not write it. Then checks that `/data/workspace` is empty, or that you passed `--resume`. A refusal here stops nothing.
+2. Stops `daemon`, `web` and `whatsapp-baileys`, the services that write the workspace. `nginx` and `signaling` keep running.
+3. Copies `Users/`, `Channels/`, `Groups/` and `PERSONA.md` from `/mnt/shared` to `/data/workspace`, in a one-shot container running as the daemon's user. Nothing else at the top of the bot's Nextcloud files belongs to the workspace: the bot's `Talk/` folder, folders users shared with the bot and `Backups/` stay where they are. Database snapshots are made again, now in the state directory.
+4. Rewrites `config.toml`: `workspace_path = "/data/workspace"`, no `workspace_mount_path` (nor its old name, `nextcloud_mount_path`), and `auto_share_bot_dir = false`. `dav_prefix` stays, since the `nextcloud` skill still uses it for the bot's own Nextcloud files. The previous file is kept as `config/config.toml.pre-localize`.
+5. Writes `MOVED.md` into each user's bot folder in Nextcloud. It tells them their files now live in the web UI and that the folder is a frozen copy. This is the only change made to the Nextcloud files, and it happens only once the config no longer names the mount. A user who already has a `MOVED.md` there keeps theirs and gets no note; the verb names them. A failure here is a warning and the move goes on.
+6. Sets `STORAGE=local` in `host.env` and runs `provision.sh`, which stops and disables `mount-nextcloud.service`. Before it stops the mount, it waits up to two minutes until rclone has uploaded every file written through it, `MOVED.md` included. A file still waiting after that is named in a warning, and uploads only if the mount is started again.
+7. Starts the stack, then rebuilds the memory search index on the new paths and removes the entries that still name `/mnt/shared`.
+
 ## istota-stack on the Mac
 
-The [local install](../getting-started/local-install.md) puts a Mac-side `istota-stack` and `istota` into `~/.local/bin`. Run them as yourself, never with `sudo`. The VM is the Lima instance `istota`, or `ISTOTA_LIMA_INSTANCE`.
+The [command-line install](../how-to/install/install-on-a-mac-from-the-command-line.md) puts a Mac-side `istota-stack` and `istota` into `~/.local/bin`. Run them as yourself, never with `sudo`. The VM is the Lima instance `istota`, or `ISTOTA_LIMA_INSTANCE`.
 
 ```bash
 istota-stack create [--workspace DIR] [--port N] [--cpus N] [--memory GIB] [--disk GIB] \
@@ -766,15 +776,88 @@ istota-stack import-standalone [--from DIR] [--config FILE] [--dry-run] [create'
 istota ...                                  # the istota CLI in the daemon container, as uid 10001
 ```
 
-A release `create` with no `--tag` installs the newest `vX.Y.Z` tag in the repository (read with `git ls-remote`), and with no `--signing-key` verifies it against the project's release key. A re-run takes the tag and key the first run recorded. `create` sets the stack up in the browser: it runs the VM's `setup --web --local` and opens the page once the setup server answers. `--terminal-setup` runs the terminal wizard instead, `--no-setup` stops before either, and `--web-setup-in-app` prints the page's address as `ISTOTA_SETUP_URL=<url>` and opens nothing. `--appliance DIR` makes the VM from an unpacked release directory (the Mac app's): the VM boots that release's disk and installs it from the releases directory, mounted read-only, with no network; `update --appliance DIR` later installs a newer release from the same releases directory. A new VM's size defaults from this Mac's CPUs, memory and free disk. `set-port` and `set-size` restart a running VM and are safe to run again after a failure.
+A release `create` with no `--tag` installs the newest `vX.Y.Z` tag in the repository (read with `git ls-remote`), and with no `--signing-key` verifies it against the project's release key. A re-run takes the tag and key the first run recorded. `create` sets the stack up in the browser: it runs the VM's `setup --web --local` and opens the page once the setup server answers. `--terminal-setup` runs the terminal wizard instead, `--no-setup` stops before either, and `--web-setup-in-app` prints the page's address as `ISTOTA_SETUP_URL=<url>` and opens nothing. `--appliance DIR` makes the VM from an unpacked release directory (the Mac app's): the VM boots that release's disk and installs it from the releases directory, mounted read-only, with no network; `update --appliance DIR` later installs a newer release from the same releases directory. A new VM has 4 CPUs, 4 GiB of memory and a disk of up to 40 GiB unless an option or an earlier run says otherwise.
 
-`restore --no-start` leaves the restored stack stopped, off at the VM's next boot, and held off the network until `istota-stack hold off`.
+The command keeps `create`'s options and the tag the VM last deployed in `~/.config/istota-stack/<instance>.env`, under `$XDG_CONFIG_HOME` when that is set.
 
 `setup` writes the VM's `LOCAL_FORWARD_PORT` first when it differs from the port this Mac forwards, then runs the VM's `setup`. With `--web` it runs `setup --web --local` with the other arguments (`--force` to change a configured stack), prints the address, and on a terminal opens the page once it answers `locked`, giving up after 120 seconds. Ctrl-C ends it through the VM's `setup-cancel`. It returns the VM's exit status.
 
 Every other verb is passed to the VM's `istota-stack` as root, with its arguments and exit status unchanged; `apply <plan>` (with its `--secrets-file`) and `import-bare-metal <dir>` take a path on the Mac. Exit codes: a forwarded verb's own, else 64 for a usage error, 65 for an appliance release whose signed manifest does not match, 69 when `limactl` is missing or older than 2.0, 78 for a refused folder, port, machine or Keychain item.
 
 The Mac CLI also drives five [VM verbs](#istota-stack-on-the-vm) itself: `host-env` (`create` sets `STORAGE=host-folder`, `INGRESS=local`, the loopback block and `LOCAL_FORWARD_PORT`; `setup`, `restore` and `import-standalone` rewrite `LOCAL_FORWARD_PORT` when it differs), `stage [--daemon] PATH` and `unstage PATH` (a root-only, or uid 10001's, directory under `/srv/app/istota/staging/` for a file from the Mac), `restore` and `import-standalone`. The Mac's `restore` deletes the VM, makes a new one with `create --no-setup` and runs the VM's `restore`; its `import-standalone` makes the VM with `create --no-setup` when there is none, stages `~/.istota` into it and runs the VM's `import-standalone`, leaving `~/.istota` as it is.
+
+### Create options
+
+`install.sh --local` takes the same options and passes them on.
+
+| Option | Default | Effect |
+|---|---|---|
+| `--workspace DIR` | `~/Istota` | The workspace folder |
+| `--port N` | `8080` | The Mac port of the web UI, from 1024 to 65535 and not 6080 or 9223, which the browser uses in the VM |
+| `--cpus N` | `4` | The VM's CPUs, at most the Mac's |
+| `--memory GIB` | `4` | The VM's memory in whole GiB, leaving macOS at least 2 |
+| `--disk GIB` | `40` | The most the VM's disk grows to, in whole GiB, at least 10 |
+| `--tag TAG` | the newest release | The release to install |
+| `--signing-key KEY` | the project's key | The key releases are verified against |
+| `--adopt` | off | Accept a folder that already holds files |
+| `--terminal-setup` | off | Ask the setup questions in the terminal |
+| `--no-setup` | off | Stop before the setup questions |
+| `--web-setup-in-app` | off | Print the setup page's address and open no browser |
+| `--repo DIR` | none | Install from a checkout, mounted read-only |
+| `--appliance DIR` | none | Install from an unpacked release directory with no network. Refuses a release older than the one the stack last ran |
+
+### What create refuses
+
+Before it creates anything, `create` refuses:
+
+- a folder in iCloud Drive or a cloud storage provider's folder (`~/Library/Mobile Documents`, `~/Library/CloudStorage`), where files can be placeholders that the VM reads as empty
+- a folder under `~/Documents`, `~/Desktop` or `~/Downloads`, which macOS lets an app read only with a grant that Lima does not have
+- `~/.istota`, the standalone install's folder
+- the home folder, `/`, a folder that contains `~/.lima` or `~/.ssh`, and a folder inside either
+- a folder that holds files and no `.istota-workspace` marker, without `--adopt`
+- a port that something on the Mac listens on
+- a new VM with less than 25 GiB of free disk space
+
+A link is followed first, and upper and lower case are treated as the same. A folder on an external volume is allowed.
+
+### What create does
+
+1. Creates the folder and its marker file, `.istota-workspace`.
+2. Creates and starts the VM, which verifies the release tag and runs `host/provision.sh` from it.
+3. Writes the VM's `host.env`: `STORAGE=host-folder`, `INGRESS=local`, `HOST_LOOPBACK_BLOCK=1`, `HOST_GATEWAY_ADDR=192.168.5.2` and `LOCAL_FORWARD_PORT`.
+4. Builds the images with the VM's `istota-stack update`.
+5. Runs the setup, then starts `istota-stack.service`.
+6. Replaces the Mac scripts with the copies from the VM's verified checkout, copies the master key into the login Keychain (service `istota.local`, account `secret-key-<instance>`), and prints a one-use link for setting the password.
+
+A failed step is printed with its command, its exit status and its last 20 lines, and nothing is retried. A second `create` continues from the first step whose effect is missing, and keeps the deployed tag unless `--tag` is given again. It stops with exit 78 when the Keychain holds a different key for the instance.
+
+### Start, port and size
+
+- `start` refuses with exit 78 when another program holds the web port. It warns about 6080, 9223 and 32768, which Lima also forwards.
+- `stop` gives the stack at most 60 seconds, then stops the VM.
+- `set-port N` refuses a held port, 6080 and 9223 (exit 78), and anything outside 1024 to 65535 (exit 64). It runs setup again with every other answer kept.
+- `size` prints `KEY=VALUE` lines and changes nothing.
+- `set-size` refuses more CPUs than the Mac has, memory that leaves macOS under 2 GiB, and a smaller disk (exit 78).
+- `set-port` and `set-size` stop a running VM and start it again, and leave the stack running or stopped as it was. `set-port` starts a stopped VM for the change and stops it again; `set-size` leaves it stopped. Both are safe to run again after a failure.
+
+### Restore
+
+`restore` checks the marker, the backups, the Keychain item, `create`'s options and the free disk space before it touches anything, and that the key is the running VM's own. It then deletes the VM, after its name is typed, and makes a new one with the key, the settings and the databases. It takes `create`'s options, uses the recorded ones without them, and installs the tag the VM last ran.
+
+- `--date YYYY-MM-DD` restores a given day's backup.
+- `--force` restores a snapshot that looks empty.
+- `--no-start` leaves the stack stopped, off at the VM's next boot, and held off the network until `istota-stack hold off`. `create` turns it back on at boot.
+- `--port` other than the backed-up stack's is refused.
+
+### Destroy
+
+`destroy` deletes the VM after its name is typed. The folder and the Keychain item stay. It refuses when the Keychain has no copy of the master key, or, while the VM runs, a copy that is not the VM's own; `--force` deletes regardless.
+
+`--purge` also deletes the folder, the Keychain item and the saved settings, and asks for the name even with `--force`. It keeps the folder when its marker is missing, when it is reached through a link, or when another VM uses it, the Mac app's included. A folder it keeps keeps the key too, and so does another install of the same instance name.
+
+### Import a standalone install
+
+`import-standalone` copies `~/.istota` into the VM. It backs up each database with `sqlite3`, writes a new `config.toml` from the old settings with the sandbox on and email sign-in in place of `auth = "none"`, moves every credential in `istota.env` into the stack's files, and copies the user's files into the workspace folder without replacing any. The first `ISTOTA_SECRET_KEY` line in `istota.env` becomes the master key; with none, a new key is made unless the database holds credentials encrypted under one. On a VM that exists, it refuses a `create` option that differs from what the VM was made with. Exit codes: 78 refused on the Mac, 1 refused in the VM, 2 partial, and running it again continues.
 
 ## `istota` on the machine (host wrapper)
 

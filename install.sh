@@ -115,7 +115,7 @@ while [ $# -gt 0 ]; do
             die "--standalone is gone: the standalone install was removed.
   On an Apple silicon Mac, install the local VM: --local --tag <release> --signing-key '<key>'.
   An existing standalone install moves into it with \`istota-stack import-standalone\`
-  (docs/getting-started/local-install.md)." ;;
+  (docs/how-to/install/move-from-the-standalone-install.md)." ;;
         --local)      MODE="local";      MODE_EXPLICIT=true; shift ;;
         --tag)
             [ $# -ge 2 ] || die "--tag needs a value"

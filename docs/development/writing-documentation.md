@@ -2,7 +2,7 @@
 
 The documentation follows [Diátaxis](https://diataxis.fr/): every page is a tutorial, a how-to guide, reference or explanation, and never two of them. This page has the rules for each type, where a page goes, how to move one, and how to build the site.
 
-The older pages are still being sorted. Until that is done, some directories hold pages organised by feature. `NOT_YET_MOVED` in `tests/test_docs_structure.py` lists every page that has not been sorted yet. A new page follows the rules below from the start, whatever its neighbours look like.
+The older pages are still being sorted. Until that is done, some directories hold pages organised by feature. In `tests/test_docs_structure.py`, `PAGES_BEFORE_THE_RESTRUCTURE` lists the pages there were and `SORTED` the ones that are done. A new page follows the rules below from the start, whatever its neighbours look like.
 
 ## Which type a passage is
 
@@ -101,7 +101,20 @@ A page of more than about 3,000 words that is not reference probably still does 
 1. Choose the type and the directory from the tables above.
 2. Write the page as `.md`. That is CommonMark here, not MDX, so `{BOT_NAME}` and `<your-token>` are ordinary text. A page that needs JSX takes the `.mdx` extension.
 3. List it in `docs-site/sidebars.ts`. The order there is chosen by hand, and Docusaurus publishes an unlisted page without saying so.
-4. Run the checks under [Build and check the site](#build-and-check-the-site).
+4. [Record its address](#record-new-addresses), then run the checks under [Build and check the site](#build-and-check-the-site).
+
+## Record new addresses
+
+`docs-site/published-urls.json` holds every page and `##` section the site has ever published, and the checks read it to prove that each still resolves. It only grows. The site build fails when it has a page or section that the file lacks, so after adding either, run:
+
+```bash
+npm --prefix docs-site run build                  # Fails, naming what is not recorded
+node docs-site/scripts/check-moved.mjs --record   # Adds it from the build
+```
+
+Commit `published-urls.json` together with `published-urls.sha256`, the digest `--record` leaves beside it. Do not edit either by hand: an entry taken out would let an address die with nothing to report it, and the digest is how the checks notice. The test suite also compares the file with the one on `main` where your branch started.
+
+An address that is only on your branch has not been published. To drop one, for example after renaming a heading you added, restore both files from the commit your branch started from, build, and run `--record` again. If the two files conflict in a merge, take both from `main` and do the same.
 
 ## Move, split or merge a page
 
@@ -126,11 +139,10 @@ Installed releases link to the site, so an old address has to keep working for g
 4. If the page stays where it is but loses a section, add an entry with `from` equal to `to`. It adds no page redirect and only carries `anchors`.
 5. If the `to` of an existing entry, or the target of one of its `anchors`, has moved, change it to the new address.
 
-    Two old pages can share a `to`. If both had a section of the same name, the browser cannot tell which one a reader came from, so give both entries the same `anchors` target for it. If the sections went to different places, give the two pages different `to` pages.
-6. Update `docs-site/sidebars.ts`, remove the old page from `NOT_YET_MOVED`, and change every mention of the old path in the tree. The structure test lists each mention of a full `docs/….md` path. Search by hand for mentions of a directory, such as `docs/deployment/`, and for site addresses in `web/`.
+    Two old pages can share a `to`. If both had a section of the same name, the browser cannot tell which one a reader came from, so give both entries the same `anchors` target for it. That target can be the section of that name on the new page, if it holds what both had. If the sections went to different places, give the two pages different `to` pages.
+6. Update `docs-site/sidebars.ts`, add the old page to `SORTED` in `tests/test_docs_structure.py` (also when it keeps its path), and change every mention of the old path in the tree. The structure test lists each mention of a full `docs/….md` path. Search by hand for mentions of a directory, such as `docs/deployment/`, and for site addresses in `web/`.
 7. Run `scripts/docs-lost-tokens.py <commit>` with the commit you started from. It lists every setting, flag, path and command that was in the docs then and is not now. Restore each one or be able to say why it went.
-
-Never edit `docs-site/published-urls.json`. It records the pages and sections that were published before the restructure, and the checks read it to prove that each still resolves. A page added since then is not in it, so nothing reports a missing entry when that page moves again. Add the entry anyway.
+8. [Record the new addresses](#record-new-addresses). They are kept alive from then on, as the old ones are.
 
 If your branch changed a page that has since been split, git reports a conflict or a deleted file. Look the old page up in `moved-pages.json` to see where its sections went, then put your new text in the page of its type. Do not bring the old file back.
 
@@ -147,6 +159,6 @@ uv run pytest tests/test_docs_structure.py tests/test_docs_inventories.py -q --n
 
 The preview does not serve whole-page redirects. To try one, build and then run `npm --prefix docs-site run serve`.
 
-The build fails on a relative link or heading anchor that does not resolve, and on a redirect to a page that does not exist. It then runs `docs-site/scripts/check-moved.mjs`, which prints each old section that no longer resolves.
+The build fails on a relative link or heading anchor that does not resolve, and on a redirect to a page that does not exist. It then runs `docs-site/scripts/check-moved.mjs`, which prints each published section that no longer resolves and each new one that is not recorded.
 
 `tests/test_docs_structure.py` checks the directories, titles, sidebar, moved pages and issue numbers, and that every `docs/` path named elsewhere in the tree exists. `tests/test_docs_inventories.py` compares the reference pages with the code.

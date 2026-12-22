@@ -1,0 +1,87 @@
+---
+sidebar_label: Back up and restore a Mac install
+---
+
+# How to back up and restore a Mac install
+
+This guide shows you how to make sure a Mac install can be rebuilt, and how to rebuild it after the VM is lost or broken. It applies to the Mac app and to the command-line install.
+
+## Check that your backups are complete
+
+Istota writes backups into the workspace folder on its own schedule, daily by default. A restore needs both of these:
+
+1. **The backups.** Look in `~/Istota/Backups/`: `db/snapshots/` holds a recent dated folder, and `config/` holds dated copies of the settings.
+2. **The master key.** Open Keychain Access and find the item `istota.local`, with the account `secret-key-istota`. The backups are encrypted, and nothing opens them without this key.
+
+Then keep a copy of both somewhere other than this Mac:
+
+- Include `~/Istota` in Time Machine or another backup.
+- Store the master key in a password manager. The login Keychain is a file on this Mac, and iCloud does not sync it.
+
+The backups do not hold the credentials the stack keeps as files: the model key and the mail and Nextcloud passwords. Keep those in a password manager, or let an admin make an encrypted configuration backup in the web UI, which includes them ([Changing configuration from the web](../../configuration/web-editor.md)).
+
+## Restore
+
+A restore deletes the existing VM and makes a new one from the folder and the Keychain. Everything in the databases that is newer than the backup you restore is lost. Files in the folder are not touched.
+
+If the old VM still works and you want its newest state, take a backup first:
+
+```bash
+istota-stack exec python -m istota.maintenance.db_backup
+```
+
+Read its last line, which looks like `done: 9 snapshotted, 0 suspect, 0 error, 0 vanished`. Go on only if `suspect` and `error` are both 0. A dated folder under `Backups/db/snapshots/` does not prove that the backup is good.
+
+1. Restore the newest backup, or a given day's:
+
+   ```bash
+   istota-stack restore
+   istota-stack restore --date 2026-10-01
+   ```
+
+   In the app, choose Restore… in Settings, under Maintenance.
+
+   The command checks the backups, the key and the free disk space (25 GiB) before it deletes anything, and asks you to type the VM's name.
+
+2. Write the stack's own credentials again. Put them in a file, one entry per credential, with the names from [Credentials](../../deployment/running-the-stack.md#credentials):
+
+   ```json
+   {"secrets": {"istota_provider_anthropic_api_key": "sk-..."}}
+   ```
+
+   ```bash
+   istota-stack put-files < credentials.json
+   rm credentials.json
+   istota-stack down && istota-stack up
+   ```
+
+   In the app, enter them in the web UI's settings. Credentials that you stored through the web UI or `istota secret` came back with the database.
+
+3. If you want another port, change it now with `istota-stack set-port`. `restore` itself keeps the port of the backed-up install and refuses another.
+
+## Look at a restored install before it runs
+
+A restored bot answers messages and runs jobs as soon as it starts. If another copy may still be running, or you want to look first:
+
+1. Run `istota-stack restore --no-start`. The stack stays stopped, and its containers are held off the network.
+2. Start it, still held, with `istota-stack up`, and check it.
+3. Let it out with `istota-stack hold off`, then run `istota-stack create` so that it starts with the VM again.
+
+[Before you let it out](../../deployment/running-the-stack.md#before-you-let-it-out) says what to check.
+
+## If the restore refuses
+
+- **The Keychain has no key.** Create the item again from your copy: in Keychain Access, add a password item named `istota.local`, account `secret-key-istota`, with the key as the password.
+- **The key is not the running VM's.** The key in the Keychain cannot open that VM's backups. The VM still has the right one, so do not delete it yet. Rename the `istota.local` item in Keychain Access, then run `istota-stack create`, which copies the VM's key into the Keychain.
+- **The snapshot looks empty.** Choose an earlier day with `--date`. Add `--force` only when you know the database was empty.
+- **The marker is missing.** The folder is not the one Istota used, or its disk is not mounted. Find the folder that has `.istota-workspace` in it.
+
+## Check that it worked
+
+Run `istota doctor`, open the web UI, and look for your latest conversations. Then send the bot a message, which proves that the model credential is back.
+
+## Related
+
+- [Recovering a lost installation](../../deployment/running-the-stack.md#recovering-a-lost-installation)
+- [Opening an encrypted backup by hand](../../deployment/running-the-stack.md#opening-an-encrypted-backup-by-hand)
+- [How to manage the Mac VM](manage-the-mac-vm.md)

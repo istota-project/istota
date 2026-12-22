@@ -1,18 +1,14 @@
-# Moving to a local workspace
+---
+sidebar_label: Move to a local workspace
+---
 
-An install in full Nextcloud integration keeps its workspace in the bot's Nextcloud files, through the VM's rclone mount. A local workspace keeps it in `/data/workspace` in the state directory instead, with Talk and the `nextcloud` skill still connected to your Nextcloud. [Storage](running-the-stack.md#storage) describes the two choices, and [Where the workspace lives](../features/nextcloud.md#where-the-workspace-lives) what each means for the `nextcloud` skill.
+# How to move to a local workspace
 
-`istota-stack localize-workspace` moves an existing install from the mount to local storage, on the VM, with the stack stopped. It refuses unless `host.env` says `STORAGE=nextcloud`. It copies the files and leaves the Nextcloud copy in place, so going back is a config change.
+This guide shows you how to move an install's files out of Nextcloud and onto the machine that runs Istota. It applies when the workspace is in the bot's Nextcloud files, which `host.env` records as `STORAGE=nextcloud`. Talk and the `nextcloud` skill stay connected to your Nextcloud.
 
-## What the move does
+The Nextcloud copy is left in place, so you can [go back](#going-back). [Storage](../../deployment/running-the-stack.md#storage) describes the two modes, and [Where the workspace lives](../../features/nextcloud.md#where-the-workspace-lives) says what each means for the `nextcloud` skill.
 
-1. Checks that `config.toml` can be moved: it is in full integration, and `istota apply` did not write it (see [A VM the management role manages](#a-vm-the-management-role-manages)). Then checks that `/data/workspace` is empty, or that you passed `--resume`. A refusal here stops nothing.
-2. Stops `daemon`, `web` and `whatsapp-baileys`, the services that write the workspace. `nginx` and `signaling` keep running.
-3. Copies `Users/`, `Channels/`, `Groups/` and `PERSONA.md` from `/mnt/shared` to `/data/workspace`, in a one-shot container running as the daemon's user. Nothing else at the top of the bot's Nextcloud files belongs to the workspace: the bot's `Talk/` folder, folders users shared with the bot and `Backups/` stay where they are. Database snapshots are made again, now in the state directory.
-4. Rewrites `config.toml`: `workspace_path = "/data/workspace"`, no `workspace_mount_path` (nor its old name, `nextcloud_mount_path`), and `auto_share_bot_dir = false`. `dav_prefix` stays, since the `nextcloud` skill still uses it for the bot's own Nextcloud files. The previous file is kept as `config/config.toml.pre-localize`.
-5. Writes `MOVED.md` into each user's bot folder in Nextcloud. It tells them their files now live in the web UI and that the folder is a frozen copy. This is the only change made to the Nextcloud files, and it happens only once the config no longer names the mount. A user who already has a `MOVED.md` there keeps theirs and gets no note; the verb names them. A failure here is a warning and the move goes on.
-6. Sets `STORAGE=local` in `host.env` and runs `provision.sh`, which stops and disables `mount-nextcloud.service`. Before it stops the mount, it waits up to two minutes until rclone has uploaded every file written through it, `MOVED.md` included. A file still waiting after that is named in a warning, and uploads only if the mount is started again.
-7. Starts the stack, then rebuilds the memory search index on the new paths and removes the entries that still name `/mnt/shared`.
+Tell your users before you start. After the move, changes they make in their Nextcloud folder no longer reach Istota.
 
 ## Before you start
 
@@ -32,7 +28,9 @@ Check that the VM's disk has room for the workspace in `/srv/app/istota/data`. T
 istota-stack localize-workspace
 ```
 
-The copy exits with one of four codes, and the verb acts on each:
+It stops the stack, copies the files, changes the config, writes a `MOVED.md` note into each user's Nextcloud folder, turns the Nextcloud mount off and starts the stack again. [`localize-workspace`](../../reference/cli.md#what-localize-workspace-does) lists each step. If it warns that a file was still waiting to upload when the mount stopped, that file is only in the mount's local cache. It uploads if you start the mount again.
+
+The copy ends in one of four ways:
 
 | Exit | Meaning | What happens next |
 |---|---|---|
@@ -75,9 +73,11 @@ This applies only when the optional Ansible management role manages the VM. Then
 
 ## After the move
 
+Check that `istota doctor` ends with no `FAIL`, that your files are in the web UI under Files, and that the bot answers a message.
+
 Users reach their files in the web UI, under Files. Their bot folder in Nextcloud stays as it was on the day of the move, and the share that showed it to them is left in place. A change made there after the move does not reach Istota.
 
-Back up `/srv/app/istota/data`, which now holds the workspace as well as the databases. See [Backing up a local install](running-the-stack.md#backing-up-a-local-install).
+Back up `/srv/app/istota/data`, which now holds the workspace as well as the databases. See [Backing up a local install](../../deployment/running-the-stack.md#backing-up-a-local-install).
 
 ## Going back
 
@@ -102,15 +102,7 @@ The Nextcloud copy is unchanged apart from `MOVED.md`, so returning to the mount
 
 Anything written to the local workspace after the move is not copied back.
 
-## The commands underneath
+## Related
 
-`istota-stack localize-workspace` runs four `istota` verbs, which also work on their own inside the stack's containers:
-
-```bash
-istota workspace localize --from /mnt/shared --to /data/workspace --scheduler-stopped [--check] [--dry-run] [--resume] [--report PATH]
-istota workspace localize-config [--check] [--workspace /data/workspace]
-istota workspace moved-note --from /mnt/shared [--remove]
-istota workspace reindex --forget-root /mnt/shared
-```
-
-`localize` refuses unless the config is in full integration and `--from` is the configured workspace, and without `--scheduler-stopped` unless it is a dry run or `--check`. `localize --check` answers whether the copy would start, including the empty-destination rule, and writes nothing. `localize-config --check` answers whether the config can be moved and writes nothing. `moved-note` refuses while `--from` is still the configured workspace, and exits 2 when a user got no note, or under `--remove` when a `MOVED.md` that is not a move's note was left in place. `reindex` refuses an old root that contains the current workspace.
+- [`istota-stack` on the VM](../../reference/cli.md#istota-stack-on-the-vm)
+- [The workspace](../../reference/files/workspace.md)

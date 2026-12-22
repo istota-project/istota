@@ -320,7 +320,7 @@ class TestTheBundledNextcloudIsGone:
         assert "http://nextcloud" in result.stderr
         assert "compose project of its own" in result.stderr
         assert "local storage" in result.stderr
-        assert "docs/deployment/" in result.stderr
+        assert "docs/how-to/install/move-the-bundled-nextcloud.md" in result.stderr
         assert volume.calls() == []
         assert not (volume.root / ".secret_key").exists()
 

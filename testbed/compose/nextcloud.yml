@@ -8,7 +8,7 @@
 # to be in docker/docker-compose.yml, unchanged in what they do.
 #
 # The layout is the one a Docker install moved off the old bundled Nextcloud
-# runs (docs/deployment/moving-the-bundled-nextcloud.md): the bot's files are a
+# runs (docs/how-to/install/move-the-bundled-nextcloud.md): the bot's files are a
 # `files_external` mount called `Shared Files` over one volume, and istota sees
 # that volume at /mnt/shared. Here istota shares the Docker volume directly
 # rather than through an rclone mount of the bot's WebDAV tree, which no install

@@ -1,6 +1,6 @@
 # Ansible management role
 
-`ansible/` is an optional extra for operators who already manage their machines from an Ansible inventory. It is not a way to install Istota, and an install does not use it to configure anything by default. A machine is installed with the [server quickstart](../getting-started/quickstart-server.md) (or the [local install](../getting-started/local-install.md) on a Mac) and managed with `istota-stack`. Use the role only when an inventory, rather than files edited on the machine, should be the source of truth for its settings.
+`ansible/` is an optional extra for operators who already manage their machines from an Ansible inventory. It is not a way to install Istota, and an install does not use it to configure anything by default. A machine is installed with the [server quickstart](../how-to/install/install-on-a-server.md) (or the [local install](../how-to/install/install-on-a-mac-from-the-command-line.md) on a Mac) and managed with `istota-stack`. Use the role only when an inventory, rather than files edited on the machine, should be the source of truth for its settings.
 
 The role is thin. It writes the inputs `host/provision.sh` and `istota-stack` read, then calls them:
 
@@ -21,4 +21,4 @@ The machine must already be bootstrapped from a verified release (`host/cloud-in
 
 `ansible/README.md` is the reference: what each step does, a minimal `host_vars`, a playbook, check mode and the tests. `ansible/defaults/main.yml` lists every variable with a comment. Its values are generic placeholders; an estate's real values belong in its own `host_vars` and vault. On an install imported from the old bare-metal role, `istota migrate import-bare-metal --emit-plan` writes the imported config as a plan, which is a starting point for `istota_plan`, and `istota migrate role-vars` converts the old role's vault into this role's variables.
 
-The bare-metal role that used to live in `deploy/ansible/`, and its variables, are gone. See [Migrating a bare-metal install](migrating-from-bare-metal.md).
+The bare-metal role that used to live in `deploy/ansible/`, and its variables, are gone. See [Migrating a bare-metal install](../how-to/install/move-from-bare-metal.md).

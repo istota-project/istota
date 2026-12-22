@@ -1,13 +1,17 @@
-# Moving the bundled Nextcloud
+---
+sidebar_label: Move the bundled Nextcloud
+---
 
-Earlier releases ran a Nextcloud inside the istota stack: the `nextcloud`, `postgres`, `redis` and `init-shared` services in `docker/docker-compose.yml`, provisioned at first install by `provision-nc.sh`. The compose file no longer runs them. The stack ships no Nextcloud; istota either stores its workspace locally or connects to a Nextcloud you run yourself.
+# How to move the bundled Nextcloud
 
-An install whose `config.toml` still names `http://nextcloud` is refused at boot when no such host resolves. The log names the two ways forward:
+This guide shows you how to keep an install working after an upgrade from a release that ran its own Nextcloud. Earlier releases ran one inside the stack, as the services `nextcloud`, `postgres`, `redis` and `init-shared`. The stack no longer does, and keeps its workspace locally or connects to a Nextcloud you run.
+
+An install whose `config.toml` still names `http://nextcloud` is refused at boot when no such host resolves. You have two ways forward:
 
 - **Keep the Nextcloud.** Move it, unchanged, into a compose project of its own, and run istota in full Nextcloud integration against it. Talk rooms, OAuth logins and every file stay where they are.
 - **Switch to local storage.** Copy the workspace into the state directory and drop Nextcloud. Simpler, for an install that does not use Talk or Nextcloud's file access.
 
-Both start with the stack stopped: `istota-stack down` on the VM, or `docker compose down` in the old `docker/` directory for an install still started from there. Do not pass `--volumes` to it; the volumes are the data.
+Both start with the stack stopped: `istota-stack down` on the VM, or `docker compose down` in the old `docker/` directory for an install still started from there. Do not pass `--volumes` to it: the volumes are the data, and it would delete them.
 
 ## Keep the Nextcloud in a project of its own
 
@@ -82,8 +86,20 @@ The old services used five named volumes, prefixed with the old compose project 
 
    Removing `/data/.ownership-10001` makes the next boot hand the copied files to the daemon's uid, which it does once.
 
-2. Edit `/srv/app/istota/config/config.toml` (`/data/config/config.toml` inside the containers): remove the `[nextcloud]` table and any `workspace_mount_path` (or its old name, `nextcloud_mount_path`), set `workspace_path = "/data/workspace"`, set `[talk] enabled = false`, and if users logged in through Nextcloud, switch `[web] auth` to `["email"]` and give each user an email identity first (see [email login](../features/web-interface.md#email-login)).
+2. Edit `/srv/app/istota/config/config.toml` (`/data/config/config.toml` inside the containers): remove the `[nextcloud]` table and any `workspace_mount_path` (or its old name, `nextcloud_mount_path`), set `workspace_path = "/data/workspace"`, set `[talk] enabled = false`, and if users logged in through Nextcloud, switch `[web] auth` to `["email"]` and give each user an email identity first (see [email login](../../features/web-interface.md#email-login)).
 
 3. Check that `STORAGE` in `/srv/app/istota/host.env` is `local`, then start the stack with `istota-stack up`. The Nextcloud volumes are now unused; keep them until you are sure, then remove them by hand.
 
 Talk rooms do not survive this path: there is no Talk without Nextcloud. Web chat rooms do.
+
+## Check that it worked
+
+- `istota doctor` ends with no `FAIL`, and its mount check matches the storage you chose.
+- The web UI shows your files, and the bot answers in web chat. With the Nextcloud kept, it also answers in a Talk room it was in before, and people can sign in with Nextcloud.
+
+Keep the old volumes until all of that holds.
+
+## Related
+
+- [Storage](../../deployment/running-the-stack.md#storage)
+- [Recovering a lost installation](../../deployment/running-the-stack.md#recovering-a-lost-installation)

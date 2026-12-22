@@ -1,6 +1,6 @@
 # Running the stack
 
-Istota has one deployment: the istota stack on a Debian 13 machine dedicated to it, a server or a Lima VM on a Mac. `install.sh` and `host/provision.sh` set the machine up, and `istota-stack` manages it afterwards. Inside the machine the stack runs as Docker Compose services, which you reach through `istota-stack` when you need them. The [quickstart](../getting-started/quickstart-server.md) installs it on a server, and the [local install](../getting-started/local-install.md) in a Lima VM on a Mac. This page covers running it afterwards; [Local VM](#local-vm) below says what differs on a Mac.
+Istota has one deployment: the istota stack on a Debian 13 machine dedicated to it, a server or a Lima VM on a Mac. `install.sh` and `host/provision.sh` set the machine up, and `istota-stack` manages it afterwards. Inside the machine the stack runs as Docker Compose services, which you reach through `istota-stack` when you need them. The [quickstart](../how-to/install/install-on-a-server.md) installs it on a server, and the [local install](../how-to/install/install-on-a-mac-from-the-command-line.md) in a Lima VM on a Mac. This page covers running it afterwards; [Local VM](#local-vm) below says what differs on a Mac.
 
 Every command here runs as root on that machine. `istota-stack compose <...>` is `docker compose` with the stack's own files, paths and settings, and `istota <...>` runs the CLI in the daemon container as uid 10001. Don't run a bare `docker compose` in `src/docker/`: it misses the paths and the log driver `istota-stack` passes, and a `docker compose exec` starts as root with the container's capabilities.
 
@@ -192,7 +192,7 @@ Inspect the migration result before the final command. Exit 0 is done. Exit 1 is
 
 ### An install that ran the bundled Nextcloud
 
-The compose file no longer runs the `nextcloud`, `postgres` and `redis` services. An install whose `config.toml` still names `http://nextcloud` is refused at boot, with a message naming the two ways forward: move that Nextcloud, unchanged, into a compose project of its own, or switch to local storage. [Moving the bundled Nextcloud](moving-the-bundled-nextcloud.md) walks through both.
+The compose file no longer runs the `nextcloud`, `postgres` and `redis` services. An install whose `config.toml` still names `http://nextcloud` is refused at boot, with a message naming the two ways forward: move that Nextcloud, unchanged, into a compose project of its own, or switch to local storage. [Moving the bundled Nextcloud](../how-to/install/move-the-bundled-nextcloud.md) walks through both.
 
 Config keys are in the same category, deliberately: `config.toml` is yours now and nothing rewrites it, so a release that adds or renames a key changes nothing on an existing install until you edit the file. The changes listed below each say what to write.
 
@@ -347,7 +347,7 @@ The mount keeps its directory listings for ten minutes. That is safe because the
 
 The entrypoint refuses to start the daemon when full integration is configured and `/mnt/shared` is not a mount of type `fuse.rclone`, so the daemon never writes into an unmounted path; compose's restart policy retries until the mount is up. A host folder must be a `virtiofs` mount with a `.istota-workspace` file at its root. A `workspace_mount_path` with no Nextcloud URL and no type that `STORAGE` declares is refused too, so a config for one mode does not start on a machine provisioned for another. `istota doctor`'s `runtime.mount_liveness` is the runtime check after that. Docker Desktop refuses `rslave` on a macOS path, which is one reason a Mac runs the stack in a Lima VM rather than in Docker Desktop.
 
-To move an install in full integration to a local workspace, see [Moving to a local workspace](moving-to-a-local-workspace.md).
+To move an install in full integration to a local workspace, see [Moving to a local workspace](../how-to/install/move-to-a-local-workspace.md).
 
 Workspace files have no versions or trash in either mode.
 
@@ -423,7 +423,7 @@ In full Nextcloud integration and on the local VM the workspace is not in `/data
 
 ## Local VM
 
-On a Mac the stack runs in a Lima VM that the Mac's own `istota-stack` creates and controls; the [local install](../getting-started/local-install.md) page covers installing and running it from the command line, and the [Mac app](../getting-started/mac-app.md) drives the same CLI from a window. Inside the VM it is this stack, with host settings that `create` writes into `host.env`:
+On a Mac the stack runs in a Lima VM that the Mac's own `istota-stack` creates and controls; the [local install](../how-to/install/install-on-a-mac-from-the-command-line.md) page covers installing and running it from the command line, and the [Mac app](../how-to/install/install-the-mac-app.md) drives the same CLI from a window. Inside the VM it is this stack, with host settings that `create` writes into `host.env`:
 
 | `host.env` | Value | Effect |
 |---|---|---|
@@ -499,7 +499,7 @@ The web session signing key needs no backup: a new one signs everyone out. The w
 
 Start from a new, stopped stack, and do not run setup against it: setup makes a different master key and config, and the restore then refuses to replace them.
 
-- **On a Mac**, run `istota-stack restore --no-start` ([Backups and recovery](../getting-started/local-install.md#backups-and-recovery)). It makes a VM without setup, writes the key from the Keychain, the config copies and the databases, and leaves the stack stopped, also at the VM's next boot, and held off the network (below). Without `--no-start` it starts the stack at the end, with no hold.
+- **On a Mac**, run `istota-stack restore --no-start` ([Backups and recovery](../how-to/operate/back-up-and-restore-a-mac-install.md#restore)). It makes a VM without setup, writes the key from the Keychain, the config copies and the databases, and leaves the stack stopped, also at the VM's next boot, and held off the network (below). Without `--no-start` it starts the stack at the end, with no hold.
 - **On a server**, run `provision.sh` with the `host.env` settings of the old install, `istota-stack update <tag>` with the release it ran, and set up the workspace mount (for Nextcloud, `rclone.conf`, with the app password from the `.kdbx`). Check that the workspace shows the old `Backups/`, stop the stack (`systemctl stop istota-stack`), then pass the master key on stdin: `istota-stack restore --hold < key-file`. It puts back the key, `config.toml`, `admins`, the `.env` and `host.env` copies and the databases, and leaves the stack stopped, though it may run `provision.sh`, which enables the stack to start at the next boot. Where the copies in `Backups/config/` are missing, `restore` refuses, and it does not take a `.kdbx` in their place. The steps are then manual, with the stack stopped: write `config.toml` and `admins` from your own copies, from `Backups/config/<date>/` opened as in [Opening an encrypted backup by hand](#opening-an-encrypted-backup-by-hand), or `config.toml` from the configuration backup, the master key to `/data/.secret_key` (mode 0600, owned by uid 10001), and restore the snapshots with `python -m istota.maintenance.db_restore --all`. The `config.toml` in either backup has `"<unchanged>"` in place of each credential written in the file itself, such as a provider's `api_key`: copy each value from the `.kdbx`'s `Inline credentials` group before you start the stack. `db_restore --all` follows the users `config.toml` names, so a user known only to the database gets no module databases back.
 
 `restore` does not copy `secrets/` or the push signing key. Write the deployment credentials from the `.kdbx` with `istota-stack put-files`, which reads JSON on stdin, so no value goes on a command line: open the backup only while you build that JSON, and delete the file afterwards. Write the push key from its `Push signing key` entry with `istota-stack push-key import`, the key on stdin, or once the stack runs, restore it from Admin → Configuration as above. The Nextcloud app password also has to match the mount's `rclone.conf`. Written while the stack is stopped, they are read when it starts; on a running stack, restart it afterwards.
