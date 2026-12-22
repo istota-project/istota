@@ -42,9 +42,11 @@ In a friendly room, as a new install has it, the model lets more through and the
 
 ## People who come later
 
-A person who joins should not have the past recited to them. When somebody joins a Talk or WhatsApp group or is copied on a thread, the bot stops using what was said before.
+An invitation gives access to what is in the room. A new member should be able to catch up, and to ask the bot about something that was settled before they came. So the bot goes on using all of the room's history when somebody joins, in every kind of room.
 
-This limits the bot, and not completely: asked to read a Talk conversation, it can go further back. It hides nothing. In Talk the app decides what a newcomer sees, and a member can open the room's whole transcript in web chat. The room's notes, `CHANNEL.md`, are read by everyone as well, whenever they came. In a web room the newcomer sees everything from the start, so whoever adds them is told how much that is, and the bot goes on using it.
+**What was said in a room can come up in front of whoever joins it, also what you wrote there while you were alone with the bot.** What should stay between the two of you belongs in a private room. In a web room the newcomer also sees everything from the start, so whoever adds them is told how much that is. In Talk and WhatsApp the app decides what a newcomer sees, but the bot may still answer from the rest.
+
+The bot uses only what the room shows. If a room was yours alone, how it worked on an answer there, such as the files it opened, is left out once somebody else is in the room. The room's notes, `CHANNEL.md`, are read by everyone, whenever they came.
 
 If the past is not for them, start a new room.
 

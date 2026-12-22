@@ -111,7 +111,7 @@ A shared room is not bound to its host's bot. Every per-user input to a task is 
 | Persona | `load_persona(config)`: the operator's `{root}/PERSONA.md`, else the last good copy, else `config/persona.md` | no |
 | Emissaries, guidelines, custom system prompt | `config/`, deployment-wide | no |
 | Model, effort, brain | the room's own settings (host-only to change), else the deployment's | no |
-| Transcript and `CHANNEL.md` | the room's, bounded by the latest audience epoch | no |
+| Transcript and `CHANNEL.md` | the room's, whoever joined since | no |
 
 The persona is the one thing in the system half that used to follow the principal, and it no longer does. With a persona per user, a room with two members changed character from one message to the next under the same bot name. There is now one persona per installation, the operator's, and only reach follows the principal. The operator's file sits at the file root, which is bound into no sandbox, so no user's task can write it; the old per-user copies were writable from their owner's sandbox, which is why loading one user's persona into another's turn was never allowed. See [why there is one persona](../../explanation/persona-and-emissaries.md#one-persona-for-everyone).
 
@@ -168,9 +168,11 @@ In the user half:
 
 ## Audience epochs
 
-When someone joins a room that others already read, `room_epochs` records a boundary: the highest `messages.id`, `tasks.id` and cached Talk message id at that moment. `db.front_stage_cutoff` returns the highest boundary of any epoch whose joiner is still present, and every front-stage history read (conversation context, recall over past turns, the classifier's window, memory extraction) starts after it. The bot therefore does not repeat to a newcomer what was said before they arrived.
+When someone joins a room that others already read, `room_epochs` records it: the next epoch number, the reason and the person. **An epoch hides nothing.** Every reader of a room's own history (conversation context, the reply parent, memory search, the classifier's window, memory extraction) uses all of it, on every surface. Two things still read the table: a location share is tied to the epoch it was approved under (`location.sharing`), and removing an account looks for a trace that somebody else was in the room (`maintenance.removal_archive`). The `after_*` columns held the history boundary earlier releases applied. Nothing reads or writes them now, and they are left in place.
 
-A Talk or WhatsApp join always splits, since people are added there outside Istota. A web add asks the creator to confirm the newcomer will see the existing transcript, and so does not split. On email, anyone newly copied splits. The first roster a room is seen with is a baseline (`epoch = 0`), not a join. An epoch records its joiner by the spelling they had when they joined, so a guest later linked to a user (a WhatsApp group member whose number is mapped, by a roster or by their own message) goes through `db.bind_room_participant_user`, which rewrites their epochs to `u:<user>`. They keep the boundary they joined at, and their first turn after the link is not a second join. Epochs never bound `CHANNEL.md`, a linked turn's view of the shared room's transcript, or `!export`.
+**A turn from before the room was shared is cut to the transcript.** While one person alone read a room, its turns could use their memory and mail, and a task row keeps more than was posted: `actions_taken`, the execution trace, a result that differs from the post, a job's prompt. `db.turns_before_sharing` names those turns, from `tasks.audience`, else from who was in the room when the task was created, or, once retention deleted the task, when its first message was written. `db.turns_as_the_room_shows` replaces their text with the `messages` bodies, drops their actions, and drops a turn with no answer in the transcript. It applies to the context, a quoted job post and channel extraction once others read the room. The Talk context drops only the actions, since its text is the conversation's own, `db.drop_unshown_turns` does the same for `memory_search search`, and `!more`, `!retry` and `!resume` refuse such a task there. A group's own room has no such turns. The web transcript is not held to this: it renders the steps of every turn whose task row exists to any member.
+
+A Talk or WhatsApp join and anyone newly copied on a mail are recorded. A web add (`acknowledged`) is not. The first roster a room is seen with is a baseline (`epoch = 0`), not a join. An epoch records its joiner by the spelling they had when they joined, so a guest later linked to a user (a WhatsApp group member whose number is mapped, by a roster or by their own message) goes through `db.bind_room_participant_user`, which rewrites their epochs, and a veto they hold, to `u:<user>`. Their first turn after the link is not a second join.
 
 ## Private replies
 
@@ -249,7 +251,7 @@ A room's `group_id` is a filter: it decides which group's notebook a turn may lo
 | `room_policy` | Host, `guest_reply`, speech mode, loop cap, veto and announcement state |
 | `room_vetoes` | Who switched the bot off, and who has agreed to switch it back on |
 | `room_notices` | Replies owed to Talk or WhatsApp, posted by the scheduler |
-| `room_epochs` | Audience boundaries |
+| `room_epochs` | Who joined a room others already read, and the audience version a location share is tied to |
 | `speech_gate_decisions` | The gate's audit log |
 | `tasks.audience`, `tasks.guest_participant_id`, `tasks.is_group_chat` | Per-task record of who read the room and whose turn it answered |
 | `tasks.about_room_token`, `tasks.private_park` | A turn linked to a shared room; a park whose question was asked privately |

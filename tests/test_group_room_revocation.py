@@ -654,7 +654,7 @@ class TestDeliveryRefusal:
 
 
 class TestAudienceEpochs:
-    def test_removal_and_rejoin_split_no_epoch(self, config, room):
+    def test_removal_and_rejoin_record_no_join(self, config, room):
         with db.get_db(config.db_path) as conn:
             _change(conn, config, "bob", role=None)
             _change(conn, config, "bob", role="member", acknowledge_history=True)
@@ -662,7 +662,6 @@ class TestAudienceEpochs:
                 "SELECT COUNT(*) FROM room_epochs WHERE room_token = ? AND epoch > 0",
                 (room,),
             ).fetchone()[0] == 0
-            assert not db.front_stage_cutoff(conn, room)
 
 
 # ---------------------------------------------------------------------------
