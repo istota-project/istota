@@ -16,7 +16,7 @@ istota-scheduler [-c PATH] [--max-tasks N] [--dry-run] [-v]   # one pass, then e
 | `-d`, `--daemon` | Keeps running |
 | `-c PATH`, `--config PATH` | The configuration file |
 | `--max-tasks N` | Stops the single pass after N tasks |
-| `--dry-run` | Calls no model in the single pass. Each task it takes is still recorded as completed. With `-d` it is ignored, with a warning |
+| `--dry-run` | **Not for an install that people use.** The single pass calls no model, but sends each task's whole prompt to where the answer would go, runs `command` and skill jobs for real, and records every task it takes as completed. With `-d` it is ignored, with a warning |
 | `-v`, `--verbose` | Debug messages in the log |
 
 The daemon exits 1 when another one runs already, and on Linux when it cannot build the [sandbox](../sandbox.md). What it polls and how often is under [Scheduler](../configuration/scheduler.md).

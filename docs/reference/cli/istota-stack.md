@@ -50,8 +50,9 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 |---|---|
 | 0 | Done, or nothing to do |
 | 1 | Refused or failed. The reason is on stderr |
-| 2 | `apply`, `put-files` and `plugins sync`: something changed. `check-image`: build again. `restore` and `import-standalone`: done in part, and safe to run again |
-| 3 | `rollback`: the previous release cannot run the database. Nothing changed |
+| 2 | `apply`, `put-files` and `plugins sync`: something changed. `check-image`: build again. `localize-workspace`: copied, with some files skipped. `import-standalone`: done in part, and safe to run again. `restore`: done in part, and a second run is refused once the main database is back. See [the recovery steps](../../how-to/operate/recover-a-lost-installation.md) |
+| 3 | `rollback`: the previous release cannot run the database. Nothing changed. `setup --web`: an hour without a request. `localize-workspace`: a disk error partway |
+| 4 | `setup --web`: too many wrong setup codes |
 | 64 | A usage error |
 | 65 | A release, a tag or a signature was refused |
 | 78 | `logs`: a file with a secret could not be read. Nothing was printed |
@@ -120,7 +121,7 @@ istota-stack local-layers                    # build what is missing
 istota-stack local-layers --status           # one JSON line each: absent, building, ready or failed
 ```
 
-A release's images do not hold Claude Code or Google Chrome, which may not be passed on. This builds them on the machine: Claude Code as `istota:TAG-cc` and Chrome as `istota-browser:TAG`. `ISTOTA_LOCAL_LAYERS` in `host.env` says which; both when it is not set. `update --images` runs it. A layer that fails leaves the stack on the release's own image, is tried again next time, and gives exit code 1.
+A release's images do not hold Claude Code or Google Chrome, which may not be passed on. This builds them on the machine: Claude Code as `istota:TAG-cc` and Chrome as `istota-browser:TAG`. `ISTOTA_LOCAL_LAYERS` in `host.env` says which; both when it is not set. `update --images` runs it. **A new layer restarts a running stack on the new image, which interrupts running tasks.** A Chrome that is older than Google's stable release is built again. A Claude Code layer that `ISTOTA_LOCAL_LAYERS` no longer names goes out of use. A layer that fails leaves the stack on the release's own image, is tried again next time, and gives exit code 1.
 
 ### The release key
 

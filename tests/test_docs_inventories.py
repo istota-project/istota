@@ -785,6 +785,15 @@ def names_path(line: str, program: str, path: tuple[str, ...]) -> bool:
     )
 
 
+#: Commands whose verbs share one flat parser, so that a verb takes options it
+#: has no use for. The section has to name those, and not each synopsis.
+SHARED_PARSERS = {"briefings", "email", "resource", "secret"}
+
+
+def names_option(text: str, opt: str) -> bool:
+    return re.search(rf"(?<![\w-]){opt}(?![\w-])", text) is not None
+
+
 def undocumented_commands(doc: str, commands_: CommandOptions) -> list[str]:
     sections = command_sections(doc)
     problems = []
@@ -793,11 +802,16 @@ def undocumented_commands(doc: str, commands_: CommandOptions) -> list[str]:
             problems.append(f"{path[0]}: not in the table")
             continue
         section = section_of(doc, sections[path[0]])
-        if not any(names_path(ln, "istota", path) for ln in fenced_lines(section)):
+        own = "\n".join(ln for ln in fenced_lines(section) if names_path(ln, "istota", path))
+        if not own:
             problems.append(f"{' '.join(path)}: no synopsis")
+        # A synopsis can leave its options to a table below it, by saying so.
+        elsewhere = path[0] in SHARED_PARSERS or "[OPTIONS]" in own or "[the options of" in own
         code = code_in(section)
         for spellings in sorted(options):
-            if not any(re.search(rf"(?<![\w-]){opt}(?![\w-])", code) for opt in spellings):
+            # The Money section names `-u` once for all of its commands.
+            where = code if elsewhere or (path[0] == "money" and "-u" in spellings) else own
+            if not any(names_option(where, opt) for opt in spellings):
                 problems.append(f"{' '.join(path)}: {spellings[-1]}")
     return problems
 
@@ -837,6 +851,9 @@ def usage_verbs(script: str) -> dict[str, set[str]]:
     # The Mac's own handling of two verbs that it otherwise passes on.
     for name in re.findall(r"`([a-z][\w-]*)\s(?:#\s)?<", head):
         verbs.setdefault(name, set())
+    # `setup --desktop-app` is only in the text beside `setup`.
+    if re.search(r"^#\s+--desktop-app ", head, re.M):
+        verbs["setup"].add("--desktop-app")
     assert len(verbs) > 10, f"{script}: the usage text changed shape"
     return verbs
 
@@ -845,11 +862,24 @@ def verb_problems(doc: str, verbs: dict[str, set[str]]) -> list[str]:
     rows = set(re.findall(r"^\| `([\w-]+)` \|", section_of(doc, "Verbs"), re.M))
     lines = fenced_lines(doc)
     problems = [f"{v}: a row for no verb" for v in sorted(rows - verbs.keys())]
+    for line in lines:
+        words = line.split()
+        if words[0] != "istota-stack" or len(words) < 2:
+            continue
+        named = [v for v in words[1].split("|") if v in verbs]
+        if not named:
+            problems.append(f"{line}: no such verb")
+            continue
+        takes = set().union(*(verbs[v] for v in named))
+        problems += [
+            f"{line}: {opt}" for opt in re.findall(r"(?<![\w-])--[a-z][\w-]*", line)
+            if opt not in takes
+        ]
     for verb, options in sorted(verbs.items()):
         if verb not in rows:
             problems.append(f"{verb}: not in the table")
         for opt in sorted(options):
-            if not any(names_path(ln, "istota-stack", (verb,)) and opt in ln for ln in lines):
+            if not any(names_path(ln, "istota-stack", (verb,)) and names_option(ln, opt) for ln in lines):
                 problems.append(f"{verb}: {opt}")
     return problems
 
@@ -896,6 +926,19 @@ class TestTheIstotaPage:
             "istota user rename X: no such command", "istota list --all: --all",
         ]
 
+    def test_an_option_named_only_by_a_neighbour_is_reported(self):
+        doc, found = self.PAGE.read_text(), istota_commands()
+        for command, opt in (
+            ("money rename-account", "--dry-run"),
+            ("money config import", "--dry-run"),
+            ("migrate import-standalone", "--dry-run"),
+            ("push keygen", "--force"),
+        ):
+            line = next(ln for ln in doc.splitlines() if ln.startswith(f"istota {command}"))
+            cut = doc.replace(line, line.replace(opt, "", 1))
+            assert cut != doc
+            assert f"{command}: {opt}" in undocumented_commands(cut, found)
+
 
 class TestTheIstotaStackPages:
     PAGES = {
@@ -917,6 +960,11 @@ class TestTheIstotaStackPages:
             assert verb_problems(doc.replace("[--dry-run]", ""), verbs)
             stale = doc.replace("## Verbs\n\n", "## Verbs\n\n| `launch` | Nothing |\n", 1)
             assert verb_problems(stale, verbs) == ["launch: a row for no verb"]
+            for line, problem in (
+                ("istota-stack vanish", "istota-stack vanish: no such verb"),
+                ("istota-stack restore --wipe", "istota-stack restore --wipe: --wipe"),
+            ):
+                assert verb_problems(f"{doc}\n```bash\n{line}\n```\n", verbs) == [problem]
 
 
 def table_ids(doc: str) -> list[str]:

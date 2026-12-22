@@ -102,7 +102,7 @@ A link is followed first, and capitals make no difference. A folder on an extern
 5. Runs the setup and starts the stack.
 6. Copies this command from the verified release, copies the master key into your login Keychain (service `istota.local`, account `secret-key-<instance>`), and prints a one-use link for your password.
 
-A failed step is printed with its command and its last 20 lines. Run `create` again, and it goes on from there with the same release. It stops with 78 when the Keychain has a different key for this VM. **The backups in the folder can only be read with their own key**, so rename the old item and do not delete it.
+A failed step is printed with its command and its last 20 lines. Run `create` again, and it goes on from there with the release that is installed, unless you give `--tag`. It stops with 78 when the Keychain has a different key for this VM. **The backups in the folder can only be read with their own key**, so rename the old item and do not delete it.
 
 ## Start, port and size
 
@@ -119,7 +119,7 @@ istota-stack size
 ```
 
 - `start` refuses with 78 when another program uses the web port. It warns about 6080, 9223 and 32768, which the VM also uses.
-- `set-port` keeps every other answer of the setup. Addresses with the old port stop working. It refuses a port in use, 6080 and 9223.
+- `set-port` runs the setup again with the new port. **Every setting in `config.toml` that no setup question covers goes back to its default.** The old file stays in the VM as `config.toml.bak.<time>`. Addresses with the old port stop working. It refuses a port in use, 6080 and 9223.
 - `set-size` keeps what you do not give. **A disk can grow and never shrink.**
 - `set-port` and `set-size` restart a VM that runs. `set-port` starts a stopped one for the change and stops it again. Both can be run again after a failure.
 
@@ -138,7 +138,7 @@ istota-stack update [TAG]
 istota-stack update --appliance DIR          # for a VM made with --appliance
 ```
 
-`setup --web` opens the page once it answers. Ctrl-C ends it and puts the old setup back. What `--force` resets is under [the VM's setup](istota-stack.md#setup). `update` takes the [options of the VM's `update`](istota-stack.md#update-and-rollback).
+`setup --web` opens the page once it answers. Ctrl-C ends it and puts the old setup back. `--appliance DIR` must be in the same releases folder that the VM was made with, and is refused with 78 otherwise. What `--force` resets is under [the VM's setup](istota-stack.md#setup). `update` takes the [options of the VM's `update`](istota-stack.md#update-and-rollback).
 
 ## Restore
 
@@ -154,7 +154,7 @@ istota-stack restore [--date YYYY-MM-DD] [--force] [--no-start] [the options of 
 | `--force` | Accepts a backup whose database is empty |
 | `--no-start` | Leaves the stack stopped, also at the next boot, and off the network until `istota-stack hold off`. `istota-stack create` lets it start with the VM again |
 
-It takes the recorded options of `create`, and installs the release that the VM last ran. `--port` cannot differ from the backup's. The credentials of the install (the key for the model, passwords for mail and Nextcloud) are not in the backups. Write them again with `istota-stack put-files`, or go through the setup. [How to back up and restore a Mac install](../../how-to/operate/back-up-and-restore-a-mac-install.md#restore) has the steps.
+It takes the recorded options of `create`, and installs the release that the VM last ran. `--port` cannot differ from the backup's. The credentials of the install (the key for the model, passwords for mail and Nextcloud) are not in the backups. Write them again with `istota-stack put-files`. Do not run the setup again for this: with `--force` it resets restored settings that no question covers. [How to back up and restore a Mac install](../../how-to/operate/back-up-and-restore-a-mac-install.md#restore) has the steps.
 
 ## Destroy
 
@@ -167,6 +167,8 @@ istota-stack destroy [--force] [--purge]
 It refuses when the Keychain has no copy of the master key, or when the running VM has another one. `--force` skips that check. The backups are then lost if you have no other copy of the key.
 
 **`--purge` also deletes the workspace folder with every file and backup in it, the key and the saved options.** It first prints what it will delete. It keeps a folder without its marker, one that is reached through a link, and one that another VM uses, and with the folder also the key.
+
+`--purge` does not check that the Keychain has the VM's key. **If it keeps the folder and your Keychain has no right copy of the key, the backups in the folder cannot be read again.** Run `istota-stack create` first, which copies the key of a running VM or says that they differ. `--purge` asks for the VM's name with `--force` too.
 
 ## Import a standalone install
 

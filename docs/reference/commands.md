@@ -71,6 +71,7 @@ A phone number is weak proof of who writes, so a text can show and stop things b
 | `!drafts` | `discard` only |
 | `!relay` | All but `show` and `unblock` |
 | `!stop`, `!retry`, `!resume`, `!more` | For tasks of this chat |
+| `!steer` | For a task that a text in this chat started, and not for a scheduled job |
 | `!confirm` | For questions that were asked in this chat. Some can only be declined there, and `trust` is refused |
 | `!status` | Shows this chat's tasks only |
 | The others | As anywhere |
@@ -98,7 +99,7 @@ In a room with several people:
 
 - `!room model`, `!room effort`, `!room guests`, `!room speak`, `!room disposition`, `!room group` and `!brain` can be changed by the host only, and `!brain` only by a host who is an admin. The others can look.
 - A room without a host records what is said and answers nobody, until someone sends `!room host`.
-- `!stop`, `!steer`, `!retry` and `!confirm` are for your own tasks. A guest's commands are ignored.
+- `!stop`, `!steer`, `!retry`, `!resume` and `!confirm` are for your own tasks. An admin can also stop, retry, resume and look at (`!more`) another user's task by its id. A guest's commands are ignored.
 - While the bot is off in a room, every command but `!<bot name> on` is ignored.
 
 These are about you and not about the room, so in a shared room, a group's room and an incognito room they answer only that you should use your private chat: `!confirm`, `!status`, `!usage`, `!memory user`, `!memory facts`, the list of `!cron`, `!search`, the list of `!trust`, `!drafts`, `!flagged`, `!unflag` and `!room notes`. `!more`, `!retry` and `!resume` reach a task of another room, or one from before somebody joined, only from there. Every `!relay` command needs a private chat that Istota has verified.

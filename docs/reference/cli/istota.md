@@ -43,7 +43,7 @@ Put these before the command. `istota migrate` is the exception: `migrate` comes
 STATE: created|updated|noop
 ```
 
-`mail-account remove` and `clear-password` print `removed` or `noop`. `auth` prints `state=created`, `updated` or `unchanged`. A tool that manages the install can read whether anything changed from it.
+`secret remove`, `mail-account remove` and `mail-account clear-password` print `removed` or `noop`. `auth` prints `state=created`, `updated` or `unchanged`. A tool that manages the install can read whether anything changed from it.
 
 ## Commands
 
@@ -86,7 +86,7 @@ STATE: created|updated|noop
 ## Task execution
 
 ```bash
-istota task "PROMPT" -u USER                 # queue a task for the daemon
+istota task "PROMPT" -u USER [OPTIONS]       # queue a task for the daemon
 istota task "PROMPT" -u USER -x              # run it now, in this process
 istota task "PROMPT" -u USER --dry-run       # print the prompt it would send
 ```
@@ -113,7 +113,9 @@ istota job run USER NAME [--briefing]        # queue a scheduled job now, or a b
 
 `show` exits 1 when there is no such task.
 
-`run` takes pending tasks until none is left, or one with `--once`. `--briefings` queues the briefings that are due first. `--dry-run` calls no model, but it is not without effect: each pending task is taken and recorded as completed.
+`run` takes pending tasks until none is left, or one with `--once`. `--briefings` queues the briefings that are due first.
+
+**Do not use `run --dry-run` on an install that people use.** It calls no model, but it is not a rehearsal. For each pending task it sends the whole prompt, with what Istota remembers about the user, to the place where the answer would go, and records the task as completed. `command` and skill jobs run for real. To see a prompt without any effect, use `istota task --dry-run`.
 
 `job run` queues the job as it is defined now and leaves its schedule alone. The daemon runs it. It exits 1 while another run of the job is queued or running, within five minutes of the last run, for a job named `_module.*`, and for a `once` job that waits for approval.
 
@@ -146,7 +148,7 @@ See [Network access](../../features/scheduling.md#network-access) and [Where a t
 ## Usage and cost
 
 ```bash
-istota usage [--days N | --since DATE [--until DATE]] [--by GROUP] [FILTERS] [--json]
+istota usage [--days N | --since DATE [--until DATE]] [--by GROUP] [OPTIONS] [--json]
 ```
 
 | Option | Effect |
@@ -185,7 +187,7 @@ istota session tail  TARGET [--attempt N] [-n LINES] [--no-follow] [--interval S
 istota session stats [--days N]                            # count and size for each user
 ```
 
-The transcripts of the native brain, one file for each attempt of a task. A transcript holds the whole prompt, with what the user has in memory. No task can read these files.
+The transcripts of the native brain, one file for each attempt of a task. A transcript holds the whole prompt, with what the user has in memory. No task can read these files. A task reads the finished transcripts of its own user through `istota-skill tasks transcript`.
 
 `TARGET` is a file or a task id. With an id, the last attempt is shown unless `--attempt` names one.
 
