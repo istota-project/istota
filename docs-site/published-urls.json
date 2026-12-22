@@ -792,6 +792,14 @@
     "next-steps"
   ],
   "/how-to/": [],
+  "/how-to/connect/": [],
+  "/how-to/connect/run-the-talk-signaling-server/": [
+    "before-you-start",
+    "set-it-up",
+    "if-the-daemon-does-not-start",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/install/": [],
   "/how-to/install/check-a-new-install/": [
     "check-it",
@@ -876,6 +884,28 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/back-up-the-stack/": [
+    "copy-the-master-key",
+    "if-the-workspace-is-in-nextcloud",
+    "if-the-files-are-on-the-server",
+    "save-the-credentials-and-settings",
+    "write-down-the-rest",
+    "take-a-backup-now",
+    "if-a-snapshot-is-suspect",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/manage-a-vm-with-ansible/": [
+    "before-you-start",
+    "take-over-a-machine",
+    "change-a-setting",
+    "update-istota",
+    "install-skill-plugins",
+    "set-up-ios-push",
+    "if-you-come-from-the-old-role",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/operate/manage-the-mac-vm/": [
     "start-stop-and-look-at-it",
     "start-it-when-you-log-in",
@@ -889,12 +919,80 @@
     "related",
     "sign-in-and-out-in-the-app"
   ],
+  "/how-to/operate/manage-the-stack/": [
+    "see-what-is-running",
+    "read-the-logs",
+    "stop-start-and-restart",
+    "change-a-setting",
+    "replace-a-credential",
+    "go-through-setup-again",
+    "turn-an-optional-service-on-or-off",
+    "free-disk-space",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/move-sign-in-to-email/": [
+    "before-you-start",
+    "move-everyone-over",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/recover-a-lost-installation/": [
+    "before-you-start",
+    "on-a-mac",
+    "on-a-server-from-the-nextcloud-workspace",
+    "on-a-server-from-your-own-archive",
+    "on-a-server-by-hand",
+    "put-the-credentials-back",
+    "start-it-and-check-it",
+    "with-the-configuration-backup-alone",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/run-devboxes/": [
+    "before-you-start",
+    "give-a-user-a-devbox",
+    "let-a-build-fetch-private-code",
+    "if-the-network-range-is-taken",
+    "take-a-devbox-away",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/run-the-browser-container/": [
+    "turn-it-on",
+    "let-it-reach-an-internal-site",
+    "sign-in-to-a-site-for-a-user",
+    "clear-what-it-remembers",
+    "replace-the-api-token",
+    "if-it-stops-answering",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/set-up-ingress-and-tls/": [
+    "change-how-the-stack-is-reached",
+    "behind-a-reverse-proxy",
+    "serve-your-own-site-at-the-root",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/operate/update/": [
     "on-a-server",
     "on-a-mac-from-the-command-line",
     "in-the-mac-app",
     "go-back",
     "follow-main-instead-of-releases",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/upgrade-from-an-old-release/": [
+    "if-the-daemon-refuses-the-bundled-nextcloud",
+    "if-rooms-still-have-their-old-identities",
+    "if-the-log-warns-about-modelsroles",
+    "if-you-set-repos_dir-by-hand",
+    "if-you-used-the-old-devbox-profile",
+    "if-the-browser-had-one-shared-profile",
+    "if-your-own-scripts-name-the-old-container",
+    "compare-an-old-config",
     "check-that-it-worked",
     "related"
   ],
@@ -927,6 +1025,16 @@
     "5-build-install-try-it",
     "the-rules",
     "known-gaps"
+  ],
+  "/reference/backups/": [
+    "what-the-daemon-writes",
+    "suspect-snapshots",
+    "what-each-backup-gets-back",
+    "what-no-backup-holds",
+    "encryption",
+    "what-istota-stack-restore-does",
+    "the-two-maintenance-commands",
+    "used-by"
   ],
   "/reference/bare-metal-import/": [
     "what-moves",
@@ -1051,7 +1159,8 @@
     "answers-that-decide-more-than-one-thing",
     "what-it-writes",
     "running-it-again",
-    "used-by"
+    "used-by",
+    "a-browser-setup-from-start-to-finish"
   ],
   "/reference/skills-index/": [
     "always-included",
@@ -1072,5 +1181,21 @@
     "safety",
     "selection",
     "checking-availability"
+  ],
+  "/reference/stack/": [
+    "services",
+    "optional-services",
+    "files",
+    "storage",
+    "state-and-volumes",
+    "ingress-and-tls",
+    "upload-limits",
+    "on-a-mac",
+    "devboxes",
+    "the-daemons-container",
+    "the-browser-container",
+    "credential-files",
+    "logs",
+    "used-by"
   ]
 }

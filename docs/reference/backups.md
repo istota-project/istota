@@ -1,0 +1,138 @@
+---
+sidebar_label: Backups
+---
+
+# Backups
+
+Istota backs up its databases and, where the workspace is a mount, its settings. It does not back up the workspace's files, the credential files or the master key. A configuration backup, made by hand in the web UI, can hold the installation's credentials.
+
+## What the daemon writes
+
+The daemon writes these every 24 hours (`[scheduler] db_backup_interval`) and keeps the newest seven dated folders (`db_backup_retention`), and any older one that holds the newest good copy of a database.
+
+| Copy | In the workspace | When |
+|---|---|---|
+| The framework database | `Backups/db/snapshots/<date>/framework/istota.db.gz.age` | always |
+| A user's module databases | `Backups/db/snapshots/<date>/<user>/<module>.db.gz.age` | always |
+| Row counts, and the framework database's creation id | `Backups/db/snapshots/<date>/manifest.json` | always |
+| `config.toml` and the admins file | `Backups/config/<date>/config.toml.age`, `admins.age` | where the workspace is a mount |
+
+`istota-stack update`, `setup`, `apply` and `import-standalone` copy `.env` and `host.env` to `Backups/config/<date>/` as `stack.env` and `host.env`, also only where the workspace is a mount. They hold no credential and are not encrypted. The newest set is kept past the retention.
+
+A credential that has its own file is taken out of the `config.toml` copy. One that is written only in `config.toml` stays in it.
+
+`[scheduler] db_backup_dir` puts the snapshots elsewhere. The config copies stay in `Backups/config/`.
+
+| Storage | Where the snapshots end up |
+|---|---|
+| Full Nextcloud integration | On the Nextcloud, off the machine |
+| On a Mac | In the workspace folder on the Mac, outside the VM |
+| A local workspace, with or without Nextcloud | In `/srv/app/istota/data/workspace/Backups/`, on the same disk as the databases. They recover a corrupted database file, not a lost disk. `istota doctor` warns under `backups.off_volume` |
+
+Each snapshot is taken and checked in `.backup-staging/` beside the framework database, then copied to the destination. The state directory needs free space for the largest database while a backup runs. No backup is written to a mount that is down.
+
+## Suspect snapshots
+
+A snapshot that looks wrong against the last good one is kept aside with `.suspect` at the end of its name, and the admins get an alert. The last good one is kept.
+
+| What was found | Ends when |
+|---|---|
+| A database that held data is empty | The database holds data again |
+| The framework database is another database than the last good snapshot's, as after a lost volume, when a new one is created and written to before the next backup | The last good snapshot is restored, or the new database is accepted with `--accept-new-framework` |
+
+Until then, each backup sets that database aside again.
+
+## What each backup gets back
+
+| What you kept | What you get back |
+|---|---|
+| The configuration backup without credentials (`.toml`) | The saved settings, checked again against the new install. It is a new installation: the credentials are entered again, and no users, rooms, history or stored credentials come back |
+| The configuration backup with credentials (`.kdbx`), its password, and its key file if it has one | The saved settings, the installation credentials in the file and the private push signing key. Still a new installation |
+| The snapshots and config copies in `Backups/`, and the master key | The old installation: its databases, `config.toml`, admins, `.env` and `host.env`. The credential files are empty |
+| All of these | The old installation with its credentials |
+
+The `.kdbx` password opens that file only. It is not the master key.
+
+The master key (`ISTOTA_SECRET_KEY`, kept at `/data/.secret_key`) opens the encrypted backups, and decrypts the credentials stored in the database: users' Settings > Credentials, connected services and Google tokens. The installation credentials in a `.kdbx` cannot rebuild those.
+
+## What no backup holds
+
+| Item | After a loss |
+|---|---|
+| The master key | Kept by you. On a Mac, `create` copies it into the login Keychain (service `istota.local`, account `secret-key-<instance>`) |
+| `rclone.conf` | Written again with the Nextcloud app password |
+| Skill plugin wheels, in `/srv/app/istota/plugins/src/` | Kept by you |
+| The push signing key's public half | Written from the private key. The private key, `[push] signing_key_path` (by default `/data/config/push/signing.pem`), is only in a `.kdbx`. A new key makes every enrolled phone enroll again before it shows private previews |
+| The web session key | A new one signs everyone out |
+| The web token key (`ISTOTA_WEB_TOKEN_KEY`, `/data/.web_token_key`) | The Nextcloud tokens the web stored for users cannot be read, and each user connects again |
+| Paired WhatsApp sessions, browser profiles, devbox homes, TLS certificates | Set up again |
+
+## Encryption
+
+With a master key set, which the stack always has, the snapshots and the two config copies are encrypted with [age](https://age-encryption.org/). A copy from an older release, or from an install with no master key, has no `.age` at the end of its name.
+
+They are encrypted under a passphrase derived from the master key, not under the key itself: HKDF-SHA256 of the key, with no salt and the info string `istota-db-backup-v1`, 32 bytes written as 64 lowercase hex characters. `istota-stack restore` and `db_restore` derive it themselves. Python's standard library prints it, from the key on stdin:
+
+```bash
+python3 -c 'import hashlib, hmac, sys; key = sys.stdin.read().strip().encode(); prk = hmac.new(bytes(32), key, hashlib.sha256).digest(); print(hmac.new(prk, b"istota-db-backup-v1\x01", hashlib.sha256).hexdigest())' < key-file
+```
+
+On a server the key is in `/srv/app/istota/data/.secret_key`. On a Mac, take it from the Keychain in place of `< key-file`, by putting `security find-generic-password -s istota.local -a secret-key-istota -w |` in front of the command.
+
+`age` 1.0 or later (`apt install age`, `brew install age`) asks for the passphrase on the terminal:
+
+```bash
+age -d -o config.toml Backups/config/2026-11-05/config.toml.age
+age -d -o admins Backups/config/2026-11-05/admins.age
+age -d -o istota.db.gz Backups/db/snapshots/2026-11-05/framework/istota.db.gz.age
+gunzip istota.db.gz
+```
+
+Each file takes a few seconds. A file that does not open was encrypted under a different master key, or is damaged. The passphrase opens every backup the key encrypted, so it is as private as the key. An opened `config.toml` can hold a credential.
+
+## What `istota-stack restore` does
+
+It reads the workspace at `/mnt/shared` and the master key on stdin, so it works only where the workspace is a mount. It writes the master key, `config.toml`, the admins file, the databases, `.env` (keeping the machine's own release tag) and `host.env`, and makes a new web session key. The users come from the restored database. It then builds what the restored config needs and the images lack, and runs `provision.sh` when `host.env` changed. It leaves the stack stopped, but `provision.sh` enables it to start at the next boot.
+
+| Option | Effect |
+|---|---|
+| `--date YYYY-MM-DD` | That day's copies. Without it, the newest config copy, and the newest snapshot of each database that opens |
+| `--force` | Restores a framework snapshot that holds no data |
+| `--hold` | Holds the containers off the network first ([What `hold` blocks](cli.md#what-hold-blocks)) |
+
+It refuses, with nothing restored and exit 1, when:
+
+- any container of the stack is running, or no release has been installed
+- the workspace holds no config copy, or no framework snapshot
+- a config copy or snapshot does not open with the key
+- `/data/.secret_key`, `config.toml` or the admins file is there and differs from what it would write
+- the database already holds tasks
+- the snapshot was written by a newer release than the installed one
+- the snapshot holds no data, without `--force`
+- the workspace is a host folder with no `.istota-workspace`
+
+Exit 2 means a partial restore: the config is in place, and the output names each database that failed. On a Mac, [`restore`](cli.md#restore) makes the VM first and passes the key from the Keychain.
+
+## The two maintenance commands
+
+`python -m istota.maintenance.db_backup` takes a backup now. It ends with a line such as `done: 9 snapshotted, 0 suspect, 0 error, 0 vanished`, and exits 1 on an error or when nothing was done. `--accept-new-framework` first accepts the running framework database as the one to keep.
+
+`python -m istota.maintenance.db_restore` puts snapshots back over the databases. It needs the whole stack stopped, `web` included, and free space for a second copy of each database.
+
+| Option | Effect |
+|---|---|
+| `--list` | Prints the dates there are snapshots for |
+| `--framework` | The framework database |
+| `--user USER --module MODULE` | One module database |
+| `--all` | The framework database, and the module databases of every user the configuration names when it starts: those in `config.toml` and in the framework database that is there now |
+| `--date YYYY-MM-DD` | That day's snapshot. Without it, the newest that opens |
+| `--dry-run` | Says what it would restore |
+| `--force` | Restores a snapshot that holds no data, refused otherwise as `refused_empty` |
+
+It exits 1 when a database was refused or failed. `--all` over a new, empty state directory therefore brings back the users only `config.toml` names; a second run has the restored database's users.
+
+## Used by
+
+- [How to back up the stack](../how-to/operate/back-up-the-stack.md)
+- [How to recover a lost installation](../how-to/operate/recover-a-lost-installation.md)
+- [How to back up and restore a Mac install](../how-to/operate/back-up-and-restore-a-mac-install.md)

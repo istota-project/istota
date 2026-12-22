@@ -54,7 +54,7 @@ A plugin added, upgraded or removed takes effect when the daemon and web process
 
 ## With the Ansible role
 
-The optional [management role](../deployment/ansible.md) takes a list of wheel paths on the controller in `istota_skill_plugins`. Each is copied to `/srv/app/istota/plugins/src/` (root's, 0644), a wheel there that the list does not name is removed, and `istota-stack plugins sync --no-restart` installs them. A change restarts the stack once, together with any other input that changed. This runs after the update and before the users' settings, so a plan can provision a plugin's secret in the same play.
+The optional [management role](../how-to/operate/manage-a-vm-with-ansible.md) takes a list of wheel paths on the controller in `istota_skill_plugins`. Each is copied to `/srv/app/istota/plugins/src/` (root's, 0644), a wheel there that the list does not name is removed, and `istota-stack plugins sync --no-restart` installs them. A change restarts the stack once, together with any other input that changed. This runs after the update and before the users' settings, so a plan can provision a plugin's secret in the same play.
 
 Under `--check` nothing is copied, removed or synced. One task lists by file name the wheels a real run would copy and remove, so a wheel rebuilt under a file name the VM already has is not reported. Because nothing is synced, a plan naming the secret of a plugin the VM has not synced yet is refused with `secret_service_not_provisionable`, so the first `--check` of a play that adds a plugin and its secret together fails at that step. A real run, or a `--check` once the plugin is synced, does not.
 

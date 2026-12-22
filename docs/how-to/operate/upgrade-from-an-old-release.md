@@ -1,0 +1,101 @@
+---
+sidebar_label: Upgrade from an old release
+---
+
+# How to upgrade from an old release
+
+This guide shows you how to finish an update that an ordinary `istota-stack update` cannot finish on its own. Each section says how to tell whether it applies. Most installs need none of them.
+
+Update first, as in [how to update Istota](update.md). `config.toml` is yours, and no release rewrites it, so a renamed setting stays under its old name until you change it.
+
+## If the daemon refuses the bundled Nextcloud
+
+Applies if the daemon's log says that `config.toml` still names `http://nextcloud`. The stack no longer runs a Nextcloud of its own. [How to move the bundled Nextcloud](../install/move-the-bundled-nextcloud.md) has both ways forward.
+
+## If rooms still have their old identities
+
+Applies if you come from a release that named web, Talk and phone rooms in separate ways, and have never run this step. The new release works either way, so you can choose the time.
+
+The step needs the services that write rooms to be stopped. Leave the rest running. With the workspace in Nextcloud, Nextcloud and the mount have to be up, since the rooms' folders move too.
+
+1. Wait until no task is running, then stop the writers:
+
+   ```bash
+   sudo istota-stack compose stop daemon web whatsapp-baileys
+   ```
+
+   Naming the WhatsApp service does no harm if you do not use it. If you do, stopping it leaves new messages with WhatsApp. Left running, it would hold them for four minutes only.
+
+2. Move the rooms:
+
+   ```bash
+   sudo istota-stack compose run --rm --no-deps --entrypoint istota-drop daemon \
+       istota init --relocate-rooms --scheduler-stopped
+   ```
+
+3. Read the result before you go on.
+
+   | Exit | Meaning | What to do |
+   |---|---|---|
+   | 0 | Done | Go on |
+   | 1 | Refused, and nothing was changed | `refusal: live_tasks` means that a task was still running: wait and run it again. For any other reason, fix what the line names |
+   | 2 | Partly done | The lines name the rooms or users that failed, and each admin gets a notice. Go on to step 4, fix them, and repeat this at another time |
+
+4. Start the services again:
+
+   ```bash
+   sudo istota-stack up
+   ```
+
+It is safe to run again while the services are stopped. Leave out `--scheduler-stopped` if anything else is running tasks. History, bindings and old links keep working.
+
+## If the log warns about `[models.roles]`
+
+That section has been renamed, and its old name is ignored. Write the values under the new name in `config.toml`:
+
+```toml
+[models.aliases]
+fast = "..."
+general = "..."
+smart = "..."
+```
+
+If all three were the same as `[brain.native] model`, delete the old section instead. An alias that is not set uses that model.
+
+## If you set `repos_dir` by hand
+
+Applies only if you set `[developer] repos_dir` yourself, on a release that kept every user's repositories in one folder. Move them to a folder per user before the bot uses them:
+
+```bash
+sudo istota-stack exec python -m istota.maintenance.repos_relocate --dry-run
+sudo istota-stack exec python -m istota.maintenance.repos_relocate
+```
+
+It refuses when it cannot tell whose a repository is, and does nothing when there is nothing to move.
+
+## If you used the old devbox profile
+
+Older releases had one devbox for everyone. It is not one of the [per-user devboxes](run-devboxes.md) and does not become one. Copy out what you want to keep, or save it with `docker commit`. Then remove the container, its `docker_devbox_home` volume and its `docker_devbox-net` network with `docker`.
+
+## If the browser had one shared profile
+
+The first start of the new browser container sets the old shared profile aside, under `legacy-profile/` on the browser's volume, and nobody inherits its logins. Each user [signs in again](run-the-browser-container.md#sign-in-to-a-site-for-a-user). If a parked profile is there already, neither copy is overwritten, and the browser's log says so. When you are sure that you do not need the old one, `sudo istota-stack reclaim --apply legacy-browser-profile` deletes it.
+
+A program of your own that calls the browser's API needs the token and an `X-Istota-User` header now. `/health` answers with `per_user_profiles: true` on the new version.
+
+## If your own scripts name the old container
+
+The scheduler's container was `istota-istota-1` and is now `istota-daemon-1`, and its image is `istota:<tag>`. The update removes the old container, and the data stays where it is. Change scripts that name the old one.
+
+## Compare an old config
+
+If your `config.toml` was written by a release that made it from environment variables, two things may differ from a new install. `[security.network] enabled` may be `false`, which gives tasks the whole network. Set it to `true`, or delete the line. For the rest, `docker/istota/config-diff.py` in the checkout compares two config files by key.
+
+## Check that it worked
+
+`sudo istota doctor` ends with no `FAIL` line, and `sudo istota-stack compose logs --tail 200 daemon` has no warning about a retired setting.
+
+## Related
+
+- [How to update Istota](update.md)
+- [How to manage the stack](manage-the-stack.md)

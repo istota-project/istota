@@ -5,7 +5,7 @@
   },
   {
     "from": "/deployment/docker",
-    "to": "/deployment/running-the-stack"
+    "to": "/how-to/operate/manage-the-stack"
   },
   {
     "from": "/getting-started/quickstart-server",
@@ -17,7 +17,7 @@
       "day-to-day": "/reference/cli#istota-stack-on-the-vm",
       "updating": "/how-to/operate/update",
       "on-a-mac": "/how-to/install/install-on-a-mac-from-the-command-line",
-      "managing-the-machine-from-ansible": "/deployment/ansible",
+      "managing-the-machine-from-ansible": "/how-to/operate/manage-a-vm-with-ansible",
       "coming-from-a-bare-metal-install": "/how-to/install/move-from-bare-metal",
       "next-steps": "/how-to/install/check-a-new-install"
     }
@@ -74,6 +74,51 @@
       "user-workspace": "/reference/files/workspace#layout",
       "what-to-try-next": "/how-to/install/check-a-new-install#next"
     }
+  },
+  {
+    "from": "/deployment/running-the-stack",
+    "to": "/how-to/operate/manage-the-stack",
+    "anchors": {
+      "stack-overview": "/reference/stack#services",
+      "first-run-setup": "/reference/setup-questions#a-browser-setup-from-start-to-finish",
+      "configuration": "/reference/stack#files",
+      "changing-settings": "/how-to/operate/manage-the-stack#change-a-setting",
+      "upgrading-an-existing-deployment": "/how-to/operate/update",
+      "optional-profiles": "/reference/stack#optional-services",
+      "skill-plugins": "/plugins/installing",
+      "storage": "/reference/stack#storage",
+      "ingress-and-tls": "/how-to/operate/set-up-ingress-and-tls",
+      "state-and-volumes": "/reference/stack#state-and-volumes",
+      "local-vm": "/reference/stack#on-a-mac",
+      "recovering-a-lost-installation": "/how-to/operate/recover-a-lost-installation",
+      "container-logs": "/how-to/operate/manage-the-stack#read-the-logs",
+      "browser-profiles": "/how-to/operate/run-the-browser-container",
+      "security": "/reference/stack#the-daemons-container",
+      "credentials": "/reference/stack#credential-files",
+      "upload-limits": "/reference/stack#upload-limits",
+      "signing-in-without-nextcloud": "/how-to/operate/move-sign-in-to-email",
+      "running-setup-again": "/reference/setup-questions#running-it-again",
+      "devboxes": "/how-to/operate/run-devboxes",
+      "before-you-let-it-out": "/how-to/operate/recover-a-lost-installation#start-it-and-check-it",
+      "opening-an-encrypted-backup-by-hand": "/reference/backups#encryption",
+      "backing-up-a-local-install": "/how-to/operate/back-up-the-stack#if-the-files-are-on-the-server",
+      "what-to-keep-outside-the-installation": "/how-to/operate/back-up-the-stack",
+      "with-the-databases-and-the-master-key": "/how-to/operate/recover-a-lost-installation",
+      "running-tasks-sandboxed": "/reference/stack#the-daemons-container",
+      "a-static-site-at-the-root": "/how-to/operate/set-up-ingress-and-tls#serve-your-own-site-at-the-root",
+      "websockets-through-a-reverse-proxy": "/how-to/operate/set-up-ingress-and-tls#behind-a-reverse-proxy",
+      "room-identities-offline-maintenance-required": "/how-to/operate/upgrade-from-an-old-release#if-rooms-still-have-their-old-identities",
+      "an-install-that-ran-the-bundled-nextcloud": "/how-to/install/move-the-bundled-nextcloud",
+      "talk-over-the-signaling-server": "/how-to/connect/run-the-talk-signaling-server",
+      "what-each-backup-gets-back": "/reference/backups#what-each-backup-gets-back",
+      "with-the-configuration-backup-alone": "/how-to/operate/recover-a-lost-installation#with-the-configuration-backup-alone",
+      "acting-on-the-browser-containers-unhealthy-verdict": "/reference/stack#the-health-verdict-and-the-watchdog",
+      "encrypting-the-hop-from-a-reverse-proxy": "/how-to/operate/set-up-ingress-and-tls#behind-a-reverse-proxy"
+    }
+  },
+  {
+    "from": "/deployment/ansible",
+    "to": "/how-to/operate/manage-a-vm-with-ansible"
   },
   {
     "from": "/deployment/migrating-from-bare-metal",

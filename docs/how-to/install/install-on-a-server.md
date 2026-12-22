@@ -71,7 +71,7 @@ awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
 
 **A cloud machine from user data.** Give `host/cloud-init.yaml` from the repository to the provider as user data. It installs the newest release as it is; set `TAG` in it for a specific release, or the repository and key for a fork. The setup address, code and fingerprint are printed on the machine's console. The file is about 25 KB. If the provider caps user data at 16 KB, as EC2 does, give it the output of `gzip -9 cloud-init.yaml`, about 8 KB.
 
-**Many machines in an Ansible inventory.** Install as above, then add the optional [management role](../../deployment/ansible.md).
+**Many machines in an Ansible inventory.** Install as above, then add the optional [management role](../operate/manage-a-vm-with-ansible.md).
 
 **A machine that takes over from an older bare-metal install.** Do not use the installer, which starts the stack too early for that. Follow [how to move a bare-metal install](move-from-bare-metal.md).
 
@@ -82,10 +82,10 @@ awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
 
 If either fails, follow [how to check a new install](check-a-new-install.md).
 
-Before you rely on the install, back up `/srv/app/istota/data`. It holds the databases, the master key and, with local storage, everyone's files. Losing the master key makes the stored credentials unreadable. See [State and volumes](../../deployment/running-the-stack.md#state-and-volumes) and [What to keep outside the installation](../../deployment/running-the-stack.md#what-to-keep-outside-the-installation).
+Before you rely on the install, back up `/srv/app/istota/data`. It holds the databases, the master key and, with local storage, everyone's files. Losing the master key makes the stored credentials unreadable. See [how to back up the stack](../operate/back-up-the-stack.md).
 
 ## Related
 
 - [How to update Istota](../operate/update.md)
-- [Running the stack](../../deployment/running-the-stack.md)
+- [How to manage the stack](../operate/manage-the-stack.md)
 - [About where Istota runs](../../explanation/deployment.md)

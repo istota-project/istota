@@ -48,7 +48,7 @@ The [web config editor](../configuration/web-editor.md) applies the settings and
 
 The admin card reports **Disabled**, **Setup incomplete** or **Configured**, with the client ID, whether the secret is set, the callback URL and each service's maximum access level. It lists additional scopes separately because they have no per-user service picker control. “No services are allowed” appears only when all service rows say No access and there are no additional scopes. Configured means the required settings are present; it does not verify credentials, enabled APIs or Google consent settings and makes no Google request.
 
-If the card reports a missing site hostname, set it through the [deployment setup procedure](../deployment/running-the-stack.md), then restart the services. The hostname is read-only in Configuration. Use the card's callback URL when registering the redirect URI in Google Cloud.
+If the card reports a missing site hostname, set `[site] hostname` in `config.toml` ([changing a setting](../how-to/operate/manage-the-stack.md#change-a-setting)), then restart the services. The hostname is read-only in Configuration. Use the card's callback URL when registering the redirect URI in Google Cloud.
 
 For file-based configuration, set these values in `config.toml`:
 

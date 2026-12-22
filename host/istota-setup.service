@@ -1,6 +1,6 @@
 [Unit]
 Description=Istota first-run setup in a browser (istota-stack setup --web)
-Documentation=file:///srv/app/istota/src/docs/deployment/
+Documentation=file:///srv/app/istota/src/docs/reference/setup-questions.md
 # Installed by provision.sh and never enabled: an unattended bootstrap starts
 # it once (cloud-init.yaml), and `istota-stack setup-code` prints its address
 # and code. With a config in place there is nothing to set up.

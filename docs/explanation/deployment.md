@@ -10,7 +10,7 @@ Istota runs in one way only: as a set of containers on a Debian 13 machine that 
 
 The bot runs programs that a model chose to run. Each task therefore gets a sandbox, built with bubblewrap, that shows it one user's files and nothing of the databases, the credentials or other people's folders.
 
-To build that sandbox inside a container, the container needs more permission from the machine than containers normally get. That is a fair trade on a machine that holds only Istota: someone who broke out would find nothing beyond what the install already had. On a machine with other services, the same permission would put those services at risk. [Running tasks sandboxed](../deployment/running-the-stack.md#running-tasks-sandboxed) has the details.
+To build that sandbox inside a container, the container needs more permission from the machine than containers normally get. That is a fair trade on a machine that holds only Istota: someone who broke out would find nothing beyond what the install already had. On a machine with other services, the same permission would put those services at risk. [The daemon's container](../reference/stack.md#the-daemons-container) has the details.
 
 This is also why there is no install for a workstation, or for Docker Desktop. Earlier releases had one, a single process with no sandbox, and it was removed. With one shape everywhere, the sandbox, the updates and the backups work the same on a Mac as on a server.
 

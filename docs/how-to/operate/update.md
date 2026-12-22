@@ -26,7 +26,7 @@ An update keeps the config, the credentials, the databases and everyone's files.
 
 If the update stops during the build, the running stack stays as it was. If the message says a tag's signature does not match, do not work around it with `--unsigned`: the release is not signed by the key this machine trusts. See [Release signing](../../deployment/security.md#release-signing).
 
-If you come from an old release, read [Upgrading an existing deployment](../../deployment/running-the-stack.md#upgrading-an-existing-deployment) first for the changes that need a step of yours.
+If you come from an old release, read [how to upgrade from an old release](upgrade-from-an-old-release.md) first for the changes that need a step of yours.
 
 ## On a Mac from the command line
 
@@ -64,7 +64,7 @@ It goes back one release, and refuses when the older release cannot read the dat
   istota-stack restore --date 2026-10-01 --tag vX.Y.Z
   ```
 
-- **On a server**, follow [With the databases and the master key](../../deployment/running-the-stack.md#with-the-databases-and-the-master-key) on a new machine. Give `istota-stack update` the old release's tag, and `istota-stack restore` the `--date` of a backup from before the update.
+- **On a server**, follow [how to recover a lost installation](recover-a-lost-installation.md) on a new machine. Install the old release there, and give the restore the `--date` of a backup from before the update.
 - **In the Mac app**, this is not possible: it restores only onto the release it carries.
 
 ## Follow `main` instead of releases

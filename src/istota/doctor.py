@@ -1801,8 +1801,9 @@ def check_egress_hold(config: "Config", probe: bool) -> CheckResult:
         "reach nothing outside their own networks, so name resolution and every "
         "outside connection fail",
         remedy=(
-            "Finish the checks after a restore (docs/deployment/running-the-stack.md, "
-            "\"Before you let it out\"), then run `istota-stack hold off` on the VM."
+            "Finish the checks after a restore "
+            "(docs/how-to/operate/recover-a-lost-installation.md, \"Start it "
+            "and check it\"), then run `istota-stack hold off` on the VM."
         ),
         scope=DEPLOYMENT,
     )
