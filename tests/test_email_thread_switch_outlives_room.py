@@ -74,7 +74,7 @@ def _on(cfg, sender, message_id, stamp=None):
 
 
 def _command(cfg, args, *, user="carol", surface="web"):
-    """`!room threads …` in the user's private web room."""
+    """`!room deleted …` in the user's private web room."""
     with db.get_db(cfg.db_path) as conn:
         rooms = db.list_web_chat_rooms(conn, user)
         token = rooms[0].token if rooms else db.create_web_chat_room(conn, user, "General").token
@@ -239,9 +239,9 @@ def test_a_thread_that_was_on_starts_again_as_before(config):  # noqa: F811
 
 
 def test_the_host_and_everyone_who_switched_it_off_bring_it_back(off):
-    listed = _command(off, "threads")
-    assert "1. Dinner, switched off" in listed and ALICE_ADDR in listed
-    answer = _command(off, "threads on 1")
+    listed = _command(off, "deleted")
+    assert "1. Email thread: Dinner, switched off" in listed and ALICE_ADDR in listed
+    answer = _command(off, "deleted on 1")
     assert "Noted" in answer and ALICE_ADDR in answer and "!zorg on" in answer
     assert _is_off(off)
     assert _on(off, ALICE_ADDR, "<on2@ext.example>", EXT_PASS) == []
@@ -249,7 +249,7 @@ def test_the_host_and_everyone_who_switched_it_off_bring_it_back(off):
         for table in KEPT:
             assert conn.execute(f"SELECT COUNT(*) FROM {table} WHERE room_token NOT IN "
                                 "(SELECT token FROM rooms)").fetchone()[0] == 0
-    assert "No email thread" in _command(off, "threads")
+    assert "No room" in _command(off, "deleted")
     assert len(_host_mail(off, "<n1@test.com>")) == 1
     assert _thread_room(off) is not None and not _is_off(off)
 
@@ -257,8 +257,8 @@ def test_the_host_and_everyone_who_switched_it_off_bring_it_back(off):
 def test_a_host_who_switched_it_off_themselves_needs_nobody(config, mailbox, capsys):  # noqa: F811
     _off_by(config, HOST_ADDR, "<off@test.com>")
     _delete(config)
-    assert " by you" in _command(config, "threads")
-    assert "back on" in _command(config, "threads on 1")
+    assert " by you" in _command(config, "deleted")
+    assert "back on" in _command(config, "deleted on 1")
     assert _run(capsys, "read", "2")[1]["status"] == "ok"
     assert len(_host_mail(config, "<n1@test.com>")) == 1
 
@@ -290,23 +290,23 @@ def test_no_mail_stands_for_the_hosts_switch(config, who, stamp):  # noqa: F811
 
 
 def test_the_command_is_the_hosts_and_private(off):
-    assert "No email thread" in _command(off, "threads", user="dora")
-    assert "No email thread" in _command(off, "threads on 1", user="dora")
+    assert "No room" in _command(off, "deleted", user="dora")
+    assert "No room" in _command(off, "deleted on 1", user="dora")
     with db.get_db(off.db_path) as conn:
         room = db.create_web_chat_room(conn, "carol", "Plans")
         db.add_web_room_member(conn, room.token, "dora")
         answer = asyncio.run(cmd_room(CommandContext(
             config=off, conn=conn, user_id="carol", conversation_token=room.token,
-            args="threads on 1", surface="web")))
+            args="deleted on 1", surface="web")))
     assert "private chat" in answer and "Dinner" not in answer
-    assert "Dinner" not in _command(off, "threads on 1", surface="sms")
+    assert "Dinner" not in _command(off, "deleted on 1", surface="sms")
     with db.get_db(off.db_path) as conn:
         assert conn.execute("SELECT veto_on_by FROM room_policy WHERE vetoed_at IS NOT NULL"
                             ).fetchone()[0] is None
 
 
-@pytest.mark.parametrize("args", ["threads on", "threads on 0", "threads on 2",
-                                  "threads on ²", "threads off 1"])
+@pytest.mark.parametrize("args", ["deleted on", "deleted on 0", "deleted on 2",
+                                  "deleted on ²", "deleted off 1"])
 def test_a_command_naming_no_thread_changes_nothing(config, args):  # noqa: F811
     _off_by(config, HOST_ADDR, "<off@test.com>")
     _delete(config)
@@ -316,7 +316,7 @@ def test_a_command_naming_no_thread_changes_nothing(config, args):  # noqa: F811
 
 def test_another_correspondent_can_still_object(off):
     _off_by(off, BOB_ADDR, "<off2@ext.example>")
-    _command(off, "threads on 1")
+    _command(off, "deleted on 1")
     _on(off, ALICE_ADDR, "<on2@ext.example>", EXT_PASS)
     assert _is_off(off)
     _on(off, BOB_ADDR, "<on3@ext.example>", EXT_PASS)
@@ -332,7 +332,7 @@ def test_somebody_the_bot_wrote_to_can_object_too(config):  # noqa: F811
     _off_by(config, ALICE_ADDR)
     _delete(config)
     _off_by(config, "eve@ext.example", "<off3@ext.example>")
-    assert "eve@ext.example" in _command(config, "threads")
+    assert "eve@ext.example" in _command(config, "deleted")
 
 
 # -- forged references -------------------------------------------------------

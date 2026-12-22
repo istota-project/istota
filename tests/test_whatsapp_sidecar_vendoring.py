@@ -180,6 +180,7 @@ class TestTheSidecarSpeaksTheSameProtocol:
             ("MSG_SHUTDOWN", "MSG_SHUTDOWN"),
             ("MSG_GROUP_ROSTER", "MSG_GROUP_ROSTER"),
             ("MSG_LEAVE_GROUP", "MSG_LEAVE_GROUP"),
+            ("MSG_FETCH_ROSTER", "MSG_FETCH_ROSTER"),
             ("MSG_REACT", "MSG_REACT"),
             ("MSG_FETCH_MEDIA", "MSG_FETCH_MEDIA"),
             ("MSG_MEDIA_RESULT", "MSG_MEDIA_RESULT"),
@@ -3908,6 +3909,8 @@ class TestTheGroupFunctions:
         assert "sock.ev.on('group-participants.update'" in source
         assert "this.sock.groupLeave(jid)" in source
         assert "if (type === MSG_LEAVE_GROUP)" in source
+        handler = source.split("if (type === MSG_FETCH_ROSTER)")[1].split("return;")[0]
+        assert "session.sendGroupRoster(payload && payload.group_jid)" in handler
 
 
 class TestTheSidecarsOutboundMedia:
@@ -4242,6 +4245,22 @@ class TestAFrameIsHeldWhileTheLinkIsDown:
         )
 
         assert out["known"] is False
+
+    def test_a_known_groups_roster_is_read_and_sent_again_when_asked(self):
+        """What `fetch_roster` calls (#1403)."""
+        out = self._run(
+            self.PREAMBLE
+            + "const link = new m.Link('unused'); const s = new m.Session(link);"
+            "s.groupRosters.set('1203@g.us', new Map());"
+            "s.sock = {user: {id: '15551230000@s.whatsapp.net'}, groupMetadata: async () => ({"
+            "subject: 'x', participants: [{id: '15551234567@s.whatsapp.net'}]})};"
+            "const ask = (jid) => s.chainInbound(() => s.sendGroupRoster(jid));"
+            "Promise.resolve(ask(undefined)).then(() => ask('1203@g.us')).then(() =>"
+            " s.chainInbound(() => process.stdout.write(JSON.stringify("
+            "link.held.map((h) => [h.type, h.fields.group_jid])))));"
+        )
+
+        assert out == [[proto.MSG_GROUP_ROSTER, "1203@g.us"]]
 
     def test_an_empty_roster_is_not_sent(self):
         """A group's roster names at least the bot, so an empty one was not

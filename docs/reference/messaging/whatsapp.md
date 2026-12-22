@@ -93,7 +93,7 @@ A yes or no that arrives more than ten minutes after it was sent is not used, an
 
 ## Groups
 
-Baileys only. A group in which at least one user of the install is a member becomes a [shared room](../shared-rooms.md): who is host and who is a guest, when the bot answers, what it can reach and what happens when the host leaves are described there. **Every message in the group is recorded**, whoever wrote it, until the bot is [switched off](../shared-rooms.md#while-the-bot-is-off) or removed. A group with no user in it is ignored.
+Baileys only. A group in which at least one user of the install is a member becomes a [shared room](../shared-rooms.md): who is host and who is a guest, when the bot answers, what it can reach and what happens when the host leaves are described there. **Every message in the group is recorded**, whoever wrote it, until the bot is [switched off](../shared-rooms.md#while-the-bot-is-off) or removed. A group with no user in it is ignored. If its room is deleted in web chat, the next message from a user makes a new one, unless the bot was [switched off](../shared-rooms.md#while-the-bot-is-off): then it stays off.
 
 What is particular to WhatsApp:
 

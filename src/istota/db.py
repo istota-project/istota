@@ -5145,36 +5145,46 @@ def delete_web_chat_room(
     are not touched here — the caller removes the former best-effort; the latter
     is a documented residual.
 
-    An email thread the bot is switched off in keeps its switch
-    (`_keep_thread_switch`, #1381).
+    An email thread or WhatsApp group the bot is switched off in keeps its
+    switch (`_keep_switch`, #1381, #1403).
     """
     room = get_web_chat_room(conn, room_id)
     if room is None or room.user_id != user_id:
         return False
-    kept = _keep_thread_switch(conn, room.token)
+    kept = _keep_switch(conn, room.token)
     _delete_room_rows(conn, room.token, keep_switch=kept)
     return True
 
 
-def _keep_thread_switch(conn: sqlite3.Connection, token: str) -> bool:
-    """Whether the room being deleted is an email thread the bot is switched
-    off in, reducing what outlives it to the switch.
+def _keep_switch(conn: sqlite3.Connection, token: str) -> str | None:
+    """Reduce a room being deleted to its switch when the bot is off in an email
+    thread or a WhatsApp group; that surface, or None when nothing outlives it.
 
-    No `rooms` row stays, only: the email binding (the thread's root
-    Message-ID), the policy (whose thread it is, when it was switched off),
-    `room_vetoes` (who has to agree before it comes back; a guest is spelled by
-    address there, so the host can be told whom to ask) and the thread's people,
-    their addresses replaced by `thread_person_digest`. Read by
-    `transport.email.threads.find_thread_room`, lifted by
-    `rooms.veto.apply`, archived with its user by `removal_archive`.
+    No `rooms` row stays, only: the binding (the thread's root Message-ID, the
+    group's JID), the policy (whose room it was, when it was switched off),
+    `room_vetoes` (who has to agree before it comes back) and people as
+    `switch_person_digest`: everyone on a thread, since a mail's sender is
+    looked up among them, and of a group the present vetoers, since leaving it
+    agrees for them. A guest's veto is spelled by address on a thread, so the
+    host can be told whom to ask, and by digest in a group, where they are
+    asked in the group itself. Read by `transport.email.threads` and
+    `transport.whatsapp.groups`, lifted by `rooms.veto.apply`, archived with
+    its user by `removal_archive`.
+
+    No other surface needs it: web hides a Talk room rather than deleting it, a
+    private chat's next message is from its one user, and a web room has no
+    conversation outside istota that would bring it back.
     """
     token = _canonical_room_token(conn, token, cross_surface=False)
-    if conn.execute(
-        "SELECT 1 FROM room_policy p JOIN room_bindings b "
-        "ON b.room_token = p.room_token AND b.surface = 'email' "
+    row = conn.execute(
+        "SELECT b.surface FROM room_policy p JOIN room_bindings b "
+        "ON b.room_token = p.room_token AND (b.surface = 'email' "
+        "OR (b.surface = 'whatsapp' AND b.surface_ref LIKE '%@g.us')) "
         "WHERE p.room_token = ? AND p.vetoed_at IS NOT NULL", (token,),
-    ).fetchone() is None:
-        return False
+    ).fetchone()
+    if row is None:
+        return None
+    surface = row[0]
     conn.execute(
         "UPDATE room_policy SET vetoed_by = NULL, speech_mode = NULL, "
         "disposition = NULL, host_user_id = COALESCE(host_user_id, "
@@ -5188,40 +5198,75 @@ def _keep_thread_switch(conn: sqlite3.Connection, token: str) -> bool:
         "UPDATE room_bindings SET external_name = NULL WHERE room_token = ?", (token,),
     )
     people = {
-        row[0] for row in conn.execute(
-            "SELECT surface_ref FROM room_participants "
-            "WHERE room_token = ? AND surface = 'email' AND left_at IS NULL", (token,),
+        (row["surface_ref"], row["user_id"]) for row in conn.execute(
+            "SELECT surface_ref, user_id FROM room_participants "
+            "WHERE room_token = ? AND surface = ? AND left_at IS NULL", (token, surface),
         )
     }
+    if surface == "email":
+        people = {(ref, None) for ref, _ in people}
+    else:
+        vetoers = {row[0] for row in conn.execute(
+            "SELECT person FROM room_vetoes WHERE room_token = ?", (token,))}
+        taken = {ref for ref, _ in people}
+        people = {
+            (ref, user_id) for ref, user_id in people
+            if (f"u:{user_id}" if user_id else f"{surface}:{ref}") in vetoers
+        }
+        # A user a roster did not name is still a member of the room, so still
+        # holds it (`audience_persons`); the kept rows have no members table.
+        for user_id in (set(list_room_members(conn, token))
+                        - {user_id for _, user_id in people}):
+            if f"u:{user_id}" in vetoers:
+                last = conn.execute(
+                    "SELECT surface_ref FROM room_participants WHERE room_token = ? "
+                    "AND surface = ? AND user_id = ? ORDER BY id DESC LIMIT 1",
+                    (token, surface, user_id),
+                ).fetchone()
+                ref = last[0] if last else None
+                # Their number may be somebody else's by now.
+                if ref is None or ref in taken:
+                    ref = f"u:{user_id}"
+                taken.add(ref)
+                people.add((ref, user_id))
+        for person in vetoers:
+            if person.startswith(f"{surface}:"):
+                digest = switch_person_digest(token, person.partition(":")[2])
+                conn.execute(
+                    "UPDATE room_vetoes SET person = ? WHERE room_token = ? AND person = ?",
+                    (f"{surface}:{digest}", token, person),
+                )
     conn.execute("DELETE FROM room_participants WHERE room_token = ?", (token,))
     conn.executemany(
-        "INSERT INTO room_participants (room_token, surface, surface_ref, kind) "
-        "VALUES (?, 'email', ?, 'guest')",
-        [(token, thread_person_digest(token, address)) for address in sorted(people)],
+        "INSERT INTO room_participants (room_token, surface, surface_ref, user_id, kind) "
+        "VALUES (?, ?, ?, ?, 'guest')",
+        [(token, surface, switch_person_digest(token, ref), user_id)
+         for ref, user_id in sorted(people, key=str)],
     )
-    return True
+    return surface
 
 
-def thread_person_digest(token: str, address: str) -> str:
-    """How `_keep_thread_switch` records one of the thread's people: enough to
-    recognise them when they write, without their address."""
-    return hashlib.sha256(f"{token}\0{address}".encode()).hexdigest()
+def switch_person_digest(token: str, ref: str) -> str:
+    """How `_keep_switch` records a person: enough to recognise them when they
+    write, without their address or number. ``""`` stays ``""``."""
+    return hashlib.sha256(f"{token}\0{ref}".encode()).hexdigest() if ref else ""
 
 
-def drop_thread_switch(conn: sqlite3.Connection, token: str) -> None:
-    """Forget the switch of a deleted email thread room (`_keep_thread_switch`)."""
+def drop_kept_switch(conn: sqlite3.Connection, token: str) -> None:
+    """Forget what `_keep_switch` left of a deleted room."""
     for table in ("room_vetoes", "room_policy", "room_bindings", "room_participants"):
         conn.execute(f"DELETE FROM {table} WHERE room_token = ?", (token,))
 
 
 def _delete_room_rows(
-    conn: sqlite3.Connection, token: str, *, keep_switch: bool = False,
+    conn: sqlite3.Connection, token: str, *, keep_switch: str | None = None,
 ) -> None:
     """Every row keyed on a room's token, the room itself included.
 
     The body of `delete_web_chat_room`, shared with the side-room removal in
     `_migrate_private_replies`. Commits nothing: the caller's transaction
-    holds it. ``keep_switch`` leaves the rows `_keep_thread_switch` names.
+    holds it. ``keep_switch`` is the surface `_keep_switch` kept the switch of,
+    whose rows stay.
     """
     refs = _room_ref_tokens(conn, token, include_surface_refs=False)
     ref_marks = ", ".join("?" for _ in refs)
@@ -5262,7 +5307,7 @@ def _delete_room_rows(
     if keep_switch:
         conn.execute(
             f"DELETE FROM room_bindings WHERE room_token IN ({ref_marks}) "
-            "AND surface != 'email'", refs,
+            "AND surface != ?", (*refs, keep_switch),
         )
     else:
         conn.execute(f"DELETE FROM room_bindings WHERE room_token IN ({ref_marks})", refs)

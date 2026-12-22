@@ -32,7 +32,7 @@ In the [`istota repl`](cli/istota.md#interactive-repl) session only `!stop` and 
 | `!room disposition [reserved\|friendly\|default]` | Shows or sets how ready it is to do so |
 | `!room group [ID\|none]` | Shows or sets the [group](groups.md#where-a-group-is-used) of the room |
 | `!room notes [ROOM]` | Lists your shared rooms, or shows [your notes](shared-rooms.md#my-notes) on one, by name or number |
-| `!room threads [on N]` | Lists your email threads that are [switched off and whose room you deleted](shared-rooms.md#while-the-bot-is-off), or switches one on |
+| `!room deleted [on N]` | Lists your email threads and WhatsApp groups that are [switched off and whose room you deleted](shared-rooms.md#while-the-bot-is-off), or switches one on |
 | `!brain` | Shows which [brain](#room-brain) the room runs on, and why |
 | `!brain KIND`, `!brain default` | Sets it for the room, or clears it. Admins only |
 | `!memory user` | Shows your `USER.md` |
@@ -103,7 +103,7 @@ In a room with several people, where the [reference on shared rooms](shared-room
 - `!stop`, `!steer`, `!retry`, `!resume` and `!confirm` are for your own tasks. An admin can also stop, retry, resume and look at (`!more`) another user's task by its id. In the room of a group they are not in, they can only stop it. A guest's commands are ignored.
 - `!retry` and `!resume` answer into the room the task was asked in, so they are refused for a room its author has left and for one where the bot is switched off. A guest's request that the host runs again keeps the reach of a guest.
 
-These are about you and not about the room, so in a shared room, a group's room and an incognito room they answer only that you should use your private chat: `!confirm`, `!status`, `!usage`, `!memory user`, `!memory facts`, the list of `!cron`, `!search`, the list of `!trust`, `!drafts`, `!flagged`, `!unflag`, `!room notes` and `!room threads`. `!more`, `!retry` and `!resume` reach a task of another room, or one from before somebody joined, only from there. Every `!relay` command needs a private chat that Istota has verified.
+These are about you and not about the room, so in a shared room, a group's room and an incognito room they answer only that you should use your private chat: `!confirm`, `!status`, `!usage`, `!memory user`, `!memory facts`, the list of `!cron`, `!search`, the list of `!trust`, `!drafts`, `!flagged`, `!unflag`, `!room notes` and `!room deleted`. `!more`, `!retry` and `!resume` reach a task of another room, or one from before somebody joined, only from there. Every `!relay` command needs a private chat that Istota has verified.
 
 What the values mean: [`!room guests`](shared-rooms.md#guest-replies), [`!room speak`](shared-rooms.md#reply-modes) and [`!room disposition`](shared-rooms.md#disposition). Who can do what is in [Shared rooms](shared-rooms.md#who-can-change-what).
 

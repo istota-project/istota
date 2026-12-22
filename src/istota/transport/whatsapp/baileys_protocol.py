@@ -96,6 +96,10 @@ MSG_SEND = "send"
 MSG_SHUTDOWN = "shutdown"
 #: Leave a WhatsApp group: D14, the host left it.
 MSG_LEAVE_GROUP = "leave_group"
+#: Send a group's `group_roster` again (#1403). Nothing answers it by id, and a
+#: sidecar that predates it logs the frame as unexpected, so the version does
+#: not move.
+MSG_FETCH_ROSTER = "fetch_roster"
 #: React to an inbound message with one emoji (ISSUE-655). Answered with a
 #: `send_result` under the same request id. A sidecar that predates it logs
 #: the frame as unexpected and never answers, which the bridge reads as a
@@ -121,6 +125,7 @@ UP_MESSAGES: frozenset[str] = frozenset({
 #: Daemon to sidecar.
 DOWN_MESSAGES: frozenset[str] = frozenset({
     MSG_SEND, MSG_SHUTDOWN, MSG_LEAVE_GROUP, MSG_REACT, MSG_FETCH_MEDIA,
+    MSG_FETCH_ROSTER,
 })
 
 #: One line's ceiling, enforced by `encode` and by `decode` both. A cap only on
@@ -863,6 +868,7 @@ __all__ = [
     "MAX_MESSAGE_ID_CHARS",
     "MAX_USERNAME_CHARS",
     "MSG_FATAL",
+    "MSG_FETCH_ROSTER",
     "MSG_GROUP_ROSTER",
     "MSG_HELLO",
     "MSG_LEAVE_GROUP",
