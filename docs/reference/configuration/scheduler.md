@@ -161,7 +161,7 @@ They need a cgroup delegated to the daemon. The stack does that at start (`ISTOT
 
 ## `[assignments]`
 
-Goals an admin gives the bot to work on over several days. See [assignments](../../features/assignments.md).
+Goals an admin gives the bot to work on over several days. See [assignments](../assignments.md).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -200,10 +200,10 @@ Blocks generated once for the whole install and read by any briefing through a `
 | `directive` | unset | What the model is asked to write. Required with `agent` |
 | `render_mode` | `"synthesis"` | `synthesis`: one model call over the gathered text. `structured`: the gathered text as it is. `agent`: a sandboxed task that researches by itself, with no sources and no `trusted` |
 | `enabled` | `true` | `false` stops generating it |
-| `trusted` | `false` | Show the content to readers' briefings without the marks for untrusted text. With `true`, an instruction hidden in a source reaches every reader's briefing |
+| `trusted` | `false` | Show the content to readers' briefings without the marks for untrusted text. It takes effect only while every source that was read holds figures only, as `markets` does without headlines. Text from websites and mail stays marked |
 | `sources` | `[]` | A list of tables with `kind` (`browse`, `markets` or `email`) and `config`. Other kinds are dropped with a warning |
 
-The table was once the top-level `[[briefing_shared_blocks]]`, which still loads with a warning. [Shared curated content](../../features/briefings.md#shared-curated-content) has examples.
+The table was once the top-level `[[briefing_shared_blocks]]`, which still loads with a warning. [How to publish shared briefing content](../../how-to/operate/publish-shared-briefing-content.md) has examples.
 
 ## `[[default_briefings]]`
 
@@ -212,4 +212,4 @@ Deprecated. Entries with the old personal shape (`name`, `cron`, `output`, `bloc
 ## Used by
 
 - [How to manage the stack](../../how-to/operate/manage-the-stack.md)
-- [Briefings](../../features/briefings.md), [scheduling](../../features/scheduling.md) and [assignments](../../features/assignments.md)
+- [Briefings](../briefings.md), [scheduled jobs](../files/cron-md.md) and [assignments](../assignments.md)

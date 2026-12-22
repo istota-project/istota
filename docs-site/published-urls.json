@@ -338,6 +338,29 @@
     "graduation",
     "removal"
   ],
+  "/development/internals/briefings/": [
+    "one-gather-one-call",
+    "groups",
+    "add-a-source-kind-or-a-preset",
+    "add-a-kind-of-block",
+    "the-preview-endpoint",
+    "older-shapes"
+  ],
+  "/development/internals/egress/": [
+    "the-finding-behind-it",
+    "where-the-code-is",
+    "the-decision",
+    "grants-and-subjects",
+    "asking-ahead",
+    "the-deployment-default",
+    "what-enforces-it",
+    "refusals-and-the-bell",
+    "public-jobs",
+    "jobs-that-answer-connected-account-mail",
+    "paths-left-open-on-purpose",
+    "residuals",
+    "verify-a-change"
+  ],
   "/development/internals/email/": [
     "the-poll",
     "judging-the-sender",
@@ -346,6 +369,13 @@
     "sending",
     "threads-and-notes",
     "connected-accounts-and-watching"
+  ],
+  "/development/internals/jobs/": [
+    "from-the-file-to-the-table",
+    "two-kinds-of-off",
+    "firing",
+    "commands",
+    "writing-the-file-back"
   ],
   "/development/internals/messaging/": [
     "talk",
@@ -493,6 +523,15 @@
     "what-a-task-costs",
     "read-next"
   ],
+  "/explanation/network-access/": [
+    "why-an-address-is-enough",
+    "who-gets-what",
+    "three-doors",
+    "what-a-refusal-looks-like",
+    "what-the-proxy-sees",
+    "what-this-does-not-protect-against",
+    "read-next"
+  ],
   "/explanation/notifications/": [
     "the-list-and-the-message",
     "a-number-that-means-something",
@@ -536,6 +575,17 @@
     "groups",
     "who-else-can-read-it",
     "read-next"
+  ],
+  "/explanation/unattended-work/": [
+    "a-job-is-a-request-asked-in-advance",
+    "nobody-is-there-to-notice",
+    "why-the-text-is-approved-and-not-the-job",
+    "why-it-gives-up",
+    "time",
+    "checks-are-not-jobs",
+    "read-next",
+    "a-goal-instead-of-a-time",
+    "who-says-that-it-is-done"
   ],
   "/explanation/whatsapp-adapters/": [
     "side-by-side",
@@ -954,6 +1004,80 @@
   ],
   "/how-to/": [],
   "/how-to/automate/": [],
+  "/how-to/automate/build-a-briefing/": [
+    "make-it",
+    "fill-it-with-blocks",
+    "turn-it-on",
+    "check-that-it-works",
+    "change-stop-or-delete-it",
+    "related"
+  ],
+  "/how-to/automate/fix-a-job-that-stopped/": [
+    "suspended",
+    "the-file-has-a-problem",
+    "it-waits-for-you",
+    "running-but-nothing-happens",
+    "it-runs-and-you-see-nothing",
+    "it-is-not-in-the-list",
+    "check-that-it-works",
+    "related"
+  ],
+  "/how-to/automate/give-a-job-network-access/": [
+    "choose-how-much-it-needs",
+    "approve-single-hosts-or-a-skill",
+    "let-it-read-the-open-web",
+    "give-it-full-access",
+    "let-it-send-mail",
+    "when-an-approval-ends",
+    "take-access-back",
+    "check-that-it-works",
+    "related"
+  ],
+  "/how-to/automate/give-istota-an-assignment/": [
+    "agree-on-a-charter",
+    "let-it-reach-what-it-needs",
+    "follow-it",
+    "steer-it",
+    "stop-it",
+    "when-it-is-paused",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/automate/schedule-a-job/": [
+    "ask-the-bot",
+    "or-fill-in-the-form",
+    "make-it-quiet",
+    "run-a-command-instead",
+    "check-that-it-works",
+    "change-stop-or-delete-it",
+    "related"
+  ],
+  "/how-to/automate/set-a-reminder/": [
+    "ask-for-it",
+    "where-it-arrives",
+    "what-happens-then",
+    "see-move-or-cancel-one",
+    "check-that-it-is-set",
+    "related"
+  ],
+  "/how-to/automate/set-up-health-checks/": [
+    "choose-where-alerts-go",
+    "add-a-check",
+    "more-checks",
+    "check-that-it-works",
+    "get-fewer-alerts",
+    "related"
+  ],
+  "/how-to/automate/share-a-briefing-with-a-group/": [
+    "make-it",
+    "choose-what-it-is-made-from",
+    "look-at-it-then-turn-it-on",
+    "check-that-it-works",
+    "if-you-are-asked-to-share-a-source",
+    "stop-getting-it",
+    "stop-or-delete-the-briefing",
+    "related"
+  ],
   "/how-to/automate/watch-a-mailbox/": [
     "make-the-job",
     "approve-what-it-needs",
@@ -1414,6 +1538,16 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/publish-shared-briefing-content/": [
+    "choose-how-it-is-made",
+    "make-a-block-from-sources",
+    "make-a-block-with-a-research-task",
+    "publish-from-a-job",
+    "use-it-in-a-briefing",
+    "check-that-it-works",
+    "stop-or-remove-it",
+    "related"
+  ],
   "/how-to/operate/recover-a-lost-installation/": [
     "before-you-start",
     "on-a-mac",
@@ -1563,6 +1697,21 @@
     "the-rules",
     "known-gaps"
   ],
+  "/reference/assignments/": [
+    "who-can-use-them",
+    "the-charter",
+    "states",
+    "when-it-wakes",
+    "what-a-wake-can-reach",
+    "the-budget",
+    "pauses",
+    "finishing",
+    "notices",
+    "the-folder",
+    "settings",
+    "commands-and-refusals",
+    "used-by"
+  ],
   "/reference/backups/": [
     "what-the-daemon-writes",
     "suspect-snapshots",
@@ -1580,6 +1729,21 @@
     "secrets",
     "exit-codes",
     "what-a-rehearsal-switches-off",
+    "used-by"
+  ],
+  "/reference/briefings/": [
+    "personal-and-group-briefings",
+    "blocks",
+    "presets",
+    "sources",
+    "sources-for-a-group",
+    "approval-of-a-members-source",
+    "editions-of-a-group",
+    "shared-blocks",
+    "reading",
+    "admin--briefings",
+    "from-chat",
+    "schedules",
     "used-by"
   ],
   "/reference/cli/": [
@@ -1837,6 +2001,31 @@
     "flags",
     "setting",
     "checking",
+    "used-by"
+  ],
+  "/reference/files/cron-md/": [
+    "when-it-is-read",
+    "fields",
+    "who-may-set-what",
+    "time-zone",
+    "missed-and-overlapping-runs",
+    "runs-that-fail",
+    "one-time-jobs",
+    "command-jobs",
+    "prechecks",
+    "rooms-and-delivery",
+    "network-access",
+    "mail",
+    "publishing-a-result",
+    "brain-provider-and-model",
+    "when-istota-writes-the-file",
+    "used-by"
+  ],
+  "/reference/files/heartbeat-md/": [
+    "settings",
+    "fields-of-every-check",
+    "check-types",
+    "alerts",
     "used-by"
   ],
   "/reference/files/prompt-files/": [

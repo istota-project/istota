@@ -35,7 +35,7 @@ An alert names the thing and where to answer it, and not the text of a conversat
 
 `log` is off for a user who has neither `log` nor `log_channel`. A Talk room follows the task as it runs. Other destinations get one summary at the end. The web app does not offer `web` for it, since web chat shows the same in the task's own turn. A `web` that was set elsewhere works.
 
-A room can also be [switched off for the bot](../how-to/chat/switch-istota-off-in-a-room.md), and heartbeat checks can have a [destination of their own](../features/heartbeat.md).
+A room can also be [switched off for the bot](../how-to/chat/switch-istota-off-in-a-room.md), and heartbeat checks can have a [destination of their own](files/heartbeat-md.md#fields-of-every-check).
 
 ## A destination without a room
 

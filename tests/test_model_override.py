@@ -833,7 +833,7 @@ class TestSchedulerResolvesTheModelThroughTheJobsBrain:
         """Not built on a bare tier: the shipped `DEFAULT_ALIASES` all carry
         `None`, so `smart` would pass under either resolver and assert nothing.
         `opus:high` is the `:effort` modifier `_validate_model`'s docstring
-        advertises and `docs/features/scheduling.md` lets an operator write.
+        advertises and `docs/reference/files/cron-md.md` lets an operator write.
         """
         config = _dispatch_config(db_path, BrainConfig(kind="claude_code"))
         task = _fire_one_job(db_path, config, model="opus:high")

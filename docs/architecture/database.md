@@ -185,11 +185,11 @@ See `.claude/rules/relay.md` and `.claude/rules/sharing.md`.
 | `group_briefing_preferences` / `group_briefing_group_preferences` | A member's mutes for one edition, or for every edition of a group |
 | `group_briefing_migrations` | Progress of the move from legacy shared briefings to group editions |
 
-Group briefing runs are pruned at `[briefings] archive_retention_days` by the cleanup pass. See [briefings](../features/briefings.md).
+Group briefing runs are pruned at `[briefings] archive_retention_days` by the cleanup pass. See [briefings](../development/internals/briefings.md).
 
 ### Assignments
 
-Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like `task_usage`. See [assignments](../features/assignments.md) and `.claude/rules/assignments.md`.
+Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like `task_usage`. See [assignments](../reference/assignments.md) and `.claude/rules/assignments.md`.
 
 | Table | Purpose |
 |---|---|
