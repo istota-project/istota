@@ -146,7 +146,7 @@ None of these stops their scheduled jobs, or messages on Talk, email, SMS or Wha
 
 The page does not let you disable the last admin who can sign in, or remove their email login.
 
-In the terminal, `sudo istota auth disable alice` does the same as the second one, for a user with an email sign-in.
+In the terminal, `sudo istota auth disable alice` does the same as the second one, for a user with an email sign-in, and `sudo istota auth enable alice` undoes it. The terminal does not stop you from disabling the last admin.
 
 ## Remove a user
 
@@ -155,7 +155,7 @@ Removing a user cannot be undone with a command. Part of what was theirs goes in
 - **Archived**: settings, files, module data such as health and money, memory, their private phone and email rooms, assignments, tasks and the profile of their browser.
 - **Deleted**: every credential they stored, their sign-ins and connected accounts, wallet cards, calendar events in Istota's own calendar, scheduled jobs, notifications, and phones and devices.
 
-Rooms and groups that they shared with others stay, with their messages. [What removing a user keeps](../../reference/user-removal.md) has the full lists.
+Rooms in the web app stay in the database with their messages, also a room that only this user was in. Nobody can open that one any more, and an account made later under the same ID does not get it. Groups stay too. [What removing a user keeps](../../reference/user-removal.md) has the full lists.
 
 1. If they need their passwords, let them [export them](../connect/import-and-export-credentials.md) first. Afterwards nobody can.
 2. If they are an admin, [take them off the list](#choose-who-is-an-admin), and make sure that another admin is on it.
@@ -175,9 +175,9 @@ Rooms and groups that they shared with others stay, with their messages. [What r
 
 6. Note the `Archive:` line it prints. The folder is on the machine under `/srv/app/istota/data/`, wherever the line says `/data/`. It is private data of a person: decide how long to keep it, and delete it by hand when that time is over. Istota never does.
 
-If it ends with "Not finished" and exits 2, something could not be archived, for example a workspace that was not mounted or a task that was still running. The lines above say what. Correct it, and run the same command again until it exits 0. It continues with the same archive.
+If it ends with "Not finished" and exits 2, something could not be archived, for example a workspace that was not mounted or a task that was still running. The lines above say what. Correct it, and run the same command again until it exits 0. Do the same if the command was interrupted. It continues with the same archive, and its first line may then be "No profile row for 'alice'", because the first run got that far.
 
-"No profile row for 'alice'" means that there was no such user in the database. If you misspelled the ID, the user you meant is still there.
+On a first run, "No profile row for 'alice'" means that there was no such user in the database. If you misspelled the ID, the user you meant is still there, and the archive it names holds only a `manifest.json`.
 
 Backups still hold the user's data until they are replaced, for a week unless you changed that.
 
