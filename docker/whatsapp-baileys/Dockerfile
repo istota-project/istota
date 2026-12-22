@@ -3,8 +3,8 @@
 #
 # **Its own image rather than a stage in docker/istota/Dockerfile**, on the size
 # ground the spec names and this directory's README records: the library pulls
-# in libsignal and protobufjs, `[whatsapp] enabled` is false by default, and
-# `provider = "baileys"` is one of two adapters — so folding it in charges every
+# in libsignal, protobuf definitions and sharp, `[whatsapp] enabled` is false
+# by default, and `provider = "baileys"` is one of two adapters — so folding it in charges every
 # deployment for a surface most of them do not run. The devbox and browser
 # images are separate for the same reason.
 #
@@ -28,18 +28,9 @@ WORKDIR /app
 # holds a full WhatsApp account is the property worth having. `--omit=dev`
 # leaves out nothing of ours — this manifest declares no devDependencies.
 #
-# **No git here, and that is measured rather than assumed.** One of Baileys'
-# own *runtime* dependencies is a git dependency rather than a registry
-# tarball — `libsignal`, which is the cryptography — and the lockfile records
-# it as `git+ssh://git@github.com/…`, which GitHub serves only to an
-# authenticated key. That reads like a build needing git and an https rewrite, and this image
-# carried both for one commit. It does not: npm fetches a *hosted* git
-# dependency as a codeload tarball over https and only shells out to git when
-# that fails, so the install succeeds on this base, which ships no git at all.
-# Verified by building with neither and checking `node_modules/libsignal` is
-# there. A git dependency on a forge `hosted-git-info` does not know would need
-# both back. There were two such dependencies until the 6.7.24 bump: 6.7.18
-# also declared an eslint config under `dependencies`.
+# **No git here, and none is needed.** Every package comes from the registry
+# with an integrity hash. `libsignal` was a git dependency until Baileys 7.3.0;
+# tests/test_whatsapp_sidecar_vendoring.py fails if one comes back.
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 

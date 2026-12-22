@@ -90,8 +90,9 @@ echo "bump-baileys: building the sidecar image"
 docker build --quiet -t "$image" "$dir" >/dev/null
 
 # The exports index.js reaches: the socket, its key store and media download,
-# the live WhatsApp Web version, the close reasons it branches on, and what
-# useAtomicAuthState needs in place of useMultiFileAuthState.
+# the live WhatsApp Web version, the close reasons it branches on, image
+# thumbnails (which need sharp), and what useAtomicAuthState needs in place of
+# useMultiFileAuthState.
 echo "bump-baileys: importing $PACKAGE in the image"
 docker run --rm --network none --entrypoint node "$image" --input-type=module -e '
 const b = await import("@whiskeysockets/baileys");
@@ -109,6 +110,14 @@ if (!b.BufferJSON || typeof b.BufferJSON.replacer !== "function" || typeof b.Buf
 }
 if (!b.proto || !b.proto.Message || !b.proto.Message.AppStateSyncKeyData) {
   missing.push("proto.Message.AppStateSyncKeyData");
+}
+// sharp is an optional peer; without it an image goes out with no thumbnail.
+const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+try {
+  const thumb = await b.extractImageThumb(pixel);
+  if (!thumb.buffer.length || thumb.original.width !== 1) missing.push("a usable extractImageThumb");
+} catch (err) {
+  missing.push("extractImageThumb (" + err.message + ")");
 }
 if (missing.length) {
   console.error("missing: " + missing.join(", "));

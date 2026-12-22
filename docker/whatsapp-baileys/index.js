@@ -1854,6 +1854,10 @@ function clearReplacedState() {
 const AUTH_TEMP_PREFIX = '.istota-tmp-';
 const CREDS_FILE = 'creds.json';
 const CREDS_BACKUP_FILE = 'creds.json.bak';
+// Key types never written to disk. Baileys 7.2 stores one `message-secret` per
+// message and never expires it. Only poll votes and encrypted edits read them,
+// which this surface ignores, and Baileys keeps the recent ones in memory.
+const UNSTORED_KEY_TYPES = new Set(['message-secret']);
 
 function authFileName(file) {
   return String(file).replace(/\//g, '__').replace(/:/g, '-');
@@ -2104,6 +2108,7 @@ async function useAtomicAuthState(folder, lib) {
         },
         set: async (data) => {
           for (const category of Object.keys(data)) {
+            if (UNSTORED_KEY_TYPES.has(category)) continue;
             for (const id of Object.keys(data[category])) {
               const value = data[category][id];
               const name = `${category}-${id}.json`;

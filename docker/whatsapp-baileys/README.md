@@ -82,7 +82,7 @@ for the rest of an hour.
 
 ## Why this is its own image rather than a stage in istota's
 
-Decided on size. `@whiskeysockets/baileys` pulls in libsignal, protobufjs and
+Decided on size. `@whiskeysockets/baileys` pulls in libsignal, its protobuf definitions and
 a Node runtime — a few hundred megabytes of `node_modules` plus the runtime
 itself — and `[whatsapp] enabled` is **false** by default, so folding it into
 the main image charges that to every deployment for a surface most of them do
