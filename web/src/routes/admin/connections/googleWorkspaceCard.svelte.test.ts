@@ -90,7 +90,7 @@ describe('the admin Google Workspace card', () => {
       '/istota/admin/config?section=google_workspace',
     );
     expect(q.getByRole('link', { name: 'Setup guide' }).getAttribute('href')).toBe(
-      'https://istota.cynium.com/docs/features/google-workspace/',
+      'https://istota.cynium.com/docs/how-to/connect/connect-google-workspace/',
     );
     expect(
       q.getByText(/Each user connects their own Google account in Settings → Connections/),

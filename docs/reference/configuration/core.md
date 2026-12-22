@@ -169,15 +169,16 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 | Consumer | Who chooses the address | What a grant allows |
 |---|---|---|
 | `browser` | The model, and any page it loads | Chrome reaches the host through its proxy, and on a VM the firewall opens the addresses it resolves to, refreshed every five minutes. Loopback and the VM's own address stay refused. A change restarts the stack |
-| `wordpress` | The user who connects a site | The [`wordpress` skill](../../features/wordpress.md) sends that site's credentials to the host. HTTPS is still required |
+| `wordpress` | The user who connects a site | The [`wordpress` skill](../wordpress.md) sends that site's credentials to the host. HTTPS is still required |
 | `mail_accounts` | The user who types a server name | The daemon sends that user's mail password to the host. [Certificates are still verified](../../how-to/connect/set-up-the-bot-mailbox.md) |
-| `sharing` | A user who adds a calendar feed, or the server a share names | The daemon [fetches from the host](../../features/sharing.md), over plain HTTP too. A redirect may reach a private address only on the same listed host |
-| `servarr` | The operator, in `[servarr.apps.*]` | The [`servarr` skill](../../features/servarr.md) sends the app's API key to the host, over plain HTTP too |
+| `sharing` | A user who adds a calendar feed, or the server a share names | The daemon [fetches from the host](../sharing.md), over plain HTTP too. A redirect may reach a private address only on the same listed host |
+| `servarr` | The operator, in `[servarr.apps.*]` | The [`servarr` skill](../servarr.md) sends the app's API key to the host, over plain HTTP too |
 | `feeds` | A user, or a task through `feeds add` | The poller [fetches from the host](../../features/feeds.md) on a timer. Plain HTTP is allowed to any feed, listed or not. Each redirect is checked again |
 | `heartbeat` | The author of `HEARTBEAT.md`, which a task can write | A [`url-health` check](../files/heartbeat-md.md#url-health) fetches from the host, from the daemon's network. Here a public host needs a grant too, and so does every redirect |
 | `egress` | A job's owner, on the job's page | The owner may grant that job `<host>:<port>`, at any port, and a [limited job](../sandbox.md#what-each-task-may-reach) may then reach it from its shell. Nothing opens until a job is granted it, and only for that job |
 
 - A key is an exact host name or IP address. Case and a trailing dot are ignored. A key with a scheme, port, path or wildcard matches nothing, and the load warns about it.
+- A name with letters outside ASCII is written in its punycode form (`xn--…`), here and in the address of the site.
 - A host name with a dot must be quoted. TOML reads `wiki.internal = ["browser"]` as a nested table, which is discarded and grants nothing.
 - Each host has one line. A second line for the same host is a TOML error.
 - A host with `[]` grants nothing. An unknown consumer is discarded and the others on the line still apply. `istota apply` and Admin > Configuration refuse the change.

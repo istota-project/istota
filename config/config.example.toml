@@ -1509,7 +1509,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # "192.168.1.10" = ["servarr"]
 
 # ============================================================================
-# WordPress skill (docs/features/wordpress.md)
+# WordPress skill (docs/reference/wordpress.md)
 # ============================================================================
 # Each site is a vault entry named wordpress_<name> in the user's vault.
 # A site on a private address, e.g. a local ddev site, needs a wordpress grant
@@ -1581,7 +1581,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # max_strings_per_hour = 500      # 0 stops new translation
 
 # ============================================================================
-# Servarr skill: Sonarr, Radarr, Lidarr and Prowlarr (docs/features/servarr.md)
+# Servarr skill: Sonarr, Radarr, Lidarr and Prowlarr (docs/reference/servarr.md)
 # ============================================================================
 # One install-wide connection per app. Admins get every verb; users listed in
 # `requesters` may search, request with the defaults below and see the queue.
