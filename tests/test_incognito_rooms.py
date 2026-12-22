@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -615,6 +616,216 @@ class TestTheRoutes:
                 assert conn.execute(sql, (task_id,)).fetchone() is None, sql
             assert conn.execute("SELECT 1 FROM memory_chunks WHERE user_id = ?",
                                 (f"channel:{token}",)).fetchone() is None
+
+
+class TestDeleteReachesPastRetention:
+    """ISSUE-1375. `tasks` rows go after a week, so nothing here may depend on one."""
+
+    @staticmethod
+    def _inbox(config):
+        inbox = config.workspace_path / "Users" / "alice" / "inbox" / "web-chat" / "2026-10-30"
+        inbox.mkdir(parents=True, exist_ok=True)
+        return inbox
+
+    @staticmethod
+    def _expire(conn, task_id):
+        conn.execute("UPDATE tasks SET completed_at = datetime('now', '-30 days') WHERE id = ?", (task_id,))
+        db.cleanup_old_tasks(conn, 7)
+        assert db.get_task(conn, task_id) is None
+
+    @staticmethod
+    def _log(config, task_id, token):
+        from istota.session.session_log import resolve_session_log_dir
+
+        root = resolve_session_log_dir(config.db_path) / "alice"
+        root.mkdir(parents=True, exist_ok=True)
+        log = root / f"2026-10-30T10-00-00-000Z_task-{task_id}-1.jsonl"
+        log.write_text(json.dumps({"type": "session", "task_id": task_id, "conversation_token": token}) + "\n")
+        return log
+
+    async def _delete(self, client, room):
+        resp = await client.delete(f"{API}/chat/rooms/{room['id']}", headers=ORIGIN)
+        assert resp.status_code == 200, resp.text
+
+    async def _upload(self, client, room=None, name="photo.png"):
+        return await client.post(
+            f"{API}/chat/attachments", headers=ORIGIN,
+            params={"room": room["id"]} if room else None,
+            files={"file": (name, b"x", "application/octet-stream")},
+        )
+
+    async def test_transcripts_and_uploads_of_expired_tasks(self, client, config):
+        """The room as it was before the fix: its uploads in the shared inbox folder."""
+        from istota.executor import ensure_task_control_dir
+
+        secret = await _create(client, incognito=True)
+        plain = await _create(client, name="Plain")
+        inbox = self._inbox(config)
+        ours, theirs = inbox / "photo-a1b2c3d4.png", inbox / "photo-b1b2c3d4.png"
+        ours.write_bytes(b"x")
+        theirs.write_bytes(b"x")
+        logs = []
+        controls = []
+        with db.get_db(config.db_path) as conn:
+            for room, path in ((secret, ours), (plain, theirs)):
+                task_id = _done(conn, room["token"], attachments=[str(path)])
+                db.add_message(
+                    conn, room["token"], role="user", body="see", origin_surface="web",
+                    task_id=task_id, attachments=[path.name],
+                    attachment_paths=[f"/Users/alice/inbox/web-chat/2026-10-30/{path.name}"],
+                )
+                logs.append(self._log(config, task_id, room["token"]))
+                control = ensure_task_control_dir(config, "alice", task_id)
+                (control / "prompt.txt").write_text(CANARY)
+                controls.append(control)
+                self._expire(conn, task_id)
+
+        await self._delete(client, secret)
+
+        assert [p.exists() for p in (ours, logs[0], controls[0])] == [False] * 3
+        assert [p.exists() for p in (theirs, logs[1], controls[1])] == [True] * 3
+
+    @pytest.mark.parametrize("holder", ["message", "task", "draft"])
+    async def test_a_file_something_else_uses_is_kept(self, client, config, holder):
+        secret = await _create(client, incognito=True)
+        plain = await _create(client, name="Plain")
+        upload = self._inbox(config) / "photo-a1b2c3d4.png"
+        upload.write_bytes(b"x")
+        chip = "/Users/alice/inbox/web-chat/2026-10-30/photo-a1b2c3d4.png"
+        with db.get_db(config.db_path) as conn:
+            _done(conn, secret["token"], attachments=[str(upload)])
+            if holder == "message":
+                db.add_message(conn, plain["token"], role="user", body="see", origin_surface="web",
+                               attachments=[upload.name], attachment_paths=[chip])
+            elif holder == "task":
+                _done(conn, plain["token"], attachments=[str(upload)])
+            else:
+                TestHeldQuestionsAndDrafts()._hold(conn, plain["token"])
+                conn.execute("UPDATE outbound_drafts SET attachments = ?", (json.dumps([str(upload)]),))
+        await self._delete(client, secret)
+        assert upload.exists()
+
+    async def test_a_stored_path_outside_the_upload_folder_is_left(self, client, config):
+        secret = await _create(client, incognito=True)
+        home = config.workspace_path / "Users" / "alice"
+        self._inbox(config)
+        other = home / "taxes.pdf"
+        other.write_bytes(b"x")
+        with db.get_db(config.db_path) as conn:
+            db.add_message(
+                conn, secret["token"], role="user", body="see", origin_surface="web",
+                attachments=["a", "b"],
+                attachment_paths=["/Users/alice/taxes.pdf", "/Users/alice/inbox/web-chat/../../taxes.pdf"],
+            )
+        await self._delete(client, secret)
+        assert other.exists()
+
+    async def test_a_link_in_the_upload_folder_is_not_followed(self, client, config, tmp_path):
+        secret = await _create(client, incognito=True)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        kept = elsewhere / "photo-a1b2c3d4.png"
+        kept.write_bytes(b"x")
+        inbox = self._inbox(config)
+        inbox.rmdir()
+        inbox.symlink_to(elsewhere)
+        with db.get_db(config.db_path) as conn:
+            db.add_message(
+                conn, secret["token"], role="user", body="see", origin_surface="web",
+                attachments=[kept.name],
+                attachment_paths=[f"/Users/alice/inbox/web-chat/2026-10-30/{kept.name}"],
+            )
+        await self._delete(client, secret)
+        assert kept.exists()
+
+    async def test_the_transcribers_copy_goes(self, client, config):
+        secret = await _create(client, incognito=True)
+        copies = config.temp_dir / "alice" / "transcribe"
+        copies.mkdir(parents=True)
+        ours, theirs = copies / "77-memo-a1b2c3d4.weba", copies / "78-memo-b1b2c3d4.weba"
+        ours.write_bytes(b"x")
+        theirs.write_bytes(b"x")
+        note = config.workspace_path / "Channels" / secret["token"] / "attachments/2026-10-30/memo-a1b2c3d4.weba"
+        with db.get_db(config.db_path) as conn:
+            _done(conn, secret["token"], attachments=[str(note)])
+        await self._delete(client, secret)
+        assert (ours.exists(), theirs.exists()) == (False, True)
+
+    async def test_an_upload_never_sent_goes_with_the_room(self, client, config):
+        secret = await _create(client, incognito=True)
+        plain = await _create(client, name="Plain")
+        up = (await self._upload(client, secret)).json()
+        kept = (await self._upload(client, plain)).json()
+        assert up["workspace_path"].startswith(f"/Channels/{secret['token']}/attachments/")
+        assert kept["workspace_path"].startswith("/Users/alice/inbox/web-chat/")
+        assert Path(up["path"]).exists()
+
+        await self._delete(client, secret)
+
+        assert not Path(up["path"]).exists()
+        assert Path(kept["path"]).exists()
+
+    async def test_the_stored_upload_can_be_sent_and_opened_there_only(self, client, config):
+        secret = await _create(client, incognito=True)
+        plain = await _create(client, name="Plain")
+        up = (await self._upload(client, secret)).json()
+        refused = await client.post(f"{API}/chat/rooms/{plain['id']}/messages", headers=ORIGIN,
+                                    json={"text": "see", "attachments": [up["path"]]})
+        assert refused.status_code == 400
+        sent = await client.post(f"{API}/chat/rooms/{secret['id']}/messages", headers=ORIGIN,
+                                 json={"text": "see", "attachments": [up["path"]]})
+        assert sent.status_code == 200, sent.text
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, sent.json()["task_id"]).attachments == [up["path"]]
+        opened = await client.get(f"{API}/chat/files", params={"path": up["workspace_path"]})
+        assert opened.content == b"x"
+
+    async def test_a_send_from_an_older_client_moves_its_upload_in(self, client, config):
+        """It names no room at upload, so the file waits in the inbox until sent."""
+        secret = await _create(client, incognito=True)
+        up = (await self._upload(client)).json()
+        assert up["workspace_path"].startswith("/Users/alice/inbox/web-chat/")
+        sent = await client.post(f"{API}/chat/rooms/{secret['id']}/messages", headers=ORIGIN,
+                                 json={"text": "see", "attachments": [up["path"]]})
+        assert sent.json()["attachment_paths"][0].startswith(f"/Channels/{secret['token']}/attachments/")
+        assert not Path(up["path"]).exists()
+
+    async def test_a_dead_mount_does_not_fail_the_delete(self, client, config, monkeypatch):
+        """The rows are gone by then, so an error would be a 500 and then a 404."""
+        import errno
+
+        import istota.webui.app as mod
+
+        secret = await _create(client, incognito=True)
+        remove = mod.shutil.rmtree
+
+        def _dead(path, ignore_errors=False, **kwargs):
+            if secret["token"] in str(path) and not ignore_errors:
+                raise OSError(errno.ENOTCONN, "not connected")
+            return remove(path, ignore_errors=ignore_errors, **kwargs)
+
+        monkeypatch.setattr(mod.shutil, "rmtree", _dead)
+        await self._delete(client, secret)
+
+    async def test_an_upload_for_a_room_that_is_gone_is_refused(self, client, config, monkeypatch):
+        """Deleted before the upload arrives, and deleted while it is written."""
+        import istota.webui.app as mod
+
+        secret = await _create(client, incognito=True)
+        await self._delete(client, secret)
+        assert (await self._upload(client, secret)).status_code == 404
+
+        racing = await _create(client, incognito=True)
+        save = mod._save_chat_attachment
+
+        def _deleted_meanwhile(username, *args, **kwargs):
+            assert mod._chat_delete_room(username, racing["id"]) == "ok"
+            return save(username, *args, **kwargs)
+
+        monkeypatch.setattr(mod, "_save_chat_attachment", _deleted_meanwhile)
+        assert (await self._upload(client, racing)).status_code == 404
+        channel = config.workspace_path / "Channels" / racing["token"]
+        assert not [p for p in channel.rglob("*") if p.is_file()]
 
 
 class TestNothingLandsThereOrLeavesThrough:

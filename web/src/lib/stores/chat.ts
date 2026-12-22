@@ -4836,6 +4836,7 @@ function createSession(): ChatSession {
         const rest = (live.pendingAttachments ?? []).filter((p) => p.blobId !== item.blobId);
         if (rest.length) live.pendingAttachments = rest;
         else delete live.pendingAttachments;
+          get(rooms).find((r) => r.id === roomId)?.incognito ? roomId : null,
         // Before the blob is deleted, so the two can never both be gone.
         persistRoomQueue(after.token);
         await deleteBlob(item.blobId);

@@ -321,6 +321,15 @@ describe('Composer attachment menu', () => {
     expect(upload).toHaveBeenCalled();
   });
 
+  it('names the incognito room a file was attached in', async () => {
+    native.photos.mockResolvedValue([new File(['x'], 'a.jpg', { type: 'image/jpeg' })]);
+    const { container } = mount({ incognitoRoomId: 12 });
+    await fireEvent.click(btn(container, 'Attach file')!);
+    await fireEvent.click(row('Photo Library')!);
+    await tick();
+    expect(upload.mock.calls[0][1]).toBe(12);
+  });
+
   it('refuses a file bigger than the server takes, without uploading it', async () => {
     // The server answers 413 only after reading the whole body, so without this
     // the user waits out an upload of a file that was never going to land. The

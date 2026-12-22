@@ -245,6 +245,8 @@ describe('chat store — attachments in the outbox', () => {
     await vi.waitFor(() => expect(api.sendChatMessage).toHaveBeenCalled());
 
     // In order, and the second upload starts with the first already resolved.
+    // This room is an ordinary one, so neither upload names it.
+    expect(api.uploadChatAttachment.mock.calls.map((c: any[]) => c[1])).toEqual([null, null]);
     expect(api.uploadChatAttachment.mock.calls.map((c: any[]) => c[0].name)).toEqual([
       'one.m4a',
       'two.m4a',

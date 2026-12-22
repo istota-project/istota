@@ -743,7 +743,7 @@
         <p class="caption incognito-note">
           None of your memory is loaded here and nothing said here is added to it. This room has one
           member, stays in web chat, and can't stop being incognito. Deleting it removes the
-          conversation and this room's memory.
+          conversation, this room's memory and the files attached in it.
         </p>
       </Field>
     {:else}
