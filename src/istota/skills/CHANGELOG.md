@@ -1,6 +1,7 @@
 # Skills Changelog
 
 ## 2026-12-22
+- `wordpress delete` now refuses with `confirmation_required` when the post is not a draft or pending, since trashing it takes it off the site. `wordpress media update` always refuses that way, and `update` asks for a post in the trash or in a status a plugin added. Show the user the `would` lines and pass `--confirmed` only after they agree
 - A job answering Gmail mail is now told whether Gmail confirmed the sender: `sender_verified` on the message in its precheck output. `email thread` leaves out later messages Gmail did not confirm and says so with `left_out` and `incomplete`. On `sender_verified: false`, do not repeat what was told to that person earlier
 
 ## 2026-12-21

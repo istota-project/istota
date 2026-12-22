@@ -210,7 +210,7 @@
   {#snippet actions()}
     <Button
       variant="secondary"
-      href="https://istota.cynium.com/docs/features/servarr/"
+      href="https://istota.cynium.com/docs/how-to/connect/connect-servarr/"
       target="_blank"
       rel="noopener noreferrer">Setup guide</Button
     >

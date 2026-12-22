@@ -614,6 +614,19 @@ class TestApprove:
         # message the user believes went out and did not.
         assert _status(db_path, draft_id) == "pending"
 
+    async def test_a_send_that_could_not_be_locked_is_offered_a_retry(
+        self, client, app, db_path,
+    ):
+        draft_id = _hold(db_path)
+        cookies = await _login(client)
+        (db_path.parent / "locks").write_text("not a directory")
+        resp = await client.post(
+            f"/istota/api/chat/drafts/{draft_id}/approve", cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.json()["retryable"] is True
+        assert resp.json()["sent"] is False
+        assert _status(db_path, draft_id) == "pending"
+
     async def test_a_sent_but_unrecorded_draft_is_not_offered_a_retry(
         self, client, app, db_path,
     ):
@@ -880,7 +893,72 @@ class TestStuckAndUnreadableRows:
 
         resp = await client.get("/istota/api/chat/events", cookies=cookies)
 
-        assert [d["status"] for d in resp.json()["drafts"]] == ["sending"]
+        assert [(d["status"], d["send_in_progress"]) for d in resp.json()["drafts"]] == [
+            ("sending", False)]
+
+    async def test_dismiss_closes_an_interrupted_row_for_its_owner_only(
+        self, client, app, db_path,
+    ):
+        """#1379: the card had no way out of this state."""
+        draft_id = _hold(db_path, room_token="rm1")
+        self._mark_sending(db_path, draft_id)
+        url = f"/istota/api/chat/drafts/{draft_id}/dismiss"
+
+        other = await client.post(url, cookies=await _login(client, "mallory"), headers=ORIGIN)
+        assert other.status_code == 404
+
+        cookies = await _login(client)
+        with capture_sends() as sent:
+            resp = await client.post(url, cookies=cookies, headers=ORIGIN)
+        assert (resp.status_code, resp.json()["status"]) == (200, "dismissed")
+        assert len(sent) == 0
+        listed = await client.get("/istota/api/chat/drafts", cookies=cookies)
+        assert listed.json()["drafts"] == []
+
+    async def test_dismiss_is_refused_while_a_process_is_sending(
+        self, client, app, db_path, config,
+    ):
+        import contextlib
+
+        draft_id = _hold(db_path, room_token="rm1")
+        self._mark_sending(db_path, draft_id)
+        cookies = await _login(client)
+        with contextlib.ExitStack() as stack:
+            outbound_drafts._enter_send_lock(stack, config, draft_id, timeout_seconds=1)
+            [row] = (await client.get(
+                "/istota/api/chat/drafts", cookies=cookies)).json()["drafts"]
+            resp = await client.post(
+                f"/istota/api/chat/drafts/{draft_id}/dismiss",
+                cookies=cookies, headers=ORIGIN,
+            )
+        assert row["send_in_progress"] is True
+        assert (resp.status_code, resp.json()["state"]) == (409, "sending")
+
+    async def test_an_unreadable_interrupted_row_says_which_state_it_is_in(
+        self, client, app, db_path,
+    ):
+        """Discard is refused for it, so the card has to know to offer Dismiss."""
+        draft_id = _hold(db_path)
+        self._mark_sending(db_path, draft_id)
+        self._corrupt(db_path, draft_id)
+        cookies = await _login(client)
+        listed = await client.get("/istota/api/chat/drafts", cookies=cookies)
+        assert listed.json()["drafts"] == [{
+            "id": draft_id, "unreadable": True, "status": "sending",
+            "send_in_progress": False,
+        }]
+        resp = await client.post(
+            f"/istota/api/chat/drafts/{draft_id}/dismiss", cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 200
+
+    async def test_dismiss_of_a_pending_draft_is_refused(self, client, app, db_path):
+        draft_id = _hold(db_path)
+        cookies = await _login(client)
+        resp = await client.post(
+            f"/istota/api/chat/drafts/{draft_id}/dismiss", cookies=cookies, headers=ORIGIN,
+        )
+        assert (resp.status_code, resp.json()["state"]) == (409, "pending")
 
     async def test_one_corrupt_row_does_not_500_the_list(
         self, client, app, db_path,

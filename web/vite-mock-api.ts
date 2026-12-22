@@ -1638,9 +1638,10 @@ const mockDrafts = new Map<number, MockDraft>([
     {
       id: 63,
       // Claimed, then the process died before it could finalize. The card
-      // offers nothing here on purpose — nobody can know whether it went out,
-      // and one of the two actions would send it twice.
+      // offers only Dismiss: nobody can know whether it went out, and Send
+      // would send it twice.
       status: 'sending',
+      send_in_progress: false,
       room_token: null,
       task_id: null,
       subject: 'Invoice 0042',
@@ -2171,16 +2172,23 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     return { drafts: [...mockDrafts.values()] };
   }
   {
-    // Approve / discard / edit. Answering removes the row, which is what lets
+    // Approve / discard / dismiss / edit. Answering removes the row, which is what lets
     // the optimistic removal and the re-read that follows it be watched in dev.
-    // A `sending` row refuses either action with the 409 + `state` the client
+    // A `sending` row takes only a dismiss, and refuses Send and Discard with the 409 + `state` the client
     // reads against the action it attempted — the same status means opposite
     // things to Send and to Discard, and that branch is only reachable here.
-    const m = path.match(/^\/istota\/api\/chat\/drafts\/(\d+)(\/approve|\/discard)?$/);
+    const m = path.match(/^\/istota\/api\/chat\/drafts\/(\d+)(\/approve|\/discard|\/dismiss)?$/);
     if (m && (method === 'POST' || method === 'PATCH')) {
       const id = Number(m[1]);
       const row = mockDrafts.get(id);
       if (!row) return { __status: 404, error: 'no such draft', state: 'gone' };
+      if (m[2] === '/dismiss') {
+        if (row.status !== 'sending' || row.send_in_progress) {
+          return { __status: 409, error: 'not interrupted', state: row.status };
+        }
+        mockDrafts.delete(id);
+        return { ok: true };
+      }
       if (row.status === 'sending') {
         return { __status: 409, error: 'already going out', state: 'sending' };
       }
@@ -7197,6 +7205,23 @@ const mockWallet = {
       approval: null,
       state: 'held',
       created_at: '2026-10-06 12:00:00',
+      releasable: false,
+      budget_released_at: null as string | null,
+    },
+    {
+      id: 2,
+      task_id: 2,
+      room_token: null,
+      card_id: 1 as number | null,
+      card_label: 'Everyday',
+      merchant_host: 'parts.example',
+      amount_cents: 1850,
+      currency: 'USD',
+      approval: 'auto',
+      state: 'failed',
+      created_at: '2026-10-05 12:00:00',
+      releasable: true,
+      budget_released_at: null as string | null,
     },
   ],
 };
@@ -7845,6 +7870,15 @@ function mockWalletRoutes(url: string, method: string, body: any): unknown | und
     if (!['held', 'authorized', 'filled'].includes(purchase.state))
       return { __status: 400, detail: 'Purchase is not open' };
     purchase.state = 'cancelled';
+    return { ok: true };
+  }
+  const release = url.match(/^\/istota\/api\/settings\/wallet\/purchases\/(\d+)\/release$/);
+  if (release && method === 'POST') {
+    const purchase = mockWallet.purchases.find((p) => p.id === Number(release[1]));
+    if (!purchase) return { __status: 404, detail: 'Purchase not found' };
+    if (!purchase.releasable) return { __status: 400, detail: 'Purchase cannot be released' };
+    purchase.releasable = false;
+    purchase.budget_released_at = '2026-10-06T12:00:00Z';
     return { ok: true };
   }
   return undefined;

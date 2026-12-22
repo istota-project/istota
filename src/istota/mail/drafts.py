@@ -25,15 +25,19 @@ own. See its docstring.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 from dataclasses import dataclass
 from email.utils import getaddresses
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from istota.lib.file_lock import exclusive_lock
 from istota.sandbox.host_paths import path_under_roots
 
 if TYPE_CHECKING:
@@ -46,6 +50,9 @@ STATUS_PENDING = "pending"
 STATUS_SENDING = "sending"
 STATUS_SENT = "sent"
 STATUS_DISCARDED = "discarded"
+# A `sending` row the user closed after its process died. Not `discarded`: that
+# says nothing was sent, and nobody knows whether this one was.
+STATUS_DISMISSED = "dismissed"
 
 GMAIL_BACKEND = "gmail_api"
 ACCOUNT_BACKENDS = (None, GMAIL_BACKEND)
@@ -95,6 +102,11 @@ class DraftChanged(DraftError):
 
     Nothing was claimed and nothing was sent; the draft stays pending.
     """
+
+
+class DraftBusy(DraftError):
+    """The send could not start this time. The draft is pending again, and
+    trying again can work."""
 
 
 class DraftCorrupt(DraftError):
@@ -422,9 +434,9 @@ def open_for_user(conn: sqlite3.Connection, user_id: str) -> DraftListing:
     It carries `sending` as well as `pending`. Every other producer filters on
     `pending`, so a row left `sending` — the process died between the claim and
     the finalize, or the bookkeeping after a successful send failed — dropped
-    out of the list and the stream entirely. That state is deliberately terminal
-    and needs a human to check the Sent folder, and the web UI is where that
-    human is, so the one status that most needs saying was the one that could
+    out of the list and the stream entirely. That state is never sent again on
+    its own: a human has to check the Sent folder and :func:`dismiss` it, and
+    the web UI is where that human is, so the one status that most needs saying was the one that could
     not be shown.
 
     And it is **row-resilient**: a row whose JSON columns do not parse is
@@ -620,6 +632,118 @@ def discard_backend_drafts(
     return discarded
 
 
+# How long a release waits for its send lock. Its only competitor is a dismiss,
+# which holds the lock for one database write.
+_SEND_LOCK_SECONDS = 10.0
+_DISMISS_LOCK_SECONDS = 1.0
+
+
+def _send_lock_path(config: "Config", draft_id: int) -> Path:
+    """The lock a release holds from its claim to its result.
+
+    Beside the database, which the daemon and the web process share and no task
+    can reach. The kernel drops the lock when the process dies, so whether it is
+    held tells a send in progress from an interrupted one, whichever container
+    the sender is in and however long the send takes.
+    """
+    return config.db_path.parent / "locks" / "draft-send" / f"{draft_id}.lock"
+
+
+def _enter_send_lock(stack: contextlib.ExitStack, config: "Config",
+                     draft_id: int, *, timeout_seconds: float) -> None:
+    path = _send_lock_path(config, draft_id)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stack.enter_context(exclusive_lock(
+            path, timeout_seconds=timeout_seconds, nofollow=True,
+            on_timeout=lambda _path: DraftNotPending(
+                f"draft {draft_id} is being sent right now"
+            ),
+        ))
+    except OSError as e:
+        raise DraftError(f"cannot lock draft {draft_id} for sending: {e}") from e
+
+
+def _drop_send_lock_file(config: "Config", draft_id: int) -> None:
+    """Remove the lock file of a draft that can never be claimed again."""
+    with contextlib.suppress(OSError):
+        _send_lock_path(config, draft_id).unlink(missing_ok=True)
+
+
+def send_in_progress(config: "Config", draft_id: int) -> bool:
+    """Whether a live process is sending this draft right now.
+
+    Asked about a row in ``sending``. A lock that cannot be read counts as held,
+    so doubt never offers a dismiss.
+    """
+    try:
+        fd = os.open(_send_lock_path(config, draft_id),
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        # Shared, so two readers at once do not read each other as a sender.
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def dismiss(config: "Config", draft_id: int, *, by: str = "system") -> None:
+    """Close a draft whose send was interrupted. Sends nothing.
+
+    Only a ``sending`` row that no live process is sending: anything else raises
+    :class:`DraftNotPending`, a send in progress included. Separate from
+    :func:`discard` because that one promises nothing was sent.
+
+    Opens its own connection, as :func:`release` does: the write has to commit
+    while the send lock is held, or a release that has claimed the row and not
+    yet taken the lock would read it as still its own and send.
+    """
+    from istota import db
+
+    with db.get_db(config.db_path) as conn:
+        current = identity(conn, draft_id)
+        if current is None:
+            raise DraftNotFound(f"no draft {draft_id}")
+        user_id, status = current
+        if status == STATUS_DISMISSED:
+            _close_notification(conn, user_id, draft_id, by)
+            return
+    if status != STATUS_SENDING:
+        raise DraftNotPending(f"draft {draft_id} is {status}, not interrupted")
+
+    with contextlib.ExitStack() as send_lock:
+        _enter_send_lock(send_lock, config, draft_id,
+                         timeout_seconds=_DISMISS_LOCK_SECONDS)
+        with db.get_db(config.db_path) as conn:
+            closed = conn.execute(
+                "UPDATE outbound_drafts SET status = ?, resolved_at = datetime('now') "
+                "WHERE id = ? AND status = ?",
+                (STATUS_DISMISSED, draft_id, STATUS_SENDING),
+            ).rowcount
+            if closed != 1:
+                raise DraftNotPending(
+                    f"draft {draft_id} changed state and was not dismissed"
+                )
+            _close_notification(conn, user_id, draft_id, by)
+            room = conn.execute(
+                "SELECT room_token FROM outbound_drafts WHERE id = ?", (draft_id,),
+            ).fetchone()
+            try:
+                db.settle_draft_mail(conn, room["room_token"], draft_id,
+                                     state="unconfirmed")
+            except (sqlite3.Error, ValueError) as e:
+                logger.warning("dismissed draft %d but could not update its card: %s",
+                               draft_id, e)
+        _drop_send_lock_file(config, draft_id)
+    logger.info("draft %d dismissed by %s after an interrupted send", draft_id, by)
+
+
 def _confined_attachment(config: "Config", draft: OutboundDraft, path: str) -> Path:
     """Resolve a stored attachment path and confine it to its owner's workspace.
 
@@ -704,7 +828,9 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     **A row left in ``sending`` is deliberately terminal.** It means the process
     died between the claim and the result, and we cannot know whether the mail
     went out. Resetting it to `pending` would risk sending twice; it needs a
-    human to check the mailbox.
+    human to check the mailbox, who then closes it with :func:`dismiss`. The
+    claim is followed by a lock held until the result (`_send_lock_path`), which
+    is how a dismiss knows that no process is still sending.
 
     **Never marks sent optimistically.** A draft wrongly marked sent is a
     message the user believes went out and did not.
@@ -718,6 +844,13 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
     Gmail the same way, re-checked by `_gmail_sender`, and its To and Cc are
     granted on the Gmail thread Gmail sent it on.
     """
+    with contextlib.ExitStack() as send_lock:
+        return _release(config, draft_id, send_lock, by=by, expect_digest=expect_digest)
+
+
+def _release(config: "Config", draft_id: int, send_lock: contextlib.ExitStack, *,
+             by: str, expect_digest: str | None) -> str:
+    """:func:`release`'s body, taking the send lock on ``send_lock``."""
     from istota import db
     from istota.mail import send as mail_send
     from istota.mail import thread_grants
@@ -801,29 +934,6 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
         state = current.status if current else "gone"
         raise DraftNotPending(f"draft {draft_id} is {state}, not pending")
 
-    # Re-read, and send from *this* snapshot rather than the pre-claim one.
-    #
-    # The read above and the claim are two statements, not one: a plain SELECT
-    # takes no lock under deferred isolation, and the claim UPDATE then waits up
-    # to the full busy timeout for the write lock. `edit_body` is exactly the
-    # competing writer, and it leaves `status='pending'` — so an edit committing
-    # in that window satisfies its own guard (the user is told the edit landed,
-    # and the row holds the new body) while the claim still matches. Sending the
-    # pre-claim snapshot would then deliver the *old* text, irreversibly, with
-    # nothing recording that the stored and sent bytes differed.
-    #
-    # After the claim the row is `sending`, which `edit_body` and `discard` both
-    # refuse, so this snapshot is stable for the rest of the function. That is
-    # what makes one extra read sufficient rather than a lock.
-    with db.get_db(config.db_path) as conn:
-        claimed_draft = get(conn, draft_id)
-    if claimed_draft is None:
-        # Nothing deletes an outbound_drafts row, so this is unreachable short
-        # of hand surgery on the DB. Refuse rather than fall back to the stale
-        # snapshot: we hold a claim on a row we can no longer read.
-        raise DraftNotFound(f"draft {draft_id} vanished after being claimed")
-    draft = claimed_draft
-
     def _revert(reason: str) -> None:
         """Undo the claim after a send that did not happen.
 
@@ -849,12 +959,47 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
             return
         logger.info("draft %d returned to pending: %s", draft_id, reason)
 
+    try:
+        _enter_send_lock(send_lock, config, draft_id,
+                         timeout_seconds=_SEND_LOCK_SECONDS)
+    except DraftError as e:
+        _revert("the send lock could not be taken")
+        raise DraftBusy(f"draft {draft_id} could not be locked; try again") from e
+
+    # Re-read, and send from *this* snapshot rather than the pre-claim one.
+    #
+    # The read above and the claim are two statements, not one: a plain SELECT
+    # takes no lock under deferred isolation, and the claim UPDATE then waits up
+    # to the full busy timeout for the write lock. `edit_body` is exactly the
+    # competing writer, and it leaves `status='pending'` — so an edit committing
+    # in that window satisfies its own guard (the user is told the edit landed,
+    # and the row holds the new body) while the claim still matches. Sending the
+    # pre-claim snapshot would then deliver the *old* text, irreversibly, with
+    # nothing recording that the stored and sent bytes differed.
+    #
+    # After the claim the row is `sending`, which `edit_body` and `discard` both
+    # refuse, so this snapshot is stable for the rest of the function. That is
+    # what makes one extra read sufficient rather than a lock.
+    with db.get_db(config.db_path) as conn:
+        claimed_draft = get(conn, draft_id)
+    if claimed_draft is None:
+        # Nothing deletes an outbound_drafts row, so this is unreachable short
+        # of hand surgery on the DB. Refuse rather than fall back to the stale
+        # snapshot: we hold a claim on a row we can no longer read.
+        raise DraftNotFound(f"draft {draft_id} vanished after being claimed")
+    if claimed_draft.status != STATUS_SENDING:
+        # Dismissed between the claim and the lock.
+        raise DraftNotPending(
+            f"draft {draft_id} is {claimed_draft.status}; nothing was sent"
+        )
+    draft = claimed_draft
+
     if (draft.account_id != account_id or draft.account_backend != account_backend
             or sender is None):
         # The account was not checked for this claim: a column moved, or the
         # row was mid-send at the check and came back to pending since.
         _revert("the sending account was not checked for this claim")
-        raise DraftError(f"draft {draft_id} changed while being sent; try again")
+        raise DraftBusy(f"draft {draft_id} changed while being sent; try again")
 
     try:
         attachments = tuple(
@@ -939,6 +1084,7 @@ def release(config: "Config", draft_id: int, *, by: str = "system",
         )
         raise DraftSentButUnrecorded(message_id, e) from e
 
+    _drop_send_lock_file(config, draft_id)
     return message_id
 
 

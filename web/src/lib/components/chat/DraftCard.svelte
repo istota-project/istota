@@ -39,12 +39,13 @@
    *
    * 1. `unreadable` — a stored column does not parse. Discard is the only
    *    action offered; approving is refused server-side anyway, and editing a
-   *    body whose recipients we cannot read is worse than not offering it.
-   * 2. `status === 'sending'` — the row was claimed and the process did not get
-   *    back to finalize it. Deliberately terminal: nobody can know whether the
-   *    mail went out, so the card says to check the Sent folder and offers
-   *    nothing. Every other producer filters this status away, which is why it
-   *    was invisible before this stage.
+   *    body whose recipients we cannot read is worse than not offering it. One
+   *    that is also `sending` gets the next shape's words and Dismiss.
+   * 2. `status === 'sending'` — the row was claimed. While `send_in_progress`
+   *    the mail is going out and the card offers nothing. Otherwise the sending
+   *    process died before it reported back: nobody can know whether the mail
+   *    went out, so the card says to check the Sent folder and offers Dismiss,
+   *    which closes the row and sends nothing (#1379).
    * 3. `truncated` — the stream frame spent its byte budget; the full row comes
    *    from `GET /chat/drafts`, which the card asks for on mount.
    *
@@ -69,6 +70,7 @@
     draft,
     onApprove,
     onDiscard,
+    onDismiss,
     onEdit,
     onNeedsFullRow,
     placement = 'turn',
@@ -77,6 +79,8 @@
     draft: OutboundDraft;
     onApprove: (id: number) => Promise<boolean> | boolean;
     onDiscard: (id: number) => Promise<boolean> | boolean;
+    /** Close a row whose send was interrupted. Absent: no Dismiss button. */
+    onDismiss?: (id: number) => Promise<boolean> | boolean;
     /** Absent: no Edit button. */
     onEdit?: (id: number, body: string) => Promise<boolean> | boolean;
     /** A stub arrived on the stream; ask for the full set. */
@@ -94,6 +98,7 @@
 
   const unreadable = $derived(draft.unreadable === true);
   const sending = $derived(draft.status === 'sending');
+  const interrupted = $derived(sending && draft.send_in_progress !== true);
   const truncated = $derived(draft.truncated === true);
   const body = $derived(draft.body ?? '');
   const recipients = $derived([...(draft.to ?? []), ...(draft.cc ?? []), ...(draft.bcc ?? [])]);
@@ -213,13 +218,42 @@
   }
 </script>
 
+{#snippet sendingState()}
+  {#if interrupted}
+    <p class="draft-note">
+      This message was approved and the send did not report back, so it may already have gone out.
+      Check your Sent folder before resending it. Dismiss closes this card and sends nothing.
+    </p>
+    {#if onDismiss}
+      <div class="draft-actions">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onclick={() => run(() => onDismiss(draft.id))}>Dismiss</Button
+        >
+      </div>
+    {/if}
+  {:else}
+    <p class="draft-note">This message is being sent.</p>
+  {/if}
+{/snippet}
+
 <article
   class="draft-card"
-  class:attention={sending || unreadable}
+  class:attention={interrupted || unreadable}
   class:page-card={page}
   aria-label="Held email"
 >
-  {#if unreadable}
+  {#if unreadable && sending}
+    <div class="draft-head">
+      <span class="micro-label"
+        >Held email &middot; {interrupted ? 'send interrupted' : 'sending'}</span
+      >
+    </div>
+    <p class="draft-note">Draft #{draft.id}'s stored record could not be read.</p>
+    {@render sendingState()}
+  {:else if unreadable}
     <div class="draft-head">
       <span class="micro-label">Held email &middot; unreadable</span>
     </div>
@@ -246,13 +280,12 @@
     <p class="draft-note">Loading the held message…</p>
   {:else if sending}
     <div class="draft-head">
-      <span class="micro-label">Held email &middot; sending</span>
+      <span class="micro-label"
+        >Held email &middot; {interrupted ? 'send interrupted' : 'sending'}</span
+      >
     </div>
     <p class="draft-line">{draft.subject || '(no subject)'}</p>
-    <p class="draft-note">
-      This message was approved and the send did not report back, so it may already have gone out.
-      Check your Sent folder before resending it.
-    </p>
+    {@render sendingState()}
   {:else if compact}
     <!-- The banner's four rows. Everything withheld here is one click away and
          nothing is withheld from what gets sent: `Send` and `Edit` read the

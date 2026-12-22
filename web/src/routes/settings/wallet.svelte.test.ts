@@ -90,6 +90,21 @@ it('adds a card, saves policy through the app bar and cancels a purchase through
   );
 });
 
+it('releases a filled purchase from the budget only after a confirmation', async () => {
+  installMock();
+  render(Harness);
+  await screen.findByText('Still counts toward the 30-day auto budget');
+  expect(screen.queryByRole('button', { name: 'Release purchase 1' })).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Release purchase 2' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Release purchase' });
+  expect(dialog.textContent).toContain('the shop may have charged it');
+  const before = (await (await fetch('/istota/api/settings/wallet')).json()).purchases[1];
+  expect(before.budget_released_at).toBeNull();
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
+  await screen.findByText('Released from the 30-day auto budget');
+  expect(screen.queryByRole('button', { name: 'Release purchase 2' })).toBeNull();
+});
+
 it('lists Wallet in the sidebar without waiting on the wallet fetch', () => {
   installMock();
   render(Harness);

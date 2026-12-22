@@ -8,7 +8,7 @@ The services Istota works with outside its message channels: Nextcloud, Google, 
 
 ## `[nextcloud]`
 
-See [Nextcloud](../../features/nextcloud.md).
+See [Nextcloud](../nextcloud.md).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -30,7 +30,7 @@ The most access a user may give the bot to their calendars and address books in 
 
 ## `[google_workspace]`
 
-See [Google Workspace](../../features/google-workspace.md).
+See [Google Workspace](../google-workspace.md).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -41,7 +41,7 @@ See [Google Workspace](../../features/google-workspace.md).
 
 ## `[sharing]`
 
-Calendars and folders shared with Istota over open protocols. See [sharing](../../features/sharing.md). A server on a private address, or on plain HTTP, needs a `sharing` grant in [`[private_hosts]`](core.md#private_hosts).
+Calendars and folders shared with Istota over open protocols. See [sharing](../sharing.md). A server on a private address, or on plain HTTP, needs a `sharing` grant in [`[private_hosts]`](core.md#private_hosts).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -65,11 +65,11 @@ Calendars and folders shared with Istota over open protocols. See [sharing](../.
 |---|---|---|
 | `max_upload_mb` | `25` | Largest file in one media upload |
 
-Sites and their passwords are [credentials](../credentials.md) of each user. A site on a private address needs a `wordpress` grant in [`[private_hosts]`](core.md#private_hosts). See [WordPress](../../features/wordpress.md).
+Sites and their passwords are [credentials](../credentials.md) of each user. A site on a private address needs a `wordpress` grant in [`[private_hosts]`](core.md#private_hosts). See [WordPress](../wordpress.md).
 
 ## `[servarr]`
 
-Sonarr, Radarr, Lidarr and Prowlarr, connected once for the whole install. See [servarr](../../features/servarr.md). The skill is offered when at least one app has a table. A problem in these tables is a warning and never stops the daemon.
+Sonarr, Radarr, Lidarr and Prowlarr, connected once for the whole install. See [servarr](../servarr.md). The skill is offered when at least one app has a table. A problem in these tables is a warning and never stops the daemon.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -195,4 +195,4 @@ A reset empties `/home/dev`, if it is a mount point, and restarts the container.
 ## Used by
 
 - [How to run devboxes](../../how-to/operate/run-devboxes.md)
-- [Nextcloud](../../features/nextcloud.md), [Google Workspace](../../features/google-workspace.md), [sharing](../../features/sharing.md), [WordPress](../../features/wordpress.md) and [servarr](../../features/servarr.md)
+- [Nextcloud](../nextcloud.md), [Google Workspace](../google-workspace.md), [sharing](../sharing.md), [WordPress](../wordpress.md) and [servarr](../servarr.md)

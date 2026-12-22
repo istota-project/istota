@@ -7,7 +7,7 @@ paths:
 
 # Wallet: cards and purchase authorization
 
-`wallet/` owns manual cards, policy decisions and purchase records in the framework DB. It is available by default in settings and has no module database. `wallet/cards.py`, `policy.py`, `purchases.py`, `hosts.py` and `money.py` separate storage, admission, lifecycle, host normalization and amount units. User-facing documentation is `docs/features/wallet.md`.
+`wallet/` owns manual cards, policy decisions and purchase records in the framework DB. It is available by default in settings and has no module database. `wallet/cards.py`, `policy.py`, `purchases.py`, `hosts.py` and `money.py` separate storage, admission, lifecycle, host normalization and amount units. User-facing documentation is `docs/reference/wallet.md`.
 
 ## Storage and reach
 
@@ -17,7 +17,7 @@ Card number and CVC use the existing encrypted secrets store under `service='wal
 
 ## Policy and approval
 
-`purchases.request` takes `BEGIN IMMEDIATE` before policy and budget reads. The order is unavailable, card validity, per-task request cap, same-currency ceiling, automatic eligibility, then held approval. Refusals count toward the request cap. The auto budget counts the last thirty days of `authorized`, `filled`, `completed` and `unreported` auto purchases. Mixed-currency history holds a request; never sum those units as a basis for automatic authorization or invent an exchange rate. The scheduled ancestry rule is the broker's `_task_context`, and shared history uses the canonical room's `room_was_ever_shared`.
+`purchases.request` takes `BEGIN IMMEDIATE` before policy and budget reads. The order is unavailable, card validity, per-task request cap, same-currency ceiling, automatic eligibility, then held approval. Refusals count toward the request cap. `policy.budget_purchases` is the one rule for what the auto budget counts: auto purchases of the last thirty days that are `authorized`, `filled`, `completed` or `unreported`, or that were ever filled (`fill_count > 0`), less those the user released. A task reports the outcome, so a report never gives a filled purchase's amount back (#1392). `purchases.release_from_budget` sets `budget_released_at` on a `failed`, `cancelled` or `unreported` purchase; only the Wallet page's route calls it, never the skill, the proxy or a task. Mixed-currency history holds a request; never sum those units as a basis for automatic authorization or invent an exchange rate. The scheduled ancestry rule is the broker's `_task_context`, and shared history uses the canonical room's `room_was_ever_shared`.
 
 A held purchase uses the existing `whatsapp_skill_requests` purchase kind, `_store_request`, digest confirmation, private preview routing and task park. There is no clean-turn bypass. Preview scalars are collapsed; the description is fenced as untrusted. The stored destination snapshots `authorization_minutes` and `fills_per_purchase`. Approval uses that window, and fill claims use the lower of the snapshot and the current cap. Describe the configured number of fills; do not call a multi-fill authorization single-use. Decline, expiry, cancellation and card removal close the corresponding held request. The automatic notice is a `task_alert`: private details in the bell, fixed `WALLET_AUTO_PUSH` text through `pushing_only`, delivery after commit.
 

@@ -237,7 +237,15 @@ class TestMediaUpdate:
             lambda r: httpx.Response(200, json=media.items[900]))
         media.site.routes[("POST", "/wp-json/wp/v2/media/900")] = (
             lambda r: media.update(900, r))
+        media.items[900]["status"] = "inherit"
         code, out = run(["media", "update", "--id", "900", "--alt", "New alt"], capsys)
+        assert code == 1 and out["reason"] == "confirmation_required", out
+        [line] = out["would"]
+        assert line.startswith("would change alt_text of ")
+        assert "(media #900), which is not a draft (inherit)" in line
+        assert writes(env.site) == []
+        code, out = run(["media", "update", "--id", "900", "--alt", "New alt",
+                         "--confirmed"], capsys)
         assert code == 0, out
         [write] = writes(env.site)
         assert body_of(write) == {"alt_text": "New alt"}

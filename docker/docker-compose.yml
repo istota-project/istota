@@ -331,6 +331,13 @@ services:
       # The workspace mount, as the daemon service is told it.
       ISTOTA_WORKSPACE_FSTYPE: ${ISTOTA_WORKSPACE_FSTYPE:-}
       ISTOTA_WORKSPACE_MARKER_REQUIRED: ${ISTOTA_WORKSPACE_MARKER_REQUIRED:-}
+      # A private certificate authority for the mail and other TLS connections
+      # web makes itself (#1380). The daemon reads the same two from host.env
+      # through its env_file; `istota-stack` passes them here. Empty when unset,
+      # which would leave OpenSSL trusting nothing, so `istota-drop` removes an
+      # empty one.
+      SSL_CERT_FILE: ${ISTOTA_SSL_CERT_FILE:-}
+      SSL_CERT_DIR: ${ISTOTA_SSL_CERT_DIR:-}
       # A VNC password set in .env, which x11vnc takes over the generated one;
       # the console relay answers with the same one.
       VNC_PASSWORD: ${VNC_PASSWORD:-}

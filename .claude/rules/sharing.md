@@ -11,7 +11,7 @@ paths:
 
 # Sharing with Istota
 
-Open protocols beside the bot-account share (`.claude/rules/web-ui.md`, "The Nextcloud connection card"), which stays: an ICS feed a user subscribes Istota to, Istota's own calendar (invitations or a feed), and Open Cloud Mesh folder shares. User docs: `docs/features/sharing.md`. The design is the open-protocol-sharing spec; its `## Decisions` section holds the rejected alternatives.
+Open protocols beside the bot-account share (`.claude/rules/web-ui.md`, "The Nextcloud connection card"), which stays: an ICS feed a user subscribes Istota to, Istota's own calendar (invitations or a feed), and Open Cloud Mesh folder shares. User docs: `docs/reference/sharing.md`. The design is the open-protocol-sharing spec; its `## Decisions` section holds the rejected alternatives.
 
 ## Shared sources
 

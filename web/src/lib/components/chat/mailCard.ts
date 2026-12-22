@@ -148,6 +148,7 @@ export const MAIL_STATE_LABELS: Record<OutgoingMailState, string> = {
   held: 'Held for your approval',
   failed: 'Not sent',
   discarded: 'Discarded',
+  unconfirmed: 'May have been sent',
 };
 
 /** A header date as the reader's locale writes it, or as stored when it does

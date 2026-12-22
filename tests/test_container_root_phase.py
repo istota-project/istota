@@ -311,6 +311,35 @@ class TestTheDrop:
         assert 'exec istota-drop "$@"' in lines
 
 
+class TestAnEmptyTrustStoreVariable:
+    """#1380. OpenSSL reads an empty `SSL_CERT_FILE` as a file that is not there
+    and trusts nothing, and compose passes a variable nobody set as an empty one."""
+
+    def _environment(self, tmp_path, **values: str) -> dict[str, str]:
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        (bindir / "setpriv").write_text("#!/bin/sh\nenv\n")
+        (bindir / "setpriv").chmod(0o755)
+        result = subprocess.run(
+            ["sh", str(ISTOTA_DROP), "true"], capture_output=True, text=True, timeout=30,
+            env={"PATH": f"{bindir}:/usr/bin:/bin", **values},
+        )
+        assert result.returncode == 0, result.stderr
+        return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+
+    @pytest.mark.parametrize("name", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
+    def test_an_empty_one_is_removed(self, tmp_path, name):
+        assert name not in self._environment(tmp_path, **{name: ""})
+
+    def test_neither_appears_when_neither_was_set(self, tmp_path):
+        assert not {"SSL_CERT_FILE", "SSL_CERT_DIR"} & set(self._environment(tmp_path))
+
+    def test_the_operators_values_are_kept(self, tmp_path):
+        values = {"SSL_CERT_FILE": "/data/config/ca.pem", "SSL_CERT_DIR": "/data/config/certs"}
+        got = self._environment(tmp_path, **values)
+        assert {name: got[name] for name in values} == values
+
+
 class TestTheOwnershipWalkStaysInData:
     """The root phase hands `/data` to uid 10001 and nothing else.
 
