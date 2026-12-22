@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`istota money` and `istota briefings` keep their own `-c` and `--config`.** `istota money work -u USER add -c CLIENT` took the client's name for the path of the configuration file and failed, and so did `istota briefings sources add --config JSON`. `-c` and `-v` for `istota` itself go before the word `money` or `briefings`.
 - **The first foreign-currency invoice of a Polish entity can be issued from the page.** The preview refused it because no exchange rate was stored, and issuing is what fetches the rate. The preview now lists the invoice and says that its rate will be fetched. If that fails, nothing is issued and no number is used.
 - **`fx_sources = []` stops every exchange-rate request.** Issuing an invoice and `istota money revenue-register` still asked the Polish central bank for a missing rate. Neither does now unless `"NBP"` is listed, and the invoice's preview says how to get the rate stored.
 - **Marking an invoice unpaid takes its income back out of the ledger.** The entry stayed, so paying the invoice again booked the income twice and raised the tax estimate; voiding a paid invoice left it too. The entry is now removed with the payment, and one that was edited or cannot be identified for certain is left and named, and not booked a second time.
