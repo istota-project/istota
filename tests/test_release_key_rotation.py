@@ -488,6 +488,20 @@ class TestARetiredKeyIsNotTrusted:
         result = fx.run("update", "v1")
         assert result.returncode == 0, result.stdout + result.stderr
 
+    def test_the_newest_release_already_running_is_refused_too(self, fx):
+        """Old files put back on a machine that needs no update: it is told to
+        set the key, not to wait for a release the retired key signs."""
+        _release(fx, "v0.1.0", fx.release_key)
+        assert fx.run("update", "v0.1.0").returncode == 0
+        _write_history(fx, ("-", fx.release_key, fx.other_key, "trust-signer"))
+        fx.calls.unlink()
+        before = _state(fx), fx.env_text(), fx.head()
+        result = fx.run("update")
+        _assert_refused(fx, result, *before)
+        _assert_names_trust_signer(result)
+        assert "still runs v0.1.0" in result.stderr
+        assert "When a release signed by that key is out" not in result.stderr
+
     def test_a_second_line_in_allowed_signers_does_not_bring_it_back(self, fx, put_back):
         signers = fx.stack / "allowed_signers"
         signers.write_text(_signers_line(fx.other_key) + _signers_line(fx.release_key))

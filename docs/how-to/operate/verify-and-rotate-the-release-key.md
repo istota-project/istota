@@ -96,9 +96,9 @@ Do this when the project says that its key is compromised, or when the machine s
    sudo istota-stack update
    ```
 
-   If it says `already on vX.Y.Z`, it installed nothing: the machine still runs a release from the old key, and there is no newer one yet. Run it again when a release signed by the new key is out.
+   If it says that the machine `still runs vX.Y.Z` and exits with 65, it installed nothing: that release is from the old key, and there is no newer one yet. Run it again when a release signed by the new key is out.
 
-   If it says `git fetch failed` after you changed the repository, and the machine can reach it, the new repository probably has a tag of its own under a name that the machine already knows. Take over its tags, and name the release. Its signature is checked as usual:
+   If it says `git fetch failed` after you changed the repository, and names tags that the checkout already has, the new repository has tags of its own under those names. Take over its tags, and name the release. Its signature is checked as usual:
 
    ```bash
    sudo git -C /srv/app/istota/src fetch --tags --force origin
@@ -121,7 +121,7 @@ When both `host.env` and `allowed_signers` name retired keys, `provision.sh` war
 
 ## Check that it worked
 
-`sudo istota-stack release-key` prints the new fingerprint, and the old one on a `retired=` line. `sudo istota-stack update` accepts a release signed by the new key. If the machine already runs the newest release, `update` says `already on vX.Y.Z` and checks no signature.
+`sudo istota-stack release-key` prints the new fingerprint, and the old one on a `retired=` line. `sudo istota-stack update` accepts a release signed by the new key. If the machine already runs the newest release, `update` says `already on vX.Y.Z` once it has checked that release against the new key.
 
 ## Related
 

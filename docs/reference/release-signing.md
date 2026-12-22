@@ -49,7 +49,7 @@ A machine that trusts one of these has not followed a rotation yet, and an updat
 - a tag signed by a [key retired on that machine](#retired-keys). A key that the machine's history retired is refused even when `allowed_signers` holds it
 - a tag ref that points at another release's tag object
 
-With no tag named, both take the newest `vX.Y.Z` tag and check it the same way. When it fails, they stop, and never fall back to an older tag.
+With no tag named, both take the newest `vX.Y.Z` tag and check it the same way, even when the machine already runs it. When it fails, they stop, and never fall back to an older tag.
 
 `istota-stack update --unsigned` is the only way past the check, and only for that run.
 

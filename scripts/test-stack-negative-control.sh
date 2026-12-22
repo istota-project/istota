@@ -522,6 +522,7 @@ retired_key_trusted() {
         "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_its_release_is_refused[newest]" \
         "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_whatever_retired_it[rotation]" \
         "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_whatever_retired_it[provision]" \
+        "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_the_newest_release_already_running_is_refused_too" \
         "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_its_bundle_and_its_images_are_refused" \
         "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_the_current_keys_release_waits_for_trust_signer" \
         "${ROTATION_TESTS}::TestARetiredKeyIsNotTrusted::test_a_second_line_in_allowed_signers_does_not_bring_it_back" \

@@ -496,6 +496,47 @@ class TestUpdateToTheNewestRelease:
         assert (fx.env_text(), fx.head()) == before
         assert _builds(fx) == []
 
+    def test_already_on_a_release_the_present_key_did_not_sign_is_not_the_all_clear(self, fx):
+        """#1369: after trust-signer replaced a key, a bare update on the newest
+        release said "already on" and exited 0."""
+        self.release(fx, "v0.10.0", key=fx.release_key)
+        assert fx.run("update", "v0.10.0").returncode == 0
+        assert fx.run("trust-signer", rotation.pub(fx.other_key)).returncode == 0
+        fx.calls.unlink()
+        before = fx.env_text(), fx.head()
+        result = fx.run("update")
+        _assert_unchanged(fx, result, *before)
+        assert "already on" not in result.stdout
+        assert "still runs v0.10.0, the newest release" in result.stderr
+        self.release(fx, "v0.11.0", key=fx.other_key)
+        result = fx.run("update")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_TAG=v0.11.0\n" in fx.env_text()
+
+    @pytest.mark.parametrize("args", [("update",), ("update", "v0.10.0")], ids=["newest", "named"])
+    def test_a_fetch_that_would_replace_a_tag_names_it(self, fx, args):
+        """#1369: a fork has v0.10.0 as another object, and git's reason was hidden."""
+        self.release(fx, "v0.10.0", key=fx.release_key)
+        assert fx.run("update", "v0.10.0").returncode == 0
+        _git(fx.origin, "tag", "-d", "v0.10.0", env=fx.env)
+        self.release(fx, "v0.9.0", key=fx.other_key)
+        fx.tag("v0.10.0", key=fx.other_key)
+        before = fx.env_text(), fx.head()
+        result = fx.run(*args)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "would clobber existing tag" in result.stderr
+        assert "does not replace it: v0.10.0. " in result.stderr
+        assert "new tag" not in result.stderr
+        assert "git fetch failed; nothing was changed." in result.stderr
+        assert (fx.env_text(), fx.head()) == before
+
+    def test_a_repository_that_cannot_be_read_says_why(self, fx):
+        _git(fx.src, "remote", "set-url", "origin", str(fx.root / "no-such-origin"), env=fx.env)
+        result = fx.run("update")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "no-such-origin' does not appear to be a git repository" in result.stderr
+        assert "does not replace it" not in result.stderr
+
     def test_the_newest_installed_unsigned_is_installed_again_verified(self, fx):
         self.release(fx, "v0.10.0", key=fx.release_key)
         assert fx.run("update", "--unsigned", "v0.10.0").returncode == 0

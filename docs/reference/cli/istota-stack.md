@@ -89,7 +89,9 @@ With no tag, `update` picks the newest `vX.Y.Z` by version number, so `v0.10.0` 
 
 | Case | Result |
 |---|---|
-| The install already runs the newest release, or a later commit | Nothing is done |
+| The install already runs the newest release | Its signature is checked against the present key, and nothing is installed. Exit 65 when it fails, as after `trust-signer` |
+| The install runs a later commit than the newest release | Nothing is done |
+| The repository has another tag under a name the checkout knows | The fetch fails with git's own message, and the tags are named. Nothing is changed |
 | The newest tag fails its check | Exit 65. An older release is never installed instead |
 | A tag is named | It is built again, even when it is the one running |
 | A branch, a commit, or a tag that is not signed with the release key | Refused with 65. `--unsigned` drops the checks of the signature, not the need for a tag |

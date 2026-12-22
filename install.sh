@@ -803,7 +803,10 @@ run_server() {
 
     if [ -d "${SRC}/.git" ]; then
         info "Fetching tags into ${SRC}"
-        verified_git fetch --quiet --tags origin || die "fetching tags into ${SRC} failed."
+        # Shown when it fails: --quiet hides a tag git would not replace.
+        local fetched
+        fetched="$(verified_git fetch --tags origin 2>&1)" \
+            || { printf '%s\n' "$fetched" >&2; die "fetching tags into ${SRC} failed."; }
     else
         info "Cloning ${REPO_URL} into ${SRC}"
         git clone --quiet --no-checkout "$REPO_URL" "$SRC"

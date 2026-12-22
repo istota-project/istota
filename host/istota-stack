@@ -1644,6 +1644,25 @@ latest_name() {
 
 # --- commands ----------------------------------------------------------------
 
+# What git said about a fetch that failed ($1), without the lines for refs it did
+# take, and a line for the tags it would not replace.
+report_fetch_failure() {
+    local kept
+    # The first character of a ref's line: `!` was rejected, any other was not.
+    awk '!/^ [ +*=t-] /' <<<"$1" >&2
+    kept="$(awk '/would clobber existing tag/ { for (i = 1; i < NF; i++) if ($i == "->") print $(i + 1) }' <<<"$1" | head -n 20 | paste -sd ' ' -)"
+    [ -z "$kept" ] || echo "[istota-stack] this checkout already has another tag of the same name, and a fetch does not replace it: ${kept}. If the repository was changed on purpose, \`git -C ${SRC} fetch --tags --force origin\` takes its tags, and \`istota-stack update <tag>\` checks the signature of the one it installs." >&2
+}
+
+# origin's tags and the tip of main. Not --quiet, which hides a rejected tag.
+fetch_origin() {
+    local output
+    output="$(LC_ALL=C verified_git fetch --tags origin \
+        "+refs/heads/${LATEST_BRANCH}:refs/remotes/origin/${LATEST_BRANCH}" 2>&1)" && return 0
+    report_fetch_failure "$output"
+    die "git fetch failed; nothing was changed."
+}
+
 # The release's tag from a git bundle, in place of origin: that one ref and
 # nothing else. Without a `+` git will not move a tag the checkout already has,
 # so a bundle cannot repoint a name an earlier update or a rollback trusts.
@@ -2083,20 +2102,30 @@ cmd_update() {
     elif [ "$tags" -ne 1 ]; then
         usage >&2; exit 64
     fi
-    local object before declared
+    local object before declared verified=0
     [ -n "$newest" ] || check_tag_name "$tag"
     [ -d "${SRC}/.git" ] || die "${SRC} is not a git checkout; provision.sh clones it."
     if [ -n "$bundle" ]; then
         fetch_release_bundle "$bundle" "$tag"
     else
-        verified_git fetch --quiet --tags origin \
-            "+refs/heads/${LATEST_BRANCH}:refs/remotes/origin/${LATEST_BRANCH}" \
-            || die "git fetch failed; nothing was changed."
+        fetch_origin
     fi
     if [ -n "$newest" ]; then
         tag="$(verified_git tag --list | newest_release_tag)" \
             || die "origin has no release tag (vX.Y.Z); \`istota-stack update <tag>\` names one. Nothing was changed."
         if [ "$tag" = "$(env_get "$ENV_FILE" ISTOTA_TAG)" ] && [ -z "$(env_get "$ENV_FILE" ISTOTA_TAG_UNSIGNED)" ]; then
+            # Checked as an update to it would be: after trust-signer, being on
+            # the newest release does not mean the present key signed it.
+            object="$(verify_and_rotate_release_tag "$tag")" || verified=$?
+            if [ "$verified" -ne 0 ]; then
+                [ "$verified" -eq "$EXIT_REFUSED_TAG" ] || exit "$verified"
+                if [ "$object" = retired-key ]; then
+                    echo "[istota-stack] this machine still runs ${tag}, the newest release. Nothing was installed." >&2
+                    exit "$EXIT_REFUSED_TAG"
+                fi
+                echo "[istota-stack] this machine still runs ${tag}, the newest release, and that release does not pass the check against the release key it trusts now. Nothing was installed. When a release signed by that key is out, run \`istota-stack update\` again." >&2
+                exit "$EXIT_REFUSED_TAG"
+            fi
             log "already on ${tag}, the newest release"
             exit 0
         fi
@@ -2109,7 +2138,6 @@ cmd_update() {
         [ -n "$unsigned" ] || refuse_tag "latest follows ${LATEST_BRANCH}, which is never signed: \`istota-stack update --unsigned latest\`."
         tag="$(latest_name "$(verified_git rev-parse --verify "refs/remotes/origin/${LATEST_BRANCH}^{commit}")")"
     fi
-    local verified=0
     if [ -n "$unsigned" ]; then
         object="$(resolve_unsigned_tag "$tag")"
         log "${tag}: installing without a signature check (--unsigned)"
