@@ -10,7 +10,7 @@ The **Feeds** tab is a masonry card grid with an image/text filter, sort by publ
 
 The sidebar scopes the view to everything, unread only, a single feed, or a whole category. The Unread and Starred views show their totals across the whole reader, and a feed with unread entries is set in bold with an unread mark beside its name. Per-entry starring is bound to `f`; bulk mark-as-read (`Shift-A`) honours whatever scope is active rather than clearing the whole account. Entries mark themselves read after 1.5 seconds in the viewport.
 
-The app's search dialog searches feed entries too, by title, author and article text, and a hit opens in the reader (see [search](search.md)).
+The app's search dialog searches feed entries too, by title, author and article text, and a hit opens in the reader (see [search](../reference/search.md)).
 
 Feed, category, All, Unread and Starred selections are saved in the URL and browser history. Back and Forward restore earlier selections, and reloading or sharing the URL opens the same selection. Clicking the active feed or category returns to All and adds a history entry. Returning from settings keeps the selection; a feed or category that no longer exists falls back to All.
 
@@ -88,4 +88,4 @@ A poll **refreshes** an entry it already holds rather than discarding it, so a p
 ## Related
 
 - [Briefings](briefings.md) — an `rss` briefing source reads from the same subscriptions.
-- [Web interface](web-interface.md) — where the Feeds tab sits in the nav.
+- [Web interface](../reference/web-interface.md) — where the Feeds tab sits in the nav.

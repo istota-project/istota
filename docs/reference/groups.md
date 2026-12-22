@@ -89,7 +89,7 @@ A value that a task writes with `kv --group` is stored after the task ends, if t
 
 ## Shared files
 
-Every member can upload, make folders, edit text files and delete, in [Files](../features/files.md). A file is not overwritten by an upload but gets a number. A folder has to be empty to be deleted. There is no renaming or moving. A deletion is for everyone, and a briefing that reads the file fails until it is back. No one is notified of a change.
+Every member can upload, make folders, edit text files and delete, in [Files](files/workspace.md#the-files-page). A file is not overwritten by an upload but gets a number. A folder has to be empty to be deleted. There is no renaming or moving. A deletion is for everyone, and a briefing that reads the file fails until it is back. No one is notified of a change.
 
 `GROUP.md` and `memories` at the top of the folder cannot be changed in Files. The notebook has its own editor.
 

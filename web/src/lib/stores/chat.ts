@@ -79,6 +79,7 @@ import {
   appendTranscriptRows,
   deleteBlob,
   deleteTranscript,
+  keepTranscripts,
   getBlob,
   pruneOffline,
   readConfig,
@@ -2001,6 +2002,24 @@ function createSession(): ChatSession {
   // now, so freezing the order here would strand a room whose stream frames the
   // client missed (a sleeping tab, a dropped connection) wherever it happened
   // to be. Reconciling that is the whole reason this poll survives.
+  /**
+   * Drop the cached transcripts of rooms the server's list leaves out.
+   *
+   * A room deleted while chat was closed here sends this browser no `remove`
+   * frame, so its last messages stayed until they aged out (ISSUE-1376). The
+   * list holds every room the user can open, unlisted email threads included;
+   * an archived or hidden one gave up its transcript in `forgetRoom` already.
+   * Only the cache goes: queued and draft text stays, as it does there. The
+   * server never answers with no rooms at all, so an empty list is not believed.
+   */
+  function forgetUnlistedTranscripts(list: ChatRoom[]) {
+    if (!Array.isArray(list) || !list.length) return;
+    void keepTranscripts(
+      cacheUserId(),
+      list.map((r) => r.token),
+    );
+  }
+
   async function refreshRooms(timeoutMs = 0) {
     let list: ChatRoom[];
     try {
@@ -2049,6 +2068,7 @@ function createSession(): ChatSession {
           policy: fresh.policy ?? null,
           off: fresh.off ?? null,
           managed_by: fresh.managed_by ?? null,
+          removal: fresh.removal ?? null,
           unread_count: unreadFor(fresh),
           starred_count: fresh.starred_count ?? 0,
           // Whichever stamp is newer. This response was built before it was
@@ -2707,6 +2727,7 @@ function createSession(): ChatSession {
         // frame without the key (an older server) says nothing (ISSUE-819).
         shared: 'shared' in fresh ? fresh.shared : next[idx].shared,
         managed_by: 'managed_by' in fresh ? (fresh.managed_by ?? null) : next[idx].managed_by,
+        removal: 'removal' in fresh ? (fresh.removal ?? null) : next[idx].removal,
       };
       // Same invalidation the local save does, for a brain changed on another
       // surface: `!brain` on Talk, or this user's other device. The frame is
@@ -3874,6 +3895,9 @@ function createSession(): ChatSession {
       try {
         list = (await fetchingRooms).rooms;
         void writeRooms(cacheUserId(), list);
+        // Only when the server has just said who this is: the list is the
+        // session's, and a remembered id may be somebody else's cache.
+        if (live) forgetUnlistedTranscripts(list);
       } catch (e) {
         // Offline with a cached list, the rest of `init` is worth running: the
         // queue restores, the last room paints from its own cache, and the
@@ -4213,6 +4237,7 @@ function createSession(): ChatSession {
     }
   }
 
+  /** Whatever the server does with it for this user: hide, leave or delete. */
   async function deleteRoom(id: number) {
     try {
       await deleteChatRoom(id);
@@ -4221,7 +4246,8 @@ function createSession(): ChatSession {
       if (e instanceof ChatRoomBusyError) {
         notifyWarning('This room has a task in progress — wait for it to finish or cancel it.');
       } else {
-        notifyError("Couldn't delete room.");
+        const action = get(rooms).find((r) => r.id === id)?.removal ?? 'delete';
+        notifyError(`Couldn't ${action} room.`);
       }
       return;
     }
@@ -4810,6 +4836,7 @@ function createSession(): ChatSession {
       try {
         const att = await uploadChatAttachment(
           new File([record.bytes], item.name, { type: record.mimeType }),
+          get(rooms).find((r) => r.id === roomId)?.incognito ? roomId : null,
         );
         // A 200 that carries no path is not a stored file. Unchecked it would
         // be written into the queue entry as a chip the *next* read refuses,

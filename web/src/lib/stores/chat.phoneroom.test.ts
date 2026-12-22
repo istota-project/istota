@@ -216,6 +216,20 @@ describe('chat store — phone rooms', () => {
     s.teardown();
   });
 
+  it('carries what removing the room does through the room stream (#1365)', async () => {
+    const es = installFakeEventSource();
+    const plain = { ...room(1), origin: 'web', phone_surface: null, read_only: false };
+    api.getChatRooms.mockResolvedValue({ rooms: [{ ...plain, removal: 'delete' }] });
+    const s = await freshSession();
+    await s.init();
+    // Opened in Talk from another device: a delete is now a hide.
+    es.current!.emit('room', { action: 'upsert', room: { ...plain, removal: 'hide' } });
+    expect(get(s.rooms)[0].removal).toBe('hide');
+    es.current!.emit('room', { action: 'upsert', room: { ...plain, name: 'Planning' } });
+    expect(get(s.rooms)[0].removal).toBe('hide');
+    s.teardown();
+  });
+
   it('carries managed_by and shared through the room stream (ISSUE-819)', async () => {
     const es = installFakeEventSource();
     const plain = { ...room(1), origin: 'web', phone_surface: null, read_only: false };

@@ -712,17 +712,17 @@ class TestScopeMineThreadArm:
             res = cmd_list(args)
         assert res["emails"] == []
 
-    def test_thread_arm_is_skipped_when_the_db_is_unavailable(
-        self, skill_env, monkeypatch,
-    ):
-        # `mine` only ever under-includes without the DB — it must degrade to
-        # the plus + sender arms rather than error.
+    def test_mine_is_refused_when_the_db_is_unavailable(self, skill_env, monkeypatch):
+        # Whether a thread is switched off cannot be told without it (#1377).
         monkeypatch.setattr(
             "istota.db.get_db", MagicMock(side_effect=RuntimeError("db down")),
         )
-        crit = self._capture_criteria(skill_env)
-        assert "HEADER" not in crit
-        assert 'TO "bot+bob@example.com"' in crit
+        args = MagicMock(account=None, folder=None, scope="mine", limit=20,
+                         since=None, from_addr=None, unread=False)
+        with patch("istota.skills.email.list_emails") as fetch:
+            res = cmd_list(args)
+        assert res["reason"] == "room_state_unavailable"
+        fetch.assert_not_called()
 
     def test_thread_arm_degrades_when_the_query_itself_fails(
         self, skill_env, monkeypatch,

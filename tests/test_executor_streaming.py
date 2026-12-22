@@ -1539,7 +1539,9 @@ class TestDryRun:
         # The prompt file is written on the first statement after the dry-run
         # return, so its absence pins that return rather than merely observing
         # that nothing ran.
-        control = get_task_control_dir(config, task.user_id, task.id)
+        # Task 0's directory: the daemon may be running this task (#1361).
+        assert not get_task_control_dir(config, task.user_id, task.id).exists()
+        control = get_task_control_dir(config, task.user_id, 0)
         # `get_task_control_dir` only names a path; the directory exists
         # because `execute_task` creates it well above the dry-run return.
         # Asserted rather than assumed, because `Path.iterdir` on a missing

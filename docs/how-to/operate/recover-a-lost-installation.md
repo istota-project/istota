@@ -357,7 +357,7 @@ A restored bot polls mail, runs jobs and sends messages as soon as it can reach 
    sudo rm /srv/app/istota/data/check.kdbx
    ```
 
-   `Exported` and a number means that the key is right. `secret decrypt failed` means that it is wrong. `credential export failed` without that line means that this user has nothing there to export, so try another user. On a Mac, run both inside `istota-stack shell`.
+   `Exported` and a number means that the key is right. `a stored credential cannot be decrypted` means that it is wrong. If it says that the user has no credentials to export, try another user. On a Mac, run both inside `istota-stack shell`.
 
 6. Run `sudo istota doctor`. It warns `runtime.egress_hold`, and the checks that reach the network warn or fail. Look at the others: storage paths, the mount, the hostname.
 7. Look at the scheduled jobs, the pending tasks (`sudo istota list -s pending`) and the mail waiting to go out. The backup may be from before something the bot has already done, and it will do that again. Turn off what must not run.

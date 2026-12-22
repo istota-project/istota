@@ -101,4 +101,4 @@ The [settings](configuration/models-and-brain.md#brainclaude_code) start with `s
 
 - [How to track token usage and cost](../how-to/operate/track-token-usage-and-cost.md)
 - [Commands](commands.md#usage-and-plan-limits)
-- [The admin pages](../features/web-interface.md)
+- [The admin pages](web-interface.md#admin)

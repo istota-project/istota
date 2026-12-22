@@ -338,6 +338,24 @@
     "graduation",
     "removal"
   ],
+  "/development/internals/email/": [
+    "the-poll",
+    "judging-the-sender",
+    "holding-incoming-mail",
+    "what-a-correspondents-turn-reaches",
+    "sending",
+    "threads-and-notes",
+    "connected-accounts-and-watching"
+  ],
+  "/development/internals/messaging/": [
+    "talk",
+    "phone-rooms",
+    "the-send-ledger",
+    "sms",
+    "the-whatsapp-seam",
+    "the-baileys-sidecar",
+    "trying-a-change"
+  ],
   "/development/internals/rooms/": [
     "the-room-model",
     "members-and-participants",
@@ -362,6 +380,23 @@
     "what-a-claim-rests-on",
     "how-the-network-list-was-measured",
     "where-each-use-of-cryptography-is"
+  ],
+  "/development/internals/web/": [
+    "ios-server-discovery",
+    "ios-browser-sign-in",
+    "ios-sign-in-by-qr-code",
+    "email-login",
+    "how-nextcloud-authentication-works",
+    "the-admins-user-editor",
+    "caching-and-the-service-worker",
+    "chat-tasks-and-rooms",
+    "the-live-room-stream",
+    "notifications",
+    "push",
+    "search",
+    "api-routes",
+    "tables",
+    "where-the-code-lives"
   ],
   "/development/run-the-native-brain-locally/": [
     "configuration",
@@ -440,12 +475,30 @@
     "with-or-without-nextcloud",
     "read-next"
   ],
+  "/explanation/email-trust/": [
+    "who-wrote-this",
+    "what-somebody-elses-mail-may-do",
+    "trust-goes-both-ways",
+    "who-may-the-bot-write-to",
+    "answering-strangers",
+    "your-own-mailbox",
+    "what-this-does-not-protect-against",
+    "read-next"
+  ],
   "/explanation/models-and-brains/": [
     "two-brains",
     "why-the-brains-are-not-mixed-by-themselves",
     "tiers-rather-than-model-names",
     "long-tasks",
     "what-a-task-costs",
+    "read-next"
+  ],
+  "/explanation/notifications/": [
+    "the-list-and-the-message",
+    "a-number-that-means-something",
+    "once-not-four-times",
+    "what-an-alert-says",
+    "who-gets-to-interrupt-you",
     "read-next"
   ],
   "/explanation/persona-and-emissaries/": [
@@ -483,6 +536,14 @@
     "groups",
     "who-else-can-read-it",
     "read-next"
+  ],
+  "/explanation/whatsapp-adapters/": [
+    "side-by-side",
+    "what-pairing-risks",
+    "what-the-cloud-api-costs",
+    "why-it-does-not-send-twice",
+    "whose-number-it-is",
+    "related"
   ],
   "/features/assignments/": [
     "who-can-use-it",
@@ -892,7 +953,25 @@
     "next-steps"
   ],
   "/how-to/": [],
+  "/how-to/automate/": [],
+  "/how-to/automate/watch-a-mailbox/": [
+    "make-the-job",
+    "approve-what-it-needs",
+    "decide-which-answers-wait",
+    "check-that-it-works",
+    "what-the-bot-has-when-it-answers",
+    "stop-it",
+    "related"
+  ],
   "/how-to/chat/": [],
+  "/how-to/chat/approve-or-discard-held-mail/": [
+    "a-mail-that-came-in",
+    "a-mail-that-wants-to-go-out",
+    "have-less-mail-held",
+    "if-something-looks-wrong",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/chat/ask-someone-a-question/": [
     "ask",
     "check-the-question-before-it-goes-out",
@@ -901,6 +980,10 @@
     "choose-how-questions-reach-you",
     "stop-questions-from-someone",
     "if-the-question-is-refused",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/change-your-language/": [
     "check-that-it-worked",
     "related"
   ],
@@ -917,6 +1000,14 @@
   "/how-to/chat/export-a-conversation/": [
     "related"
   ],
+  "/how-to/chat/let-istota-answer-people-you-dont-know/": [
+    "know-what-a-stranger-can-do",
+    "turn-it-on",
+    "decide-whether-answers-go-out-by-themselves",
+    "check-that-it-works",
+    "turn-it-off",
+    "related"
+  ],
   "/how-to/chat/reply-privately-from-a-shared-room/": [
     "get-a-private-answer",
     "ask-more-about-the-room",
@@ -924,6 +1015,12 @@
     "answer-what-the-bot-asks-you",
     "keep-your-own-notes-about-a-room",
     "if-you-have-no-private-chat",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/search/": [
+    "find-more",
+    "if-something-is-missing",
     "check-that-it-worked",
     "related"
   ],
@@ -957,6 +1054,13 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/chat/start-an-incognito-room/": [
+    "make-the-room",
+    "use-it",
+    "delete-it",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/chat/steer-stop-or-retry-a-task/": [
     "send-a-note-to-a-running-task",
     "stop-a-task",
@@ -968,6 +1072,25 @@
   "/how-to/chat/switch-istota-off-in-a-room/": [
     "switch-it-off",
     "switch-it-back-on",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/use-istota-by-text-or-whatsapp/": [
+    "link-your-number",
+    "ask-for-something",
+    "answer-a-question",
+    "stop-the-messages",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/use-web-chat/": [
+    "find-or-make-a-room",
+    "send-a-message",
+    "answer-what-the-bot-asks",
+    "go-on-after-a-failed-answer",
+    "work-without-a-connection",
+    "delete-a-message",
+    "on-a-computer-that-others-use",
     "check-that-it-worked",
     "related"
   ],
@@ -995,11 +1118,70 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/connect/connect-nextcloud-talk/": [
+    "before-you-start",
+    "make-an-account-for-the-bot",
+    "connect-it",
+    "match-the-user-names",
+    "talk-to-the-bot",
+    "if-it-does-not-answer",
+    "related"
+  ],
+  "/how-to/connect/connect-sms/": [
+    "before-you-start",
+    "set-up-the-provider",
+    "set-it-up-in-istota",
+    "link-your-users-numbers",
+    "check-that-it-worked",
+    "change-to-the-other-provider",
+    "related"
+  ],
+  "/how-to/connect/connect-the-iphone-app/": [
+    "sign-in-with-a-code",
+    "sign-in-with-the-address",
+    "if-you-lose-the-phone",
+    "move-the-app-to-another-install",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/connect-whatsapp-by-pairing/": [
+    "before-you-start",
+    "turn-it-on",
+    "pair-the-phone",
+    "link-your-users-numbers",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/connect-whatsapp-through-meta/": [
+    "before-you-start",
+    "prepare-the-account-at-meta",
+    "set-it-up-in-istota",
+    "point-meta-at-istota",
+    "link-your-users-numbers",
+    "choose-what-may-cost-money",
+    "reach-people-after-24-hours",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/connect-your-own-mail-account/": [
+    "decide-what-the-bot-may-do",
+    "connect-gmail",
+    "connect-another-mailbox",
+    "check-that-it-works",
+    "change-or-remove-an-account",
+    "related"
+  ],
   "/how-to/connect/enter-a-secret-from-a-link/": [
     "ask-for-the-link",
     "check-the-link-before-you-type",
     "enter-the-secret",
     "if-the-browser-is-signed-in-as-somebody-else",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/get-notifications-on-your-phone/": [
+    "in-the-iphone-app",
+    "with-ntfy",
     "check-that-it-worked",
     "related"
   ],
@@ -1015,6 +1197,16 @@
     "set-it-up",
     "if-the-daemon-does-not-start",
     "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/set-up-the-bot-mailbox/": [
+    "before-you-start",
+    "enter-the-mailbox",
+    "check-that-it-signs-in",
+    "check-whose-mail-counts-as-yours",
+    "give-each-user-their-addresses",
+    "check-that-it-works",
+    "decide-what-goes-out-without-approval",
     "related"
   ],
   "/how-to/extend/": [],
@@ -1159,6 +1351,17 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/fix-a-whatsapp-session/": [
+    "find-out-what-is-wrong",
+    "pair-again",
+    "another-client-has-the-session",
+    "the-connection-stays-closed",
+    "the-credential-cannot-be-read",
+    "put-an-old-session-back",
+    "remove-old-sessions",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/operate/manage-a-vm-with-ansible/": [
     "before-you-start",
     "take-over-a-machine",
@@ -1223,6 +1426,13 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/review-translations/": [
+    "offer-a-language",
+    "read-the-translations",
+    "correct-accept-or-refuse-one",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/operate/run-devboxes/": [
     "before-you-start",
     "give-a-user-a-devbox",
@@ -1258,6 +1468,14 @@
     "change-how-the-stack-is-reached",
     "behind-a-reverse-proxy",
     "serve-your-own-site-at-the-root",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/set-up-sign-in/": [
+    "before-you-start",
+    "let-people-sign-in-with-email",
+    "let-people-sign-in-with-nextcloud",
+    "help-somebody-whose-mail-does-not-arrive",
     "check-that-it-worked",
     "related"
   ],
@@ -1300,6 +1518,18 @@
     "follow-the-projects-rotation",
     "replace-the-key-by-hand",
     "if-no-key-is-trusted-after-a-restore",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/": [],
+  "/how-to/records/work-with-files/": [
+    "find-a-file",
+    "add-files",
+    "edit-a-text-file",
+    "edit-what-istota-reads",
+    "write-a-quick-note",
+    "give-a-file-to-a-task",
+    "delete-files",
     "check-that-it-worked",
     "related"
   ],
@@ -1630,7 +1860,8 @@
     "layout",
     "what-stays-outside-it",
     "on-a-mac",
-    "used-by"
+    "used-by",
+    "the-files-page"
   ],
   "/reference/groups/": [
     "what-a-group-has",
@@ -1642,6 +1873,72 @@
     "group-rooms",
     "all-users",
     "refusals",
+    "used-by"
+  ],
+  "/reference/languages/": [
+    "what-is-translated",
+    "what-stays-english",
+    "how-a-translation-is-made",
+    "the-language-in-a-link",
+    "used-by"
+  ],
+  "/reference/messaging/": [],
+  "/reference/messaging/email/": [
+    "addresses",
+    "which-user-a-mail-belongs-to",
+    "which-incoming-mail-waits",
+    "what-somebody-elses-mail-can-reach",
+    "flagged-senders",
+    "which-outgoing-mail-waits",
+    "held-drafts",
+    "answers-by-mail",
+    "email-threads",
+    "the-private-email-room",
+    "connected-accounts",
+    "watching-an-account",
+    "limits",
+    "what-doctor-checks",
+    "used-by"
+  ],
+  "/reference/messaging/sms/": [
+    "who-can-text-the-bot",
+    "what-a-text-can-reach",
+    "approvals",
+    "what-a-text-cannot-ask-for",
+    "the-room-in-web-chat",
+    "opting-out",
+    "what-the-bot-sends",
+    "delivery-states",
+    "webhooks",
+    "changing-the-provider",
+    "used-by"
+  ],
+  "/reference/messaging/talk/": [
+    "who-is-who",
+    "when-it-answers",
+    "the-answer",
+    "questions",
+    "files",
+    "rooms-in-web-chat",
+    "how-messages-reach-istota",
+    "alerts-and-logs",
+    "used-by"
+  ],
+  "/reference/messaging/whatsapp/": [
+    "what-each-adapter-does",
+    "who-can-write",
+    "what-can-be-sent-to-the-bot",
+    "what-the-bot-sends",
+    "the-room-in-web-chat",
+    "questions-in-the-chat",
+    "groups",
+    "after-an-outage",
+    "delivery-states",
+    "the-service-window",
+    "limits-on-cost",
+    "the-paired-session",
+    "changing-the-adapter",
+    "what-doctor-checks",
     "used-by"
   ],
   "/reference/mobile-pairing-v1/": [
@@ -1663,6 +1960,16 @@
     "effort-levels",
     "checks-when-settings-are-applied",
     "names-from-before-providers",
+    "used-by"
+  ],
+  "/reference/notifications/": [
+    "the-bell",
+    "sources",
+    "closing-and-keeping",
+    "which-items-are-sent-as-alerts",
+    "push-settings",
+    "push-delivery",
+    "devices",
     "used-by"
   ],
   "/reference/private-push-v1/": [
@@ -1778,6 +2085,12 @@
     "settings-and-checks",
     "used-by"
   ],
+  "/reference/search/": [
+    "sources",
+    "matching",
+    "limits",
+    "used-by"
+  ],
   "/reference/settings-plan/": [
     "commands",
     "exit-codes",
@@ -1864,6 +2177,33 @@
     "the-archive",
     "what-happens-to-each-thing",
     "exit-codes",
+    "used-by"
+  ],
+  "/reference/web-chat/": [
+    "kinds-of-room",
+    "room-settings",
+    "states-of-a-message",
+    "sending-while-a-turn-runs",
+    "message-actions",
+    "drafts",
+    "read-marks",
+    "without-a-connection",
+    "what-deleting-removes",
+    "incognito-rooms",
+    "questions-and-held-mail",
+    "mail-and-messages-from-outside",
+    "deliveries-to-web-chat",
+    "used-by"
+  ],
+  "/reference/web-interface/": [
+    "the-app-bar",
+    "addresses",
+    "browser-history",
+    "signing-in",
+    "settings",
+    "admin",
+    "a-users-settings",
+    "on-a-home-screen",
     "used-by"
   ]
 }

@@ -121,6 +121,15 @@ PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
 
 #: The ones a stage has sorted, whether they moved or kept their path.
 SORTED = frozenset({
+    "features/sms",
+    "features/talk",
+    "features/whatsapp",
+    "features/files",
+    "features/languages",
+    "features/notifications",
+    "features/search",
+    "features/web-chat",
+    "features/web-interface",
     "architecture/rooms",
     "features/groups",
     "features/relay",
@@ -143,6 +152,7 @@ SORTED = frozenset({
     "deployment/moving-to-a-local-workspace",
     "deployment/running-the-stack",
     "deployment/security",
+    "features/email",
     "features/usage",
     "getting-started/local-install",
     "getting-started/mac-app",

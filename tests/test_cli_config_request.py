@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from istota import db, user_profiles
+from istota import apply, db, user_profiles
 from istota.apply import CheckResult
 from istota.config import Config
 from istota.config_editor import edits, handoff, requests
@@ -157,6 +157,24 @@ class TestTake:
         dry = install.run("apply", "--dry-run", "-f", plan)
         assert dry.returncode == 2, dry.stdout + dry.stderr
         assert NEW_MAP_KEY not in dry.stdout + dry.stderr
+
+    def test_the_change_does_not_say_a_plan_wrote_the_config(self, install):
+        """#1371: the header said an edit would be replaced by a plan nobody has."""
+        request_id = install.submit(CHANGE)
+        assert install.run("config-request", "take", "--out", str(install.out)).returncode == 0
+        applied = install.run("apply", "-f", str(install.out / "plan.json"))
+        assert applied.returncode == 2, applied.stdout + applied.stderr
+        assert install.config_path.read_text().startswith(apply.WEB_CONFIG_HEADER)
+        (install.out / "output").write_text("")
+        finished = install.run("config-request", "finish", "--id", str(request_id), "--status", "applied",
+                               "--output-file", str(install.out / "output"))
+        assert finished.returncode == 0, finished.stderr
+        # The record the localize check reads for a file with the older header.
+        document = tomllib.loads(install.config_path.read_text())
+        with db.get_db(install.db_path) as conn:
+            assert requests.wrote_config(conn, document)
+            document["email"]["imap_host"] = "elsewhere.example.org"
+            assert not requests.wrote_config(conn, document)
 
     def test_the_written_files_are_a_request_put_files_accepts(self, install, tmp_path):
         install.submit(CHANGE)

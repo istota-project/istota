@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import getpass
+import itertools
 import logging
 import os
 import secrets
@@ -355,6 +356,8 @@ def run_setup(args, *, input_fn=input, out=print, getpass_fn=None) -> int:
         return run_rerun_snapshot(args, out=out)
     if getattr(args, "desktop_app", False):
         return run_desktop_app(args, out=out)
+    if getattr(args, "forwarded_port", None) is not None:
+        return run_forwarded_port(args, out=out)
     if getattr(args, "web", False) or getattr(args, "local", False):
         from .webui import setup_app  # noqa: PLC0415 - FastAPI only for the web setup
 
@@ -916,19 +919,9 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
 
 def render_container_config(a: ContainerAnswers, *, inline_credentials: bool) -> str:
     """The container ``config.toml`` text (pure)."""
-    if inline_credentials:
-        where = "Credentials are in this file, which is why it is 0600."
-    else:
-        where = (
-            "Credentials are not in this file: each is a file under the stack's "
-            "secrets/ directory."
-        )
-    header = (
-        "# Istota configuration, written once by `istota setup` and yours to edit.\n"
-        "# Nothing regenerates it. Unknown keys warn at load; a key left out takes\n"
-        "# its default. Reference: config/config.example.toml.\n"
-        f"# {where}\n\n"
-    )
+    from istota import apply  # noqa: PLC0415
+
+    header = apply.setup_config_header(inline_credentials=inline_credentials)
     return header + toml_write.dumps(container_config_document(a, inline_credentials=inline_credentials))
 
 
@@ -2558,6 +2551,18 @@ def run_rerun_snapshot(args, *, out) -> int:
 # ===========================================================================
 
 
+def _installed_document(config_path: Path) -> dict:
+    """The install's ``config.toml``, for a run that edits it in place."""
+    import tomllib  # noqa: PLC0415
+
+    if not config_path.is_file():
+        raise SetupError(f"There is no {config_path}: no install to change. Nothing was changed.")
+    try:
+        return tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise SetupError(f"{config_path} does not parse ({exc}). Nothing was changed.") from None
+
+
 def adopt_desktop_app(data_dir: Path, vm_dir: Path, *, out) -> None:
     """Give a local install moved into the Mac app what the app's own setup
     writes, added to what is there.
@@ -2581,14 +2586,7 @@ def adopt_desktop_app(data_dir: Path, vm_dir: Path, *, out) -> None:
             "loopback, can be the Mac app's. Nothing was changed."
         )
     config_path = data_dir / "config" / "config.toml"
-    if not config_path.is_file():
-        raise SetupError(f"There is no {config_path}: no install to move into the Mac app. Nothing was changed.")
-    import tomllib  # noqa: PLC0415
-
-    try:
-        document = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise SetupError(f"{config_path} does not parse ({exc}). Nothing was changed.") from None
+    document = _installed_document(config_path)
 
     host_path.write_text(merge_env_text(host_text, {"ISTOTA_DESKTOP_APP": "1"}, _HOST_ENV_HEADER), encoding="utf-8")
     out("  host.env: ISTOTA_DESKTOP_APP=1")
@@ -2698,4 +2696,80 @@ def run_desktop_app(args, *, out) -> int:
     data_dir = Path(getattr(args, "data_dir", None) or CONTAINER_DATA_DIR)
     out("Making this install the Mac app's:")
     adopt_desktop_app(data_dir, Path(args.vm_dir), out=out)
+    return 0
+
+
+# ===========================================================================
+# A local install moved to another port
+# ===========================================================================
+
+
+def move_local_port(data_dir: Path, vm_dir: Path, port: int, *, out) -> None:
+    """Move a local install to ``localhost:<port>``, every other setting kept.
+
+    What holds the port: ``[site] hostname``, the Nextcloud redirect address
+    when it is the one setup derived from that hostname, ``.env``'s DOMAIN and
+    NGINX_PUBLISH, and host.env's DOMAIN and LOCAL_FORWARD_PORT. A re-run of the questions
+    would write the config anew and reset what no question covers (#1363).
+
+    The config is not validated as a plan is: the new hostname is one every
+    config accepts, and a value the running daemon only warns about must not
+    stop a port change.
+    """
+    from istota import apply  # noqa: PLC0415
+
+    host_path, env_path = vm_dir / "host.env", vm_dir / ".env"
+    host_text = host_path.read_text(encoding="utf-8") if host_path.is_file() else ""
+    ingress = _host_env_value(host_text, "INGRESS")
+    if ingress not in ("", "local"):
+        raise SetupError(
+            f"host.env's INGRESS is {ingress}; only a local install is served at localhost:<port>. "
+            "Nothing was changed."
+        )
+    config_path = data_dir / "config" / "config.toml"
+    document = _installed_document(config_path)
+    site = document.setdefault("site", {})
+    web = document.get("web", {})
+    if not isinstance(site, dict) or not isinstance(web, dict):
+        raise SetupError(f"[site] or [web] in {config_path} is not a table. Nothing was changed.")
+
+    hostname, old = local_address(port), site.get("hostname")
+    redirect = "http://{}/istota/callback"
+    changed = old != hostname
+    site["hostname"] = hostname
+    if changed and web.get("oauth2_redirect_uri") == redirect.format(old):
+        web["oauth2_redirect_uri"] = redirect.format(hostname)
+
+    values = stack_env_values(ContainerAnswers(hostname=hostname, ingress="local"))
+    env_text = env_path.read_text(encoding="utf-8") if env_path.is_file() else ""
+    owned = {key: values[key] for key in ("DOMAIN", "NGINX_PUBLISH")}
+    env_path.write_text(merge_env_text(env_text, owned, _STACK_ENV_HEADER), encoding="utf-8")
+    host_owned = {"DOMAIN": values["DOMAIN"], "LOCAL_FORWARD_PORT": str(port)}
+    host_path.write_text(merge_env_text(host_text, host_owned, _HOST_ENV_HEADER), encoding="utf-8")
+    if changed:
+        # The comment at the top says who owns the file, which has not changed.
+        head = itertools.takewhile(
+            lambda line: not line.strip() or line.startswith("#"),
+            config_path.read_text(encoding="utf-8").splitlines(keepends=True),
+        )
+        apply.write_config_with_backup(
+            config_path, "".join(head) + toml_write.dumps(document), RERUN_CONFIG_BACKUPS, scrub=False,
+        )
+    out(f"  [site] hostname: {hostname}")
+    out(f"  .env: NGINX_PUBLISH={owned['NGINX_PUBLISH']}")
+
+
+def run_forwarded_port(args, *, out) -> int:
+    """``istota setup --forwarded-port N --vm-dir /vm``, run as uid 10001 by
+    ``istota-stack setup --forwarded-port N``, which installs the staged files."""
+    if getattr(args, "web", False) or getattr(args, "force", False):
+        raise SetupError("--forwarded-port changes an existing install by itself; it takes no --web or --force.")
+    setup_shape(args)
+    if not getattr(args, "vm_dir", None):
+        raise SetupError("--forwarded-port needs --vm-dir, whose host.env and .env it changes.")
+    if not 1 <= args.forwarded_port <= 65535:
+        raise SetupError(f"--forwarded-port takes a port from 1 to 65535, not {args.forwarded_port}.")
+    data_dir = Path(getattr(args, "data_dir", None) or CONTAINER_DATA_DIR)
+    out(f"Moving this install to localhost:{args.forwarded_port}; every other setting stays:")
+    move_local_port(data_dir, Path(args.vm_dir), args.forwarded_port, out=out)
     return 0

@@ -511,6 +511,8 @@ interface MockChatRoom {
   color?: string | null;
   /** Set on a group-owned room, whose members are the group's. */
   group_id?: string | null;
+  /** Whose room it is; carol's when absent. */
+  created_by?: string;
   email_thread?: boolean;
   listed?: boolean;
   read_only?: boolean;
@@ -777,6 +779,7 @@ const mockChatRooms: MockChatRoom[] = [
     id: 4,
     token: 'web-carol-reading',
     name: 'reading list',
+    created_by: 'dave',
     archived: false,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
@@ -1846,10 +1849,12 @@ const MOCK_GROUPS = [{ group_id: 'family', display_name: 'Family' }];
 const mockRoomMembers = new Map<number, string[]>([
   [2, ['carol', 'dave']],
   [3, ['carol', 'dave']],
+  [4, ['carol', 'dave']],
 ]);
 const mockRoomHosts = new Map<number, string | null>([
   [2, 'dave'],
   [3, 'carol'],
+  [4, 'dave'],
 ]);
 const mockRoomGuestReply = new Map<number, 'off' | 'held' | 'direct'>();
 const mockRoomSpeechMode = new Map<number, 'mention' | 'classifier' | 'off'>();
@@ -1946,6 +1951,13 @@ function mockSettingsRefusal(id: number): string | null {
     );
   }
   return `Only this room's host (${host}) can change its settings.`;
+}
+
+/** `webui.app._room_removal` for carol. */
+function mockRoomRemoval(room: MockChatRoom): 'hide' | 'leave' | 'delete' | null {
+  if (room.group_id) return null;
+  if (room.origin === 'talk') return 'hide';
+  return (room.created_by ?? 'carol') === 'carol' ? 'delete' : 'leave';
 }
 
 function mockRoomSharing(room: MockChatRoom) {
@@ -2106,7 +2118,12 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
     return {
       rooms: mockChatRooms
         .filter((r) => !r.archived)
-        .map((r) => ({ ...r, ...mockRoomSharing(r), unread_count: mockUnreadCount(r.token) })),
+        .map((r) => ({
+          ...r,
+          ...mockRoomSharing(r),
+          removal: mockRoomRemoval(r),
+          unread_count: mockUnreadCount(r.token),
+        })),
     };
   }
   if (path === '/istota/api/chat/rooms/read-all' && method === 'POST') {
@@ -2290,7 +2307,7 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       updated_at: new Date().toISOString(),
     };
     mockChatRooms.push(room);
-    return room;
+    return { ...room, removal: 'delete' };
   }
   if (path === '/istota/api/chat/users' && method === 'GET') {
     return { users: MOCK_DIRECTORY };
@@ -2346,9 +2363,9 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
           members: members.map((u) => ({
             user_id: u,
             display_name: MOCK_DIRECTORY.find((d) => d.user_id === u)?.display_name ?? u,
-            is_owner: u === 'carol' && !talkBacked,
+            is_owner: u === (room.created_by ?? 'carol') && !talkBacked,
           })),
-          can_manage: !talkBacked,
+          can_manage: !talkBacked && (room.created_by ?? 'carol') === 'carol',
           message_count: 42,
         };
       }
@@ -2367,7 +2384,8 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
       if (m[2] === 'members' && method === 'DELETE' && m[3]) {
         if (talkBacked) return { __status: 409, error: 'Membership of this room is set in Talk.' };
         const userId = decodeURIComponent(m[3]);
-        if (userId === 'carol') return { __status: 409, error: 'Delete the room instead.' };
+        if (userId === (room.created_by ?? 'carol'))
+          return { __status: 409, error: 'Delete the room instead.' };
         mockRoomMembers.set(
           id,
           members.filter((u) => u !== userId),
@@ -5298,6 +5316,11 @@ function mockAdminConfigBase() {
         fields: [f('model', 'sonnet', 'str'), f('effort', '', 'str')],
       },
       {
+        key: 'providers',
+        label: '[providers]',
+        fields: [f('providers', {}, 'dict')],
+      },
+      {
         key: 'models',
         label: '[models]',
         fields: [
@@ -5653,10 +5676,28 @@ function mockAdminConfig() {
         movable: false,
         risky: false,
       },
+      ...['anthropic', 'openrouter'].flatMap((provider) =>
+        ['api_key', 'extra_headers'].map((field) => {
+          const name = `istota_provider_${provider}_${field}`;
+          const set = state.secretsSet.get(name) ?? name === 'istota_provider_openrouter_api_key';
+          return {
+            name,
+            label: `providers.${provider}.${field}`,
+            config_key: `providers.${provider}.${field}`,
+            section: 'providers',
+            set,
+            source: set ? 'file' : 'none',
+            read_only_reason: null,
+            movable: false,
+            risky: false,
+          };
+        }),
+      ),
       ...['sonarr', 'radarr', 'lidarr', 'prowlarr'].map((app) => ({
         name: `istota_servarr_${app}_api_key`,
         label: `servarr.apps.${app}.api_key`,
         config_key: `servarr.apps.${app}.api_key`,
+        section: 'servarr',
         set:
           state.secretsSet.get(`istota_servarr_${app}_api_key`) ??
           (!MOCK_CONNECTIONS_EMPTY && app !== 'prowlarr'),

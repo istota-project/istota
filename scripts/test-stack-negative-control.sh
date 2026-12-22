@@ -409,6 +409,7 @@ mac_purge_own_lima_folder() {
         "${MAC_PURGE}::test_a_folder_the_mac_apps_vm_mounts_is_kept" \
         "${MAC_PURGE}::test_the_keychain_item_another_install_shares_is_kept" \
         "${MAC_PURGE}::test_the_keychain_item_another_lima_instance_shares_is_kept" \
+        "${MAC_PURGE}::test_no_keychain_item_is_not_reported_as_kept" \
         "${MAC_PURGE}::test_a_keychain_key_that_is_not_this_vms_does_not_stop_it"
 }
 

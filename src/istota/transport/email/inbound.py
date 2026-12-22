@@ -585,7 +585,7 @@ def _strict_dmarc_refusal(config: Config, email, sender: str) -> str | None:
     # lower down carrying our id may be one the sender wrote, so it can veto
     # (the full read below) but never supply the pass. That holds only if the
     # MTA strips inbound headers naming its own id (RFC 8601 section 5), which
-    # docs/features/email.md states as a requirement.
+    # docs/how-to/connect/set-up-the-bot-mailbox.md states as a requirement.
     if not headers or not _our_headers(headers[:1], authserv_id):
         return "unstamped"
     top = _authentication_verdict(headers[:1], authserv_id, from_domain).verdict
@@ -712,7 +712,8 @@ _AUTHSERV_ID_ADVICE = (
     "\n\nThis check can be tightened. It currently reads whichever "
     "Authentication-Results header arrived on top, which a sender can write. "
     "Setting email.authserv_id to your own mail server's authserv-id scopes it "
-    "to that server's stamp and discards every other. See docs/features/email.md; "
+    "to that server's stamp and discards every other. See "
+    "docs/how-to/connect/set-up-the-bot-mailbox.md; "
     "the value is logged the next time a message authenticates cleanly."
 )
 
@@ -2116,7 +2117,9 @@ def poll_emails(config: Config) -> list[int]:
                     #     and a thread room switched off records nothing: no
                     #     attachment fetched, no participant, no transcript row
                     #     and no task. Only the ledger row that stops the mail
-                    #     being read again is written, with nothing of it. A
+                    #     being read again is written, with nothing of it but
+                    #     the room and, from one of the thread's people, its
+                    #     Message-ID (`dropped_mail_link`, #1377). A
                     #     From proves nothing: an `off` is heard anyway, since
                     #     a forged one only silences the bot, but an `on` is a
                     #     vetoer's agreement only, and only from a sender the
@@ -2150,6 +2153,11 @@ def poll_emails(config: Config) -> list[int]:
                             db.mark_email_processed(
                                 conn, email_id=envelope.id,
                                 sender_email=envelope.sender,
+                                thread_id=thread_room.token,
+                                message_id=email_threads.dropped_mail_link(
+                                    conn, thread_room.token, envelope.sender,
+                                    email.message_id,
+                                ),
                                 routing_method="room_veto" if heard else "room_off",
                                 uidvalidity=uidvalidity,
                             )

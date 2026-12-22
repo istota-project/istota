@@ -1438,7 +1438,7 @@
     if (id != null) settingsRoom = $rooms.find((r) => r.id === id) ?? null;
   }
 
-  // Both the hard delete and the Talk-room hide arrive here.
+  // A delete, a leave and a Talk room's hide all arrive here.
   async function deleteRoom() {
     if (!settingsRoom) return;
     const id = settingsRoom.id;
@@ -1990,6 +1990,7 @@
             {queueFull}
             placeholder="Your message…"
             {draftKey}
+            incognitoRoomId={activeRoom?.incognito ? activeRoom.id : null}
             sendSettled={settleSignal}
             replyTo={stagedReply}
             onReplyChange={(msgId) => (stagedReplyId = msgId)}

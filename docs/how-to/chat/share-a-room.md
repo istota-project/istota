@@ -34,9 +34,9 @@ The first time a guest is there, the bot introduces itself and says how to switc
 
 ## Use it in a WhatsApp group
 
-This needs an install that runs WhatsApp [on the Baileys adapter](../../features/whatsapp.md#groups).
+This needs an install that is connected to WhatsApp [by pairing](../connect/connect-whatsapp-by-pairing.md). Some things in such a group are [particular to WhatsApp](../../reference/messaging/whatsapp.md#groups).
 
-1. Link your number to your account, if it is not linked yet.
+1. [Link your number](use-istota-by-text-or-whatsapp.md#link-your-number) to your account, if it is not linked yet.
 2. Add the bot's number to the group from your phone. You become the host of the room, unless somebody else with an account added it.
 3. Mention the bot, or start a message with its name.
 
@@ -44,18 +44,18 @@ A group in which nobody has an account is ignored. By default you approve each a
 
 If you, the host, leave the group, the bot leaves it too. The room then goes from everyone's list in web chat.
 
-The host can also add people with an account to the room in web chat, under Members, as in a web room. **They read everything the group wrote there, and WhatsApp does not show them as members.** Tell the group before you do it.
+The people in the room are the people in the group. Nobody can be added from web chat.
 
 ## Use it on an email thread
 
-Put the bot's address in To. The thread becomes a room for you alone, and everybody else on it is a correspondent. **The bot's answer goes to everyone on the message, and a question of yours is answered with your own data.** Some replies wait for your approval first, and some do not. See [Email thread rooms](../../features/email.md#email-thread-rooms).
+Put the bot's address in To. The thread becomes a room for you alone, and everybody else on it is a correspondent. **The bot's answer goes to everyone on the message, and a question of yours is answered with your own data.** Some replies wait for your approval first, and some do not. See [Email thread rooms](../../reference/messaging/email.md#email-threads).
 
 ## Leave a room, or remove somebody
 
 - **A web room you were added to:** press Leave, under Members in the room's settings.
 - **A web room you created:** you cannot leave it. Remove the others, or delete the room.
 - **To remove somebody from your web room:** press Remove beside their name. While they have a task running there, or a question waiting for their answer, it is refused. Have them stop or answer it, then try again.
-- **A Talk or WhatsApp group:** leave it, or remove the person, in that app. Somebody whom the host added to a WhatsApp group's room in web chat is removed there.
+- **A Talk or WhatsApp group:** leave it, or remove the person, in that app. In an earlier version the host could add somebody to a WhatsApp group's room in web chat. They lose the room when Istota next reads the group's list. If they are still under Members, press Remove beside their name.
 
 Whoever left no longer sees the room in web chat. Their messages stay, and the others can still read them. What they saw or saved before, they keep. So do you when you leave: your own notes about the room stay in your files.
 
@@ -70,9 +70,9 @@ If the host leaves a room on Talk, or the account of a web room's host is remove
 
 It is refused while any member has a task running there, or a question waiting for an answer. Try again afterwards. Look at your list of rooms to see that the room is gone.
 
-The search index, the transcripts of tasks and backups can still hold text from the room afterwards. See [Web chat](../../features/web-chat.md).
+The search index, the transcripts of tasks, backups and what the bot noted in a member's own memory can still hold text from the room afterwards. See [Web chat](../../reference/web-chat.md#what-deleting-removes).
 
-Only the creator can delete a room. For anyone else, Delete only takes them out of it. A room that is open in Talk is not deleted here but hidden from your own list, and comes back when you write in it.
+Only the creator can delete a room. Anyone else is offered Leave room there, which takes only them out of it. A room that is open in Talk has Hide room instead. That takes it off your own list, and it comes back when you write in it.
 
 ## Check that it worked
 

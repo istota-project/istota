@@ -73,9 +73,9 @@ The older standalone install, an unsandboxed single-user process, was removed. `
 ## Explore the documentation
 
 - [Architecture overview](architecture/overview.md)
-- [Web interface](features/web-interface.md)
-- [SMS](features/sms.md)
-- [WhatsApp](features/whatsapp.md)
+- [Web interface](reference/web-interface.md)
+- [SMS](reference/messaging/sms.md)
+- [WhatsApp](reference/messaging/whatsapp.md)
 - [Relay questions](reference/relay.md)
 - [Skills index](reference/skills-index.md)
 - [Configuration reference](reference/configuration/index.md)

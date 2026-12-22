@@ -106,6 +106,7 @@ function room(overrides: Partial<ChatRoom> = {}): ChatRoom {
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
     origin: 'web',
+    removal: 'delete',
     ...overrides,
   };
 }
@@ -987,6 +988,51 @@ describe('a phone room (room-surface-model Stage 24)', () => {
 describe('RoomSettings — delete', () => {
   afterEach(() => cleanup());
 
+  function mountRemoval(overrides: Partial<ChatRoom>) {
+    const onDelete = vi.fn();
+    render(RoomSettings, {
+      props: {
+        open: true,
+        room: room(overrides),
+        onSave: vi.fn(),
+        onDelete,
+        onPromote: vi.fn(),
+        onClose: vi.fn(),
+      },
+    });
+    return onDelete;
+  }
+
+  it('offers a member who did not create the room a leave that says what stays (#1365)', async () => {
+    const onDelete = mountRemoval({ shared: true, removal: 'leave' });
+    expect(screen.queryByRole('button', { name: 'Delete room' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Leave room' }));
+    expect(screen.getByRole('dialog', { name: 'Leave room' })).toBeTruthy();
+    expect(screen.getByText(/The room and its messages stay for the others/)).toBeTruthy();
+    expect(screen.queryByText(/Permanently deletes/)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Leave this room' }));
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a web room that was opened in Talk a hide, its creator included (#1365)', async () => {
+    const onDelete = mountRemoval({ talk_token: 'abc123', removal: 'hide' });
+    expect(screen.queryByRole('button', { name: 'Delete room' })).toBeNull();
+    expect(screen.getByText(/Hiding only removes this room from your web chat list/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide room' }));
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('says a shared room is deleted for every member', async () => {
+    mountRemoval({ shared: true, removal: 'delete' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete room' }));
+    expect(screen.getByText(/and all its messages, for every member/)).toBeTruthy();
+  });
+
+  it('offers nothing until the server has said what removing does', () => {
+    mountRemoval({ removal: undefined });
+    expect(screen.queryByRole('button', { name: /^(Delete|Hide|Leave)/ })).toBeNull();
+  });
+
   it('shows one dialog at a time, and a cancelled delete returns to settings with edits kept', async () => {
     const onClose = vi.fn();
     render(RoomSettings, {
@@ -1001,7 +1047,7 @@ describe('RoomSettings — delete', () => {
     });
     await fireEvent.input(screen.getByDisplayValue('general'), { target: { value: 'renamed' } });
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete room' }));
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(screen.getByRole('dialog', { name: 'Delete room' })).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
@@ -1295,6 +1341,7 @@ describe('RoomSettings — a group-owned room', () => {
     mount(
       room({
         shared: true,
+        removal: null,
         managed_by: {
           group_id: 'team',
           display_name: 'Team',
@@ -1309,8 +1356,7 @@ describe('RoomSettings — a group-owned room', () => {
         } as ChatRoom['policy'],
       }),
     );
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Delete|Hide|Leave) room$/ })).toBeNull();
     expect(screen.queryByText('Also open in Talk')).toBeNull();
     expect(screen.getByText(/Only an owner of group team/)).toBeTruthy();
     expect(screen.getByText(/Leaving this room means leaving Team/)).toBeTruthy();
@@ -1318,6 +1364,7 @@ describe('RoomSettings — a group-owned room', () => {
 
   const managed = (isOwner: boolean) =>
     room({
+      removal: null,
       managed_by: {
         group_id: 'team',
         display_name: 'Team',

@@ -4106,15 +4106,43 @@ def _talk_hit_visible(conn, user_id: str, here: str | None, token: str | None) -
 
     The Talk search runs as the bot, so it answers from every conversation the
     bot is in, other users' private rooms included. A hit stays only in the
-    room the command was sent from or a room the user is a current member of.
+    room the command was sent from or a room the user is a current member of,
+    and never from a room the bot is switched off in (#1366).
     """
     from istota.rooms.scopes import talk_conversation_readable
+    from istota.rooms.veto import is_vetoed_ref
 
     try:
-        return talk_conversation_readable(conn, user_id, token or "", here=here)
+        return (
+            talk_conversation_readable(conn, user_id, token or "", here=here)
+            and not is_vetoed_ref(conn, "talk", token or "")
+        )
     except Exception:  # noqa: BLE001 - fail toward hiding
         logger.debug("membership read failed for a Talk search hit", exc_info=True)
         return False
+
+
+_ROOM_OFF_NOTE = (
+    "The bot is switched off in that room, so its Talk messages were not "
+    "searched. Only what was recorded before the switch can be found."
+)
+
+
+def _switched_off_note(conn, user_id: str, scope: str | None) -> str:
+    """What a `!search` on Talk leaves out because the bot is switched off there."""
+    from istota.rooms.scopes import is_current_member
+    from istota.rooms.veto import is_vetoed, switched_off_talk_rooms
+
+    if scope is None:
+        return ""
+    if scope != "all":
+        off = is_vetoed(conn, scope) and is_current_member(conn, scope, user_id)
+        return _ROOM_OFF_NOTE if off else ""
+    count = len(switched_off_talk_rooms(conn, user_id))
+    if not count:
+        return ""
+    rooms = "1 of your rooms" if count == 1 else f"{count} of your rooms"
+    return f"The bot is switched off in {rooms}. Talk messages there were not searched."
 
 
 @dataclass
@@ -4308,6 +4336,10 @@ async def cmd_search(ctx: CommandContext):
     if scope and scope != "all":
         scope = db.resolve_room_token(conn, ctx.surface, scope) or db._canonical_room_token(conn, scope)
 
+    off_note = ""
+    if ctx.surface == "talk" and not parsed.memories_only:
+        off_note = _switched_off_note(conn, user_id, scope)
+
     def _assemble(mem_results: list[dict]) -> list[dict]:
         """Merge memory + Talk hits, apply the --since / room-scope filters, cap.
         Memory results take priority for task-id dedup."""
@@ -4368,6 +4400,8 @@ async def cmd_search(ctx: CommandContext):
         # The plain-text message is the durable record; the empty structured
         # card lets a rich stream client render "no results" in place.
         text = f"No results for \"{parsed.query}\"."
+        if off_note:
+            text = f"{text} {off_note}"
         ctx.result_data = _build_search_data(config, parsed.query, [], text, conn)
         return text
 
@@ -4386,6 +4420,8 @@ async def cmd_search(ctx: CommandContext):
             r["talk_link"] = _build_message_link(config, token, msg_id, conn)
 
     text = _format_search_results(all_results, parsed.query)
+    if off_note:
+        text = f"{text}\n\n{off_note}"
     ctx.result_data = _build_search_data(config, parsed.query, all_results, text, conn)
     return text
 

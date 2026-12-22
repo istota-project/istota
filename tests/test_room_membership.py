@@ -249,6 +249,73 @@ class TestPerUserHideDoesNotAffectOthers:
         assert "r77" not in {r["token"] for r in web_app._chat_list_rooms("dave")}
 
 
+class TestRemovalNamesWhatTheDeleteDoes:
+    """`removal` in the room payloads is what `_chat_delete_room` would do for
+    the caller, so the settings dialog does not promise a deletion (#1365)."""
+
+    @pytest.fixture
+    def rooms(self, web_config, db_path):
+        with db.get_db(db_path) as conn:
+            db.create_web_chat_room(conn, "erin", "solo")
+            shared = db.create_web_chat_room(conn, "erin", "shared")
+            db.add_web_room_member(conn, shared.token, "dave", display_name="Dave")
+            promoted = db.create_web_chat_room(conn, "erin", "promoted")
+            db.add_room_binding(conn, promoted.token, "talk", "t1")
+            db.register_room(conn, "t2", "erin", origin="talk", name="imported")
+            db.add_room_member(conn, "t2", "dave")
+        return web_config
+
+    @staticmethod
+    def _listed(username):
+        from istota.webui import app as web_app
+
+        return {r["name"]: r for r in web_app._chat_list_rooms(username)}
+
+    def test_each_room_names_its_action(self, rooms):
+        erin, dave = self._listed("erin"), self._listed("dave")
+        assert {name: r["removal"] for name, r in erin.items()} == {
+            "solo": "delete", "shared": "delete", "promoted": "hide", "imported": "hide",
+        }
+        assert {name: r["removal"] for name, r in dave.items()} == {
+            "shared": "leave", "imported": "hide",
+        }
+
+    def test_the_stream_snapshot_and_a_new_room_carry_it(self, rooms):
+        from istota.webui import app as web_app
+
+        for username in ("erin", "dave"):
+            listed = {r["token"]: r["removal"] for r in self._listed(username).values()}
+            snapshot = web_app._room_snapshot(username)
+            assert {token: r["removal"] for token, r in snapshot.items()} == listed
+        assert web_app._chat_create_room("erin", "fresh")["removal"] == "delete"
+
+    def test_the_patch_and_promote_answers_carry_it(self, rooms):
+        # The client merges both into the open settings dialog.
+        from istota.webui import app as web_app
+
+        shared = self._listed("dave")["shared"]
+        patched = web_app._chat_update_room("dave", shared["id"], None, None, color="teal")
+        assert patched["removal"] == "leave"
+        promoted = self._listed("erin")["promoted"]
+        answer = web_app._promoted_room_dict(promoted["id"], promoted["token"], "t1")
+        assert answer["removal"] == "hide"
+
+    @pytest.mark.parametrize("username, name", [
+        ("erin", "solo"), ("erin", "shared"), ("erin", "promoted"),
+        ("dave", "shared"), ("dave", "imported"),
+    ])
+    def test_the_delete_does_what_was_named(self, rooms, db_path, username, name):
+        from istota.webui import app as web_app
+
+        room = self._listed(username)[name]
+        assert web_app._chat_delete_room(username, room["id"]) == "ok"
+        with db.get_db(db_path) as conn:
+            exists = db.get_room(conn, room["token"]) is not None
+            hidden = db.is_room_dismissed(conn, room["token"], username)
+        did = "delete" if not exists else "hide" if hidden else "leave"
+        assert did == room["removal"]
+
+
 class TestHideTombstone:
     """The per-user dismissal tombstone. The poll-time Talk-room registration
     backfill re-adds membership for every participant, so a hide can't rely on

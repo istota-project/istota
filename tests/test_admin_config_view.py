@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from istota import apply
 from istota.webui import admin_config_view as view
 from istota.config import PRIVATE_HOST_CONSUMERS, Config
 
@@ -585,6 +586,20 @@ class TestTopLevel:
         assert view.build_config_view(Config(), document=no_comment)["has_comments"] is False
         assert view.build_config_view(Config(), document="a = 1 # trailing\n")["has_comments"] is True
 
+    @pytest.mark.parametrize("header", [
+        apply.CONFIG_HEADER, apply.WEB_CONFIG_HEADER, apply.IMPORTED_CONFIG_HEADER,
+        apply.setup_config_header(inline_credentials=False),
+        apply.setup_config_header(inline_credentials=True),
+        apply._first_header_line(apply.WEB_CONFIG_HEADER),
+    ])
+    def test_istotas_own_header_is_not_a_comment_to_lose(self, header):
+        own = header + 'bot_name = "Bot"\n'
+        assert view.build_config_view(Config(), document=own)["has_comments"] is False
+        added = header + '# keep me\nbot_name = "Bot"\n'
+        assert view.build_config_view(Config(), document=added)["has_comments"] is True
+        under = header.rstrip("\n") + '\n# keep me\nbot_name = "Bot"\n'
+        assert view.build_config_view(Config(), document=under)["has_comments"] is True
+
     def test_problems_carry_whether_they_block(self):
         from istota.apply import CheckResult
 
@@ -629,6 +644,25 @@ class TestTopLevel:
         assert entries["istota_web_oauth2_client_secret"]["risky"] is True
         assert "ANTHROPIC-SENTINEL" not in str(payload)
         assert "IMAP-SENTINEL" not in str(payload)
+
+    def test_a_credential_inside_a_table_field_names_the_section_it_is_shown_in(self, no_overrides):
+        # `providers` and `servarr.apps` are one table field each, so no field
+        # carries the key of the credential inside it (#1358).
+        payload = view.build_config_view(Config())
+        fields = {field["key"] for section in payload["sections"] for field in section["fields"]}
+        sections = {section["key"] for section in payload["sections"]}
+        without_field = {
+            entry["config_key"]: entry["section"]
+            for entry in payload["secrets"]
+            if entry["config_key"] and entry["config_key"] not in fields
+        }
+        assert without_field["providers.anthropic.api_key"] == "providers"
+        assert without_field["providers.anthropic.extra_headers"] == "providers"
+        assert without_field["providers.openrouter.api_key"] == "providers"
+        assert without_field["servarr.apps.radarr.api_key"] == "servarr"
+        assert set(without_field.values()) <= sections
+        with_field = [e for e in payload["secrets"] if e["config_key"] in fields]
+        assert with_field and all(entry["section"] is None for entry in with_field)
 
     def test_a_servarr_key_is_set_from_the_loaded_app(self, no_overrides):
         from istota.config import ServarrApp
@@ -835,6 +869,19 @@ class TestSecretSources:
         assert entry["set"] is True
         assert entry["read_only_reason"] is None
         assert "INLINE-TWILIO-SENTINEL" not in str(payload)
+
+    def test_a_provider_key_loaded_from_its_old_name_is_not_set_under_the_new_one(
+        self, tmp_path, secret_env, monkeypatch,
+    ):
+        # The loader copies ANTHROPIC_API_KEY into the provider. "Set" with a
+        # Clear on the new file would offer a clear that changes nothing.
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "OLD-NAME-SENTINEL")
+        cfg = Config()
+        cfg.providers["anthropic"].api_key = "OLD-NAME-SENTINEL"
+        payload = view.build_config_view(cfg, document="[brain]\n", secrets_dir=tmp_path)
+        entries = {e["name"]: e for e in payload["secrets"]}
+        assert entries["istota_provider_anthropic_api_key"]["set"] is False
+        assert entries["anthropic_api_key"]["set"] is True
 
     def test_a_legacy_flat_whatsapp_credential_is_inline(self, tmp_path, secret_env):
         cfg = Config()

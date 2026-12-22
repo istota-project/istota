@@ -1,5 +1,10 @@
 import { base } from '$app/paths';
-import { uploadFromPath, nativeUploadAvailable, type Picked } from '$lib/platform/nativePicker';
+import {
+  fileFromPicked,
+  uploadFromPath,
+  nativeUploadAvailable,
+  type Picked,
+} from '$lib/platform/nativePicker';
 import { noteTransport } from '$lib/stores/connectivity';
 import type { BasemapSpec } from '$lib/basemap';
 import type { OutboundPolicy } from '$lib/mail/outboundPolicy';
@@ -794,7 +799,8 @@ export interface ConfigSecretFile {
   name: string;
   label: string;
   config_key: string | null;
-  /** For a file no config key reads, the section it is shown in. */
+  /** The section it is shown in, for a credential with no field of its own:
+   *  a file no config key reads, or one inside a table field. */
   section?: string | null;
   set: boolean;
   source: ConfigSecretSource;
@@ -4123,8 +4129,8 @@ export interface ChatRoom {
    * not make the thread writable. */
   read_only?: boolean;
   /** The phone binding is a WhatsApp group, not the creator's private thread.
-   * Its parked questions are answered from web and it takes members; only the
-   * composer is gone (ISSUE-585). */
+   * Its parked questions are answered from web, and its members are the
+   * group's (#1367). */
   phone_group?: boolean;
   /** The room is an email thread: a view of the mail, read-only here with
    * `read_only` set. The reply is drafted from the user's private chat. */
@@ -4146,7 +4152,13 @@ export interface ChatRoom {
   /** The group whose current members are this room's members, or null for a
    * room with its own roster. Membership is managed in Groups. */
   managed_by?: RoomManagedBy | null;
+  /** What removing the room does for the viewer, as the server decides it:
+   *  hide it from their list, take them out of it, or delete it for everyone.
+   *  null for a group's room, which is left in Groups. */
+  removal?: RoomRemoval | null;
 }
+
+export type RoomRemoval = 'hide' | 'leave' | 'delete';
 
 /** A group-owned room's group, as the Chat panes show it. `is_owner` is
  * display data; the server decides every write. */
@@ -4848,16 +4860,22 @@ export interface RoomMember {
   user_id: string;
   display_name: string;
   is_owner: boolean;
+  /** WhatsApp group rooms only: the group does not list this member, and the
+   *  viewer may take them out. */
+  removable?: boolean;
 }
 
 export interface RoomMembers {
   members: RoomMember[];
-  /** Only the creator manages membership, and never of a Talk-backed room. */
+  /** Only the creator manages membership, and never of a Talk-backed room or a
+   *  WhatsApp group's. */
   can_manage: boolean;
   /** Transcript rows an add discloses to the new member. */
   message_count: number;
   /** An email thread room belongs to its host and takes no members. */
   email_thread?: boolean;
+  /** A WhatsApp group's room: its members are changed in WhatsApp. */
+  whatsapp_group?: boolean;
   /** A group-owned room's people are its group's, managed in Groups. */
   managed_by?: RoomManagedBy | null;
 }
@@ -5854,9 +5872,23 @@ const CHAT_ATTACHMENT_PATH = '/chat/attachments';
  *
  * Both routes end at the same endpoint and read the same JSON back, including
  * the error bodies, so the caller cannot tell them apart and does not need to.
+ *
+ * `incognitoRoomId` names the room when it is an incognito one, which keeps its
+ * uploads in its own folder, so that deleting it deletes a file nobody sent.
+ * The shell posts to the bare endpoint only and refuses an address with a
+ * query, so a picked file is read into the page there.
  */
-export async function uploadChatAttachment(item: File | Picked): Promise<ChatAttachment> {
-  if (!(item instanceof File) && item.nativePath) {
+export async function uploadChatAttachment(
+  item: File | Picked,
+  incognitoRoomId: number | null = null,
+): Promise<ChatAttachment> {
+  let query = '';
+  if (incognitoRoomId !== null) {
+    query = `?room=${incognitoRoomId}`;
+    // Kept on the pick, since reading it consumes the picker's copy and the
+    // composer holds the same pick offline when this upload finds no server.
+    if (!(item instanceof File)) item.blob ??= (await fileFromPicked(item)) ?? undefined;
+  } else if (!(item instanceof File) && item.nativePath) {
     return uploadFromShell(item);
   }
   const file = item instanceof File ? item : item.blob;
@@ -5865,7 +5897,7 @@ export async function uploadChatAttachment(item: File | Picked): Promise<ChatAtt
   form.append('file', file);
   let resp: Response;
   try {
-    resp = await fetch(`${base}/api${CHAT_ATTACHMENT_PATH}`, {
+    resp = await fetch(`${base}/api${CHAT_ATTACHMENT_PATH}${query}`, {
       method: 'POST',
       credentials: 'same-origin',
       body: form,
@@ -6351,15 +6383,16 @@ export function isSafeActionPath(path: string | null | undefined): path is strin
  *  `/chat/r/<room>[/t/<task>]` is the deep-link redirect (#624) and
  *  `/files/assignments/<id>` an assignment's folder (#848), `/files/shares` the
  *  index of shares from other servers (#849), `/settings/jobs/open/<id>` and
- *  `/settings/assignments/open/<id>` a job's or an assignment's page: the frontend
- *  is prerendered with no route there, so their links must make the client do a
- *  full navigation. */
+ *  `/settings/assignments/open/<id>` a job's or an assignment's page, `/reconnect`
+ *  the Nextcloud authorize round trip: the frontend is prerendered with no route
+ *  there, so their links must make the client do a full navigation. */
 const SERVER_ACTION_PREFIXES = [
   '/chat/r/',
   '/files/assignments/',
   '/files/shares',
   '/settings/jobs/open/',
   '/settings/assignments/open/',
+  '/reconnect',
 ];
 
 export function isServerActionPath(path: string | null | undefined): boolean {
@@ -7510,6 +7543,12 @@ export interface KeepassImportItem {
   changed_fields: string[];
   reason: string | null;
   default_selected: boolean;
+  /** Importing it gives tasks access, in all rooms and on a schedule. */
+  gets_access: boolean;
+  /** Stored fields that are empty or unreadable in the file, so they stay. */
+  kept_fields: string[];
+  /** Stored fields the file has no usable value for, so importing deletes them. */
+  removed_fields: string[];
 }
 
 export interface KeepassImportPreview {
@@ -7523,6 +7562,8 @@ export interface KeepassImportPreview {
 export interface KeepassImportResult {
   imported: string[];
   not_imported: Record<string, string>;
+  /** The imported entries that got access they did not have. */
+  granted: string[];
 }
 
 function keepassImportForm(file: File, passphrase: string, keyfile: File | null): FormData {

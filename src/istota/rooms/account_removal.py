@@ -7,12 +7,11 @@ transaction, after the group memberships have ended (their reconciliation
 takes the group-owned rooms and appoints successor hosts), and ends the rest
 through the leave path the web's remove uses (`db.drop_web_room_member`).
 
-It deletes no room and no message. Their SMS, WhatsApp and email private
-rooms are the gap: each is found by a ref derived from the user id, so a
-re-created account's first text re-enters the old room. Unbinding it is not
-enough, since the backfill and recall read the old tasks and memory under the
-same ref; only deleting the room, which leaves the alias as a tombstone, cuts
-it off, and what happens to those transcripts is the removal archive's call.
+It deletes no room and no message. The rooms that go with the person, their
+SMS, WhatsApp and email private rooms and the web rooms nobody else was ever
+in, are archived and deleted before it
+(`maintenance.removal_archive.archive_private_rooms`, `archive_own_web_rooms`),
+so what it empties are rooms others are or were in.
 """
 
 from __future__ import annotations

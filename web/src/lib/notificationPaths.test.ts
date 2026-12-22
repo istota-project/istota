@@ -132,6 +132,7 @@ describe('runNotificationAction', () => {
 describe('isServerActionPath', () => {
   it('takes the job and assignment redirects as server navigations', () => {
     expect(isServerActionPath('/settings/jobs/open/7')).toBe(true);
+    expect(isServerActionPath('/reconnect')).toBe(true);
     expect(isServerActionPath('/settings/assignments/open/7')).toBe(true);
   });
 

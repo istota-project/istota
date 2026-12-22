@@ -542,5 +542,207 @@
   {
     "from": "/architecture/rooms",
     "to": "/development/internals/rooms"
+  },
+  {
+    "from": "/features/files",
+    "to": "/how-to/records/work-with-files",
+    "anchors": {
+      "places-and-access": "/reference/files/workspace#the-files-page",
+      "browsing": "/reference/files/workspace#viewing",
+      "adding-files": "/how-to/records/work-with-files#add-files",
+      "editing-text-files": "/how-to/records/work-with-files#edit-a-text-file",
+      "quick-notes": "/reference/files/workspace#quick-notes",
+      "configuration-files": "/how-to/records/work-with-files#edit-what-istota-reads",
+      "scripts": "/reference/files/workspace#scripts",
+      "nextcloud-and-drive": "/reference/files/workspace#the-files-page",
+      "pins": "/reference/files/workspace#pins"
+    }
+  },
+  {
+    "from": "/features/languages",
+    "to": "/how-to/chat/change-your-language",
+    "anchors": {
+      "choosing-a-language": "/how-to/chat/change-your-language",
+      "what-is-translated": "/reference/languages#what-is-translated",
+      "how-translation-works": "/reference/languages#how-a-translation-is-made",
+      "the-language-in-a-link": "/reference/languages#the-language-in-a-link",
+      "reviewing-translations": "/how-to/operate/review-translations",
+      "configuration": "/reference/configuration/core#i18n",
+      "checking": "/how-to/operate/review-translations#check-that-it-worked"
+    }
+  },
+  {
+    "from": "/features/notifications",
+    "to": "/how-to/connect/get-notifications-on-your-phone",
+    "anchors": {
+      "two-things-with-similar-names": "/development/internals/web#notifications",
+      "the-bell-and-the-panel": "/reference/notifications#the-bell",
+      "what-raises-a-row": "/reference/notifications#sources",
+      "how-an-item-closes": "/reference/notifications#closing-and-keeping",
+      "repeats-collapse": "/reference/notifications#closing-and-keeping",
+      "retention": "/reference/notifications#closing-and-keeping",
+      "delivery-and-the-three-postures": "/reference/notifications#which-items-are-sent-as-alerts",
+      "configuration": "/reference/notifications#push-settings",
+      "push-notifications": "/reference/notifications#push-delivery",
+      "safety-notes": "/development/internals/web#rendering",
+      "upgrading": "/reference/notifications"
+    }
+  },
+  {
+    "from": "/features/search",
+    "to": "/how-to/chat/search",
+    "anchors": {
+      "what-you-can-find": "/reference/search#sources",
+      "matching": "/reference/search#matching",
+      "opening-results": "/reference/search#limits",
+      "operation": "/development/internals/web#search"
+    }
+  },
+  {
+    "from": "/features/web-chat",
+    "to": "/how-to/chat/use-web-chat",
+    "anchors": {
+      "rooms": "/reference/web-chat#kinds-of-room",
+      "incognito-rooms": "/reference/web-chat#incognito-rooms",
+      "sharing-a-room": "/how-to/chat/share-a-room",
+      "sending-a-message": "/how-to/chat/use-web-chat#send-a-message",
+      "sending-while-the-bot-is-working": "/reference/web-chat#sending-while-a-turn-runs",
+      "with-no-connection": "/reference/web-chat#without-a-connection",
+      "message-actions": "/reference/web-chat#message-actions",
+      "replying-to-a-message": "/reference/web-chat#message-actions",
+      "commands-and-model-override": "/reference/commands",
+      "confirmations-and-attachments": "/reference/web-chat#questions-and-held-mail",
+      "held-outbound-mail": "/reference/web-chat#questions-and-held-mail",
+      "turns-from-outside-the-room": "/reference/web-chat#mail-and-messages-from-outside",
+      "web-chat-as-a-delivery-surface": "/reference/web-chat#deliveries-to-web-chat",
+      "the-live-room-stream": "/development/internals/web#the-live-room-stream",
+      "configuration": "/reference/configuration/core#webchat"
+    }
+  },
+  {
+    "from": "/features/web-interface",
+    "to": "/reference/web-interface",
+    "anchors": {
+      "prerequisites": "/how-to/operate/set-up-sign-in#before-you-start",
+      "ios-server-discovery": "/development/internals/web#ios-server-discovery",
+      "ios-browser-sign-in": "/development/internals/web#ios-browser-sign-in",
+      "ios-sign-in-by-qr-code": "/development/internals/web#ios-sign-in-by-qr-code",
+      "email-login": "/how-to/operate/set-up-sign-in#let-people-sign-in-with-email",
+      "user-settings-editor": "/reference/web-interface#a-users-settings",
+      "nextcloud-oauth2-setup": "/how-to/operate/set-up-sign-in#let-people-sign-in-with-nextcloud",
+      "how-nextcloud-authentication-works": "/development/internals/web#how-nextcloud-authentication-works",
+      "installing-to-a-home-screen": "/reference/web-interface#on-a-home-screen",
+      "pages": "/reference/web-interface#addresses",
+      "api-routes": "/development/internals/web#api-routes",
+      "deployment": "/reference/stack#services"
+    }
+  },
+  {
+    "from": "/features/email",
+    "to": "/how-to/connect/set-up-the-bot-mailbox",
+    "anchors": {
+      "receiving-email": "/reference/messaging/email#which-user-a-mail-belongs-to",
+      "email-confirmation-gate": "/reference/messaging/email#which-incoming-mail-waits",
+      "confirm_sender_match": "/how-to/connect/set-up-the-bot-mailbox#check-whose-mail-counts-as-yours",
+      "what-the-default-assumes": "/how-to/connect/set-up-the-bot-mailbox#check-whose-mail-counts-as-yours",
+      "the-dmarc-canary": "/reference/messaging/email#what-doctor-checks",
+      "authserv_id-and-why-the-default-has-a-blind-spot": "/how-to/connect/set-up-the-bot-mailbox#check-whose-mail-counts-as-yours",
+      "two-checks-that-run-either-way": "/development/internals/email#judging-the-sender",
+      "with-confirm_sender_match-set-to-verify-or-gate": "/how-to/connect/set-up-the-bot-mailbox#check-whose-mail-counts-as-yours",
+      "answering-a-held-mail-by-email": "/reference/messaging/email#answers-by-mail",
+      "what-trusting-a-sender-means": "/reference/messaging/email#the-trusted-list",
+      "what-someone-elses-mail-can-reach": "/reference/messaging/email#what-somebody-elses-mail-can-reach",
+      "answering-people-you-dont-know": "/how-to/chat/let-istota-answer-people-you-dont-know",
+      "your-profile-on-correspondents-turns": "/how-to/chat/let-istota-answer-people-you-dont-know#turn-it-on",
+      "suspicious-email-alerts": "/reference/messaging/email#flagged-senders",
+      "flagged-senders": "/reference/messaging/email#flagged-senders",
+      "sending-email": "/reference/messaging/email#which-outgoing-mail-waits",
+      "the-outbound-approval-gate": "/reference/messaging/email#which-outgoing-mail-waits",
+      "choosing-your-own-policy": "/how-to/chat/approve-or-discard-held-mail#have-less-mail-held",
+      "answering-a-held-draft": "/how-to/chat/approve-or-discard-held-mail#a-mail-that-wants-to-go-out",
+      "threads-you-are-part-of": "/reference/messaging/email#people-cleared-for-a-thread",
+      "forwarding-a-message": "/reference/messaging/email#forwarded-mail",
+      "mail-the-bot-sends": "/reference/messaging/email#email-threads",
+      "finding-a-reply-to-something-the-bot-sent": "/development/internals/email#threads-and-notes",
+      "email-thread-rooms": "/reference/messaging/email#email-threads",
+      "what-the-thread-room-shows": "/reference/messaging/email#the-thread-in-web-chat",
+      "the-note-in-your-private-chat": "/reference/messaging/email#the-note-in-the-private-chat",
+      "your-private-email-room": "/reference/messaging/email#the-private-email-room",
+      "your-own-mail-accounts": "/how-to/connect/connect-your-own-mail-account",
+      "gmail": "/how-to/connect/connect-your-own-mail-account#connect-gmail",
+      "watching-a-connected-account": "/how-to/automate/watch-a-mailbox",
+      "what-a-job-answering-the-mail-can-reach": "/reference/messaging/email#watching-an-account",
+      "configuration": "/reference/configuration/messaging#email",
+      "volume-limits": "/reference/messaging/email#limits",
+      "per-user-email-settings": "/reference/configuration/modules-and-users"
+    }
+  },
+  {
+    "from": "/features/whatsapp",
+    "to": "/how-to/connect/connect-whatsapp-by-pairing",
+    "anchors": {
+      "choosing-an-adapter": "/explanation/whatsapp-adapters#side-by-side",
+      "the-trade-baileys-carries": "/explanation/whatsapp-adapters#what-pairing-risks",
+      "re-pairing": "/how-to/operate/fix-a-whatsapp-session#pair-again",
+      "setting-up-baileys": "/how-to/connect/connect-whatsapp-by-pairing#turn-it-on",
+      "what-the-cloud-adapter-costs": "/explanation/whatsapp-adapters#what-the-cloud-api-costs",
+      "three-cloud-operating-modes": "/how-to/connect/connect-whatsapp-through-meta#choose-what-may-cost-money",
+      "meta-setup": "/how-to/connect/connect-whatsapp-through-meta#prepare-the-account-at-meta",
+      "configuration": "/reference/configuration/messaging#whatsapp",
+      "identity-and-enrollment": "/reference/messaging/whatsapp#who-can-write",
+      "routing": "/reference/messaging/whatsapp#what-the-bot-sends",
+      "separate-task-messages": "/reference/messaging/whatsapp#what-the-bot-sends",
+      "giving-istota-a-password": "/how-to/chat/use-istota-by-text-or-whatsapp#ask-for-something",
+      "the-24-hour-service-window-cloud-only": "/reference/messaging/whatsapp#the-service-window",
+      "delivery-and-what-sent-means": "/reference/messaging/whatsapp#delivery-states",
+      "sending-a-photograph": "/reference/messaging/whatsapp#what-can-be-sent-to-the-bot",
+      "sending-a-voice-note": "/reference/messaging/whatsapp#what-can-be-sent-to-the-bot",
+      "gifs": "/reference/messaging/whatsapp#what-can-be-sent-to-the-bot",
+      "receiving-a-picture": "/reference/messaging/whatsapp#what-the-bot-sends",
+      "groups": "/reference/messaging/whatsapp#groups",
+      "operations": "/how-to/operate/fix-a-whatsapp-session#find-out-what-is-wrong",
+      "deployment": "/how-to/connect/connect-whatsapp-by-pairing#turn-it-on",
+      "reverse-proxy-cloud-only": "/how-to/connect/connect-whatsapp-through-meta#point-meta-at-istota",
+      "switching-adapters": "/reference/messaging/whatsapp#changing-the-adapter",
+      "switching-off": "/how-to/operate/fix-a-whatsapp-session#remove-old-sessions",
+      "putting-an-old-session-back": "/how-to/operate/fix-a-whatsapp-session#put-an-old-session-back",
+      "a-code-in-a-browser-is-a-credential-in-a-browser": "/reference/messaging/whatsapp#pairing"
+    }
+  },
+  {
+    "from": "/features/sms",
+    "to": "/how-to/connect/connect-sms",
+    "anchors": {
+      "identity-and-consent": "/reference/messaging/sms#who-can-text-the-bot",
+      "what-a-text-can-reach": "/reference/messaging/sms#what-a-text-can-reach",
+      "approvals": "/reference/messaging/sms#approvals",
+      "what-a-text-cannot-ask-for": "/reference/messaging/sms#what-a-text-cannot-ask-for",
+      "commands": "/reference/commands#by-sms",
+      "assigning-a-number": "/how-to/connect/connect-sms#link-your-users-numbers",
+      "common-configuration": "/reference/configuration/messaging#sms",
+      "relay-questions": "/reference/messaging/sms#what-the-bot-sends",
+      "twilio-setup": "/how-to/connect/connect-sms#twilio",
+      "telnyx-setup": "/how-to/connect/connect-sms#telnyx",
+      "deployment": "/how-to/connect/connect-sms#set-it-up-in-istota",
+      "switching-providers": "/how-to/connect/connect-sms#change-to-the-other-provider",
+      "delivery-and-cost-states": "/reference/messaging/sms#delivery-states"
+    }
+  },
+  {
+    "from": "/features/talk",
+    "to": "/how-to/connect/connect-nextcloud-talk",
+    "anchors": {
+      "polling": "/reference/messaging/talk#how-messages-reach-istota",
+      "signaling-instead-of-polling": "/reference/messaging/talk#how-messages-reach-istota",
+      "multi-user-rooms": "/reference/messaging/talk#when-it-answers",
+      "progress-updates": "/reference/messaging/talk#the-answer",
+      "log-channel": "/reference/delivery-routing#purposes",
+      "message-handling": "/reference/messaging/talk#files",
+      "configuration": "/reference/configuration/messaging#talk"
+    }
+  },
+  {
+    "from": "/messaging",
+    "to": "/how-to/connect"
   }
 ]

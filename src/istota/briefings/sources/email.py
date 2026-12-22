@@ -88,6 +88,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         from istota.mail.ownership import resolve_email_owner
         from istota.mail.support import get_email_config
         from istota.skills.email import fetch_emails_full, list_emails
+        from istota.transport.email.threads import in_switched_off_thread
     except Exception as e:  # noqa: BLE001
         logger.warning("email source: imports unavailable: %s", e)
         return GatheredSource(
@@ -125,6 +126,8 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         owner = resolve_email_owner(ctx.app_config, ctx.conn, env)
         if owner is not None:
             continue  # owned by a configured user — never in the shared pool
+        if in_switched_off_thread(ctx.conn, ctx.app_config, env):
+            continue  # its host is gone, or it would be owned
         if mode == "senders" and not _sender_matches(env.sender, senders):
             continue
         if _env_before_cutoff(env, cutoff):
