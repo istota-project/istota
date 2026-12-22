@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **The speech gate reads recent messages nearly whole.** The classifier that decides whether an unaddressed message in a shared room is for the bot saw at most 400 characters of each message. The newest message, the one before it and the bot's last message now get up to 8,000, set by `[speech_gate] recent_message_chars`. Older messages keep the 400 limit.
+- **WhatsApp runs on Baileys 7.3.0.** It was on 7.0.0. The update brings the library's security fixes from 7.0.2 and 7.2.2, among them forged server certificates and crashes from malformed messages. Your pairing carries over.
 
 ## [0.58.0] - 2026-12-22
 

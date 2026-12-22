@@ -2654,6 +2654,19 @@ class TestTheCredentialWritesAreAtomic:
         assert (tmp_path / "sender-key-g__a-b.json").exists()
         assert (tmp_path / "pre-key-1.json").stat().st_mode & 0o777 == 0o600
 
+    def test_message_secrets_are_not_written(self, tmp_path):
+        """One file per message, for ever, for records nothing here reads. The
+        other keys in the same call are still stored."""
+        out = self._state(
+            tmp_path,
+            "await a.state.keys.set({'message-secret': {'m1': {secret: 's'}},"
+            " 'pre-key': {'1': {k: 1}}});"
+            "return await a.state.keys.get('message-secret', ['m1']);",
+        )
+
+        assert out == {"m1": None}
+        assert [p.name for p in tmp_path.iterdir()] == ["pre-key-1.json"]
+
     def test_a_temp_file_left_by_a_killed_writer_is_swept_at_load(
         self, tmp_path
     ):
@@ -3278,6 +3291,14 @@ class TestThePinnedLibrary:
             f"baileys is pinned as {version!r}; an exact version is required"
         )
 
+    def test_sharp_is_a_dependency_of_ours(self):
+        """Baileys makes an image's thumbnail and reads its dimensions with
+        `sharp`, an optional peer since 7.1.1. Without it the send still
+        succeeds and the picture arrives with neither."""
+        manifest = json.loads((SIDECAR_DIR / "package.json").read_text())
+
+        assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["dependencies"]["sharp"])
+
     def test_it_declares_the_node_floor_the_library_needs(self):
         """Baileys 7 refuses to install below Node 20 — its `preinstall`
         script exits 1 — so a manifest still claiming 18 promises an install
@@ -3334,7 +3355,7 @@ class TestTheLockfileInstallsThePinnedLibrary:
     tree actually installed from it: `npm ci` refuses to resolve anything and
     takes the lockfile verbatim, so a lockfile naming a different version is
     the pin silently not holding. It is also what makes the install
-    reproducible — 205 integrity hashes rather than whatever the registry
+    reproducible — integrity hashes rather than whatever the registry
     serves today, for a program that holds a full WhatsApp account.
     """
 
@@ -3350,9 +3371,7 @@ class TestTheLockfileInstallsThePinnedLibrary:
     def test_every_package_is_pinned_by_a_hash_of_some_kind(self):
         """Integrity for a registry tarball, a commit sha for a git one.
 
-        npm records no `integrity` for a git dependency, and this tree has
-        two of them — so a flat integrity assertion is a test that would have
-        to be weakened rather than a rule. What pins a git dependency is the
+        npm records no `integrity` for a git dependency. What pins one is the
         40-character commit its URL fragment names, a git object being
         addressed by its own content. An entry with neither is a download
         nothing verifies at all.
@@ -3367,24 +3386,11 @@ class TestTheLockfileInstallsThePinnedLibrary:
 
         assert unpinned == []
 
-    def test_the_git_dependencies_are_named_rather_than_discovered(self):
-        """They decide whether either install path needs git at all.
+    def test_no_dependency_comes_from_git(self):
+        """The image ships no git, so a git dependency would be a new need.
 
-        `libsignal` is Baileys' cryptography, recorded as
-        `git+ssh://git@github.com/…`, which reads like a build needing git and
-        a credential — and measurably is not, because npm fetches a *hosted*
-        git dependency as a codeload tarball over https. The image therefore
-        ships no git, verified by building it with none and finding
-        `node_modules/libsignal` present.
-
-        There were two until the 6.7.24 bump: Baileys 6.7.18 declared its own
-        eslint config under `dependencies` rather than `devDependencies`, so
-        `--omit=dev` kept it and every install paid for eslint. The bump drops
-        it, which is most of the tree going from 207 packages to 92.
-
-        What that rests on is the set below: a third git dependency, on a forge
-        `hosted-git-info` does not know, would put git and an https rewrite back
-        into the Dockerfile and the role. This is the assertion that says so.
+        `libsignal`, Baileys' cryptography, was one until 7.3.0 and now comes
+        from the registry with an integrity hash like everything else.
         """
         git_deps = sorted(
             name.removeprefix("node_modules/")
@@ -3392,7 +3398,7 @@ class TestTheLockfileInstallsThePinnedLibrary:
             if str(entry.get("resolved", "")).startswith("git+")
         )
 
-        assert git_deps == ["libsignal"]
+        assert git_deps == []
 
     def test_it_is_a_lockfile_npm_ci_can_read(self):
         """`npm ci` needs v2 or later; v1 has no `packages` map at all."""
