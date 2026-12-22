@@ -15442,6 +15442,32 @@ def cache_reverse_geocode(
     )
 
 
+def cleanup_old_geocodes(conn: sqlite3.Connection, retention_days: int) -> int:
+    """Delete looked-up addresses older than ``retention_days`` from both caches.
+
+    A row whose ``created_at`` SQLite cannot read, or that lies ahead of the
+    clock, would stay for good, so it goes too; nothing refers to a row, and a
+    miss looks it up again.
+    """
+    deleted = 0
+    for table in ("geocode_cache", "reverse_geocode_cache"):
+        deleted += conn.execute(
+            f"DELETE FROM {table} WHERE julianday(created_at) IS NULL "
+            "OR julianday(created_at) > julianday('now', '+1 day') "
+            "OR julianday(created_at) < julianday('now', ? || ' days')",
+            (f"-{retention_days}",),
+        ).rowcount
+    return deleted
+
+
+def has_cached_geocodes(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM geocode_cache) "
+        "OR EXISTS (SELECT 1 FROM reverse_geocode_cache)"
+    ).fetchone()
+    return bool(row[0])
+
+
 # ---------------------------------------------------------------------------
 # code_review call budget
 # ---------------------------------------------------------------------------

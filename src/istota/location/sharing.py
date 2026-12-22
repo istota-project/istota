@@ -10,20 +10,49 @@ from istota import db, location
 from istota.location.logic import location_snapshot
 from istota.relay.requests import RequestError, _question_response, _validate_input, write_transaction
 from istota.rooms import private_replies
-from istota.rooms.scopes import canonical_token, is_current_member, weak_turn_refused
+from istota.rooms.scopes import (
+    canonical_token, is_current_member, turn_author, weak_turn_refused,
+)
+
+
+#: The surfaces a share may be asked from, and where it may be read.
+_SHARE_SURFACES = frozenset({"web", "talk", "whatsapp", "sms"})
 
 
 def _interactive_task(conn, config, *, actor_user_id, task_id):
+    """The actor's own running turn, on a surface that may share or read a share."""
+    task = _own_turn(conn, config, actor_user_id=actor_user_id, task_id=task_id,
+                     surfaces=_SHARE_SURFACES)
+    if weak_turn_refused(conn, task):
+        raise RequestError("weak_surface")
+    return task
+
+
+def stopping_task(conn, config, *, actor_user_id, task_id):
+    """The actor's own running turn for a stop, which SMS and email may ask too.
+
+    A stop only takes access away, so it needs less than a share, as `!cron
+    disable` does (#1404). It still has to be the owner's own turn: a guest's,
+    a correspondent's or a synthetic one is refused.
+    """
+    from istota.mail.support import own_addresses
+
+    task = _own_turn(conn, config, actor_user_id=actor_user_id, task_id=task_id,
+                     surfaces=_SHARE_SURFACES | {"email"})
+    if turn_author(conn, task, own_addresses=own_addresses(config, actor_user_id)) != "own":
+        raise RequestError("unsupported_origin")
+    return task
+
+
+def _own_turn(conn, config, *, actor_user_id, task_id, surfaces):
     task = private_replies._owned_running_task(
         conn, actor_user_id=actor_user_id, task_id=task_id)
     if actor_user_id not in config.users:
         raise RequestError("task_unavailable")
-    if (task.source_type not in {"web", "talk", "whatsapp", "sms"}
+    if (task.source_type not in surfaces
             or task.parent_task_id or task.command or task.skill or task.scheduled_job_id
             or task.guest_participant_id is not None):
         raise RequestError("unsupported_origin")
-    if weak_turn_refused(conn, task):
-        raise RequestError("weak_surface")
     own = canonical_token(conn, task.conversation_token)
     message = conn.execute(
         "SELECT m.*, p.kind AS participant_kind, p.user_id AS participant_user_id "
@@ -303,7 +332,55 @@ def list_location_shares(conn, *, actor_user_id, room_token=None, now):
         return {"shares": [dict(row) for row in rows]}
 
 
+def _withdraw_one_time_shares(conn, *, owner_user_id, room_token, now):
+    """Withdraw the owner's one-time shares that are not posted yet.
+
+    Returns how many were withdrawn, and how many were already being posted.
+
+    Held ones, and approved ones still waiting to be claimed. One already
+    claimed has its row in the room and is not counted: it is marked, and
+    `private_replies.deliver_request` sends nothing further for it.
+    """
+    from istota.confirmations import held_destination
+    from istota.notifications.resolvers import confirmation
+    from istota.relay.relays import close_task_questions
+
+    rows = conn.execute(
+        "SELECT id, state, origin_task_id, destination FROM whatsapp_skill_requests "
+        "WHERE requester_user_id=? AND kind='room_post' AND state IN ('held','queued','sending')",
+        (owner_user_id,),
+    ).fetchall()
+    withdrawn = posting = 0
+    for row in rows:
+        destination = held_destination(row)
+        if not private_replies.is_location_post(destination):
+            continue
+        if room_token and canonical_token(conn, destination.get("room_token")) != room_token:
+            continue
+        if row["state"] == "sending":
+            conn.execute("UPDATE whatsapp_skill_requests SET error_code='owner_stop' WHERE id=?",
+                         (row["id"],))
+            posting += 1
+            continue
+        if row["state"] == "held" and row["origin_task_id"] is not None:
+            close_task_questions(conn, row["origin_task_id"], reason="owner_stop")
+            confirmation.resolve_for_task(conn, owner_user_id, row["origin_task_id"], by="user")
+        # An approved one, or one whose task is gone.
+        conn.execute(
+            "UPDATE whatsapp_skill_requests SET state='cancelled', error_code='owner_stop', "
+            "closed_at=?, updated_at=? WHERE id=? AND state IN ('held','queued')",
+            (_grant_timestamp(now), _grant_timestamp(now), row["id"]),
+        )
+        withdrawn += 1
+    return withdrawn, posting
+
+
 def revoke_location_shares(conn, *, actor_user_id, room_token=None, all_rooms=False, now):
+    """End the owner's timed shares and withdraw their one-time shares not posted yet.
+
+    One transaction under the writer lock, which an approval and the claim of
+    an approved post take as well: each is either before the stop or refused.
+    """
     if (not room_token and not all_rooms) or (room_token and all_rooms):
         raise RequestError("no_target_room")
     with write_transaction(conn):
@@ -321,13 +398,20 @@ def revoke_location_shares(conn, *, actor_user_id, room_token=None, all_rooms=Fa
             )
             if row["state"] == "held" and row["origin_task_id"] is not None:
                 from istota.relay.relays import close_task_questions
+                from istota.notifications.resolvers import confirmation
                 close_task_questions(conn, row["origin_task_id"], reason="owner_stop")
+                confirmation.resolve_for_task(conn, actor_user_id, row["origin_task_id"], by="user")
             conn.execute(
                 "UPDATE whatsapp_skill_requests SET state='cancelled', error_code='owner_stop', "
                 "closed_at=?, updated_at=? WHERE id=? AND state='held'",
                 (_grant_timestamp(now), _grant_timestamp(now), row["request_id"]),
             )
-        return {"stopped": len(rows)}
+        withdrawn, posting = _withdraw_one_time_shares(
+            conn, owner_user_id=actor_user_id, room_token=room_token, now=now)
+        result = {"stopped": len(rows) + withdrawn}
+        if posting:
+            result["already_posting"] = posting
+        return result
 
 
 def invalidate_room_location_shares(conn, room_token, *, reason="audience_changed"):
