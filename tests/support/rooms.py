@@ -134,6 +134,20 @@ def promoted_room(
     )
 
 
+def switch_bot(
+    conn: sqlite3.Connection, room_token: str, verb: str, *, user_id: str = "alice",
+) -> None:
+    """`!<bot> off` or `on` in a shared room, from one of its members."""
+    from istota.config import Config, UserConfig
+    from istota.rooms import veto
+    from istota.transport._types import ParticipantRef
+
+    author = ParticipantRef(surface="talk", surface_ref=user_id, user_id=user_id)
+    config = Config(users={user_id: UserConfig()})
+    outcome = veto.apply(conn, config, room_token=room_token, author=author, verb=verb)
+    assert outcome is not None and outcome.state == verb
+
+
 def _refuse_collision(
     conn: sqlite3.Connection, canonical: str, *, talk_ref: str,
 ) -> None:

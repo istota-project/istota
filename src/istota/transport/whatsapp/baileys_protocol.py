@@ -681,6 +681,10 @@ def group_roster(payload: dict[str, Any]) -> WhatsAppGroupRoster:
     bot_present = payload.get("bot_present")
     if not isinstance(bot_present, bool):
         raise BaileysProtocolError("group_roster has no bot_present")
+    # Absent from a sidecar older than the field, which said nothing.
+    complete = payload.get("complete", True)
+    if not isinstance(complete, bool):
+        raise BaileysProtocolError("group_roster complete is not a boolean")
     raw_members = payload.get("participants")
     if not isinstance(raw_members, list) or len(raw_members) > MAX_GROUP_MEMBERS:
         raise BaileysProtocolError("group_roster participants are unreadable")
@@ -702,6 +706,7 @@ def group_roster(payload: dict[str, Any]) -> WhatsAppGroupRoster:
         members=tuple(members),
         added_by=_bounded_text(payload.get("added_by"), "added_by", MAX_JID_CHARS) or "",
         bot_present=bot_present,
+        complete=complete,
     )
 
 

@@ -13,7 +13,7 @@ It is a folder beside the framework database, `removed/<user>-<date>/`, readable
 | In it | Holds |
 |---|---|
 | `rows.db` | The rows from the database, one table for each original one |
-| `files/` | The user's folder in the workspace, and the folders of their private rooms |
+| `files/` | The user's folder in the workspace, and the folders of the rooms that were only theirs |
 | `modules/` | The databases of their modules: money, health, location, feeds, briefings |
 | `manifest.json` | What each step did, and when the archive was complete |
 
@@ -27,6 +27,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Knowledge facts and stored values | The search index is deleted, since it is made from other data |
 | Held mail | Discarded first, so that it can never be sent |
 | Private SMS, WhatsApp and email rooms, with their messages | The rooms are deleted afterwards. The next message from the same number starts an empty one |
+| Rooms in the web app that nobody else was ever in, with their messages | The rooms and their part of the search index are deleted afterwards |
 | Assignments and tasks | Assignments are abandoned and waiting tasks cancelled first. A running task is told to stop |
 | Files and module databases | |
 
@@ -41,7 +42,8 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Left in place | |
 |---|---|
 | Rooms and groups shared with others, with their messages | The user is taken out of them. When a group has no owner left, the admins are told |
-| Rooms in the web app that only the user was in, with their messages | In the database, with nobody in them. No one can open them, and an account made later under the same ID does not get them |
+| Rooms somebody else was in earlier, or that are also on Talk, WhatsApp or an email thread | With their messages, even when nobody is left in them. No one can open those then, and an account made later under the same ID does not get them |
+| A web room where it cannot be told whether somebody else was in it | Named on a line that starts with `Kept`. It holds an old mail message whose sender was not recorded |
 | The admins file and `config.toml` | A `[users.<id>]` table there brings the user back, empty, at the next start |
 | Backups | Until they are replaced |
 | Session transcripts, repositories and a devbox | |
@@ -52,8 +54,8 @@ An account made later with the same ID starts empty.
 
 | Code | Output | Meaning |
 |---|---|---|
-| 0 | `Removed profile row for …` or `No profile row for …` | Complete. The second means that the database had no such user, or no longer: a run that continues an earlier one prints it too. Anything else under the ID was removed |
-| 1 | `Error: …` | The ID is not a valid one |
+| 0 | `Removed profile row for …` or `No profile row for …` | Complete. The second is what a run prints that continues an earlier one, or that found only other data left under the ID |
+| 1 | `Error: …`, on stderr | Nothing was removed and no archive was made. There is no such user and nothing to remove under the ID, or the ID is not a valid one, or it differs from a user's only in upper and lower case. `Not checked: …` names a place that could not be looked at |
 | 2 | `Not finished: …`, on stderr | Part of it could not be archived. The same command continues with the same archive |
 
 `Not finished` names the workspace when it is not mounted, the browser when it did not answer, or a task that was still running. If the browser is switched off, its profile is not looked at, and the output says so without failing.

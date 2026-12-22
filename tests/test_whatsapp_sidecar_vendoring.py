@@ -503,6 +503,7 @@ class TestTheSidecarsPayloadsAreReadable:
             "participants": [{"jid": "15551234567@s.whatsapp.net", "lid": ""}],
             "added_by": "15551234567@s.whatsapp.net",
             "bot_present": True,
+            "complete": True,
         })
 
         roster = proto.group_roster(payload)
@@ -3863,6 +3864,15 @@ class TestTheGroupFunctions:
             {"jid": "", "lid": "388000000000000@lid"},
         ]
 
+    def test_a_roster_it_cannot_carry_whole_says_so(self):
+        """An entry left out reads as somebody who left the group (#1367)."""
+        user = "{id: '15551234567@s.whatsapp.net'}"
+        lid = "{id: '100000000000042@lid'}"
+        assert self._call(f"m.rosterIsComplete([{user}, {lid}])") is True
+        assert self._call(f"m.rosterIsComplete([{user}, {{id: '1555@hosted'}}])") is False
+        assert self._call(f"m.rosterIsComplete([{user}, null])") is False
+        assert self._call(f"m.rosterIsComplete(Array(1025).fill({user}))") is False
+
     def test_the_session_listens_for_group_membership_and_can_leave(self):
         """Source assertions, which catch a deletion and not a subtle change:
         nothing in any tier reaches a real group."""
@@ -4198,12 +4208,29 @@ class TestAFrameIsHeldWhileTheLinkIsDown:
             "for (let i = 0; i < m.HOLD_LIMIT; i += 1)"
             " link.hold(m.MSG_INBOUND, {message_id: 'M' + i});"
             "const s = new m.Session(link);"
-            "s.sendGroupRoster('1203@g.us', {metadata: {participants: [],"
-            " subject: 'x'}}).then(() => process.stdout.write(JSON.stringify("
+            "s.sendGroupRoster('1203@g.us', {metadata: {participants:"
+            " [{id: '15551234567@s.whatsapp.net'}], subject: 'x'}}).then(() => process.stdout.write(JSON.stringify("
             "{known: s.groupRosters.has('1203@g.us')})));"
         )
 
         assert out["known"] is False
+
+    def test_an_empty_roster_is_not_sent(self):
+        """A group's roster names at least the bot, so an empty one was not
+        read; applied, it reads as the host leaving (#1367)."""
+        out = self._run(
+            self.PREAMBLE
+            + "const link = new m.Link('unused'); const s = new m.Session(link);"
+            "s.sock = {user: {id: '15551230000@s.whatsapp.net'}};"
+            "const send = (participants) => s.sendGroupRoster('1203@g.us',"
+            " {metadata: {participants, subject: 'x'}});"
+            "send([]).then(() => { const empty = link.held.length;"
+            " return send([{id: '15551230000@s.whatsapp.net'}]).then(() =>"
+            " process.stdout.write(JSON.stringify({empty,"
+            " bot_alone: link.held.length, complete: link.held[0].fields.complete}))); });"
+        )
+
+        assert out == {"empty": 0, "bot_alone": 1, "complete": True}
 
     def test_the_hold_is_bounded_by_count(self):
         """Past the limit a new frame is refused rather than an old one

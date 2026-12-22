@@ -74,8 +74,8 @@ def test_removed_user_rooms_and_groups_pass_to_a_recreated_account(config):  # n
             "SELECT COUNT(*) FROM messages WHERE room_token = ?", (private.token,)).fetchone()[0]
     assert (rooms, member_of_private, owner, handles) == ([], False, False, 0)
     assert not shared_now, "bob's room still counts the removed alice"
-    # Ending a membership deletes nothing; the transcript is the archive's to take.
-    assert transcript == 1
+    # Nobody else was ever in it, so it went into the removal archive (#1373).
+    assert transcript == 0
 
 
 def test_a_removed_last_owner_leaves_the_group_flagged_and_admins_alerted(config, admins):  # noqa: F811

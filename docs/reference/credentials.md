@@ -44,7 +44,7 @@ SMS, WhatsApp and push credentials are used by the daemon and the web service on
 
 ### Where each one is held
 
-Admin > Configuration shows a badge beside each credential that has a field there. The keys and headers of `anthropic` and `openrouter` have none, and are set with `istota-stack put-files` or setup.
+Admin > Configuration shows a badge beside each credential that has a field there. The keys and headers of `anthropic` and `openrouter` are in the `[providers]` section under the names of their files. The headers are entered as one JSON object.
 
 | Badge | Meaning |
 |---|---|
@@ -117,7 +117,7 @@ A credential needs a site and access before a task can use it.
 | Saved from a link | The conversation where you asked. The task that asked for the link, and tasks it started, cannot use it |
 | Made by the bot | The conversation of that task. No scheduled tasks |
 | First import from an `istota` group in a KeePass file, with a site | All rooms and scheduled tasks, unless it is tagged `istota:nogrant` |
-| Import of a changed entry | What you set stays. One that never had access can get it as on a first import |
+| Import of a changed entry | What you set stays, and so does having no access on one you added in Istota. One that an earlier import left without access, for want of a site or an `istota` group or because of the tag, gets it as on a first import. The preview says which |
 | Import from a file without an `istota` group, or of an entry under `generated` | None |
 | Restored from history after it was deleted | None |
 | Already there when the broker was first turned on | All rooms and scheduled tasks, once, for each credential with a site that was not declined. "Allow all existing" is the same action |
@@ -267,7 +267,7 @@ A reply that quotes the link's message shows the bot "the secret link message" i
 | Changed | The name is there, and a value, a site, a header or a tag differs | No |
 | Unchanged | The same | Cannot be |
 | Conflicts | The name belongs to a generated, deployment or other credential | Cannot be |
-| Skipped | The name cannot be used, two entries make the same name, a field is empty or over 8 KiB, or the two-factor secret cannot be read. A skipped field of a changed entry is removed when you import that entry | Cannot be |
+| Skipped | The name cannot be used, two entries make the same name, a field is empty or over 8 KiB, or the two-factor secret cannot be read. A stored field that is empty, too large or unreadable in the file stays when you import a changed entry. One that two entries fill in differently is removed | Cannot be |
 
 An entry without a title is left out and not listed. A file protected by a hardware key cannot be opened, and a backup of the installation is refused.
 

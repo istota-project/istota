@@ -159,6 +159,7 @@ class TestCreatingFromGroups:
             "group_id": "team", "display_name": "Team",
             "manage_url": MANAGE_URL, "is_owner": False,
         }
+        assert bobs[room["token"]]["removal"] is None
 
     async def test_a_replay_returns_the_same_room_and_another_name_conflicts(
             self, client, config, team):

@@ -603,23 +603,29 @@ def cmd_serve(args):
 def cmd_run(args):
     """Run the scheduler once (process pending tasks)."""
     from .llm.providers import resolve_process_auth
-    from .scheduler import check_briefings, process_one_task
+    from .scheduler import check_briefings, dry_run_tasks, process_one_task
     config = load_config(Path(args.config) if args.config else None)
     resolve_process_auth(config)
 
+    if args.dry_run:
+        if args.briefings:
+            print("Due briefings are not queued by a dry run")
+        rendered = dry_run_tasks(config, limit=1 if args.once else None)
+        print(f"Rendered {rendered} task(s)" if rendered else "No pending tasks")
+        return
+
     if args.briefings:
         # Check and queue briefings
-        with db.get_db(config.db_path) as conn:
-            briefing_tasks = check_briefings(conn, config)
-            if briefing_tasks:
-                print(f"Queued {len(briefing_tasks)} briefing(s)")
-            else:
-                print("No briefings due")
+        briefing_tasks = check_briefings(config.db_path, config)
+        if briefing_tasks:
+            print(f"Queued {len(briefing_tasks)} briefing(s)")
+        else:
+            print("No briefings due")
 
     # Process tasks
     processed = 0
     while True:
-        result = process_one_task(config, dry_run=args.dry_run)
+        result = process_one_task(config)
         if result is None:
             break
         task_id, success = result
@@ -1428,11 +1434,22 @@ def cmd_mail_account_test(args):
         sys.exit(1)
 
 
+# Refusals with fixed text, safe to print. Any other error is named by type alone.
+_SECRET_FILE_REFUSALS = {
+    "export_empty": "this user has no credentials to export",
+    "export_value_unavailable": "a stored credential cannot be decrypted. "
+                                "The master key is not the one it was saved with",
+    **{text: text for text in (
+        "--out is required", "a source file is required", "source file exceeds the import limit",
+        "source key file exceeds the import limit")},
+}
+
+
 def _cmd_secret_file(config, args) -> None:
     """Import or export credentials at the operator's terminal."""
     import getpass
     import os
-    from istota.credentials import audit, kdbx_export, kdbx_import, names
+    from istota.credentials import audit, kdbx_export, kdbx_import, names, store
 
     if not args.user or args.user not in config.users:
         print("Error: a configured --user is required", file=sys.stderr)
@@ -1476,6 +1493,13 @@ def _cmd_secret_file(config, args) -> None:
             preview = kdbx_import.preview(config.db_path, args.user, data, passphrase, keyfile=keyfile)
             for item in preview.items:
                 print(f"{item.status}: {names.label_for_display(item.name)}")
+                for verb, fields in (("keeps the stored", item.kept_fields),
+                                     ("removes the stored", item.removed_fields)):
+                    if fields:
+                        labels = ", ".join(names.label_for_display(field) for field in fields)
+                        print(f"  {verb} {labels}")
+                if item.gets_access:
+                    print("  gets access in all rooms and in scheduled tasks when imported")
             selected = [item.name for item in preview.items if item.status == "new"
                         or (args.include_changed and item.status == "changed")]
             if not selected:
@@ -1484,9 +1508,18 @@ def _cmd_secret_file(config, args) -> None:
             result = kdbx_import.apply(config.db_path, args.user, data, passphrase,
                 selected=selected, expected_digest=preview.digest, actor="import", keyfile=keyfile)
             print(f"Imported {len(result.imported)} credentials.")
+            if result.granted:
+                labels = ", ".join(names.label_for_display(name) for name in result.granted)
+                print(f"New access in all rooms and in scheduled tasks: {labels}")
+    except store.SecretKeyMissingError:
+        print(f"Error: credential {args.action} failed: the credential store has no usable "
+              "master key (missing, or shorter than 32 characters)", file=sys.stderr)
+        sys.exit(1)
     except (OSError, ValueError, names.VaultError) as exc:
         # Exceptions from parsers and paths can contain caller-supplied data.
-        print(f"Error: credential {args.action} failed ({type(exc).__name__})", file=sys.stderr)
+        refusal = _SECRET_FILE_REFUSALS.get(str(exc))
+        reason = f": {refusal}" if refusal else f" ({type(exc).__name__})"
+        print(f"Error: credential {args.action} failed{reason}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -2354,12 +2387,22 @@ def cmd_user_remove(args):
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
+    if not report.found:
+        print(f"Error: no user {args.name!r}, and nothing to remove under that id; "
+              "`istota user list` shows the ids.", file=sys.stderr)
+        for line in report.problems:
+            print(f"Not checked: {line}", file=sys.stderr)
+        for line in report.kept:
+            print(f"Kept {line}", file=sys.stderr)
+        sys.exit(1)
     if report.profile_removed:
         print(f"Removed profile row for {args.name!r}.")
     else:
         print(f"No profile row for {args.name!r}; removed anything else left under that id.")
     for line in report.done:
         print(f"Archived {line}")
+    for line in report.kept:
+        print(f"Kept {line}")
     print(f"Archive: {report.archive}")
     if report.problems:
         for line in report.problems:
@@ -5745,7 +5788,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser = subparsers.add_parser("run", help="Process pending tasks")
     run_parser.add_argument("--once", action="store_true", help="Process only one task")
     run_parser.add_argument("--briefings", action="store_true", help="Check and queue briefings first")
-    run_parser.add_argument("--dry-run", action="store_true", help="Don't actually execute tasks")
+    run_parser.add_argument("--dry-run", action="store_true", help="Print what each pending task would run, and change nothing")
 
     # setup (first-run setup of the stack, inside the image)
     setup_parser = subparsers.add_parser(

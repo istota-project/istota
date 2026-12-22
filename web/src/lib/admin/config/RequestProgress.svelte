@@ -111,7 +111,8 @@
       Istota has not come back three minutes after applying the change. On the host, run
       <code>istota-stack apply</code> with an earlier plan, or copy
       <code>config/config.toml.bak.&lt;timestamp&gt;</code> back as uid 10001 and run
-      <code>istota-stack up</code>. The change's history is kept for when the web returns.
+      <code>istota-stack down</code>, then <code>istota-stack up</code>. The change's history is
+      kept for when the web returns.
     </Alert>
   {:else if phase === 'restarting'}
     <p><Spinner /> Applied. Waiting for Istota to restart…</p>

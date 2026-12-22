@@ -115,7 +115,7 @@ istota job run USER NAME [--briefing]        # queue a scheduled job now, or a b
 
 `run` takes pending tasks until none is left, or one with `--once`. `--briefings` queues the briefings that are due first.
 
-**Do not use `run --dry-run` on an install that people use.** It calls no model, but it is not a rehearsal. For each pending task it sends the whole prompt, with what Istota remembers about the user, to the place where the answer would go, and records the task as completed. `command` and skill jobs run for real. To see a prompt without any effect, use `istota task --dry-run`.
+`run --dry-run` changes nothing. For each pending task it prints the prompt, or the command or skill of a job, and leaves the task pending for the daemon. No model is called, no job runs, nothing is sent, and `--briefings` queues nothing. A briefing is named and not put together. In a room with a long history the prompt shows every recent message, where a real run may leave out some. Audio and image attachments are read, which can take a while and leaves temporary files. A prompt holds what Istota remembers about the user, so mind where the output goes.
 
 `job run` queues the job as it is defined now and leaves its schedule alone. The daemon runs it. It exits 1 while another run of the job is queued or running, within five minutes of the last run, for a job named `_module.*`, and for a `once` job that waits for approval.
 
@@ -205,7 +205,7 @@ istota user ensure --name USER [OPTIONS]     # create a user, or change the give
 istota user remove --name USER               # take the user out of the install
 ```
 
-**`user remove` asks for no confirmation and there is no command that undoes it.** It signs the user out everywhere, stops their work, deletes their credentials, and moves the rest into an archive that it prints. It exits 2 when a step could not finish. Run it again then, and it goes on with the same archive. [What removing a user keeps](../user-removal.md) lists both halves.
+**`user remove` asks for no confirmation and there is no command that undoes it.** It signs the user out everywhere, stops their work, deletes their credentials, and moves the rest into an archive that it prints. It exits 1 when there is no such user, and 2 when a step could not finish. After a 2, run it again, and it goes on with the same archive. [What removing a user keeps](../user-removal.md) lists both halves.
 
 ### Options of user ensure
 
@@ -216,7 +216,7 @@ Only the options you give are written. A repeatable option replaces the stored l
 | `--display-name NAME` | The name the bot uses |
 | `--tz ZONE`, `--timezone ZONE` | The time zone, such as `Europe/Berlin`. Unset is read as UTC |
 | `--timezone-follow-location`, `--no-timezone-follow-location` | Whether the time zone follows the user's position once they settle somewhere else. Off by default; needs the location module |
-| `--language TAG` | The language of Istota's own messages, such as `pl` or `pt-BR`. `''` is English. See [Languages](../../features/languages.md) |
+| `--language TAG` | The language of Istota's own messages, such as `pl` or `pt-BR`. `''` is English. See [Languages](../languages.md) |
 | `--email ADDRESS` | Repeatable. The addresses the user's mail comes from. Not their sign-in, which is [`istota auth`](#web-login-identities) |
 | `--sms-number NUMBER`, `--clear-sms-number` | One phone number in the form `+15550100`. **Whoever holds the number can start tasks and answer held questions as this user.** Clear it when the number changes hands. See [SMS](../../features/sms.md) |
 | `--whatsapp-number NUMBER` | The user's WhatsApp number. The same warning holds. A new number clears what was learned about the old one |
@@ -266,7 +266,7 @@ Sign-in with an email address, for an install whose `[web] auth` has it. `invite
 
 `sign-in-code` is for a user whose mail does not arrive. The code works only in the browser that asked for it. Anyone can ask in a user's name, so compare the time it prints with the user before you read the code out.
 
-`web login-code` exits 1 unless `[web] auth` has `local_code`. See [email login](../../features/web-interface.md#email-login).
+`web login-code` exits 1 unless `[web] auth` has `local_code`. See [how to set up sign-in](../../how-to/operate/set-up-sign-in.md).
 
 ## Groups
 
@@ -469,7 +469,7 @@ istota push import-key [--force] < FILE         # put a saved key back
 
 `keygen` writes the key to `[push] signing_key_path` with mode 0600, and the public half beside it as `.pub`. It prints the key's id and never the key. Neither command replaces a key without `--force`. **After `--force`, every device has to enroll again before it shows private previews.** `import-key` takes an Ed25519 key as unencrypted PKCS8 PEM, from stdin only.
 
-On the stack neither can write there. Use [`istota-stack push-key`](istota-stack.md#settings-and-credentials). See [push notifications](../../features/notifications.md#push-notifications) and [Private push v1](../protocols/private-push-v1.md).
+On the stack neither can write there. Use [`istota-stack push-key`](istota-stack.md#settings-and-credentials). See [push notifications](../notifications.md#push-delivery) and [Private push v1](../protocols/private-push-v1.md).
 
 ## Calendar
 

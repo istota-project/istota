@@ -61,5 +61,5 @@ Sign out, and sign in with your email address. Then run `sudo istota doctor --on
 
 ## Related
 
-- [Email login](../../features/web-interface.md#email-login)
+- [How to set up sign-in](set-up-sign-in.md)
 - [How to set up ingress and TLS](set-up-ingress-and-tls.md)

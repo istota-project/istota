@@ -14,7 +14,11 @@ Each change to the settings restarts Istota, which interrupts running tasks.
 
 ## Store a key or token
 
-You need this step in each of the first three sections below. Each key is a file on the machine. Admin > Configuration has no field for the keys of Anthropic and OpenRouter; the subscription token can also be entered there.
+You need this step in each of the first three sections below. Each one is a file on the machine, with the name that the section gives. There are two ways to write it.
+
+**In the web app**: in Admin > Configuration, type the name in the filter to find its field. The keys of Anthropic and OpenRouter are in the `[providers]` section, and the subscription token is in `[brain.claude_code]`. Clear the filter before you change the settings below, then review and submit everything together.
+
+**On the machine**:
 
 1. Write a private file `key.json` with the name that the section gives:
 

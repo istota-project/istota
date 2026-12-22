@@ -357,14 +357,14 @@ def test_the_room_row_of_an_approved_mail_loses_the_held_block(config):
 
 
 def test_a_dry_run_fetches_nothing(config):
-    from istota.scheduler import process_one_task
+    from istota.scheduler import dry_run_tasks
 
     mailbox = FakeMailbox({1: _mail(STRANGER)})
     with _imap(mailbox) as seen:
         poll_emails(config)
         _approve(config)
         with patch("istota.scheduler.execute_task", return_value=(True, "ok", None, None)):
-            process_one_task(config, dry_run=True)
+            assert dry_run_tasks(config) == 1
 
         assert seen["held_upload"].call_count == 0
     assert _held_flag(config) == 1
