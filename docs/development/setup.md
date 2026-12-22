@@ -28,7 +28,7 @@ A skill whose packages are missing is left out of the prompt. `!skills` in chat 
 
 ## Enable the pre-commit scan
 
-This repository is public, so each commit is scanned for credentials and private data. The hook is in the repository, and each clone has to switch it on:
+This repository is public, so each commit and its message are scanned for credentials and private data. The hooks are in the repository, and each clone has to switch them on:
 
 ```bash
 brew install gitleaks bash                           # On Linux, see the page below

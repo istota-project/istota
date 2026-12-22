@@ -10,7 +10,8 @@ cd "$PROJECT_DIR"
 
 echo "Setting up istota..."
 
-# Configure git hooks (pre-commit secret + private-data scan)
+# Configure git hooks: pre-commit scans the staged content, commit-msg the
+# message, both for secrets and private data.
 echo "Configuring git hooks..."
 git config core.hooksPath .githooks
 echo "  Git hooks configured"
@@ -18,7 +19,8 @@ echo "  Git hooks configured"
 # Presence is not enough to report the gate as armed: `gitleaks git` arrived in
 # 8.19 and Debian 13 ships 8.16, so an apt-installed binary is present, looks
 # fine here, and fails at the first commit. Probe the subcommand the hook
-# actually calls.
+# actually calls. commit-msg calls `gitleaks stdin`, which came in the same
+# release.
 if ! command -v gitleaks &> /dev/null; then
     gitleaks_problem="not found"
 elif ! gitleaks git --help &> /dev/null; then
@@ -29,14 +31,18 @@ fi
 
 if [ -n "$gitleaks_problem" ]; then
     echo "  WARNING: gitleaks $gitleaks_problem"
-    echo "  Half the pre-commit gate is inactive: the private-data scan matches"
+    echo "  Half the commit gate is inactive: the private-data scan matches"
     echo "  patterns somebody wrote down, and gitleaks is what catches a"
     echo "  credential by shape and entropy. Nothing else covers that."
     echo "  Install: brew install gitleaks (macOS), or the release tarball from"
     echo "  https://github.com/gitleaks/gitleaks/releases (Linux)"
 fi
 
-if [ ! -f ".private-data-local" ]; then
+# A linked worktree uses the primary checkout's list, so ask the scanner. It
+# also refuses here, with the reason, where it could not run at a commit.
+if ! local_list="$(scripts/check-private-data.sh --local-list)"; then
+    echo "  WARNING: the private-data scan cannot run, so every commit is refused"
+elif [ "$local_list" = "none" ]; then
     echo "  No .private-data-local yet — copy .private-data-local.example and add"
     echo "  your own names, hostnames and account numbers (the file is gitignored)"
 fi
