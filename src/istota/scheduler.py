@@ -12102,13 +12102,32 @@ def build_interval_gates(
         from istota.webui.auth import prune_step_ups
         from istota.webui import secret_links
         from istota.webui.mobile_auth import prune_requests
-        with db.get_db(config.db_path) as conn:
-            store.prune_history(conn, older_than_days=config.security.credential_history_days)
-            audit.prune(conn, older_than_days=config.security.credential_audit_days)
-            config_requests.prune(conn)
-        prune_step_ups(config.db_path)
-        prune_requests(config.db_path)
-        secret_links.prune(config.db_path)
+
+        def history() -> None:
+            with db.get_db(config.db_path) as conn:
+                store.prune_history(conn, older_than_days=config.security.credential_history_days)
+
+        def audit_log() -> None:
+            with db.get_db(config.db_path) as conn:
+                audit.prune(conn, older_than_days=config.security.credential_audit_days)
+
+        def change_requests() -> None:
+            with db.get_db(config.db_path) as conn:
+                config_requests.prune(conn)
+
+        # Each on its own, so one that fails does not leave the rest undone (#1351).
+        for name, clean_up in (
+            ("credential history", history),
+            ("credential audit log", audit_log),
+            ("configuration requests", change_requests),
+            ("step-up codes", lambda: prune_step_ups(config.db_path)),
+            ("mobile sign-in requests", lambda: prune_requests(config.db_path)),
+            ("secret links", lambda: secret_links.prune(config.db_path)),
+        ):
+            try:
+                clean_up()
+            except Exception as e:  # noqa: BLE001
+                logger.error("Credential maintenance: %s not pruned: %s", name, e)
 
     def _operator_persona(now: float) -> None:
         from istota.prompts.persona import sync_operator_persona

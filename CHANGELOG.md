@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A dry run changes nothing.** `istota run --dry-run` and `istota-scheduler --dry-run` ran command and skill jobs, posted each task's whole prompt to the room, and marked the task as answered. They now print what each pending task would run and leave it pending. `istota run --briefings` no longer fails with an error.
 - **A credential backup interval of 0 turns the backups off.** It did the opposite, and wrote the day's backup again as soon as the last one had finished. The interval of the database check had the same fault.
+- **A credential retention of 0 no longer stops the daily clean-up.** With `credential_history_days` or `credential_audit_days` at 0, old sign-in codes, secret links and configuration requests were never removed either. A value under 1 is now refused with a warning and the default is used.
 
 ## [0.58.0] - 2026-12-22
 
