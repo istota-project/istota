@@ -4357,6 +4357,34 @@ class TestTheAptMirror:
         assert "WARNING: APT_MIRROR" in result.stdout + result.stderr
 
 
+class TestThePrivateCertificateAuthority:
+    """#1380: host.env's trust store reaches compose for the web service."""
+
+    SEEN = ('docker() { echo "file=${ISTOTA_SSL_CERT_FILE-unset} dir=${ISTOTA_SSL_CERT_DIR-unset} '
+            'own=${SSL_CERT_FILE-unset}"; }; compose up')
+
+    def _seen(self, fx, host_env: str) -> str:
+        (fx.stack / "host.env").write_text("INGRESS=local\n" + host_env)
+        result = _source(fx, self.SEEN)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    def test_both_are_passed(self, fx):
+        """Under other names: a container's path must not become docker's own
+        trust store on the host."""
+        seen = self._seen(
+            fx, "SSL_CERT_FILE=/data/config/ca.pem\nSSL_CERT_DIR=/data/config/certs\n")
+        assert seen == "file=/data/config/ca.pem dir=/data/config/certs own=unset"
+
+    def test_quotes_are_dropped_as_compose_drops_them_for_the_daemon(self, fx):
+        assert self._seen(fx, 'SSL_CERT_FILE="/data/config/ca.pem"\n') == (
+            "file=/data/config/ca.pem dir= own=unset")
+
+    def test_host_env_is_the_only_source(self, fx):
+        """Empty rather than unset, or `.env` would supply one the daemon lacks."""
+        assert self._seen(fx, "") == "file= dir= own=unset"
+
+
 class TestTheChromeVersion:
     """The browser's Chrome layers are keyed on Google's stable version (#930):
     BuildKit caches the RUN that fetches google-chrome-stable_current by its
