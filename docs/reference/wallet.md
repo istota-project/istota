@@ -106,7 +106,7 @@ A card is filled only into a field whose page or frame is on one of the approved
 | `purchase_not_authorized` | A fill without an open approval, or with a card that was paused, removed or has expired since |
 | `purchase_expired`, `purchase_fill_limit` | A fill too late, or once too often |
 | `purchase_not_found` | A purchase of another task or user |
-| `purchase_not_releasable` | Release on the page, for a purchase that does not count toward the budget or has no final state yet |
+| `purchase_not_releasable` | Release on the page, for a purchase that does not count toward the budget, or that is not `failed`, `cancelled` or `unreported` |
 | `wallet_unavailable` | Asked by a guest, by mail from somebody else, or by a task nobody asked for in a shared room. Or the install has several users and no working sandbox. Or the card's secrets cannot be read |
 
 ## States of a purchase
