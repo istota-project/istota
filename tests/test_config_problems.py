@@ -115,6 +115,7 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "email.draft_reply_decision_retention_days": -1,
     "email.thread_grant_idle_days": "soon",
     "i18n.languages": "pl",
+    "money.fx_sources": ["FED"],
     "i18n.batch_size": 0,
     "i18n.timeout_seconds": 1,
     "i18n.max_strings_per_hour": -1,
