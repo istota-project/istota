@@ -61,11 +61,13 @@ const sidebars: SidebarsConfig = {
             'how-to/operate/back-up-the-stack',
             'how-to/operate/recover-a-lost-installation',
             'how-to/operate/set-up-ingress-and-tls',
+            'how-to/operate/set-up-sign-in',
             'how-to/operate/move-sign-in-to-email',
             'how-to/operate/run-the-browser-container',
             'how-to/operate/run-devboxes',
             'how-to/operate/run-the-native-brain',
             'how-to/operate/track-token-usage-and-cost',
+            'how-to/operate/review-translations',
             'how-to/operate/upgrade-from-an-old-release',
             'how-to/operate/manage-a-vm-with-ansible',
             'how-to/operate/manage-the-mac-vm',
@@ -86,6 +88,8 @@ const sidebars: SidebarsConfig = {
             'how-to/connect/add-a-credential',
             'how-to/connect/enter-a-secret-from-a-link',
             'how-to/connect/import-and-export-credentials',
+            'how-to/connect/connect-the-iphone-app',
+            'how-to/connect/get-notifications-on-your-phone',
             'how-to/connect/run-the-talk-signaling-server',
           ],
         },
@@ -99,7 +103,9 @@ const sidebars: SidebarsConfig = {
             slug: '/how-to/chat',
           },
           items: [
+            'how-to/chat/use-web-chat',
             'how-to/chat/steer-stop-or-retry-a-task',
+            'how-to/chat/search',
             'how-to/chat/choose-a-model-for-a-room',
             'how-to/chat/export-a-conversation',
             'how-to/chat/share-a-room',
@@ -108,7 +114,20 @@ const sidebars: SidebarsConfig = {
             'how-to/chat/switch-istota-off-in-a-room',
             'how-to/chat/set-up-a-group',
             'how-to/chat/ask-someone-a-question',
+            'how-to/chat/start-an-incognito-room',
+            'how-to/chat/change-your-language',
           ],
+        },
+        {
+          type: 'category',
+          label: 'Records',
+          link: {
+            type: 'generated-index',
+            title: 'Work with your records',
+            description: 'Look at, add and change what Istota keeps for you.',
+            slug: '/how-to/records',
+          },
+          items: ['how-to/records/work-with-files'],
         },
         {
           type: 'category',
@@ -158,12 +177,7 @@ const sidebars: SidebarsConfig = {
         'features/contacts',
         'features/wordpress',
         'features/servarr',
-        'features/web-interface',
-        'features/files',
         'features/sharing',
-        'features/search',
-        'features/notifications',
-        'features/languages',
       ],
     },
     {
@@ -179,8 +193,8 @@ const sidebars: SidebarsConfig = {
     {
       // The conversation surfaces — the ones a person sends to and gets a
       // reply from, each sitting behind the same Transport seam. Deliberately
-      // not everything that can reach a user: `features/notifications` is the
-      // web UI's inbox, and not a surface you hold a conversation on.
+      // not everything that can reach a user: the web UI's inbox is not a
+      // surface you hold a conversation on. Web chat has its own pages.
       type: 'category',
       label: 'Messaging',
       link: {
@@ -191,7 +205,6 @@ const sidebars: SidebarsConfig = {
         slug: '/messaging',
       },
       items: [
-        'features/web-chat',
         'features/talk',
         'features/email',
         'features/whatsapp',
@@ -212,6 +225,7 @@ const sidebars: SidebarsConfig = {
         'development/writing-documentation',
         'development/internals/security',
         'development/internals/rooms',
+        'development/internals/web',
       ],
     },
     {
@@ -258,6 +272,11 @@ const sidebars: SidebarsConfig = {
         'reference/backups',
         'reference/user-removal',
         'reference/delivery-routing',
+        'reference/web-interface',
+        'reference/web-chat',
+        'reference/search',
+        'reference/notifications',
+        'reference/languages',
         'reference/shared-rooms',
         'reference/groups',
         'reference/relay',
@@ -304,6 +323,7 @@ const sidebars: SidebarsConfig = {
         'explanation/models-and-brains',
         'explanation/configuration',
         'explanation/persona-and-emissaries',
+        'explanation/notifications',
       ],
     },
   ],

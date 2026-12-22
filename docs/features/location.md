@@ -220,7 +220,7 @@ A public hostname with TLS is the simpler arrangement, since it also covers the 
 
 ## Web interface
 
-The [web interface](web-interface.md) provides location pages:
+The [web interface](../reference/web-interface.md) provides location pages:
 
 - **Today view**: current position, day summary, trips, elevation profile
 - **History**: date picker, activity filter, heatmap, elevation profile
