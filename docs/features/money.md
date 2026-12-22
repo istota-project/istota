@@ -23,7 +23,7 @@ The same operations are reachable operator-side as `istota money <op> -u USER`. 
 
 ### A ledger's settings page
 
-A ledger's page holds everything set for that ledger: what it takes from imports, the two settings for transfers and taxes, the account each category and import account books there, and its own rules. **Edit** in the ledger's menu and its name both open it. Edits are kept until you press **Save changes** at the top; a part that is refused stays unsaved, with the reason beside its field.
+A ledger's page holds everything set for that ledger: what it takes from imports, the two settings for transfers and taxes, the account each category and import account books there, and its own rules. **Edit** in the ledger's menu and its name both open it. Edits are kept until you press **Save changes** at the top; a part that is refused stays unsaved, and a notice names each one with the reason.
 
 ### Transfers on the Transactions page
 

@@ -2446,6 +2446,8 @@ export interface LedgerSettingsRow {
   tag: string;
   default_contra: string;
   hold_model_routing: boolean;
+  /** The stored cutover, kept while the ledger takes nothing. */
+  books_from?: string | null;
   /** The one ledger tax calculations read SE income from. */
   tax_ledger: boolean;
   /** Its transaction list includes entries with no income or expense posting. */

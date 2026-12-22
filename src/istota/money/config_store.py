@@ -7300,6 +7300,7 @@ def ledgers_view(db_path: Path | str, ledgers: list[dict]) -> list[dict]:
             "tag": row.get("tag", ""),
             "default_contra": row.get("default_contra", ""),
             "hold_model_routing": bool(row.get("hold_model_routing", True)),
+            "books_from": row.get("books_from") or None,
             "tax_ledger": bool(row.get("tax_ledger")) and archived_at is None,
             "show_transfers": bool(row.get("show_transfers")),
             "counts": counts.get(key, empty),
