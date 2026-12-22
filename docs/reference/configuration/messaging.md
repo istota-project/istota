@@ -33,7 +33,7 @@ The bot shows as present in every room it watches. It never joins a call. A seco
 
 ## `[email]`
 
-The bot's own mailbox. [Email](../../features/email.md) describes how mail is routed, held and answered.
+The bot's own mailbox. [Email](../messaging/email.md) describes how mail is routed, held and answered.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -51,13 +51,13 @@ The bot's own mailbox. [Email](../../features/email.md) describes how mail is ro
 | `smtp_security` | `""` | The same for SMTP: TLS on 465, STARTTLS on any other |
 | `poll_folder` | `"INBOX"` | Folder that is read |
 | `bot_email` | `""` | The bot's address |
-| `signup_task_window_minutes` | `30` | How long after its tag opens the first message to a [signup address](../../features/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
+| `signup_task_window_minutes` | `30` | How long after its tag opens the first message to a [signup address](../messaging/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
 | `signup_body_retention_days` | `14` | Days before the bodies of filed signup messages are cleared. The rows stay. `0` clears them at the next clean-up |
-| `outbound_approval_floor` | `"untrusted"` | The weakest [approval policy](../../features/email.md#the-outbound-approval-gate) any user may have, [below](#approval-policies). An invalid value fails the load |
+| `outbound_approval_floor` | `"untrusted"` | The weakest [approval policy](../messaging/email.md#which-outgoing-mail-waits) any user may have, [below](#approval-policies). An invalid value fails the load |
 | `outbound_approval_default` | `""` | The policy of a user who has not chosen one. Empty follows the floor. A value below the floor, or an unknown one, fails the load |
-| `thread_grant_idle_days` | `30` | Under `outside_threads`, how many days the permission to mail one address on one thread lasts with no mail from the bot to it there. Only the bot's sends restart the clock. `0` never lapses. A negative value fails the load. Raising it brings back older permissions that were not revoked ([threads you are part of](../../features/email.md#threads-you-are-part-of)) |
-| `answer_unknown_senders_default` | `false` | Whether the first mail a stranger sends to a user's plus-address runs without asking that user, for users who have not chosen. Mail that claims to be from the user, or comes from a flagged sender, is still held. Mail over the volume limit or from a quiet sender is filed without an answer. The reply still follows the user's approval policy. A user who answers strangers leaves `USER.md` out of those turns unless they choose otherwise ([answering people you don't know](../../features/email.md#answering-people-you-dont-know)) |
-| `draft_links` | `true` | After a task holds mail in a private Talk room or the user's WhatsApp chat, post a notice there with a one-use review link for each mail, and a new link with the 24-hour reminder. Needs `[web] enabled` and `[site] hostname`. Off: no notice and no link, so no answer by reply either ([answering a held draft](../../features/email.md#answering-a-held-draft)) |
+| `thread_grant_idle_days` | `30` | Under `outside_threads`, how many days the permission to mail one address on one thread lasts with no mail from the bot to it there. Only the bot's sends restart the clock. `0` never lapses. A negative value fails the load. Raising it brings back older permissions that were not revoked ([threads you are part of](../messaging/email.md#people-cleared-for-a-thread)) |
+| `answer_unknown_senders_default` | `false` | Whether the first mail a stranger sends to a user's plus-address runs without asking that user, for users who have not chosen. Mail from a flagged sender is still held, and so is mail that claims to be from the user, as far as `confirm_sender_match` holds it. Mail over the volume limit or from a quiet sender is filed without an answer. The reply still follows the user's approval policy. A user who answers strangers leaves `USER.md` out of those turns unless they choose otherwise ([answering people you don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md)) |
+| `draft_links` | `true` | After a task holds mail in a private Talk room or the user's WhatsApp chat, post a notice there with a one-use review link for each mail, and a new link with the 24-hour reminder. Needs `[web] enabled` and `[site] hostname`. Off: no notice and no link, so no answer by reply either ([answering a held draft](../messaging/email.md#held-drafts)) |
 | `draft_link_ttl_seconds` | `86400` | Seconds a review link works, and a notice can be answered by reply. Moved into 300 to 172800 with a warning |
 | `draft_reply_answers` | `true` | Read the user's first message after a notice for one held mail with a small model that sees only that message, and send or discard the mail when the answer is clear. Off: every reply is an ordinary task |
 | `draft_reply_model` | `"classifier"` | Alias or model for that call |
@@ -65,7 +65,7 @@ The bot's own mailbox. [Email](../../features/email.md) describes how mail is ro
 | `draft_reply_decision_retention_days` | `30` | Days the record of each such reply (`draft_answer_decisions`) is kept. `0` keeps it |
 | `confirm_sender_match` | `"off"` | What a mail from a user's own address proves, [below](#mail-from-a-users-own-address) |
 | `authserv_id` | `""` | The name your receiving mail server puts first in the `Authentication-Results` header it adds: the one word before the semicolon, without a version number. Headers under any other name are then discarded. Empty reads the topmost header only, which a sender can forge if the server stops adding its own |
-| `dmarc_canary` | `true` | Warn when mail accepted on a user's own address has no `dmarc=pass` from the receiving server. It never blocks mail ([the DMARC canary](../../features/email.md#the-dmarc-canary)) |
+| `dmarc_canary` | `true` | Warn when mail accepted on a user's own address has no `dmarc=pass` from the receiving server. It never blocks mail ([the DMARC canary](../messaging/email.md#what-doctor-checks)) |
 | `dmarc_canary_warn_on_missing` | `false`, or `true` when `authserv_id` is set | Warn as well when the server gives no DMARC verdict at all. It is the only sign of a mailbox that moved to a provider that does not check DMARC. A server that never gives one would cause a warning for every message |
 | `thread_disclosure_footer` | `false` | End each plain-text mail to a thread of several people with a line that names the bot, the host and the `!<name> off` switch |
 
@@ -88,7 +88,7 @@ From weakest to strictest. A user may be stricter than the floor and never weake
 | `verify` | Proof only when the receiving server's own header says so. Needs `authserv_id`, and the config does not load without it |
 | `gate` | Never proof. Every mail a user sends to the bot is held |
 
-`false` and `true` are read as `off` and `gate`. See [`confirm_sender_match`](../../features/email.md#confirm_sender_match).
+`false` and `true` are read as `off` and `gate`. See [`confirm_sender_match`](../../how-to/connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours).
 
 ## `[mail_accounts]`
 
@@ -102,7 +102,7 @@ Mail accounts that users connect themselves in Settings > Connections, or an ope
 
 ## `[sms]`
 
-See [SMS](../../features/sms.md) for the providers, whose number means what, and opt-outs.
+See [SMS](../messaging/sms.md) for the providers, whose number means what, and opt-outs.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -137,7 +137,7 @@ A provider table must be complete, or have nothing in it. A missing credential d
 
 ## `[whatsapp]`
 
-One number, reached through one adapter. See [WhatsApp](../../features/whatsapp.md) for setting up either, and for what the cost controls can see.
+One number, reached through one adapter. See [WhatsApp](../messaging/whatsapp.md) for what each does, and for what the cost controls can see.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -289,5 +289,5 @@ It carries heartbeat alerts and the output of scheduled jobs with `output_target
 ## Used by
 
 - [How to run the Talk signaling server](../../how-to/connect/run-the-talk-signaling-server.md)
-- [Email](../../features/email.md), [SMS](../../features/sms.md), [WhatsApp](../../features/whatsapp.md) and [Talk](../../features/talk.md)
+- [Email](../messaging/email.md), [SMS](../messaging/sms.md), [WhatsApp](../messaging/whatsapp.md) and [Talk](../messaging/talk.md)
 - [Shared rooms](../shared-rooms.md)

@@ -70,6 +70,7 @@
     queueFull = false,
     placeholder = 'Message Istota…',
     draftKey = null,
+    incognitoRoomId = null,
     sendSettled = { n: 0, key: null },
     replyTo = null,
     onReplyChange,
@@ -129,6 +130,9 @@
      * typed lives and dies with the component.
      */
     draftKey?: string | null;
+    /** The open room's id when it is incognito, so a file attached here is
+     *  uploaded into the room's own folder. */
+    incognitoRoomId?: number | null;
     /**
      * The last send the backend acked: a counter that only ever increases,
      * and the draft key it belongs to.
@@ -772,6 +776,7 @@
     // leave the composer permanently reporting an upload in progress.
     const sameRoom = uploads.peek();
     const stale = () => !sameRoom();
+    const target = incognitoRoomId;
     uploadError = '';
     const items = Array.from(files).map((f) => (f instanceof File ? pickedFromFile(f) : f));
     for (const file of items) {
@@ -788,7 +793,7 @@
           await stage(file, stale);
           continue;
         }
-        const att = await uploadChatAttachment(file);
+        const att = await uploadChatAttachment(file, target);
         // The file did reach the server and is now orphaned there — the same
         // outcome as closing the tab mid-upload, which the inbox already
         // tolerates. Better than a chip in a room the file was not picked in.

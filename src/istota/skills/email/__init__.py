@@ -185,6 +185,9 @@ class Email:
     calendar_parts: tuple[bytes, ...] = ()
     # Gmail's own thread id; None for IMAP, which has none.
     thread_id: str | None = None
+    # Whether Gmail's own DMARC check passed for the From domain, where `email
+    # watch` asked it (`_gmail_sender_verified`); None everywhere else.
+    sender_verified: bool | None = None
 
     @property
     def authentication_results_headers(self) -> tuple[str, ...]:
@@ -2821,6 +2824,63 @@ def _gmail_email(message: dict) -> Email:
     )
 
 
+# The host Gmail names itself as, in the `Received` it writes when it accepts a
+# message and in its `Authentication-Results`, Workspace mailboxes included.
+_GMAIL_MX = "mx.google.com"
+
+
+def _gmail_stamped(message: dict) -> bool:
+    """Whether the topmost ``Authentication-Results`` is one Gmail wrote on receipt.
+
+    Its id alone does not say so: the sender can write that, and mail Gmail did
+    not take in over SMTP (fetched from another mailbox, imported) has no stamp of
+    Gmail's above it. On receipt Gmail puts its stamp straight under its own
+    ``Received: from ... by mx.google.com``, with only its internal ``by ...``
+    hops higher up. A copy of that whole block in mail that came another way sits
+    below the ``Received: from`` of the server that took it in.
+    """
+    from istota.transport.email.inbound import _split_methodspecs
+
+    received: list[list[str]] = []
+    for header in (message.get("payload") or {}).get("headers") or []:
+        if not isinstance(header, dict) or not isinstance(header.get("value"), str):
+            continue
+        name = str(header.get("name") or "").lower()
+        if name == "authentication-results":
+            break
+        if name == "received":
+            # Comments out: a server repeats what the sender called itself there.
+            received.append(_split_methodspecs(header["value"])[0][0].lower().split())
+    else:
+        return False
+    if not received:
+        return False
+    *internal, accepted = received
+    return (
+        len(accepted) > 3 and accepted[0] == "from"
+        and accepted[2:4] == ["by", _GMAIL_MX] and accepted.count("by") == 1
+        and all(hop[:1] == ["by"] for hop in internal)
+    )
+
+
+def _gmail_sender_verified(message: dict) -> bool:
+    """Whether Gmail itself recorded a DMARC pass for the domain in ``From``.
+
+    The bot mailbox's strict rule (`inbound.strict_sender_refusal`) on the one
+    address the message is from. It proves the domain, not the person, and a
+    domain with no DMARC policy never passes.
+    """
+    from istota.transport.email.inbound import strict_sender_refusal
+
+    headers = _gmail_headers(message)
+    senders = getaddresses(headers.get("from", []))
+    if len(senders) != 1 or not _gmail_stamped(message):
+        return False
+    return strict_sender_refusal(
+        tuple(headers.get("authentication-results", [])), _GMAIL_MX, senders[0][1],
+    ) is None
+
+
 def _gmail_envelope(message: dict) -> EmailEnvelope:
     email = _gmail_email(message)
     labels = message.get("labelIds") or []
@@ -3201,7 +3261,8 @@ def cmd_thread(args):
     if _is_gmail_account(account):
         posture, trigger = _posture_trigger()
         if posture:
-            return _thread_envelope(account, folder, _posture_thread(account, trigger))
+            members, left_out = _posture_thread(account, trigger)
+            return _thread_envelope(account, folder, members, left_out)
         members, err = _gmail_thread(account, args.id)
         if err is not None:
             return err
@@ -3226,7 +3287,7 @@ def cmd_thread(args):
     return _thread_envelope(account, folder, members)
 
 
-def _posture_thread(account: Account, trigger: dict) -> list[Email]:
+def _posture_thread(account: Account, trigger: dict) -> tuple[list[Email], dict]:
     """The trigger's Gmail thread as a job answering it may see (#1325 decision 7).
 
     Gmail threads a stranger's mail into an existing thread when it carries one of
@@ -3238,6 +3299,13 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
     it alone showed a spoofed participant's earlier mail; before the job has
     replied the turn sees only the trigger. Gmail's ``internalDate`` is its own
     receive time, where the ``Date`` header is the sender's.
+
+    Those later messages also need `_gmail_sender_verified`, and so does the
+    trigger they are matched to (#1378): otherwise anyone could speak there as the
+    sender, or be answered with the sender's mail in view. The job's own replies are
+    kept either way, so it is not without its context where the domain has no DMARC
+    policy. The second value is fields for the envelope: whether the trigger was
+    verified, and how many messages were left out for this.
     """
     from ...mail import gmail_api
 
@@ -3251,9 +3319,11 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
     thread = gmail_api.get_thread(account.gmail_token, thread_id, format="full")
     messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
     sender = None
+    trigger_verified = False
     for message in messages:
         if message.get("id") == message_id:
             sender = _gmail_email(message).sender.lower()
+            trigger_verified = _gmail_sender_verified(message)
     if sender is None or sender == "unknown":
         sender = None
     job_sends = _posture_job_sends(thread_id)
@@ -3262,6 +3332,7 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
     ]
     known_send_times = [t for t in send_times if t is not None]
     first_send = min(known_send_times) if known_send_times else None
+    unverified = 0
     kept = []
     for message in messages:
         email = _gmail_email(message)
@@ -3273,9 +3344,34 @@ def _posture_thread(account: Account, trigger: dict) -> list[Email]:
             and not labels & {"SENT", "DRAFT"}
             and received is not None and received > first_send
         )
-        if email.id == message_id or email.id in job_sends or later_from_the_sender:
+        if email.id == message_id or email.id in job_sends:
             kept.append(email)
-    return kept
+        elif later_from_the_sender:
+            if trigger_verified and _gmail_sender_verified(message):
+                kept.append(email)
+            else:
+                unverified += 1
+    return kept, _unverified_left_out(unverified, trigger_verified)
+
+
+def _unverified_left_out(count: int, trigger_verified: bool) -> dict:
+    """Whether Gmail verified the trigger's sender, and what was left out for want of it."""
+    verified = {"sender_verified": trigger_verified}
+    if not count:
+        return verified
+    if trigger_verified:
+        why = (
+            "later messages under the sender's address were left out: Gmail's own "
+            "check (DMARC) did not confirm that they came from that address's domain. "
+            "They may be forged, or the domain may publish no DMARC policy"
+        )
+    else:
+        why = (
+            "later messages under the sender's address were left out: Gmail's own "
+            "check (DMARC) did not confirm that the message you are answering came "
+            "from that address's domain, so whoever wrote it may be somebody else"
+        )
+    return {**verified, "left_out": count, "incomplete": why}
 
 
 def _gmail_received_at(message: dict) -> int | None:
@@ -3307,11 +3403,14 @@ def _posture_job_sends(thread_id: str) -> set[str]:
         return set()
 
 
-def _thread_envelope(account: Account, folder: str, members: list[Email]) -> dict:
+def _thread_envelope(
+    account: Account, folder: str, members: list[Email], left_out: dict | None = None,
+) -> dict:
     return {
         "status": "ok",
         "account": account.slug,
         "folder": folder,
+        **(left_out or {}),
         "count": len(members),
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,
@@ -4481,7 +4580,9 @@ def _watch_gmail(account: Account, folder: str, cursor, filters, is_own):
                 if e.status == 404:
                     return None
                 raise
-            return _gmail_email(message)
+            email = _gmail_email(message)
+            email.sender_verified = _gmail_sender_verified(message)
+            return email
 
         return watch.gmail_next(
             account.gmail_token, cursor, client=client, label_id=label_id,
@@ -4588,9 +4689,11 @@ def _watch_message(email: Email, max_body_chars: int) -> dict:
     body = email.body_text
     if not body and email.body_html:
         body = plain_part(email.body_html, content_type="html")
+    verified = {} if email.sender_verified is None else {"sender_verified": email.sender_verified}
     return {
         "id": str(email.id),
         "from": email.sender,
+        **verified,
         "to": list(email.to),
         "cc": list(email.cc),
         "subject": email.subject,

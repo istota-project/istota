@@ -31,7 +31,7 @@ each message". Those are different decisions, and every row predating this
 feature was made under the narrower one. Separate inbound and outbound lists
 were considered and rejected: the overlap is right in practice, and the cost of
 the collapse is paid by saying so — in ``!trust``, in the inbound gate prompt,
-and in ``docs/features/email.md`` — rather than by carrying two lists that would
+and in ``docs/explanation/email-trust.md`` — rather than by carrying two lists that would
 drift. This is the difference from the Layer A inversion above: here a human
 deliberately authorized the address, just by answering a differently-worded
 question. There, nobody authorized anything at all.

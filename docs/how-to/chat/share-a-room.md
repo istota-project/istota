@@ -34,9 +34,9 @@ The first time a guest is there, the bot introduces itself and says how to switc
 
 ## Use it in a WhatsApp group
 
-This needs an install that runs WhatsApp [on the Baileys adapter](../../features/whatsapp.md#groups).
+This needs an install that is connected to WhatsApp [by pairing](../connect/connect-whatsapp-by-pairing.md). Some things in such a group are [particular to WhatsApp](../../reference/messaging/whatsapp.md#groups).
 
-1. Link your number to your account, if it is not linked yet.
+1. [Link your number](use-istota-by-text-or-whatsapp.md#link-your-number) to your account, if it is not linked yet.
 2. Add the bot's number to the group from your phone. You become the host of the room, unless somebody else with an account added it.
 3. Mention the bot, or start a message with its name.
 
@@ -48,7 +48,7 @@ The people in the room are the people in the group. Nobody can be added from web
 
 ## Use it on an email thread
 
-Put the bot's address in To. The thread becomes a room for you alone, and everybody else on it is a correspondent. **The bot's answer goes to everyone on the message, and a question of yours is answered with your own data.** Some replies wait for your approval first, and some do not. See [Email thread rooms](../../features/email.md#email-thread-rooms).
+Put the bot's address in To. The thread becomes a room for you alone, and everybody else on it is a correspondent. **The bot's answer goes to everyone on the message, and a question of yours is answered with your own data.** Some replies wait for your approval first, and some do not. See [Email thread rooms](../../reference/messaging/email.md#email-threads).
 
 ## Leave a room, or remove somebody
 

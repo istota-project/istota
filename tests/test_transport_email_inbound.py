@@ -1785,6 +1785,30 @@ class TestDmarcResultParsing:
         )
         assert _dmarc_result(header) == "fail"
 
+    # What Gmail writes for mail that came with an ARC chain, as mail from
+    # Microsoft 365 and most forwarders does: the chain's own results in a comment.
+    ARC = ("arc=pass (i=1 spf=pass spfdomain=t.com dkim=pass dkdomain=t.com dmarc=pass "
+           "fromdomain=t.com)")
+
+    @pytest.mark.parametrize("verdict", ["pass", "fail"])
+    def test_an_arc_chains_own_dmarc_is_not_a_swallowed_verdict(self, verdict):
+        header = f"mx.google.com; {self.ARC}; dmarc={verdict} (p=NONE) header.from=t.com"
+        assert _dmarc_result(header) == verdict
+
+    def test_an_arc_chains_own_dmarc_is_no_verdict(self):
+        assert _dmarc_result(f"mx.google.com; {self.ARC}; spf=pass") is None
+
+    @pytest.mark.parametrize("header", [
+        "mx.test; arc=pass (i=1 x; dmarc=fail header.from=v.com; y); dmarc=pass",
+        "mx.test; arc=pass (i=1 (x) dmarc=fail); dmarc=pass",
+        "mx.test; spf=fail (arc=pass (dmarc=fail)); dmarc=pass",
+        "mx.test; spf=fail smtp.mailfrom=arc=pass (dmarc=fail); dmarc=pass",
+    ])
+    def test_a_comment_that_could_hide_a_verdict_still_reads_as_malformed(self, header):
+        """Only a comment with no `;`, quote or nesting is set aside: a swallowed
+        verdict brings the `;` before it along."""
+        assert _dmarc_result(header) == "malformed"
+
     def test_an_unbalanced_quote_cannot_swallow_the_verdict(self):
         """Dropping quoted text means an *unterminated* quote drops the rest of the
         header, which can include the real verdict. Reporting "no verdict" there
