@@ -40,7 +40,7 @@ The credential's name is `wordpress_` followed by the site's name, which is what
 
 The site field also binds the credential to its host. The skill sends the password only to a host the credential is bound to, so a site name or `--blog` the model chooses cannot send it anywhere else. On a subdomain multisite network, list each subsite host under "Also used on" (the `istota_hosts` custom field in KeePass).
 
-The site's credential counts once against the task's fetch budget (`[security] vault_fetch_limit_per_task`, default 10), however many calls read it. The credential rules apply: it is withheld on a guest's turn and on a task nobody asked in a shared room, and with the credential broker on, a scheduled job needs its grant's scheduled use switched on. The skill sends data off the deployment, so a scheduled job with limited network access also needs a `skill:wordpress` approval on its Network access card (see [egress](../architecture/egress.md)).
+The site's credential counts once against the task's fetch budget (`[security] vault_fetch_limit_per_task`, default 10), however many calls read it. The credential rules apply: it is withheld on a guest's turn and on a task nobody asked in a shared room, and with the credential broker on, a scheduled job needs its grant's scheduled use switched on. The skill sends data off the deployment, so a scheduled job with limited network access also needs a `skill:wordpress` approval on its Network access card (see [egress](../reference/sandbox.md#what-each-task-may-reach)).
 
 `istota-skill wordpress sites` lists the `wordpress_*` credentials by site name, without reading a password or making a request.
 

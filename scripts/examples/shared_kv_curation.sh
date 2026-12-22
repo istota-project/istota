@@ -4,7 +4,7 @@
 #
 # The briefings module ships batteries-included shared blocks (world-headlines,
 # markets-summary) that it generates once globally — see
-# docs/features/briefings.md "Module-owned shared blocks". This script is the
+# docs/how-to/operate/publish-shared-briefing-content.md "Publish from a job". This script is the
 # ESCAPE HATCH for content the module doesn't ship a generator for: an admin
 # fetches/builds content on a schedule and publishes it into the shared-block
 # namespace, where any user's briefing reads it via a `shared_block` source — so

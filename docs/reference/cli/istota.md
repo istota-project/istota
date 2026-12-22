@@ -143,7 +143,7 @@ This is the one place where another user's approvals can be changed. A user has 
 
 An approval of `open`, `public` or `mail` ends when the job's text changes. `revoke` takes an entry as `list --json` prints it, with its digest. The job does not ask again for what you revoked. An unknown subject and a refused entry exit 1.
 
-See [Network access of a job](../files/cron-md.md#network-access) and [Where a task may send bytes](../../architecture/egress.md).
+See [Network access of a job](../files/cron-md.md#network-access) and [What each task may reach](../sandbox.md#what-each-task-may-reach).
 
 ## Usage and cost
 
@@ -343,7 +343,7 @@ Prefer `--value-stdin`. Other processes on the machine can read a value on the c
 
 ## Briefings
 
-`istota briefings` holds everything about [briefings](../../features/briefings.md). The schedule and the destination are apart from the content, which is a list of blocks with sources.
+`istota briefings` holds everything about [briefings](../briefings.md). The schedule and the destination are apart from the content, which is a list of blocks with sources.
 
 ```bash
 istota briefings list -u USER                # every briefing the user has, with its blocks and last edition
@@ -523,7 +523,7 @@ The answers are JSON. A key that is not there gives `{"status": "not_found"}` an
 
 `--shared` is the store that all users read and only admins write. `--max-value-chars` cuts long values and `--keys-only` leaves them out. Use `--value-file` for a value over 128 KiB, which the system refuses on a command line. On the stack, the file must be one the container can see.
 
-A namespace that starts with `_` belongs to Istota. Change one only where a page tells you to. See [shared curated content](../../features/briefings.md#shared-curated-content).
+A namespace that starts with `_` belongs to Istota. Change one only where a page tells you to. See [How to publish shared briefing content](../../how-to/operate/publish-shared-briefing-content.md).
 
 ## Web chat maintenance
 

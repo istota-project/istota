@@ -220,7 +220,7 @@ A job with `reach = "limited"` is limited under every setting, unless wider acce
 | `"192.168.1.10:8080"` | One service in the operator's network, for shell commands. Only where the operator allows it with an `egress` grant in [`[private_hosts]`](../configuration/core.md#private_hosts) or in `extra_hosts`, or for a credential that an admin added. Over plain HTTP it needs a credential bound to it with HTTP allowed |
 | `"skill:browse"` | A skill that reaches out itself. The others, such as `feeds` or `calendar`, need no approval, and to name one is an error |
 
-A limited job cannot add a feed or a bookmark, change what a briefing or a shared block reads, or send to another ntfy topic. [Where a task may send bytes](../../architecture/egress.md) has the whole rule, and the [proxy's refusals](../sandbox.md#what-the-proxy-checks) are with the sandbox.
+A limited job cannot add a feed or a bookmark, change what a briefing or a shared block reads, or send to another ntfy topic. [What each task may reach](../sandbox.md#what-each-task-may-reach) has the whole list, and the [proxy's refusals](../sandbox.md#what-the-proxy-checks) are with the sandbox.
 
 ### What ends an approval
 
@@ -247,7 +247,7 @@ Under "except on threads I'm part of", the job's first reply on a thread still w
 
 ## Publishing a result
 
-With `publish_shared_kv`, a run that worked puts its result where the [shared block](../../features/briefings.md) of any user's briefing can read it. A name alone goes to the namespace `briefing_shared_blocks`. An empty result is skipped, and the last one stays. When the result cannot be published, the run counts as failed.
+With `publish_shared_kv`, a run that worked puts its result where the [shared block](../briefings.md) of any user's briefing can read it. A name alone goes to the namespace `briefing_shared_blocks`. An empty result is skipped, and the last one stays. When the result cannot be published, the run counts as failed.
 
 ## Brain, provider and model
 

@@ -4,7 +4,7 @@ sidebar_label: Unattended work
 
 # About unattended work
 
-Istota can work while you sleep. A job writes the Monday summary, another watches a page, a third runs a script. This page explains how that differs from a conversation, and why a job is allowed less and stopped sooner than the same request would be in a chat.
+Istota can work while you sleep. A job writes the Monday summary, another watches a page, a third runs a script. A goal can take it days, and it comes back to it on its own. This page explains how that differs from a conversation, and why such work is allowed less and stopped sooner than the same request would be in a chat.
 
 ## A job is a request asked in advance
 
@@ -46,6 +46,24 @@ A job belongs either to you or to a place. "Every morning at seven" goes with yo
 
 If Istota was off for a while, it does not make up for everything. Ten reports for ten hours would arrive together, and nine of them would be old. A run that is only a little late still happens, and older ones are left out. A reminder is the exception. It has one chance, and late is better than never.
 
+## A goal instead of a time
+
+Some things have no time and do not fit in one answer: three quotes from firms that write back when they like, a plan that has to wait for a measurement of yours. A job is a bad tool for this, since each run starts from nothing. An assignment is made for it. The bot works a little, writes down how far it has come, says when it wants to look again, and lets go. Between two of these wakes nothing runs and nothing is paid.
+
+What goes from one wake to the next is a file of notes and not a memory of the conversation. This is why the bot can go on after a week as after an hour. It is also why the notes are its own and not a letter to it. Any task of yours can write into your files, one that reads a stranger's mail too, so a line that appears there is not taken for your word. A note that you leave on the assignment's page is.
+
+## Who says that it is done
+
+A bot that judges its own work tends to be pleased with it. Three things are therefore kept out of its hands.
+
+What is spent is counted from Istota's records, and when it is used up no new wake starts. Whether something moved is read from files, answers and results, since "good progress today" can be written without any. And before it may finish, Istota looks at the files itself.
+
+These checks are simple. They see that a table has three rows with a price, and not that the prices are real. So the last item is best one that only you can confirm.
+
+What you allow it in words is another matter. "May write to the installers on my list" tells the bot what you want, and it will mostly keep to it. It is not a wall. The walls are the same as for a job without wider access: the hosts you name, and mail that waits for you. They hold also when a page on the way has talked it into something else.
+
+An assignment that gets nowhere stops as a job does, only for more reasons: no progress, failures, the same step again and again, no money, no time left. It could go on trying, and that is the most expensive way to fail.
+
 ## Checks are not jobs
 
 Beside jobs there are health checks. A check compares something with a value and reports only when it does not match. It uses no model, so it can run every minute. A job understands what it sees and costs a model run each time. Between the two, a job can have a small check of its own that runs first, and wake the bot only when there is something to do.
@@ -53,5 +71,5 @@ Beside jobs there are health checks. A check compares something with a value and
 ## Read next
 
 - [How to schedule a job](../how-to/automate/schedule-a-job.md)
-- [How to give a job network access](../how-to/automate/give-a-job-network-access.md)
-- [About security](security.md)
+- [How to give Istota an assignment](../how-to/automate/give-istota-an-assignment.md)
+- [About network access](network-access.md)

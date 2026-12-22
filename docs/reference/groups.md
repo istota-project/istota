@@ -14,7 +14,7 @@ A group is a named set of users of one install, with a notebook, a folder, store
 | Shared files | The rest of `Groups/<id>/`, on the Groups page and in Files. The bot knows where they are and reads them when asked |
 | Stored values | A key-value store, `group_kv`, for lists and counters that tasks keep |
 | Rooms | [The group's own](#group-rooms), and rooms that are linked to it |
-| Briefings | [Group briefings](../features/briefings.md#group-briefings) |
+| Briefings | [Group briefings](briefings.md#sources-for-a-group) |
 
 **The rule for all of it:** everything in a group may be said in front of every member, present and future, in any room where the group is used. No single line can be kept from a member.
 

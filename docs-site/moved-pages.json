@@ -282,7 +282,7 @@
       "user-workspace-files": "/reference/files/workspace#layout",
       "admin-vs-non-admin": "/reference/configuration#what-an-admin-can-do",
       "resources-folder-mounts": "/how-to/operate/manage-users#give-a-user-a-folder-outside-the-workspace",
-      "briefings": "/features/briefings",
+      "briefings": "/reference/briefings",
       "delivery-routing": "/reference/delivery-routing",
       "tasksmd-format": "/reference/files/tasks-md",
       "per-skill-overlays": "/reference/files/skill-overlays"
@@ -771,6 +771,62 @@
       "global-settings": "/reference/files/heartbeat-md#settings",
       "alerts": "/reference/files/heartbeat-md#alerts",
       "configuration": "/reference/files/heartbeat-md"
+    }
+  },
+  {
+    "from": "/features/briefings",
+    "to": "/how-to/automate/build-a-briefing",
+    "anchors": {
+      "content-model-blocks": "/reference/briefings#blocks",
+      "personal-configuration-sources": "/reference/briefings#sources",
+      "building-a-briefing": "/how-to/automate/build-a-briefing#fill-it-with-blocks",
+      "previewing-personal-delivery": "/how-to/automate/build-a-briefing#check-that-it-works",
+      "group-briefings": "/how-to/automate/share-a-briefing-with-a-group",
+      "administrator-pause-and-delete": "/reference/briefings#admin--briefings",
+      "changing-briefings-from-chat": "/reference/briefings#from-chat",
+      "memory-isolation": "/development/internals/briefings#one-gather-one-call",
+      "example-settings-plan": "/reference/settings-plan#usersid",
+      "shared-curated-content": "/how-to/operate/publish-shared-briefing-content",
+      "reading-briefings-web": "/reference/briefings#reading",
+      "personal-output-format": "/development/internals/briefings#one-gather-one-call",
+      "extending-blocks": "/development/internals/briefings#add-a-source-kind-or-a-preset",
+      "reading-a-todo-file": "/reference/briefings#a-task-file",
+      "scheduling": "/reference/briefings#schedules"
+    }
+  },
+  {
+    "from": "/features/assignments",
+    "to": "/how-to/automate/give-istota-an-assignment",
+    "anchors": {
+      "who-can-use-it": "/reference/assignments#who-can-use-them",
+      "starting-one": "/how-to/automate/give-istota-an-assignment#agree-on-a-charter",
+      "what-happens-while-it-runs": "/reference/assignments#when-it-wakes",
+      "progress-pauses-and-completion": "/reference/assignments#pauses",
+      "notices": "/reference/assignments#notices",
+      "the-assignments-page": "/how-to/automate/give-istota-an-assignment#follow-it",
+      "budget-and-cost": "/reference/assignments#the-budget",
+      "commands": "/reference/assignments#commands-and-refusals",
+      "configuration": "/reference/configuration/scheduler#assignments",
+      "limits": "/reference/assignments#what-a-wake-can-reach",
+      "upgrading": "/architecture/database#assignments"
+    }
+  },
+  {
+    "from": "/architecture/egress",
+    "to": "/explanation/network-access",
+    "anchors": {
+      "what-it-does-and-does-not-close": "/explanation/network-access#who-gets-what",
+      "the-decision": "/reference/sandbox#what-each-task-may-reach",
+      "grants-and-subjects": "/development/internals/egress#grants-and-subjects",
+      "asking-ahead": "/development/internals/egress#asking-ahead",
+      "the-deployment-default": "/reference/files/cron-md#network-access",
+      "what-enforces-it": "/reference/sandbox#what-each-task-may-reach",
+      "refusals-and-the-bell": "/explanation/network-access#what-a-refusal-looks-like",
+      "public-jobs": "/development/internals/egress#public-jobs",
+      "jobs-that-answer-connected-account-mail": "/development/internals/egress#jobs-that-answer-connected-account-mail",
+      "deliberate-open-paths": "/explanation/network-access#what-this-does-not-protect-against",
+      "residuals": "/development/internals/egress#residuals",
+      "what-verifies-this": "/development/internals/egress#verify-a-change"
     }
   },
   {
