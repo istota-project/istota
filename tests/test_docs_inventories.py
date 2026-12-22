@@ -2506,9 +2506,8 @@ class TestTheBundledSkillGuide:
             "".join(ln.removeprefix(indent) for ln in block.splitlines(keepends=True))
             for indent, block in blocks if "env:" in block
         ]
-        assert len(samples) == 2
+        assert len(samples) == 3
+        assert self.variables(samples[1], tmp_path / "inline") == self.variables(samples[2], tmp_path / "listed")
         for n, sample in enumerate(samples):
             shown = re.findall(r'"var":"(\w+)"', sample)
             assert shown and self.variables(sample, tmp_path / str(n)) == shown
-        listed = samples[1].replace("env: [{", "env:\n  - {").replace("},{", "}\n  - {").replace("}]", "}")
-        assert self.variables(listed, tmp_path / "listed") == []

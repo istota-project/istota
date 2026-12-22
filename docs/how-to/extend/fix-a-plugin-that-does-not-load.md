@@ -35,6 +35,7 @@ Nothing was changed, and Istota runs with the plugins it had. The reason is abov
 | "declares no istota.skills entry point" | The wheel is no plugin. Libraries cannot be added this way |
 | "already has a distribution of this name", "already imports" | The image has a package with that name. The plugin needs another name |
 | "not a plugin's package or its metadata" | The wheel holds more than its one package. It has to be built without the rest |
+| "env in … skill.md" | The manifest's `env` cannot be read. The message says which entry is wrong. Correct it by [the rules](../../reference/plugin-packages.md#environment-variables) and build the wheel again |
 
 If the last line says that the plugins are installed but the stack did not restart, run `sudo istota-stack up`.
 
@@ -52,9 +53,9 @@ If the last line says that the plugins are installed but the stack did not resta
 | `namespace_package` | The folder has no `__init__.py` | Add one, empty or not |
 | `shadowed` | Another package of the same name is found first | Rename the package |
 | `no_skill_md` | The package has no `skill.md` | Put it beside `__init__.py`, and look into the wheel with `unzip -l`: the build may leave it out |
-| `unparseable_skill_md` | `skill.md` does not begin with fields between two `---` lines, or `env:` is no valid JSON | Correct it. `env:` has to be on one line |
+| `unparseable_skill_md` | `skill.md` does not begin with fields between two `---` lines, or a list in it is no valid JSON | Correct it |
 | `forbidden_manifest_field` | The manifest has a field that plugins may not use | Take it out. [The list](../../reference/plugin-packages.md#manifest) |
-| `forbidden_env_spec` | An entry of `env:` breaks a rule | [The rules](../../reference/plugin-packages.md#environment-variables) |
+| `forbidden_env_spec` | `env:` cannot be read, or an entry of it breaks a rule | [The rules](../../reference/plugin-packages.md#environment-variables) |
 
 Then build the wheel again, put it in place of the old one, and sync.
 
