@@ -8,7 +8,7 @@ How often the daemon looks for work, how much it runs at once, how long it keeps
 
 ## `[scheduler]`
 
-Seconds unless the name says otherwise. In [Intervals](#intervals), a `0` switches a check off only where the row says so. Elsewhere it does not mean off.
+Seconds unless the name says otherwise. A `0` switches something off, or keeps things for good, only where the row says so. In a row that says nothing about it, do not use `0`.
 
 ### Intervals
 
@@ -32,7 +32,7 @@ Seconds unless the name says otherwise. In [Intervals](#intervals), a `0` switch
 | `sandbox_cache_sweep_interval` | `21600` | Between clean-ups of the package caches. `0` turns them off. See `[security] sandbox_cache_sweep_enabled` |
 | `avatar_import_interval` | `21600` | Between imports of Nextcloud profile pictures. `0` turns them off. A new user's picture shows after the next one. See `[web] avatar_import_from_nextcloud` |
 | `skill_overlay_reindex_interval` | `21600` | Between updates of the memory search index for users' [skill overlays](../../configuration/per-user.md#per-skill-overlays), one of them right after a start. `0` turns them off. Needs `[memory_search] enabled` and `auto_index_memory_files`, and a workspace |
-| `credential_backup_interval` | `86400` | Between scheduled credential backups. Must be above 0: a `0` makes one on every pass, and the oldest backups are deleted to make room |
+| `credential_backup_interval` | `86400` | Between scheduled credential backups. Must be above 0: a `0` does not turn them off, but writes the day's backup again and again. There are no backups for a user with no backup recipient registered |
 | `scheduler_stats_interval` | `60` | Between `scheduler_stats` log lines with threads, open files, memory, running tasks and workers, on the `istota.scheduler.stats` logger. `0` turns them off |
 | `loop_stall_alert_seconds` | `180` | Log an error and alert the operator once when the main loop has not completed a pass for this long. `0` turns it off |
 
@@ -88,12 +88,12 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 | Setting | Default | Description |
 |---|---|---|
 | `task_timeout_minutes` | `30` | Longest a task may run |
-| `confirmation_timeout_minutes` | `120` | An unanswered confirmation is cancelled after this |
+| `confirmation_timeout_minutes` | `120` | An unanswered confirmation is cancelled after this. `0` cancels each one at the next check |
 | `confirmation_classifier` | `true` | When the end of an answer asks about an action, such as sending or deleting, and the built-in rule does not see a request for approval, ask a model whether it is one, so that the task waits. It sees the last 1,500 characters. Off, or when the call fails, the answer is delivered as usual. Scheduled jobs, briefings and subtasks use the built-in rule alone |
 | `confirmation_model` | `"classifier"` | Alias or model for that call |
 | `confirmation_timeout_seconds` | `20.0` | Seconds it may take |
 | `stale_pending_warn_minutes` | `30` | Log a warning for a task that has waited this long |
-| `stale_pending_fail_hours` | `2` | Fail a task that has waited this long |
+| `stale_pending_fail_hours` | `2` | Fail a task that has waited this long. `0` fails waiting tasks at the next check |
 | `max_retry_age_minutes` | `60` | A stuck task older than this is failed and not run again |
 | `worker_heartbeat_seconds` | `60` | How often a running worker reports that it is alive. `0` turns this off |
 | `worker_stuck_minutes` | `10` | Take a task back from a worker that has been silent this long. Lower recovers faster from a crash, and may run a task twice when a worker is only slow |
@@ -104,13 +104,13 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 
 | Setting | Default | Description |
 |---|---|---|
-| `task_retention_days` | `7` | Finished tasks |
+| `task_retention_days` | `7` | Finished tasks, with their logs. `0` does not keep them: it deletes every finished task at the next clean-up |
 | `usage_retention_days` | `180` | Token and cost records. `0` keeps them |
 | `email_retention_days` | `7` | Mail in the bot's mailbox, which is deleted after this. `0` keeps it |
 | `processed_email_retention_days` | `90` | The list of mail already handled. Never less than `email_retention_days` plus one, and kept for good when that is 0. A row that a stored conversation refers to is kept. `0` keeps all |
 | `temp_file_retention_days` | `7` | Tasks' temporary files. `0` keeps them |
 | `location_ping_retention_days` | `365` | Location points. `0` keeps them |
-| `talk_cache_max_per_conversation` | `200` | Talk messages cached per room. A count, not days |
+| `talk_cache_max_per_conversation` | `200` | Talk messages cached per room. A count, not days. `0` empties the cache |
 
 ### Subtasks
 
@@ -154,7 +154,7 @@ Without a usable measurement, tasks start as usual. [Host memory breadcrumb](../
 |---|---|---|
 | `task_cgroup_enabled` | `true` | Give each task a cgroup of its own, so that a build that runs out of memory is killed alone |
 | `task_memory_max_mb` | `2048` | Memory of one task. `0` is unlimited |
-| `task_pids_max` | `512` | Processes of one task |
+| `task_pids_max` | `512` | Processes of one task. `0` is unlimited |
 | `task_cpu_max_percent` | `200` | CPU of one task, in percent of one core. `0` is unlimited |
 
 They need a cgroup delegated to the daemon. The stack does that at start (`ISTOTA_TASK_CGROUP_ROOT`); a systemd unit needs `Delegate=` and `DelegateSubgroup=supervisor`. Without it none of these limits applies, and the daemon says so once in its log.

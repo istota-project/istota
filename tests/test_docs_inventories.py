@@ -28,8 +28,18 @@ import tomllib
 from pathlib import Path
 
 from istota import config as config_module
-from istota.config import BriefingSharedBlock, Config, ProviderConfig, UserConfig
+from istota.config import (
+    DEFAULT_ACK_REACTIONS,
+    SERVARR_DEFAULT_FIELDS,
+    BriefingSharedBlock,
+    Config,
+    ProviderConfig,
+    ServarrApp,
+    UserConfig,
+)
 from istota.credentials import schema as secret_schema
+from istota.llm.catalog import _OVERRIDABLE_FIELDS, LEGACY_FIELD_NAMES
+from istota.llm.providers import COMPAT_TABLE_KEYS
 from istota.transport import registry as registry_module
 from tests.support.drift import source_of
 from tests.test_config_field_coverage import walk_fields
@@ -339,11 +349,22 @@ CONFIG_COMPUTED_DEFAULTS = {
     "users.<id>.display_name": "the loader falls back to the user id",
 }
 
-#: Tables whose keys the operator names, or which hold one app's or model's
-#: values, so no dataclass field answers to a row.
-CONFIG_FREE_TABLES = {
-    "models.overrides", "providers.<id>.compat",
-    "servarr.apps.<app>", "servarr.defaults.<app>",
+#: Dict-valued tables with a fixed set of keys, from the code that reads them.
+#: The keys of every other dict field are names the operator chooses.
+CONFIG_CLOSED_TABLES = {
+    "models.overrides": set(_OVERRIDABLE_FIELDS - LEGACY_FIELD_NAMES),
+    "providers.<id>.compat": set(COMPAT_TABLE_KEYS),
+    "servarr.apps.<app>": {field.name for field in dataclasses.fields(ServarrApp)},
+    "servarr.defaults.<app>": {
+        key for keys in SERVARR_DEFAULT_FIELDS.values() for key in keys
+    },
+    "speech_gate.ack_reactions": {*DEFAULT_ACK_REACTIONS, "default"},
+}
+
+#: Collections of dataclasses with a heading and no table of keys, each with
+#: the reason.
+CONFIG_ITEMS_IN_PROSE = {
+    "default_briefings": "deprecated, and read once from entries of the old shape",
 }
 
 UNSET = object()
@@ -442,9 +463,32 @@ def config_dicts(instance: object, prefix: str = "") -> set[str]:
     return found
 
 
+def config_collections(config: object) -> set[str]:
+    """Every list or dict of dataclasses, whose items are tables of their own."""
+    found = set()
+    for section in walk_sections(config):
+        value = config
+        for part in section.path.split("."):
+            value = getattr(value, part)
+        if not dataclasses.is_dataclass(value):
+            found.add(section.path)
+    return found
+
+
+def undeclared_collections(config: object) -> list[str]:
+    """Collections whose item fields nothing above compares with the pages."""
+    declared = CONFIG_ITEMS.keys() | CONFIG_CLOSED_TABLES.keys() | CONFIG_ITEMS_IN_PROSE.keys()
+    return sorted(config_collections(config) - {re.sub(r"\.<\w+>$", "", path) for path in declared})
+
+
 def undocumented_settings(text: str) -> list[str]:
     rows, tables = documented_settings(text), documented_tables(text)
     missing = [path for path in config_settings() if path not in rows]
+    missing += [path for path in CONFIG_ITEMS_IN_PROSE if path not in tables]
+    missing += [
+        f"{table}.{key}" for table, keys in CONFIG_CLOSED_TABLES.items()
+        for key in keys if f"{table}.{key}" not in rows
+    ]
     for path in config_dicts(Config()):
         named = {path, f"{path}.<id>", f"{path}.<app>"}
         if path not in rows and not named & tables:
@@ -455,7 +499,8 @@ def undocumented_settings(text: str) -> list[str]:
 def rows_naming_no_setting(text: str) -> list[str]:
     known = set(config_settings()) | config_dicts(Config())
     known |= {section.path for section in walk_sections(Config())}
-    free = CONFIG_FREE_TABLES | config_dicts(Config())
+    known |= {f"{table}.{key}" for table, keys in CONFIG_CLOSED_TABLES.items() for key in keys}
+    free = config_dicts(Config()) - CONFIG_CLOSED_TABLES.keys()
     return sorted(
         path for path in documented_settings(text)
         if path not in known and path.rpartition(".")[0] not in free
@@ -475,25 +520,29 @@ def documented_default(cell: str) -> object:
         return cell
 
 
-def wrong_defaults(text: str) -> tuple[list[str], int]:
-    """The documented defaults that differ from the dataclass, and how many were compared."""
-    wrong, compared = [], 0
+def wrong_defaults(text: str) -> list[str]:
+    """Settings whose row states no default, or not the dataclass's."""
+    wrong = []
     actual = config_settings()
     for path in config_dicts(Config()):
         value = Config()
         for part in path.split("."):
             value = getattr(value, part)
         actual.setdefault(path, value)
+    for kind, emoji in DEFAULT_ACK_REACTIONS.items():
+        actual[f"speech_gate.ack_reactions.{kind}"] = emoji
     for path, cell in documented_settings(text).items():
-        if cell is None or path not in actual or path in CONFIG_COMPUTED_DEFAULTS:
+        if path not in actual or path in CONFIG_COMPUTED_DEFAULTS:
             continue
-        compared += 1
+        if cell is None:
+            wrong.append(f"{path}: the page has no default")
+            continue
         said, value = documented_default(cell), actual[path]
         value = str(value) if isinstance(value, Path) else value
         value = list(value) if isinstance(value, (tuple, set, frozenset)) else value
         if said != value or isinstance(said, bool) != isinstance(value, bool):
             wrong.append(f"{path}: the page says {cell}, the code {value!r}")
-    return sorted(wrong), compared
+    return sorted(wrong)
 
 
 class TestTheConfigurationReference:
@@ -512,12 +561,40 @@ class TestTheConfigurationReference:
         assert not stale, "documented, but not a setting: " + ", ".join(stale)
 
     def test_every_documented_default_is_the_code_s(self):
-        wrong, compared = wrong_defaults(config_doc())
-        assert compared > 400, f"only {compared} defaults compared"
+        wrong = wrong_defaults(config_doc())
         assert not wrong, "\n".join(wrong)
 
     def test_the_exceptions_are_still_needed(self):
-        assert CONFIG_COMPUTED_DEFAULTS.keys() <= documented_settings(config_doc()).keys()
+        rows, actual = documented_settings(config_doc()), config_settings()
+        for path in CONFIG_COMPUTED_DEFAULTS:
+            assert documented_default(rows[path]) != actual[path], f"{path} needs no exception"
+        fields = {
+            f"{table}.{field.name}"
+            for table, item in CONFIG_ITEMS.items() for field in dataclasses.fields(item)
+        }
+        assert CONFIG_ITEM_NOT_SETTINGS <= fields
+
+    def test_every_collection_of_tables_is_accounted_for(self):
+        assert not undeclared_collections(Config())
+
+        @dataclasses.dataclass
+        class Wider(Config):
+            widgets: list[ServarrApp] = dataclasses.field(default_factory=list)
+
+        assert undeclared_collections(Wider()) == ["widgets"]
+
+    def test_a_table_with_a_fixed_set_of_keys_is_held_to_it(self):
+        text = config_doc()
+        for old, table in (
+            ("output_cap", "models.overrides"),
+            ("cost_accounting", "providers.<id>.compat"),
+            ("quality_profile", "servarr.defaults.<app>"),
+            ("celebration", "speech_gate.ack_reactions"),
+        ):
+            assert text.count(f"\n| `{old}` |") == 1
+            renamed = text.replace(f"\n| `{old}` |", "\n| `nonsense` |")
+            assert undocumented_settings(renamed) == [f"{table}.{old}"]
+            assert rows_naming_no_setting(renamed) == [f"{table}.nonsense"]
 
     def test_the_index_links_every_table(self):
         index = (ROOT / "docs" / "reference" / "configuration" / "index.md").read_text()
@@ -543,5 +620,5 @@ class TestTheConfigurationReference:
         renamed = text.replace(row, "| `accuracy_m` | `100.0` |")
         assert undocumented_settings(renamed) == ["location.accuracy_threshold_m"]
         assert rows_naming_no_setting(renamed) == ["location.accuracy_m"]
-        changed, _ = wrong_defaults(text.replace(row, "| `accuracy_threshold_m` | `50.0` |"))
+        changed = wrong_defaults(text.replace(row, "| `accuracy_threshold_m` | `50.0` |"))
         assert len(changed) == 1 and changed[0].startswith("location.accuracy_threshold_m:")

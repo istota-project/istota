@@ -759,7 +759,7 @@ output = "console"
 # backup_count = 5
 
 [scheduler]
-credential_backup_interval = 86400 # 0 disables scheduled credential backups
+credential_backup_interval = 86400 # seconds between scheduled credential backups; must be above 0
 # Seconds between checking for new tasks in the queue
 poll_interval = 5
 # Seconds between pending-task scans within one poll tick, so a new task is

@@ -222,6 +222,11 @@ An entry for a model that nothing lists is ignored, and `istota doctor` warns.
 | `reasoning` | Whether it is a reasoning model |
 | `effort_map` | What each effort is called for this model |
 | `supports_tools`, `supports_structured_outputs` | Whether it takes tools, and strict tool schemas |
+| `adaptive_thinking` | Whether Anthropic's Messages API takes adaptive thinking for it |
+| `price_tiers` | Other prices for long requests: a list of tables with `input_tokens_above` and the four price keys |
+| `price_source` | Where the prices come from. `unknown` marks them as not known |
+| `name`, `family`, `released` | Its name, model family and release date, used to list and find models |
+| `deprecated` | Leave it out of the model lists, and warn where it is used |
 
 ## `[providers.<id>]`
 

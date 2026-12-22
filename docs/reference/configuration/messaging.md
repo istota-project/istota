@@ -25,7 +25,7 @@ Messages pushed by Nextcloud's signaling server (the high-performance backend). 
 | `url` | `""` | The server's base URL. Empty uses the one Talk advertises. Needed only when the daemon reaches the server by another route than browsers do |
 | `room_sync_interval` | `300` | Seconds between comparisons of every room's latest message with what was read. It bounds how long a gap lasts while the event stream is down, and how long the first message in a new room may take |
 | `reconnect_backoff_max` | `60` | Longest wait between reconnects, in seconds |
-| `payload_direct` | `false` | Use the message that comes with the event instead of reading the room again. Talk sends it from about version 21; before that this has no effect |
+| `payload_direct` | `false` | Use the message that comes with the event instead of reading the room again. Talk sends it from about version 21; before that this has no effect. Off by default because a wrong event would then change what the bot reads, and not only when |
 
 The daemon does not start when `enabled = true` and Talk has no signaling server registered (`occ talk:signaling:list`), or the `websockets` library is missing. It does not fall back to polling. The library is in the `signaling`, `all` and `test` extras, and not in `local`.
 
@@ -52,7 +52,7 @@ The bot's own mailbox. [Email](../../features/email.md) describes how mail is ro
 | `poll_folder` | `"INBOX"` | Folder that is read |
 | `bot_email` | `""` | The bot's address |
 | `signup_task_window_minutes` | `30` | How long after its tag opens the first message to a [signup address](../../features/email.md) may start one follow-up task. Later messages are filed with a notification. `0` files every message and starts no task |
-| `signup_body_retention_days` | `14` | Days before the bodies of filed signup messages are cleared. The rows stay |
+| `signup_body_retention_days` | `14` | Days before the bodies of filed signup messages are cleared. The rows stay. `0` clears them at the next clean-up |
 | `outbound_approval_floor` | `"untrusted"` | The weakest [approval policy](../../features/email.md#the-outbound-approval-gate) any user may have, [below](#approval-policies). An invalid value fails the load |
 | `outbound_approval_default` | `""` | The policy of a user who has not chosen one. Empty follows the floor. A value below the floor, or an unknown one, fails the load |
 | `thread_grant_idle_days` | `30` | Under `outside_threads`, how many days the permission to mail one address on one thread lasts with no mail from the bot to it there. Only the bot's sends restart the clock. `0` never lapses. A negative value fails the load. Raising it brings back older permissions that were not revoked ([threads you are part of](../../features/email.md#threads-you-are-part-of)) |
@@ -76,7 +76,7 @@ From weakest to strictest. A user may be stricter than the floor and never weake
 | Policy | Holds a mail unless |
 |---|---|
 | `off` | Never held |
-| `outside_threads` | Every recipient is trusted, or the mail is on a thread the user is part of |
+| `outside_threads` | Every recipient is trusted, or may be mailed on that thread. A new address on a thread the user is part of is held |
 | `untrusted` | Every recipient is trusted |
 | `all` | Every recipient is one of the user's own addresses |
 

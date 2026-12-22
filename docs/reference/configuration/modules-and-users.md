@@ -85,7 +85,7 @@ A user, by id. `istota setup` writes one for the first admin. The table seeds a 
 | `max_background_workers` | `0` | Background tasks at once. `0` follows `[scheduler]` |
 | `disabled_skills` | `[]` | Skills switched off for this user |
 | `disabled_modules` | `[]` | Modules switched off for this user |
-| `trusted_email_senders` | `[]` | Address patterns. Their mail runs without asking, and mail to them is sent without approval ([what trusting a sender means](../../features/email.md#what-trusting-a-sender-means)) |
+| `trusted_email_senders` | `[]` | Address patterns. Their mail runs without asking, and mail to them is sent without approval unless the approval policy is `all` ([what trusting a sender means](../../features/email.md#what-trusting-a-sender-means)) |
 | `quiet_email_senders` | `[]` | Address patterns. Their mail is filed and starts no task |
 | `outbound_approval` | `""` | The user's [approval policy](messaging.md#approval-policies). Empty follows `[email] outbound_approval_default` |
 | `answer_unknown_senders` | `""` | `on` or `off`. Empty follows `[email] answer_unknown_senders_default` |

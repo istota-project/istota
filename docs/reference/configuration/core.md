@@ -192,7 +192,7 @@ This table does not affect [`[security.network] extra_hosts`](security.md#securi
 
 - Any edit to the table in Admin > Configuration moves every old key into it in the same change. The raw editor moves nothing. No web edit may add to an old key, and a history entry that holds one cannot be restored until the key has been moved.
 - A move can leave an empty section header, such as `[feeds]`, which has no effect.
-- A release from before the table refuses every private host in it. After going back to one, the old keys are needed again. A change made in Admin > Configuration keeps the old file as `config.toml.bak.<timestamp>`.
+- A release from before the table refuses every private host in it. After going back to one, the old keys are needed again. A change made in Admin > Configuration keeps the old file as `config.toml.bak.<timestamp>`. After an edit by hand or a settings plan, you put them back yourself, so keep a copy.
 
 ## `[browser]`
 

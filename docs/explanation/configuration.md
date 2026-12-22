@@ -14,7 +14,7 @@ It also keeps the file safe. No task can see `config.toml`, and on the stack the
 
 ## Which one wins
 
-For a user, the database. A `[users.<id>]` table can still describe one, and `istota setup` writes such a table for the first admin. It is a seed: it fills in a user who is not in the database yet. Once the user is there, a change in the file has no effect, because otherwise every restart would undo what the user had chosen since. An operator who wants to change a user does it on the Users page, with `istota user ensure`, or with a settings plan.
+For a user, the database. A `[users.<id>]` table can still describe one, and `istota setup` writes such a table for the first admin. It is a seed: it fills in a user who is not in the database yet. Once the user is there, a change in the file has no effect, apart from [linked folders](../reference/configuration/modules-and-users.md#usersid), because otherwise every restart would undo what the user had chosen since. An operator who wants to change a user does it on the Users page, with `istota user ensure`, or with a settings plan.
 
 Shared briefing blocks work the same way. The entry in the file is copied into the database once, and the stored block is what runs from then on.
 
