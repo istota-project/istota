@@ -238,6 +238,8 @@ Location sharing has [rules of its own](../features/location.md#sharing-with-a-r
 
 The bot is back when a member has sent `!<bot name> on`, and everyone who switched it off has done so too or has left. On an email thread the member does it in web chat, a guest's mail counts only if it passes DMARC, and nobody counts as having left. After the bot was removed from a WhatsApp group and added again, one member's `on` is enough, whoever removed it, unless somebody who is still there had also sent `off`.
 
+On an email thread the bot does not read the thread's mail in its own mailbox on request, earlier mail included, and briefings leave it out. `email list` and `email search` name the threads they left out. The bot can still mark or delete such a mail. A mail account you connected yourself is not covered, since the mail there is your own.
+
 The bot's own notices about being switched off and on are in the transcript.
 
 ## The announcement

@@ -695,7 +695,7 @@ def _email_config(tmp_path, *, trusted=("*@ext.example",)):
 
 
 def _mail(config, *, sender, to=(BOT_ADDR,), cc=(), message_id, references=None,
-          body="hello", authentication_results=None):
+          in_reply_to=None, body="hello", authentication_results=None):
     from istota.skills.email import Email, EmailEnvelope
     from istota.transport.email.inbound import poll_emails
 
@@ -706,7 +706,8 @@ def _mail(config, *, sender, to=(BOT_ADDR,), cc=(), message_id, references=None,
     email = Email(id=uid, subject="Dinner", sender=sender,
                   date="Mon, 01 Jan 2026 12:00:00 +0000", body=body, attachments=[],
                   message_id=message_id, references=references, to=tuple(to),
-                  cc=tuple(cc), authentication_results=authentication_results)
+                  cc=tuple(cc), in_reply_to=in_reply_to,
+                  authentication_results=authentication_results)
     with (
         patch("istota.transport.email.inbound.list_emails", return_value=[envelope]),
         patch("istota.transport.email.inbound.read_email", return_value=email),
@@ -747,6 +748,26 @@ class TestOnEmail:
                 "SELECT routing_method, subject, task_id FROM processed_emails "
                 "ORDER BY id DESC LIMIT 1").fetchone()
         assert tuple(processed) == ("room_off", None, None)
+
+    @pytest.mark.parametrize("answers", ["the switch", "a later mail"])
+    def test_a_reply_naming_only_a_mail_from_after_the_switch_stays_off(
+        self, tmp_path, answers,
+    ):
+        """A client that keeps only In-Reply-To names a mail the room never
+        stored, so the reply was routed as a new thread and answered (#1377)."""
+        config = _email_config(tmp_path)
+        _start_thread(config)
+        _mail(config, sender=ALICE_ADDR, cc=(HOST_ADDR, BOB_ADDR),
+              message_id="<a2@ext.example>", references=ROOT, body="!zorg off")
+        _mail(config, sender=BOB_ADDR, cc=(HOST_ADDR, ALICE_ADDR),
+              message_id="<b3@ext.example>", references=ROOT, body="Friday?")
+        parent = "<a2@ext.example>" if answers == "the switch" else "<b3@ext.example>"
+        assert _mail(config, sender=HOST_ADDR, to=(BOT_ADDR, ALICE_ADDR), cc=(BOB_ADDR,),
+                     message_id="<c4@test.com>", in_reply_to=parent,
+                     body="Friday it is") == []
+        with db.get_db(config.db_path) as conn:
+            assert _count(conn, "SELECT COUNT(*) FROM rooms") == 1
+            assert _count(conn, "SELECT COUNT(*) FROM messages WHERE body LIKE '%Friday%'") == 0
 
     def test_a_members_on_by_mail_is_agreement_only(self, tmp_path):
         config = _email_config(tmp_path)
