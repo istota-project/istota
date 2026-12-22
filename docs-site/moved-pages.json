@@ -1,0 +1,17 @@
+[
+  {
+    "from": "/getting-started/quickstart-docker",
+    "to": "/getting-started/quickstart-server"
+  },
+  {
+    "from": "/deployment/docker",
+    "to": "/deployment/running-the-stack"
+  },
+  {
+    "from": "/development/setup",
+    "to": "/development/setup",
+    "anchors": {
+      "documentation": "/development/writing-documentation"
+    }
+  }
+]

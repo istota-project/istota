@@ -160,7 +160,7 @@ garmin = [
 # Lean footprint for a local single-user install (`uv tool install 'istota[local]'`):
 # core agent + web UI + light pure-Python modules. Heavy modules (money, health,
 # location, memory-search/torch, whisper, transcribe) stay opt-in. See
-# docs/LOCAL_INSTALL.md. The `claude` CLI is an external prereq for the default brain.
+# docs/development/setup.md. The `claude` CLI is an external prereq for the default brain.
 local = [
     "istota[web]",
     "istota[feeds]",

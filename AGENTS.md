@@ -60,6 +60,7 @@ Boundaries and operations:
 - `deployment.md` — the Docker stack, the dedicated VM (`host/`, `istota-stack`, signed-tag updates, the schema stamp), the optional management role in `ansible/`, the Nextcloud rclone mount
 - `testbed.md` — `testbed/`: the two compose shapes, profiles, the `Service` protocol, session-scoped reset, the prompt goldens
 - `testing.md` — why each verification rule below is what it is
+- `docs.md` — the documentation: where the page-type rules are, and what the structure and moved-section checks refuse
 - `committing.md` — the two pre-commit scans and how they fail
 - `releases.md` — cutting a release, and the announcement that opens one
 - `leaf-modules.md` — single-purpose modules that belong nowhere else
@@ -287,7 +288,7 @@ src/istota/
 
 The root holds only what `tests/test_package_layout.py`'s `ROOT_ALLOWLIST` names. A new module goes in the package for its subsystem; adding one to the root is a deliberate one-line change to that list. Packages created for the layout keep an empty `__init__.py`, and `lib/` imports nothing from `istota`.
 
-Alongside `src/`: `host/` (the dedicated VM: `provision.sh`, `istota-stack`, the systemd units, the Lima template and cloud-init; `.claude/rules/deployment.md`), `config/` (config.toml, persona.md, emissaries.md, worldview.md, system-prompt.md, guidelines/ — read by the daemon, never bound into the sandbox; skill bodies live in `src/istota/skills/`), `ansible/` (the optional management role for an estate-managed VM: writes `host.env`, the secrets and an `istota apply` plan, then calls `provision.sh` and `istota-stack`; `tests/test_management_role.py` holds its names to the code), `docker/` (full-stack compose), `web/` (SvelteKit, adapter-static, base `/istota`), `docs/` (the documentation markdown, referenced by path from Ansible, compose, the rules files and source docstrings — the files stay here), `docs-site/` (the Docusaurus site that renders it; `.md` is CommonMark, and a new page is listed in its `sidebars.ts`), `tests/`, `testbed/` (the deployment tiers' staging environment; its own `pyproject.toml`, never imported by `src/istota/` — see `.claude/rules/testbed.md`), `schema.sql`.
+Alongside `src/`: `host/` (the dedicated VM: `provision.sh`, `istota-stack`, the systemd units, the Lima template and cloud-init; `.claude/rules/deployment.md`), `config/` (config.toml, persona.md, emissaries.md, worldview.md, system-prompt.md, guidelines/ — read by the daemon, never bound into the sandbox; skill bodies live in `src/istota/skills/`), `ansible/` (the optional management role for an estate-managed VM: writes `host.env`, the secrets and an `istota apply` plan, then calls `provision.sh` and `istota-stack`; `tests/test_management_role.py` holds its names to the code), `docker/` (full-stack compose), `web/` (SvelteKit, adapter-static, base `/istota`), `docs/` (the documentation markdown, one Diátaxis type per page, the type given by the directory; `.claude/rules/docs.md`), `docs-site/` (the Docusaurus site that renders it; `.md` is CommonMark, a new page is listed in its `sidebars.ts`, and a moved one in its `moved-pages.json`), `tests/`, `testbed/` (the deployment tiers' staging environment; its own `pyproject.toml`, never imported by `src/istota/` — see `.claude/rules/testbed.md`), `schema.sql`.
 
 ## Key Concepts
 
