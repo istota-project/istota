@@ -22,6 +22,7 @@ from istota.rooms import surfaces
 from istota.config import Config
 from istota.transport import make_registry
 from istota.transport._types import TransportCapabilities
+from istota.transport.registry import PERSON_SOURCE_TYPES
 
 # Every surface name a registry can produce. Restated rather than derived from
 # `surfaces.SURFACES`, so dropping a row from the leaf shortens the enumeration
@@ -74,6 +75,22 @@ class TestTheTwoDeclarationsAgree:
         # transport with no name here is an unchecked surface.
         assert set(EVERY_SURFACE) == set(transports)
         assert set(EVERY_SURFACE) == set(surfaces.SURFACES)
+
+
+class TestWhatAPersonWritesFrom:
+    def test_it_is_every_transport_that_takes_a_turn_and_the_cli(self, transports):
+        """#1409: `!status` kept a list of its own that no new surface reached.
+        `ntfy` only sends; the CLI has no transport."""
+        assert PERSON_SOURCE_TYPES == (set(transports) - {"ntfy"}) | {"cli"}
+
+    def test_every_reader_of_the_question_has_the_one_list(self):
+        from istota import commands
+        from istota.memory import sleep_cycle
+        from istota.webui import app as web_app
+
+        assert commands.PERSON_SOURCE_TYPES is PERSON_SOURCE_TYPES
+        assert sleep_cycle.INTERACTIVE_SOURCE_TYPES is PERSON_SOURCE_TYPES
+        assert web_app._INTERACTIVE_SOURCES is PERSON_SOURCE_TYPES
 
 
 class TestTheCapabilityRecordIsInternallyConsistent:

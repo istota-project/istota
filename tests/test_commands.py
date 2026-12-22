@@ -29,6 +29,7 @@ from istota.brain.claude_code import DEFAULT_ALIASES, HAIKU, OPUS, SONNET
 from istota.config import Config, NextcloudConfig, SchedulerConfig, TalkConfig, UserConfig
 from istota.mail import sender_flags
 from istota.memory.knowledge_graph import add_fact, ensure_table
+from istota.transport.registry import PERSON_SOURCE_TYPES
 
 from .support.plugin_fixture import build_plugins
 from .support.rooms import plain_talk_room, switch_bot
@@ -861,6 +862,24 @@ class TestCmdStatus:
 
         assert "Background (1)" in result
         assert "Your tasks" not in result
+
+    async def test_what_a_person_wrote_is_theirs_on_every_surface(self, make_config):
+        """#1409: web chat, SMS and WhatsApp turns were listed under Background."""
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            for source_type in sorted(PERSON_SOURCE_TYPES):
+                _task(conn, f"From {source_type}", token=None, source_type=source_type)
+            _task(conn, "A job", token=None, source_type="scheduled")
+            status = await cmd_status(_ctx(config, conn))
+            stop = await cmd_stop(_ctx(config, conn))
+
+        yours, background = status.split("**Background (1):**")
+        assert f"Your tasks ({len(PERSON_SOURCE_TYPES)})" in yours
+        for source_type in ("web", "sms", "whatsapp", "talk", "email"):
+            assert f"From {source_type}" in yours
+            assert f"[{source_type}]" not in stop
+        assert "A job" in background
+        assert "[scheduled]" in stop
 
 
 # =============================================================================
