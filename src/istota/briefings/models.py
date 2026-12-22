@@ -325,6 +325,21 @@ CALENDAR_LOOKBACK_DAYS = (0, 1, 7, 30)
 CALENDAR_LOOKAHEAD_DAYS = (1, 7, 14, 30)
 
 
+def calendar_window_words(lookback_days, lookahead_days):
+    """The days a contributed calendar is read for, in words.
+
+    `lookahead_days` counts the day of the run, so 1 is that day alone.
+    `calendarWindow` in the web's briefingSettings.ts says the same words.
+    """
+    ahead = "the day of the run"
+    if lookahead_days > 1:
+        ahead += f" and the {lookahead_days - 1} days after it"
+    if lookback_days == 0:
+        return ahead
+    before = "the day before the run" if lookback_days == 1 else f"the {lookback_days} days before the run"
+    return f"{before}, {ahead}" if lookahead_days > 1 else f"{before} and {ahead}"
+
+
 def normalize_text_file_reference(raw):
     path = _group_text(raw, "file path", required=True, limit=1000)
     if (any(part in ("", ".", "..") for part in path.split("/"))

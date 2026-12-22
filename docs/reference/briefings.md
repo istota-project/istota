@@ -101,7 +101,7 @@ From each source, 5,000 characters are read, and 20,000 from a web page, unless 
 | `personal_file` | A text file of one member, up to 64 KB, all of it. Needs [approval](#approval-of-a-members-source) |
 | `personal_calendar` | One calendar of one member. Needs approval |
 
-A calendar source names its details, `time`, `title`, `description`, `attendees`, `links` and `location`, with `time` and `title` as the default. It names its days as well: 0, 1, 7 or 30 back, and 1, 7, 14 or 30 ahead, where 1 ahead is the day of the run. Events that are marked private or confidential are left out unless "Include private-marked events" is on.
+A calendar source names its details, `time`, `title`, `description`, `attendees`, `links` and `location`, with `time` and `title` as the default. It names its days as well: 0, 1, 7 or 30 back, and 1, 7, 14 or 30 ahead, where the day of the run counts as the first: 1 ahead is that day alone, and 7 ahead is that day and the 6 after it. Events that are marked private or confidential are left out unless "Include private-marked events" is on.
 
 A personal block with another kind of source cannot be copied to a group as it is.
 

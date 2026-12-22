@@ -190,6 +190,16 @@
     return '';
   });
   const runBlocker = $derived(dirty ? 'Save your changes first.' : blocker);
+  // Publishing is refused on what the server has saved, so this reads `saved`
+  // and not the switch. A preview needs neither.
+  const publishBlocker = $derived.by(() => {
+    if (runBlocker) return runBlocker;
+    if (held)
+      return 'Preview is private and sends nothing. Generate now is off while an administrator has this briefing paused.';
+    if (!saved?.enabled)
+      return 'Preview is private and sends nothing. To use Generate now, turn on Enabled and save.';
+    return '';
+  });
 
   function localBlock(blockTitle: string): BriefingBlock {
     return {
@@ -782,11 +792,11 @@
           <Button
             size="sm"
             onclick={() => run('publish')}
-            disabled={!canGenerate || !!runBlocker || busy || !!pending}>Generate now</Button
+            disabled={!canGenerate || !!publishBlocker || busy || !!pending}>Generate now</Button
           >
         {/snippet}
         <p class="caption">
-          {runBlocker ||
+          {publishBlocker ||
             'Preview is private and sends nothing. Generate now publishes a new edition to members.'}
         </p>
         {#if runs.length}
