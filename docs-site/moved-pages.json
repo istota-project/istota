@@ -784,7 +784,7 @@
       "group-briefings": "/how-to/automate/share-a-briefing-with-a-group",
       "administrator-pause-and-delete": "/reference/briefings#admin--briefings",
       "changing-briefings-from-chat": "/reference/briefings#from-chat",
-      "memory-isolation": "/development/internals/briefings#one-gather-one-call",
+      "memory-isolation": "/reference/briefings#personal-and-group-briefings",
       "example-settings-plan": "/reference/settings-plan#usersid",
       "shared-curated-content": "/how-to/operate/publish-shared-briefing-content",
       "reading-briefings-web": "/reference/briefings#reading",
