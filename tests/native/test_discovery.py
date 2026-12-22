@@ -141,7 +141,18 @@ class TestParseOpenRouter:
         assert info.supports_vision is False
         assert info.supports_thinking is False
         assert info.context_window == 8192
-        assert info.max_output_tokens == 8192
+
+    @pytest.mark.parametrize("stated, expected", [
+        ({}, 0),
+        ({"top_provider": {"max_completion_tokens": None}}, 0),
+        ({"max_output_tokens": "not-a-number"}, 0),
+        ({"max_output_tokens": -1}, 0),
+        ({"top_provider": {"max_completion_tokens": 16384}}, 16384),
+        ({"max_output_tokens": 16384}, 16384),
+    ])
+    def test_an_unstated_output_limit_is_unknown_not_guessed(self, stated, expected):
+        payload = {"data": [{"id": "x/y", "context_length": 200000, **stated}]}
+        assert parse_openrouter_models(payload)["x/y"].max_output_tokens == expected
 
     def test_missing_context_length_skipped(self):
         assert "broken/no-context" not in parse_openrouter_models(FIXTURE)
@@ -168,6 +179,7 @@ class TestParseOpenAI:
         assert list(out) == ["qwen3-32b"]
         info = out["qwen3-32b"]
         assert info.context_window == 200_000
+        assert info.max_output_tokens == 0
         assert info.price_source == "unknown"
         assert info.input_price_per_mtok == 0.0
 
@@ -210,6 +222,10 @@ class TestMergeAnthropic:
         assert opus.input_price_per_mtok == shipped.input_price_per_mtok
         assert opus.price_source == "shipped"
         assert opus.effort_map == {"low": None, "xhigh": "xhigh", "max": None}
+
+    def test_a_model_only_the_api_lists_without_a_limit_has_none(self):
+        (info,) = merge_anthropic({"claude-new-1": {"context_window": 200_000}}, ())
+        assert info.max_output_tokens == 0
 
     def test_a_model_only_the_api_lists_is_priced_unknown(self):
         sonnet = self._merged()["claude-sonnet-6"]
@@ -552,3 +568,15 @@ def test_a_model_info_round_trips_through_the_cache(tmp_path):
     raw = json.loads(json.dumps(discovery._record_json(info)))
     back = catalog.model_info_from_dict(raw)
     assert back == info
+
+
+def test_an_unknown_output_limit_stays_unknown_through_the_cache(tmp_path):
+    payload = {"data": [{"id": "x/y", "context_length": 200000}]}
+    discovery.refresh_provider(_openrouter(), tmp_path, NOW, transport=_Stub((200, payload)))
+    (cache_file,) = tmp_path.glob("*.json")
+    record = json.loads(cache_file.read_text())["models"]["x/y"]
+    assert record["max_output_tokens"] == 0
+    assert record["output_cap"] == 0
+    info = catalog.model_info_from_dict(record)
+    assert info.max_output_tokens == 0
+    assert info.output_cap == 0

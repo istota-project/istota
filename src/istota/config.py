@@ -2262,7 +2262,9 @@ class NativeBrainConfig:
       or the conservative 200k default; set to override per deployment (the
       documented contract for a non-OpenRouter native endpoint).
     - ``max_turns`` — hard cap on assistant turns per task (loop backstop).
-    - ``max_tokens`` — per-completion output cap.
+    - ``max_tokens`` — output cap for a model with no ``output_cap`` of its
+      own; each request sends at most the model's known limit and a quarter of
+      the window (``brain._resolve.effective_output_cap``).
     """
 
     provider: str = ""  # a [providers.<id>] id; no default (D18)
@@ -2280,7 +2282,7 @@ class NativeBrainConfig:
     max_tokens: int = 32000
     # Per-model capability/window overrides ([brain.native.model_overrides]).
     # Maps a model id to a partial ModelInfo (context_window, supports_thinking,
-    # supports_vision, supports_structured_outputs, max_output_tokens, prices). Lets a non-Anthropic
+    # supports_vision, supports_structured_outputs, max_output_tokens, output_cap, prices). Lets a non-Anthropic
     # reasoning/vision model or a small-window local model no live catalog
     # knows declare its real capabilities instead of being degraded to the
     # conservative default (NB-4). Also corrects a single wrong field on a
@@ -2288,7 +2290,8 @@ class NativeBrainConfig:
     model_overrides: dict = field(default_factory=dict)
     # Compaction sizing. 0 = derive from the model's context window (so a small-
     # window local model compacts sensibly instead of using the Anthropic-sized
-    # 16k/20k constants). See istota.session.compaction (NB-14).
+    # 16k/20k constants); the derived reserve is never below the output cap.
+    # See istota.session.compaction (NB-14).
     compaction_reserve_tokens: int = 0
     compaction_keep_recent_tokens: int = 0
     # Background compaction: start the summary this many tokens below the

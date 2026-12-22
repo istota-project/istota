@@ -92,6 +92,7 @@ from istota.session.compaction import (
     derive_background_tokens,
     derive_keep_recent_tokens,
     derive_reserve_tokens,
+    derive_summary_allowance_tokens,
     estimate_context_tokens,
     find_cut_point,
     fit_cut_point,
@@ -116,7 +117,15 @@ from istota.session.session_log import (
 from istota.session.usage import TaskUsage, cache_write_multiplier_for_ttl
 
 from ._aliases import CANONICAL_ROLES, split_effort
-from ._resolve import Resolution, alias_keys, clamp_effort_level, effort_wire_value, resolve_selection
+from ._resolve import (
+    Resolution,
+    alias_keys,
+    clamp_effort_level,
+    effective_output_cap,
+    effort_wire_value,
+    resolve_selection,
+    wanted_output_cap,
+)
 from ._roles import current_alias_table
 from ._tool_harness import (
     extract_urls as _extract_urls,  # noqa: F401 — the provenance corpus, read by tests here
@@ -357,12 +366,14 @@ def _classify_native_error(text: str) -> str:
     return "error"
 
 
-def _compaction_input_chars(window: int) -> int:
+def _compaction_input_chars(window: int, output_cap: int) -> int:
     """Char budget for the text fed to the summarizer so the summary request
-    itself fits the window (NB-10). ~3 tokens of window as chars (window*3 ≈
-    window*4 chars minus room for the summary prompt scaffolding + output),
-    floored so a tiny/zero window still yields a usable budget."""
-    return max(8000, window * 3)
+    itself fits the window (NB-10): at four chars a token, what is left after
+    the call's own output cap and an allowance for the prompt around the text,
+    and never more than three chars per token of window. Floored so a tiny or
+    zero window still yields a usable budget."""
+    room = window - output_cap - derive_summary_allowance_tokens(window)
+    return max(8000, min(window * 3, room * 4))
 
 # Reactive overflow recovery: how many force-compact + continue attempts a single
 # task may make before giving up and returning the overflow error. Bounded so a
@@ -1692,6 +1703,21 @@ class NativeBrain:
         # old fold sent.
         effort = (req.effort or self._config.effort or "").strip()
         model_info = self._model_info(model)
+        # Resolved once and held, so a catalogue refresh mid-task cannot change
+        # what later turns ask for, or judge the cap against another window.
+        attempt_window = self._config.context_window or model_info.context_window
+        output_cap = effective_output_cap(
+            model_info, self._config.max_tokens, attempt_window
+        )
+        wanted_cap = wanted_output_cap(model_info, self._config.max_tokens)
+        if output_cap < wanted_cap:
+            logger.info(
+                "native output cap lowered: model=%s wanted=%d sent=%d limit=%s",
+                model,
+                wanted_cap,
+                output_cap,
+                "model" if output_cap == model_info.max_output_tokens else "window",
+            )
         effort_level = clamp_effort_level(model_info, effort)
         reasoning_effort = effort_wire_value(model_info, effort_level)
         if effort and effort_level is None:
@@ -1736,10 +1762,10 @@ class NativeBrain:
                 # names none.
                 "api": getattr(self._provider, "wire_api", ""),
                 "max_turns": self._max_turns(req),
-                "max_tokens": self._config.max_tokens,
-                "context_window": (
-                    self._config.context_window or self._model_info(model).context_window
-                ),
+                # The cap sent, which the model's record and window can lower.
+                "max_tokens": output_cap,
+                "max_tokens_configured": self._config.max_tokens,
+                "context_window": attempt_window,
                 # The provider's resolved answer, not the config's tri-state:
                 # `make_provider` reads `None` as "on for api.anthropic.com",
                 # which is the default deployment, so recording the config
@@ -2144,7 +2170,9 @@ class NativeBrain:
             Recovery has to cut whatever fits, so an unfit budget keeps the
             least the cut allows rather than skipping.
             """
-            reserve = self._config.compaction_reserve_tokens or derive_reserve_tokens(window)
+            reserve = self._config.compaction_reserve_tokens or derive_reserve_tokens(
+                window, output_cap
+            )
             prefix = _measure_prefix(context, transcript, window, reserve)
             if compaction_state["prefix"] is None:
                 return self._config.compaction_keep_recent_tokens or derive_keep_recent_tokens(
@@ -2191,7 +2219,8 @@ class NativeBrain:
                     provider,
                     model,
                     self._convert_to_llm,
-                    max_input_chars=_compaction_input_chars(window),
+                    max_input_chars=_compaction_input_chars(window, output_cap),
+                    max_tokens=output_cap,
                 )
             )
             background.update(
@@ -2384,9 +2413,10 @@ class NativeBrain:
                 for n in (_next_budget_nudge(new_messages), _next_failure_nudge(new_messages))
                 if n is not None
             ]
-            info = self._model_info(model)
-            window = self._config.context_window or info.context_window
-            reserve = self._config.compaction_reserve_tokens or derive_reserve_tokens(window)
+            window = attempt_window
+            reserve = self._config.compaction_reserve_tokens or derive_reserve_tokens(
+                window, output_cap
+            )
             prefix = _measure_prefix(ctx, ctx.messages, window, reserve)
             tokens, _ = estimate_context_tokens(ctx.messages)
             compacted: list | None = None
@@ -2445,7 +2475,8 @@ class NativeBrain:
                         model,
                         self._convert_to_llm,
                         # Bound the summary input so the request can't overflow.
-                        max_input_chars=_compaction_input_chars(window),
+                        max_input_chars=_compaction_input_chars(window, output_cap),
+                        max_tokens=output_cap,
                     )
                     _count_summary_usage(outcome.usage)
                     if outcome.ok:
@@ -2618,7 +2649,7 @@ class NativeBrain:
             # mutation (Write/Edit/Bash are sequential) or two calls to the same
             # path serializes via _execute_tool_batch's existing guards.
             tool_execution="parallel",
-            max_tokens=self._config.max_tokens,
+            max_tokens=output_cap,
             reasoning_effort=reasoning_effort,
             thinking=thinking,
             render_tool_images=supports_vision,
@@ -2755,7 +2786,6 @@ class NativeBrain:
                     recoveries,
                     _MAX_OVERFLOW_RECOVERIES,
                 )
-                _rec_window = self._config.context_window or self._model_info(model).context_window
                 # Preserve the overflow error before clearing, so an unusable
                 # recovery can fail with the real cause instead of a wrong answer.
                 overflow_error = last_error_message
@@ -2772,8 +2802,9 @@ class NativeBrain:
                     provider,
                     model,
                     self._convert_to_llm,
-                    keep_recent_tokens=_recovery_keep_recent(transcript, _rec_window),
-                    max_input_chars=_compaction_input_chars(_rec_window),
+                    keep_recent_tokens=_recovery_keep_recent(transcript, attempt_window),
+                    max_input_chars=_compaction_input_chars(attempt_window, output_cap),
+                    max_tokens=output_cap,
                 )
                 _count_summary_usage(outcome.usage)
                 if outcome.ok:
@@ -3391,6 +3422,7 @@ async def _build_recovery_context(
     convert_to_llm,
     keep_recent_tokens: int = 20000,
     max_input_chars: int = 0,
+    max_tokens: int = 16384,
 ) -> tuple[AgentContext, CompactionOutcome]:
     """Force-compact ``transcript`` and return a context ready for continue.
 
@@ -3426,7 +3458,7 @@ async def _build_recovery_context(
     pin, to_summarize = plan_image_pin(to_compact, keep_recent_tokens)
     outcome = await compact_messages(
         to_summarize, prev_summary, prev_details, provider, model, convert_to_llm,
-        max_input_chars=max_input_chars,
+        max_input_chars=max_input_chars, max_tokens=max_tokens,
     )
     messages: list = [
         *([pin] if pin is not None else []),

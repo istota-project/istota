@@ -128,7 +128,7 @@ class _GatedProvider:
     ):
         self.calls.append(
             {"system_prompt": system_prompt, "messages": list(messages),
-             "tools": list(tools)}
+             "tools": list(tools), "max_tokens": max_tokens}
         )
         if not tools:
             n = self._summary_n
@@ -347,6 +347,34 @@ class TestStartAndPlace:
         assert result.usage.turns == 3
         (final,) = [r for r in records if r["type"] == "result"]
         assert final["turns"] == result.usage.turns
+
+    def test_the_summary_call_carries_the_attempts_cap(self, tmp_path):
+        provider = _GatedProvider(
+            [_tool_turn(1, 20, output_tokens=3990), _tool_turn(2, 4000), _final_turn()],
+            [(_summary(), True)],
+            on_main={1: _release},
+        )
+        _run(tmp_path, provider)
+        (summary,) = _summary_calls(provider)
+        assert summary["max_tokens"] == 2500
+        assert {c["max_tokens"] for c in _main_calls(provider)} == {2500}
+
+    def test_the_derived_trigger_sits_below_a_reserve_that_holds_the_cap(
+        self, tmp_path
+    ):
+        # 100k window: the cap and so the reserve are 25,000 and the background
+        # share 12,500, so it starts past 62,500. A 16,384 reserve would have
+        # waited for 71,116.
+        provider = _GatedProvider(
+            [_tool_turn(1, 20, output_tokens=65_000), _tool_turn(2, 4000), _final_turn()],
+            [(_summary(), True)],
+            on_main={1: _release},
+        )
+        _result, records = _run(
+            tmp_path, provider, context_window=100_000, compaction_background_tokens=0
+        )
+        (record,) = _compactions(records)
+        assert (record["trigger"], record["placed"]) == ("background", True)
 
     def test_off_means_no_summary_below_the_blocking_threshold(self, tmp_path):
         provider = _GatedProvider(
