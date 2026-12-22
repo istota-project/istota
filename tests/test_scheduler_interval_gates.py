@@ -39,6 +39,7 @@ from istota.config import (
     SecurityConfig,
     UserConfig,
     WebConfig,
+    load_config,
 )
 from istota.scheduler import (
     IntervalGate,
@@ -419,6 +420,9 @@ class TestTheEnablingConditions:
             ("heartbeats", "heartbeat_check_interval"),
             ("tasks-file-poll", "tasks_file_poll_interval"),
             ("briefing-triggers", "tasks_file_poll_interval"),
+            # 0 ran one after another without a pause (#1350).
+            ("credential-backup", "credential_backup_interval"),
+            ("db-health", "db_health_check_interval"),
         ],
     )
     def test_a_zero_interval_disables_rather_than_firing_every_tick(self, name, field):
@@ -427,6 +431,22 @@ class TestTheEnablingConditions:
         gate = {g.name: g for g in build_interval_gates(off)}[name]
         assert gate.enabled(off) is False
         assert gate.enabled(on) is True
+
+    @pytest.mark.parametrize("interval", [0, -1])
+    def test_credential_backups_switched_off_never_run(self, monkeypatch, interval):
+        """#1350, through the tick that ran a backup for every finished one."""
+        from istota.credentials import backup_export
+
+        ran = []
+        monkeypatch.setattr(backup_export, "run_all", lambda config: ran.append(1))
+        config = Config(scheduler=SchedulerConfig(credential_backup_interval=interval))
+        gates = [g for g in build_interval_gates(config) if g.name == "credential-backup"]
+        inflight: dict = {}
+        for tick in range(3):
+            _tick_interval_gates(gates, {"credential-backup": 0.0}, config, 1e9 + tick, inflight)
+            for thread in inflight.values():
+                thread.join()
+        assert ran == []
 
     def test_the_unconditional_gates_are_unconditional(self):
         config = Config()
@@ -1418,3 +1438,46 @@ def test_the_daemon_installs_the_model_lists_before_any_worker_exists():
     body = source_of(sched.run_daemon)
     assert "boot_refresh(config)" in body
     assert body.index("boot_refresh(config)") < body.index("pool = WorkerPool(config)")
+
+
+class TestCredentialMaintenance:
+    """#1351: one clean-up that failed stopped every one after it."""
+
+    CLEAN_UPS = (
+        "istota.credentials.store.prune_history",
+        "istota.credentials.audit.prune",
+        "istota.config_editor.requests.prune",
+        "istota.webui.auth.prune_step_ups",
+        "istota.webui.mobile_auth.prune_requests",
+        "istota.webui.secret_links.prune",
+    )
+
+    @pytest.mark.parametrize("failing", CLEAN_UPS)
+    def test_a_failed_clean_up_stops_no_other(self, db_path, monkeypatch, caplog, failing):
+        ran = []
+
+        def stub(name):
+            def run(*_args, **_kwargs):
+                ran.append(name)
+                if name == failing:
+                    raise ValueError("boom")
+            return run
+
+        for name in self.CLEAN_UPS:
+            monkeypatch.setattr(name, stub(name))
+        gate = _by_name(Config(db_path=db_path))["credential-maintenance"]
+        with caplog.at_level(logging.ERROR):
+            gate.run(0.0)
+
+        assert ran == list(self.CLEAN_UPS)
+        assert caplog.text.count("Credential maintenance") == 1
+        assert "boom" in caplog.text
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_a_retention_under_one_day_keeps_the_default(self, tmp_path, value):
+        path = tmp_path / "config.toml"
+        path.write_text(
+            f"[security]\ncredential_history_days = {value}\ncredential_audit_days = {value}\n",
+        )
+        security = load_config(path).security
+        assert (security.credential_history_days, security.credential_audit_days) == (180, 365)

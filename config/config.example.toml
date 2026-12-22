@@ -759,7 +759,7 @@ output = "console"
 # backup_count = 5
 
 [scheduler]
-credential_backup_interval = 86400 # seconds between scheduled credential backups; must be above 0
+credential_backup_interval = 86400 # seconds between scheduled credential backups; 0 turns them off
 # Seconds between checking for new tasks in the queue
 poll_interval = 5
 # Seconds between pending-task scans within one poll tick, so a new task is
@@ -948,7 +948,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # tree_watch_interval = 30                     # ETag check of the bot's Nextcloud root; the TASKS.md poll, the CRON.md sync and
 #                                              # the shared-file organizer read the mount only after a change, or hourly
 # heartbeat_check_interval = 60                # HEARTBEAT.md checks
-# db_health_check_interval = 86400             # SQLite quick_check over per-user DBs
+# db_health_check_interval = 86400             # SQLite quick_check over all databases; 0 turns it off
 # worktree_reap_interval = 21600               # removes developer worktrees whose work has landed
 # sandbox_cache_sweep_interval = 21600         # bounds the per-user package caches
 # db_backup_retention = 7                      # newest dated snapshot dirs kept (0 = keep all)
