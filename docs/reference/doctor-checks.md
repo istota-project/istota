@@ -87,7 +87,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 | Check | What it answers |
 |---|---|
 | `browser.api_token` | The browser API accepts the token this process holds |
-| `browser.chrome_version` | Which Chrome the browser runs, and whether it has trailed a stable release for more than seven days. The remedy is `istota-stack update` |
+| `browser.chrome_version` | Which Chrome the browser runs, and whether it has trailed a stable release for more than seven days. The version is pinned: `istota-stack update` installs a newer pin once a release has one |
 
 ## Developer
 

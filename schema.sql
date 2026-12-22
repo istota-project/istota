@@ -2012,18 +2012,15 @@ CREATE TABLE IF NOT EXISTS room_notices (
     posted_at  TEXT
 );
 
--- Audience epochs (multiplayer Stage 14, D3). A row with `epoch > 0` records
--- that the room's audience grew without the history being acknowledged: who
--- joined (`person`, spelled as `db.room_is_shared` counts humans: `u:<user>`
--- or `<surface>:<ref>`) and where the transcript stood at that moment, as the
--- highest `messages.id`, `tasks.id` and cached Talk message id then. Ids rather
--- than `started_at`, whose one-second resolution cannot order a join against a
--- turn in the same second. Front-stage readers drop everything at or below the
--- highest boundary of any epoch whose joiner is still in the audience
--- (`db.front_stage_cutoff`); a linked private turn reads the room whole. A row with
--- `epoch = 0` is not an epoch: it records that a surface's audience has been
+-- Joins (multiplayer Stage 14, D3). A row with `epoch > 0` records that the
+-- room's audience grew, and who joined (`person`, spelled as
+-- `db.room_is_shared` counts humans: `u:<user>` or `<surface>:<ref>`). The
+-- number versions the audience for a location share. It hides nothing: the bot
+-- uses a room's whole history whoever joined since (#1395). The `after_*`
+-- columns held the boundary earlier releases read and are unused. A row with
+-- `epoch = 0` is not a join: it records that a surface's audience has been
 -- observed once (`reason = 'baseline:<surface>'`), since the first roster a
--- room is seen with is who the transcript was written for, not a join.
+-- room is seen with is its founders.
 -- Never backfilled. The FK cascade is decorative; room deletion hand-deletes.
 -- Kept equal to `db._ROOM_EPOCHS_DDL` by tests/test_audience_epochs.py.
 CREATE TABLE IF NOT EXISTS room_epochs (
