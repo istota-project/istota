@@ -1094,8 +1094,8 @@ class TestTheCronMdPage:
 
     @staticmethod
     def fields() -> set[str]:
-        """The keys `_parse_jobs` reads off a `[[jobs]]` table."""
-        return set(re.findall(r"\bj\.get\(\s*\"(\w+)\"", source_of(cron_loader._parse_jobs)))
+        """The keys `_parse_job` reads off a `[[jobs]]` table."""
+        return set(re.findall(r"\bj\.get\(\s*\"(\w+)\"", source_of(cron_loader._parse_job)))
 
     @classmethod
     def problems(cls, doc: str) -> list[str]:
@@ -1108,7 +1108,10 @@ class TestTheCronMdPage:
 
     def test_every_job_attribute_the_file_sets_was_found(self):
         """A key read some other way than `j.get(...)` would escape the pattern."""
-        daemon_only = {"egress_kept", "model_refused", "model_split"}
+        daemon_only = {
+            "egress_kept", "egress_problem", "egress_written", "model_refused", "model_split",
+            "reach_problem", "reach_written",
+        }
         assert {f.name for f in dataclasses.fields(cron_loader.CronJob)} - self.fields() == daemon_only
 
     def test_a_deleted_a_stale_and_a_doubled_row_are_reported(self):
