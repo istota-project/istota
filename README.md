@@ -138,7 +138,7 @@ Each user has separate files, credentials, personal memory, module data, and tas
 
 Shared rooms and groups make collaboration explicit. In shared chat rooms, personal memory is withheld from the prompt. A member's turn runs with that member's full reach; a guest's turn runs as the host and reaches nothing of the host's. Sharing a room is therefore a deliberate audience choice. Email thread rooms differ: a correspondent's admitted mail runs as the host with the host's `USER.md` and a short list of tools, and no memory recall.
 
-See [shared rooms](docs/features/shared-rooms.md) and [groups](docs/features/groups.md).
+See [shared rooms](docs/reference/shared-rooms.md) and [groups](docs/reference/groups.md).
 
 ## Development
 

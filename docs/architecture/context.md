@@ -26,7 +26,7 @@ Every other task (web, email, SMS, WhatsApp, CLI and the rest) uses DB-based con
 
 ## Shared rooms
 
-In a room more than one person reads, three things change. The full model is in [rooms and multi-user chat](rooms.md).
+In a room more than one person reads, three things change. The full model is in [rooms and multi-user chat](../development/internals/rooms.md).
 
 - **Unanswered turns are history too.** Every turn is recorded whether or not the speech gate answered it, so the history holds turns nobody addressed to the bot. An unanswered turn has no bot response after it.
 - **Other people's turns are fenced.** Both history formatters take the task's user as the principal and wrap every other participant's turn as `ROOM PARTICIPANT MESSAGE`, including a guest or an outside correspondent stored with a label and no user id. The bot's own earlier answers are not fenced. In a room several people have written in, the `Replying to` quote is fenced as `QUOTED MESSAGE`.
