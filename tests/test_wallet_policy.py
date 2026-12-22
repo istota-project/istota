@@ -6,7 +6,7 @@ import pytest
 
 from istota import db
 from istota.config import load_config
-from istota.wallet import policy
+from istota.wallet import cards, policy, purchases
 from istota.wallet.hosts import normalize_merchant
 from istota.wallet.money import format_amount, parse_amount
 from .support.wallet import request, wallet_fixture  # noqa: F401 -- shared fixture
@@ -130,6 +130,123 @@ def test_currency_change_holds_until_old_spending_leaves_window(wallet_env, old_
         assert request(conn, wallet_env, currency=new_currency).status == "held"
         conn.execute("UPDATE wallet_purchases SET created_at=datetime('now','-31 days') WHERE id=?", (first.purchase_id,))
         assert request(conn, wallet_env, currency=new_currency).status == "authorized"
+
+
+def _claim(conn, env, purchase_id):
+    return purchases.claim_fill(conn, env[1], user_id="alice", task_id=env[3], purchase_id=purchase_id)
+
+
+def _fail(conn, env, purchase_id):
+    purchases.fail(conn, user_id="alice", task_id=env[3], purchase_id=purchase_id, reason="declined")
+
+
+def _cancel(conn, env, purchase_id):
+    purchases.cancel(conn, user_id="alice", purchase_id=purchase_id, task_id=env[3])
+
+
+def _remove_card(conn, env, purchase_id):
+    cards.remove_card(conn, "alice", env[2])
+
+
+def _expire(conn, env, purchase_id):
+    purchases.expire(conn, datetime.now(timezone.utc) + timedelta(hours=6))
+
+
+def _complete(conn, env, purchase_id):
+    purchases.complete(conn, user_id="alice", task_id=env[3], purchase_id=purchase_id)
+
+
+class TestFilledPurchaseKeepsItsReservation:
+    """#1392: a report about a filled purchase cannot give its budget back."""
+
+    @pytest.mark.parametrize("leave,state", [
+        (_fail, "failed"), (_cancel, "cancelled"), (_remove_card, "cancelled"),
+        (_expire, "unreported"), (_complete, "completed"),
+    ])
+    def test_every_way_out_of_filled_still_counts(self, wallet_env, leave, state):
+        with db.get_db(wallet_env[0]) as conn:
+            bought = request(conn, wallet_env).purchase_id
+            _claim(conn, wallet_env, bought)
+            leave(conn, wallet_env, bought)
+            assert purchases.get_purchase(conn, "alice", bought)["state"] == state
+            assert policy.auto_spent_cents(conn, "alice") == 2499
+            assert policy.auto_spent_cents(conn, "alice", datetime.now(timezone.utc) + timedelta(days=31)) == 0
+
+    @pytest.mark.parametrize("leave,state", [
+        (_fail, "failed"), (_cancel, "cancelled"), (_remove_card, "cancelled"), (_expire, "expired"),
+    ])
+    def test_an_unfilled_purchase_leaves(self, wallet_env, leave, state):
+        with db.get_db(wallet_env[0]) as conn:
+            bought = request(conn, wallet_env).purchase_id
+            leave(conn, wallet_env, bought)
+            assert purchases.get_purchase(conn, "alice", bought)["state"] == state
+            assert policy.auto_spent_cents(conn, "alice") == 0
+
+    def test_fill_fail_and_ask_again_is_held(self, wallet_env):
+        with db.get_db(wallet_env[0]) as conn:
+            policy.put_policy(conn, "alice", policy.Policy(auto_limit_cents=5000, auto_budget_cents=3000))
+            bought = request(conn, wallet_env).purchase_id
+            _claim(conn, wallet_env, bought)
+            _fail(conn, wallet_env, bought)
+            assert request(conn, wallet_env).status == "held"
+            # A later task meets the same budget.
+            later = db.create_task(conn, user_id="alice", source_type="talk")
+            conn.execute("UPDATE tasks SET status='running' WHERE id=?", (later,))
+            assert request(conn, wallet_env, task_id=later).status == "held"
+
+    def test_failed_after_fill_keeps_its_currency_in_the_history(self, wallet_env):
+        with db.get_db(wallet_env[0]) as conn:
+            bought = request(conn, wallet_env).purchase_id
+            _claim(conn, wallet_env, bought)
+            _fail(conn, wallet_env, bought)
+            policy.put_policy(conn, "alice", policy.Policy(currency="JPY", auto_limit_cents=5000, auto_budget_cents=20000))
+            assert request(conn, wallet_env, currency="JPY").status == "held"
+
+    def test_failing_does_not_restore_the_request_cap(self, wallet_env):
+        with db.get_db(wallet_env[0]) as conn:
+            for _ in range(wallet_env[1].security.wallet_requests_per_task):
+                _fail(conn, wallet_env, request(conn, wallet_env, amount_cents=1).purchase_id)
+            assert request(conn, wallet_env, amount_cents=1).reason == "wallet_request_limit"
+
+
+class TestReleaseFromBudget:
+    @pytest.mark.parametrize("leave", [_fail, _cancel, _remove_card, _expire])
+    def test_release_gives_the_amount_back_once(self, wallet_env, leave):
+        with db.get_db(wallet_env[0]) as conn:
+            bought = request(conn, wallet_env).purchase_id
+            _claim(conn, wallet_env, bought)
+            leave(conn, wallet_env, bought)
+            assert purchases.releasable_ids(conn, "alice") == {bought}
+            with pytest.raises(purchases.WalletRefusal, match="purchase_not_found"):
+                purchases.release_from_budget(conn, user_id="bob", purchase_id=bought)
+            purchases.release_from_budget(conn, user_id="alice", purchase_id=bought)
+            assert policy.auto_spent_cents(conn, "alice") == 0
+            assert purchases.releasable_ids(conn, "alice") == set()
+            with pytest.raises(purchases.WalletRefusal, match="purchase_not_releasable"):
+                purchases.release_from_budget(conn, user_id="alice", purchase_id=bought)
+
+    def test_an_open_or_completed_purchase_is_not_released(self, wallet_env):
+        with db.get_db(wallet_env[0]) as conn:
+            bought = request(conn, wallet_env).purchase_id
+            for step in (lambda: None, lambda: _claim(conn, wallet_env, bought),
+                         lambda: _complete(conn, wallet_env, bought)):
+                step()
+                with pytest.raises(purchases.WalletRefusal, match="purchase_not_releasable"):
+                    purchases.release_from_budget(conn, user_id="alice", purchase_id=bought)
+            assert policy.auto_spent_cents(conn, "alice") == 2499
+
+    def test_an_upgraded_row_counts_until_released(self, wallet_env):
+        path = wallet_env[0]
+        with db.get_db(path) as conn:
+            bought = request(conn, wallet_env).purchase_id
+            _claim(conn, wallet_env, bought)
+            _fail(conn, wallet_env, bought)
+            conn.execute("ALTER TABLE wallet_purchases DROP COLUMN budget_released_at")
+        db.init_db(path)
+        with db.get_db(path) as conn:
+            assert policy.auto_spent_cents(conn, "alice") == 2499
+            purchases.release_from_budget(conn, user_id="alice", purchase_id=bought)
+            assert policy.auto_spent_cents(conn, "alice") == 0
 
 
 class TestWeakTurn:

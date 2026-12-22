@@ -453,6 +453,9 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     -- the file and the daemon used to write it too. Only meaningful while
     -- `enabled = 0`; `enable_scheduled_job` clears it.
     disabled_at TEXT,
+    -- Why the job's CRON.md entry does not load; NULL = it does. The row and its
+    -- approvals are kept and the job does not run until the entry is corrected.
+    file_error TEXT,
     once INTEGER DEFAULT 0,                 -- One-time job: auto-removed after successful execution
     skip_log_channel INTEGER DEFAULT 0,     -- Suppress log channel output for tasks from this job
     model TEXT,                             -- Per-job model override; empty = use config default
@@ -923,14 +926,14 @@ CREATE TABLE IF NOT EXISTS outbound_drafts (
     user_id       TEXT NOT NULL,
     task_id       INTEGER,
     room_token    TEXT,                  -- room to render the card in; NULL = global list only
-    -- pending | sending | sent | discarded.
+    -- pending | sending | sent | discarded | dismissed.
     -- `sending` is the claim: `release` takes it in its own committed
     -- transaction *before* touching SMTP, so two concurrent approvals cannot
     -- both send and a discard/edit arriving mid-send is refused rather than
     -- silently losing the race. A row stuck in `sending` means the process died
-    -- between the claim and the result — deliberately terminal, because we
+    -- between the claim and the result — never sent again on its own, because we
     -- cannot know whether the mail went out, and guessing `pending` would risk
-    -- sending it twice.
+    -- sending it twice. The user closes such a row, which makes it `dismissed`.
     status        TEXT NOT NULL DEFAULT 'pending',
     to_addrs      TEXT NOT NULL DEFAULT '[]',        -- JSON array
     cc_addrs      TEXT NOT NULL DEFAULT '[]',
@@ -2753,6 +2756,7 @@ CREATE TABLE IF NOT EXISTS wallet_purchases (
     last_filled_at TEXT,
     order_ref      TEXT,
     reported_amount_cents INTEGER,
+    budget_released_at TEXT,                -- the user stopped it counting toward the auto budget
     created_at     TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, task_id, request_key)

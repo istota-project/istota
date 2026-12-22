@@ -972,7 +972,9 @@ class TestColumnOwnership:
             "last_error": "oops",
             "auto_disabled_at": "2026-01-02T00:00:00",
             "disabled_at": "2026-01-03T00:00:00",
+            "file_error": "its entry does not load",
         }
+        cleared = cleared | {"file_error"}  # The entry loads on every leg.
         assert set(state) == DAEMON_OWNED_COLUMNS, "seed every daemon-owned column here"
 
         placeholders = ", ".join("?" for _ in state)
@@ -1005,6 +1007,7 @@ class TestColumnOwnership:
         assert (row["auto_disabled_at"] is None) is ("auto_disabled_at" in cleared)
         assert (row["consecutive_failures"] == 0) is ("consecutive_failures" in cleared)
         assert (row["disabled_at"] is None) is ("disabled_at" in cleared)
+        assert row["file_error"] is None
 
     _BOOLEAN_COLUMNS = (
         "enabled",
@@ -4312,12 +4315,11 @@ class TestEgressLifecycle:
         sync_cron_jobs_to_db(conn, "alice", [self._job()])
         assert self._refused(conn) == {}
 
-    def test_a_public_request_leaves_an_approved_open_alone(self, conn):
+    def test_a_public_request_takes_an_approved_open_away(self, conn):
         sync_cron_jobs_to_db(conn, "alice", [self._job()])
         self._approve(conn, "open")
-        before = self._entries(conn)
         sync_cron_jobs_to_db(conn, "alice", [self._job(reach="public")])
-        assert self._entries(conn) == before
+        assert self._entries(conn) == set()
         assert set(self._refused(conn)) == {"public"}
 
     def test_an_edit_drops_open_and_asks_again(self, conn):

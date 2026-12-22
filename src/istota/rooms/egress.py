@@ -69,11 +69,13 @@ SEND_MAIL_VALUES = (SEND_MAIL_HELD, SEND_MAIL_POLICY)
 _LATER_DIGEST_COLUMNS = frozenset({"send_mail", "precheck", "mail_posture"})
 _JOB_ROW_COLUMNS = (
     "id, name, cron_expression, timezone, reach, once, egress_request, enabled, "
-    "auto_disabled_at, " + ", ".join(DIGEST_COLUMNS)
+    "auto_disabled_at, file_error, " + ", ".join(DIGEST_COLUMNS)
 )
 JOB_RUNNING = "running"
 JOB_DISABLED = "disabled"
 JOB_SUSPENDED = "suspended"
+#: Its CRON.md entry does not load, so the row is kept and does not run (#1387).
+JOB_UNREADABLE = "unreadable"
 #: `link` is the one-use page a job's declared requests are approved from (#1336).
 DECIDERS = frozenset({"web", "cli", "migration", "link"})
 POSTURE_PUBLIC = "public"
@@ -539,10 +541,21 @@ def public_job_approved(conn: sqlite3.Connection, root: "db.Task") -> bool:
     return _row_approved(conn, root, row, "public")
 
 
+def reach_permits(reach: str | None, kind: str) -> bool:
+    """Whether what the file states leaves room for this access approval: `limited` for
+    none, `public` for no `open:`. A file stating nothing leaves an approval alone, since
+    the upgrade's seed and the operator's CLI approve jobs whose file never asked."""
+    if reach == REACH_LIMITED:
+        return kind not in ACCESS_REQUESTS
+    return not (reach == POSTURE_PUBLIC and kind == "open")
+
+
 def _row_approved(
     conn: sqlite3.Connection, root: "db.Task", row: sqlite3.Row | None, kind: str,
 ) -> bool:
-    if row is None or not _task_runs_row_text(conn, root, row):
+    if row is None or not reach_permits(row["reach"], kind):
+        return False
+    if not _task_runs_row_text(conn, root, row):
         return False
     grants = grants_for(conn, root.user_id, cron_subject(row["name"]))
     return f"{kind}:{job_digest(row)}" in grants
@@ -637,6 +650,20 @@ def record_unapproved(conn: sqlite3.Connection, task_id: int, reach: str) -> Non
     conn.execute("UPDATE tasks SET egress_unapproved = ? WHERE id = ?", (reach, task_id))
 
 
+def narrow_queued(conn: sqlite3.Connection, job_id: int, reach: str) -> None:
+    """Bring occurrences still queued down to ``reach``, what the job's edited `reach`
+    gets with no approval. It only ever narrows. One already running keeps the reach it
+    read at its start, and an approval needs nothing here, since a task reads those then."""
+    if reach == REACH_FULL:
+        return
+    wider = (REACH_FULL,) if reach == POSTURE_PUBLIC else (REACH_FULL, POSTURE_PUBLIC)
+    conn.execute(
+        "UPDATE tasks SET egress_unapproved = ? WHERE scheduled_job_id = ? "
+        f"AND status IN ('pending', 'locked') AND egress_unapproved IN ({', '.join('?' for _ in wider)})",
+        (reach if reach == POSTURE_PUBLIC else None, job_id, *wider),
+    )
+
+
 def stored_unapproved(conn: sqlite3.Connection, task_id: int) -> str | None:
     row = conn.execute("SELECT egress_unapproved FROM tasks WHERE id = ?", (task_id,)).fetchone()
     return row[0] if row is not None else None
@@ -678,11 +705,17 @@ def sync_declared(
     Decided from the rows rather than from an edit, so a request is asked again when
     a flood evicted its row or the deployment went back to requiring approval. A
     dismissed row is still a row and does not ask again. A request taken out of the
-    file stops asking; a real refusal of that entry can raise it again.
+    file stops asking, and an approval of it goes too: the owner has narrowed the list,
+    and putting the entry back asks again. A host approved without the file ever naming
+    it is not in ``previous`` and stays.
     """
     entries = declared_entries(declared)
     for entry in declared_entries(previous):
         if entry not in entries:
+            conn.execute(
+                "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
+                (user_id, subject, entry),
+            )
             clear_refused(conn, user_id, subject, entry)
     if not ask or not entries:
         return False
@@ -786,6 +819,11 @@ def approve_job(
     if row is None:
         raise EntryRefused("There is no such job.")
     check_job_text(row, digest)
+    if kind == "open" and not reach_permits(row["reach"], kind):
+        raise EntryRefused(
+            f'This job\'s file says reach = "{row["reach"]}". Set reach = "full" in CRON.md, '
+            "or choose Full access on the job's page."
+        )
     if kind == "public" and row["reach"] != "public":
         raise EntryRefused('This job does not ask for public access: its reach is not "public".')
     if kind == MAIL_REQUEST and row["send_mail"] != SEND_MAIL_POLICY:
@@ -913,6 +951,26 @@ def drop_job_approvals(
         if cursor.rowcount > 0:
             dropped.append(kind)
     return dropped
+
+
+def drop_unasked_access(
+    conn: sqlite3.Connection, user_id: str, subject: str, reach: str, previous: str,
+) -> tuple[str, ...]:
+    """Delete the access approvals wider than what the job's file now asks for, and
+    return the kinds it asks for no longer. A `reach` taken out of the file means the
+    default, so it withdraws both; one that was never there withdraws nothing. An
+    approval narrower than the file stays."""
+    withdrawn = reach == REACH_UNSTATED and previous != REACH_UNSTATED
+    closed = tuple(
+        kind for kind in ACCESS_REQUESTS if withdrawn or not reach_permits(reach, kind)
+    )
+    for kind in closed:
+        conn.execute(
+            "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? "
+            "AND substr(entry, 1, ?) = ?",
+            (user_id, subject, len(kind) + 1, f"{kind}:"),
+        )
+    return closed
 
 
 def approvals_of_text(
@@ -1382,7 +1440,7 @@ def job_state(grants: frozenset[str], row: "sqlite3.Row | None") -> str:
     digest = job_digest(row)
     if row["reach"] == "public" and f"public:{digest}" in grants:
         return "public"
-    if f"open:{digest}" in grants:
+    if f"open:{digest}" in grants and reach_permits(row["reach"], "open"):
         return "open"
     return "limited"
 
@@ -1392,6 +1450,8 @@ def job_run_state(row: "Mapping | sqlite3.Row") -> str:
     A job both disabled and suspended reads as disabled, the state someone chose."""
     if not row["enabled"]:
         return JOB_DISABLED
+    if row["file_error"]:
+        return JOB_UNREADABLE
     return JOB_SUSPENDED if row["auto_disabled_at"] else JOB_RUNNING
 
 

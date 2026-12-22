@@ -5074,7 +5074,7 @@ def _admin_scheduler_section(conn: sqlite3.Connection) -> dict:
         """
         SELECT id, user_id, name, cron_expression, enabled, last_run_at,
                last_success_at, consecutive_failures, last_error,
-               auto_disabled_at, timezone
+               auto_disabled_at, file_error, timezone
         FROM scheduled_jobs
         ORDER BY user_id, name
         """,
@@ -5090,7 +5090,7 @@ def _admin_scheduler_section(conn: sqlite3.Connection) -> dict:
         # per-job label distinguishes them and this count cannot.
         enabled = bool(r["enabled"])
         suspended_at = _iso_utc(r["auto_disabled_at"])
-        if enabled and not suspended_at:
+        if enabled and not suspended_at and not r["file_error"]:
             active += 1
         else:
             paused += 1
@@ -5102,6 +5102,7 @@ def _admin_scheduler_section(conn: sqlite3.Connection) -> dict:
             "timezone": r["timezone"] or "",
             "enabled": enabled,
             "auto_disabled_at": suspended_at,
+            "file_error": r["file_error"],
             "last_run_at": _iso_utc(r["last_run_at"]),
             "last_success_at": _iso_utc(r["last_success_at"]),
             "consecutive_failures": r["consecutive_failures"] or 0,
@@ -6157,7 +6158,7 @@ def _drafts_snapshot(username: str) -> list[dict]:
             item = _draft_dict(draft, _draft_actions(conn, draft.task_id))
             spent += len(json.dumps(item))
             out.append(item)
-        out.extend(_unreadable_draft_dict(i) for i in listing.unreadable)
+        out.extend(_unreadable_draft_dict(conn, i) for i in listing.unreadable)
     return sorted(out, key=lambda d: d["id"])
 
 
@@ -11280,7 +11281,7 @@ def _location_shares_field(raw) -> list[dict] | None:
     return out or None
 
 
-_MAIL_STATES = frozenset({"sent", "held", "failed", "discarded"})
+_MAIL_STATES = frozenset({"sent", "held", "failed", "discarded", "unconfirmed"})
 # The mailed text is a second copy beside the answer on the byte-budgeted
 # room-event stream, the reason the reply excerpt is capped in SQL.
 _MAIL_BODY_MAX_CHARS = 4000
@@ -15489,6 +15490,15 @@ def _draft_actions(conn, task_id: int | None) -> list[str]:
     return _trace_tool_descriptions(None, _row_get(row, "actions_taken"))
 
 
+def _draft_send_in_progress(draft_id: int, status: str) -> bool:
+    """Whether a `sending` row is really going out; False means it was interrupted
+    and the card offers Dismiss."""
+    from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+
+    return (status == outbound_drafts.STATUS_SENDING
+            and outbound_drafts.send_in_progress(_config, draft_id))
+
+
 def _draft_dict(draft, actions: list[str]) -> dict:
     """One held draft as the client renders it.
 
@@ -15522,6 +15532,7 @@ def _draft_dict(draft, actions: list[str]) -> dict:
         # "Label (address)" for a draft held from a connected mail account,
         # None for the bot box.
         "from_line": draft.from_line,
+        "send_in_progress": _draft_send_in_progress(draft.id, draft.status),
         "created_at": _iso_utc(draft.created_at),
         "actions_taken": actions,
     }
@@ -15545,12 +15556,14 @@ def _draft_stub(draft) -> dict:
         "task_id": draft.task_id,
         "room_token": draft.room_token,
         "status": draft.status,
+        # In the stub too, so the frame changes when a send stops being live.
+        "send_in_progress": _draft_send_in_progress(draft.id, draft.status),
         "created_at": _iso_utc(draft.created_at),
         "truncated": True,
     }
 
 
-def _unreadable_draft_dict(draft_id: int) -> dict:
+def _unreadable_draft_dict(conn, draft_id: int) -> dict:
     """A held draft whose stored columns do not parse.
 
     Named rather than dropped: the user has mail held that they will otherwise
@@ -15558,9 +15571,17 @@ def _unreadable_draft_dict(draft_id: int) -> dict:
     columns the read just failed on, so there is nothing honest to put there.
     The card offers Discard alone, which is the one action that does not depend
     on reading the row. The 24-hour nag skips such a row rather than naming it
-    (`stale_unnagged`), so this listing is where it is answerable.
+    (`stale_unnagged`), so this listing is where it is answerable. One left in
+    `sending` says so, since Discard is refused there and Dismiss is not.
     """
-    return {"id": draft_id, "unreadable": True}
+    from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+
+    out = {"id": draft_id, "unreadable": True}
+    found = outbound_drafts.identity(conn, draft_id)
+    if found is not None and found[1] == outbound_drafts.STATUS_SENDING:
+        out["status"] = found[1]
+        out["send_in_progress"] = _draft_send_in_progress(draft_id, found[1])
+    return out
 
 
 def _chat_pending_drafts(username: str) -> list[dict]:
@@ -15586,7 +15607,7 @@ def _chat_pending_drafts(username: str) -> list[dict]:
         out = [
             _draft_dict(d, _draft_actions(conn, d.task_id)) for d in listing.drafts
         ]
-        out.extend(_unreadable_draft_dict(i) for i in listing.unreadable)
+        out.extend(_unreadable_draft_dict(conn, i) for i in listing.unreadable)
     return sorted(out, key=lambda d: d["id"])
 
 
@@ -15695,6 +15716,11 @@ async def chat_approve_draft(
              "retryable": False},
             status_code=500,
         )
+    except outbound_drafts.DraftBusy as e:
+        logger.warning("approving draft %s did not start: %s", draft_id, e)
+        return JSONResponse(
+            {"error": str(e), "sent": False, "retryable": True}, status_code=502,
+        )
     except outbound_drafts.DraftError as e:
         # Every remaining DraftError is permanent: email is not configured on
         # this instance, an attachment no longer resolves inside the owner's
@@ -15702,7 +15728,7 @@ async def chat_approve_draft(
         # Message-ID. None of them get better by pressing the button again, and
         # `.claude/rules/web-chat.md` sets the rule — "Retry is withheld where it
         # cannot succeed". 500 rather than 502: the fault is local, not the
-        # relay's. Caught after the three subclasses above and before the bare
+        # relay's. Caught after the subclasses above and before the bare
         # Exception, so the transport case keeps its own shape.
         logger.warning("approving draft %s refused: %s", draft_id, e)
         return JSONResponse(
@@ -15834,6 +15860,43 @@ async def chat_discard_draft(
             {"error": str(e), "state": current or "gone"}, status_code=409,
         )
     return {"status": "discarded", "draft_id": draft_id}
+
+
+@api_router.post("/chat/drafts/{draft_id}/dismiss")
+async def chat_dismiss_draft(
+    draft_id: int,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    """Close a draft whose send was interrupted. Nothing is sent.
+
+    A 409 carries `state` as the discard route's does: `sending` means a live
+    process is sending it now, `pending` that the send failed meanwhile.
+    """
+    from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+
+    username = user["username"]
+    owned = await asyncio.to_thread(_chat_draft_owner_status, draft_id, username)
+    if owned is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        await asyncio.to_thread(outbound_drafts.dismiss, _config, draft_id, by="web")
+    except outbound_drafts.DraftNotFound:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    except outbound_drafts.DraftNotPending as e:
+        current = await asyncio.to_thread(
+            _chat_draft_owner_status, draft_id, username,
+        )
+        return JSONResponse(
+            {"error": str(e), "state": current or "gone"}, status_code=409,
+        )
+    except outbound_drafts.DraftError:
+        logger.exception("draft %s could not be dismissed", draft_id)
+        return JSONResponse(
+            {"error": "this draft could not be dismissed", "retryable": False},
+            status_code=500,
+        )
+    return {"status": "dismissed", "draft_id": draft_id}
 
 
 def _chat_cancel_task(task_id: int, actor_user_id: str | None = None) -> str | None:
@@ -18693,7 +18756,8 @@ async def _read_wallet_body(request: Request, operation: str) -> dict:
     return body
 
 
-_WALLET_PURCHASE_TIMES = ("created_at", "updated_at", "authorized_at", "expires_at", "last_filled_at")
+_WALLET_PURCHASE_TIMES = ("created_at", "updated_at", "authorized_at", "expires_at", "last_filled_at",
+                          "budget_released_at")
 
 
 def _wallet_settings(user_id: str) -> dict:
@@ -18705,9 +18769,14 @@ def _wallet_settings(user_id: str) -> dict:
 
     with db.get_db(_config.db_path) as conn:
         recent = purchases.list_purchases(conn, user_id, limit=50)
+        releasable = purchases.releasable_ids(conn, user_id)
+        # This page is the only place to release one, so newer rows must not push it off.
+        older = releasable - {purchase["id"] for purchase in recent}
+        recent += [purchases.get_purchase(conn, user_id, ident) for ident in sorted(older, reverse=True)]
         for purchase in recent:
             task = db.get_task(conn, purchase["task_id"])
             purchase["room_token"] = canonical_token(conn, task.conversation_token) if task and task.user_id == user_id else None
+            purchase["releasable"] = purchase["id"] in releasable
             purchase["extra_hosts"] = json.loads(purchase["extra_hosts"])
             for column in _WALLET_PURCHASE_TIMES:
                 purchase[column] = _iso_utc(purchase[column])
@@ -18738,6 +18807,8 @@ def _mutate_wallet(user_id: str, operation: str, ident: int | None, fields: dict
                 raise cards.CardError("", "Invalid spending policy") from None
         elif operation == "cancel":
             purchases.cancel(conn, user_id=user_id, purchase_id=ident)
+        elif operation == "release":
+            purchases.release_from_budget(conn, user_id=user_id, purchase_id=ident)
         return {"ok": True}
 
 
@@ -18761,8 +18832,9 @@ async def _write_wallet(request: Request, user_id: str, operation: str, ident: s
         return JSONResponse({"detail": str(exc), "field": exc.field or None}, status_code=status)
     except WalletRefusal as exc:
         status = 404 if exc.reason == "purchase_not_found" else 400
-        return JSONResponse({"detail": "Purchase not found" if status == 404 else "Purchase is not open",
-                             "field": None}, status_code=status)
+        detail = {"purchase_not_found": "Purchase not found",
+                  "purchase_not_releasable": "Purchase cannot be released"}.get(exc.reason, "Purchase is not open")
+        return JSONResponse({"detail": detail, "field": None}, status_code=status)
     except HTTPException:
         raise
     except Exception as exc:
@@ -18807,6 +18879,12 @@ async def settings_wallet_policy(request: Request, user: dict = Depends(_require
 async def settings_wallet_purchase_cancel(ident: str, request: Request, user: dict = Depends(_require_api_auth),
                                           _csrf: None = Depends(_verify_origin)):
     return await _write_wallet(request, user["username"], "cancel", ident)
+
+
+@api_router.post("/settings/wallet/purchases/{ident}/release")
+async def settings_wallet_purchase_release(ident: str, request: Request, user: dict = Depends(_require_api_auth),
+                                           _csrf: None = Depends(_verify_origin)):
+    return await _write_wallet(request, user["username"], "release", ident)
 
 
 # --- Connected mail accounts ---------------------------------------------------

@@ -251,6 +251,40 @@ describe('chat store — held outbound drafts', () => {
       expect(notices.notifyError).not.toHaveBeenCalled();
     });
 
+    it('dismisses an interrupted send without approving or discarding it', async () => {
+      const stuck = draft({ status: 'sending', send_in_progress: false });
+      api.listOutboundDrafts.mockResolvedValue({ drafts: [stuck] });
+      const s = await freshSession();
+      await s.init();
+      api.dismissOutboundDraft.mockResolvedValue({ ok: true, status: 200 });
+
+      expect(await s.answerDraft(41, 'dismiss')).toBe(true);
+      expect(api.dismissOutboundDraft).toHaveBeenCalledWith(41);
+      expect(api.approveOutboundDraft).not.toHaveBeenCalled();
+      expect(api.discardOutboundDraft).not.toHaveBeenCalled();
+      expect(get(s.outboundDrafts)).toHaveLength(0);
+    });
+
+    it.each([
+      ['sending', 'being sent'],
+      ['pending', 'waiting for your approval again'],
+    ])('keeps the card when a dismiss finds the row %s', async (state, words) => {
+      const stuck = draft({ status: 'sending', send_in_progress: false });
+      api.listOutboundDrafts.mockResolvedValue({ drafts: [stuck] });
+      const s = await freshSession();
+      await s.init();
+      api.dismissOutboundDraft.mockResolvedValue({
+        ok: false,
+        status: 409,
+        failure: 'conflict',
+        state,
+      });
+
+      expect(await s.answerDraft(41, 'dismiss')).toBe(false);
+      expect(get(s.outboundDrafts)).toHaveLength(1);
+      expect(notices.notifyError.mock.calls[0][0]).toContain(words);
+    });
+
     it('keeps the card when a 409 names no state at all', async () => {
       // "We do not know" must not fall into the branch that reports the action
       // as having worked.

@@ -141,7 +141,7 @@ Istota notes the sender of mail that looks like an attempt to give it orders. Af
 
 Mail to somebody you did not approve [waits as a draft](messaging/email.md#which-outgoing-mail-waits). `!drafts` lists the drafts with their ids and recipients, and hidden recipients (Bcc) as a number. Without an id, `send` and `discard` work when exactly one draft waits.
 
-A draft whose sending was interrupted is not listed, because nobody can tell whether it went out. The web UI shows it. Web chat also shows drafts as cards: see [answering a held draft](messaging/email.md#held-drafts).
+A draft whose sending was interrupted is not listed, because nobody can tell whether it went out. The web UI shows it, with a Dismiss button that closes it without sending. Web chat also shows drafts as cards: see [answering a held draft](messaging/email.md#held-drafts).
 
 ## Search
 

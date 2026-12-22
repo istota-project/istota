@@ -3386,7 +3386,7 @@ prompt_file = "Users/alice/istota/scripts/prompts/gone.txt"
                 ("alice", "daily-check", "0 9 * * *", "Run check"),
             )
 
-        with caplog.at_level(logging.WARNING, "istota.scheduler"):
+        with caplog.at_level(logging.WARNING, "istota.cron_loader"):
             with db.get_db(db_path) as conn:
                 _sync_cron_files(conn, config)
                 jobs = db.get_user_scheduled_jobs(conn, "alice")
@@ -3394,7 +3394,7 @@ prompt_file = "Users/alice/istota/scripts/prompts/gone.txt"
         assert [j.name for j in jobs] == ["daily-check"]
         assert cron_path.read_text() == original
         assert any(
-            "none of them could be read" in r.getMessage() for r in caplog.records
+            "daily-check" in r.getMessage() for r in caplog.records
         )
 
     def test_a_file_with_no_fence_is_restored_from_the_table(self, db_path, tmp_path):
@@ -9270,15 +9270,9 @@ once = true
     def test_a_file_removal_that_did_not_happen_is_logged(
         self, mock_arun, mock_exec, db_path, tmp_path, caplog
     ):
-        """The row goes whatever the file does, so a lost removal must be said.
-
-        The table row is deleted whatever the writer answers, so if the file
-        keeps the job the next sync re-inserts it and a `once = true` job runs
-        a second time. Until ISSUE-369 `remove_job_from_cron_md` returned an
-        unconditional True and could not report a refused write at all, so
-        nothing anywhere said so. Here the job is simply absent from the file,
-        which reaches the same branch without needing a permission bit.
-        """
+        """A finished job the file does not list: the row goes, and the log says the
+        file was not changed (ISSUE-369). A write that is refused keeps the row
+        suspended instead (`tests/test_once_job_missed.py`)."""
         import logging
 
         from istota.storage import get_user_cron_path

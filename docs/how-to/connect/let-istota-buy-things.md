@@ -42,7 +42,7 @@ You may still want a ceiling. Under Spending policy, choose the currency you pay
 
 The bell tells you about each purchase that went through this way. Some purchases wait for you even below the limit, [among them](../../reference/wallet.md#what-needs-your-approval) every one from a room with other people.
 
-The budget counts each purchase once, at the amount that the bot declared. The bot may fill in the card up to 3 times for one purchase, and **each time can lead to a charge**. A purchase that ends as failed or cancelled no longer counts, even if the shop did charge you.
+The budget counts each purchase once, at the amount that the bot declared. The bot may fill in the card up to 3 times for one purchase, and **each time can lead to a charge**. Once the card was filled in, the purchase counts for 30 days, also when it ends as failed or cancelled, because the shop may have charged you. If it did not, [release it](#check-what-was-bought).
 
 ## Buy something
 
@@ -70,6 +70,8 @@ Your yes counts for this purchase only: this shop, this amount and this card, fo
 Settings > Wallet lists your last 50 purchases. The amounts and results there are what the bot reported, not what the bank booked. Compare them with the shop's confirmation and your card statement.
 
 If the bot is not sure whether an order went through, or the list says "unreported", look in the shop's account and at your bank first. **Do not ask it to try again before you know.** A page that timed out can have taken the money.
+
+A failed, cancelled or unreported purchase that went through without your approval still counts toward the 30-day budget. When your bank confirms that nothing was charged, choose Release beside it.
 
 ## Stop a purchase
 

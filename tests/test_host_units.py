@@ -1824,6 +1824,18 @@ def _unit_lines(path: Path, key: str) -> list[str]:
             if line.startswith(f"{key}=")]
 
 
+class TestTheContainersTrustStore:
+    """#1380: host.env's SSL_CERT_FILE and SSL_CERT_DIR are container paths. rclone
+    and docker, both Go, would read them on the host and trust nothing."""
+
+    def test_no_unit_that_reads_host_env_passes_them_on(self):
+        units = [path for path in sorted(HOST.glob("*.service"))
+                 if "-/srv/app/istota/host.env" in _unit_lines(path, "EnvironmentFile")]
+        assert HOST / "mount-nextcloud.service" in units
+        for path in units:
+            assert _unit_lines(path, "UnsetEnvironment") == ["SSL_CERT_FILE SSL_CERT_DIR"], path.name
+
+
 class TestTheMountsRemoteControl:
     """#939: the mount's directory cache is long because the tree watcher tells
     rclone what changed, over an rc on a Unix socket with a password."""

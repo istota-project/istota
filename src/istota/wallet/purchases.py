@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from istota.notifications.store import RaiseResult
 
 OPEN_STATES = ("held", "authorized", "filled")
+RELEASABLE_STATES = ("failed", "cancelled", "unreported")
 _PUBLIC_REASONS = frozenset({"card_not_found", "card_paused", "card_expired", "wallet_request_limit", "over_ceiling",
                              "weak_surface"})
 
@@ -247,6 +248,22 @@ def cancel(conn, *, user_id, purchase_id, task_id=None):
             close_task_questions(conn, row["task_id"])
             resolve_for_task(conn, user_id, row["task_id"], by="system")
         conn.execute("UPDATE wallet_purchases SET state='cancelled', updated_at=? WHERE id=?", (_stamp(), purchase_id))
+
+
+def releasable_ids(conn, user_id) -> set[int]:
+    """Closed purchases that still count toward the budget and that the user may release."""
+    return {row["id"] for row in policy.budget_purchases(conn, user_id) if row["state"] in RELEASABLE_STATES}
+
+
+def release_from_budget(conn, *, user_id, purchase_id):
+    """Stop counting a purchase. For the user's web session only: no task or skill may reach this."""
+    with _atomic(conn):
+        if get_purchase(conn, user_id, purchase_id) is None:
+            raise WalletRefusal("purchase_not_found")
+        if purchase_id not in releasable_ids(conn, user_id):
+            raise WalletRefusal("purchase_not_releasable")
+        conn.execute("UPDATE wallet_purchases SET budget_released_at=?, updated_at=? WHERE id=?",
+                     (_stamp(), _stamp(), purchase_id))
 
 
 def close_for_task(conn, task_id, state):
