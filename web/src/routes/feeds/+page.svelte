@@ -370,7 +370,8 @@
   // What Shift+A would mark, fixed when it is asked: nothing newer than the
   // newest entry on screen.
   function askMarkRead() {
-    if (entries.length === 0) return;
+    // Until the chosen view has loaded, the cards are still the last one's.
+    if (loading || error || entries.length === 0) return;
     if ($showStarred) {
       // mark-as-read has no starred scope, and `all` below the newest
       // starred id would reach every feed, so send the cards on screen.

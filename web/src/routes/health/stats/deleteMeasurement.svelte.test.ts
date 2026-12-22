@@ -118,6 +118,25 @@ describe('deleting a measurement', () => {
     expect(await table()).toHaveTextContent('825 kg');
   });
 
+  it('shows a measurement stored with a day alone without a time', async () => {
+    stored = [stat(1, 82, { measured_at: '2026-05-08' })];
+    render(Page);
+    const row = within(await table()).getAllByRole('row')[1];
+    expect(row.querySelector('time')).toHaveTextContent(/8/);
+    expect(row.querySelector('time')!.textContent).not.toContain(':');
+  });
+
+  it('starts over when a sync put a whole page above the rows it holds', async () => {
+    const many = (from: number, n: number) =>
+      Array.from({ length: n }, (_, i) => stat(from + i, from + i));
+    stored = many(1, 60);
+    render(Page);
+    await table();
+    stored = [...stored, ...many(61, 50)];
+    await fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(async () => expect(await table()).toHaveTextContent('110 kg'));
+  });
+
   it('reads the next page from after the rows it still holds', async () => {
     stored = Array.from({ length: 60 }, (_, i) =>
       stat(i + 1, i + 1, { measured_at: '2026-12-01T09:00:00Z' }),

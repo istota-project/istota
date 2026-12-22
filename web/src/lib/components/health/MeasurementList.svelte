@@ -82,7 +82,11 @@
       if (!current()) return;
       // A measurement logged since the first page moves every later one down.
       const held = new Set(rows.map((r) => r.id));
-      rows = [...rows, ...stats.filter((s) => !held.has(s.id))];
+      const fresh = stats.filter((s) => !held.has(s.id));
+      // A page of nothing new means a sync put that many above these rows; the
+      // offset would stay where it is, so read from the top again.
+      if (stats.length === PAGE && fresh.length === 0) return void load();
+      rows = [...rows, ...fresh];
       hasMore = stats.length === PAGE;
     } catch (e) {
       if (current()) moreError = e instanceof Error ? e.message : 'Failed to load measurements';
@@ -106,6 +110,11 @@
     if (stat.value == null) return '—';
     const shown = formatStat(stat.metric, stat.value, stat.unit, displayUnits);
     return `${shown.value} ${shown.unit}`;
+  }
+
+  // A lab report and `log --date 2026-05-08` store a day with no time.
+  function dateFormatOf(stat: HealthStat): 'date' | 'datetime' {
+    return /^\d{4}-\d{2}-\d{2}$/.test(stat.measured_at) ? 'date' : 'datetime';
   }
 
   function sourceText(stat: HealthStat): string {
@@ -164,7 +173,7 @@
             <tr>
               <td class="cell-primary">{metricLabel(stat.metric)}</td>
               <td class="num">{valueText(stat)}</td>
-              <td><Timestamp value={stat.measured_at} format="datetime" /></td>
+              <td><Timestamp value={stat.measured_at} format={dateFormatOf(stat)} /></td>
               <td class:card-hidden={!sourceText(stat)}>{sourceText(stat)}</td>
               <td class="cell-wrap" class:card-hidden={!stat.notes}>{stat.notes ?? ''}</td>
               <td class="col-actions">
@@ -197,8 +206,8 @@
       <p>
         Are you sure you want to delete <strong>{metricLabel(stat.metric)} {valueText(stat)}</strong
         >
-        from <Timestamp value={stat.measured_at} format="datetime" />? It goes from the charts and
-        from what the assistant reads. This cannot be undone.
+        from <Timestamp value={stat.measured_at} format={dateFormatOf(stat)} />? It goes from the
+        charts and from what the assistant reads. This cannot be undone.
       </p>
       {#if stat.source === 'garmin'}
         <p>It came from Garmin. A Garmin sync that covers its day adds it again.</p>

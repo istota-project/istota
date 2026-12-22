@@ -101,3 +101,14 @@ def test_the_deferred_op_removes_it_after_the_task(tmp_path, alice):
     assert ops == [{"op": "delete_stat", "stat_id": wrong}]
     assert _replay(alice, ddir, ops) == 1
     assert _values(alice) == [82.5]
+
+
+def test_a_corrected_old_measurement_does_not_become_the_latest(alice):
+    """Correcting is delete, then log with the old date, so the corrected row
+    has the highest id and not the newest reading."""
+    env = _env(alice)
+    wrong = _add(alice, 825, measured_at="2026-01-05T09:00:00Z")
+    _add(alice, 80, measured_at="2026-12-20T09:00:00Z")
+    _run(["delete-stat", str(wrong)], env)
+    _run(["log", "weight", "82.5", "--date", "2026-01-05T09:00:00Z"], env)
+    assert _run(["latest"], env)["stats"]["weight"]["value"] == 80

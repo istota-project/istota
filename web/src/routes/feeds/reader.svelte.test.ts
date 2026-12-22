@@ -248,6 +248,19 @@ it('Shift+A asks first, and Cancel marks nothing', async () => {
   expect(api.updateEntriesStatus).not.toHaveBeenCalled();
 });
 
+it('Shift+A asks nothing while the cards on screen are of the view before', async () => {
+  render(Page);
+  await screen.findByText('Gallery body');
+  api.updateEntriesStatus.mockClear();
+  api.getFeeds.mockRejectedValueOnce(new Error('Offline'));
+  showStarred.set(true);
+  await screen.findByText('Failed to load feeds');
+  await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+  await tick();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(api.updateEntriesStatus).not.toHaveBeenCalled();
+});
+
 it('Shift+A in the open reader asks nothing, since the question would be under it', async () => {
   const { reader } = await open();
   await fireEvent.keyDown(reader, { key: 'A', shiftKey: true });

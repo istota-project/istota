@@ -572,12 +572,17 @@ def stat_exists_for_source(
 
 
 def latest_stats(conn: sqlite3.Connection) -> dict[str, Stat]:
-    """Latest stat per metric. Maps metric → :class:`Stat`."""
+    """Latest stat per metric. Maps metric → :class:`Stat`.
+
+    By when it was measured: a reading logged late, or logged again to correct
+    one, has the highest id and is not the newest.
+    """
     rows = conn.execute(
         """
-        SELECT * FROM stats
-        WHERE id IN (
-            SELECT MAX(id) FROM stats GROUP BY metric
+        SELECT * FROM stats AS s
+        WHERE id = (
+            SELECT id FROM stats WHERE metric = s.metric
+            ORDER BY measured_at DESC, id DESC LIMIT 1
         )
         """
     ).fetchall()
