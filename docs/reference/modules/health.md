@@ -21,7 +21,7 @@ Istota is not a medical device and gives no medical advice. Flags compare a numb
 
 Uploaded files are in your bot folder, under `health/uploads/`. **Whoever can open that folder can open them**, for example in Nextcloud if you share it.
 
-The bot is told not to write health values into its [memory](../../features/memory.md), notes, or briefings. Lasting facts, such as an allergy or a chronic condition, may go into the memory. That is an instruction and not a lock.
+The bot is told not to write health values into its [memory](../memory.md), notes, or briefings. Lasting facts, such as an allergy or a chronic condition, may go into the memory. That is an instruction and not a lock.
 
 ## What goes to the model provider
 

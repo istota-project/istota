@@ -4,7 +4,7 @@ sidebar_label: Memory and skills
 
 # Memory and skill settings
 
-What Istota remembers, when it writes memories, and what it recalls. [Memory](../../features/memory.md) describes each kind. The caps on memory in a prompt, `max_memory_chars` and `max_knowledge_facts`, are [top-level settings](core.md#top-level-settings). [`config.toml`](index.md) lists every table.
+What Istota remembers, when it writes memories, and what it recalls. [Memory](../memory.md) describes each kind. The caps on memory in a prompt, `max_memory_chars` and `max_knowledge_facts`, are [top-level settings](core.md#top-level-settings). [`config.toml`](index.md) lists every table.
 
 ## `[skills]`
 
@@ -59,7 +59,7 @@ The same for rooms.
 
 ## `[playbooks]`
 
-Procedures learned from tasks that went well. See [learned playbooks](../../features/memory.md#layer-6-learned-playbooks-procedural-memory).
+Procedures learned from tasks that went well. See [learned playbooks](../memory.md#what-is-kept).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -71,5 +71,5 @@ Procedures learned from tasks that went well. See [learned playbooks](../../feat
 
 ## Used by
 
-- [Memory](../../features/memory.md)
-- [Skills](../../features/skills.md)
+- [Memory](../memory.md)
+- [Skills](../skills.md)

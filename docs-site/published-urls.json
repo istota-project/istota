@@ -564,6 +564,14 @@
     "the-part-that-is-not-shared",
     "related"
   ],
+  "/explanation/memory/": [
+    "why-there-is-more-than-one",
+    "it-writes-without-asking-you",
+    "private-memory-and-shared-rooms",
+    "why-forgetting-takes-several-steps",
+    "who-can-read-it",
+    "read-next"
+  ],
   "/explanation/models-and-brains/": [
     "two-brains",
     "why-the-brains-are-not-mixed-by-themselves",
@@ -608,6 +616,14 @@
     "the-name",
     "read-next"
   ],
+  "/explanation/plugins/": [
+    "four-ways-to-change-a-skill",
+    "what-installing-one-means",
+    "what-the-rules-are-for",
+    "where-its-secrets-go",
+    "what-it-cannot-do-yet",
+    "read-next"
+  ],
   "/explanation/security/": [
     "what-istota-relies-on",
     "what-a-task-can-see",
@@ -633,6 +649,13 @@
     "people-who-go",
     "groups",
     "who-else-can-read-it",
+    "read-next"
+  ],
+  "/explanation/skills/": [
+    "instructions-and-a-program",
+    "why-the-bot-does-not-read-them-all",
+    "why-some-always-come-together",
+    "why-your-rules-go-beside-a-skill",
     "read-next"
   ],
   "/explanation/unattended-work/": [
@@ -1503,6 +1526,40 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/extend/fix-a-plugin-that-does-not-load/": [
+    "the-sync-refuses-it",
+    "doctor-gives-a-reason",
+    "the-wheel-loads-as-no-plugin",
+    "it-loads-but-does-not-work",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/extend/install-a-plugin/": [
+    "install-it",
+    "give-it-its-credentials",
+    "let-a-job-use-it",
+    "update-it",
+    "move-it-to-another-machine",
+    "remove-it",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/extend/set-your-developer-workflow/": [
+    "decide-where-it-goes",
+    "write-it",
+    "what-it-cannot-change",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/extend/write-a-plugin/": [
+    "make-the-package",
+    "write-the-instructions",
+    "write-the-program",
+    "try-it",
+    "build-the-wheel",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/install/": [],
   "/how-to/install/check-a-new-install/": [
     "check-it",
@@ -1827,6 +1884,16 @@
     "split-a-transaction",
     "ask-the-bot",
     "for-the-operator-the-command-line",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/correct-what-istota-remembers/": [
+    "see-what-is-there",
+    "change-usermd",
+    "correct-or-delete-a-fact",
+    "correct-a-dated-memory",
+    "correct-what-is-kept-for-others-too",
+    "keep-it-from-coming-back",
     "check-that-it-worked",
     "related"
   ],
@@ -2386,6 +2453,17 @@
     "the-language-in-a-link",
     "used-by"
   ],
+  "/reference/memory/": [
+    "what-is-kept",
+    "what-a-task-gets",
+    "the-nightly-pass",
+    "usermd",
+    "facts",
+    "searching",
+    "after-something-is-deleted",
+    "who-can-read-it",
+    "used-by"
+  ],
   "/reference/messaging/": [],
   "/reference/messaging/email/": [
     "addresses",
@@ -2564,6 +2642,14 @@
     "push-settings",
     "push-delivery",
     "devices",
+    "used-by"
+  ],
+  "/reference/plugin-packages/": [
+    "the-package",
+    "manifest",
+    "setup_env",
+    "what-a-plugin-may-import",
+    "on-the-server",
     "used-by"
   ],
   "/reference/private-push-v1/": [
@@ -2759,6 +2845,15 @@
     "safety",
     "selection",
     "checking-availability"
+  ],
+  "/reference/skills/": [
+    "the-skills",
+    "what-is-loaded",
+    "switching-skills-off",
+    "which-version-is-used",
+    "finding-out-what-you-have",
+    "repositories",
+    "used-by"
   ],
   "/reference/stack/": [
     "services",

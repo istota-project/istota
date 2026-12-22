@@ -18,7 +18,7 @@ A group is a named set of users of one install, with a notebook, a folder, store
 
 **The rule for all of it:** everything in a group may be said in front of every member, present and future, in any room where the group is used. No single line can be kept from a member.
 
-Nothing is written there without somebody asking. The nightly memory work writes to a user's memory and to a room's `CHANNEL.md`, never to a group's notebook or values.
+Nothing is written there without somebody asking. The nightly memory work writes to a user's memory and to the dated memories of a room, never to a group's notebook or values.
 
 ## Who can do what
 
@@ -128,4 +128,4 @@ Members cannot be changed from chat, and people without an account cannot be inv
 
 - [How to set up a group](../how-to/chat/set-up-a-group.md)
 - [About shared rooms](../explanation/shared-rooms.md)
-- [Memory](../features/memory.md#group-memory-groupmd)
+- [About memory](../explanation/memory.md)

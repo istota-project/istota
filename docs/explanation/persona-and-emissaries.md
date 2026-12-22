@@ -50,4 +50,4 @@ The program is called `istota` everywhere: the commands, the database, the setti
 
 - [How to change the persona](../how-to/extend/change-the-persona.md)
 - [Persona and prompt files](../reference/files/prompt-files.md)
-- [Memory](../features/memory.md), for `USER.md`
+- [About memory](memory.md), for `USER.md`

@@ -26,7 +26,7 @@ Run it as root on the machine. On a Mac, [the Mac's own `istota-stack`](istota-s
 | `config-apply` | Applies what an admin asked for in the web editor. A service runs it |
 | `put-files` | Writes credential files and the list of admins |
 | `push-key` | Makes or imports the key for private push previews |
-| `plugins` | Installs [skill plugins](../../plugins/installing.md), or lists them |
+| `plugins` | Installs [skill plugins](../../how-to/extend/install-a-plugin.md), or lists them |
 | `up` | Starts the stack. See [Running the stack](#running-the-stack) |
 | `down` | Stops it |
 | `hold` | Keeps the containers off the network, or lets them back on |
@@ -173,7 +173,7 @@ istota-stack host-env KEY=VALUE …
 | Applying a plan | Takes the [options of `istota apply`](../settings-plan.md#commands). **`--prune` deletes what the plan leaves out.** It prints one JSON result. When a change needs it, the stack restarts once. `--no-restart` leaves that to the next `apply` without the option. `--check` does not look at the install. The credentials file must be a plain file with mode 0600 |
 | Writing credential files | Reads `{"secrets": {"NAME": "VALUE"}, "admins": "TEXT"}` from stdin. `null` keeps the file that is there, or makes an empty one, and names that are left out stay. An empty string empties a credential. `admins` replaces the whole list. It restarts nothing, so restart the stack for a new credential to be used |
 | The push key | Neither form replaces a key without `--force`. After that, every device has to enroll again. `import` reads the key from stdin, and not from a terminal |
-| Plugins | Installs the wheels in `plugins/src/` and restarts the daemon and the web UI onto them. `status` lists the wheels and says whether they are the ones installed. See [what `plugins sync` does](../../plugins/installing.md#what-plugins-sync-does) |
+| Plugins | Installs the wheels in `plugins/src/` and restarts the daemon and the web UI onto them. `status` lists the wheels and says whether they are the ones installed. See [what `plugins sync` does](../plugin-packages.md#plugins-sync) |
 | A value of `host.env` | Keeps every other line. Nothing is restarted or provisioned: run `/srv/app/istota/src/host/provision.sh` for a value it reads. Setting `RELEASE_SIGNING_KEY` has the checks of `trust-signer` |
 
 ## Running the stack

@@ -335,7 +335,7 @@ istota secret export    -u USER --out FILE   # write a KeePass file
 istota secret import    -u USER FILE [--include-changed] [--keyfile FILE]   # read one
 ```
 
-Prefer `--value-stdin`. Other processes on the machine can read a value on the command line. It takes the whole input, up to 1 MiB, without one line ending at the end. `ensure` knows a fixed set of services and names, listed in [Credentials](../credentials.md), and those of [loaded plugins](../../plugins/installing.md#giving-a-plugin-its-credentials).
+Prefer `--value-stdin`. Other processes on the machine can read a value on the command line. It takes the whole input, up to 1 MiB, without one line ending at the end. `ensure` knows a fixed set of services and names, listed in [Credentials](../credentials.md), and those of [loaded plugins](../../how-to/extend/install-a-plugin.md#give-it-its-credentials).
 
 `vault-new` prints the name and never the password. `remove` refuses a credential that was made this way; `retire` deletes it. **`retire` cannot be undone.** A KeePass file you exported earlier keeps its copy.
 

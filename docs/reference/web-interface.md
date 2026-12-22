@@ -186,7 +186,7 @@ On a narrow screen, the sections are behind the button at the top left.
 | Scheduled jobs | [Your jobs](../how-to/automate/schedule-a-job.md), their runs and what each may reach |
 | Assignments | [Your assignments](assignments.md), where the feature is on |
 | Connections | Nextcloud, with its [calendars and address books](nextcloud.md#the-nextcloud-card), [Google](google-workspace.md), [Garmin](../how-to/connect/connect-garmin.md), Karakeep, ntfy and mail accounts. What you type into a field is stored encrypted and never shown again |
-| Plugins | [Installed plugins](../plugins/installing.md#giving-a-plugin-its-credentials) and their credentials |
+| Plugins | [Installed plugins](../how-to/extend/install-a-plugin.md#give-it-its-credentials) and their credentials |
 | Devices | Add a phone. Phones that can send notes, voice or location, and other trackers, each with a button to take its access away |
 | App settings | In the iPhone app only |
 

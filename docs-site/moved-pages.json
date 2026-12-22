@@ -85,7 +85,7 @@
       "changing-settings": "/how-to/operate/manage-the-stack#change-a-setting",
       "upgrading-an-existing-deployment": "/how-to/operate/update",
       "optional-profiles": "/reference/stack#optional-services",
-      "skill-plugins": "/plugins/installing",
+      "skill-plugins": "/how-to/extend/install-a-plugin",
       "storage": "/reference/stack#storage",
       "ingress-and-tls": "/how-to/operate/set-up-ingress-and-tls",
       "state-and-volumes": "/reference/stack#state-and-volumes",
@@ -985,7 +985,7 @@
       "setup": "/how-to/records/record-health-data#set-up-your-profile",
       "database": "/development/internals/health#storage",
       "web-pages": "/reference/web-interface#addresses",
-      "skill-cli": "/reference/skills-index#health",
+      "skill-cli": "/reference/skills#the-skills",
       "immunization-coverage-status": "/reference/modules/health#vaccination-coverage",
       "privacy": "/reference/modules/health#who-can-see-it"
     }
@@ -999,6 +999,123 @@
       "entry-retention": "/reference/modules/feeds#what-is-deleted",
       "polling-and-rate-limits": "/reference/modules/feeds#how-often-it-asks",
       "storage": "/development/internals/feeds#storage"
+    }
+  },
+  {
+    "from": "/features/memory",
+    "to": "/explanation/memory",
+    "anchors": {
+      "where-it-lives": "/reference/memory#what-is-kept",
+      "the-layers": "/reference/memory#what-is-kept",
+      "layer-6-learned-playbooks-procedural-memory": "/reference/memory#what-is-kept",
+      "sleep-cycle": "/reference/memory#the-nightly-pass",
+      "op-based-usermd-curation": "/architecture/memory#usermd-curation",
+      "pinned-sections": "/reference/memory#usermd",
+      "unified-retention": "/reference/memory#what-is-kept",
+      "memory-size-cap": "/reference/memory#what-a-task-gets",
+      "prompt-order": "/reference/memory#what-a-task-gets",
+      "configuration": "/reference/configuration/memory-and-skills",
+      "schema": "/architecture/memory#storage-layout",
+      "cli-surface": "/architecture/memory#cli-surface",
+      "group-memory-groupmd": "/reference/groups#the-notebook"
+    }
+  },
+  {
+    "from": "/features/skills",
+    "to": "/explanation/skills",
+    "anchors": {
+      "how-skills-work": "/explanation/skills",
+      "selection-deterministic-matching": "/reference/skills#what-is-loaded",
+      "selection-observability": "/reference/skills#what-is-loaded",
+      "on-demand-menu": "/reference/skills#what-is-loaded",
+      "bundled-skills": "/reference/skills#the-skills",
+      "skill-anatomy": "/development/adding-skills",
+      "skill-clis": "/reference/cli/istota-skill",
+      "discovery-layers": "/reference/skills#which-version-is-used",
+      "per-skill-user-overlays": "/reference/files/skill-overlays",
+      "fingerprinting": "/reference/skills#which-version-is-used",
+      "placeholder-substitution": "/development/adding-skills",
+      "creating-new-skills": "/development/adding-skills",
+      "configuration": "/reference/skills#switching-skills-off"
+    }
+  },
+  {
+    "from": "/reference/skills-index",
+    "to": "/reference/skills",
+    "anchors": {
+      "always-included": "/reference/skills#the-skills",
+      "communication": "/reference/skills#the-skills",
+      "productivity": "/reference/skills#the-skills",
+      "information": "/reference/skills#the-skills",
+      "media": "/reference/skills#the-skills",
+      "publishing": "/reference/skills#the-skills",
+      "accounting": "/reference/skills#the-skills",
+      "google-workspace": "/reference/skills#the-skills",
+      "location": "/reference/skills#the-skills",
+      "health": "/reference/skills#the-skills",
+      "infrastructure": "/reference/skills#the-skills",
+      "monitoring": "/reference/skills#the-skills",
+      "purchases": "/reference/skills#the-skills",
+      "development": "/reference/skills#repositories",
+      "specs": "/reference/skills#repositories",
+      "safety": "/reference/skills#skills-that-come-with-others",
+      "selection": "/reference/skills#what-is-loaded",
+      "checking-availability": "/reference/skills#finding-out-what-you-have"
+    }
+  },
+  {
+    "from": "/plugins/overview",
+    "to": "/explanation/plugins",
+    "anchors": {
+      "skills-and-plugins": "/explanation/plugins#four-ways-to-change-a-skill",
+      "plugin-or-bundled-skill": "/explanation/plugins#four-ways-to-change-a-skill",
+      "how-a-plugin-reaches-a-task": "/explanation/plugins#what-installing-one-means",
+      "limits-in-this-version": "/explanation/plugins#what-it-cannot-do-yet"
+    }
+  },
+  {
+    "from": "/plugins/security",
+    "to": "/explanation/plugins",
+    "anchors": {
+      "what-a-plugin-can-reach": "/explanation/plugins#what-installing-one-means",
+      "how-its-secrets-are-handled": "/explanation/plugins#where-its-secrets-go",
+      "what-is-left-to-the-plugin-author": "/explanation/plugins#where-its-secrets-go"
+    }
+  },
+  {
+    "from": "/plugins/installing",
+    "to": "/how-to/extend/install-a-plugin",
+    "anchors": {
+      "on-the-stack": "/how-to/extend/install-a-plugin#install-it",
+      "what-plugins-sync-does": "/reference/plugin-packages#plugins-sync",
+      "with-the-ansible-role": "/how-to/operate/manage-a-vm-with-ansible#install-skill-plugins",
+      "in-a-development-checkout": "/how-to/extend/write-a-plugin#try-it",
+      "giving-a-plugin-its-credentials": "/how-to/extend/install-a-plugin#give-it-its-credentials",
+      "checking-what-loaded": "/how-to/extend/fix-a-plugin-that-does-not-load",
+      "updates-rollbacks-and-restores": "/how-to/extend/install-a-plugin#update-it",
+      "scheduled-jobs-that-run-a-plugin": "/how-to/extend/install-a-plugin#let-a-job-use-it"
+    }
+  },
+  {
+    "from": "/plugins/writing",
+    "to": "/how-to/extend/write-a-plugin",
+    "anchors": {
+      "1-the-package": "/how-to/extend/write-a-plugin#make-the-package",
+      "2-the-manifest-skillmd": "/how-to/extend/write-a-plugin#write-the-instructions",
+      "3-the-program-__init__py-and-__main__py": "/how-to/extend/write-a-plugin#write-the-program",
+      "4-a-secret": "/reference/plugin-packages#environment-variables",
+      "5-build-install-try-it": "/how-to/extend/write-a-plugin#try-it",
+      "path-arguments": "/reference/plugin-packages#path-arguments",
+      "the-rules": "/reference/plugin-packages",
+      "known-gaps": "/explanation/plugins#what-it-cannot-do-yet"
+    }
+  },
+  {
+    "from": "/development/development-rules-user",
+    "to": "/how-to/extend/set-your-developer-workflow",
+    "anchors": {
+      "restoring-the-pre-337-routine": "/how-to/extend/set-your-developer-workflow#write-it",
+      "trimming-it": "/how-to/extend/set-your-developer-workflow#write-it"
     }
   },
   {

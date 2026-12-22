@@ -148,7 +148,7 @@ Guardrails on this path: subtask creation is **admin-only**, prompt-only (never 
 | `memory/knowledge_graph.py` | Temporal entity-relationship triples with validity windows |
 | `memory/curation/` | Op-based USER.md curation (parser, ops, prompt, audit) |
 
-See [Memory](../features/memory.md) for the layered design (USER.md, CHANNEL.md, dated memories, recall, knowledge graph) and how each layer enters prompts.
+See [Memory](../reference/memory.md) for the layered design (USER.md, CHANNEL.md, dated memories, recall, knowledge graph) and how each layer enters prompts.
 
 ### Output
 
