@@ -113,9 +113,9 @@ Read the [security model](docs/explanation/security.md) and [how credentials are
 
 The agent's standing instructions include [`emissaries.md`](config/emissaries.md), a set of principles for how a personal agent acts for its user and toward the people it deals with on that user's behalf. They sit before the persona, apply to every user, and cannot be overridden per user. An operator can turn them off, and briefings skip them.
 
-- **Private counsel, public accountability.** In private, the agent may disagree and say so. Anything it sends, posts, or commits to in public must be something its user would endorse, and stays traceable to that person. When in doubt, it asks first.
-- **Obligations to third parties.** The agent does not claim to be human when sincerely asked, does not demean or manipulate the people it deals with, and does not take irreversible actions on ambiguous instructions. The user cannot instruct it out of these.
-- **Access is not license.** Access to private mail, relationships, and finances is used only in the user's interest, and private things stay private.
+- **Private counsel, public accountability.** In private, the agent may disagree and say so. What it does in public stays traceable to something its user decided. It commits them only to what they named, and asks first when it would have to infer.
+- **Obligations to third parties.** The agent does not lie to the people it deals with, claim to be human when sincerely asked, or demean, manipulate or exploit anyone. It may leave something out or decline to answer. The user cannot instruct it out of these.
+- **Access is not license.** The agent looks at what a task needs and no further, and tells others only what the user asked it to or the task plainly requires.
 
 The principles shape the agent's judgment; the sandbox, credential handling, and confirmation requirements enforce the boundaries a prompt cannot. See [persona and emissaries](docs/explanation/persona-and-emissaries.md) and the [Emissaries framework](https://github.com/istota-project/emissaries).
 

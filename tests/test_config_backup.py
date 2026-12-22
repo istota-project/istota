@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +21,9 @@ from istota.config_editor.edits import ChangeError
 from istota.config_editor.secrets import SENTINEL
 from istota.credentials.kdbx_import import VAULT_MAX_ENTRIES
 from istota.credentials.names import VAULT_MAX_VALUE_BYTES
+
+# `Config.db_path` defaults to a path under the cwd, where a checkout may hold a database.
+NO_DB = Path("/nonexistent/istota.db")
 
 IMAP_FILE = "imap-file-value-31"
 IMAP_INLINE = "imap-inline-value-32"
@@ -381,7 +385,7 @@ def _preview(current_text, change_set, environ=None):
         return CheckResult()
 
     return asyncio.run(edits.preview(
-        current_text, change_set, config=Config(admin_users={"alice"}), acting_admin="alice",
+        current_text, change_set, config=Config(admin_users={"alice"}, db_path=NO_DB), acting_admin="alice",
         run_check=run_check, environ=environ or {},
     ))
 

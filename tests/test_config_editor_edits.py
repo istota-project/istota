@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +14,9 @@ from istota.config_editor import edits
 from istota.config_editor.edits import ChangeError
 from istota.config_editor.secrets import SENTINEL
 from istota.webui import auth as web_auth
+
+# `Config.db_path` defaults to a path under the cwd, where a checkout may hold a database.
+NO_DB = Path("/nonexistent/istota.db")
 
 
 class TestApplyOps:
@@ -200,7 +204,7 @@ def _fake_check(result: CheckResult):
 def _preview(current_text, change_set, *, config=None, result=None, environ=None):
     run_check, seen = _fake_check(result or CheckResult())
     found = asyncio.run(edits.preview(
-        current_text, change_set, config=config or Config(admin_users={"alice"}),
+        current_text, change_set, config=config or Config(admin_users={"alice"}, db_path=NO_DB),
         acting_admin="alice", run_check=run_check, environ=environ or {},
     ))
     return found, seen
@@ -307,7 +311,7 @@ class TestPreview:
         asyncio.run(edits.preview(
             CURRENT,
             {"secrets": {"istota_servarr_radarr_api_key": "arr-key-1", "istota_email_imap_password": ""}},
-            config=Config(admin_users={"alice"}), acting_admin="alice", run_check=run_check, environ={},
+            config=Config(admin_users={"alice"}, db_path=NO_DB), acting_admin="alice", run_check=run_check, environ={},
         ))
         assert environs == [{"ISTOTA_SERVARR_RADARR_API_KEY": "arr-key-1", "ISTOTA_EMAIL_IMAP_PASSWORD": ""}]
 
@@ -394,7 +398,7 @@ class TestPreview:
         assert found.admins == ["alice"] and found.admins_changed
 
     def test_the_same_admins_in_another_order_is_no_change(self):
-        found, _ = _preview(CURRENT, {"admins": ["bob", "alice"]}, config=Config(admin_users={"alice", "bob"}))
+        found, _ = _preview(CURRENT, {"admins": ["bob", "alice"]}, config=Config(admin_users={"alice", "bob"}, db_path=NO_DB))
         assert not found.admins_changed and found.admins is None
 
     def test_an_inline_credential_cleared_is_removed(self):
