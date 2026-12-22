@@ -33,6 +33,8 @@ Nothing is written there without somebody asking. The nightly memory work writes
 | Manage group briefings | No | Yes | No |
 | Create or archive a group, set up its storage | No | No | Yes |
 
+**An admin can add themselves to a group, and then reads all of it.** The list of members and the history show it.
+
 An owner has no access to another member's own memory, files or credentials. The kind is only a label.
 
 Admin → Groups shows an admin the members, the history of memberships, and the newest 500 events. For a change to a file it shows what kind it was, who made it and when, not the file. `istota group show` on the server prints all of it. Whoever runs the server can read the workspace there.

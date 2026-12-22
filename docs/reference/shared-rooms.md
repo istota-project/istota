@@ -34,7 +34,7 @@ Every message is recorded with its author before anything decides whether to ans
 
 | Room | Recorded |
 |---|---|
-| Talk, WhatsApp | What is written while the bot is in the group. A picture or file nobody addressed to the bot is recorded as a line that says what was sent |
+| Talk, WhatsApp | What is written while the bot is in the group. On Talk also the messages from before, up to [`talk_context_limit`](configuration/messaging.md) (100), which it reads when it is added and can use in its answers. A picture or file nobody addressed to the bot is recorded as a line that says what was sent |
 | Web | Every message |
 | Email thread | Every mail that reaches the bot and gets past the [confirmation gate](../features/email.md#email-confirmation-gate). A held mail only after its approval |
 
@@ -127,8 +127,8 @@ A guest cannot run commands, answer a confirmation, or stop, steer or retry a ta
 | Whose turn | Runs as | Files, accounts and skills | Personal memory in the prompt |
 |---|---|---|---|
 | A member's message | That member | All that member has, guest present or not | No |
-| A guest's message | The host | None of the host's. Only the skills that read nothing personal, and the room's `CHANNEL.md`. No web tools | No |
-| A member's own scheduled job or briefing for a room they are in | That member | All that member has. A job is limited to the network addresses it is approved for | No |
+| A guest's message | The host | None of the host's, but their [My notes](#my-notes) unless guest replies are `direct`. Only the skills that read nothing personal, and the room's `CHANNEL.md`. No web tools | No |
+| A member's own scheduled job or briefing for a room they are in | That member | What that member has, but no skill that reaches outside without an approval, and only the network addresses approved for the job. A briefing has nothing that can be approved | No |
 | A task nobody in the room asked for: a subtask, a command line task, somebody else's scheduled job | The task's user | None | No |
 | The host's own mail on a thread | The host | All the host has | Yes |
 | A correspondent's mail | The host | [A short list](../features/email.md#what-someone-elses-mail-can-reach) | `USER.md`, unless the host leaves it out |
@@ -147,7 +147,7 @@ A shared room's turn also gets:
 | [My notes](#my-notes) | The member's, on their turns. The host's on a guest's turn, unless guest replies are `direct` |
 | A [group's](groups.md#where-a-group-is-used) notebook and folder | Only when every reader is in the group |
 
-Where there is no sandbox (`istota serve` on macOS), the limits hold for the prompt, the skills and the environment. A task's own file tools can still reach the files on the disk. `istota doctor` warns of it. See [The task sandbox](sandbox.md#tasks-with-less).
+Where there is no sandbox (`istota serve` on macOS), the limits hold for the prompt, the skills and the environment. **A task's own tools can still read and change the files on the disk, on a guest's turn too.** The host's `CRON.md` is one of them, and its jobs run as the host. `istota doctor` warns of it. See [The task sandbox](sandbox.md#tasks-with-less).
 
 ## Joining and leaving
 
@@ -157,13 +157,13 @@ Where there is no sandbox (`istota serve` on macOS), the limits hold for the pro
 | Joins a Talk or WhatsApp group | What the app shows. A member can open the room's whole transcript in web chat | Uses only what was said since, for its answers, its search of the room, and the small model |
 | Copied on an email thread | The mail they get | The same |
 | Leaves, or is removed | The room is gone from their list, and old links to it do not open. Their copies in Talk, WhatsApp or mail are theirs | Keeps their messages in the transcript. Stops using their notes and reach there |
-| The host leaves a Talk room | | Records, and answers nobody until `!room host` |
-| The host leaves a WhatsApp group | The host keeps the archived room in web chat. The other members lose it | Leaves the group and archives the room |
+| The host leaves a Talk room, or a web room's host is removed from the install | | Records, and answers nobody until `!room host` |
+| The host leaves a WhatsApp group | The room is gone from every list. The transcript is kept | Leaves the group and archives the room |
 | A user is [removed from the install](user-removal.md) | Nothing | Takes them out of every room. No room or message is deleted |
 
-The limit after a join is one on what the bot uses. It does not hide anything from a person, and does not cover `CHANNEL.md`, `!export`, or a private chat [linked to the room](#private-replies).
+The limit after a join is one on what the bot uses. It does not hide anything from a person, and does not cover `CHANNEL.md`, `!export`, a private chat [linked to the room](#private-replies), or a Talk conversation that a member asks the bot to read or search.
 
-In web chat a member is removed only when none of their tasks runs in the room. Whoever leaves a Talk conversation loses the room in web chat when Istota next reads the list of participants. Nobody leaves an email thread by not being copied.
+In web chat a member is not removed while a task of theirs runs in the room or waits for an answer. Whoever leaves a Talk conversation loses the room in web chat when Istota next reads the list of participants. Nobody leaves an email thread by not being copied.
 
 ## Who can change what
 
@@ -172,11 +172,11 @@ In web chat a member is removed only when none of their tasks runs in the room. 
 | Name, model, effort, opening it in Talk, guest replies, reply mode, disposition, group link | The host. The other members can look |
 | Provider and brain | The host, if they are an admin |
 | Members of a web room | The creator. Anyone else can only take themselves out |
-| Members of a Talk or WhatsApp group | The people who manage it there |
+| Members of a Talk or WhatsApp group | The people who manage it there. The host can also add people with an account to a WhatsApp group's room in web chat. They read all of it, and are not on the group's list in WhatsApp |
 | `CHANNEL.md`, which web chat calls Room notes | Every member |
 | Colour, notifications, hiding a Talk room | Each for themselves |
 | Deleting a message in web chat | Its author |
-| Deleting a web room | The creator. It deletes the transcript, `CHANNEL.md` and everyone's My notes, and waits until no member's task runs there. A Talk room can only be hidden |
+| Deleting a web room | The creator. It deletes the transcript, `CHANNEL.md` and everyone's My notes, not the search index or backups. It is refused while a member's task runs there or waits for an answer. A Talk room can only be hidden |
 | Stopping, steering, retrying or answering a task | Whoever it belongs to. For admins see [Commands](commands.md#shared-rooms) |
 
 In a [group's room](groups.md#group-rooms) the owners of the group take the host's place in this list, and nobody changes the members or deletes the room.
@@ -228,14 +228,15 @@ Location sharing has [rules of its own](../features/location.md#sharing-with-a-r
 |---|---|
 | New messages | Not recorded, not answered |
 | Earlier ones | Kept |
-| Tasks | Those that wait to start are cancelled. The answer of a running one is dropped. One that waits for an approval stays, but cannot post into the room |
+| Tasks | Those that wait to start are cancelled. A running one goes on to its end, with all it does elsewhere, and only its answer is dropped. One that waits for an approval stays and runs if it is approved, but cannot post into the room |
+| Reading on request | A member can still have the bot read or search the Talk conversation from their private chat |
 | Commands | Ignored, but for `!<bot name> on` |
 | Posts into the room | Refused, also those that were approved |
 | Location sharing | Ended, and not started again afterwards |
 | Web chat | Shows who switched it off. Sending is refused |
 | Confirmation | Posted in the room. None on an email thread |
 
-The bot is back when a member has sent `!<bot name> on`, and everyone who switched it off has done so too or has left. On an email thread the member does it in web chat, a guest's mail counts only if it passes DMARC, and nobody counts as having left. After the bot was removed from a WhatsApp group and added again, one member's `on` is enough, whoever removed it.
+The bot is back when a member has sent `!<bot name> on`, and everyone who switched it off has done so too or has left. On an email thread the member does it in web chat, a guest's mail counts only if it passes DMARC, and nobody counts as having left. After the bot was removed from a WhatsApp group and added again, one member's `on` is enough, whoever removed it, unless somebody who is still there had also sent `off`.
 
 The bot's own notices about being switched off and on are in the transcript.
 

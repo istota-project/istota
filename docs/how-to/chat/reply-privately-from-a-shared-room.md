@@ -53,7 +53,7 @@ Answer there with yes or no. With several open questions, use the id from the me
 
 `!room notes`, in your private chat, lists your shared rooms. `!room notes 2` or `!room notes Family` shows what you wrote.
 
-The bot reads your notes when you write in that room, so that it can heed them. It is told not to repeat them there. If something must on no account come out in the room, do not write it in the notes.
+The bot reads your notes when you write in that room, so that it can heed them. If you are the host, it also reads them when it answers a guest, unless guests are answered directly (`!room guests direct`). It is told not to repeat them there. If something must on no account come out in the room, do not write it in the notes.
 
 ## If you have no private chat
 

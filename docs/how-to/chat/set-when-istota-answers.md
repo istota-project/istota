@@ -76,7 +76,7 @@ A WhatsApp group starts with `held`, a Talk or web room with `direct`.
 - **The bot answers nobody:** the host may have left. A member takes over with `!room host`, and answers to guests then run on that member's behalf.
 - **It says that only the host can change this:** `!room host` names the host, and makes you the host if there is none. A host who is still there cannot be replaced.
 - **A disposition has no effect:** it counts only while Replies is "Decide from context".
-- **A guest gets no more answers:** the bot stops after three answers in a row to guests. It goes on when a member writes.
+- **A guest gets no more answers:** the bot stops answering guests after three answers in a row without a member writing. It goes on when a member writes.
 
 ## Check that it worked
 

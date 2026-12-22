@@ -4,7 +4,7 @@ sidebar_label: Switch the bot off in a room
 
 # How to switch the bot off in a room
 
-This guide shows you how to stop the bot from reading and answering in a room with several people, and how to bring it back. Anyone in the room can switch it off, guests too. No account is needed.
+This guide shows you how to stop the bot from recording and answering in a room with several people, and how to bring it back. Anyone in the room can switch it off, guests too. No account is needed.
 
 ## Switch it off
 
@@ -18,13 +18,14 @@ Use the name your bot has: a bot called Ada is `!ada off`. Capital letters and a
 
 In a WhatsApp group you can also remove the bot's number from the group.
 
-From now on the bot records nothing that is written in the room and answers nobody. Tasks that were waiting to start there are cancelled. If a task is running, its answer is not posted. Location sharing in the room ends for good, and has to be approved again later.
+From now on the bot records nothing that is written in the room and answers nobody. Tasks that were waiting to start there are cancelled. A task that is running goes on to its end, and only its answer is not posted: a mail it was writing can still go out. To end it, send `!stop` before you switch the bot off. A task that waits for an approval still runs if it is approved, but cannot post into the room. Location sharing in the room ends for good, and has to be approved again later.
 
-Three things stay as they are:
+Four things stay as they are:
 
 - What was recorded before is not deleted.
 - Progress that a running task had already posted stays in the room.
 - The messages are still in Talk, WhatsApp or your mail, which keep their own copy.
+- **A member can still have the bot read a Talk conversation**, from their private chat, with what was written after it was switched off. To prevent that, remove the bot's user from the conversation in Talk.
 
 The bot confirms in the room on Talk, web chat and WhatsApp. By email it confirms nothing, because the reply would go to everyone on the thread.
 

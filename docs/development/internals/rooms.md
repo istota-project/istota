@@ -234,7 +234,7 @@ A room's `group_id` is a filter: it decides which group's notebook a turn may lo
 - **Reads fail closed.** A symlink, a special file, an oversized one, invalid UTF-8 or a failed read is refused, on the web with 413 (too large), 422 (encoding or unsafe file), 503 (storage) or 423 (lock timeout), and supplies no revision to save against. A save reads again under the lock.
 - **The trail** is the reserved `_memory_audit` namespace: applied and rejected memory operations with writer and task, and web edits with `source="web"`, the actor and the revision hashes. A save whose trail could not be written returns `audit_recorded=false` and still succeeded.
 - **`kv --group` writes** from a sandboxed task are deferred, and applied only if the user is still a member and the group is still in the task's set.
-- **No automatic writer.** The sleep cycle never writes a group's stores, and `tests/test_group_memory.py` holds that.
+- **No automatic writer.** The sleep cycle never writes a group's stores, and `tests/test_group_no_auto_writer.py` holds that.
 
 ## Tables
 

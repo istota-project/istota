@@ -16,7 +16,7 @@ Ask bob whether he is free on Thursday.
 
 You can ask from your own web chat room, your Talk conversation, WhatsApp or SMS. It does not work from a room with other people, or by mail.
 
-Use the person's user id or their display name. The bot can reach only people with an account here.
+Use the person's user id. With only a name, the bot may ask you for it. It can reach only people with an account here.
 
 To choose how it reaches them, say so: "ask bob on WhatsApp whether he is free". If Bob has chosen a way himself, his choice is used.
 
@@ -62,6 +62,8 @@ If you do not want to answer, do nothing. The question closes after a day. You c
 
 Open Settings → Delivery and set "Questions from other users": the way the asker chooses, your default room, WhatsApp or SMS.
 
+**The asker sees where a question goes:** on WhatsApp, by SMS, or the name of your default room. Give that room a name that anyone here may read.
+
 ## Stop questions from someone
 
 In a private chat:
@@ -70,7 +72,7 @@ In a private chat:
 !relay block alice
 ```
 
-This also closes the questions from her that are open. She learns only that you are not available. An admin cannot get around it. `!relay blocked` lists whom you have blocked, and `!relay unblock alice` lets her ask again. By SMS you can block but not unblock.
+This also closes the questions from her that are open. She is told only that you are not available, but can guess that you blocked her. An admin cannot get around it. `!relay blocked` lists whom you have blocked, and `!relay unblock alice` lets her ask again. By SMS you can block but not unblock.
 
 ## If the question is refused
 
@@ -82,7 +84,7 @@ The [other reasons](../../reference/relay.md#refusals) are in the reference.
 
 ## Check that it worked
 
-`!relay list` shows your question and its state.
+`!relay list` shows the id and the state of your questions. `!relay show ID` shows the question.
 
 ## Related
 

@@ -28,9 +28,9 @@ The bot reads what other people in the room wrote, and one of them could write s
 
 ## It listens even when it does not answer
 
-The bot records what everyone writes in the room, whether it answers or not, and whether the writer has an account or not. It has to, to know what a question is about when somebody asks one. "Reply only when addressed" makes it quieter. It does not make it listen less. Nor does turning off answers to guests.
+The bot records what everyone writes in the room, whether it answers or not, and whether the writer has an account or not. It has to, to know what a question is about when somebody asks one. "Reply only when addressed" makes it quieter. It does not make it listen less. Nor does turning off answers to guests. In a Talk group it also reads the latest messages from before it came.
 
-The people in the room did not all choose this. That is why the bot introduces itself when the first guest is there, and why anybody can switch it off, a guest too. From then on it records nothing in that room. To bring it back takes a member, and the consent of everyone who switched it off, as long as they are there. What it had recorded before is not deleted by this. On a mail thread it does not introduce itself, but the operator can have a line added to its mails.
+The people in the room did not all choose this. That is why the bot introduces itself when the first guest is there, and why anybody can switch it off, a guest too. From then on it records nothing in that room, though a member can still ask it to look something up in a Talk conversation. To bring it back takes a member, and the consent of everyone who switched it off, as long as they are there. What it had recorded before is not deleted by this. On a mail thread it does not introduce itself, but the operator can have a line added to its mails.
 
 ## Why it is sometimes silent
 
@@ -44,7 +44,7 @@ In a friendly room, as a new install has it, the model lets more through and the
 
 A person who joins should not have the past recited to them. When somebody joins a Talk or WhatsApp group or is copied on a thread, the bot stops using what was said before.
 
-This limits the bot. It hides nothing. In Talk the app decides what a newcomer sees, and a member can open the room's whole transcript in web chat. The room's notes, `CHANNEL.md`, are read by everyone as well, whenever they came. In a web room the newcomer sees everything from the start, so whoever adds them is told how much that is, and the bot goes on using it.
+This limits the bot, and not completely: asked to read a Talk conversation, it can go further back. It hides nothing. In Talk the app decides what a newcomer sees, and a member can open the room's whole transcript in web chat. The room's notes, `CHANNEL.md`, are read by everyone as well, whenever they came. In a web room the newcomer sees everything from the start, so whoever adds them is told how much that is, and the bot goes on using it.
 
 If the past is not for them, start a new room.
 

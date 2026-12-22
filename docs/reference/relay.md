@@ -52,7 +52,7 @@ A question in a room is shown in web chat, and in Talk if the room is open there
 | Who | Gets |
 |---|---|
 | Recipient | The asker's name and user id, and the question. Nothing else of the asker's chat or memory |
-| Asker | The recipient's user id, and the text of the reply. Nothing else the recipient writes |
+| Asker | The recipient's user id and name, and the text of the reply. Also where the question goes: the name of the recipient's default room, WhatsApp or SMS, or that the recipient has no WhatsApp or SMS here. Nothing else the recipient writes |
 | The recipient's bot | The question, the reply and what became of it, as an ordinary task for the recipient |
 
 ## Answers
@@ -84,7 +84,7 @@ WhatsApp and SMS add their own rules: opt-out, the [service window](../features/
 
 ## Blocking and cancelling
 
-A block stops one user's questions to the one who set it, and not the other way. It closes the open ones. Admins cannot get around it. The asker is told that the recipient is not available, and not why. A question that was delivered stays where it is.
+A block stops one user's questions to the one who set it, and not the other way. It closes the open ones. Admins cannot get around it. The asker is told that the recipient is not available. No other cause gives that answer, so they can tell that it is a block. A question that was delivered stays where it is.
 
 The asker and the recipient can both cancel an open question. When a question of theirs could not be delivered or was closed, the asker gets a "Relay update" that does not say why.
 

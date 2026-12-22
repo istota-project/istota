@@ -50,7 +50,7 @@ In the [`istota repl`](cli/istota.md#interactive-repl) session only `!stop` and 
 | `!drafts send [ID]`, `!drafts discard [ID]` | Sends or deletes one |
 | `!relay reply ID TEXT` | Answers a [question from another user](relay.md) with exactly this text |
 | `!relay list`, `!relay show ID` | Lists your questions, or shows one |
-| `!relay cancel ID` | Withdraws a question that was not answered |
+| `!relay cancel ID` | Closes an open question, yours or one that was put to you |
 | `!relay block USER`, `!relay unblock USER`, `!relay blocked` | Stop questions from a user, allow them again, or list whom you blocked. Blocking closes their open questions |
 | `!arr search film\|show\|album TITLE` | Looks a title up in the [media services](../features/servarr.md#requesting-from-a-command) |
 | `!arr add film\|show\|album ID [MONITOR]` | Requests one, by its TMDB, TVDB or MusicBrainz id, or by its number in your last search in the room |
