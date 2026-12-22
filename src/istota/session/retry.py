@@ -37,7 +37,8 @@ _OVERFLOW_PATTERNS = re.compile(
     r"context.?length|context.?window|context.?size|too.?many.?tokens|"
     r"maximum.?context|prompt.?is.?too.?long|input.?too.?large|"
     # "exceeds the maximum/available/model's context", llama.cpp / vLLM / etc.
-    r"exceeds.{0,40}context|reduce.?the.?(length|number.?of.?(messages|tokens))",
+    # and Anthropic's "input length and `max_tokens` exceed context limit".
+    r"exceeds?.{0,40}context|reduce.?the.?(length|number.?of.?(messages|tokens))",
     re.IGNORECASE,
 )
 
