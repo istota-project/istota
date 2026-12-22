@@ -23,7 +23,7 @@ A request you send by text runs with a short list of skills. These are always av
 - `transcribe` and `whisper`: read text in an image and transcribe audio
 - `webui`: links to pages of the web app, such as the page where you can approve something
 
-Web search and reading web pages also work. Everything else is out of reach: your files, your memory, your [groups](groups.md)' folders and notes, your mail, your credentials, the browser's saved sign-ins, and every other skill. `USER.md` and your per-skill additions still load, since a text cannot change them. Dated memories, recalled memories, knowledge facts and playbooks do not, because the text would be the search query and the answer goes to whoever holds the number. The assistant is told this, and says so when you ask for something a text cannot do.
+Web search and reading web pages also work. Everything else is out of reach: your files, your memory, your [groups](../reference/groups.md)' folders and notes, your mail, your credentials, the browser's saved sign-ins, and every other skill. `USER.md` and your per-skill additions still load, since a text cannot change them. Dated memories, recalled memories, knowledge facts and playbooks do not, because the text would be the search query and the answer goes to whoever holds the number. The assistant is told this, and says so when you ask for something a text cannot do.
 
 You can add skills to the list in Settings → Preferences → Text messages. The card is shown only when a number is assigned to you. It lists the defaults as fixed and the skills you may add as checkboxes. An administrator can set the same list in a [settings plan](../reference/settings-plan.md) as the profile field `weak_turn_scopes`; a list set there is marked managed on the page.
 
@@ -100,7 +100,7 @@ Use a bare `sms` routing destination. `sms:+15551234567` is rejected because rou
 
 ## Relay questions
 
-Another user of the installation can send you a [relay question](relay.md) by SMS, when you or they choose SMS and your number is assigned. Answer it with `!relay reply RELAY_ID text`; SMS has no quoting, so an ordinary message is never an answer. The question is sent whole or not at all, within `max_segments`.
+Another user of the installation can send you a [relay question](../reference/relay.md) by SMS, when you or they choose SMS and your number is assigned. Answer it with `!relay reply RELAY_ID text`; SMS has no quoting, so an ordinary message is never an answer. The question is sent whole or not at all, within `max_segments`.
 
 ## Twilio setup
 

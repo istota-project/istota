@@ -1,0 +1,75 @@
+---
+sidebar_label: Shared rooms
+---
+
+# About shared rooms
+
+An assistant that knows your calendar, your mail and your files is a private thing. Put it in a room with other people and three questions come up. Whose assistant is it? When should it speak? And who gets to know what?
+
+## Whose assistant it is
+
+It is the assistant of whoever is speaking. If Alice and Bob share a room, Alice's question is answered with Alice's calendar, and Bob's with his. Bob cannot ask for Alice's calendar. Neither sees anything of the other's, unless one of them has it said aloud.
+
+That last part matters most. When you ask in a shared room, the bot can use everything it can use in your private chat, and the answer is there for everyone to read. Istota treats your asking there as your decision that they may. It does not hold back because a guest is listening. The bot's character stays the same for everybody, since the operator chose it for the [whole install](persona-and-emissaries.md#one-persona-for-everyone).
+
+One thing it does hold back. In a private chat the bot is given your personal memory with each message, without your asking. In a shared room it is not, or a question about lunch might come back with something from your health notes. You can still ask what you once noted. The answer is then in the room. Your own mail on a thread is an exception: there the bot does have your memory, as with any mail you send it.
+
+The bot is also told not to answer a personal question in front of others, about your health or your money, say, but in your private chat. That is an instruction to a model. It helps when you forget, and it is no guarantee. What must not be read in the room is better asked elsewhere to begin with.
+
+## People who are not users
+
+A room often has guests: a friend in the Talk group, a cousin's phone number, whoever is on the mail thread. They have no assistant here. When the bot answers one of them, it does so for the host, the member whose room it is.
+
+A guest gets very little. The bot has none of the host's files, accounts or memory for that answer, and does nothing but reply. The host can also have each answer shown first, or have guests not answered at all. In a WhatsApp group showing first is the rule from the start.
+
+A mail thread works in another way, because it is one person's correspondence. The host is the only member, and other people's mail is handled with a short list of tools and, unless the host changes it, with what the host has written about themselves in `USER.md`. What protects it are the [checks on mail](../features/email.md#what-someone-elses-mail-can-reach), before an unknown sender is answered and before a reply goes out.
+
+The bot reads what other people in the room wrote, and one of them could write something meant to steer it. Their words are marked as somebody else's, which makes this harder and not impossible. What a task has access to is limited in other ways, which do not depend on the model. For a guest, that limit is firm where Istota runs in its sandbox. For your own question there is no such limit.
+
+## It listens even when it does not answer
+
+The bot records what everyone writes in the room, whether it answers or not, and whether the writer has an account or not. It has to, to know what a question is about when somebody asks one. "Reply only when addressed" makes it quieter. It does not make it listen less. Nor does turning off answers to guests.
+
+The people in the room did not all choose this. That is why the bot introduces itself when the first guest is there, and why anybody can switch it off, a guest too. From then on it records nothing in that room. To bring it back takes a member, and the consent of everyone who switched it off, as long as they are there. What it had recorded before is not deleted by this. On a mail thread it does not introduce itself, but the operator can have a line added to its mails.
+
+## Why it is sometimes silent
+
+Two people talking do not want a third voice after each sentence. So a small model reads along and decides whether a message is for the bot. When it is in doubt, or does not work, the bot is silent. A wrong silence costs you the bot's name, typed once. A wrong answer interrupts.
+
+Addressing the bot goes around this model. A member who mentions it is answered even if the model is down.
+
+In a friendly room, as a new install has it, the model lets more through and the bot decides for itself in the end. That is why it sometimes answers a joke, and why it can read a message, work on it and then say nothing.
+
+## People who come later
+
+A person who joins should not have the past recited to them. When somebody joins a Talk or WhatsApp group or is copied on a thread, the bot stops using what was said before.
+
+This limits the bot. It hides nothing. In Talk the app decides what a newcomer sees, and a member can open the room's whole transcript in web chat. The room's notes, `CHANNEL.md`, are read by everyone as well, whenever they came. In a web room the newcomer sees everything from the start, so whoever adds them is told how much that is, and the bot goes on using it.
+
+If the past is not for them, start a new room.
+
+## People who go
+
+Whoever leaves no longer sees the room here. What they wrote stays with the others, and what they read stays with them. Nothing is taken back from anyone's phone or mailbox. The room also keeps a location you shared, and the answers the bot gave with your data.
+
+If the host goes, the bot falls silent in a Talk room until a member takes over. It does not choose one, since answers to guests run on the host's behalf, and nobody should find themselves in that place without having said so. A WhatsApp group it leaves.
+
+## Groups
+
+A room is a conversation, and a [group](../reference/groups.md) is the people. A family has the same plumber in every conversation, so its notebook goes with the family.
+
+The notebook has one rule: everything in it may be said in front of every member, now and later. There is no way to hide a line from one of them, and whoever joins next year reads what is written today. For anything else there is your own memory.
+
+The bot follows the rule from its side. In a room where one person is not in the group, it is not given the notebook at all. It is not asked to keep quiet about it. Neither does it write there by itself, since only a person can say what everyone may know.
+
+A group's own room goes with the group in the same way. Whoever is in the group is in the room, and reads all of it.
+
+## Who else can read it
+
+All of this is about the people in the room, and what the bot does. Whoever runs the server can read what is stored on it, the transcripts included. Talk, WhatsApp and mail keep copies under rules of their own.
+
+## Read next
+
+- [Shared rooms](../reference/shared-rooms.md), with who can do and see what
+- [How to share a room](../how-to/chat/share-a-room.md)
+- [How to switch the bot off in a room](../how-to/chat/switch-istota-off-in-a-room.md)
