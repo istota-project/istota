@@ -28,10 +28,10 @@ In the [`istota repl`](cli/istota.md#interactive-repl) session only `!stop` and 
 | `!room provider ID` | Sets the provider of a room on the native brain. Admins only |
 | `!room host` | Takes over a shared room whose host has left |
 | `!room guests [off\|held\|direct]` | Shows or sets how guests are answered |
-| `!room speak [mention\|classifier\|off\|default]` | Shows or sets [when the bot answers](../features/shared-rooms.md#when-the-bot-speaks) what nobody addressed to it |
+| `!room speak [mention\|classifier\|off\|default]` | Shows or sets [when the bot answers](shared-rooms.md#when-a-message-is-answered) what nobody addressed to it |
 | `!room disposition [reserved\|friendly\|default]` | Shows or sets how ready it is to do so |
-| `!room group [ID\|none]` | Shows or sets the [group](../features/groups.md#linking-a-room-to-a-group) of the room |
-| `!room notes [ROOM]` | Lists your shared rooms, or shows [your notes](../features/shared-rooms.md#my-notes) on one, by name or number |
+| `!room group [ID\|none]` | Shows or sets the [group](groups.md#where-a-group-is-used) of the room |
+| `!room notes [ROOM]` | Lists your shared rooms, or shows [your notes](shared-rooms.md#my-notes) on one, by name or number |
 | `!brain` | Shows which [brain](#room-brain) the room runs on, and why |
 | `!brain KIND`, `!brain default` | Sets it for the room, or clears it. Admins only |
 | `!memory user` | Shows your `USER.md` |
@@ -48,14 +48,14 @@ In the [`istota repl`](cli/istota.md#interactive-repl) session only `!stop` and 
 | `!unflag ADDRESS` | Clears one |
 | `!drafts` | Lists your mail that [waits for approval](#drafts) |
 | `!drafts send [ID]`, `!drafts discard [ID]` | Sends or deletes one |
-| `!relay reply ID TEXT` | Answers a [question from another user](../features/relay.md) with exactly this text |
+| `!relay reply ID TEXT` | Answers a [question from another user](relay.md) with exactly this text |
 | `!relay list`, `!relay show ID` | Lists your questions, or shows one |
-| `!relay cancel ID` | Withdraws a question that was not answered |
+| `!relay cancel ID` | Closes an open question, yours or one that was put to you |
 | `!relay block USER`, `!relay unblock USER`, `!relay blocked` | Stop questions from a user, allow them again, or list whom you blocked. Blocking closes their open questions |
 | `!arr search film\|show\|album TITLE` | Looks a title up in the [media services](../features/servarr.md#requesting-from-a-command) |
 | `!arr add film\|show\|album ID [MONITOR]` | Requests one, by its TMDB, TVDB or MusicBrainz id, or by its number in your last search in the room |
 
-`!<bot name> off` and `!<bot name> on`, such as `!istota off`, [switch the bot off and on](../features/room-veto.md) in a shared room. The name is in small letters without spaces, and the message holds nothing else. Anyone in the room can send it, guests too.
+`!<bot name> off` and `!<bot name> on`, such as `!istota off`, [switch the bot off and on](../how-to/chat/switch-istota-off-in-a-room.md) in a shared room. The name is in small letters without spaces, and the message holds nothing else. Anyone in the room can send it, guests too.
 
 `!model` at the start of a message is not a command but a [prefix](#model-override-prefix).
 
@@ -95,16 +95,15 @@ The room's model and effort hold for everyone in the room and on every channel o
 
 ## Shared rooms
 
-In a room with several people:
+In a room with several people, where the [reference on shared rooms](shared-rooms.md) has the rules:
 
 - `!room model`, `!room effort`, `!room guests`, `!room speak`, `!room disposition`, `!room group` and `!brain` can be changed by the host only, and `!brain` only by a host who is an admin. The others can look.
-- A room without a host records what is said and answers nobody, until someone sends `!room host`.
-- `!stop`, `!steer`, `!retry`, `!resume` and `!confirm` are for your own tasks. An admin can also stop, retry, resume and look at (`!more`) another user's task by its id. A guest's commands are ignored.
-- While the bot is off in a room, every command but `!<bot name> on` is ignored.
+- `!room host` makes you the host of a room that has none. A host who is present stays.
+- `!stop`, `!steer`, `!retry`, `!resume` and `!confirm` are for your own tasks. An admin can also stop, retry, resume and look at (`!more`) another user's task by its id. In the room of a group they are not in, they can only stop it. A guest's commands are ignored.
 
 These are about you and not about the room, so in a shared room, a group's room and an incognito room they answer only that you should use your private chat: `!confirm`, `!status`, `!usage`, `!memory user`, `!memory facts`, the list of `!cron`, `!search`, the list of `!trust`, `!drafts`, `!flagged`, `!unflag` and `!room notes`. `!more`, `!retry` and `!resume` reach a task of another room, or one from before somebody joined, only from there. Every `!relay` command needs a private chat that Istota has verified.
 
-`!room guests` is `off` (not answered), `held` (the host is asked) or `direct`. `!room speak` is `mention` (only when addressed), `classifier` (a small model decides) or `off` (every message is answered). A room that is an email thread has no such setting. `!room disposition` has an effect only with `classifier`.
+What the values mean: [`!room guests`](shared-rooms.md#guest-replies), [`!room speak`](shared-rooms.md#reply-modes) and [`!room disposition`](shared-rooms.md#disposition). Who can do what is in [Shared rooms](shared-rooms.md#who-can-change-what).
 
 `!room share` and `!room unshare` no longer exist, and say so.
 
@@ -145,7 +144,7 @@ A draft whose sending was interrupted is not listed, because nobody can tell whe
 
 ## Search
 
-`!search` looks in the conversations of this room and in your memory, and on Talk also in Talk's own search.
+`!search` looks in the conversations of this room and in your memory, and on Talk also in Talk's own search. Messages from a room where the bot is [switched off](shared-rooms.md#while-the-bot-is-off) are left out of Talk's results.
 
 | Option | Effect |
 |---|---|

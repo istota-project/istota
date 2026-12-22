@@ -36,8 +36,9 @@ def _build_client(config: MonarchConfig) -> MonarchClient:
             "Monarch credentials missing: need session_id and csrftoken cookies. "
             "Open app.monarch.com in your browser, copy session_id and csrftoken "
             "from DevTools > Application > Cookies, and store them via the "
-            "money settings page or `istota secret ensure -u USER -s monarch "
-            "-k session_id -v ...` / `... -k csrftoken -v ...`."
+            "money settings page or `istota secret ensure --user <user> "
+            "--service monarch --key session_id --value-stdin`, then the same "
+            "with `--key csrftoken`."
         )
     return MonarchClient(
         MonarchCookieAuth(

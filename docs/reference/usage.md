@@ -34,7 +34,7 @@ Rows are kept for `[scheduler] usage_retention_days`, 180 by default, much longe
 | `shared_blocks` | Making a shared briefing block |
 | `code_review` | The reviewer of the `code_review` skill |
 | `context_triage` | Choosing the earlier messages a task gets |
-| `speech_gate` | Deciding whether to answer in a [shared room](../features/shared-rooms.md#when-the-bot-speaks) |
+| `speech_gate` | Deciding whether to answer in a [shared room](shared-rooms.md#when-a-message-is-answered) |
 | `reply_answer` | Reading a reply that may answer a held draft or a question |
 | `confirmation_detector` | Deciding whether an answer asks for a confirmation |
 | `money_classifier` | Sorting transactions |
@@ -101,4 +101,4 @@ The [settings](configuration/models-and-brain.md#brainclaude_code) start with `s
 
 - [How to track token usage and cost](../how-to/operate/track-token-usage-and-cost.md)
 - [Commands](commands.md#usage-and-plan-limits)
-- [The admin pages](../features/web-interface.md)
+- [The admin pages](web-interface.md#admin)

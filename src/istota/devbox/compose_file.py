@@ -196,6 +196,11 @@ def build_document(config, state_dir: str | None = None) -> dict:
             # daemon healthcheck can pass, so the server here can bind in them.
             "depends_on": {DAEMON_SERVICE: {"condition": "service_healthy"}},
             "networks": [NETWORK],
+            # In Docker's default set, and `dev` has sudo: a raw packet with a
+            # made-up source address passes the egress rules, which match on
+            # the devbox subnet (#1349). The other defaults are what sudo, apt
+            # and a chown need.
+            "cap_drop": ["NET_RAW"],
             "mem_limit": devbox.mem_limit,
             "cpus": devbox.cpus,
             "pids_limit": devbox.pids_limit,

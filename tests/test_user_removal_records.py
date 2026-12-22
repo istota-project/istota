@@ -224,6 +224,9 @@ def test_a_phone_room_another_member_was_added_to_goes_too(config):
     with db.get_db(config.db_path) as conn:
         token = _mint(conn, config, "sms", "shared line")
         db.add_room_member(conn, token, "bob", acknowledged=True)
+        for user in ("alice", "bob"):
+            conn.execute("INSERT INTO sent_emails (user_id, message_id, to_addr, conversation_token) "
+                         "VALUES (?, ?, 'x@example.com', ?)", (user, f"<{user}@x>", token))
 
     report = removal_archive.remove_user(config, "alice")
     user_profiles.ensure_profile(config.db_path, "alice")
@@ -231,6 +234,8 @@ def test_a_phone_room_another_member_was_added_to_goes_too(config):
     with db.get_db(config.db_path) as conn:
         assert db.get_room(conn, token) is None
         new = _mint(conn, config, "sms", "hello")
+        # Bob's own mail still matches its replies.
+        assert [r[0] for r in conn.execute("SELECT user_id FROM sent_emails")] == ["bob"]
     assert new != token
     assert {r["user_id"] for r in _archived(report.archive, "room_members")} == {"alice", "bob"}
 

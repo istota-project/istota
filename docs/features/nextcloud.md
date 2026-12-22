@@ -118,6 +118,8 @@ The transport seam and its persistent-loop `TalkClient` keep owning inbound poll
 
 The bot's account is in every user's conversations, so from a task the reads are limited to the caller's own: the conversation the task was asked in and the rooms the user is a current member of. `talk read`, `room`, `participants`, `mentions` and `search --token` refuse any other conversation with `reason: not_your_conversation`, and `talk rooms` and a `search` without `--token` leave such conversations out. Membership is read from the room registry, so a room the user hid, or a Talk member the poll has not added yet, is refused until their next turn there. Run from an operator's shell, outside a task, nothing is filtered. `!search` applies the same rule to its Talk results.
 
+In a conversation where the bot is [switched off](../how-to/chat/switch-istota-off-in-a-room.md), `talk read` and `search --token` refuse with `reason: room_switched_off`, also from a task that was already running there. A `search` without `--token`, `notify list` and `!search` leave its messages out, and the two searches say so. `talk rooms`, `room` and `participants` still answer, since they return no messages. Switching the bot on again lifts the refusal.
+
 `talk share-file` is the verb that bridges the two surfaces: a Talk attachment is a share of type 10 whose `shareWith` is the conversation token.
 
 The skill CLI is a one-shot subprocess with no persistent asyncio runtime, so it uses `nextcloud.talk.transient_client(config)` — the single documented exemption to the "no `TalkClient` outside the singleton" invariant, recorded in `.claude/rules/transport.md`.

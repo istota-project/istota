@@ -1167,6 +1167,10 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
     The avatar rows go whether or not a profile row existed: they are keyed on
     the user id, not on the profile, so a user removed twice still leaves none
     behind. The return value stays a statement about the profile row.
+
+    When any row went, the archive's directory exists before the commit, so a
+    removal interrupted after it has an archive to continue; an id with no
+    rows leaves none (#1372).
     """
     from istota.maintenance import removal_archive  # noqa: PLC0415
 
@@ -1176,6 +1180,7 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         # Held from the first read: every row the archive copies is the row
         # this transaction deletes, with nothing written in between.
         conn.execute("BEGIN IMMEDIATE")
+        rows_before = conn.total_changes
         avatars.delete_all_user_avatars(conn, user_id)
         # The WhatsApp binding goes with the profile, on this function's own
         # connection for the reason the avatars do. It is a separate table
@@ -1228,6 +1233,12 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         )
         from istota.credentials.user_removal import delete_user_credentials  # noqa: PLC0415
 
+        if conn.execute(
+            "SELECT 1 FROM web_auth_identities WHERE user_id = ?", (user_id,),
+        ).fetchone() is None:
+            # With no identity a session epoch is retired all the same
+            # (`auth.retire_sessions_in`): one write that is not the user's row.
+            rows_before += 1
         delete_user_credentials(conn, user_id)
         # After the credentials, whose KV namespaces are deleted, not archived.
         removal_archive.note_counts(
@@ -1241,6 +1252,12 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         room_refs, busy_rooms, room_pids = removal_archive.archive_private_rooms(
             conn, archive, user_id,
         )
+        web_refs, web_busy, web_pids = removal_archive.archive_own_web_rooms(
+            conn, archive, user_id,
+        )
+        room_refs += web_refs
+        busy_rooms += web_busy
+        room_pids += web_pids
         earlier = removal_archive.recorded(archive)
         if room_refs:
             refs = sorted(set(earlier.get("private_room_refs") or []) | set(room_refs))
@@ -1280,6 +1297,8 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
 
         stopped = end_memberships_of_removed_account(conn, user_id)
         leave_every_room(conn, user_id)
+        if conn.total_changes > rows_before:
+            removal_archive.ensure(archive)
     from istota.groups.rooms import signal_stopped_tasks  # noqa: PLC0415
     from istota.location import ingest_signal  # noqa: PLC0415
 

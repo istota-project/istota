@@ -73,10 +73,10 @@ The older standalone install, an unsandboxed single-user process, was removed. `
 ## Explore the documentation
 
 - [Architecture overview](architecture/overview.md)
-- [Web interface](features/web-interface.md)
+- [Web interface](reference/web-interface.md)
 - [SMS](features/sms.md)
 - [WhatsApp](features/whatsapp.md)
-- [Relay questions](features/relay.md)
+- [Relay questions](reference/relay.md)
 - [Skills index](reference/skills-index.md)
 - [Configuration reference](reference/configuration/index.md)
 - [Command reference](reference/commands.md)

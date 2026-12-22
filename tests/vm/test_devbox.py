@@ -49,6 +49,10 @@ USERS = (lima.USER, lima.SECOND_DEVBOX_USER)
 DEVBOX_COMPOSE = f"{lima.STACK}/compose.devbox.yml"
 VENV_PYTHON = "/app/.venv/bin/python"
 
+# Bits of the capability sets in /proc/<pid>/status.
+CAP_SETUID = 1 << 7
+CAP_NET_RAW = 1 << 13
+
 CONNECT_PROBE = r"""
 import json, socket, sys
 out = {}
@@ -315,6 +319,18 @@ class TestTheDevboxRuntime:
         for user in USERS:
             inside = stack.out(f"docker exec {_devbox(stack, user)} stat -c '%u %n' /run/istota-exec /run/istota-cred")
             assert all(line.startswith("10001 ") for line in inside.splitlines()), inside
+
+    def test_no_process_can_hold_net_raw_and_sudo_still_works(self, stack):
+        """#1349: Docker grants NET_RAW by default, so only `cap_drop` takes it away.
+        Read for PID 1, whose bounding set every process inherits, and as root
+        through sudo. SETUID still being there says a real set was read."""
+        read = "awk '/^CapBnd:/ {print $2}'"
+        for user in USERS:
+            cid = _devbox(stack, user)
+            for prefix, status in (("", "/proc/1/status"), ("sudo -n ", "/proc/self/status")):
+                capbnd = int(stack.out(f"docker exec {cid} {prefix}{read} {status}"), 16)
+                assert not capbnd & CAP_NET_RAW, f"{user} {status}: CapBnd {capbnd:016x}"
+                assert capbnd & CAP_SETUID, f"{user} {status}: CapBnd {capbnd:016x}"
 
     def test_reset_restarts_the_container(self, stack):
         user = lima.SECOND_DEVBOX_USER
