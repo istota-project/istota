@@ -1,6 +1,7 @@
 """ISSUE-1396: the income an invoice's payment books is booked once, and undone with it."""
 
 import json
+import sqlite3
 from datetime import date, timedelta
 from unittest.mock import patch
 
@@ -329,3 +330,70 @@ def test_a_busy_ledger_undoes_nothing(world):
         out = call("unpaid", NUMBER, ok=False)
     assert "busy" in out["error"]
     assert (_status(ctx), ledger.read_text()) == ("paid", before)
+
+
+class TestReviewed:
+    """What the review of ISSUE-1396 found."""
+
+    def test_a_total_changed_since_the_booking_is_not_linked_to_it(self, world):
+        ctx, ledger, call = world
+        _pay(call)
+        _balance_asserted(ctx, ledger)
+        assert call("unpaid", NUMBER)["booking"]["status"] == "kept"
+        with db.get_db(ctx.db_path) as conn:
+            conn.execute("UPDATE invoices SET total = 1500")
+        before = ledger.read_text()
+        out = _pay(call, ok=False)
+        assert "$1,200.00" in out["error"] and "$1,500.00" in out["error"]
+        assert (_status(ctx), ledger.read_text()) == ("open", before)
+
+    def test_a_correction_with_a_negative_total_is_undone_and_booked_again(self, world, tmp_path):
+        ctx, ledger, call = world
+        ledger.write_text(OPENS + "2020-01-01 open Income:Services\n")
+        before = ledger.read_text()
+        with patch("istota.money.core.invoicing.generate_invoice_pdf"):
+            number = call("create", "acme", "--item", "Correction -300")["invoice_number"]
+        pay = ("paid", number, "-d", TODAY.isoformat(), "-b", "Assets:Bank:Checking")
+        assert call(*pay)["booking"]["status"] == "posted"
+        assert call("unpaid", number)["booking"]["status"] == "removed"
+        assert ledger.read_text() == before
+        assert call(*pay)["booking"]["status"] == "posted"
+        ledger.write_text(ledger.read_text() + (
+            f'\n{TODAY} * "Acme Corp" "Reverse {number}"\n'
+            "  Income:Services  -300.00 USD\n  Assets:Bank:Checking\n"
+        ))
+        assert "takes the income back" in call("unpaid", number)["booking"]["message"]
+
+    @pytest.mark.parametrize("amount, posted", [("3.10", True), ("1200.00", False)])
+    def test_a_number_that_reads_like_a_period_needs_the_amount_too(self, world, amount, posted):
+        ctx, ledger, call = world
+        with sqlite3.connect(ctx.db_path) as conn:  # a plain connection enforces no foreign key
+            conn.execute("UPDATE invoices SET number = '1/2026'")
+            conn.execute("UPDATE invoice_lines SET invoice_number = '1/2026'")
+        ledger.write_text(OPENS + (
+            f'\n{TODAY} * "Bank" "Odsetki 1/2026"\n'
+            f"  Assets:Bank:Checking  {amount} USD\n  Income:Dev\n"
+        ))
+        out = call("paid", "1/2026", "-d", TODAY.isoformat(), "-b", "Assets:Bank:Checking", ok=posted)
+        assert (out["status"] == "ok") is posted
+
+    @pytest.mark.parametrize("damage", ["syntax", "gone", "not-listed"])
+    def test_a_booking_that_cannot_be_looked_for_stays_remembered(self, world, damage):
+        ctx, ledger, call = world
+        _pay(call)
+        good = ledger.read_text()
+        listed = list(ctx.ledgers)
+        if damage == "syntax":
+            ledger.write_text(good.replace("  Income:Dev  -1200.00", "  oops Income:Dev  -1200.00"))
+        elif damage == "gone":
+            ledger.unlink()
+        else:
+            ctx.ledgers.clear()
+        out = call("unpaid", NUMBER)["booking"]
+        assert out["status"] == "unknown", out
+        assert _stored(ctx) != "{}"
+
+        ledger.write_text(good)
+        ctx.ledgers[:] = listed
+        assert call("unpaid", NUMBER)["booking"]["status"] == "removed"
+        assert ledger.read_text() == OPENS

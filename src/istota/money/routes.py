@@ -1819,13 +1819,15 @@ async def api_revenue_register(
         return _error(str(exc), 400)
     year = year or _resolve_today(request, user["username"]).year
 
+    nbp = "NBP" in user_ctx.fx_sources
+
     def read():
         with db.get_db(ensure_store(data_dir)) as conn:
             if format == "csv":
                 return register.register_csv(
-                    register.register_for(conn, config, entity, year, fetch=False),
+                    register.register_for(conn, config, entity, year, fetch=False, nbp=nbp),
                 )
-            return register.register_view(conn, config, entity, year, fetch=False)
+            return register.register_view(conn, config, entity, year, fetch=False, nbp=nbp)
 
     result = await asyncio.to_thread(read)
     if format == "csv":

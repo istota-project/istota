@@ -2030,13 +2030,13 @@ def revenue_register(ctx, entity, year, fmt):
     except ValueError as e:
         _output({"status": "error", "error": str(e)})
         return
-    fetch = "NBP" in ctx.fx_sources
+    nbp = "NBP" in ctx.fx_sources
     with db.get_db(ensure_store(data_dir)) as conn:
         if fmt == "csv":
-            rows = register.register_for(conn, config, entity, year, fetch=fetch)
+            rows = register.register_for(conn, config, entity, year, nbp=nbp)
             click.echo(register.register_csv(rows), nl=False)
             return
-        view = register.register_view(conn, config, entity, year, fetch=fetch)
+        view = register.register_view(conn, config, entity, year, nbp=nbp)
     if fmt == "table":
         click.echo(_register_table(view))
         return

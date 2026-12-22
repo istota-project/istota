@@ -112,7 +112,7 @@ Mark pending, `invoice unpaid` and a forced void also take out of the ledger wha
 - a reversal of it is in the ledger, or it settles another invoice too
 - it is not certain that `invoice paid` wrote it, which can happen with an invoice paid on an older release
 
-`invoice paid` does not book a payment twice. If its earlier entry still stands, the invoice is linked to that one. If there is an entry that may be this payment, the command is refused and lists it. With `--no-post` it then marks the invoice paid and books nothing.
+`invoice paid` does not book a payment twice. If its earlier entry still stands, the invoice is linked to that one, or refused if its total is a different one by now. If there is an entry that may be this payment, the command is refused and lists it. With `--no-post` it then marks the invoice paid and books nothing.
 
 ### Automatic detection
 
@@ -200,7 +200,7 @@ Business > Revenue register lists the revenue of a year for the flat-rate tax (r
 - Another currency is converted at the NBP's rate of the last working day before that date.
 - A line without a ryczałt rate is marked "check".
 
-The page uses only rates that are stored. A row without one has no amount in złoty and says so. The command fetches it, unless the operator took the NBP out.
+The page uses only rates that are stored, and only one that is certainly the last before the date. A row without one has no amount in złoty and says so. The command fetches it, unless the operator took the NBP out.
 
 The CSV has the columns of a JPK_EWP file in their order. **It is a table for you or your accountant, and not a JPK file that can be filed.**
 

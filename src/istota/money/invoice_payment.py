@@ -102,14 +102,26 @@ def new_booking(txn_id: str, ledger: str, text: str, *, booked_on: date | None =
 # =============================================================================
 
 
-def _names_invoice(entry, number: str) -> bool:
+def _names_invoice(entry, record: InvoiceRecord) -> bool:
+    number = record.number
     if entry.narration == f"Payment for {number}":
         return True
     # A short or bare number ("7") is in too many narrations to mean the invoice.
     if len(number) < 5:
         return False
     token = re.compile(rf"(?<![\w/-]){re.escape(number)}(?![\w/-])", re.IGNORECASE)
-    return bool(token.search(f"{entry.payee or ''}\n{entry.narration or ''}"))
+    if not token.search(f"{entry.payee or ''}\n{entry.narration or ''}"):
+        return False
+    # "1/2026" is also how a month is written, so there the amount has to fit too.
+    return any(c.isalpha() for c in number) or _moved(entry) == round(abs(record.total), 2)
+
+
+def _moved(entry) -> float:
+    """What an entry moves: the sum of its positive legs."""
+    return round(float(sum(
+        max(leg.units.number, 0) for leg in entry.postings
+        if leg.units is not None and leg.units.number is not None
+    )), 2)
 
 
 def _reads_as_ours(entry, text: str, record: InvoiceRecord) -> bool:
@@ -144,7 +156,9 @@ def find_bookings(
     ledgers that could not be read.
 
     An entry counts when it carries the remembered id, or names the invoice
-    and posts to an income account or one the invoice books to.
+    and posts to an income account or one the invoice books to. A remembered
+    entry that is not found makes its ledger unread when that ledger is not
+    there, or has an error that costs the parser entries.
     """
     from beancount.core.data import Transaction
 
@@ -153,6 +167,10 @@ def find_bookings(
     wanted = (booking or {}).get("id")
     found: list[Booked] = []
     unread: list[str] = []
+    remembered_in = (booking or {}).get("ledger")
+    searched = False  # the ledger the booking went to was read in full
+    # A correction's own entry is negative income; its reversal is positive.
+    sign = -1 if record.total < 0 else 1
     seen: set[tuple] = set()  # a file two ledgers include holds one entry, not two
     for ledger in ledgers:
         path = Path(ledger["path"])
@@ -162,12 +180,14 @@ def find_bookings(
         if any(is_refusal(error) for error in errors):
             unread.append(ledger["name"])
             continue
+        if ledger["name"] == remembered_in:
+            searched = not any(_drops_entries(error) for error in errors)
         for entry in entries:
             if not isinstance(entry, Transaction):
                 continue
             ident = entry.meta.get("id")
             remembered_entry = bool(wanted) and ident == wanted
-            if not remembered_entry and not _names_invoice(entry, record.number):
+            if not remembered_entry and not _names_invoice(entry, record):
                 continue
             legs = [leg for leg in entry.postings
                     if leg.units is not None and leg.units.number is not None]
@@ -182,12 +202,21 @@ def find_bookings(
             found.append(Booked(
                 id=ident if isinstance(ident, str) else "", ledger=ledger["name"], path=path,
                 date=entry.date,
-                amount=round(float(sum(max(leg.units.number, 0) for leg in legs)), 2),
+                amount=_moved(entry),
                 currency=legs[0].units.currency if legs else "",
                 narration=entry.narration or "", text=text,
-                income=total >= 0, ours=_reads_as_ours(entry, text, record),
+                income=remembered_entry or total * sign >= 0, ours=_reads_as_ours(entry, text, record),
             ))
+    if (wanted and not searched and remembered_in not in unread
+            and not any(entry.id == wanted for entry in found)):
+        unread.append(remembered_in)
     return found, unread
+
+
+def _drops_entries(error) -> bool:
+    """Whether a load error left entries out: a parse, booking or include error,
+    where a failed check (``beancount.ops``) leaves them all in."""
+    return type(error).__module__.startswith(("beancount.parser", "beancount.loader"))
 
 
 def _named(entries: list[Booked]) -> str:
@@ -221,12 +250,23 @@ def standing_booking(conn, record: InvoiceRecord, ledgers) -> tuple[Booked, dict
         ours = [entry for entry in found if entry.id == booking["id"]]
     else:
         ours = [entry for entry in found if entry.ours] if len(found) == 1 else []
+    if len(ours) == 1 and (
+        ours[0].amount != round(abs(record.total), 2)
+        or (record.currency and ours[0].currency != record.currency)
+    ):
+        total = format_money(record.total, record.currency or ours[0].currency)
+        raise EarlierBooking(
+            f"An earlier booking of {record.number} still stands, but the invoice's total is "
+            f"{total}, so nothing was recorded: {ours[0]}. Correct or remove that entry first",
+            [ours[0].summary()],
+        )
     if len(ours) == 1 and all(entry.income for entry in found):
         return ours[0], booking or new_booking(ours[0].id, ours[0].ledger, ours[0].text)
     raise EarlierBooking(
         f"An earlier booking of {record.number} may exist, so nothing was recorded: "
         f"{_named(found)}. If it is this payment, mark the invoice paid with --no-post, or "
-        "link the bank credit with 'invoice match'. If it is not, correct the ledger first",
+        "link the bank credit with 'invoice match'. If it is another payment, use --no-post and "
+        "add this one's entry with add-transaction",
         [entry.summary() for entry in found],
     )
 
@@ -314,8 +354,9 @@ def undo_payment_booking(conn, record: InvoiceRecord, ledgers) -> dict:
     """Remove the income entry ``invoice paid`` booked for ``record``, if it is certain.
 
     ``record`` is the invoice as it was before the caller reopened or voided
-    it, and the caller reverts a match row only afterwards. Runs in the caller's write transaction, which forgets a removed
-    booking and keeps one that was left standing. ``status`` is ``removed``,
+    it, and the caller reverts a match row only afterwards. Runs in the caller's
+    write transaction, which forgets a removed booking and keeps one that was
+    left standing. ``status`` is ``removed``,
     ``kept`` (an entry is still there), ``none``, or ``unknown`` when a ledger
     could not be read. A busy ledger raises, so the caller undoes nothing.
     """
