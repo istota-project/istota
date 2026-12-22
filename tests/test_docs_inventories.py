@@ -53,7 +53,14 @@ from istota.credentials import google_scopes
 from istota.credentials import schema as secret_schema
 from istota.llm.catalog import _OVERRIDABLE_FIELDS, LEGACY_FIELD_NAMES
 from istota.llm.providers import COMPAT_TABLE_KEYS
+from istota.money import config_store as money_config_store
+from istota.money import db as money_db
 from istota.money.cli import cli as money_cli
+from istota.money.core import intake as money_intake
+from istota.money.core import rules as money_rules
+from istota.money.core import tax_data as money_tax_data
+from istota.money.core import vat as money_vat
+from istota.money.core.importers import standard_csv as money_standard_csv
 from istota.nextcloud import capabilities as nextcloud_capabilities
 from istota.skills import assignment as assignment_skill
 from istota.skills import servarr as servarr_skill
@@ -1476,3 +1483,151 @@ class TestTheWalletPage:
         ]:
             assert doc.count(old) == 1, old
             assert self.problems(doc.replace(old, new)) == wanted
+
+
+class TestTheMoneyPages:
+    PAGES = ROOT / "docs" / "reference" / "modules"
+
+    @staticmethod
+    def tables() -> dict[str, dict[tuple[str, str], set[str]]]:
+        rates = money_tax_data.load_tax_rates()
+        operators = {op for ops in money_rules.OPS_BY_FIELD.values() for op in ops}
+        assert operators
+        return {
+            "money-transactions.md": {
+                ("The standard CSV", "| Column |"): set(money_standard_csv.COLUMNS),
+                ("Rules", "| Condition |"): set(money_rules.OPS_BY_FIELD),
+                ("Rules", "| Action |"): set(money_rules.ACTION_TYPES),
+            },
+            "money-invoicing.md": {
+                ("Invoices", "| Status |"): set(re.search(
+                    r"status IN \(([^)]*)\)", source_of(money_db),
+                ).group(1).replace("'", "").split(",")),
+                ("VAT treatment", "| Code |"): set(money_vat.RATE_CODES),
+                ("What is refused", "| Code |"): {
+                    *re.findall(r'InvoiceTaxError\(\s*"(\w+)"', source_of(money_vat)),
+                },
+            },
+            "money-tax.md": {
+                ("States", "| State |"): set(rates.bundled_state_codes()),
+            },
+        }
+
+    @classmethod
+    def problems(cls, page: str, doc: str) -> list[str]:
+        return table_problems(doc, cls.tables()[page])
+
+    @classmethod
+    def doc(cls, page: str) -> str:
+        return (cls.PAGES / page).read_text()
+
+    @staticmethod
+    def rows(doc: str, heading: str, marker: str) -> list[list[str]]:
+        section = TestTheHeartbeatMdPage.section(doc, heading)
+        lines = section[section.index(marker):].split("\n\n")[0].splitlines()[2:]
+        return [[cell.strip() for cell in line.strip("|").split("|")] for line in lines]
+
+    def test_the_tables_are_what_the_code_has(self):
+        for page, tables in self.tables().items():
+            assert all(len(names) > 2 for names in tables.values()), page
+            assert self.problems(page, self.doc(page)) == []
+
+    def test_a_deleted_and_a_stale_name_are_reported(self):
+        for page, old, new, wanted in [
+            ("money-transactions.md", "| `payee` | no |", "| `shop` | no |", [
+                "The standard CSV / payee: not in the table",
+                "The standard CSV / shop: a row for a field nothing reads"]),
+            ("money-transactions.md", "| `split` | [", "| Split | [", ["Rules / split: not in the table"]),
+            ("money-invoicing.md", "| `consumer_abroad` |", "| Abroad |", [
+                "What is refused / consumer_abroad: not in the table"]),
+            ("money-tax.md", "| `NC` |", "| `ND` |", [
+                "States / NC: not in the table", "States / ND: a row for a field nothing reads"]),
+        ]:
+            doc = self.doc(page)
+            assert doc.count(old) == 1, old
+            assert self.problems(page, doc.replace(old, new)) == wanted
+
+    def review_flags(self, doc: str) -> set[str]:
+        return {row[1].strip("`") for row in self.rows(doc, "The review queue", "| Heading |")}
+
+    def test_the_review_flags_and_the_required_columns_are_the_codes(self):
+        doc = self.doc("money-transactions.md")
+        assert self.review_flags(doc) == set(money_intake.REVIEW_FLAGS)
+        assert self.review_flags(doc.replace("`diverged`", "`changed`")) != set(money_intake.REVIEW_FLAGS)
+        required = {
+            row[0].strip("`") for row in self.rows(doc, "The standard CSV", "| Column |") if row[1] == "yes"
+        }
+        assert required == set(money_standard_csv.REQUIRED)
+
+    @classmethod
+    def tax_facts(cls, doc: str) -> dict[str, object]:
+        shares = {}
+        for state, basis, current, prior in cls.rows(doc, "States", "| State |"):
+            percents = [int(n) for n in re.findall(r"(\d+)%", prior)]
+            shares[state.strip("`")] = (basis, int(current.strip("%")), percents[0], percents[-1])
+        years = {
+            row[0]: sorted(int(y) for y in re.findall(r"\d{4}", row[1]))
+            for row in cls.rows(doc, "Tax years", "| Figures |")
+        }
+        untaxed = next(
+            row[0] for row in cls.rows(doc, "States", "| Another state |") if "income tax" in row[0]
+        )
+        return {
+            "statuses": {r[1].strip("`") for r in cls.rows(doc, "What it covers", "| Filing status |")},
+            "shares": shares,
+            "years": years,
+            "untaxed": set(re.findall(r"`(\w\w)`", untaxed)),
+        }
+
+    def test_the_tax_page_has_the_rates_years_shares_and_states_of_the_data(self):
+        rates = money_tax_data.load_tax_rates()
+        states = rates.bundled_state_codes()
+        years = {state: sorted(int(y) for y in rates.state_years(state)) for state in states}
+        assert states and all(years.values())
+        others = {tuple(found) for state, found in years.items() if state != "CA"}
+        assert len(others) == 1
+        basis = {
+            "federal_agi": "Federal adjusted gross income",
+            "federal_taxable_income": "Federal taxable income",
+            "gross_compensation": "Gross pay and self-employment income",
+        }
+        shares = {}
+        for state in states:
+            rule = rates.state_safe_harbor(state, years[state][-1])
+            prior = rule.prior_year
+            shares[state] = (basis[rates.state_meta(state).starts_from], *(
+                round(100 * share)
+                for share in (rule.current_year_share, prior.share, prior.higher_share or prior.share)
+            ))
+        untaxed = {code for code in _US_STATES if not rates.taxes_income(code)}
+        assert untaxed
+        wanted = {
+            "statuses": set(money_config_store.FILING_STATUSES),
+            "shares": shares,
+            "years": {
+                "Federal": sorted(int(y) for y in rates.federal_years()),
+                "California": years["CA"],
+                "Every other state below": list(others.pop()),
+            },
+            "untaxed": untaxed,
+        }
+        doc = self.doc("money-tax.md")
+        assert self.tax_facts(doc) == wanted
+        for old, new in [("| 70% | 100% |", "| 90% | 100% |"), ("| California | 2025 |", "| California | 2026 |"),
+                         ("| `hoh` |", "| `head` |"), ("`WA`", "`OR`")]:
+            assert doc.count(old) == 1, old
+            assert self.tax_facts(doc.replace(old, new)) != wanted
+
+    def test_the_exemption_limit_is_the_codes(self):
+        limits = money_vat.vat_limits()
+        assert limits
+        (limit,) = {entry["limit"] for entry in limits.values()}
+        years = " and for ".join(str(year) for year in sorted(limits))
+        assert f"{limit:,.0f} zł for {years}." in self.doc("money-invoicing.md")
+        assert f"From {money_vat.LIMIT_WARN_SHARE:.0%}" in self.doc("money-invoicing.md")
+
+
+_US_STATES = (
+    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
+    "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC"
+).split()
