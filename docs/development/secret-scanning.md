@@ -1,6 +1,6 @@
 # Secret and private-data scanning
 
-This repository is public. A pre-commit hook scans what you commit, twice, because two kinds of thing must stay out and one tool cannot find both:
+This repository is public. Two hooks scan what you commit and the message you give it. Each uses two tools, because two kinds of thing must stay out and one tool cannot find both:
 
 - **Credentials**, such as API keys, passwords and tokens. [gitleaks](https://github.com/gitleaks/gitleaks) finds them by their shape and randomness.
 - **Private data**, such as a real name, a production hostname, a path into a home directory or an account number. These have no common shape. `scripts/check-private-data.sh` looks for a list of patterns.
@@ -9,11 +9,11 @@ This repository is public. A pre-commit hook scans what you commit, twice, becau
 
 ```bash
 brew install gitleaks bash     # macOS, whose own Bash is too old
-scripts/setup.sh               # Switches the hook on, among other things
+scripts/setup.sh               # Switches the hooks on, among other things
 cp .private-data-local.example .private-data-local   # Then fill it in
 ```
 
-On Linux, take a release from <https://github.com/gitleaks/gitleaks/releases> and put the program on your `PATH`. Do not use the Debian 13 package: it is 8.16, and the hook needs the `gitleaks git` command of 8.19.
+On Linux, take a release from <https://github.com/gitleaks/gitleaks/releases> and put the program on your `PATH`. Do not use the Debian 13 package: it is 8.16, and the hooks need the `gitleaks git` and `gitleaks stdin` commands of 8.19.
 
 A hook in the repository does nothing until `core.hooksPath` names its directory, and that setting belongs to one clone. `scripts/setup.sh` sets it, or do it yourself with `git config core.hooksPath .githooks`. The script also tells you if gitleaks is too old.
 
@@ -26,24 +26,25 @@ In a sandboxed task, `istota-dev clone` sets it each time it runs.
 1. `gitleaks git . --staged -c .gitleaks.toml`
 2. `scripts/check-private-data.sh --staged`
 
+`.githooks/commit-msg` then runs `gitleaks stdin` and `scripts/check-private-data.sh --message` over the commit message, a merge commit's too. It leaves out what git takes out of the message: the comment lines of an open editor, and the diff that `git commit -v` shows below them. Your message is not lost when it is refused. The hook names the file that has it. Your git `user.email` may stand in a trailer such as `Signed-off-by:`, because the commit names it anyway.
+
 If either finds something, there is no commit. Neither prints the value: that would put it in your terminal, and from there in a chat or an issue. The second prints the file, the line and the kind of pattern. To see what gitleaks found, run this, which does print the secret:
 
 ```bash
 gitleaks git . --staged -v -c .gitleaks.toml
 ```
 
-Both read the index and not your working copy. A leak that you staged and then removed from the file is still in the commit until you stage the file again.
+The scans of the content read the index and not your working copy. A leak that you staged and then removed from the file is still in the commit until you stage the file again.
 
 ## What the scans do not catch
 
 A clean scan is not proof. The two scans do not look at:
 
-- the commit message, the branch name or a file's name
+- the branch name or a file's name
 - commits that are already made, or anything outside git, such as an issue or a merge request
 - a real name, a hostname or any other private term that nobody put in `.private-data-local`
-- a private term in other capitals. A pattern matches the case it is written in, so add the forms that occur
 - binary files, lock files, installed packages and build output
-- a line that looks like an example. The private-data scan skips a whole line if it has a placeholder anywhere: `xxxx`, `****`, six zeros in a row, a word in angle brackets such as `<token>`, `CHANGEME`, `REPLACEME` or `YOUR_…`. A line with a plain HTML tag such as `<br>`, or with a number that has six zeros, is therefore not searched
+- a value that looks like an example. The private-data scan passes a match that has a placeholder in it: `xxxx`, `****`, six zeros in a row, `CHANGEME`, `REPLACEME` or `YOUR_…`, and for the shapes also a word in angle brackets such as `<token>`. The rest of the line is still searched. A real number with six zeros in a row passes
 
 gitleaks misses a credential with no known shape and little randomness, such as a password that is a word. Read your diff before you commit.
 
@@ -59,6 +60,10 @@ gitleaks misses a credential with no known shape and little randomness, such as 
 
 Never commit the local file. In a public repository, a list of the terms to keep out tells a reader what to search the history for. `.private-data-local.example` is the empty form of it.
 
+One local file in your main checkout is enough: a linked worktree uses it, unless the worktree has a local file of its own. A worktree of a bare clone finds none. The last line of a scan says which was used, or `no local list`.
+
+Your own terms and the two from your machine match in any capitals. The shapes in `.private-data-patterns` match only as written, because in other capitals they also match hashes and test keys.
+
 Your git name and the domain of the address are not searched for. Both are public, and `README.md` has them on purpose.
 
 A pattern is an extended regular expression on one line, and a plain word is a valid one. The comment above a block is the label that a hit is reported under.
@@ -69,11 +74,13 @@ A pattern is an extended regular expression on one line, and a plain word is a v
 scripts/check-private-data.sh              # Staged content, as the hook does
 scripts/check-private-data.sh --all        # Every tracked file, in a few seconds
 scripts/check-private-data.sh path/to/file # Files as they are on disk
+scripts/check-private-data.sh --message path/to/message   # A commit message
+scripts/check-private-data.sh --local-list # Which local file applies, without a scan
 ```
 
-It exits 0 when it found nothing, 1 when it found something and 2 when it could not run.
+It exits 0 when it found nothing, 1 when it found something and 2 when it could not run. It says `clean` only with 0.
 
-It needs Bash 4.4 or later as the first `bash` on your `PATH`, and macOS has 3.2. With that one, the hook refuses every commit. Worse, a check of files that you name prints errors and then reports `clean`, whatever the files hold. So do not trust a `clean` that comes after an error.
+It cannot run with an invalid expression in a pattern file, for example, or with a file it cannot read. It also needs Bash 4.4 or later as the first `bash` on your `PATH`, and macOS has 3.2. In each case it says why, and the hooks refuse the commit.
 
 ## False positives
 
@@ -84,14 +91,14 @@ For gitleaks, `.gitleaks.toml` has allowlists for the made-up values in the test
 
 ## When a scanner cannot run
 
-If gitleaks is missing or too old, or `scripts/check-private-data.sh` is missing or not executable, it depends on who commits:
+If gitleaks is missing or too old, or `scripts/check-private-data.sh` is missing, not executable or from before the message scan, it depends on who commits:
 
-- **A person** gets a warning, and the commit goes through. Refusing it would teach people to switch the hook off.
+- **A person** gets a warning, and the commit goes through. Refusing it would teach people to switch the hooks off.
 - **An unattended shell** is refused, because nobody is there to read a warning.
 
-Any other failure refuses the commit for everyone. A broken `.gitleaks.toml`, for example, makes gitleaks fail, and the hook cannot tell that from a finding.
+Any other failure refuses the commit for everyone. A broken `.gitleaks.toml`, for example, makes gitleaks fail, and a hook cannot tell that from a finding.
 
-The hook takes a shell for unattended if one of these is set:
+The hooks take a shell for unattended if one of these is set:
 
 | Variable | Set for |
 | --- | --- |
@@ -105,7 +112,7 @@ You can set `PRECOMMIT_SCANS_REQUIRED` yourself. `1`, `true`, `yes` or `on` dema
 
 ## Tests
 
-`tests/test_private_data_scan.py` gives each kind of pattern a value that must be found, and covers the marker and the placeholders. A pattern that stops matching reports a clean tree, so a new pattern needs such a value too.
+`tests/test_private_data_scan.py` gives each kind of pattern a value that must be found, and covers the marker and the placeholders. A pattern that stops matching reports a clean tree, so a new pattern needs such a value too. `tests/test_private_data_local_list.py` covers the local file and every way a scan can fail to run, and `tests/test_commit_msg_hook.py` the message, with real commits and merges. Both use invented terms.
 
 ## If something already leaked
 

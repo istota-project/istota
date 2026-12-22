@@ -61,7 +61,7 @@ Boundaries and operations:
 - `testbed.md` — `testbed/`: the two compose shapes, profiles, the `Service` protocol, session-scoped reset, the prompt goldens
 - `testing.md` — why each verification rule below is what it is
 - `docs.md` — the documentation: where the page-type rules are, and what the structure and moved-section checks refuse
-- `committing.md` — the two pre-commit scans and how they fail
+- `committing.md` — the two scans of a commit and its message, and how they fail
 - `releases.md` — cutting a release, and the announcement that opens one
 - `leaf-modules.md` — single-purpose modules that belong nowhere else
 
@@ -419,7 +419,7 @@ Anything added to `testbed/` is bound by four rules, the first three enforced in
 
 ## Committing
 
-This repo is public, so `.githooks/pre-commit` scans staged content twice: `gitleaks` for credentials and `scripts/check-private-data.sh` for private data (a real name, a production hostname, a home-directory path, an account number). Enabled per clone by `git config core.hooksPath .githooks`, which `scripts/setup.sh` does. **A scan that cannot run refuses the commit when the shell is an unattended one** — a model task, an admin task with a checkout, or `PRECOMMIT_SCANS_REQUIRED=1`; a human gets a warning and the commit. That refusal is a broken install to report, not a step to work around, and `--no-verify` drops both scans. Patterns come from the committed `.private-data-patterns`, the gitignored `.private-data-local` and two terms derived at runtime. Neither scan prints the matched value. Details in `.claude/rules/committing.md` and `docs/development/secret-scanning.md`.
+This repo is public, so `.githooks/pre-commit` scans staged content twice, and `.githooks/commit-msg` the message the same way: `gitleaks` for credentials and `scripts/check-private-data.sh` for private data (a real name, a production hostname, a home-directory path, an account number). Enabled per clone by `git config core.hooksPath .githooks`, which `scripts/setup.sh` does. **A scan that cannot run refuses the commit when the shell is an unattended one** — a model task, an admin task with a checkout, or `PRECOMMIT_SCANS_REQUIRED=1`; a human gets a warning and the commit. That refusal is a broken install to report, not a step to work around, and `--no-verify` drops both scans. Patterns come from the committed `.private-data-patterns`, the gitignored `.private-data-local` (a linked worktree uses the primary checkout's) and two terms derived at runtime. Neither scan prints the matched value. Details in `.claude/rules/committing.md` and `docs/development/secret-scanning.md`.
 
 ## Configuration
 

@@ -4,11 +4,15 @@
 #
 # .private-data-local is gitignored, because on a public repo the denylist would
 # itself be the leak. Everything here is a POSIX extended regex, one per line
-# (a plain literal is a valid regex); matching is case-insensitive. `#` comments
+# (a plain literal is a valid regex); matching is case-insensitive. An expression
+# grep rejects stops the scan. `#` comments
 # and blank lines are ignored.
 #
 # The scanner already derives two things at runtime with no configuration —
 # your home directory path and your git `user.email` — so those need no entry.
+#
+# One copy in the primary checkout serves every linked worktree. A worktree with
+# a list of its own uses that one instead.
 #
 # Add the terms that a scrub would have to remove from this tree. Past leaks in
 # this repo were: the operator's real name and family names, the production

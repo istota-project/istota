@@ -157,4 +157,4 @@ Start with the [development setup](docs/development/setup.md), [overview of the 
 
 ---
 
-© 2026 [Stefan Kubicki](https://kubicki.org) · A [CYNIUM Lamplight](https://lamplight.cynium.com) release
+© 2026 [Stefan Kubicki](https://kubicki.org) · A [CYNIUM Lamplight](https://lamplight.cynium.com) release <!-- private-data-ok -->
