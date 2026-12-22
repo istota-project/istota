@@ -1243,7 +1243,8 @@ def check_scheduled_invoices(
     Checks each client with ``schedule = "monthly"``.  A client is due when
     ``today >= schedule_day`` (clamped to the last day of the month) and no
     generation has been recorded for the current month in the database. When
-    ``data_dir`` is available, an invoice issued this month is also sufficient;
+    ``data_dir`` is available, an invoice issued this month, voided or not, is
+    also sufficient;
     that keeps the scheduler safe if recording the schedule state failed after
     the invoice itself became durable.
     """
@@ -1276,7 +1277,9 @@ def generated_this_month(db_conn, client_key: str, today: date,
 
     A recorded generation counts, and with ``data_dir`` so does any invoice
     issued this month, by hand or by a run whose schedule state was not
-    recorded. The scheduler and the reminders both ask this.
+    recorded. A voided one counts too: the work it released waits for a
+    replacement made by hand or next month's run (ISSUE-1405). The scheduler
+    and the reminders both ask this.
     """
     from istota.money.db import get_invoice_schedule_state
 
@@ -1287,14 +1290,11 @@ def generated_this_month(db_conn, client_key: str, today: date,
             return True
     if data_dir is None:
         return False
-    from istota.money.work import load_work_entries
+    from istota.money.work import list_invoices
 
     return any(
-        entry.client.lower() == client_key.lower()
-        and entry.invoice
-        and entry.invoice_date is not None
-        and (entry.invoice_date.year, entry.invoice_date.month) == (today.year, today.month)
-        for entry in load_work_entries(data_dir)
+        (invoice.issue_date.year, invoice.issue_date.month) == (today.year, today.month)
+        for invoice in list_invoices(data_dir, client=client_key)
     )
 
 
