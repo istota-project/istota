@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A dry run changes nothing.** `istota run --dry-run` and `istota-scheduler --dry-run` ran command and skill jobs, posted each task's whole prompt to the room, and marked the task as answered. They now print what each pending task would run and leave it pending. `istota run --briefings` no longer fails with an error.
+- **A credential backup interval of 0 turns the backups off.** It did the opposite, and wrote the day's backup again as soon as the last one had finished. The interval of the database check had the same fault.
 
 ## [0.58.0] - 2026-12-22
 

@@ -12368,6 +12368,7 @@ def build_interval_gates(
             name="db-health",
             run=_db_health,
             field="db_health_check_interval",
+            enabled=lambda c: c.scheduler.db_health_check_interval > 0,
             background=True,
         ),
         # The drift this catches happens *after* boot — the auto-update cron
@@ -12573,6 +12574,7 @@ def build_interval_gates(
             name="credential-backup",
             run=_credential_backup,
             field="credential_backup_interval",
+            enabled=lambda c: c.scheduler.credential_backup_interval > 0,
             seed=_credential_backup_last_time,
             background=True,
             on_error="Credential backup failed: %s",
