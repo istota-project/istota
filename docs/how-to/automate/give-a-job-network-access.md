@@ -72,9 +72,19 @@ A limited job's mail to other people waits for you. To have it follow your setti
 
 If that setting is "Don't approve outgoing mail", the job now writes to anybody without asking you.
 
+## Let it use a stored credential
+
+A job with a `room` uses your credentials as their own access says, in Settings > Credentials. A job without one has none until you approve it here:
+
+1. Open the job. Under Credentials, choose "Add a credential", or Approve beside one that it asked for. A request is on this page only, not in the chat card or behind the link.
+2. Read the job's text and the sites that the credential is sent to, and confirm.
+3. Under Network access, add those sites if they are not there.
+
+The job has the credential from its next run, and uses it without asking you. If the page says that you have no credential by that name, add it in Settings > Credentials first.
+
 ## When an approval ends
 
-An approval for hosts and skills stays when the job changes. One for public access, full access or mail is for the exact text: change the text, and the job is limited again until you approve the new one. The job's page shows what changed. If your operator lets the access through without approval, nothing is asked.
+An approval for hosts and skills stays when the job changes. One for public access, full access, mail or a stored credential is for the exact text: change the text, and the job goes without it until you approve the new one. The job's page shows what changed. If your operator lets the access through without approval, nothing is asked.
 
 A job that you rename or delete loses all of them.
 
@@ -82,7 +92,7 @@ A job that you rename or delete loses all of them.
 
 1. Open the job. Under Access, choose Limited. If the page says that it could not write the file, the approval is gone all the same. To write `reach = "limited"` in `CRON.md` does the same, within about a minute.
 2. Hosts and skills stay. Choose Remove beside each one under Approved that the job should lose, or take it out of `egress` in the file.
-3. For mail, choose "Hold its mail again".
+3. For mail, choose "Hold its mail again". For a credential, choose Remove beside it.
 
 This counts for the next run. To end one that is under way, [stop it](../chat/steer-stop-or-retry-a-task.md#stop-a-task).
 

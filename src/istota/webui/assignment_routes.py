@@ -30,7 +30,15 @@ from istota.notifications.resolvers import assignment as notices
 from istota.rooms import egress
 from istota.webui.request_guards import BodyError, read_bounded_body
 from istota.webui.router_stubs import require_auth, verify_origin
-from istota.webui.settings_http import NO_STORE, not_found, parse_id, refusal, request_config, usable_external_skills
+from istota.webui.settings_http import (
+    NO_STORE,
+    not_found,
+    offered_credentials,
+    parse_id,
+    refusal,
+    request_config,
+    usable_external_skills,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +174,7 @@ def _detail(config, user_id: str, assignment_id: int) -> dict | None:
             network = egress.describe_subject(
                 conn, user_id, f"assignment:{assignment.id}",
                 ceiling=config.security.scheduled_job_max_unapproved,
+                broker=config.security.credential_broker.enabled,
             )
         return {
             **view.show(conn, config, assignment, wake_count=view.MAX_SHOW_WAKES),
@@ -174,6 +183,7 @@ def _detail(config, user_id: str, assignment_id: int) -> dict | None:
             "completion_evidence": _completion_evidence(conn, assignment),
             "network": network,
             "external_skills": sorted(usable_external_skills(config, user_id)),
+            "credentials": offered_credentials(config, conn, user_id),
             "chat_href": notices.chat_href(conn, assignment),
             "folder_href": notices.folder_href(assignment.id),
             "home_room_choices": (

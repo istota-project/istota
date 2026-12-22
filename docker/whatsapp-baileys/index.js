@@ -84,6 +84,8 @@ const MSG_GROUP_ROSTER = 'group_roster';
 const MSG_SEND = 'send';
 const MSG_SHUTDOWN = 'shutdown';
 const MSG_LEAVE_GROUP = 'leave_group';
+// Read a group's roster and send it again (#1403).
+const MSG_FETCH_ROSTER = 'fetch_roster';
 // React to an inbound message (ISSUE-655), answered with a `send_result`.
 const MSG_REACT = 'react';
 // Fetch the file of an inbound message still in `inboundMessages`, for a
@@ -3670,6 +3672,11 @@ function main() {
       });
       return;
     }
+    if (type === MSG_FETCH_ROSTER) {
+      // On the inbound chain, so it is ordered with the group's messages.
+      session.chainInbound(() => session.sendGroupRoster(payload && payload.group_jid));
+      return;
+    }
     if (type === MSG_SHUTDOWN) {
       log('info', 'the daemon asked the sidecar to stop');
       session.stop().finally(() => process.exit(0));
@@ -3728,6 +3735,7 @@ module.exports = {
   MSG_SEND,
   MSG_SHUTDOWN,
   MSG_LEAVE_GROUP,
+  MSG_FETCH_ROSTER,
   MSG_REACT,
   MSG_FETCH_MEDIA,
   MSG_MEDIA_RESULT,

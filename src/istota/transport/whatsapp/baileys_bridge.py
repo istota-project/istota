@@ -145,6 +145,10 @@ REPLAY_LINK_WAIT_SECONDS = 30.0
 #: Meta redelivers. There is nobody to redeliver here, so the retry is ours.
 INBOUND_ATTEMPTS = 4
 INBOUND_RETRY_BASE_SECONDS = 0.5
+#: How long before one group's roster is asked for again (`fetch_roster`): while
+#: nothing has come back, and once a roster came that made no room.
+ROSTER_RETRY_SECONDS = 30.0
+ROSTER_NO_ROOM_SECONDS = 600.0
 
 #: Sidecar respawn backoff, doubling to the ceiling — and how long a child has
 #: to run before its exit counts as a fresh fault rather than a continuing one,
@@ -1750,6 +1754,8 @@ class BaileysBridge:
         self._fetch_unanswered = False
         # Reactions in flight (ISSUE-655), held so the loop does not drop them.
         self._react_tasks: set[asyncio.Task] = set()
+        # When each group's roster may be asked for again, monotonic (#1403).
+        self._roster_wait: dict[str, float] = {}
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=INBOUND_QUEUE_MAX)
         self._worker: asyncio.Task | None = None
         self._supervisor: asyncio.Task | None = None
@@ -4432,6 +4438,16 @@ class BaileysBridge:
             for result in results:
                 if getattr(result, "leave_group_jid", None):
                     await self.leave_group(result.leave_group_jid)
+                if getattr(result, "roster_group_jid", None):
+                    await self.fetch_roster(
+                        result.roster_group_jid, now=result.disposition == "group_switched_on",
+                    )
+                disposition = getattr(result, "disposition", "")
+                if disposition == "group_registered":
+                    self._roster_wait.pop(event.group_jid, None)
+                elif disposition in ("group_no_principal", "group_bind_refused"):
+                    self._roster_wait[event.group_jid] = (
+                        self._monotonic() + ROSTER_NO_ROOM_SECONDS)
                 if getattr(result, "react_message_id", None):
                     # Off the serial worker: a sidecar that never answers would
                     # otherwise stall every chat's inbound for the timeout.
@@ -4615,25 +4631,48 @@ class BaileysBridge:
         hears back, and a sidecar that missed this frame leaves the bot in a
         group whose room is already archived, which delivers nothing.
         """
+        return await self._write_group_frame(proto.MSG_LEAVE_GROUP, group_jid)
+
+    async def fetch_roster(self, group_jid: str, *, now: bool = False) -> bool:
+        """Ask the sidecar for a group's roster again (#1403). Never raises.
+
+        Limited per group, except for ``now`` (the bot was just switched on
+        there): each request is a read from WhatsApp, and a group whose roster
+        makes no room would ask with every message. It
+        arrives as any other `group_roster`. A sidecar that predates the frame
+        ignores it, and the group waits for its next roster.
+        """
+        clock = self._monotonic()
+        self._roster_wait = {
+            jid: until for jid, until in self._roster_wait.items() if clock < until
+        }
+        if group_jid in self._roster_wait and not now:
+            return False
+        written = await self._write_group_frame(proto.MSG_FETCH_ROSTER, group_jid)
+        if written:
+            self._roster_wait[group_jid] = clock + ROSTER_RETRY_SECONDS
+        return written
+
+    async def _write_group_frame(self, kind: str, group_jid: str) -> bool:
         try:
-            line = proto.encode(proto.MSG_LEAVE_GROUP, group_jid=group_jid)
+            line = proto.encode(kind, group_jid=group_jid)
             await asyncio.wait_for(
                 self._write_lock.acquire(), timeout=self._send_timeout,
             )
         except Exception:
-            logger.warning("whatsapp.baileys.leave_group_not_written")
+            logger.warning("whatsapp.baileys.%s_not_written", kind)
             return False
         try:
             writer = self._writer
             if writer is None or writer.is_closing():
-                logger.warning("whatsapp.baileys.leave_group_no_sidecar")
+                logger.warning("whatsapp.baileys.%s_no_sidecar", kind)
                 return False
             writer.write(line)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(writer.drain(), timeout=DRAIN_TIMEOUT)
             return True
         except Exception:
-            logger.warning("whatsapp.baileys.leave_group_not_written")
+            logger.warning("whatsapp.baileys.%s_not_written", kind)
             return False
         finally:
             self._write_lock.release()

@@ -279,7 +279,7 @@ class TestTheWriterHasOneSetOfCallers:
     }
     WRITERS = re.compile(
         r"\badd_grant\b|\bapprove_job\b|\bapprove_saved_text\b|\bset_job_access\b"
-        r"|\bdecide_declared\b"
+        r"|\bdecide_declared\b|\bapprove_credential\b"
         r"|INSERT[^\"']*\begress_grants\b",
         re.DOTALL,
     )

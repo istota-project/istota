@@ -9,6 +9,7 @@
     ACCESS_REQUEST_VARIANT,
     ENTRY_LABELS,
     UNBOUNDED_SKILLS,
+    credentialOf,
     entryKind,
     skillOf,
     type EntryLabels,
@@ -35,6 +36,13 @@
       class="entry-kind">{labels.skill}</Badge
     >
     <span class="entry-skill">{skill}</span>
+  </span>
+{:else if kind === 'credential'}
+  <span class="request-entry" title={entry}>
+    <Badge size="sm" tone="subtle" variant="warn" class="entry-kind"
+      >{labels.credential ?? 'Credential'}</Badge
+    >
+    <span class="entry-skill">{credentialOf(entry)}</span>
   </span>
 {:else}
   <span class="request-entry">

@@ -20,6 +20,12 @@ and the room is registered here, never by `record_inbound`.
 - **D14.** When the host leaves the group the room loses its host, is
   archived, and the bot leaves the group: the result carries the JID for the
   bridge to act on after the commit.
+- **A deleted room's switch** (#1403). Deleting the room of a group the bot is
+  off in leaves the binding, the policy and the vetoers, by digest
+  (`db._keep_switch`). `_kept_roster` and `_kept_message` keep it: no room is
+  made and nothing is recorded, and `!<bot> on` is heard as in a live room. The
+  sidecar sends a group's roster once, so a lift, or an istota user writing in
+  a group with no room, asks for it again (`roster_group_jid`).
 - **Identity** is `identity.group_member_user`, the Baileys resolution
   read-only. A sender WhatsApp shows only by LID is a guest (D1).
 - **Addressing** (D5): the bot's JID in `mentionedJid` (the sidecar's
@@ -128,16 +134,23 @@ def group_room_token(group_jid: str) -> str:
     return "whatsapp-group-" + digest.hexdigest()[:24]
 
 
-def group_destination(conn, room_token: str | None) -> str:
+def group_destination(
+    conn, room_token: str | None, *, after_delete: bool = False,
+) -> str:
     """The group JID a room's answers are sent to, or ``""``.
 
     Only a registered, unarchived room with a WhatsApp binding naming a group:
     this is what stands between the send path and an arbitrary JID.
+    ``after_delete`` also admits a deleted room's kept switch, whose
+    `!<bot> on|off` is still answered in the group; for that reply only.
     """
     if not room_token:
         return ""
     room = db.get_room(conn, room_token)
-    if room is None or room.archived:
+    if room is None:
+        if not after_delete or room_veto.kept_switch(conn, room_token) is None:
+            return ""
+    elif room.archived:
         return ""
     binding = db.get_room_binding(conn, room_token, SURFACE)
     if binding is None:
@@ -303,24 +316,76 @@ def _sync(
     db.sync_room_roster(conn, room_token=room_token, surface=SURFACE, present=present)
 
 
+def _users(people: list[tuple[str, str, str | None, str | None]]) -> list[str]:
+    """The istota users among ``people``, in the roster's order."""
+    return list(dict.fromkeys(user_id for _, _, user_id, _ in people if user_id))
+
+
+def _kept_roster(
+    conn, token: str, host: str | None,
+    people: list[tuple[str, str, str | None, str | None]], everyone_named: bool,
+) -> "WhatsAppEventResult":
+    """A roster of a group still switched off after its room was deleted (#1403).
+
+    Only the vetoers' presence is recorded, by digest: it decides whose
+    agreement `!<bot> on` still waits for. The list of deleted rooms the switch
+    is shown in passes from a host who left to a user who is in the group.
+    """
+    from .webhook import WhatsAppEventResult
+
+    vetoers = {row["person"] for row in conn.execute(
+        "SELECT person FROM room_vetoes WHERE room_token = ?", (token,))}
+    present: list[str] = []
+    for jid, lid, user_id, _ in people:
+        ref = db.switch_person_digest(token, jid)
+        _relabel(conn, token, db.switch_person_digest(token, lid), ref, user_id)
+        known = conn.execute(
+            "SELECT 1 FROM room_participants WHERE room_token = ? AND surface_ref = ?",
+            (token, ref),
+        ).fetchone()
+        if known is None and not vetoers & {_person(user_id, ref), _person(None, ref)}:
+            continue
+        db.upsert_room_participant(
+            conn, room_token=token, surface=SURFACE, surface_ref=ref,
+            kind=participants.GUEST, user_id=user_id, acknowledged=True,
+        )
+        present.append(ref)
+    if not everyone_named:
+        # The roster proves nobody's absence, and a live room keeps a user in
+        # its members until one does.
+        present += [row["surface_ref"] for row in conn.execute(
+            "SELECT surface_ref FROM room_participants WHERE room_token = ? "
+            "AND user_id IS NOT NULL AND left_at IS NULL", (token,))]
+    db.sync_room_roster(conn, room_token=token, surface=SURFACE, present=present)
+    users = _users(people)
+    if everyone_named and users and host not in users:
+        conn.execute("UPDATE room_policy SET host_user_id = ? WHERE room_token = ?",
+                     (users[0], token))
+    return WhatsAppEventResult("group_switched_off")
+
+
 def _register(
     conn, config: "Config", group_jid: str, roster: WhatsAppGroupRoster,
     people: list[tuple[str, str, str | None, str | None]],
+    lifted: "room_policy.RoomPolicy | None" = None,
 ) -> "WhatsAppEventResult":
+    """Make the group's room. ``lifted`` is what is left of an earlier one that
+    was deleted while off and has been switched on since; its host goes first."""
     from .webhook import WhatsAppEventResult
 
-    users: list[str] = []
-    for _, _, user_id, _ in people:
-        if user_id and user_id not in users:
-            users.append(user_id)
+    users = _users(people)
     adder = identity_rules.group_member_user(conn, roster.added_by)
-    host = adder if adder in users else (users[0] if users else None)
+    kept_host = lifted.host_user_id if lifted is not None else None
+    host = next((user for user in (kept_host, adder) if user in users),
+                users[0] if users else None)
     if host is None:
         logger.info(
             "whatsapp.group.not_registered group=%s: no istota user is in it",
             jid_fingerprint(group_jid),
         )
         return WhatsAppEventResult("group_no_principal")
+    if lifted is not None:
+        db.drop_kept_switch(conn, lifted.room_token)
     room = db.register_bound_room(
         conn, host, origin=SURFACE, name=roster.subject,
         surface=SURFACE, surface_ref=group_jid,
@@ -351,13 +416,15 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
         return WhatsAppEventResult("invalid_group")
     token = db.resolve_room_token(conn, SURFACE, group_jid)
     room = db.get_room(conn, token) if token else None
+    kept = room_veto.kept_switch(conn, token)
     if not roster.bot_present:
         # Removed from the group: nothing can be delivered there any more,
         # and removing the bot's number is the WhatsApp spelling of the veto
         # (D8), so the room stays off after a re-add until it is switched on.
         if room is not None:
             db.set_room_archived(conn, room.token, True)
-            room_veto.switch_off_by_removal(conn, room.token)
+        if room is not None or kept is not None:
+            room_veto.switch_off_by_removal(conn, token)
         return WhatsAppEventResult("group_left")
     people: list[tuple[str, str, str | None, str | None]] = []
     seen: set[str] = set()
@@ -376,8 +443,10 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
             identity_rules.group_member_user(conn, ref) if ref != lid else None,
             member.display_name,
         ))
+    if kept is not None and kept.vetoed_at is not None:
+        return _kept_roster(conn, token, kept.host_user_id, people, everyone_named)
     if room is None:
-        return _register(conn, config, group_jid, roster, people)
+        return _register(conn, config, group_jid, roster, people, kept)
 
     # Fixed before the roster moves anyone: made afterwards, a policy would
     # take its host from whoever is left, and the departure D14 is about
@@ -950,6 +1019,44 @@ def _fold_into_held(
     return True
 
 
+def _kept_message(
+    conn, config: "Config", event: InboundWhatsAppEvent, policy, group_jid: str,
+    ref: str, user_id: str | None,
+) -> "WhatsAppEventResult":
+    """A claimed message in a group whose room was deleted while the bot was off
+    in it (#1403): `!<bot> off|on` is heard, and nothing is recorded."""
+    from .webhook import WhatsAppEventResult
+
+    token = policy.room_token
+    lid = identity_rules.normalize_lid(event.group.sender_lid)
+    if ref != lid:
+        _relabel(conn, token, db.switch_person_digest(token, lid),
+                 db.switch_person_digest(token, ref), user_id)
+    verb = (
+        room_veto.parse_command((event.text or "").strip(), config.bot_name)
+        if event.message_type in _TEXT_TYPES else None
+    )
+    outcome = room_veto.apply(
+        conn, config, room_token=token, verb=verb,
+        author=ParticipantRef(surface=SURFACE, surface_ref=ref, user_id=user_id),
+    ) if verb is not None else None
+    off = room_veto.is_vetoed(conn, token)
+    # Switched on, by this message or earlier: the group needs a new room.
+    wanted = None if off else group_jid
+    if outcome is None:
+        return WhatsAppEventResult(
+            "group_vetoed" if off else "group_unregistered",
+            user_id=user_id, roster_group_jid=wanted,
+        )
+    return WhatsAppEventResult(
+        "group_switched_on" if outcome.state == room_veto.ON else "room_veto",
+        user_id=user_id, response_text=outcome.text,
+        response_logical_key=outcome.reference,
+        group_post_room=token, group_post_owner=policy.host_user_id,
+        roster_group_jid=wanted,
+    )
+
+
 def handle_group_message(
     conn, config: "Config", event: InboundWhatsAppEvent,
     *, classified: "GateDecision | None" = None,
@@ -973,14 +1080,19 @@ def handle_group_message(
     group_jid = identity_rules.normalize_group_jid(event.group.group_jid)
     token = db.resolve_room_token(conn, SURFACE, group_jid) if group_jid else None
     room = db.get_room(conn, token) if token else None
-    if room is None or room.archived:
+    kept = room_veto.kept_switch(conn, token)
+    sender_jid = identity_rules.normalize_jid(event.from_user.jid)
+    if kept is None and (room is None or room.archived):
         logger.info(
             "whatsapp.group.unregistered message=%s",
             message_fingerprint(event.message_id),
         )
         _report_stranded_media(event, "group_unregistered")
-        return WhatsAppEventResult("group_unregistered")
-    sender_jid = identity_rules.normalize_jid(event.from_user.jid)
+        member = (room is None and group_jid and sender_jid
+                  and identity_rules.group_member_user(conn, sender_jid))
+        return WhatsAppEventResult(
+            "group_unregistered", roster_group_jid=group_jid if member else None,
+        )
     ref = sender_jid or identity_rules.normalize_lid(event.group.sender_lid)
     if not ref:
         _report_stranded_media(event, "unknown_sender")
@@ -989,7 +1101,7 @@ def handle_group_message(
     if not _claim(conn, event, user_id or "", f"group:{event.message_type}"):
         _report_stranded_media(event, "duplicate")
         return WhatsAppEventResult("duplicate", user_id=user_id)
-    if sender_jid:
+    if sender_jid and room is not None:
         # A guest first seen by LID now writes with their number: the same
         # move a roster makes, so `record_inbound` finds them present.
         _relabel(conn, room.token, identity_rules.normalize_lid(event.group.sender_lid),
@@ -1020,6 +1132,9 @@ def handle_group_message(
                 result, pending_alerts=result.pending_alerts + account_alerts,
             )
         return result
+
+    if room is None:
+        return done(_kept_message(conn, config, event, kept, group_jid, ref, user_id))
 
     text = render_mentions(
         conn, config, room.token, (event.text or "").strip(), event.group.mentions,

@@ -21,6 +21,9 @@ would take the ``Channels/<token>`` bind with it.
 what ``istota-stack plugins sync`` runs, in its one-shot, on the tree it has
 just installed and before that tree becomes the synced one.
 
+:func:`parse_frontmatter` and :func:`env_problem` are here rather than in the
+loader so that ``check_tree`` reads a manifest as the loader will.
+
 **The synced tree is on no interpreter's path** (#1257). Discovery reads it by
 name (:func:`plugin_entry_points`, :func:`find_plugin_spec`), and only what
 runs a plugin adds it to ``sys.path``: a plugin's CLI through the ``run`` verb
@@ -34,12 +37,16 @@ import importlib
 import importlib.machinery
 import importlib.metadata
 import importlib.util
+import json
+import logging
 import os
 import re
 import runpy
 import sys
 from collections.abc import Iterable
 from pathlib import Path
+
+logger = logging.getLogger("istota.skills_loader")
 
 #: The entry-point group a plugin registers in.
 PLUGIN_GROUP = "istota.skills"
@@ -234,6 +241,185 @@ def resolve_unindexed_skill_module(name: str, bundled_dir: Path) -> str:
     return matches[0].value
 
 
+#: What an entry of a manifest's `env` may say: `skills._types.EnvSpec`, held to
+#: it by tests/test_skills_loader.py.
+ENV_SPEC_BOOLEANS = frozenset({
+    "sensitive", "by_name", "admin_only", "proxy_only", "gate_has_discovered_calendars",
+})
+#: The sources `skills._env` resolves, each with the fields it reads nothing without.
+ENV_SPEC_SOURCES = {
+    "config": ("config_path",), "secret": ("service", "key"),
+    "setup_env": (), "template_file": (), "user_id": (),
+}
+ENV_SPEC_FIELDS = ENV_SPEC_BOOLEANS | {
+    "var", "from", "config_path", "when", "template", "user_path_fn", "service", "key", "fallback_var",
+}
+
+
+def env_problem(raw: object) -> str | None:
+    """Why a manifest's ``env`` cannot be used, or None; ``[]`` and ``""`` are no env.
+
+    One bad entry refuses the whole value: a misspelled ``sensitive`` read as
+    an entry without one would put a credential in the model's environment.
+    The answer quotes nothing from the manifest.
+    """
+    if raw == [] or raw == "":
+        return None
+    if raw is None:
+        return "could not be read"
+    if not isinstance(raw, list):
+        return "is not a list"
+    for number, entry in enumerate(raw, start=1):
+        if not isinstance(entry, dict):
+            return f"entry {number} is not a JSON object"
+        if set(entry) - ENV_SPEC_FIELDS:
+            return f"entry {number} has an unknown field"
+        for name, value in entry.items():
+            if name in ENV_SPEC_BOOLEANS:
+                valid = isinstance(value, bool)
+            elif name == "when" and isinstance(value, list):
+                valid = all(isinstance(path, str) for path in value)
+            else:
+                valid = value is None or isinstance(value, str)
+            if not valid:
+                return f"entry {number} has a {name} of the wrong type"
+        for name in ("var", "from"):
+            if not entry.get(name):
+                return f"entry {number} has no {name}"
+        if entry["from"] not in ENV_SPEC_SOURCES:
+            return f"entry {number} has an unknown from"
+        for name in ENV_SPEC_SOURCES[entry["from"]]:
+            if not entry.get(name):
+                return f"entry {number} has no {name}"
+    return None
+
+
+def _block_items(lines: list[str], idx: int) -> tuple[list[str], int]:
+    """The ``- item`` lines from ``idx``, and the index after the last one.
+
+    Goes on past blank lines and comments between items: ending there would
+    lose the rest, and a gate such as ``requires_capability`` would open.
+    """
+    items = []
+    end = idx
+    while idx < len(lines):
+        line = lines[idx].strip()
+        idx += 1
+        if line.startswith("- "):
+            items.append(line[2:].strip().strip("'\""))
+            end = idx
+        elif line and not line.startswith("#"):
+            break
+    return items, end
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _goes_on(lines: list[str], idx: int, indent: int) -> bool:
+    """Whether the next line with content belongs to the key at ``indent`` above it."""
+    for raw_line in lines[idx:]:
+        line = raw_line.strip()
+        if line and not line.startswith("#"):
+            return _indent(raw_line) > indent or line.startswith(("-", "]", "[", "{", "}"))
+    return False
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object, refused when a key repeats: ``json`` would keep the last
+    one, so two entries run together would lose the first and its mark."""
+    entry = dict(pairs)
+    if len(entry) != len(pairs):
+        raise ValueError("a repeated key")
+    return entry
+
+
+def _env_value(value: str, items: list[str]) -> list | str | None:
+    """``env:`` from its inline value or its block items, None when it is no JSON.
+
+    Anything else comes back as it was written, for :func:`env_problem`.
+    """
+    if value in ("", "''") and not items:
+        return ""
+    try:
+        if value:
+            return json.loads(value, object_pairs_hook=_unique_keys)
+        return [json.loads(item, object_pairs_hook=_unique_keys) for item in items]
+    except (ValueError, RecursionError):
+        return None
+
+
+def parse_frontmatter(md_path: Path) -> dict | None:
+    """The YAML frontmatter of a skill.md, or None with none or a parse error.
+
+    A minimal subset: scalars, booleans, lists as ``[a, b, c]`` or one
+    ``- item`` per line, and ``env``, whose entries are JSON objects in either
+    form of list. An ``env`` that cannot be read in full is None, never the
+    part that could, and stays in the result for :func:`env_problem` to refuse.
+    """
+    if not md_path.exists():
+        return None
+    try:
+        text = md_path.read_text()
+    except Exception:
+        return None
+    if not text.startswith("---"):
+        return None
+    end = text.find("\n---", 3)
+    if end == -1:
+        return None
+    yaml_text = text[3:end]
+    try:
+        data = {}
+        lines = yaml_text.split("\n")
+        idx = 0
+        while idx < len(lines):
+            raw_line = lines[idx]
+            line = raw_line.strip()
+            idx += 1
+            if not line or line.startswith("#"):
+                continue
+            colon = line.find(":")
+            if colon == -1:
+                continue
+            key = line[:colon].strip()
+            value = line[colon + 1:].strip()
+            items = []
+            if value == "":
+                items, idx = _block_items(lines, idx)
+            if key.strip("'\"").lower() == "env":
+                # The lines that go on are still read as keys below: a gate such
+                # as `admin_only` among them must not be lost with the env.
+                whole = "env" not in data and not _goes_on(lines, idx, _indent(raw_line))
+                data["env"] = _env_value(value, items) if whole else None
+            elif value == "":
+                data[key] = items if items else ""
+            elif value.lower() == "true":
+                data[key] = True
+            elif value.lower() == "false":
+                data[key] = False
+            # Parse inline list: [a, b, c]
+            elif value.startswith("[") and value.endswith("]"):
+                inner = value[1:-1].strip()
+                if not inner:
+                    data[key] = []
+                # Check if it looks like JSON (contains { })
+                elif "{" in inner:
+                    data[key] = json.loads(value)
+                else:
+                    data[key] = [item.strip().strip("'\"") for item in inner.split(",") if item.strip()]
+            elif value.startswith("["):
+                # Malformed list (unclosed bracket) — skip this field
+                logger.warning("Malformed list in frontmatter key %r in %s", key, md_path)
+            else:
+                data[key] = value.strip("'\"")
+        return data if data else None
+    except Exception as e:
+        logger.warning("Failed to parse frontmatter in %s: %s", md_path, e)
+        return None
+
+
 def _venv_path(site_dir: Path, ignore: Iterable[str]) -> list[str]:
     """``sys.path`` without the tree being checked and the plugin trees in ``ignore``.
 
@@ -291,7 +477,9 @@ def check_tree(site_dir: Path, *, ignore: Iterable[str] = (PLUGIN_SITE_DIR,)) ->
     plugin at all. Also refused: any top-level entry that is neither a
     ``.dist-info`` directory nor a package an entry point names, since the tree
     is on the path of every process that runs a plugin, and a second module
-    there would answer any import of its name in the daemon. Never raises.
+    there would answer any import of its name in the daemon. And a plugin whose
+    ``env`` cannot be read (:func:`env_problem`); the loader's rules for what a
+    plugin may ask for are not checked here. Never raises.
     """
     site_dir = Path(site_dir)
     if not site_dir.is_dir():
@@ -332,6 +520,10 @@ def check_tree(site_dir: Path, *, ignore: Iterable[str] = (PLUGIN_SITE_DIR,)) ->
                     f"{name}: entry point {ep.name} names {ep.value}, which the image's venv already imports"
                     " and which would hide this one"
                 )
+            manifest = parse_frontmatter(site_dir / ep.value / "skill.md")
+            problem = env_problem(manifest.get("env", [])) if manifest else None
+            if problem is not None:
+                reasons.append(f"{name}: entry point {ep.name}: env in {ep.value}/skill.md {problem}")
     try:
         entries = sorted(site_dir.iterdir())
     except OSError as exc:

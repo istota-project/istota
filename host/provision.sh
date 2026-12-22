@@ -30,6 +30,8 @@
 #   APT_SNAPSHOT         a snapshot.debian.org id (YYYYMMDDTHHMMSSZ) this host's
 #                        apt reads Debian's archives at; set by release builds
 #                        only, so the source of what they ship stays available
+#   SSL_CERT_FILE, SSL_CERT_DIR   certificates the daemon and web trust in place
+#                        of the image's, as paths in the container; istota-stack
 #   ACME_EMAIL, ACME_SERVER   optional, for certbot in direct mode
 #   RCLONE_REMOTE        the rclone remote name in /srv/app/istota/rclone.conf
 #   ZRAM_ENABLED         0 to leave swap alone

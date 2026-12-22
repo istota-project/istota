@@ -1,9 +1,11 @@
 """Broker readiness reports metadata, with no writes or credential values."""
 from istota import db, doctor
+from istota.assignments import store as assignments_store
 from istota.credentials import store as secrets_store
 from istota.config import Config
 from istota.credentials.broker import ca
 from istota.credentials.broker.bindings import parse_binding
+from istota.rooms import egress
 
 
 def test_disabled_does_not_create_state(tmp_path):
@@ -129,4 +131,22 @@ def test_an_entry_with_no_password_row_is_judged_by_its_fields(tmp_path, monkeyp
                                    binding=binding)
     assert "alice: 0 unbound, 1 bound without grants" in _bindings(config).detail
     _grant(config, "alice", "wiki")
+    assert _bindings(config).status == doctor.OK
+
+
+def test_a_credential_approved_for_one_assignment_is_no_gap(tmp_path, monkeypatch):
+    """The narrow access of #1391 is access: the remedy would widen it to every room."""
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    config = Config(db_path=tmp_path / "data.db", temp_dir=tmp_path / "temp")
+    config.security.credential_broker.enabled = True
+    db.init_db(config.db_path)
+    secrets_store.set_secret(config.db_path, "alice", "vault_entries", "portal", "v",
+                             binding=parse_binding("https://portal.example", {}, []))
+    assert "1 bound without grants" in _bindings(config).detail
+    with db.get_db(config.db_path) as conn:
+        assignment_id = assignments_store.insert_assignment(
+            conn, user_id="alice", slug="q", title="Q", goal="g", budget={}, dir_relpath="q")
+        assignments_store.set_state(conn, assignment_id, "active")
+        egress.approve_credential(
+            conn, "alice", f"assignment:{assignment_id}", "portal", "", decided_via="web")
     assert _bindings(config).status == doctor.OK

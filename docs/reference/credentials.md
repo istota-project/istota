@@ -107,8 +107,8 @@ A credential needs a site and access before a task can use it.
 
 | Part of the access | Default when you save it | Meaning |
 |---|---|---|
-| Room scope | All rooms | All rooms of the user, or the selected ones |
-| Allow scheduled tasks | Off | Jobs, briefings and heartbeat checks may use it |
+| Room scope | All rooms | All rooms of the user, or the selected ones. Assignments and jobs without a room are [approved one by one](#assignments-and-jobs-without-a-room) |
+| Allow scheduled tasks | Off | Jobs, briefings and heartbeat checks that run in one of those rooms may use it |
 | Allow HTTP | Off | It may be sent without encryption |
 
 | How the credential was made | Access it starts with |
@@ -122,11 +122,26 @@ A credential needs a site and access before a task can use it.
 | Restored from history after it was deleted | None |
 | Already there when the broker was first turned on | All rooms and scheduled tasks, once, for each credential with a site that was not declined. "Allow all existing" is the same action |
 
-These tasks get no stored credential at all: a guest's turn, a task that nobody asked for in a shared room, one that answers mail from somebody else, an SMS turn, and a task with no room.
+These tasks get no stored credential at all: a guest's turn, a task that nobody asked for in a shared room, one that answers mail from somebody else, an SMS turn, and a task with no room other than the two below.
 
 What a task may use is fixed when it starts, and checked again at each use. Taking access away stops a running task at its next request. Giving access does not reach a task that is already running.
 
 A site cannot be removed while access exists.
+
+#### Assignments and jobs without a room
+
+An assignment, and a scheduled job without a `room`, have a stored credential only after the user approved that one credential for it, under "Credentials" on its page in Settings. Room scope and "Allow scheduled tasks" do not count for them.
+
+| | |
+|---|---|
+| Asking | The bot, or a `credential:<name>` entry in [the job's `egress`](files/cron-md.md#network-access), can ask by name. The page shows the request and the bell says that there is one. Asking gives nothing |
+| Approving | Only the signed-in user, on that page. Not the operator's command line, "Approve all", the card in web chat or a link in Talk or WhatsApp |
+| Takes effect | At the next run |
+| Still holds | The credential's sites and headers, encryption, and "Tasks may read the secret". Its site also has to be approved under "Network access" |
+| Covers | That assignment or job. Not the tasks it starts |
+| Ends | When it is removed on the page, the credential is deleted, or the assignment is completed or abandoned. For a job also when its text changes, the job is deleted or renamed, its entry is taken out of `egress`, or it gets a `room`, public access or mail from other people to answer |
+
+A job with a `room` follows the credential's own access. A job that runs one skill command has no stored credential to use.
 
 ### History
 
@@ -167,6 +182,7 @@ These commands run inside a task. The bot uses them itself:
 | `istota-credential otp-set NAME` | Stores the secret of a two-factor sign-in, once, from stdin |
 | `istota-credential recovery-set NAME` | Stores recovery codes, from stdin |
 | `istota-credential request-link NAME --url URL` | Sends the user a [secret link](#secret-links) |
+| `istota-credential request-access NAME` | In an assignment or a job without a room, [asks the user](#assignments-and-jobs-without-a-room) for a credential. The answer does not say whether it exists. Five in one run |
 | `istota-skill browse interact --fill-credential`, `--fill-otp`, `--save-recovery` | Fills a sign-in form, or saves the codes from a page, in the browser service. The task does not get the value |
 
 A two-factor secret and recovery codes cannot be read by a task, whatever the settings say. The user can see recovery codes in Settings, after a confirmation.
@@ -175,7 +191,7 @@ A two-factor secret and recovery codes cannot be read by a task, whatever the se
 
 | Reason | Meaning | What helps |
 |---|---|---|
-| `credential_not_granted` | This task has no access | Edit access. The next task gets it |
+| `credential_not_granted` | This task has no access | Edit access, or approve it on the page of the assignment or the job without a room. The next task gets it |
 | `credential_not_bound` | The host is not a site of the credential | "Site" or "Also used on" |
 | `credential_header_not_allowed` | The header is not in the list | "Headers" |
 | `credential_https_required` | The request was not encrypted | Use `https` |

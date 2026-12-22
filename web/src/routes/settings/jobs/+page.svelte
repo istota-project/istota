@@ -10,7 +10,12 @@
     type ScheduledJob,
     type ScheduledJobs,
   } from '$lib/api';
-  import { JobForm, NetworkAccessCard, type JobSaved } from '$lib/components/settings';
+  import {
+    CredentialAccessCard,
+    JobForm,
+    NetworkAccessCard,
+    type JobSaved,
+  } from '$lib/components/settings';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { accessBadge, STATE_LABEL, STATE_VARIANT } from '$lib/settings/jobState';
   import { zonedDateTimeOptions } from '$lib/settings/timezones';
@@ -415,6 +420,11 @@
         nextRunAt={job.next_run_at}
         externalSkills={data.external_skills}
         sendingMail={data.sending_mail ?? null}
+        onChanged={refresh}
+      />
+      <CredentialAccessCard
+        subject={job.network}
+        offered={data.credentials ?? null}
         onChanged={refresh}
       />
     {/if}
