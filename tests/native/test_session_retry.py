@@ -23,10 +23,20 @@ class TestClassifyError:
             "input exceeds the model's context window",
             "please reduce the length of the messages",
             "n_tokens exceeds context size",
+            "input length and `max_tokens` exceed context limit: 180000 + 32000 > 200000",
         ]:
             c = classify_error(msg)
             assert c.is_context_overflow is True, msg
             assert c.category == "overflow", msg
+
+    def test_a_cap_over_the_models_output_limit_is_not_an_overflow(self):
+        # Compaction cannot fix this one: the cap itself is refused.
+        c = classify_error(
+            "max_tokens: 64000 > 8192, which is the maximum allowed number of "
+            "output tokens", status_code=400,
+        )
+        assert c.is_context_overflow is False
+        assert c.category == "permanent"
 
     def test_auth_error(self):
         c = classify_error("forbidden", status_code=403)

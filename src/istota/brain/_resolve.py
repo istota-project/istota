@@ -848,6 +848,40 @@ def clamp_effort(info: ModelInfo | None, requested: str | None) -> str | None:
     return effort_wire_value(info, clamp_effort_level(info, requested))
 
 
+def _positive_int(value) -> int:  # noqa: ANN001
+    """``value`` when it is a positive int, else 0. Config overrides are applied
+    to a record unchecked, so a quoted number arrives here as a string."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return 0
+
+
+def wanted_output_cap(info: ModelInfo, configured: int) -> int:
+    """The output cap asked for on ``info``'s model, before any limit: the
+    model's own ``output_cap``, else ``[brain.native] max_tokens``."""
+    wanted = _positive_int(info.output_cap) or _positive_int(configured)
+    if wanted:
+        return wanted
+    from istota.config import NativeBrainConfig
+
+    return NativeBrainConfig.max_tokens
+
+
+def effective_output_cap(info: ModelInfo, configured: int, window: int) -> int:
+    """The output cap to send: the wanted one, at most what the model is known
+    to allow and a quarter of ``window`` (the share the compaction reserve
+    takes). A limit that is not a positive int is unknown and bounds nothing.
+    """
+    cap = wanted_output_cap(info, configured)
+    limit = _positive_int(info.max_output_tokens)
+    if limit:
+        cap = min(cap, limit)
+    window = _positive_int(window)
+    if window:
+        cap = min(cap, window // 4)
+    return max(1, cap)
+
+
 def anthropic_model_info(model_id: str | None, catalogue: Catalogue | None = None) -> ModelInfo | None:
     """The catalogue record of an `anthropic` model id, or ``None`` when the
     catalogue does not list it (an empty id, a dated id, a newer model)."""
@@ -930,6 +964,7 @@ __all__ = [
     "clamp_effort",
     "clamp_effort_level",
     "config_providers",
+    "effective_output_cap",
     "effort_wire_value",
     "default_enabled_patterns",
     "describe_resolve_error",
@@ -945,4 +980,5 @@ __all__ = [
     "preferred_provider",
     "resolve_selection",
     "unmatched_patterns",
+    "wanted_output_cap",
 ]

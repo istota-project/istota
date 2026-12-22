@@ -927,6 +927,67 @@ class TestModelsCatalogue:
         assert "claude-nope-1" in result.detail
         assert "claude-opus-5-5" not in result.detail
 
+    @staticmethod
+    def _override(ref, legacy=False, **fields):
+        from istota.llm import catalog
+
+        catalog.set_config_layers(
+            operator={}, overrides={ref: fields}, legacy_override_keys=(ref,) if legacy else (),
+        )
+
+    @pytest.mark.parametrize("value", ["64000", -1, True, False, 64000.0])
+    def test_an_output_cap_that_is_not_a_positive_int_warns(self, make_config, value):
+        self._override("anthropic/claude-opus-5-5", output_cap=value)
+        result = self._run(make_config())
+        assert result.status == WARN
+        assert "claude-opus-5-5" in result.detail
+        assert "output_cap is not a positive whole number" in result.detail
+        assert "output_cap" in result.remedy
+
+    def test_an_output_cap_above_the_models_limit_warns(self, make_config):
+        self._override("anthropic/claude-opus-5-5", output_cap=200000, max_output_tokens=128000)
+        result = self._run(make_config())
+        assert result.status == WARN
+        assert "claude-opus-5-5" in result.detail
+        assert "200000" in result.detail and "128000" in result.detail
+        assert "output_cap" in result.remedy
+
+    @pytest.mark.parametrize("cap", [4000, 200000])
+    def test_an_output_cap_keyed_by_a_bare_id_warns_that_it_is_ignored(self, make_config, cap):
+        from istota.llm import catalog
+
+        self._override("claude-opus-5-5", output_cap=cap)
+        assert catalog.current_catalogue().served_by("anthropic", "claude-opus-5-5").output_cap == 0
+        result = self._run(make_config())
+        assert result.status == WARN
+        assert "not keyed by provider/id" in result.detail
+        assert "output limit" not in result.detail
+        assert "provider/id" in result.remedy
+
+    def test_a_legacy_overrides_output_cap_is_judged_against_natives_model(self, make_config):
+        from istota.config import BrainConfig, NativeBrainConfig
+        from istota.llm import catalog
+
+        limit = catalog.build_catalogue(
+            shipped=catalog.shipped_anthropic_models()
+        ).served_by("anthropic", "claude-opus-5-5").max_output_tokens
+        self._override("claude-opus-5-5", legacy=True, output_cap=limit + 1)
+        config = make_config(brain=BrainConfig(native=NativeBrainConfig(provider="anthropic")))
+        result = self._run(config)
+        assert result.status == WARN
+        assert "[brain.native.model_overrides" in result.detail
+        assert str(limit) in result.detail
+
+    @pytest.mark.parametrize("fields", [
+        {"output_cap": 64000, "max_output_tokens": 128000},
+        {"output_cap": 128000, "max_output_tokens": 128000},
+        {"output_cap": 64000, "max_output_tokens": 0},  # limit not known
+        {"output_cap": 0},
+    ])
+    def test_a_valid_output_cap_does_not_warn(self, make_config, fields):
+        self._override("anthropic/claude-opus-5-5", **fields)
+        assert self._run(make_config()).status == OK
+
     def test_an_api_model_with_no_shipped_price_warns(self, make_config, tmp_path):
         config = self._with_key(make_config, tmp_path)
         self._cache(config, "anthropic", fetched_at=self.NOW, last_status=200, models={

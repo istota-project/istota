@@ -75,20 +75,20 @@ class CompactionOutcome:
     ok: bool
     error: str | None = None
 
-# Legacy Anthropic-sized constants, kept as the ceiling for the window-relative
-# derivation so a 200k-window model behaves exactly as before.
+# Anthropic-sized constants, the ceilings for the window-relative derivations.
 _RESERVE_CEILING = 16384
 _KEEP_RECENT_CEILING = 20000
 _BACKGROUND_CEILING = 32768
 
 
-def derive_reserve_tokens(context_window: int) -> int:
-    """Reserve headroom scaled to the window (NB-14).
+def derive_reserve_tokens(context_window: int, output_cap: int = 0) -> int:
+    """Reserve headroom scaled to the window (NB-14), never below ``output_cap``.
 
-    A 200k model keeps the legacy 16384; an 8k local model reserves ~2k instead
-    of an impossible 16k. Capped at the legacy ceiling, floored at 1.
+    A quarter of the window up to 16384, so an 8k local model reserves 2k.
+    ``output_cap`` is what each request asks for: a smaller reserve would let a
+    request ask for more output than the window has left.
     """
-    return max(1, min(_RESERVE_CEILING, context_window // 4))
+    return max(1, min(_RESERVE_CEILING, context_window // 4), output_cap)
 
 
 def derive_keep_recent_tokens(context_window: int) -> int:
@@ -579,7 +579,9 @@ class SummaryCallError(RuntimeError):
         self.usage = usage
 
 
-async def _complete_simple(provider, model: str, prompt: str) -> tuple[str, Usage, str]:
+async def _complete_simple(
+    provider, model: str, prompt: str, max_tokens: int = 16384
+) -> tuple[str, Usage, str]:
     """Run a single text completion through ``provider``: ``(text, usage, stop_reason)``.
 
     The summary is a one-off prompt, so it asks for no cache breakpoints: a
@@ -596,6 +598,7 @@ async def _complete_simple(provider, model: str, prompt: str) -> tuple[str, Usag
         [UserMessage(content=[TextContent(text=prompt)])],
         [],
         model=model,
+        max_tokens=max_tokens,
         prompt_caching=False,
     ):
         if isinstance(event, TextDelta):
@@ -639,6 +642,7 @@ async def compact_messages(
     model: str,
     convert_to_llm,
     max_input_chars: int = 0,
+    max_tokens: int = 16384,
 ) -> CompactionOutcome:
     """Generate (or update) a structured summary, tracking file operations.
 
@@ -649,8 +653,10 @@ async def compact_messages(
     in place of the dropped turns is the defect this field exists to prevent).
     ``usage`` is the summary call's own spend, reported on failure too.
 
-    ``max_input_chars`` (0 = unbounded) caps the serialized conversation fed to
-    the summarizer so the summary request can't itself overflow the window.
+    ``max_input_chars`` (0 = unbounded) caps the serialized conversation and the
+    previous summary together, so the summary request can't itself overflow the
+    window.
+    ``max_tokens`` is the output cap the summary call asks for.
     """
     new_ops = _extract_file_operations(messages_to_compact)
     merged_details = CompactionDetails(
@@ -682,9 +688,12 @@ async def compact_messages(
         # in the middle of a file read, the result the summary must carry
         # (ISSUE-846). Over budget, the cap stops one output crowding out the rest.
         conversation_text = _serialize_for_summary(llm_messages, cap_tool_results=False)
-        if max_input_chars > 0 and len(conversation_text) > max_input_chars:
+        # The previous summary rides in the same prompt, so it spends the budget
+        # too. New turns keep at least a quarter: they are what is being cut.
+        budget = max(max_input_chars // 4, max_input_chars - len(previous_summary or ""))
+        if max_input_chars > 0 and len(conversation_text) > budget:
             conversation_text = _serialize_for_summary(llm_messages)
-            conversation_text = _truncate_middle(conversation_text, max_input_chars)
+            conversation_text = _truncate_middle(conversation_text, budget)
     except Exception as e:  # noqa: BLE001 — conversion must not crash compaction
         logger.warning("Compaction serialization failed: %s", e)
         return _failed(f"serialization failed: {e}", Usage())
@@ -720,7 +729,9 @@ async def compact_messages(
         )
 
     try:
-        summary, usage, stop_reason = await _complete_simple(provider, model, prompt)
+        summary, usage, stop_reason = await _complete_simple(
+            provider, model, prompt, max_tokens
+        )
     except SummaryCallError as e:
         logger.warning("Compaction summary failed: %s", e)
         return _failed(str(e), e.usage)
