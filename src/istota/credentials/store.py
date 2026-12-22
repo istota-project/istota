@@ -367,6 +367,7 @@ def delete_secret(
     with (nullcontext(connection) if connection is not None else _connect(db_path)) as conn:
         from istota.credentials.broker.bindings import credential_groups, credential_name
         from istota.credentials.broker.grants import delete_grant
+        from istota.rooms.egress import forget_credential
         from istota import db
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
@@ -390,6 +391,7 @@ def delete_secret(
             if service == "vault_entries":
                 if all_fields or not credential_groups(conn, user_id).get(owner):
                     delete_grant(conn, user_id, member)
+                    forget_credential(conn, user_id, owner)
                 conn.execute("DELETE FROM credential_bindings WHERE user_id=? AND name=?",
                              (user_id, member))
                 db.kv_delete(conn, user_id, "_credential_fields", member)

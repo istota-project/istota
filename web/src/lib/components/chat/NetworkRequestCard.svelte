@@ -13,6 +13,7 @@
   import { base } from '$app/paths';
   import type { NetworkRequest } from '$lib/api';
   import { CronSchedule, DeclaredRequests } from '$lib/components/settings';
+  import { credentialOf } from '$lib/settings/jobState';
   import { Button, Icon, Timestamp } from '@minot/ui';
   import type { DateFormatOptions } from '@minot/ui/dateFormat';
   import { Globe } from '@lucide/svelte';
@@ -41,7 +42,10 @@
   // What `DeclaredRequests` lists. With nothing left there is nothing to decide,
   // and the next snapshot takes the item away.
   const open = $derived(
-    request.network.refused.some((row) => row.origin === 'declared' && row.entry !== 'mail'),
+    request.network.refused.some(
+      (row) =>
+        row.origin === 'declared' && row.entry !== 'mail' && credentialOf(row.entry) === null,
+    ),
   );
   const settingsHref = $derived(`${base}/settings/jobs?job=${request.job_id}`);
 </script>
