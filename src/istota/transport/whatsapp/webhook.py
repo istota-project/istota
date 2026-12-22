@@ -223,6 +223,10 @@ class WhatsAppEventResult:
     conversation_token: str | None = None
     # D14: the host left this group, so the bridge leaves it after the commit.
     leave_group_jid: str | None = None
+    # A group with no room, whose roster the sidecar has sent already: the
+    # bridge asks for it again after the replies, and the room is made from it
+    # (#1403).
+    roster_group_jid: str | None = None
     # A reply that goes into this group room rather than the sender's own
     # chat (the veto's answer, multiplayer D8), on `group_post_owner`'s ledger.
     group_post_room: str | None = None

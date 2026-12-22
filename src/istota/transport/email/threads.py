@@ -102,7 +102,7 @@ class ThreadRoom:
     #: The istota user the thread's mail belongs to.
     host: str
     #: The room was deleted while the bot was switched off in it: only the
-    #: switch is left (`db._keep_thread_switch`), so it is always vetoed.
+    #: switch is left (`db._keep_switch`), so it is always vetoed.
     deleted: bool = False
 
 
@@ -319,7 +319,7 @@ def is_present(conn, room_token: str, sender: str | None) -> bool:
     if not address:
         return False
     if db.get_room(conn, room_token) is None:
-        address = db.thread_person_digest(room_token, address)
+        address = db.switch_person_digest(room_token, address)
     return conn.execute(
         "SELECT 1 FROM room_participants WHERE room_token = ? AND surface = ? "
         "AND surface_ref = ? AND left_at IS NULL LIMIT 1",

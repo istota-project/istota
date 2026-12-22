@@ -4432,6 +4432,8 @@ class BaileysBridge:
             for result in results:
                 if getattr(result, "leave_group_jid", None):
                     await self.leave_group(result.leave_group_jid)
+                if getattr(result, "roster_group_jid", None):
+                    await self.fetch_roster(result.roster_group_jid)
                 if getattr(result, "react_message_id", None):
                     # Off the serial worker: a sidecar that never answers would
                     # otherwise stall every chat's inbound for the timeout.
@@ -4615,25 +4617,36 @@ class BaileysBridge:
         hears back, and a sidecar that missed this frame leaves the bot in a
         group whose room is already archived, which delivers nothing.
         """
+        return await self._write_group_frame(proto.MSG_LEAVE_GROUP, group_jid)
+
+    async def fetch_roster(self, group_jid: str) -> bool:
+        """Ask the sidecar for a group's roster again (#1403). Never raises.
+
+        It arrives as any other `group_roster`. A sidecar that predates the
+        frame ignores it, and the group waits for its next roster.
+        """
+        return await self._write_group_frame(proto.MSG_FETCH_ROSTER, group_jid)
+
+    async def _write_group_frame(self, kind: str, group_jid: str) -> bool:
         try:
-            line = proto.encode(proto.MSG_LEAVE_GROUP, group_jid=group_jid)
+            line = proto.encode(kind, group_jid=group_jid)
             await asyncio.wait_for(
                 self._write_lock.acquire(), timeout=self._send_timeout,
             )
         except Exception:
-            logger.warning("whatsapp.baileys.leave_group_not_written")
+            logger.warning("whatsapp.baileys.%s_not_written", kind)
             return False
         try:
             writer = self._writer
             if writer is None or writer.is_closing():
-                logger.warning("whatsapp.baileys.leave_group_no_sidecar")
+                logger.warning("whatsapp.baileys.%s_no_sidecar", kind)
                 return False
             writer.write(line)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(writer.drain(), timeout=DRAIN_TIMEOUT)
             return True
         except Exception:
-            logger.warning("whatsapp.baileys.leave_group_not_written")
+            logger.warning("whatsapp.baileys.%s_not_written", kind)
             return False
         finally:
             self._write_lock.release()

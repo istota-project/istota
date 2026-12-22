@@ -599,7 +599,8 @@ def _group_gate(
     member's STOP to their own chat with the bot does not govern. Groups are
     Baileys only, so an adapter that meters or keeps a service window — Meta's
     — has nothing to send through; the group must still be a registered,
-    unarchived room bound to a group JID.
+    unarchived room bound to a group JID, or what is left of one deleted while
+    the bot was off in it, for the answer to `!<bot> on|off` (#1403).
     """
     from ...config import whatsapp_config_errors
     from .groups import group_destination
@@ -608,7 +609,7 @@ def _group_gate(
         return "unconfigured", "service"
     if caps is None or caps.metered or caps.has_service_window:
         return "unconfigured", "service"
-    if not group_destination(conn, room_token):
+    if not group_destination(conn, room_token, after_delete=True):
         return "unconfigured", "service"
     return "pending", "service"
 
@@ -617,7 +618,7 @@ def _group_destination_now(config: Config, room_token: str) -> str:
     from .groups import group_destination
 
     with db.get_db(config.db_path) as conn:
-        return group_destination(conn, room_token)
+        return group_destination(conn, room_token, after_delete=True)
 
 
 def _claim(

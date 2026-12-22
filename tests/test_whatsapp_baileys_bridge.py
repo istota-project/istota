@@ -35,6 +35,7 @@ import os
 import shutil
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -2272,6 +2273,20 @@ class TestGroupFrames:
         await sidecar.say(proto.MSG_GROUP_ROSTER, **self._roster([self.GUEST]))
 
         message = await sidecar.expect(proto.MSG_LEAVE_GROUP)
+        assert message["group_jid"] == self.GROUP
+
+    async def test_a_member_writing_in_a_group_with_no_room_asks_for_its_roster(
+        self, bridge, sidecar, config,
+    ):
+        """The sidecar sends a roster once, so a room deleted since stayed
+        gone until somebody joined or left (#1403)."""
+        bind_user(config)
+        await sidecar.say(proto.MSG_INBOUND, **dict(
+            message_id="M1", jid=self.GROUP, group=True, sender_jid=USER_JID,
+            sender_lid="", mentions_bot=False, mentions=[], message_type="text",
+            text="hello", username="A", timestamp=int(time.time()),
+        ))
+        message = await sidecar.expect(proto.MSG_FETCH_ROSTER)
         assert message["group_jid"] == self.GROUP
 
 
