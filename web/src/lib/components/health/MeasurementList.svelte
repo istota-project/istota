@@ -1,0 +1,230 @@
+<script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
+  import {
+    ConfirmDialog,
+    EmptyState,
+    KebabMenu,
+    LoadMore,
+    LoadState,
+    Select,
+    Timestamp,
+  } from '@minot/ui';
+  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
+  import { latest } from '@minot/ui/ui/latest';
+  import { deleteHealthStat, listHealthStats, type DisplayUnits, type HealthStat } from '$lib/api';
+  import { formatStat, metricLabel } from '$lib/health/units';
+
+  interface Props {
+    /** The metrics the user has measurements of, for the filter. */
+    metrics: string[];
+    /** The start of the range the page shows. */
+    since?: string;
+    displayUnits: DisplayUnits;
+    /** After a measurement is deleted: what the page derives from it is out of date. */
+    onDeleted: () => void;
+  }
+
+  let { metrics, since, displayUnits, onDeleted }: Props = $props();
+
+  const PAGE = 50;
+
+  let metric = $state('');
+  let rows: HealthStat[] = $state([]);
+  let hasMore = $state(false);
+  let loading = $state(true);
+  let loadingMore = $state(false);
+  let error = $state('');
+  let moreError = $state('');
+
+  const metricOptions = $derived([
+    { value: '', label: 'All metrics' },
+    ...metrics
+      .map((m) => ({ value: m, label: metricLabel(m) }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+  ]);
+
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
+  function fetchPage(offset: number) {
+    return listHealthStats({ metric, since, limit: PAGE, offset }).then((r) => r.stats);
+  }
+
+  async function load() {
+    const current = loads.next();
+    loading = true;
+    error = '';
+    moreError = '';
+    try {
+      const stats = await fetchPage(0);
+      if (!current()) return;
+      rows = stats;
+      hasMore = stats.length === PAGE;
+    } catch (e) {
+      if (!current()) return;
+      // Rows of the last filter under the new one would be the wrong answer.
+      rows = [];
+      error = e instanceof Error ? e.message : 'Failed to load measurements';
+    } finally {
+      if (current()) {
+        loading = false;
+        loadingMore = false;
+      }
+    }
+  }
+
+  async function loadMore() {
+    const current = loads.next();
+    loadingMore = true;
+    moreError = '';
+    try {
+      const stats = await fetchPage(rows.length);
+      if (!current()) return;
+      // A measurement logged since the first page moves every later one down.
+      const held = new Set(rows.map((r) => r.id));
+      rows = [...rows, ...stats.filter((s) => !held.has(s.id))];
+      hasMore = stats.length === PAGE;
+    } catch (e) {
+      if (current()) moreError = e instanceof Error ? e.message : 'Failed to load measurements';
+    } finally {
+      if (current()) loadingMore = false;
+    }
+  }
+
+  $effect(() => {
+    void metric;
+    void since;
+    untrack(load);
+  });
+
+  // The filter's metric can go with its last measurement.
+  $effect(() => {
+    if (metric && !metrics.includes(metric)) metric = '';
+  });
+
+  function valueText(stat: HealthStat): string {
+    if (stat.value == null) return '—';
+    const shown = formatStat(stat.metric, stat.value, stat.unit, displayUnits);
+    return `${shown.value} ${shown.unit}`;
+  }
+
+  function sourceText(stat: HealthStat): string {
+    if (stat.source === 'garmin') return 'Garmin';
+    if (stat.source === 'lab_panel') return 'Lab report';
+    return stat.source === 'manual' ? '' : stat.source;
+  }
+
+  const deleteTarget = createConfirm<HealthStat>();
+
+  async function performDelete() {
+    const target = deleteTarget.target;
+    if (!target) return;
+    // A failure is thrown to the dialog, which stays open and shows it.
+    await deleteHealthStat(target.id);
+    rows = rows.filter((r) => r.id !== target.id);
+    onDeleted();
+  }
+</script>
+
+<section class="measurements" aria-label="Measurements">
+  <div class="heading">
+    <h2 class="title-section">Measurements</h2>
+    <Select
+      value={metric}
+      options={metricOptions}
+      onValueChange={(v) => (metric = v)}
+      ariaLabel="Show measurements of"
+    />
+  </div>
+  <LoadState
+    scope="card"
+    {loading}
+    {error}
+    hasData={rows.length > 0}
+    empty={rows.length === 0}
+    onRetry={load}
+  >
+    {#snippet emptyState()}
+      <EmptyState>No measurements in this range.</EmptyState>
+    {/snippet}
+    <div class="table-scroll table--cards">
+      <table class="table" aria-label="Measurements">
+        <thead>
+          <tr>
+            <th>Metric</th>
+            <th class="num">Value</th>
+            <th>Measured</th>
+            <th>Source</th>
+            <th class="col-grow">Notes</th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each rows as stat (stat.id)}
+            <tr>
+              <td class="cell-primary">{metricLabel(stat.metric)}</td>
+              <td class="num">{valueText(stat)}</td>
+              <td><Timestamp value={stat.measured_at} format="datetime" /></td>
+              <td class:card-hidden={!sourceText(stat)}>{sourceText(stat)}</td>
+              <td class="cell-wrap" class:card-hidden={!stat.notes}>{stat.notes ?? ''}</td>
+              <td class="col-actions">
+                <KebabMenu
+                  ariaLabel="Actions for {metricLabel(stat.metric)} {valueText(stat)}"
+                  items={[
+                    { label: 'Delete', danger: true, onSelect: () => deleteTarget.ask(stat) },
+                  ]}
+                />
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+    <LoadMore onload={loadMore} {hasMore} loading={loadingMore} error={moreError} />
+  </LoadState>
+</section>
+
+{#if deleteTarget.target}
+  {@const stat = deleteTarget.target}
+  <ConfirmDialog
+    bind:open={deleteTarget.open}
+    title="Delete measurement"
+    confirmLabel="Delete"
+    confirmVariant="danger"
+    onConfirm={performDelete}
+  >
+    {#snippet body()}
+      <p>
+        Are you sure you want to delete <strong>{metricLabel(stat.metric)} {valueText(stat)}</strong
+        >
+        from <Timestamp value={stat.measured_at} format="datetime" />? It goes from the charts and
+        from what the assistant reads. This cannot be undone.
+      </p>
+      {#if stat.source === 'garmin'}
+        <p>It came from Garmin. A Garmin sync that covers its day adds it again.</p>
+      {:else if stat.source === 'lab_panel'}
+        <p>
+          It came from a lab report. Saving that report again adds it back. To correct the value,
+          change it in the report under Labs.
+        </p>
+      {/if}
+    {/snippet}
+  </ConfirmDialog>
+{/if}
+
+<style>
+  .measurements {
+    margin-top: var(--space-6);
+  }
+  .heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+  .heading h2 {
+    margin: 0;
+  }
+</style>

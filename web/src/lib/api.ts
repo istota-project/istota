@@ -3193,7 +3193,13 @@ async function runHealthExtraction<T>(path: string, init: RequestInit): Promise<
 }
 
 export async function listHealthStats(
-  params: { metric?: string; since?: string; until?: string; limit?: number } = {},
+  params: {
+    metric?: string;
+    since?: string;
+    until?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
 ): Promise<{ stats: HealthStat[] }> {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
