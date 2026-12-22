@@ -133,6 +133,40 @@ class TestDerivedCompactionSizing:
         # keep_recent must leave room below the window to actually shrink.
         assert derive_keep_recent_tokens(8000) < 8000 - derive_reserve_tokens(8000)
 
+    @pytest.mark.parametrize(
+        "window, cap, reserve",
+        [
+            (200_000, 0, 16384),
+            (200_000, 8000, 16384),
+            (128_000, 32000, 32000),
+            (200_000, 32000, 32000),
+            (1_000_000, 64000, 64000),
+            # A quarter of a small window is already the reserve.
+            (8000, 2000, 2000),
+            (32_768, 8192, 8192),
+        ],
+    )
+    def test_the_reserve_holds_the_output_cap(self, window, cap, reserve):
+        assert derive_reserve_tokens(window, cap) == reserve
+
+    @pytest.mark.parametrize(
+        "window, cap, chars",
+        [
+            # Below the floor.
+            (2000, 500, 8000),
+            (8000, 2000, 20_000),
+            (32_768, 8192, 81_920),
+            (128_000, 32_000, 367_616),
+            # Room to spare past the cap: three characters a token bounds it.
+            (200_000, 32_000, 600_000),
+            (1_000_000, 64_000, 3_000_000),
+        ],
+    )
+    def test_the_summary_input_leaves_room_for_the_cap(self, window, cap, chars):
+        from istota.brain.native import _compaction_input_chars
+
+        assert _compaction_input_chars(window, cap) == chars
+
     def test_summary_counted_in_find_cut_point(self):
         # A big summary at the head must contribute tokens so the cut walk sees
         # it (it doesn't get cut — it's the head — but it must be measured).
@@ -218,11 +252,13 @@ class _SummaryProvider:
         self._stop_reason = stop_reason
         self.calls = 0
         self.kwargs: list[dict] = []
+        self.max_tokens: list[int] = []
 
     async def stream(self, system_prompt, messages, tools, *, model="", max_tokens=16384, **kw):
         from istota.llm.provider import StreamDone
 
         self.calls += 1
+        self.max_tokens.append(max_tokens)
         self.kwargs.append(kw)
         yield StreamDone(
             message=AssistantMessage(
@@ -289,6 +325,14 @@ class TestCompactMessages:
         provider = _SummaryProvider("summary")
         await compact_messages([_user("hi")], None, None, provider, "m", _to_llm)
         assert provider.kwargs == [{"prompt_caching": False}]
+
+    @pytest.mark.asyncio
+    async def test_the_summary_call_carries_the_given_output_cap(self):
+        provider = _SummaryProvider("summary")
+        await compact_messages(
+            [_user("hi")], None, None, provider, "m", _to_llm, max_tokens=32000
+        )
+        assert provider.max_tokens == [32000]
 
     @pytest.mark.asyncio
     async def test_a_stream_error_is_not_ok_and_keeps_its_usage(self):
@@ -975,6 +1019,43 @@ class TestTheSystemHalfSurvivesACut:
         # change can put the sentinel in it — kept because the property is what
         # the spec names and the line above is what enforces it.
         assert SYSTEM_SENTINEL not in cut["summary"]
+
+    def test_the_proactive_summary_call_carries_the_attempts_cap(self, tmp_path):
+        _result, provider, _records = self._proactive(tmp_path)
+        main, summary = _split_calls(provider)
+        assert [c["max_tokens"] for c in main] == [3000, 3000]
+        assert summary["max_tokens"] == 3000
+
+    def test_the_blocking_threshold_leaves_room_for_the_cap(self, tmp_path):
+        # A 100k window sends a cap of 25,000, so 80,000 tokens in, the next
+        # request would not fit; the old 16,384 reserve let it go out uncut.
+        first = _bulky_tool_turn()
+        first.usage = Usage(input_tokens=20, output_tokens=80_000)
+        _result, provider, records = _run_compacting_task(
+            tmp_path,
+            composed=_composed_file(tmp_path),
+            prompt=REQUEST_SENTINEL,
+            turns=[first, _summary_turn(), _final_turn()],
+            context_window=100_000,
+        )
+        _assert_one_compaction(records, "proactive")
+        _main, summary = _split_calls(provider)
+        assert summary["max_tokens"] == 25_000
+
+    def test_an_explicit_reserve_below_the_cap_is_kept(self, tmp_path):
+        first = _bulky_tool_turn()
+        first.usage = Usage(input_tokens=20, output_tokens=80_000)
+        result, provider, records = _run_compacting_task(
+            tmp_path,
+            composed=_composed_file(tmp_path),
+            prompt=REQUEST_SENTINEL,
+            turns=[first, _final_turn()],
+            context_window=100_000,
+            compaction_reserve_tokens=10_000,
+        )
+        assert result.success, result.result_text
+        assert [c["max_tokens"] for c in provider.calls] == [25_000, 25_000]
+        assert not [r for r in records if r["type"] == "compaction"]
 
     def test_the_request_sentinel_is_the_half_the_cut_reclaims(self, tmp_path):
         """The user half behaves as before: present on turn one, summarized away.

@@ -57,12 +57,14 @@ class _ScriptedProvider:
         self.calls = 0
         self.prompts: list[str] = []
         self.requests: list[list] = []
+        self.max_tokens: list[int] = []
 
     async def stream(
         self, system_prompt, messages, tools, *, model="", max_tokens=16384, **kw
     ) -> AsyncIterator:
         self.calls += 1
         self.requests.append(list(messages))
+        self.max_tokens.append(max_tokens)
         # Record the last user message text (the compaction summary call passes
         # the whole serialized conversation as one user message).
         try:
@@ -137,6 +139,20 @@ class TestRecoveryEndToEnd:
         assert spy["continue"] == 1  # recovery entered exactly once
         # usage spans the recovered segment
         assert result.usage.billed_input_tokens > 0
+
+    def test_a_cap_too_large_for_the_window_recovers_with_the_same_cap(self, tmp_path):
+        # Anthropic's text for input plus `max_tokens` past the window.
+        refusal = (
+            "HTTP 400: input length and `max_tokens` exceed context limit: "
+            "35000 + 10000 > 40000"
+        )
+        provider = _ScriptedProvider(
+            [("overflow", refusal), ("done", "SUMMARY"), ("done", "Recovered answer.")]
+        )
+        result = _brain(provider, context_window=40_000).execute(_req("hi", tmp_path))
+        assert result.success is True, result.result_text
+        assert result.result_text == "Recovered answer."
+        assert provider.max_tokens == [10_000, 10_000, 10_000]
 
     def test_the_recovery_request_carries_no_contentless_assistant_turn(self, tmp_path):
         # ISSUE-1161: the failed turn has no content and no tool calls, and

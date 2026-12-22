@@ -152,6 +152,36 @@ class TestTextCompletion:
         assert [c["max_tokens"] for c in provider.calls] == [20000, 20000]
         assert get_model_info("claude-sonnet-4-6").output_cap == 5000
 
+    def test_a_catalogue_swap_mid_attempt_does_not_change_the_window(self, tmp_path):
+        # The cap was bounded by the first window; judged against a smaller one
+        # it could pass the whole window and compaction would run every turn.
+        class _SwappingProvider(MockProvider):
+            async def stream(self, *args, **kw):
+                set_model_overrides({"claude-sonnet-4-6": {"context_window": 100_000}})
+                async for event in super().stream(*args, **kw):
+                    yield event
+
+        set_model_overrides({"claude-sonnet-4-6": {"context_window": 1_000_000}})
+        call = ToolCallContent(
+            id="c1", name="Write", arguments={"file_path": "out.txt", "content": "hi"}
+        )
+        provider = _SwappingProvider(
+            [
+                AssistantMessage(
+                    content=[TextContent(text="z" * 20_000), call],
+                    usage=Usage(input_tokens=20, output_tokens=300_000),
+                    stop_reason="tool_use",
+                ),
+                AssistantMessage(content=[TextContent(text="ok")], stop_reason="end_turn"),
+            ]
+        )
+        result = _brain(provider, compaction_keep_recent_tokens=3000).execute(
+            _req("go", tmp_path, tools=["Write"])
+        )
+        assert result.result_text == "ok"
+        # A summary call would be a third, with no tools.
+        assert [bool(c["tools"]) for c in provider.calls] == [True, True]
+
     @pytest.mark.parametrize(
         "override, limit",
         [({"max_output_tokens": 8192}, "model"), ({"context_window": 32768}, "window")],
