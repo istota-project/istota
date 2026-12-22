@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A purchase reported as failed no longer gives its budget back once the card was filled.** The 30-day automatic budget dropped a purchase as soon as the bot reported it failed or cancelled, even when the shop already had the card. It now counts for its 30 days, and so do earlier purchases that were filled. If the shop did not charge you, press Release beside the purchase in Settings > Wallet.
 - **A group briefing says which days of your calendar it shares.** "1 day ahead" read only the day of the run, and every other choice also counted that day. The field, the approval and the list of shared sources now name the days that are read. What is shared has not changed, and approvals stay in force.
 - **The briefing editor says what a blank "Max age" does.** The hint for a shared block said a blank field meant 24 hours; it means no limit.
 - **"Generate now" is off while a group briefing is switched off or paused.** It could be pressed and was then refused. The line under it now says what to do, and Preview still works.

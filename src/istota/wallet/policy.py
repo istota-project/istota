@@ -52,19 +52,25 @@ def put_policy(conn, user_id, policy: Policy):
                   policy.ceiling_cents, policy.allow_scheduled))
 
 
-def _auto_purchases(conn, user_id, now=None):
+def budget_purchases(conn, user_id, now=None):
+    """The purchases that count toward the rolling automatic budget.
+
+    `fill_count` only ever rises, and a task writes the outcome state, so a
+    filled purchase counts whatever was reported about it (#1392).
+    """
     now = now or datetime.now(timezone.utc)
     start = (now - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
     return conn.execute(
-        "SELECT amount_cents, currency FROM wallet_purchases WHERE user_id=? AND approval='auto' "
-        "AND state IN ('authorized','filled','completed','unreported') AND created_at>=?",
+        "SELECT id, state, amount_cents, currency FROM wallet_purchases WHERE user_id=? AND approval='auto' "
+        "AND (state IN ('authorized','filled','completed','unreported') OR fill_count>0) "
+        "AND budget_released_at IS NULL AND created_at>=?",
         (user_id, start),
     ).fetchall()
 
 
 def auto_spent_cents(conn, user_id, now=None):
     # Sum in Python so multiple individually valid SQLite integers cannot overflow SUM.
-    return sum(row["amount_cents"] for row in _auto_purchases(conn, user_id, now))
+    return sum(row["amount_cents"] for row in budget_purchases(conn, user_id, now))
 
 
 def unavailable_reason(conn, config, user_id, task):
@@ -100,7 +106,7 @@ def decide(conn, config, *, user_id, task, card, amount_cents, currency, merchan
     _, scheduled = _task_context(conn, task.id, user_id)
     room = canonical_token(conn, task.conversation_token)
     shared = task.is_group_chat or bool(room and db.room_was_ever_shared(conn, room))
-    history = _auto_purchases(conn, user_id)
+    history = budget_purchases(conn, user_id)
     spent = sum(row["amount_cents"] for row in history)
     # A policy currency change cannot turn old minor units into new ones.
     # Hold until that spending leaves the window, rather than invent a rate.

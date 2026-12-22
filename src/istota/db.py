@@ -509,6 +509,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # below would block a concurrent init_db on the lock rather than let
         # add_columns see the race, and tolerate_errors would swallow that.
         conn.commit()
+    # #1392: NULL on every older row, so a purchase that was filled counts.
+    _add_columns(conn, "wallet_purchases", {"budget_released_at": "TEXT"})
     # A password step-up where the install cannot mail. Every older row was
     # a mailed code, which the constant default says.
     _add_columns(conn, "web_auth_step_ups", {"method": "TEXT NOT NULL DEFAULT 'email'"})

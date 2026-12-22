@@ -103,7 +103,8 @@ async def test_parse_and_store_errors_are_safe(signed_client, monkeypatch, caplo
 async def test_writes_gate_origin_and_isolation(signed_client, config, monkeypatch):  # noqa: F811
     from istota.credentials import names as vault
     writes = [("post", "/cards"), ("patch", "/cards/1"), ("delete", "/cards/1"),
-              ("put", "/policy"), ("post", "/purchases/1/cancel")]
+              ("put", "/policy"), ("post", "/purchases/1/cancel"),
+              ("post", "/purchases/1/release")]
     for method, path in writes:
         assert (await signed_client.request(method, BASE + path, json={})).status_code == 403
     monkeypatch.setattr(vault, "vault_isolation_refusal", lambda *a, **k: "isolation refused")
@@ -202,3 +203,43 @@ async def test_purchase_times_are_utc_instants(signed_client, config):  # noqa: 
     assert row["authorized_at"] == "2026-11-13T19:59:00Z"
     assert row["expires_at"] == "2026-11-13T20:14:00Z"
     assert row["last_filled_at"] is None
+
+
+async def test_release_a_failed_purchase_from_the_budget(signed_client, config):  # noqa: F811
+    """#1392: the page marks what the policy still counts, and only it can release it."""
+    from istota.wallet import policy
+    ident = await add(signed_client)
+    with db.get_db(config.db_path) as conn:
+        policy.put_policy(conn, "alice", policy.Policy(auto_limit_cents=5000, auto_budget_cents=5000))
+        room = db.create_web_chat_room(conn, "alice", "Private")
+        task_id = db.create_task(conn, user_id="alice", prompt="Buy filter", conversation_token=room.token)
+        conn.execute("UPDATE tasks SET status='running' WHERE id=?", (task_id,))
+        bought = purchases.request(conn, config, user_id="alice", task_id=task_id, card=ident,
+                                   merchant="shop.example", amount_cents=100, currency="USD").purchase_id
+        purchases.claim_fill(conn, config, user_id="alice", task_id=task_id, purchase_id=bought)
+    path = BASE + f"/purchases/{bought}/release"
+    assert (await signed_client.get(BASE)).json()["purchases"][0]["releasable"] is False
+    response = await signed_client.post(path, headers=ORIGIN)
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Purchase cannot be released"
+    with db.get_db(config.db_path) as conn:
+        purchases.fail(conn, user_id="alice", task_id=task_id, purchase_id=bought)
+    assert (await signed_client.get(BASE)).json()["purchases"][0]["releasable"] is True
+    with db.get_db(config.db_path) as conn:
+        for _ in range(50):
+            other = db.create_task(conn, user_id="alice", prompt="Buy filter", conversation_token=room.token)
+            assert purchases.request(conn, config, user_id="alice", task_id=other, card="missing",
+                                     merchant="shop.example", amount_cents=100, currency="USD").status == "refused"
+    listed = (await signed_client.get(BASE)).json()["purchases"]
+    assert [row["id"] for row in listed if row["releasable"]] == [bought]
+    assert len(listed) == 51 and listed[-1]["id"] == bought
+    assert (await signed_client.post(path, headers=ORIGIN)).status_code == 200
+    assert len((await signed_client.get(BASE)).json()["purchases"]) == 50
+    with db.get_db(config.db_path) as conn:
+        conn.execute("DELETE FROM wallet_purchases WHERE id>?", (bought,))
+    row = (await signed_client.get(BASE)).json()["purchases"][0]
+    assert (row["state"], row["releasable"]) == ("failed", False)
+    assert row["budget_released_at"].endswith("Z")
+    with db.get_db(config.db_path) as conn:
+        assert policy.auto_spent_cents(conn, "alice") == 0
+    assert (await signed_client.post(BASE + "/purchases/999/release", headers=ORIGIN)).status_code == 404

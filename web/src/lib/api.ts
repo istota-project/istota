@@ -6772,6 +6772,9 @@ export interface WalletPurchase {
     | 'declined'
     | 'cancelled';
   created_at: string;
+  /** Closed after a fill and still counted toward the auto budget. */
+  releasable: boolean;
+  budget_released_at: string | null;
 }
 export interface WalletSettings {
   currency_precision: { default: number; exceptions: Record<string, number> };
@@ -7290,6 +7293,9 @@ export function saveWalletPolicy(policy: WalletPolicy): Promise<{ ok: boolean }>
 }
 export function cancelWalletPurchase(id: number): Promise<{ ok: boolean }> {
   return apiFetch(`/settings/wallet/purchases/${id}/cancel`, { method: 'POST' });
+}
+export function releaseWalletPurchase(id: number): Promise<{ ok: boolean }> {
+  return apiFetch(`/settings/wallet/purchases/${id}/release`, { method: 'POST' });
 }
 
 export type MailSecurity = 'tls' | 'starttls';

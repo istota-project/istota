@@ -2753,6 +2753,7 @@ CREATE TABLE IF NOT EXISTS wallet_purchases (
     last_filled_at TEXT,
     order_ref      TEXT,
     reported_amount_cents INTEGER,
+    budget_released_at TEXT,                -- the user stopped it counting toward the auto budget
     created_at     TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, task_id, request_key)
