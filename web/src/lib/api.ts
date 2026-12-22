@@ -4147,7 +4147,13 @@ export interface ChatRoom {
   /** The group whose current members are this room's members, or null for a
    * room with its own roster. Membership is managed in Groups. */
   managed_by?: RoomManagedBy | null;
+  /** What removing the room does for the viewer, as the server decides it:
+   *  hide it from their list, take them out of it, or delete it for everyone.
+   *  null for a group's room, which is left in Groups. */
+  removal?: RoomRemoval | null;
 }
+
+export type RoomRemoval = 'hide' | 'leave' | 'delete';
 
 /** A group-owned room's group, as the Chat panes show it. `is_owner` is
  * display data; the server decides every write. */

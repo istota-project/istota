@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Anthropic and OpenRouter keys can be set on Admin › Configuration.** The page refused a key typed into the `providers` table and told you to set it as a credential, but had no field for one. The key and extra headers of both providers now have fields in the `[providers]` section.
 - **The recovery steps after a failed configuration change work.** When Istota did not come back after a change, the page told you to run `istota-stack up`, which leaves running services on the settings they loaded. It now says to run `istota-stack down` first.
+- **Room settings say what removing a room does.** In a web room someone else created, or one that had been opened in Talk, the settings offered "Delete room" and warned that every message would be lost, when it only took you out or hid the room from your list. They now offer Leave room or Hide room there, and Delete room only where it deletes.
 
 ## [0.58.0] - 2026-12-22
 

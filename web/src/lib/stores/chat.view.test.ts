@@ -285,6 +285,19 @@ describe('chat store — cross-room views + starring', () => {
     expect(get(notices.currentNotice)?.message).toBe("Couldn't delete room.");
   });
 
+  it('names a leave that failed as a leave (#1365)', async () => {
+    api.getChatRooms.mockResolvedValue({ rooms: [{ ...room(1), removal: 'leave' }] });
+    const s = await freshSession();
+    const notices = await freshNotices();
+    await s.init();
+    notices.clearNotices();
+
+    api.deleteChatRoom.mockRejectedValue(new Error('boom'));
+    await s.deleteRoom(1);
+
+    expect(get(notices.currentNotice)?.message).toBe("Couldn't leave room.");
+  });
+
   it('toggleStar is a no-op for a message without msgId', async () => {
     api.getRoomMessages.mockResolvedValue({
       ...emptyHistory,
