@@ -57,7 +57,7 @@ Admin > Configuration shows a badge beside each credential that has a field ther
 
 ## Services a user connects
 
-The account is the user's. The values are encrypted under the master key in the database. The user enters them in Settings, and an operator can with [`istota secret ensure`](cli.md#secrets-encrypted-store), under the names below. A key with a star is optional.
+The account is the user's. The values are encrypted under the master key in the database. The user enters them in Settings, and an operator can with [`istota secret ensure`](cli/istota.md#secrets), under the names below. A key with a star is optional.
 
 | Service | Name and keys | Entered at | Used by |
 |---|---|---|---|

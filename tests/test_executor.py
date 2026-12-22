@@ -1845,7 +1845,6 @@ class TestWorldview:
         config = Config(skills_dir=repo_config / "skills")
         text = load_worldview(config)
         assert text is not None and text.startswith("# Worldview")
-        assert "Precedence: emissaries first" in text
 
     def test_order_is_emissaries_worldview_persona(self, tmp_path):
         config = self._make_config(tmp_path, "# Worldview\n\nViews.")

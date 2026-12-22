@@ -48,7 +48,7 @@ A few settings are not on that page, or you may want to set them before the user
 sudo istota user ensure --name alice --default-destination email --route alert=ntfy
 ```
 
-It changes what you name and leaves the rest. But an option that makes a list replaces the whole list: `--email` and `--trusted-sender` need every entry each time, and one `--route` drops the user's other routes. [Look at the present values](../../reference/cli.md#user-management) first:
+It changes what you name and leaves the rest. But an option that makes a list replaces the whole list: `--email` and `--trusted-sender` need every entry each time, and one `--route` drops the user's other routes. [Look at the present values](../../reference/cli/istota.md#user-management) first:
 
 ```bash
 sudo istota user show --name alice

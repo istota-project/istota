@@ -78,7 +78,7 @@ They are under `/srv/app/istota` on the machine or in the VM.
 | `.DS_Store` | Finder's files appear in the folder, and the bot may see them in a listing. |
 | Downloads | A program the bot downloaded has no quarantine flag, so macOS does not check it before you open it. |
 
-[What `create` refuses](../cli.md#what-create-refuses) lists where the folder can be.
+[What `create` refuses](../cli/istota-stack-on-the-mac.md#what-create-refuses) lists where the folder can be.
 
 ## Used by
 

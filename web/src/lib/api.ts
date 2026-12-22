@@ -2517,7 +2517,7 @@ export function createDevice(req: {
 }
 
 /**
- * Where a QR sign-in code stands (docs/reference/mobile-pairing-v1.md):
+ * Where a QR sign-in code stands (docs/reference/protocols/mobile-pairing-v1.md):
  * `signing_in` once a phone has spent it, `connected` once that phone holds a
  * session. `expired` covers a sign-in that never finished as well.
  */
@@ -8858,10 +8858,10 @@ export interface PushRelayRoute {
   envelope_version?: 1 | 2;
 }
 
-/** The `private` field of a registration (docs/reference/private-push-v1.md). */
+/** The `private` field of a registration (docs/reference/protocols/private-push-v1.md). */
 export type PrivatePushEnrollment =
   | {
-      /** 1 is an X25519 key, 2 an X-Wing key (`docs/reference/private-push-v2.md`). */
+      /** 1 is an X25519 key, 2 an X-Wing key (`docs/reference/protocols/private-push-v2.md`). */
       version: 1 | 2;
       content: 'encrypted';
       encryption_public_key: string;

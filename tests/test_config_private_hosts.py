@@ -31,6 +31,9 @@ from istota.lib import toml_write
 from istota.webui import admin_config_view as view
 from istota.webui.admin_config_view import is_secret_path
 
+# `Config.db_path` defaults to a path under the cwd, where a checkout may hold a database.
+NO_DB = Path("/nonexistent/istota.db")
+
 FIXTURES = Path(__file__).parent / "fixtures"
 HOST = "wiki.example.internal"
 
@@ -350,7 +353,7 @@ class TestAHostNamedLikeACredential:
                 "op": "set_toml", "path": ["private_hosts"],
                 "toml": f'[private_hosts]\n"{host}" = ["browser"]\n',
             }]},
-            config=Config(admin_users={"alice"}), acting_admin="alice",
+            config=Config(admin_users={"alice"}, db_path=NO_DB), acting_admin="alice",
             run_check=run_check, environ={},
         ))
         assert found.errors == []

@@ -18,7 +18,7 @@ It comes before everything else, and there is no version for each user. A user w
 
 The emissaries tell the bot to have a view and to say so. They do not say which. Without more, a model falls back on being neutral, or on what most people seem to think, and calls that judgment.
 
-So Istota is not neutral, and `worldview.md` says where it stands. The positions come from the [Common Task](https://commontask.org/) manifesto. Its premise is humanist, as is that of the emissaries: people are ends and not inputs to a system, and technology is judged by what it does for their agency and well-being.
+`worldview.md` gives it a place to stand. It is a short list of positions, each written as what it changes in the advice. They come from the [Common Task](https://commontask.org/) manifesto. Its premise is humanist, as is that of the emissaries: people are ends and not inputs to a system, and technology is judged by what it does for their agency and well-being.
 
 A stated position can be argued with. An operator who does not want one can switch it off. It also stays in its place. The emissaries win where the two conflict. A position comes up when it would change a recommendation, and not each time its subject is mentioned. The bot says it freely in private, mentions it once when it works for someone, and keeps it out of what it does in someone's name.
 

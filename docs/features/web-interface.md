@@ -86,7 +86,7 @@ A user already signed in on another device can sign in the app without typing an
 | `GET /istota/api/mobile/pairings/{id}` | The caller's own code only. Returns `{status}`: `pending`, `signing_in`, `connected`, `expired` or `cancelled`. |
 | `DELETE /istota/api/mobile/pairings/{id}` | Origin check. Cancels a live, unspent code; 204 either way. |
 
-The app spends the code at `POST /istota/auth/mobile/pair`, in the handoff table above. The server keeps only a digest of each code, and a password change, "log out everywhere", or disabling the identity kills a code not yet spent. The payload format, the reader's rules and the test vectors are in [mobile pairing, version 1](../reference/mobile-pairing-v1.md).
+The app spends the code at `POST /istota/auth/mobile/pair`, in the handoff table above. The server keeps only a digest of each code, and a password change, "log out everywhere", or disabling the identity kills a code not yet spent. The payload format, the reader's rules and the test vectors are in [mobile pairing, version 1](../reference/protocols/mobile-pairing-v1.md).
 
 ## Email login
 
@@ -244,7 +244,7 @@ Reading in the All, Unread and Starred views marks messages read. A message coun
 
 **Files**: the files and connections Istota can reach for you, with a text editor, quick notes, your config files, scripts and pins. Shown when you have a workspace, a Drive connection, or folder shares from other servers. See [Files](files.md).
 
-**Groups**: one overview per group you belong to, with its notebook, members, rooms, briefings and shared files. Shown when you belong to a group, and to every admin. See [Groups](groups.md).
+**Groups**: one overview per group you belong to, with its notebook, members, rooms, briefings and shared files. Shown when you belong to a group, and to every admin. See [Groups](../reference/groups.md).
 
 **Dashboard**: shows available features for the authenticated user. When [Google Workspace](google-workspace.md) is enabled, users link their Google accounts from Settings → Connections. Admin → Connections has a Google Workspace card with configuration status, the callback URL and allowed service access. Its Configure action opens the Google fields in Admin → Configuration; the card reports loaded settings, without testing credentials or connecting a user's account.
 

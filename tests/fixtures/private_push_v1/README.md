@@ -1,6 +1,6 @@
 # Private push v1 test vectors
 
-`vectors.json` is the shared contract for the private push envelope described in `docs/reference/private-push-v1.md`. This repository, the iOS app and the relay all test against it.
+`vectors.json` is the shared contract for the private push envelope described in `docs/reference/protocols/private-push-v1.md`. This repository, the iOS app and the relay all test against it.
 
 Every key in it is a test key. Each one is `SHA-256(label)` of the public label stored beside it (for example `istota private push v1 test device key`), so anyone can rederive it, and none is used by any installation, device or relay. The binding, generation, room token and names in the messages are made up.
 

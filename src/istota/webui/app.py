@@ -16102,7 +16102,7 @@ async def push_devices_list(user: dict = Depends(_require_api_auth)):
 
 @api_router.get("/push/sender-key")
 async def push_sender_key(user: dict = Depends(_require_api_auth)):
-    """The public key the native shell pins for private push (docs/reference/private-push-v1.md)."""
+    """The public key the native shell pins for private push (docs/reference/protocols/private-push-v1.md)."""
     from istota.push import envelope
 
     try:

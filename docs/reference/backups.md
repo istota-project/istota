@@ -132,7 +132,7 @@ It reads the workspace at `/mnt/shared` and the master key on stdin, so it works
 |---|---|
 | `--date YYYY-MM-DD` | That day's copies. Without it, the newest config copy, and the newest snapshot of each database that opens, so one damaged snapshot can leave databases of different days |
 | `--force` | Restores a framework snapshot that holds no data |
-| `--hold` | Holds the containers off the network first ([What `hold` blocks](cli.md#what-hold-blocks)) |
+| `--hold` | Holds the containers off the network first ([What `hold` blocks](cli/istota-stack.md#what-hold-blocks)) |
 
 It refuses, with nothing restored and exit 1, when:
 
@@ -145,7 +145,7 @@ It refuses, with nothing restored and exit 1, when:
 - the snapshot holds no data, without `--force`
 - the workspace is a host folder with no `.istota-workspace`
 
-Exit 2 means a partial restore: the config is in place, and the output names each database that failed. On a Mac, [`restore`](cli.md#restore) makes the VM first and passes the key from the Keychain.
+Exit 2 means a partial restore: the config is in place, and the output names each database that failed. On a Mac, [`restore`](cli/istota-stack-on-the-mac.md#restore) makes the VM first and passes the key from the Keychain.
 
 ## The two maintenance commands
 

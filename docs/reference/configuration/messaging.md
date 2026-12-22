@@ -211,7 +211,7 @@ What of a room's history goes into a prompt.
 
 ## `[speech_gate]`
 
-Whether the bot answers a message that does not address it, in a room with several people. A direct conversation is never gated, and a message that mentions the bot is always answered. Every message is recorded in any mode. See [shared rooms](../../features/shared-rooms.md#when-the-bot-speaks).
+Whether the bot answers a message that does not address it, in a room with several people. A direct conversation is never gated, and a message that mentions the bot is always answered. Every message is recorded in any mode. See [shared rooms](../shared-rooms.md#when-a-message-is-answered).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -247,7 +247,7 @@ Push notifications to the iOS app. They need the `push` extra installed.
 |---|---|---|
 | `enabled` | `false` | Turn on push |
 | `delivery` | `"direct"` | `direct`: to Apple, with the APNs key below. `relay`: through the push relay, with each device's own permission and no APNs settings. `relay` needs `content = "private"` and `signing_key_path`. Any other value fails the load |
-| `content` | `"legacy"` | `legacy`: previews in plain text, which Apple can read. `private`: previews encrypted for devices that enrolled a key, and a fixed text for all others ([private push v1](../private-push-v1.md)). Any other value fails the load |
+| `content` | `"legacy"` | `legacy`: previews in plain text, which Apple can read. `private`: previews encrypted for devices that enrolled a key, and a fixed text for all others ([private push v1](../protocols/private-push-v1.md)). Any other value fails the load |
 | `apns_key_path` | `""` | Path of the `.p8` key, readable only by the service's user. `ISTOTA_APNS_KEY_PATH` overrides it |
 | `apns_key_id` | `""` | The key's id |
 | `apns_team_id` | `""` | Your Apple team id |
@@ -290,4 +290,4 @@ It carries heartbeat alerts and the output of scheduled jobs with `output_target
 
 - [How to run the Talk signaling server](../../how-to/connect/run-the-talk-signaling-server.md)
 - [Email](../../features/email.md), [SMS](../../features/sms.md), [WhatsApp](../../features/whatsapp.md) and [Talk](../../features/talk.md)
-- [Shared rooms](../../features/shared-rooms.md)
+- [Shared rooms](../shared-rooms.md)

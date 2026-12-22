@@ -14,7 +14,7 @@
       "requirements": "/how-to/install/install-on-a-server#before-you-start",
       "checking-the-release-key": "/how-to/install/install-on-a-server#check-the-release-key",
       "what-the-wizard-asks": "/reference/setup-questions",
-      "day-to-day": "/reference/cli#istota-stack-on-the-vm",
+      "day-to-day": "/reference/cli/istota-stack",
       "updating": "/how-to/operate/update",
       "on-a-mac": "/how-to/install/install-on-a-mac-from-the-command-line",
       "managing-the-machine-from-ansible": "/how-to/operate/manage-a-vm-with-ansible",
@@ -44,11 +44,11 @@
     "anchors": {
       "requirements": "/how-to/install/install-on-a-mac-from-the-command-line#before-you-start",
       "what-istota-takes-on-your-mac": "/explanation/deployment#what-the-vm-takes-from-the-mac",
-      "what-create-does": "/reference/cli#what-create-does",
+      "what-create-does": "/reference/cli/istota-stack-on-the-mac#what-create-does",
       "setting-up": "/reference/setup-questions",
       "changing-the-setup": "/how-to/operate/manage-the-mac-vm#change-the-setup",
       "the-workspace-folder": "/reference/files/workspace#on-a-mac",
-      "where-the-folder-may-be": "/reference/cli#what-create-refuses",
+      "where-the-folder-may-be": "/reference/cli/istota-stack-on-the-mac#what-create-refuses",
       "day-to-day": "/how-to/operate/manage-the-mac-vm",
       "updating": "/how-to/operate/update#on-a-mac-from-the-command-line",
       "changing-the-web-port": "/how-to/operate/manage-the-mac-vm#change-the-web-port",
@@ -139,8 +139,8 @@
     "from": "/deployment/moving-to-a-local-workspace",
     "to": "/how-to/install/move-to-a-local-workspace",
     "anchors": {
-      "what-the-move-does": "/reference/cli#what-localize-workspace-does",
-      "the-commands-underneath": "/reference/cli#workspace"
+      "what-the-move-does": "/reference/cli/istota-stack#what-localize-workspace-does",
+      "the-commands-underneath": "/reference/cli/istota#workspace"
     }
   },
   {
@@ -411,5 +411,136 @@
       "retention": "/reference/usage#what-is-recorded",
       "related": "/how-to/operate/track-token-usage-and-cost#related"
     }
+  },
+  {
+    "from": "/reference/cli",
+    "to": "/reference/cli/istota",
+    "anchors": {
+      "istota": "/reference/cli/istota",
+      "istota-scheduler": "/reference/cli/istota-scheduler",
+      "istota-skill": "/reference/cli/istota-skill",
+      "istota-stack-on-the-vm": "/reference/cli/istota-stack",
+      "istota-stack-on-the-mac": "/reference/cli/istota-stack-on-the-mac",
+      "istota-on-the-machine-host-wrapper": "/reference/cli/istota#where-to-run-it",
+      "settings-plans-and-snapshots": "/reference/cli/istota#settings-plans",
+      "config-plans": "/reference/cli/istota#settings-plans",
+      "secrets-encrypted-store": "/reference/cli/istota#secrets",
+      "ensure-cli-state-contract": "/reference/cli/istota#the-state-line",
+      "setup-serve-and-update": "/reference/cli/istota#setup-and-serve",
+      "what-update-does": "/reference/cli/istota-stack#what-update-does",
+      "what-update-removes": "/reference/cli/istota-stack#what-update-removes",
+      "what-reclaim-lists": "/reference/cli/istota-stack#what-reclaim-lists",
+      "what-hold-blocks": "/reference/cli/istota-stack#what-hold-blocks",
+      "what-logs-prints-and-redacts": "/reference/cli/istota-stack#what-logs-prints-and-redacts",
+      "what-localize-workspace-does": "/reference/cli/istota-stack#what-localize-workspace-does",
+      "create-options": "/reference/cli/istota-stack-on-the-mac#create-options",
+      "what-create-refuses": "/reference/cli/istota-stack-on-the-mac#what-create-refuses",
+      "what-create-does": "/reference/cli/istota-stack-on-the-mac#what-create-does",
+      "start-port-and-size": "/reference/cli/istota-stack-on-the-mac#start-port-and-size",
+      "restore": "/reference/cli/istota-stack-on-the-mac#restore",
+      "destroy": "/reference/cli/istota-stack-on-the-mac#destroy",
+      "import-a-standalone-install": "/reference/cli/istota-stack-on-the-mac#import-a-standalone-install"
+    }
+  },
+  {
+    "from": "/reference/commands",
+    "to": "/reference/commands",
+    "anchors": {
+      "answering-a-held-task": "/how-to/chat/steer-stop-or-retry-a-task#answer-a-task-that-waits-for-you",
+      "cancelling-a-task": "/how-to/chat/steer-stop-or-retry-a-task#stop-a-task",
+      "steering-a-running-task": "/how-to/chat/steer-stop-or-retry-a-task#send-a-note-to-a-running-task",
+      "retrying-a-failed-task": "/how-to/chat/steer-stop-or-retry-a-task#run-a-task-again",
+      "export": "/how-to/chat/export-a-conversation"
+    }
+  },
+  {
+    "from": "/reference/mobile-pairing-v1",
+    "to": "/reference/protocols/mobile-pairing-v1"
+  },
+  {
+    "from": "/reference/private-push-v1",
+    "to": "/reference/protocols/private-push-v1"
+  },
+  {
+    "from": "/reference/private-push-v2",
+    "to": "/reference/protocols/private-push-v2"
+  },
+  {
+    "from": "/features/shared-rooms",
+    "to": "/how-to/chat/share-a-room",
+    "anchors": {
+      "who-is-in-a-room": "/reference/shared-rooms#people-in-a-room",
+      "whose-assistant-answers": "/explanation/shared-rooms#whose-assistant-it-is",
+      "when-the-bot-speaks": "/reference/shared-rooms#when-a-message-is-answered",
+      "turns-that-are-always-answered-and-turns-that-never-are": "/reference/shared-rooms#when-a-message-is-answered",
+      "reply-modes": "/reference/shared-rooms#reply-modes",
+      "disposition": "/reference/shared-rooms#disposition",
+      "how-the-classifier-decides": "/reference/shared-rooms#what-the-small-model-reads",
+      "acknowledgements": "/reference/shared-rooms#acknowledgements",
+      "setting-it-per-room": "/how-to/chat/set-when-istota-answers",
+      "quoting": "/reference/shared-rooms#quoting",
+      "what-is-kept": "/reference/shared-rooms#the-log-of-decisions",
+      "hosts-and-guests": "/reference/shared-rooms#guest-replies",
+      "what-a-task-can-reach": "/reference/shared-rooms#what-a-task-can-reach",
+      "what-the-bot-is-told": "/development/internals/rooms#what-the-model-is-told",
+      "newcomers-and-history": "/reference/shared-rooms#joining-and-leaving",
+      "private-replies": "/reference/shared-rooms#private-replies",
+      "what-to-say": "/how-to/chat/reply-privately-from-a-shared-room",
+      "with-no-private-chat": "/how-to/chat/reply-privately-from-a-shared-room#if-you-have-no-private-chat",
+      "my-notes": "/reference/shared-rooms#my-notes",
+      "where-personal-deliveries-go": "/reference/shared-rooms#deliveries",
+      "who-can-change-what": "/reference/shared-rooms#who-can-change-what",
+      "commands": "/reference/commands#shared-rooms",
+      "location-sharing": "/features/location#sharing-with-a-room"
+    }
+  },
+  {
+    "from": "/features/room-veto",
+    "to": "/how-to/chat/switch-istota-off-in-a-room",
+    "anchors": {
+      "switching-it-off": "/how-to/chat/switch-istota-off-in-a-room#switch-it-off",
+      "switching-it-back-on": "/how-to/chat/switch-istota-off-in-a-room#switch-it-back-on",
+      "the-announcement": "/reference/shared-rooms#the-announcement",
+      "limits": "/reference/shared-rooms#while-the-bot-is-off"
+    }
+  },
+  {
+    "from": "/features/groups",
+    "to": "/how-to/chat/set-up-a-group",
+    "anchors": {
+      "the-charter": "/reference/groups#what-a-group-has",
+      "no-automatic-writer": "/reference/groups#what-a-group-has",
+      "using-groups": "/reference/groups#who-can-do-what",
+      "briefings-and-all-users": "/reference/groups#all-users",
+      "group-files": "/reference/groups#shared-files",
+      "operator-cli": "/reference/cli/istota#groups",
+      "where-a-groups-material-loads": "/reference/groups#where-a-group-is-used",
+      "linking-a-room-to-a-group": "/reference/groups#where-a-group-is-used",
+      "group-rooms": "/reference/groups#group-rooms",
+      "how-the-model-sees-it": "/development/internals/rooms#group-stores",
+      "writes-and-their-trail": "/reference/groups#the-notebook",
+      "security-notes": "/reference/groups#where-a-group-is-used",
+      "not-in-this-version": "/reference/groups#refusals"
+    }
+  },
+  {
+    "from": "/features/relay",
+    "to": "/how-to/chat/ask-someone-a-question",
+    "anchors": {
+      "asking": "/how-to/chat/ask-someone-a-question#ask",
+      "approval": "/reference/relay#approval",
+      "where-the-question-goes": "/reference/relay#destination",
+      "when-an-ask-is-refused": "/reference/relay#refusals",
+      "what-the-recipient-sees": "/reference/relay#what-is-shared",
+      "answering": "/reference/relay#answers",
+      "the-answer-coming-back": "/reference/relay#answers",
+      "limits": "/reference/relay#limits",
+      "blocking": "/reference/relay#blocking-and-cancelling",
+      "following-your-relays": "/how-to/chat/ask-someone-a-question#get-the-answer"
+    }
+  },
+  {
+    "from": "/architecture/rooms",
+    "to": "/development/internals/rooms"
   }
 ]

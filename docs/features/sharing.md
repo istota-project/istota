@@ -83,7 +83,7 @@ Accepting is refused, with the reason on the card, on a multi-user server whose 
 
 ## Who can reach what
 
-Shared calendars and folders belong to the person who added them. They follow the same room rules as every other skill ([Shared rooms](shared-rooms.md)): your own turn in a room reaches them when you ask, a guest's turn and a task nobody asked in a shared room reach none of them. Istota's prompt names your calendars and folders, by id and host only, in your private room. It leaves them out in a shared or group room, where others read the conversation; an email thread counts as your own correspondence and keeps them. Removing your account removes every calendar and folder you shared, with their addresses and credentials.
+Shared calendars and folders belong to the person who added them. They follow the same room rules as every other skill ([Shared rooms](../reference/shared-rooms.md)): your own turn in a room reaches them when you ask, a guest's turn and a task nobody asked in a shared room reach none of them. Istota's prompt names your calendars and folders, by id and host only, in your private room. It leaves them out in a shared or group room, where others read the conversation; an email thread counts as your own correspondence and keeps them. Removing your account removes every calendar and folder you shared, with their addresses and credentials.
 
 ## Operator notes
 

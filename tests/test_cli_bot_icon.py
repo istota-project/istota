@@ -254,7 +254,7 @@ class TestItIsRegistered:
 class TestAnUnmigratedDatabase:
     """A database predating the `bot_avatar` table.
 
-    `docs/reference/cli.md` sells `set` as the thing an Ansible play runs on
+    `docs/reference/cli/istota.md` sells `set` as the thing an Ansible play runs on
     every deploy, so the ordering of "code lands, play runs, migrations run"
     decides which of these an operator reads. Every other refusal here is
     `Error: …` and exit 1; a traceback out of `main()` would be the odd one.

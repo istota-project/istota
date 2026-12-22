@@ -35,7 +35,7 @@ Do not set the VM up before the import. A set-up stack has a master key of its o
    istota-stack import-standalone
    ```
 
-   If the standalone install is not in the default places, name them with `--from DIR` and `--config FILE`, in the dry run too. With no VM yet, the import makes one, and takes [`create`'s options](../../reference/cli.md#create-options) such as `--workspace` and `--port`.
+   If the standalone install is not in the default places, name them with `--from DIR` and `--config FILE`, in the dry run too. With no VM yet, the import makes one, and takes [`create`'s options](../../reference/cli/istota-stack-on-the-mac.md#create-options) such as `--workspace` and `--port`.
 
 The import starts the stack, copies the master key into your login Keychain, prints a sign-in link and runs `istota doctor`.
 
@@ -59,4 +59,4 @@ Keep `~/.istota` until you have used the new install for a while. After a clean 
 ## Related
 
 - [How to manage the Mac VM](../operate/manage-the-mac-vm.md)
-- [Migrations into the stack](../../reference/cli.md#migrations-into-the-stack)
+- [Migrations into the stack](../../reference/cli/istota.md#migrations-into-the-stack)

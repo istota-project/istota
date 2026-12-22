@@ -1,0 +1,78 @@
+---
+sidebar_label: Steer, stop or retry a task
+---
+
+# How to steer, stop or retry a task
+
+This guide shows you how to change what the bot is doing: send it a note while it works, stop it, answer a question it is waiting on, or run a failed task again. Send the commands in the room where the task is.
+
+## Send a note to a running task
+
+```
+!steer only the last three months
+```
+
+The bot reads the note at its next step and keeps the work it has done. Up to ten notes can wait for one task.
+
+This works only when the room runs on the native brain. `!brain` shows which one it is. On another, the bot says that it cannot be steered: stop the task and ask again.
+
+## Stop a task
+
+```
+!stop
+!stop #1234
+```
+
+`!stop` stops your latest task in this room. What the task already did, such as a mail it sent, stays done.
+
+If nothing of yours runs here, the bot lists your tasks elsewhere with their ids. Stop one with its id, from any room. This is also how to stop a scheduled job that runs. An admin can stop another user's running task.
+
+A task that waits for your answer is dropped. In the `istota repl` session, Ctrl-C stops the running turn.
+
+## Answer a task that waits for you
+
+The bot asks before it handles mail from a stranger, and before some actions.
+
+```
+!confirm              yes
+!confirm no           no; nothing is run
+!confirm trust        yes, and trust this sender from now on
+```
+
+**Read what is asked first.** Held mail was written by somebody else. `trust` lets every later mail from that address through, and lets the bot write to it without asking you.
+
+With one open question that is enough. With several, the bot lists them and does nothing. Give the id then: `!confirm #1234`, `!confirm #1234 no`. `!yes` and `!no` do the same.
+
+You can also answer under the bell in the web UI. An answer in one place closes the question everywhere. In a room with several people, answer in your private chat with the bot.
+
+By SMS, some questions can only be declined. The bot tells you where to approve them.
+
+## Run a task again
+
+Use this when a task failed or was stopped.
+
+```
+!retry
+!resume
+!retry #1234
+```
+
+`!retry` starts over. `!resume` gives the bot the steps of the failed attempt and asks it to go on from there. If no steps were kept, it starts over and says so. In web chat, a failed answer has the buttons Retry and Continue, which do the same.
+
+**The task can do again what it already did**, such as send a mail. Look at its steps with `!more #1234` first if that matters.
+
+Files that were attached are not sent again. Attach them to a new message instead.
+
+A scheduled job or a briefing needs its id. It runs as it is defined now, so a job that you corrected runs corrected, and `!resume` also starts it from the beginning. It is refused while the job runs, and for five minutes after its last run. A job that failed for good also has Run now under the bell.
+
+A task that runs, waits or finished cannot be retried.
+
+## Check that it worked
+
+Send `!status`. It lists your running and waiting tasks. In a room with several people, send it in your private chat.
+
+## Related
+
+- [Commands](../../reference/commands.md)
+- [How to choose a model for a room](choose-a-model-for-a-room.md)
+- [Notifications](../../features/notifications.md)

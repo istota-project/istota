@@ -28,7 +28,7 @@ Check that the VM's disk has room for the workspace in `/srv/app/istota/data`. T
 istota-stack localize-workspace
 ```
 
-It stops the stack, copies the files, changes the config, writes a `MOVED.md` note into each user's Nextcloud folder, turns the Nextcloud mount off and starts the stack again. [`localize-workspace`](../../reference/cli.md#what-localize-workspace-does) lists each step. If it warns that a file was still waiting to upload when the mount stopped, that file is only in the mount's local cache. It uploads if you start the mount again.
+It stops the stack, copies the files, changes the config, writes a `MOVED.md` note into each user's Nextcloud folder, turns the Nextcloud mount off and starts the stack again. [`localize-workspace`](../../reference/cli/istota-stack.md#what-localize-workspace-does) lists each step. If it warns that a file was still waiting to upload when the mount stopped, that file is only in the mount's local cache. It uploads if you start the mount again.
 
 The copy ends in one of four ways:
 
@@ -104,5 +104,5 @@ Anything written to the local workspace after the move is not copied back.
 
 ## Related
 
-- [`istota-stack` on the VM](../../reference/cli.md#istota-stack-on-the-vm)
+- [`istota-stack` on the VM](../../reference/cli/istota-stack.md)
 - [The workspace](../../reference/files/workspace.md)

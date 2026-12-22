@@ -4,7 +4,7 @@ sidebar_label: The stack
 
 # The stack
 
-The stack is the set of containers Istota runs as, on a Debian 13 machine dedicated to it. It is defined in the deployed release's `docker/docker-compose.yml`, which [`istota-stack`](cli.md#istota-stack-on-the-vm) runs from the checkout in `/srv/app/istota/src`. On a Mac the machine is a Lima VM ([On a Mac](#on-a-mac)).
+The stack is the set of containers Istota runs as, on a Debian 13 machine dedicated to it. It is defined in the deployed release's `docker/docker-compose.yml`, which [`istota-stack`](cli/istota-stack.md) runs from the checkout in `/srv/app/istota/src`. On a Mac the machine is a Lima VM ([On a Mac](#on-a-mac)).
 
 `istota-stack compose <...>` is `docker compose` with the stack's own files, paths and settings. `istota <...>` runs the CLI in the daemon container as uid 10001. A bare `docker compose` in `src/docker/` has none of the stack's paths, log driver or state directory, and a `docker compose exec` starts as root with the container's capabilities.
 
@@ -164,7 +164,7 @@ Setup writes `[scheduler] cron_max_staleness_minutes = 720` for `local` ingress,
 
 ## Devboxes
 
-A devbox is a persistent Linux container for one user, built from the release's `docker/devbox/Dockerfile` at uid 10001. [`istota devbox compose-file`](cli.md#devboxes) renders the services from `[devbox] users` into `compose.devbox.yml`. `istota-stack` runs it on `setup`, `update` and an `apply` that changed the config, and again on every start once the file exists. Only `update` builds the devbox image.
+A devbox is a persistent Linux container for one user, built from the release's `docker/devbox/Dockerfile` at uid 10001. [`istota devbox compose-file`](cli/istota.md#devboxes) renders the services from `[devbox] users` into `compose.devbox.yml`. `istota-stack` runs it on `setup`, `update` and an `apply` that changed the config, and again on every start once the file exists. Only `update` builds the devbox image.
 
 What each devbox gets, and nothing else:
 
@@ -295,7 +295,7 @@ Each credential is a file under `/srv/app/istota/secrets/`, named for the variab
 
 ## Logs
 
-Every service logs to the systemd journal under its container's name, and `docker logs` and `istota-stack compose logs` read the same lines. `provision.sh` caps the journal at 500 MB. Devbox containers are the exception: they keep their own rotated `json-file` logs. The compose file's own default, outside `istota-stack`, is `json-file` too. [What `logs` prints and redacts](cli.md#what-logs-prints-and-redacts) covers `istota-stack logs`.
+Every service logs to the systemd journal under its container's name, and `docker logs` and `istota-stack compose logs` read the same lines. `provision.sh` caps the journal at 500 MB. Devbox containers are the exception: they keep their own rotated `json-file` logs. The compose file's own default, outside `istota-stack`, is `json-file` too. [What `logs` prints and redacts](cli/istota-stack.md#what-logs-prints-and-redacts) covers `istota-stack logs`.
 
 The daemon's first log line, `STARTUP Running istota <version> (image <tag> <commit>)`, names the release and the commit the image was built from. The version in the admin dashboard is `<version>+<short commit>` for anything but a release tag.
 

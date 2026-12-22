@@ -1,3 +1,7 @@
+---
+sidebar_label: Doctor checks
+---
+
 # Doctor checks
 
 `istota doctor` runs every check below against the loaded config and reports each as `ok`, `warn`, `fail` or `skip`, with a remedy on everything that is not `ok`. It exits 1 on any `fail`. The same checks run at daemon start-up (silent unless something is wrong), every hour from the scheduler (`[scheduler] doctor_check_interval`), from the `self-check` [heartbeat](../features/heartbeat.md), and in Admin > Health, which shows the runs the daemon records. An hourly run that moves a check into `fail` alerts each admin's alerts channel.
@@ -10,6 +14,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 
 | Check | What it answers |
 |---|---|
+| `config.loaded` | Printed alone, and only when no configuration file was found: nothing else is checked then. It fails, or skips inside a task |
 | `runtime.platform` | The operating system and architecture. *image* |
 | `runtime.bwrap` | bubblewrap is installed and can run. *image* |
 | `runtime.model_cli` | The `claude` CLI the `claude_code` brain runs is installed. *image* |
@@ -107,7 +112,8 @@ These skip when the developer skill has no forge token configured.
 | `talk.signaling_auth` | Talk is in external signaling mode and has a token key |
 | `talk.signaling_watchers` | Every live room has a connected watcher and none has fallen behind |
 | `sms.common` | SMS is configured locally, without contacting a provider |
-| `sms.twilio`, `sms.telnyx` | The provider's settings are complete |
+| `sms.twilio` | Twilio's settings are complete |
+| `sms.telnyx` | Telnyx's settings are complete |
 | `whatsapp.common` | WhatsApp is configured locally, without contacting Meta |
 | `whatsapp.billing` | Whether the Cloud API's spending stop is open, and what this month has spent |
 | `whatsapp.media_staging` | The inbound image staging directory is private and empty |
@@ -159,4 +165,9 @@ These skip when the developer skill has no forge token configured.
 | `users.email_address_uniqueness` | No email address is held by more than one user |
 | `i18n.catalog` | How far system messages are translated into each language users chose, in counts; warns for strings the translator gave up on, which go out in English |
 
-Checks report names and counts, never credential values. The detail for each check, and the reasoning behind its severities, is in the source, `src/istota/doctor.py`.
+Checks report names and counts, never credential values.
+
+## Used by
+
+- [`istota doctor`](cli/istota.md#doctor)
+- [How to check a new install](../how-to/install/check-a-new-install.md)

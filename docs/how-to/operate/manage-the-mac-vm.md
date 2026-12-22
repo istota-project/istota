@@ -47,6 +47,8 @@ The VM is paused while the Mac sleeps. A job or briefing that was due during sle
 
 ## Change the web port
 
+**This runs the setup again. Settings in `config.toml` that no setup question covers go back to their defaults.** The old file is kept; the end of this section says where.
+
 1. Choose a free port from 1024 to 65535. 6080 and 9223 are taken inside the VM and are refused.
 2. Move Istota to it:
 
@@ -57,6 +59,8 @@ The VM is paused while the Mac sleeps. A job or briefing that was due during sle
    In the app, choose Change… beside the port in Settings.
 
 A running VM is restarted. If a step fails, run the same command again.
+
+If you had changed settings beyond the setup, compare them with the old file, which is `/srv/app/istota/config/config.toml.bak.<time>` in the VM (`istota-stack shell`), and set the missing ones again.
 
 Then replace your bookmarks: links for the old port stop working, enrolment and setup links included. Passkeys keep working. If people sign in with Nextcloud, change the redirect address of the OAuth client in Nextcloud's admin settings too, since `set-port` does not.
 
@@ -140,6 +144,6 @@ After a change of port, size or setup, run `istota-stack status` and `istota-sta
 
 ## Related
 
-- [`istota-stack` on the Mac](../../reference/cli.md#istota-stack-on-the-mac)
+- [`istota-stack` on the Mac](../../reference/cli/istota-stack-on-the-mac.md)
 - [About where Istota runs](../../explanation/deployment.md)
 - [The workspace](../../reference/files/workspace.md)

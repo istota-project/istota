@@ -338,6 +338,26 @@
     "graduation",
     "removal"
   ],
+  "/development/internals/rooms/": [
+    "the-room-model",
+    "members-and-participants",
+    "one-inbound-turn",
+    "the-speech-gate",
+    "host-guests-and-authority",
+    "whose-assistant-answers",
+    "audience",
+    "what-a-task-may-reach",
+    "what-the-model-is-told",
+    "audience-epochs",
+    "private-replies",
+    "the-veto",
+    "delivery-never-targets-a-shared-room",
+    "room-containers-on-whatsapp-and-email",
+    "group-rooms",
+    "group-stores",
+    "tables",
+    "where-the-code-lives"
+  ],
   "/development/internals/security/": [
     "what-a-claim-rests-on",
     "how-the-network-list-was-measured",
@@ -451,6 +471,17 @@
     "the-master-key-and-backups",
     "choices-about-encryption",
     "what-stays-open",
+    "read-next"
+  ],
+  "/explanation/shared-rooms/": [
+    "whose-assistant-it-is",
+    "people-who-are-not-users",
+    "it-listens-even-when-it-does-not-answer",
+    "why-it-is-sometimes-silent",
+    "people-who-come-later",
+    "people-who-go",
+    "groups",
+    "who-else-can-read-it",
     "read-next"
   ],
   "/features/assignments/": [
@@ -862,6 +893,17 @@
   ],
   "/how-to/": [],
   "/how-to/chat/": [],
+  "/how-to/chat/ask-someone-a-question/": [
+    "ask",
+    "check-the-question-before-it-goes-out",
+    "get-the-answer",
+    "answer-a-question",
+    "choose-how-questions-reach-you",
+    "stop-questions-from-someone",
+    "if-the-question-is-refused",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/chat/choose-a-model-for-a-room/": [
     "see-what-you-can-choose",
     "use-another-model-for-one-message",
@@ -869,6 +911,63 @@
     "change-the-provider-admins",
     "pin-the-brain-admins",
     "if-the-choice-is-refused",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/export-a-conversation/": [
+    "related"
+  ],
+  "/how-to/chat/reply-privately-from-a-shared-room/": [
+    "get-a-private-answer",
+    "ask-more-about-the-room",
+    "write-into-the-room-from-your-private-chat",
+    "answer-what-the-bot-asks-you",
+    "keep-your-own-notes-about-a-room",
+    "if-you-have-no-private-chat",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/set-up-a-group/": [
+    "create-the-group-admins",
+    "add-members-owners",
+    "fill-the-notebook",
+    "choose-where-the-bot-uses-it",
+    "make-a-room-for-the-whole-group",
+    "remove-a-member-or-leave",
+    "archive-the-group-admins",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/set-when-istota-answers/": [
+    "make-it-quieter",
+    "make-it-answer-more",
+    "choose-how-guests-are-answered",
+    "go-back-to-the-installs-setting",
+    "if-nothing-changes",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/share-a-room/": [
+    "add-someone-to-a-web-room",
+    "use-it-in-a-talk-group",
+    "use-it-in-a-whatsapp-group",
+    "use-it-on-an-email-thread",
+    "leave-a-room-or-remove-somebody",
+    "delete-a-web-room",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/steer-stop-or-retry-a-task/": [
+    "send-a-note-to-a-running-task",
+    "stop-a-task",
+    "answer-a-task-that-waits-for-you",
+    "run-a-task-again",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/chat/switch-istota-off-in-a-room/": [
+    "switch-it-off",
+    "switch-it-back-on",
     "check-that-it-worked",
     "related"
   ],
@@ -1261,6 +1360,82 @@
     "istota-stack-on-the-mac",
     "istota-on-the-machine-host-wrapper"
   ],
+  "/reference/cli/istota-scheduler/": [
+    "used-by"
+  ],
+  "/reference/cli/istota-skill/": [
+    "where-a-call-runs",
+    "sets-in-the-key-value-store",
+    "calendar-ranges",
+    "used-by"
+  ],
+  "/reference/cli/istota-stack-on-the-mac/": [
+    "verbs",
+    "exit-codes",
+    "create",
+    "start-port-and-size",
+    "setup-and-update",
+    "restore",
+    "destroy",
+    "import-a-standalone-install",
+    "used-by"
+  ],
+  "/reference/cli/istota-stack/": [
+    "verbs",
+    "exit-codes",
+    "one-at-a-time",
+    "update-and-rollback",
+    "setup",
+    "settings-and-credentials",
+    "running-the-stack",
+    "disk-space",
+    "moving-an-install-in",
+    "moving-the-workspace",
+    "used-by-the-macs-command",
+    "used-by"
+  ],
+  "/reference/cli/istota/": [
+    "where-to-run-it",
+    "options-before-the-command",
+    "exit-codes",
+    "the-state-line",
+    "commands",
+    "task-execution",
+    "task-management",
+    "network-access-for-scheduled-work",
+    "usage-and-cost",
+    "interactive-repl",
+    "session-logs",
+    "user-management",
+    "web-login-identities",
+    "groups",
+    "resources",
+    "settings-plans",
+    "secrets",
+    "briefings",
+    "tasksmd",
+    "email",
+    "connected-mail-accounts",
+    "whatsapp",
+    "push-notifications",
+    "calendar",
+    "nextcloud",
+    "key-value-store",
+    "web-chat-maintenance",
+    "memory-index",
+    "bot-icon",
+    "experimental-features",
+    "money",
+    "doctor",
+    "database",
+    "setup-and-serve",
+    "claude-cli-credentials",
+    "devboxes",
+    "workspace",
+    "migrations-into-the-stack",
+    "used-by"
+  ],
+  "/reference/command-line/": [],
   "/reference/commands/": [
     "available-commands",
     "answering-a-held-task",
@@ -1276,7 +1451,9 @@
     "trust",
     "flagged-senders",
     "drafts",
-    "search"
+    "search",
+    "by-sms",
+    "used-by"
   ],
   "/reference/config-editor/": [
     "what-a-change-goes-through",
@@ -1397,7 +1574,8 @@
     "messaging",
     "web",
     "connections-and-sharing",
-    "users-and-configuration"
+    "users-and-configuration",
+    "used-by"
   ],
   "/reference/encryption/": [
     "reading-the-quantum-column",
@@ -1454,6 +1632,18 @@
     "on-a-mac",
     "used-by"
   ],
+  "/reference/groups/": [
+    "what-a-group-has",
+    "who-can-do-what",
+    "membership",
+    "where-a-group-is-used",
+    "the-notebook",
+    "shared-files",
+    "group-rooms",
+    "all-users",
+    "refusals",
+    "used-by"
+  ],
   "/reference/mobile-pairing-v1/": [
     "what-a-code-is",
     "flow",
@@ -1506,6 +1696,59 @@
     "other-payloads",
     "test-vectors"
   ],
+  "/reference/protocols/": [],
+  "/reference/protocols/mobile-pairing-v1/": [
+    "what-a-code-is",
+    "flow",
+    "payload",
+    "routes",
+    "limits-and-lifetimes",
+    "what-the-app-checks",
+    "logging"
+  ],
+  "/reference/protocols/private-push-v1/": [
+    "what-it-protects",
+    "suite",
+    "encodings",
+    "keys-and-identifiers",
+    "the-apns-payload",
+    "header",
+    "inner-plaintext",
+    "padding",
+    "encryption-and-signature",
+    "sealing",
+    "opening",
+    "other-payloads-under-a-private-deployment",
+    "test-vectors"
+  ],
+  "/reference/protocols/private-push-v2/": [
+    "why-a-second-version",
+    "what-changes-from-version-1",
+    "suite",
+    "device-key",
+    "enrollment",
+    "the-apns-payload",
+    "header",
+    "inner-plaintext",
+    "padding",
+    "encryption-and-signature",
+    "sealing",
+    "opening",
+    "other-payloads",
+    "test-vectors"
+  ],
+  "/reference/relay/": [
+    "the-skill",
+    "from-where",
+    "approval",
+    "destination",
+    "what-is-shared",
+    "answers",
+    "limits",
+    "blocking-and-cancelling",
+    "refusals",
+    "used-by"
+  ],
   "/reference/release-signing/": [
     "the-release-key",
     "where-a-machine-keeps-it",
@@ -1556,6 +1799,21 @@
     "running-it-again",
     "used-by",
     "a-browser-setup-from-start-to-finish"
+  ],
+  "/reference/shared-rooms/": [
+    "people-in-a-room",
+    "what-is-recorded",
+    "when-a-message-is-answered",
+    "guest-replies",
+    "what-a-task-can-reach",
+    "joining-and-leaving",
+    "who-can-change-what",
+    "private-replies",
+    "my-notes",
+    "deliveries",
+    "while-the-bot-is-off",
+    "the-announcement",
+    "used-by"
   ],
   "/reference/skills-index/": [
     "always-included",

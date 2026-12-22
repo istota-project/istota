@@ -127,4 +127,4 @@ When both `host.env` and `allowed_signers` name retired keys, `provision.sh` war
 
 - [Release signing](../../reference/release-signing.md)
 - [How to update Istota](update.md)
-- [`istota-stack` on the VM](../../reference/cli.md#istota-stack-on-the-vm)
+- [`istota-stack` on the VM](../../reference/cli/istota-stack.md)

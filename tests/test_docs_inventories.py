@@ -22,11 +22,18 @@ a commit is what catches that direction.
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import re
+import sys
 import tomllib
 from pathlib import Path
+from unittest import mock
 
+import click
+import pytest
+
+from istota import cli, cli_briefings, commands, doctor
 from istota import config as config_module
 from istota.config import (
     DEFAULT_ACK_REACTIONS,
@@ -40,6 +47,7 @@ from istota.config import (
 from istota.credentials import schema as secret_schema
 from istota.llm.catalog import _OVERRIDABLE_FIELDS, LEGACY_FIELD_NAMES
 from istota.llm.providers import COMPAT_TABLE_KEYS
+from istota.money.cli import cli as money_cli
 from istota.transport import registry as registry_module
 from tests.support.drift import source_of
 from tests.test_config_field_coverage import walk_fields
@@ -660,3 +668,361 @@ class TestTheConfigurationReference:
         assert rows_naming_no_setting(renamed) == ["location.accuracy_m"]
         changed = wrong_defaults(text.replace(row, "| `accuracy_threshold_m` | `50.0` |"))
         assert len(changed) == 1 and changed[0].startswith("location.accuracy_threshold_m:")
+
+
+# --- The command pages -------------------------------------------------------
+
+CLI_DOCS = ROOT / "docs" / "reference" / "cli"
+
+
+#: Command path -> its options, each a tuple of the spellings it has.
+CommandOptions = dict[tuple[str, ...], set[tuple[str, ...]]]
+
+
+def section_of(doc: str, heading: str) -> str:
+    """The text of one `##` section, its `###` sections included."""
+    m = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", doc, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def fenced_lines(text: str) -> list[str]:
+    """The lines of every code block, continued ones joined, without trailing comments."""
+    blocks = re.findall(r"^```\w*\n(.*?)^```", text, re.M | re.S)
+    return [re.sub(r"\s+#\s.*", "", ln) 
+            for block in blocks for ln in re.sub(r"\\\n\s*", "", block).splitlines() if ln.strip()]
+
+
+def code_in(text: str) -> str:
+    return "\n".join(fenced_lines(text) + re.findall(r"`([^`\n]+)`", text))
+
+
+def argparse_commands(parser: argparse.ArgumentParser, path: tuple[str, ...]):
+    """`(path, options)` of each command a parser takes, an option being its spellings.
+
+    Hidden options are left out.
+    """
+    subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    for action in subs:
+        for name, child in action.choices.items():
+            yield from argparse_commands(child, (*path, name))
+    if subs:
+        return
+    options = {
+        tuple(a.option_strings) for a in parser._actions
+        if a.option_strings and a.help is not argparse.SUPPRESS and "--help" not in a.option_strings
+    }
+    # `istota resource list` is a positional with choices, not a subparser.
+    first = next((a for a in parser._actions if not a.option_strings), None)
+    names = list(first.choices) if first is not None and first.choices else [None]
+    for name in names:
+        yield ((*path, name) if name else path), options
+
+
+def click_commands(command: click.Command, path: tuple[str, ...]):
+    if isinstance(command, click.Group):
+        for name, child in command.commands.items():
+            yield from click_commands(child, (*path, name))
+        return
+    yield path, {
+        tuple(opts) for p in command.params if isinstance(p, click.Option) and not p.hidden
+        for opts in (p.opts, p.secondary_opts) if opts
+    }
+
+
+class _Parsed(Exception):
+    """Carries the parser a module's `main` built out of it, before it parses."""
+
+
+def migrate_commands() -> CommandOptions:
+    """The `migrate` verbs whose options are in a parser of the module's own."""
+    def stop(parser, *_args, **_kwargs):
+        raise _Parsed(parser)
+
+    names = re.findall(r'argv\[:2\] == \["migrate", "([\w-]+)"\]', source_of(cli.main))
+    assert names, "no peeled migrate verbs found: did cli.main change shape?"
+    found: CommandOptions = {}
+    for name in names:
+        with (
+            mock.patch.object(argparse.ArgumentParser, "parse_args", stop),
+            mock.patch.object(sys, "argv", ["istota", "migrate", name]),
+            pytest.raises(_Parsed) as caught,
+        ):
+            cli.main()
+        found |= dict(argparse_commands(caught.value.args[0], ("migrate", name)))
+    return found
+
+
+def istota_commands() -> CommandOptions:
+    found = dict(argparse_commands(cli.build_parser(), ()))
+    # `main` takes these off the command line before the parser sees them.
+    found |= dict(argparse_commands(cli_briefings.build_parser(), ("briefings",)))
+    found |= migrate_commands()
+    found.pop(("money",), None)
+    found |= dict(click_commands(money_cli, ("money",)))
+    return found
+
+
+def command_sections(doc: str) -> dict[str, str]:
+    """Top-level command -> its section, as the `## Commands` table links them."""
+    headings = {
+        re.sub(r"[^\w\s-]", "", h.lower()).strip().replace(" ", "-"): h
+        for h in re.findall(r"^## (.+)$", doc, re.M)
+    }
+    out = {}
+    for row in section_of(doc, "Commands").splitlines():
+        link = re.search(r"\]\(#([\w-]+)\) \|$", row)
+        if link:
+            for name in re.findall(r"`(?:istota )?([\w-]+)`", row.split("|")[1]):
+                out[name] = headings.get(link.group(1), "")
+    return out
+
+
+def names_path(line: str, program: str, path: tuple[str, ...]) -> bool:
+    """Whether a synopsis line is for `path`; `list|ensure` stands for both."""
+    words = line.split()
+    return words[:1] == [program] and len(words) > len(path) and all(
+        part in word.strip("[]").split("|") for part, word in zip(path, words[1:])
+    )
+
+
+#: Commands whose verbs share one flat parser, so that a verb takes options it
+#: has no use for. The section has to name those, and not each synopsis.
+SHARED_PARSERS = {"briefings", "email", "resource", "secret"}
+
+
+def names_option(text: str, opt: str) -> bool:
+    return re.search(rf"(?<![\w-]){opt}(?![\w-])", text) is not None
+
+
+def undocumented_commands(doc: str, commands_: CommandOptions) -> list[str]:
+    sections = command_sections(doc)
+    problems = []
+    for path, options in sorted(commands_.items()):
+        if path[0] not in sections:
+            problems.append(f"{path[0]}: not in the table")
+            continue
+        section = section_of(doc, sections[path[0]])
+        own = "\n".join(ln for ln in fenced_lines(section) if names_path(ln, "istota", path))
+        if not own:
+            problems.append(f"{' '.join(path)}: no synopsis")
+        # A synopsis can leave its options to a table below it, by saying so.
+        elsewhere = path[0] in SHARED_PARSERS or "[OPTIONS]" in own or "[the options of" in own
+        code = code_in(section)
+        for spellings in sorted(options):
+            # The Money section names `-u` once for all of its commands.
+            where = code if elsewhere or (path[0] == "money" and "-u" in spellings) else own
+            if not any(names_option(where, opt) for opt in spellings):
+                problems.append(f"{' '.join(path)}: {spellings[-1]}")
+    return problems
+
+
+def synopses_of_nothing(doc: str, commands_: CommandOptions) -> list[str]:
+    """Synopsis lines whose command, or an option on them, the program does not take."""
+    global_options = {opt for a in cli.build_parser()._actions for opt in a.option_strings}
+    problems = [
+        f"{name}: a row for no command" for name in command_sections(doc)
+        if name not in {path[0] for path in commands_}
+    ]
+    for line in fenced_lines(doc):
+        if not line.startswith("istota ") or line.startswith("istota ["):
+            continue
+        matches = [path for path in commands_ if names_path(line, "istota", path)]
+        if not matches:
+            problems.append(f"{line}: no such command")
+            continue
+        takes = global_options.union(*(opts for path in matches for opts in commands_[path]))
+        problems += [
+            f"{line}: {opt}" for opt in re.findall(r"(?<![\w-])--[a-z][\w-]*", line)
+            if opt not in takes
+        ]
+    return problems
+
+
+def usage_verbs(script: str) -> dict[str, set[str]]:
+    """verb -> long options, from the usage text at the top of an `istota-stack`."""
+    head = (ROOT / script).read_text().split("# --- end usage ---")[0]
+    # A synopsis goes on over indented lines that open with a bracket or a bar.
+    head = re.sub(r"\n# {10,}(?=[\[(|])", " ", head)
+    verbs: dict[str, set[str]] = {}
+    for m in re.finditer(r"^#   istota-stack (\S.*)$", head, re.M):
+        synopsis = re.split(r"\s{2,}", m.group(1))[0]
+        for name in re.findall(r"(?:^|(?<= \| ))([a-z][\w-]*)", re.sub(r"\[.*", "", synopsis)):
+            verbs.setdefault(name, set()).update(re.findall(r"--[a-z][\w-]*", synopsis))
+    # The Mac's own handling of two verbs that it otherwise passes on.
+    for name in re.findall(r"`([a-z][\w-]*)\s(?:#\s)?<", head):
+        verbs.setdefault(name, set())
+    # `setup --desktop-app` is only in the text beside `setup`.
+    if re.search(r"^#\s+--desktop-app ", head, re.M):
+        verbs["setup"].add("--desktop-app")
+    assert len(verbs) > 10, f"{script}: the usage text changed shape"
+    return verbs
+
+
+def verb_problems(doc: str, verbs: dict[str, set[str]]) -> list[str]:
+    rows = set(re.findall(r"^\| `([\w-]+)` \|", section_of(doc, "Verbs"), re.M))
+    lines = fenced_lines(doc)
+    problems = [f"{v}: a row for no verb" for v in sorted(rows - verbs.keys())]
+    for line in lines:
+        words = line.split()
+        if words[0] != "istota-stack" or len(words) < 2:
+            continue
+        named = [v for v in words[1].split("|") if v in verbs]
+        if not named:
+            problems.append(f"{line}: no such verb")
+            continue
+        takes = set().union(*(verbs[v] for v in named))
+        problems += [
+            f"{line}: {opt}" for opt in re.findall(r"(?<![\w-])--[a-z][\w-]*", line)
+            if opt not in takes
+        ]
+    for verb, options in sorted(verbs.items()):
+        if verb not in rows:
+            problems.append(f"{verb}: not in the table")
+        for opt in sorted(options):
+            if not any(names_path(ln, "istota-stack", (verb,)) and names_option(ln, opt) for ln in lines):
+                problems.append(f"{verb}: {opt}")
+    return problems
+
+
+def without_line(doc: str, starts: str) -> str:
+    """The page less the one line that starts so."""
+    lines = doc.splitlines(keepends=True)
+    kept = [ln for ln in lines if not ln.startswith(starts)]
+    assert len(lines) - len(kept) == 1, f"{starts!r} is on {len(lines) - len(kept)} lines"
+    return "".join(kept)
+
+
+class TestTheIstotaPage:
+    PAGE = CLI_DOCS / "istota.md"
+
+    def test_every_command_and_option_is_in_its_section(self):
+        assert undocumented_commands(self.PAGE.read_text(), istota_commands()) == []
+
+    def test_every_synopsis_is_a_command(self):
+        assert synopses_of_nothing(self.PAGE.read_text(), istota_commands()) == []
+
+    def test_a_deleted_entry_is_reported(self):
+        doc, found = self.PAGE.read_text(), istota_commands()
+        assert undocumented_commands(without_line(doc, "| `istota devbox` |"), found) == [
+            "devbox: not in the table",
+        ]
+        for line, command in (
+            ("istota user lookup ", "user lookup"),
+            ("istota money revenue-register ", "money revenue-register"),
+            ("istota resource list ", "resource list"),
+        ):
+            problems = undocumented_commands(without_line(doc, line), found)
+            assert f"{command}: no synopsis" in problems
+            # The same line in another section does not stand in for it.
+            moved = without_line(doc, line) + f"\n## Elsewhere\n\n```bash\n{line}\n```\n"
+            assert f"{command}: no synopsis" in undocumented_commands(moved, found)
+        assert "user ensure: --language" in undocumented_commands(
+            without_line(doc, "| `--language TAG` |"), found,
+        )
+
+    def test_a_stale_command_and_option_are_reported(self):
+        doc = self.PAGE.read_text() + "\n```bash\nistota user rename X\nistota list --all\n```\n"
+        assert synopses_of_nothing(doc, istota_commands()) == [
+            "istota user rename X: no such command", "istota list --all: --all",
+        ]
+
+    def test_an_option_named_only_by_a_neighbour_is_reported(self):
+        doc, found = self.PAGE.read_text(), istota_commands()
+        for command, opt in (
+            ("money rename-account", "--dry-run"),
+            ("money config import", "--dry-run"),
+            ("migrate import-standalone", "--dry-run"),
+            ("push keygen", "--force"),
+        ):
+            line = next(ln for ln in doc.splitlines() if ln.startswith(f"istota {command}"))
+            cut = doc.replace(line, line.replace(opt, "", 1))
+            assert cut != doc
+            assert f"{command}: {opt}" in undocumented_commands(cut, found)
+
+
+class TestTheIstotaStackPages:
+    PAGES = {
+        "host/istota-stack": CLI_DOCS / "istota-stack.md",
+        "host/mac/istota-stack": CLI_DOCS / "istota-stack-on-the-mac.md",
+    }
+
+    def test_every_verb_and_option_of_the_usage_text_is_on_the_page(self):
+        for script, page in self.PAGES.items():
+            assert verb_problems(page.read_text(), usage_verbs(script)) == [], script
+
+    def test_a_deleted_entry_is_reported(self):
+        for script, page in self.PAGES.items():
+            doc, verbs = page.read_text(), usage_verbs(script)
+            for verb in verbs:
+                assert f"{verb}: not in the table" in verb_problems(
+                    without_line(doc, f"| `{verb}` |"), verbs,
+                )
+            assert verb_problems(doc.replace("[--dry-run]", ""), verbs)
+            stale = doc.replace("## Verbs\n\n", "## Verbs\n\n| `launch` | Nothing |\n", 1)
+            assert verb_problems(stale, verbs) == ["launch: a row for no verb"]
+            for line, problem in (
+                ("istota-stack vanish", "istota-stack vanish: no such verb"),
+                ("istota-stack restore --wipe", "istota-stack restore --wipe: --wipe"),
+            ):
+                assert verb_problems(f"{doc}\n```bash\n{line}\n```\n", verbs) == [problem]
+
+
+def table_ids(doc: str) -> list[str]:
+    """The first cell of each table row that is one check id."""
+    return re.findall(r"^\| `([a-z0-9_]+\.[a-z0-9_]+)` \|", doc, re.M)
+
+
+class TestTheDoctorPage:
+    PAGE = ROOT / "docs" / "reference" / "doctor-checks.md"
+
+    @staticmethod
+    def problems(doc: str) -> list[str]:
+        ids = table_ids(doc)
+        registry = {name for name, _check in doctor.CHECKS} | {doctor.CONFIG_GATE}
+        return sorted(
+            [f"{i}: not in a table" for i in registry - set(ids)]
+            + [f"{i}: a row for no check" for i in set(ids) - registry]
+            + [f"{i}: twice" for i in set(ids) if ids.count(i) > 1]
+        )
+
+    def test_the_tables_are_the_registry(self):
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_a_deleted_a_stale_and_a_doubled_row_are_reported(self):
+        doc = self.PAGE.read_text()
+        for name in ("config.loaded", "runtime.bwrap", "i18n.catalog"):
+            gone = without_line(doc, f"| `{name}` |") + f"\nSee `{name}`.\n"
+            assert self.problems(gone) == [f"{name}: not in a table"]
+        assert self.problems(doc + "| `runtime.nothing` | |\n") == [
+            "runtime.nothing: a row for no check",
+        ]
+        assert self.problems(doc + "| `runtime.bwrap` | |\n") == ["runtime.bwrap: twice"]
+
+
+class TestTheChatCommandPage:
+    PAGE = ROOT / "docs" / "reference" / "commands.md"
+
+    @staticmethod
+    def problems(doc: str) -> list[str]:
+        named = {
+            name
+            for row in section_of(doc, "Available commands").splitlines() if row.startswith("| `")
+            for name in re.findall(r"`!([a-z]+)", row.split("|")[1])
+        }
+        return sorted(
+            [f"!{n}: not in the table" for n in commands.COMMANDS.keys() - named]
+            + [f"!{n}: a row for no command" for n in named - commands.COMMANDS.keys()]
+        )
+
+    def test_the_table_is_the_registry(self):
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_a_deleted_and_a_stale_row_are_reported(self):
+        doc = self.PAGE.read_text()
+        for row, name in (("| `!steer TEXT` |", "steer"), ("| `!flagged` |", "flagged")):
+            assert self.problems(without_line(doc, row) + f"\n`!{name}`\n") == [
+                f"!{name}: not in the table",
+            ]
+        assert self.problems(doc.replace("| `!flagged` |", "| `!flags` |")) == [
+            "!flagged: not in the table", "!flags: a row for no command",
+        ]

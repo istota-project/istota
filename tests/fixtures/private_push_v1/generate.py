@@ -209,7 +209,7 @@ def main() -> None:
     document = {
         "description": "Istota private push v1 test vectors. Every key here is a test key derived from its label "
                        "as SHA-256(label); none is used anywhere else. See README.md and "
-                       "docs/reference/private-push-v1.md.",
+                       "docs/reference/protocols/private-push-v1.md.",
         "version": 1,
         "suite": {"kem": "DHKEM(X25519, HKDF-SHA256)", "kdf": "HKDF-SHA256", "aead": "AES-128-GCM",
                   "mode": "base", "signature": "Ed25519"},

@@ -1,6 +1,6 @@
 """The private push envelope, versions 1 and 2: seal for a device, open for the tests.
 
-`docs/reference/private-push-v1.md` and `private-push-v2.md` are the normative
+`docs/reference/protocols/private-push-v1.md` and `private-push-v2.md` are the normative
 descriptions; this module is the reference implementation the iOS app and the
 relay are held to through `tests/fixtures/private_push_v1/vectors.json` and
 `tests/fixtures/private_push_v2/vectors.json`. Change neither without the other.

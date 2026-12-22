@@ -1,6 +1,6 @@
 # Mobile pairing v1 test vectors
 
-`valid.json` and `invalid.json` are the shared contract for the QR sign-in payload described in `docs/reference/mobile-pairing-v1.md`. This repository encodes the payload and the iOS app reads it; both test against these files, and the app keeps a copy with a header naming the commit it came from.
+`valid.json` and `invalid.json` are the shared contract for the QR sign-in payload described in `docs/reference/protocols/mobile-pairing-v1.md`. This repository encodes the payload and the iOS app reads it; both test against these files, and the app keeps a copy with a header naming the commit it came from.
 
 Every code is `base64url(SHA-256(label))` of a public label (`istota mobile pairing v1 test code 1` and so on), so none is a code any installation issued. The host names are `example.com`, `example.org` and `.example` names.
 

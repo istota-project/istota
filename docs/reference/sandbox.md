@@ -239,7 +239,7 @@ Some tasks run with part of the user's things withheld:
 | A text message | The same, and the skills on [its own list](../features/sms.md#what-a-text-can-reach) |
 | A public job | The same, and nothing from its room's folder |
 
-[What a task can reach](../features/shared-rooms.md#what-a-task-can-reach) has the rule for shared rooms. Skill commands apply the same limits to their path arguments, and the Nextcloud skill refuses to post into another Talk conversation that other people read.
+[What a task can reach](shared-rooms.md#what-a-task-can-reach) has the rule for shared rooms. Skill commands apply the same limits to their path arguments, and the Nextcloud skill refuses to post into another Talk conversation that other people read.
 
 ## Model calls that are not tasks
 

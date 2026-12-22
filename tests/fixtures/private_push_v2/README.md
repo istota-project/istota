@@ -1,6 +1,6 @@
 # Private push v2 test vectors
 
-`vectors.json` is the shared contract for the private push envelope described in `docs/reference/private-push-v2.md`. This repository and the iOS app test against it.
+`vectors.json` is the shared contract for the private push envelope described in `docs/reference/protocols/private-push-v2.md`. This repository and the iOS app test against it.
 
 Every key in it is a test key. Each one is `SHA-256(label)` of the public label stored beside it (for example `istota private push v2 test device key`), so anyone can rederive it, and none is used by any installation or device. For an `xwing` key that 32-byte value is the X-Wing seed, and `public_raw` is the 1216-byte public key it expands to. The binding, generation, room token and names in the messages are made up.
 

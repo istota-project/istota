@@ -1,4 +1,4 @@
-"""The private push envelope, version 2 (docs/reference/private-push-v2.md).
+"""The private push envelope, version 2 (docs/reference/protocols/private-push-v2.md).
 
 The known-answer tests come first: version 2 is only any use if its HPKE
 suite is the X-Wing suite the phone opens (CryptoKit's

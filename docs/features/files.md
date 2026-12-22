@@ -28,7 +28,7 @@ A large directory shows at most 2,000 entries and a notice. This is a slice of t
 
 ## Adding files
 
-In My files, use Upload or drop files onto the listing. Files upload one at a time, with progress and any error beside each file. Uploads keep existing files: a repeated name gets a number. The default size limit is 100 MB per file. New folder creates a folder in the location shown in the dialog. Group folders work the same way for every current member, except the All users folder, which only admins can change (see [Group files](groups.md#group-files)). Room folders, linked folders and Drive have no upload or new-folder controls.
+In My files, use Upload or drop files onto the listing. Files upload one at a time, with progress and any error beside each file. Uploads keep existing files: a repeated name gets a number. The default size limit is 100 MB per file. New folder creates a folder in the location shown in the dialog. Group folders work the same way for every current member, except the All users folder, which only admins can change (see [Group files](../reference/groups.md#shared-files)). Room folders, linked folders and Drive have no upload or new-folder controls.
 
 ## Editing text files
 
