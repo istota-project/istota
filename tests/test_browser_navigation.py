@@ -752,7 +752,7 @@ def test_page_reads_scrub_registered_card_values(monkeypatch, endpoint):
     page = mock.Mock()
     page.url = "https://shop.example/"
     page.is_closed.return_value = False
-    page.content.return_value = "<p>4242424242424242</p>"
+    page.content.return_value = "<p>4242424242424242</p>"  # a test card: private-data-ok
     page.title.return_value = "817"
     monkeypatch.setattr(browse_api, "_credential_values", {"4242" * 4, "817"})
     monkeypatch.setattr(browse_api, "_cleanup_expired", lambda **kwargs: None)

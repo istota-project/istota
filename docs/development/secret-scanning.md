@@ -44,7 +44,7 @@ A clean scan is not proof. The two scans do not look at:
 - commits that are already made, or anything outside git, such as an issue or a merge request
 - a real name, a hostname or any other private term that nobody put in `.private-data-local`
 - binary files, lock files, installed packages and build output
-- a line that looks like an example. The private-data scan skips a whole line if it has a placeholder anywhere: `xxxx`, `****`, six zeros in a row, a word in angle brackets such as `<token>`, `CHANGEME`, `REPLACEME` or `YOUR_…`. A line with a plain HTML tag such as `<br>`, or with a number that has six zeros, is therefore not searched
+- a value that looks like an example. The private-data scan passes a match that has a placeholder in it: `xxxx`, `****`, six zeros in a row, `CHANGEME`, `REPLACEME` or `YOUR_…`, and for the shapes also a word in angle brackets such as `<token>`. The rest of the line is still searched. A real number with six zeros in a row passes
 
 gitleaks misses a credential with no known shape and little randomness, such as a password that is a word. Read your diff before you commit.
 

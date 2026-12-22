@@ -104,6 +104,28 @@ class TestCase:
         assert copyright_lines[0].endswith("<!-- private-data-ok -->")
 
 
+class TestAPlaceholderExemptsItselfOnly:
+    @pytest.mark.parametrize(
+        "beside", ["<br>", "1000000", "**** ", "CHANGEME", "token = xxxxxxxx"]
+    )
+    @pytest.mark.parametrize("private", [TERM, "ssn 123-45-6789"])  # private-data-ok
+    def test_a_private_value_beside_one_is_found(self, primary, beside, private):
+        (primary / LOCAL_LIST).write_text(f"{TERM}\n")
+        stage(primary, f"{beside} {private} {beside}\n")
+        result = scan(primary, "--staged")
+        assert result.returncode == 1, result.stdout
+        assert "note.txt:1" in result.stdout
+
+    def test_a_local_term_in_angle_brackets_is_no_placeholder(self, primary):
+        (primary / LOCAL_LIST).write_text(f"{TERM}\n")
+        stage(primary, f"ssh <{TERM.lower()}.internal>\n")
+        assert scan(primary, "--staged").returncode == 1
+
+    def test_a_shape_made_of_a_placeholder_passes(self, primary):
+        stage(primary, "glpat-xxxxxxxxxxxxxxxxxxxx\ncard 4000000000000000\n")
+        assert scan(primary, "--staged").returncode == 0
+
+
 class TestWhereTheListIsRead:
     def test_a_linked_worktree_uses_the_primary_checkouts_list(self, primary, linked):
         (primary / LOCAL_LIST).write_text(f"{TERM}\n")

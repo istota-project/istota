@@ -56,10 +56,13 @@ SKIP_RE='^(node_modules/|web/node_modules/|\.venv/|dist/|\.ruff_cache/|\.mypy_ca
 # Terms too generic to denylist: matching one would flag most of the tree.
 GENERIC_TERMS='^(user|users|admin|root|test|tests|dev|home|me|bot|alice|bob|carol|dana|localhost|ubuntu|debian|runner|build|ci|app|data|tmp|var)$'
 
-# Documentation placeholders. A line carrying one of these is an example, not a
-# value: "xxxxx-xxxxx-…", "glpat-xxxxxxxx", "<your-token>", "CHANGEME". Applied
-# to the whole line, so it is a heuristic — gitleaks is the second net.
-PLACEHOLDER_RE='(x{4,}|X{4,}|0{6,}|\*{4,}|CHANGE[_-]?ME|REPLACE[_-]?ME|YOUR[_-][A-Za-z]+|<[A-Za-z0-9_. -]+>)'
+# Documentation placeholders: "xxxxx-xxxxx-…", "glpat-xxxxxxxx", "<your-token>",
+# "CHANGEME". One exempts a match it is part of, and nothing else on the line.
+# Angle brackets make a placeholder of a shape only: a term of yours between
+# them is still that term.
+PLACEHOLDER_WORDS='x{4,}|X{4,}|0{6,}|\*{4,}|CHANGE[_-]?ME|REPLACE[_-]?ME|YOUR[_-][A-Za-z]+'
+PLACEHOLDER_RE="($PLACEHOLDER_WORDS|<[A-Za-z0-9_. -]+>)"
+LOCAL_PLACEHOLDER_RE="($PLACEHOLDER_WORDS)"
 
 usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -389,6 +392,22 @@ drop_lines() {  # drop_lines <variable> <text> <-F|-E|-iE> <pattern>
   printf -v "$1" '%s' "$kept"
 }
 
+# Whether a pattern matches a line with its placeholders taken out. Each leaves a
+# control character, so that the text on its two sides does not join up.
+still_matches() {  # still_matches <pattern index> <line>
+  local placeholder="$PLACEHOLDER_RE" rest
+  [ "${pattern_cases[$1]}" = "any" ] && placeholder="$LOCAL_PLACEHOLDER_RE"
+  [[ "$2" =~ $placeholder ]] || return 0
+  rest="$(printf '%s\n' "$2" | sed -E "s/$placeholder/"$'\001'"/g")" || cannot_run "sed failed"
+  printf '%s\n' "$rest" | LC_ALL="$scan_locale" grep "${scan_options[@]}" \
+    --binary-files=text -e "${patterns[$1]}" >/dev/null 2>&1
+  case "$?" in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) cannot_run "grep failed" ;;
+  esac
+}
+
 for hits_file in "$tmp_dir"/hits.*; do
   [ -f "$hits_file" ] || continue
   while IFS= read -r hit_path; do
@@ -418,10 +437,10 @@ for i in "${!display_paths[@]}"; do
       matched="$hits"
     fi
     drop_lines hits "$matched" -F "$EXEMPT_MARKER"
-    drop_lines hits "$hits" -E "$PLACEHOLDER_RE"
     [ -n "$hits" ] || continue
     while IFS= read -r hit; do
       [ -n "$hit" ] || continue
+      still_matches "$j" "${hit#*:}" || continue
       printf '  %s:%s  [%s]\n' "$file" "${hit%%:*}" "${pattern_labels[$j]}"
       found=$((found + 1))
     done <<< "$hits"
