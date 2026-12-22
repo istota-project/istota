@@ -18,7 +18,7 @@ In Talk, on WhatsApp and in web chat this works the same. By SMS the bot cannot 
 
 **Wait for the answer.** It should name the day and the time. The bot writes the reminder down as a small job, and only then does it exist. If the time is wrong, say so.
 
-**Leave it a few minutes.** Istota reads new reminders about once a minute, and one whose minute has passed by then does not come. For the next five minutes, use a timer.
+**It can come a minute or two late.** Istota reads new reminders about once a minute, and one whose minute has passed by then comes at once. If the minute matters, use a timer.
 
 The time is that of your own time zone, and it moves with you. If it belongs to a place, say so: "at nine New York time".
 
@@ -34,7 +34,7 @@ In a room that you share with others, everyone in it sees the reminder. A remind
 
 - **It arrived:** the reminder removes itself.
 - **Istota was not running at the time:** it comes late, when Istota is back.
-- **It failed:** the bot tries twice more within five minutes. After that it says so under the bell, with Run now. The reminder then stays in your list, and would come next a year later on the same date. Press Run now, or delete it.
+- **It failed:** the bot tries twice more within five minutes. After that it says so under the bell, with Run now. The reminder then stays in your list as suspended and does not come again by itself. Press Run now, give it a new time, or delete it.
 - **You left the room:** it does not come.
 
 A reminder that repeats is an ordinary job and goes on until you stop it.
@@ -47,7 +47,7 @@ Or open Settings > Scheduled jobs. Reminders have names that begin with `reminde
 
 ## Check that it is set
 
-Open Settings > Scheduled jobs a minute after the bot answered. The reminder is in the list, and its page shows the next run. If the date there is a year away, its time had already passed: set it again.
+Open Settings > Scheduled jobs a minute after the bot answered. The reminder is in the list, and its page shows the next run. If the date there is a year away, its time had passed more than an hour before: set it again. The bell says so too.
 
 If the page says "CRON.md has a problem", the file that holds your jobs has a mistake in it. The page says which. Correct it, or ask the bot to.
 

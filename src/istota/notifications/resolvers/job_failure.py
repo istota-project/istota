@@ -68,16 +68,24 @@ def title_for(source_type: str, name: str) -> str:
     return f"{_label(source_type, name)} failed"
 
 
-def body_for(task_id: int, *, manual: bool) -> str:
-    lead = "This manual run failed." if manual else (
-        "It failed on every attempt and won't run again until its next "
-        "scheduled time."
-    )
+def body_for(task_id: int, *, manual: bool, spent: bool = False) -> str:
+    if manual:
+        lead = "This manual run failed."
+    elif spent:
+        lead = (
+            "It failed on every attempt. It is a one-time job and its time has "
+            "passed, so it won't run again by itself."
+        )
+    else:
+        lead = (
+            "It failed on every attempt and won't run again until its next "
+            "scheduled time."
+        )
     return f"{lead} Run it now from here, or send `!retry #{task_id}`."
 
 
 def write(
-    conn: "sqlite3.Connection", task, job_name: str,
+    conn: "sqlite3.Connection", task, job_name: str, *, spent: bool = False,
 ) -> "RaiseResult | None":
     """Write the row for ``task`` on the caller's connection.
 
@@ -94,7 +102,7 @@ def write(
             source=SOURCE,
             dedup_key=dedup_key(task.id),
             title=title_for(task.source_type, job_name),
-            body=body_for(task.id, manual=task.parent_task_id is not None),
+            body=body_for(task.id, manual=task.parent_task_id is not None, spent=spent),
             severity=SEVERITY,
             actionable=True,
             object_type=OBJECT_TYPE,

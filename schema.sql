@@ -453,6 +453,9 @@ CREATE TABLE IF NOT EXISTS scheduled_jobs (
     -- the file and the daemon used to write it too. Only meaningful while
     -- `enabled = 0`; `enable_scheduled_job` clears it.
     disabled_at TEXT,
+    -- Why the job's CRON.md entry does not load; NULL = it does. The row and its
+    -- approvals are kept and the job does not run until the entry is corrected.
+    file_error TEXT,
     once INTEGER DEFAULT 0,                 -- One-time job: auto-removed after successful execution
     skip_log_channel INTEGER DEFAULT 0,     -- Suppress log channel output for tasks from this job
     model TEXT,                             -- Per-job model override; empty = use config default

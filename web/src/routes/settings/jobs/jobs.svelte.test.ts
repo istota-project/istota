@@ -484,6 +484,19 @@ it('explains a suspended job and does not send anyone to chat', async () => {
   expect(screen.getByRole('button', { name: 'Enable' })).toBeInTheDocument();
 });
 
+it('offers neither Enable nor Disable for a job whose entry does not load', async () => {
+  open(`${LIST}?job=1`, job({ state: 'unreadable', file_error: 'It does not load.' }));
+  expect(await screen.findByText(/It does not load/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Enable' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
+});
+
+it('says that a suspended one-time job is over, not that it kept failing', async () => {
+  open(`${LIST}?job=1`, job({ state: 'suspended', once: true }));
+  expect(await screen.findByText(/does not run again by itself/)).toBeInTheDocument();
+  expect(screen.queryByText(/repeated failures/)).toBeNull();
+});
+
 it('Edit opens the job and a same-route link goes back to the list', async () => {
   open(LIST, job());
   await fireEvent.click(await kebabItem('digest', 'Edit'));
@@ -1148,4 +1161,23 @@ describe('a job waiting on its owner (#1336)', () => {
     expect(await screen.findByText('Needs your decision')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Declared by this job' })).toBeInTheDocument();
   });
+});
+
+it('a kept job whose entry does not load says why, offers no run, and keeps its approvals', async () => {
+  open(
+    `${LIST}?job=1`,
+    job({
+      state: 'unreadable',
+      editable: false,
+      revision: null,
+      file_error: "Job 'digest': cron '61' is not a cron schedule.",
+    }),
+  );
+  expect(await screen.findByText('Not running')).toBeInTheDocument();
+  expect(screen.getByText(/What you approved for it is kept/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Fix it in CRON\.md/ })).toHaveAttribute(
+    'href',
+    CONFIG_EDITOR,
+  );
+  expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
 });

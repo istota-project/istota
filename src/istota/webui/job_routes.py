@@ -159,18 +159,24 @@ def _definition_from_row(row: db.ScheduledJob) -> dict:
 
 
 def _row_state(row: db.ScheduledJob) -> str:
-    return egress.job_run_state({"enabled": row.enabled, "auto_disabled_at": row.auto_disabled_at})
+    return egress.job_run_state({
+        "enabled": row.enabled, "auto_disabled_at": row.auto_disabled_at,
+        "file_error": row.file_error,
+    })
 
 
 def _job_view(
     config, conn, user_id: str, row, file_job, *, readable: bool, ceiling: str, user_tz: str,
+    room_refused: str | None,
 ) -> dict:
     is_module = (row.name if row is not None else file_job.name).startswith(egress.MODULE_JOB_PREFIX)
     in_file = file_job is not None and not is_module
-    dropped = (
-        row is None and in_file
-        and cron_loader.fj_is_disallowed_command(file_job, config.is_admin(user_id))
-    )
+    dropped = None
+    if row is None and in_file:
+        if cron_loader.fj_is_disallowed_command(file_job, config.is_admin(user_id)):
+            dropped = _COMMAND_DROPPED
+        elif room_refused:
+            dropped = f"Not scheduled: {room_refused}. Correct its room or target in CRON.md."
     if row is not None:
         state = _row_state(row)
     else:
@@ -181,7 +187,7 @@ def _job_view(
     zone = cron_loader.job_timezone_name(stored_zone, user_tz)
     view = {
         "id": row.id if row is not None else None,
-        "pending": row is None and not dropped,
+        "pending": row is None and dropped is None,
         "name": file_job.name if in_file else row.name,
         "cron": file_job.cron if in_file else row.cron_expression,
         "schedule_timezone": zone,
@@ -206,7 +212,9 @@ def _job_view(
         ),
     }
     if dropped:
-        view["file_error"] = _COMMAND_DROPPED
+        view["file_error"] = dropped
+    elif not in_file and row is not None and row.file_error:
+        view["file_error"] = f"{row.file_error}. It does not run until this is corrected."
     return view
 
 
@@ -251,10 +259,12 @@ def _listing(config, user_id: str) -> dict:
         names = set(rows) | {
             name for name in file_jobs if not name.startswith(egress.MODULE_JOB_PREFIX)
         }
+        refused = cron_loader._room_refusals(conn, config, user_id, list(file_jobs.values()))
         jobs = [
             _job_view(
                 config, conn, user_id, rows.get(name), file_jobs.get(name),
                 readable=readable, ceiling=ceiling, user_tz=user_tz,
+                room_refused=refused.get(name),
             )
             for name in sorted(names, key=str.casefold)
         ]

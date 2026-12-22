@@ -133,16 +133,17 @@ def heartbeat_document_errors(content: str, user_id: str = "") -> list[str]:
             tomllib.loads(content[span[0]:span[1]])
         except tomllib.TOMLDecodeError as e:
             return [f"TOML error: {e}"]
+    skipped: list[str] = []
     try:
-        parse_heartbeat_text(content, user_id)
+        parse_heartbeat_text(content, user_id, skipped=skipped)
     except (AttributeError, TypeError, ValueError) as e:
         return [f"The checks could not be read: {e}"]
-    return []
+    return [f"Check '{name}': needs both a name and a type, so it does not run" for name in skipped]
 
 
 def parse_heartbeat_text(
     content: str, user_id: str = "", *, diagnostics: list[str] | None = None,
-    include_empty: bool = False,
+    include_empty: bool = False, skipped: list[str] | None = None,
 ) -> tuple[HeartbeatSettings, list[HeartbeatCheck]] | None:
     """The parse half of `load_heartbeat_config`, on text already read.
 
@@ -151,6 +152,7 @@ def parse_heartbeat_text(
     loader returns; a type error in the file raises, as it always has.
     Callers rewriting definitions can collect safe diagnostics and retain
     settings even when there are no checks, without changing daemon reads.
+    ``skipped`` collects the name of each check left out for want of a name or a type.
     """
     if not content.strip():
         return None
@@ -205,6 +207,8 @@ def parse_heartbeat_text(
         if not name or not check_type:
             if diagnostics is not None:
                 diagnostics.append("skipped_check")
+            if skipped is not None:
+                skipped.append(str(name or "(unnamed)"))
             continue
 
         # Extract type-specific config (all fields except top-level check fields)
@@ -1044,7 +1048,9 @@ def should_alert(
     if state and state.last_alert_at:
         try:
             last_alert = datetime.fromisoformat(state.last_alert_at)
-            cooldown_minutes = check.cooldown_minutes or settings.default_cooldown_minutes
+            cooldown_minutes = check.cooldown_minutes
+            if cooldown_minutes is None:
+                cooldown_minutes = settings.default_cooldown_minutes
             cooldown_seconds = cooldown_minutes * 60
             elapsed = (datetime.now(ZoneInfo("UTC")).replace(tzinfo=None) - last_alert).total_seconds()
             if elapsed < cooldown_seconds:

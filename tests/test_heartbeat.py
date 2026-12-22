@@ -2375,3 +2375,45 @@ class TestCalendarConflictsWindow:
             ("Earlier", "20260615T013000", "20260615T023000"),
         ])
         assert result.healthy is True, result.message
+
+
+@pytest.mark.parametrize("entry,said", [
+    ('name = "backup"', "Check 'backup'"),
+    ('type = "file-watch"', "(unnamed)"),
+])
+def test_a_check_with_no_name_or_type_is_reported(entry, said):
+    from istota.heartbeat import heartbeat_document_errors, parse_heartbeat_text
+
+    good = '[[checks]]\nname = "site"\ntype = "self-check"\n'
+    text = f"```toml\n{good}[[checks]]\n{entry}\n```\n"
+    problem, = heartbeat_document_errors(text)
+    assert said in problem and "name" in problem and "type" in problem
+    assert [check.name for check in parse_heartbeat_text(text)[1]] == ["site"]
+
+
+def test_a_cooldown_of_zero_alerts_every_time(db_path):
+    result = CheckResult(healthy=False, message="Failed")
+    settings = HeartbeatSettings(default_cooldown_minutes=60)
+    with db.get_db(db_path) as conn:
+        db.update_heartbeat_state(conn, "alice", "test", last_alert_at=True)
+        for minutes, alerts in ((0, True), (None, False)):
+            check = HeartbeatCheck(name="test", type="file-watch", config={}, cooldown_minutes=minutes)
+            assert should_alert(conn, "alice", check, result, settings, "UTC") is alerts
+
+
+def test_the_seeded_example_measures_a_disk_the_check_can_see():
+    """`/` is the sandbox's own empty root, so `df -h /` never alerts."""
+    from pathlib import Path
+
+    from istota import heartbeat, storage
+
+    def disk_command(text):
+        return next(
+            check.config["command"] for check in heartbeat.parse_heartbeat_text(text)[1]
+            if check.name == "disk-space"
+        )
+
+    skill = (Path(storage.__file__).parent / "skills" / "heartbeat" / "skill.md").read_text()
+    command = disk_command(storage.HEARTBEAT_EXAMPLE)
+    assert '"$NEXTCLOUD_MOUNT_PATH/Users/$ISTOTA_USER_ID"' in command
+    assert command == disk_command(skill)

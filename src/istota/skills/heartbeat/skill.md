@@ -99,7 +99,7 @@ Quiet hours suppress alert delivery but checks still run. When quiet hours end, 
 
 ## Cooldown
 
-After an alert is sent, no repeat alerts are sent for that check until the cooldown period expires. This prevents alert fatigue. Use `cooldown_minutes` per-check to override the global `default_cooldown_minutes`.
+After an alert is sent, no repeat alerts are sent for that check until the cooldown period expires. This prevents alert fatigue. Use `cooldown_minutes` per-check to override the global `default_cooldown_minutes`; `0` alerts on every failing run.
 
 ## Check Interval
 

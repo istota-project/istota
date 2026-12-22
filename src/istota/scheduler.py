@@ -3544,8 +3544,11 @@ def _finish_precheck(config: Config, task: db.Task, outcome: PrecheckOutcome) ->
 def _queue_prompt_after_precheck(
     conn, config: Config, task: db.Task, job: "db.ScheduledJob | None", outcome: PrecheckOutcome,
 ) -> str:
-    if job is None or not job.enabled or job.auto_disabled_at is not None:
-        return "found work, but the job is gone or switched off; nothing queued"
+    # A suspended job's precheck was started by hand, unless it was suspended since.
+    if job is None or not job.enabled or job.file_error or (
+        job.auto_disabled_at is not None and job.auto_disabled_at > (task.created_at or "")
+    ):
+        return "found work, but the job is gone, switched off or not loading; nothing queued"
     try:
         prompt_id = _create_scheduled_job_task(
             conn, config, job, parent_task_id=task.parent_task_id,
@@ -4022,8 +4025,43 @@ def _in_private_email_room(config: Config, task: db.Task) -> bool:
         return False
 
 
-def _note_job_failed(conn, task) -> "RaiseResult | None":
-    """The bell row for a scheduled job or briefing that failed for good.
+def _stop_spent_once_job(conn, config: Config, task) -> bool:
+    """Suspend a dated `once` job whose one time has gone without a success, which would
+    otherwise come due again in a year with nobody expecting it (#1388).
+
+    Not for a run by hand ahead of its time, which leaves `last_run_at` behind the task,
+    and not after a new time or text was saved while it ran. `!cron enable`, an edit in
+    CRON.md or a run by hand that works lifts it, as for any suspended job.
+    """
+    from .cron_loader import _job_zone, comes_round_in_a_year
+    from .rooms import egress as rooms_egress
+
+    if not task.scheduled_job_id:
+        return False
+    # The tick queues an occurrence and then stamps the row. A prompt that a precheck
+    # queued was created when the precheck ended, so its precheck is what is compared.
+    row = conn.execute(
+        "SELECT j.* FROM scheduled_jobs j JOIN tasks t ON t.id = COALESCE("
+        "(SELECT MAX(p.id) FROM tasks p JOIN tasks s ON s.id = :task "
+        " WHERE p.scheduled_job_id = s.scheduled_job_id AND p.id < s.id "
+        " AND p.job_phase = 'precheck' AND s.precheck_output IS NOT NULL), :task) "
+        "WHERE j.id = :job AND j.once = 1 "
+        "AND j.last_run_at >= strftime('%Y-%m-%d %H:%M:00', t.created_at) "
+        "AND j.last_run_at <= datetime(t.created_at, '+60 seconds')",
+        {"task": task.id, "job": task.scheduled_job_id},
+    ).fetchone()
+    if row is None or not rooms_egress._task_runs_row_text(conn, task, row):
+        return False
+    zone = _job_zone(conn, config, row["user_id"], row["timezone"])
+    if comes_round_in_a_year(row["cron_expression"], datetime.now(ZoneInfo("UTC")), zone) is None:
+        return False
+    db.suspend_scheduled_job(conn, row["id"])
+    return True
+
+
+def _note_job_failed(conn, task, *, spent: bool = False) -> "RaiseResult | None":
+    """The bell row for a scheduled job or briefing that failed for good. ``spent``: a
+    one-time job that will not come round again.
 
     The private half of the error the delivery room does not get (ISSUE-632),
     with a Run-now action. Nothing for a `_module.*` job, whose module retries
@@ -4043,7 +4081,7 @@ def _note_job_failed(conn, task) -> "RaiseResult | None":
             name = job.name
         else:
             return None
-        return job_failure_source.write(conn, task, name)
+        return job_failure_source.write(conn, task, name, spent=spent)
     except Exception:
         logger.warning(
             "could not raise the failure notice for task %s", task.id, exc_info=True,
@@ -4136,7 +4174,12 @@ def _remove_once_job_from_cron_md(
     shape as ``deliver_pending``, which contains its own exceptions for the
     buffer flushed beside this one.
     """
-    from .cron_loader import ONCE_EDITED, ONCE_NOT_REMOVED, remove_finished_once_job
+    from .cron_loader import (
+        ONCE_ABSENT,
+        ONCE_EDITED,
+        ONCE_NOT_REMOVED,
+        remove_finished_once_job,
+    )
 
     try:
         outcome = remove_finished_once_job(config, user_id, job_name, ran_text)
@@ -4154,6 +4197,16 @@ def _remove_once_job_from_cron_md(
                 job_name, user_id,
             )
             return
+        if outcome == ONCE_NOT_REMOVED:
+            # The entry may still be in the file, where a sync would insert it again
+            # as a new job. The row stays, suspended by the run that finished it.
+            logger.warning(
+                "One-time job '%s' finished but its entry could not be taken out of "
+                "CRON.md for user %s (it did not load, or the write was refused); "
+                "it is kept and will not run again",
+                job_name, user_id,
+            )
+            return
         # By name, because `_sync_cron_files` runs on the main loop every
         # `briefing_check_interval` and may have re-inserted the row, and once the
         # file no longer names the job any row under this name is finished.
@@ -4165,20 +4218,10 @@ def _remove_once_job_from_cron_md(
                     "One-time job '%s' completed and removed (job_id=%d)",
                     job_name, row.id,
                 )
-        if outcome == ONCE_NOT_REMOVED and config.has_workspace:
-            # The table row is gone, so if the job is still in the file it is now
-            # the only definition and the next sync re-inserts it — a `once = true`
-            # job that runs a second time. Until ISSUE-369 the writer could not
-            # report a refused write at all, so nothing said so. Guarded on
-            # `has_workspace` because CRON.md is not the source of truth without
-            # one and this is the ordinary answer there rather than a failure.
+        if outcome == ONCE_ABSENT and config.has_workspace:
             logger.warning(
-                "One-time job '%s' was removed from the table "
-                "but not from CRON.md for user %s (no CRON.md, "
-                "no such job in it, an entry that did not load, "
-                "or the write was refused); "
-                "if the job is still in the file the next sync "
-                "will re-insert it",
+                "One-time job '%s' was removed from the table but not from CRON.md "
+                "for user %s: the file does not list it",
                 job_name, user_id,
             )
     except Exception:
@@ -5641,10 +5684,12 @@ def _process_one_task(
                             #
                             # Buffered, not written here — see the declaration and
                             # `_remove_once_job_from_cron_md`. The row outlives this
-                            # commit until the flush, and a slot that passed during
-                            # the run must not fire it again in between.
+                            # commit until the flush, and for good where the file
+                            # keeps the entry, so it is suspended: no later slot may
+                            # fire it again (#1388).
                             once_job_to_remove = (job.user_id, job.name, job_text)
                             db.set_scheduled_job_last_run(conn, job.id)
+                            db.suspend_scheduled_job(conn, job.id)
                         else:
                             logger.info(
                                 "One-time job '%s' was edited while task %d ran; "
@@ -5683,6 +5728,7 @@ def _process_one_task(
                     actions_taken=actions_taken, execution_trace=execution_trace,
                 )
                 db.log_task(conn, task_id, "info", "Task cancelled by user via !stop")
+                _stop_spent_once_job(conn, config, task)
                 # No Talk notification needed — !stop already acknowledged
             elif flags["is_policy"]:
                 # Policy refusals are non-retryable: same content will be rejected again.
@@ -5718,6 +5764,7 @@ def _process_one_task(
                         notification_results.append(_note_job_auto_disabled(
                             conn, task.scheduled_job_id, fail_count,
                         ))
+                    _stop_spent_once_job(conn, config, task)
             elif flags["is_requeued"]:
                 # Not a task failure — the daemon is going away and took the
                 # subprocess with it. Requeue without charging an attempt or
@@ -5849,9 +5896,9 @@ def _process_one_task(
                         ))
                         job_switched_off = True
                 if not job_switched_off:
-                    notification_results.append(
-                        _note_job_failed(conn, task),
-                    )
+                    notification_results.append(_note_job_failed(
+                        conn, task, spent=_stop_spent_once_job(conn, config, task),
+                    ))
 
     # The transaction above has closed, so the inbox rows raised inside it can
     # be sent. First thing after the `with`, deliberately: everything below it
@@ -10537,8 +10584,12 @@ def _sync_cron_files(conn, app_config: Config) -> None:
         content_digest,
         load_cron_document,
         migrate_db_jobs_to_file,
+        owner_problems,
         sync_cron_jobs_to_db,
+        unloaded_file_problems,
     )
+    from .notifications import store
+    from .notifications.resolvers import cron_entry
 
     for user_id in list(app_config.users):
         key = f"cron:{user_id}"
@@ -10591,14 +10642,13 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                             "for %s; the rows are unchanged and the next sync "
                             "will retry", len(user_db_jobs), user_id,
                         )
-                elif not doc.jobs and not doc.states_no_jobs:
-                    retry = bool(doc.unread_names)
-                    # The file lists jobs and the parser could use none of
-                    # them — an unreadable `prompt_file`, a typo in a key.
-                    # Syncing that would orphan-delete every row while the
-                    # definitions sit in the file, and nothing would bring
-                    # them back: the next tick reads the same file the same
-                    # way. Hold, the way an unparseable fence is held.
+                elif not (
+                    doc.jobs or doc.states_no_jobs or doc.held or doc.unread_names
+                ):
+                    # The file lists jobs and no name in it can be read, so
+                    # nothing says which rows its entries are. Syncing that
+                    # would orphan-delete every row while the definitions sit
+                    # in the file. Hold, the way an unparseable fence is held.
                     logger.warning(
                         "CRON.md for %s lists jobs and none of them could be "
                         "read; leaving the %d existing scheduled job(s) alone "
@@ -10621,6 +10671,9 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                         conn, user_id, doc.jobs,
                         is_admin=app_config.is_admin(user_id),
                         unread_names=doc.unread_names,
+                        held=doc.held,
+                        unnamed=doc.unnamed,
+                        unread_jobs=doc.unread_jobs,
                         ceiling=app_config.security.scheduled_job_max_unapproved,
                         config=app_config,
                         file_digest=content_digest(doc.content),
@@ -10629,12 +10682,22 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                         egress.raise_refused_bell(app_config, conn, user_id, refused_subjects)
                         # The task that wrote the file may have ended first (#1336).
                         job_approval_links.post_pending(app_config, conn, user_id)
+                notices = cron_entry.sync(
+                    conn, user_id, owner_problems(conn, app_config, user_id, doc),
+                )
+                conn.commit()
+                store.deliver_pending(app_config, notices)
             else:
                 # No CRON.md — try one-time migration from DB. False here is
                 # the ordinary case (nothing to migrate, or the file already
                 # exists), not a failure, so it is not logged; the writer logs
                 # a refused write itself.
                 migrate_db_jobs_to_file(conn, app_config, user_id)
+                problems = unloaded_file_problems(app_config, user_id)
+                if problems is not None:
+                    notices = cron_entry.sync(conn, user_id, problems)
+                    conn.commit()
+                    store.deliver_pending(app_config, notices)
         except Exception as e:
             # Nothing of a failed sync is kept: the caller's `get_db` commits on
             # exit and would land the half written so far (#1019).
@@ -11390,6 +11453,8 @@ def run_scheduled_job_now(
     label = f"Job '{job.name}'"
     if is_module_job(job.name):
         return None, f"{label} is managed by a module and can't be run by hand."
+    if job.file_error:
+        return None, f"{label} does not run until its entry in CRON.md is corrected."
     if job.once and rooms_egress.once_job_waiting(
         conn, job.user_id, job.name,
         ceiling=app_config.security.scheduled_job_max_unapproved,

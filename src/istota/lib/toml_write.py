@@ -23,7 +23,7 @@ import datetime as _dt
 import math
 import re
 
-__all__ = ["TomlWriteError", "dumps", "toml_string"]
+__all__ = ["TomlWriteError", "dumps", "toml_string", "toml_value"]
 
 _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -93,6 +93,11 @@ def _value(value: object, where: str) -> str:
         )
         return "{ " + inner + " }" if inner else "{}"
     raise TomlWriteError(f"{where} is a {type(value).__name__}, which TOML cannot write")
+
+
+def toml_value(value: object) -> str:
+    """One value on one line, a table as an inline table."""
+    return _value(value, "value")
 
 
 def _is_table_array(value: object) -> bool:

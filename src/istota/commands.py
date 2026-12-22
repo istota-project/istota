@@ -3006,6 +3006,8 @@ async def cmd_cron(ctx: CommandContext):
             status = "DISABLED"
             if job.disabled_at:
                 status += f" since {job.disabled_at[:16]}"
+        elif job.file_error:
+            status = "NOT RUNNING, its CRON.md entry has a mistake: see Settings, Scheduled jobs"
         elif job.auto_disabled_at:
             status = f"SUSPENDED since {job.auto_disabled_at[:16]}"
         else:
