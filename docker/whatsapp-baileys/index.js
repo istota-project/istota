@@ -48,7 +48,7 @@
  * default test suite and none of it can be: what is covered here is the wire
  * constants and the module's shape. The connection itself is exercised by
  * hand at deployment. The operator-facing writeup is
- * `docs/features/whatsapp.md`; `README.md` beside this file is the build and
+ * `docs/reference/messaging/whatsapp.md`; `README.md` beside this file is the build and
  * run detail under it.
  */
 

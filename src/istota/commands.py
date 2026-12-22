@@ -3510,7 +3510,9 @@ async def cmd_more(ctx: CommandContext):
 
 # Interactive source types eligible for a user-initiated retry. A retry is a
 # fresh conversational turn in the same room, so only room-scoped interactive
-# tasks qualify.
+# tasks qualify. No weak surface is in it, so `!retry` and `!resume` are refused
+# there (#1383): a copy keeps the original's source type, and re-running a task
+# of a strong surface from SMS would start a turn at that surface's reach.
 _RETRYABLE_SOURCE_TYPES = ("talk", "email", "repl", "web")
 
 # Automated occurrences of a job the user defined. Re-running one queues a fresh
@@ -3578,9 +3580,6 @@ async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, s
             return None, f"Task #{target_id} not found."
         if task.user_id != user_id and not config.is_admin(user_id):
             return None, f"Task #{task.id} belongs to another user."
-        refusal = _weak_retry_refusal(ctx, task)
-        if refusal is not None:
-            return None, refusal
         # The reply quotes the task's prompt.
         refusal = _task_refusal(ctx, task)
         if refusal is not None:
@@ -3606,26 +3605,10 @@ async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, s
     task = db.get_task(conn, row["id"])
     if task is None:
         return None, "No failed or cancelled task in this room to retry."
-    refusal = _weak_retry_refusal(ctx, task) or _task_refusal(ctx, task)
+    refusal = _task_refusal(ctx, task)
     if refusal is not None:
         return None, refusal
     return task, ""
-
-
-def _weak_retry_refusal(ctx: CommandContext, task: "db.Task") -> str | None:
-    """A weak surface re-runs only a task it asked itself, in this room.
-
-    A copy keeps the original's source type, so re-running a web task from
-    SMS would start a strong-surface turn; a scheduled job or briefing would
-    run at the job's reach.
-    """
-    if not ctx.weak:
-        return None
-    if task.source_type in _RUN_NOW_SOURCE_TYPES:
-        return _weak_refusal(ctx, "Running a scheduled job or briefing now")
-    if task.source_type != ctx.surface or not _task_in_this_room(ctx, task):
-        return _weak_refusal(ctx, "Re-running a task from another room or surface")
-    return None
 
 
 def _create_retry_task(conn, original: "db.Task", prompt: str) -> int:
@@ -3873,7 +3856,7 @@ async def _retry_command(ctx: CommandContext, *, resume: bool) -> str:
     "retry",
     "Re-run a failed/cancelled task from scratch: `!retry` (last in room) or "
     "`!retry #<id>`, which also runs a failed scheduled job or briefing again",
-    weak="checked",
+    weak="refused",
 )
 async def cmd_retry(ctx: CommandContext):
     return await _retry_command(ctx, resume=False)
@@ -3883,7 +3866,7 @@ async def cmd_retry(ctx: CommandContext):
     "resume",
     "Re-run a failed/cancelled task, continuing from its prior progress: "
     "`!resume` or `!resume #<id>`",
-    weak="checked",
+    weak="refused",
 )
 async def cmd_resume(ctx: CommandContext):
     return await _retry_command(ctx, resume=True)

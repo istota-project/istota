@@ -199,7 +199,7 @@ Run now on a job with a precheck runs the precheck first, as a tick would. The p
 
 ### Watching a mail account
 
-`istota-skill email watch --account <slug>` is the precheck for a job that answers mail in an account you connected (see [watching a connected account](email.md#watching-a-connected-account)). It reports one new message per run and exits 0, or exits 1 when nothing new has arrived. The scheduler keeps the job's place in the mailbox, not the job, and moves it past a message only when the prompt that answered it succeeds. A prompt that fails leaves the message to be reported again on the next run.
+`istota-skill email watch --account <slug>` is the precheck for a job that answers mail in an account you connected (see [watching a connected account](../reference/messaging/email.md#watching-an-account)). It reports one new message per run and exits 0, or exits 1 when nothing new has arrived. The scheduler keeps the job's place in the mailbox, not the job, and moves it past a message only when the prompt that answered it succeeds. A prompt that fails leaves the message to be reported again on the next run.
 
 When more mail is waiting than one run reports, the job comes due again straight away (its last run is set back to just before the current slot), so a backlog drains one message per tick, each after the one before has finished. A backlog that takes longer than `cron_max_staleness_minutes` to drain carries on at the next slot.
 
@@ -207,7 +207,7 @@ When more mail is waiting than one run reports, the job comes due again straight
 
 A job that answers mail strangers wrote should not read it with your memory and files loaded. `mail_posture` decides how such a job runs:
 
-- `"correspondent"`: the way Istota answers someone else's mail in its own mailbox. No memory, no files, no notes in the job's room, and no Google Workspace skill. Your `USER.md` follows [your profile on correspondents' turns](email.md#your-profile-on-correspondents-turns). The email skill reaches only the message the precheck found. See [watching a connected account](email.md#watching-a-connected-account).
+- `"correspondent"`: the way Istota answers someone else's mail in its own mailbox. No memory, no files, no notes in the job's room, and no Google Workspace skill. Your `USER.md` follows [your profile on correspondents' turns](../how-to/chat/let-istota-answer-people-you-dont-know.md#turn-it-on). The email skill reaches only the message the precheck found. See [watching a connected account](../reference/messaging/email.md#watching-an-account).
 - `"owner"`: an ordinary job, with your full context.
 - Left out: correspondent when the precheck is `email watch` on an account other than the bot mailbox and `send_mail = "policy"`, owner otherwise.
 
@@ -265,7 +265,7 @@ While limited, a job cannot add a feed or a bookmark, change a briefing's source
 
 ### Mail a limited job sends
 
-A limited job's mail is held whatever your Sending mail setting says: every mail it writes to anyone but you waits as a draft. A job that answers mail for you can ask to follow your setting instead, with `send_mail = "policy"` in CRON.md, or "Follows my Sending mail setting" under Mail this job sends on its page. This asks and grants nothing. The job's page shows the request on its Network access card, beside the job's text, and the bell raises it. Once you approve it, the job's mail follows your setting as your own turns' mail does: under "Approve mail to untrusted recipients", mail to people on your trusted list goes out and the rest waits for you. Under "Approve mail to untrusted recipients, except on threads I'm part of" a job never writes a grant, so its first reply on each thread waits until you release it (see [threads you are part of](email.md#threads-you-are-part-of)).
+A limited job's mail is held whatever your Sending mail setting says: every mail it writes to anyone but you waits as a draft. A job that answers mail for you can ask to follow your setting instead, with `send_mail = "policy"` in CRON.md, or "Follows my Sending mail setting" under Mail this job sends on its page. This asks and grants nothing. The job's page shows the request on its Network access card, beside the job's text, and the bell raises it. Once you approve it, the job's mail follows your setting as your own turns' mail does: under "Approve mail to untrusted recipients", mail to people on your trusted list goes out and the rest waits for you. Under "Approve mail to untrusted recipients, except on threads I'm part of" a job never writes a grant, so its first reply on each thread waits until you release it (see [threads you are part of](../reference/messaging/email.md#people-cleared-for-a-thread)).
 
 The approval is of the job's exact text, `send_mail` included, like Public and Full access. Editing the text drops it, and the job holds its mail again until you approve the new text. An edit made while a run is queued does not carry the approval to that run. "Hold its mail again" on the card takes the approval back.
 

@@ -1518,7 +1518,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # max_upload_mb = 25              # largest file one media upload may send
 
 # ============================================================================
-# Connected mail accounts (docs/features/email.md)
+# Connected mail accounts (docs/how-to/connect/connect-your-own-mail-account.md)
 # ============================================================================
 # Users connect their own IMAP (and optionally SMTP) mailboxes in Settings >
 # Connections or with `istota mail-account`. Separate from [email], which is

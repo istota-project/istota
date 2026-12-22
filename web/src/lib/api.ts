@@ -1,5 +1,10 @@
 import { base } from '$app/paths';
-import { uploadFromPath, nativeUploadAvailable, type Picked } from '$lib/platform/nativePicker';
+import {
+  fileFromPicked,
+  uploadFromPath,
+  nativeUploadAvailable,
+  type Picked,
+} from '$lib/platform/nativePicker';
 import { noteTransport } from '$lib/stores/connectivity';
 import type { BasemapSpec } from '$lib/basemap';
 import type { OutboundPolicy } from '$lib/mail/outboundPolicy';
@@ -5867,9 +5872,23 @@ const CHAT_ATTACHMENT_PATH = '/chat/attachments';
  *
  * Both routes end at the same endpoint and read the same JSON back, including
  * the error bodies, so the caller cannot tell them apart and does not need to.
+ *
+ * `incognitoRoomId` names the room when it is an incognito one, which keeps its
+ * uploads in its own folder, so that deleting it deletes a file nobody sent.
+ * The shell posts to the bare endpoint only and refuses an address with a
+ * query, so a picked file is read into the page there.
  */
-export async function uploadChatAttachment(item: File | Picked): Promise<ChatAttachment> {
-  if (!(item instanceof File) && item.nativePath) {
+export async function uploadChatAttachment(
+  item: File | Picked,
+  incognitoRoomId: number | null = null,
+): Promise<ChatAttachment> {
+  let query = '';
+  if (incognitoRoomId !== null) {
+    query = `?room=${incognitoRoomId}`;
+    // Kept on the pick, since reading it consumes the picker's copy and the
+    // composer holds the same pick offline when this upload finds no server.
+    if (!(item instanceof File)) item.blob ??= (await fileFromPicked(item)) ?? undefined;
+  } else if (!(item instanceof File) && item.nativePath) {
     return uploadFromShell(item);
   }
   const file = item instanceof File ? item : item.blob;
@@ -5878,7 +5897,7 @@ export async function uploadChatAttachment(item: File | Picked): Promise<ChatAtt
   form.append('file', file);
   let resp: Response;
   try {
-    resp = await fetch(`${base}/api${CHAT_ATTACHMENT_PATH}`, {
+    resp = await fetch(`${base}/api${CHAT_ATTACHMENT_PATH}${query}`, {
       method: 'POST',
       credentials: 'same-origin',
       body: form,
@@ -6364,15 +6383,16 @@ export function isSafeActionPath(path: string | null | undefined): path is strin
  *  `/chat/r/<room>[/t/<task>]` is the deep-link redirect (#624) and
  *  `/files/assignments/<id>` an assignment's folder (#848), `/files/shares` the
  *  index of shares from other servers (#849), `/settings/jobs/open/<id>` and
- *  `/settings/assignments/open/<id>` a job's or an assignment's page: the frontend
- *  is prerendered with no route there, so their links must make the client do a
- *  full navigation. */
+ *  `/settings/assignments/open/<id>` a job's or an assignment's page, `/reconnect`
+ *  the Nextcloud authorize round trip: the frontend is prerendered with no route
+ *  there, so their links must make the client do a full navigation. */
 const SERVER_ACTION_PREFIXES = [
   '/chat/r/',
   '/files/assignments/',
   '/files/shares',
   '/settings/jobs/open/',
   '/settings/assignments/open/',
+  '/reconnect',
 ];
 
 export function isServerActionPath(path: string | null | undefined): boolean {

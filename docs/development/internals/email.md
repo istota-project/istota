@@ -1,0 +1,125 @@
+# Email
+
+This page covers how a mail becomes a task, how the sender is judged, and how an outgoing mail is held, cleared and sent. The user-facing behaviour is in [Email](../../reference/messaging/email.md), [About trust in email](../../explanation/email-trust.md) and the how-to guides on [the bot's mailbox](../../how-to/connect/set-up-the-bot-mailbox.md), [connected accounts](../../how-to/connect/connect-your-own-mail-account.md), [held mail](../../how-to/chat/approve-or-discard-held-mail.md), [strangers](../../how-to/chat/let-istota-answer-people-you-dont-know.md) and [watching a mailbox](../../how-to/automate/watch-a-mailbox.md). Those pages carry no source paths, so a change to the code below has to be carried to them by hand. How a thread takes part in the room model is in [Rooms](rooms.md).
+
+## The poll
+
+`transport.email.inbound.poll_emails` reads `poll_folder` every `email_poll_interval` seconds. One poll takes the oldest unprocessed messages, at most `email_poll_batch_size`, and leaves the rest for the next tick, so a burst drains in arrival order. A full batch logs that a backlog remains.
+
+**The ledger.** Every message it has settled has a `processed_emails` row keyed on `(uidvalidity, email_id)`. The key has both halves because IMAP UIDs restart when a mailbox is recreated, and new mail would otherwise look handled. On a changed UIDVALIDITY the cursor starts again from the beginning of the folder. On a first poll with no ledger it starts one batch back from the newest message. The ledger is kept at least one day longer than the mail itself (`processed_email_retention_days`), so a message still in the folder cannot lose its record.
+
+Tasks are created inside the poll's own transaction, together with the ledger row. A failure re-polls rather than losing the message.
+
+`routing_method` says what became of a message:
+
+| Value | Meaning |
+|---|---|
+| `signup` | Stored for a signup address |
+| `confirm_answer`, `drafts_answer`, `answer_refused:<reason>` | An answer by mail, taken or refused |
+| `itip_reply` | A calendar's reply to an invitation |
+| `thread_room`, `plus_address`, `sender_match` | Routed to a user by thread, recipient or sender |
+| `room_veto`, `room_off` | The off switch, or mail to a room that is off. Nothing else is recorded |
+| `quiet`, `throttled` | Filed without a task |
+| `discarded` | No user found |
+| `read_error` | Could not be read after repeated attempts |
+
+A first mail answered without the user's yes has `answered_unknown` set, and the log has one line, `answered unknown sender user=<id> task=<id>`, with no address.
+
+**Order matters.** The sender check runs before the quiet filter and the volume budget, since a quiet sender's mail is still evidence about the mail path. Both run before the hold, because neither leaves a task to hold. The budget is counted from recent tasks in the database, so a restart grants nothing. Over-budget mail is filed and not dropped, which is why this is not in the shared `ingest.py`: that path has no mailbox to leave a message in.
+
+**The queue.** Inbound mail runs on `email_task_queue`, `background` by default. Mail is the one surface where a stranger can create work, so it does not compete for the slots of a live chat. Briefings and jobs run at a higher priority. The rule of one turn at a time in a room holds on the foreground queue only, so a mail turn and a chat turn in one room can overlap.
+
+**Signup mail.** `istota-skill email signup-inbox --slug SLUG` reads it. Ordinary reads leave signup addresses out. The content is marked untrusted. The follow-up task's prompt is Istota's, its result stays in the task log, and the user gets a fixed notice with neither the mail nor the model's words. The address is looked up as a whole tag, so a user id with a `+` works. A mail addressed to a user and to an unknown or closed signup address is discarded.
+
+**Deletion.** `cleanup_old_emails` searches server-side by date and deletes everything past `email_retention_days`, a bounded number per tick, logging how many are left. With `UIDPLUS` the sweep and the `delete` verb expunge exactly the messages they picked. Without it IMAP has only a folder-wide expunge, which also removes what another client has flagged for deletion, and Istota logs one warning that names the server. If the server refuses a scoped removal, the messages are unmarked again.
+
+## Judging the sender
+
+`_authentication_verdict` reads the receiving server's `Authentication-Results` headers for every message. Istota does not verify DKIM itself.
+
+- With `authserv_id` set, only headers with that id are read, and a message without one is `unstamped`. Without it, the topmost header is read.
+- Only a `pass` counts as a pass. `dmarc=none`, a header that cannot be parsed cleanly and a `header.from` that does not align with the From domain do not. A parent or child domain aligns. No `header.from` at all is not a mismatch.
+- `dkim=` and `spf=` are reported beside the verdict and never change it.
+
+Three readers use it, with different strictness:
+
+| Reader | Rule |
+|---|---|
+| The canary, `_check_dmarc_canary` | Warns, and never blocks. It runs on mail that names a user's own address. One alert per sender and verdict in 24 hours; the log line comes every time |
+| `confirm_sender_match = "verify"`, `_own_address_claim_counts` | A pass runs, and anything else, no verdict included, is held |
+| Answers by mail and sender flags, `_strict_dmarc_refusal` | The topmost header must be ours and pass, with a `header.from` that is present and aligned, and no other header of ours may disagree |
+
+`confirm_sender_match` is one rule on every route. Which route a mail takes depends on the recipient, which the sender chooses, so the same claim has to get the same answer everywhere. `verify` without `authserv_id` fails the config load. The booleans of older configs still load: `false` is `off`, `true` is `gate`.
+
+While `authserv_id` is empty, a clean pass logs the observed id once. An alert about a failing check never names an id, because the header under suspicion would be its source.
+
+`istota doctor`'s `email.sender_match` and the canary do not look at the published DMARC policy. A policy weakened from `reject` to `none` shows only once a forged mail arrives.
+
+## Holding incoming mail
+
+The decision is made before the task is created, because it also decides whether the turn may enter a room's transcript. A held mail is a task in `pending_confirmation`. It mints no room and leaves no file: the prompt names the attachments, `processed_emails.attachments_held` marks the row, and the approved task fetches them.
+
+On a thread, the question is whether the sender is one of its people. The Message-ID resolves the thread and proves nothing about the writer, since everyone who ever got the mail has it. On a thread from before rooms were made at the send, `mail.ownership.thread_reply_from_correspondent` compares the exact address with the recipients of the mail the bot sent. It never compares domains.
+
+`confirmations.approve` calls `threads.admit_approved_mail`, which makes or joins the room and stores the mail as its row. `mail/correspondence.py` decides for a first mail whether the question is asked at all. It writes no trust and no grant. The room it opens has `rooms.answered_unknown`, which keeps the user's profile out after they turn the setting off, unless they chose to include it.
+
+A held self-claim and a flagged sender are offered `yes` and `no`, not `yes trust`: trusting the address would switch off the check that asked. The flag wording stays out of `tasks.confirmation_prompt`, which the model reads back on the approved run. A count it could see would make its next flag more likely.
+
+**Flags** (`mail/sender_flags.py`, table `email_sender_flags`). The model writes a deferred file with one field, the reason. The daemon takes the user and the sender from the task and its mail record, so the mail has nowhere to name somebody else. A row needs a correspondent's turn, a mail record of the task's own, an address that is not the user's, and the strict check. A hold reads the table and not this mail's verdict.
+
+**Answers by mail** (`transport/email/answers.py`) are read before routing. A reply counts only when `In-Reply-To` or `References` names the Message-ID of the request that was sent.
+
+## What a correspondent's turn reaches
+
+`rooms.scopes.turn_author` and `reach_for_task` decide it, and every seam reads the result: the prompt, the environment, the skill proxy and the [sandbox](../../reference/sandbox.md). The user's widening is `user_profiles.correspondent_scopes`. On that turn the email skill makes only `output`; other verbs answer `not_owner_turn`. Deferred writes are dropped, except the reply, alerts to the user, a sender flag and, with `calendar` allowed, Istota calendar events. The turn is indexed under the thread's room only, and the nightly memory pass does not read it.
+
+With `[security] skill_proxy_enabled = false` the skill CLIs do not learn who wrote the turn, and this refusal does not apply. The sandbox requires the proxy.
+
+## Sending
+
+`mail.send.deliver` is the one function every outgoing mail goes through, whichever mailbox it leaves from. `tests/test_mail_send_seam.py` fails on a send around it. Its `origin` is one of three:
+
+| Origin | |
+|---|---|
+| `user` | Mail the bot writes for a user. Goes through the gate |
+| `approved` | A mail a person released |
+| `system` | Istota's own: sign-in links, notifications, group briefings, `TASKS.md` notices, the operator's test. Not gated, and logged |
+
+The gate (`mail/outbound_policy.py`) resolves the policy and checks every recipient. If the policy cannot be resolved, the check raises or the draft cannot be stored, the mail is refused. There are no partial sends. A task with limited network access runs under `all`; if its reach cannot be read, it is treated as limited.
+
+The `send`, `reply`, `reply-all` and `forward` verbs reach the gate during the turn, so the model learns of a hold and can say so. A reply through `email output` is a deferred file that the scheduler sends after the task. A hold there raises a notification at once, since the model has already told the user that the reply went out.
+
+**Forwarding.** A forward starts a new conversation. Its body is a note, the original's header lines and its plain text. Attachments are not copied: the bot saves them to the workspace and attaches them, so a held forward can still send them.
+
+**Drafts** (`mail/drafts.py`, table `outbound_drafts`). A release sends the bytes that were held, with the recipients and headers of that time. If the process dies between claiming a draft and recording the send, the row stays in `sending`, and no surface offers an action. A draft holds one body, so a held briefing loses its HTML. A missing attachment in the workspace refuses the hold.
+
+**The notice and the reply to it** (`mail/draft_answers.py`, `rooms/offers.py`). A small model reads the user's next message and nothing else: never the draft, its recipients or its subject. An exact word needs no model. Any later row in the room closes the offer. The link is a row in `secret_links`.
+
+**Grants** (`mail/thread_grants.py`, table `email_thread_grants`). One address on one thread, written as `own_send`, `draft_release` or `inbound_admit`. Whether a grant is live is worked out when it is read, so raising `thread_grant_idle_days` brings lapsed grants back, and not revoked ones. An `own_send` grant is written after the task finished, against Istota's own record of the send. A grant hangs on a room's token or on Gmail's thread id. A connected IMAP account has no thread id that a server assigns, so it has none.
+
+## Threads and notes
+
+`transport/email/threads.py` makes a room when the bot sends to somebody else (`register_sent_thread`) or a received mail qualifies. `threads.intake_facts` and `thread_addressed` decide whether the bot is asked. `threads.new_text` cuts quoted text: an attribution line in English, German or French, lines with `>`, a forwarded block, Outlook's quoted header. Any other form of quoting is read as new text. `transport/email/mail_card.py` holds what is stored for the card in web chat.
+
+An answer to the host's own question goes out unheld only for the task that mail created, under a DMARC pass with `authserv_id`, and only to exactly the recipients of a reply-all to it (`threads.host_asked`).
+
+The bot's plain-address mail: `email list --scope mine` finds mail to the plus address, mail from the user's own addresses, and replies to threads the user started. For the last, `list` looks back over about the last 25 sent mails, while `search` filters the whole window.
+
+## Connected accounts and watching
+
+`mail/accounts.py` is the store and `mail/connect.py` the one place where an IMAP or SMTP connection is made: verified TLS, and for a host that a user typed, an address check with the connection going to the address that was checked. The daemon connects, never the web process. The account test goes through a queue in the database (`mail/account_tests.py`). `SSL_CERT_FILE` and `SSL_CERT_DIR` in a process's environment name a private CA. The first replaces the default bundle, so set both. The compose file does not pass them to the web service.
+
+`mail/watch.py` walks Gmail's history or an IMAP folder's UIDs. The cursor is in the reserved `_email_watch` namespace; the verb reads it and the scheduler writes it, once the prompt has succeeded. `mail/job_posture.py` decides whether a watching job runs as a correspondent and binds it to its message.
+
+| Reason | When |
+|---|---|
+| `watch_needs_job` | Run anywhere but as a precheck |
+| `watch_not_for_bot` | On the bot's mailbox |
+| `watch_position_unknown` | The server does not say where the folder ends |
+| `posture_refused` | A verb, message, account or folder outside the job's one message |
+| `posture_without_trigger` | A job that should run as a correspondent has no message. It fails before the model starts |
+| `gmail_narrowing_refused` | Google issued no token for Gmail alone. Reconnecting Google is the remedy |
+
+In a bound job, `thread` on Gmail shows the message being answered, the job's own mail, and what Gmail received from that sender's address after the job's first reply. It never shows the user's own mail. Times are Gmail's. On an IMAP account `thread` is refused, because headers the sender wrote decide what belongs to it. The answer is not indexed for recall.
+
+Sending through the `google_workspace` skill is refused. The email skill is the only way out for Gmail.

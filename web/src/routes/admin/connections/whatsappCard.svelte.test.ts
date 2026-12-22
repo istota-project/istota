@@ -335,7 +335,8 @@ describe('the WhatsApp card — which control each state offers', () => {
 
     expect(screen.queryByRole('button', { name: REPAIR })).toBeNull();
     expect(screen.queryByRole('button', { name: UNLINK })).toBeNull();
-    expect(screen.getByTestId('pairing-blocked')).toBeInTheDocument();
+    // The terminal refuses this relay path too (#1383).
+    expect(screen.getByTestId('pairing-blocked')).not.toHaveTextContent('terminal');
   });
 
   it('opens exactly one stream where the pairing routes are reachable', async () => {
@@ -522,7 +523,7 @@ describe('the WhatsApp card — the row is what gates the controls', () => {
     });
     streams[0].emit('pairing', frame('paired'));
 
-    expect(await screen.findByText('Paired. The session is linked again.')).toBeInTheDocument();
+    expect(await screen.findByText('Paired. The session is linked.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: REPAIR })).toBeNull();
     expect(screen.queryByRole('button', { name: UNLINK })).toBeNull();
 

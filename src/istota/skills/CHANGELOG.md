@@ -1,5 +1,8 @@
 # Skills Changelog
 
+## 2026-12-22
+- A job answering Gmail mail is now told whether Gmail confirmed the sender: `sender_verified` on the message in its precheck output. `email thread` leaves out later messages Gmail did not confirm and says so with `left_out` and `incomplete`. On `sender_verified: false`, do not repeat what was told to that person earlier
+
 ## 2026-12-21
 - When an answer asks the user to approve an action, run `istota-skill sensitive_actions ask "<the action, one line>"` before you finish it. The task then waits for the user's yes whatever your wording, in a scheduled job too. Still end the answer with what will happen and a question, take no action in that turn, and name exactly one action, the one a yes carries out
 - If `sensitive_actions ask` answers `not_recorded` or fails, ask in prose as before. Do not run it for an offer of more help or a question that asks for information

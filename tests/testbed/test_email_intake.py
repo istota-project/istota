@@ -617,6 +617,9 @@ class TestTheMailCard:
 
         room = wire.probe.email_room(mid)
         assert room is not None
+        # All of the card. The strict check's answer is the deferred drain's
+        # alone, and approval leaves it on the ledger row.
+        assert card.pop("sender_authenticated") is False
         assert [(r["room_token"], r["received_mail"]) for r in _rows_for_mail(wire, mid)] == [
             (room, card),
         ]
@@ -629,13 +632,14 @@ class TestTheVeto:
         return f"!{wire.config.bot_name.lower()} {word}"
 
     def _poll_one(self, wire) -> dict:
-        """Poll, and the one ledger row it filed. A veto's row carries neither
-        Message-ID nor subject, so it is found as the row the poll added."""
+        """Poll, and the one ledger row it filed. A veto's row carries no
+        subject, and a Message-ID only from one of the thread's people
+        (`threads.dropped_mail_link`), so it is found as the row the poll added."""
         filed = len(wire.processed())
         assert wire.poll() == []
         rows = wire.processed()
         assert len(rows) == filed + 1, [r["routing_method"] for r in rows[filed:]]
-        assert rows[-1]["mail_meta"] is None, "a veto's ledger row keeps nothing of it"
+        assert rows[-1]["mail_meta"] is None, "a veto's ledger row keeps no card"
         return rows[-1]
 
     def test_off_records_nothing_and_on_needs_a_passing_stamp(self, wire, thread):

@@ -643,6 +643,9 @@ class TestTheSandboxBoundRelayRefusal:
         config, resp, card = await self._post(tmp_path, publish_status, relay)
         assert resp.status_code == 409
         assert "sandbox" in resp.json()["detail"]
+        # The terminal refuses this path for the same reason (#1383).
+        assert "terminal" not in resp.json()["detail"]
+        assert "istota whatsapp pair" not in resp.json()["detail"]
         assert _row(config) is None
         assert card["pairing_blocked_reason"] == "nextcloud_user_dir"
 

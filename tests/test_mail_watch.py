@@ -32,6 +32,8 @@ from istota.sandbox.kv_namespaces import is_reserved_namespace
 from istota.sandbox.skill_proxy import SkillProxy
 from istota.skills import email as email_skill
 
+from tests.support.gmail_headers import gmail_block, received_by_gmail
+
 GMAIL_TOKEN = "ya29.alice-watch-token"
 GMAIL_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
 WORK_SECRET = "work-imap-pass-91c3"
@@ -363,6 +365,28 @@ class TestGmailNewMail:
         assert code == 0
         assert "x" * 41 not in out["message"]["body"]
         assert "truncated at 40 characters" in out["message"]["body"]
+
+
+class TestWhetherGmailVerifiedTheSender:
+    """The trigger is reported whoever wrote it, marked with what Gmail's own
+    check said of the `From` it carries (#1378)."""
+
+    def _watched(self, store, gmail, capsys, message):
+        _set_cursor(store, "gmail", "100")
+        gmail["state"]["pages"] = [{"history": [_record("101", "18a1")]}]
+        gmail["add"](message)
+        code, out = _gmail_watch(capsys)
+        assert code == 0, out
+        return out["message"]
+
+    def test_a_pass_for_the_from_domain_is_verified(self, store, gmail, capsys):
+        message = received_by_gmail(_gmail_message("18a1"))
+        assert self._watched(store, gmail, capsys, message)["sender_verified"] is True
+
+    def test_a_sender_written_stamp_is_not(self, store, gmail, capsys):
+        message = _gmail_message("18a1")
+        message["payload"]["headers"].insert(0, gmail_block("example.org")[-1])
+        assert self._watched(store, gmail, capsys, message)["sender_verified"] is False
 
 
 class TestGmailOneTrigger:
@@ -778,6 +802,8 @@ class TestImap:
         assert out["message"]["id"] == "52"
         assert out["message"]["from"] == "dana@example.org"
         assert "When can I view it?" in out["message"]["body"]
+        # No server is known to be the one that stamped an IMAP account's mail.
+        assert "sender_verified" not in out["message"]
         # Headers first, and never marking anything read.
         headers_fetch = imap["state"]["fetches"][0]
         assert headers_fetch[1].get("headers_only") is True
