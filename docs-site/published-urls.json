@@ -331,6 +331,12 @@
     "restoring-the-pre-337-routine",
     "trimming-it"
   ],
+  "/development/experimental-features/": [
+    "naming-convention",
+    "adding-a-new-flag",
+    "graduation",
+    "removal"
+  ],
   "/development/internals/security/": [
     "what-a-claim-rests-on",
     "how-the-network-list-was-measured",
@@ -384,7 +390,9 @@
     "why-there-are-two",
     "which-one-wins",
     "when-a-value-is-wrong",
-    "read-next"
+    "read-next",
+    "changes-from-the-web",
+    "a-plan-as-the-source"
   ],
   "/explanation/deployment/": [
     "why-the-machine-is-dedicated",
@@ -393,6 +401,15 @@
     "what-the-vm-takes-from-the-mac",
     "the-mac-app-or-the-command-line",
     "with-or-without-nextcloud",
+    "read-next"
+  ],
+  "/explanation/persona-and-emissaries/": [
+    "the-emissaries",
+    "the-worldview",
+    "one-persona-for-everyone",
+    "keeping-an-edited-persona",
+    "why-briefings-have-none-of-this",
+    "the-name",
     "read-next"
   ],
   "/explanation/security/": [
@@ -827,6 +844,21 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/extend/": [],
+  "/how-to/extend/adjust-a-skill/": [
+    "decide-where-the-rule-goes",
+    "add-the-rule",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/extend/change-the-persona/": [
+    "edit-it",
+    "when-a-release-changes-the-shipped-persona",
+    "go-back-to-the-shipped-persona",
+    "if-you-come-from-a-release-with-a-persona-for-each-user",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/install/": [],
   "/how-to/install/check-a-new-install/": [
     "check-it",
@@ -903,11 +935,31 @@
     "related"
   ],
   "/how-to/operate/": [],
+  "/how-to/operate/apply-and-snapshot-settings/": [
+    "save-the-settings",
+    "see-what-a-plan-would-change",
+    "apply-it",
+    "include-credentials",
+    "remove-what-is-not-in-the-plan",
+    "apply-it-to-another-install",
+    "keep-the-settings-in-ansible",
+    "if-an-apply-fails",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/operate/back-up-and-restore-a-mac-install/": [
     "check-that-your-backups-are-complete",
     "restore",
     "look-at-a-restored-install-before-it-runs",
     "if-the-restore-refuses",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/back-up-and-restore-the-configuration/": [
+    "make-a-backup-with-the-credentials",
+    "make-a-backup-without-credentials",
+    "restore-it",
+    "if-the-file-does-not-open",
     "check-that-it-worked",
     "related"
   ],
@@ -919,6 +971,18 @@
     "write-down-the-rest",
     "take-a-backup-now",
     "if-a-snapshot-is-suspect",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/change-configuration-from-the-web/": [
+    "make-a-change",
+    "edit-a-table-or-the-whole-file",
+    "change-the-list-of-admins",
+    "go-back-to-an-earlier-change",
+    "if-the-page-is-read-only",
+    "if-the-change-keeps-waiting",
+    "if-the-change-is-refused-or-fails",
+    "if-istota-does-not-come-back-or-you-cannot-sign-in",
     "check-that-it-worked",
     "related"
   ],
@@ -955,6 +1019,16 @@
     "go-through-setup-again",
     "turn-an-optional-service-on-or-off",
     "free-disk-space",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/manage-users/": [
+    "add-a-user",
+    "change-a-users-settings",
+    "give-a-user-a-folder-outside-the-workspace",
+    "choose-who-is-an-admin",
+    "keep-someone-out-of-the-web-app",
+    "remove-a-user",
     "check-that-it-worked",
     "related"
   ],
@@ -1070,7 +1144,8 @@
     "encryption",
     "what-istota-stack-restore-does",
     "the-two-maintenance-commands",
-    "used-by"
+    "used-by",
+    "the-configuration-backup"
   ],
   "/reference/bare-metal-import/": [
     "what-moves",
@@ -1104,6 +1179,15 @@
     "flagged-senders",
     "drafts",
     "search"
+  ],
+  "/reference/config-editor/": [
+    "what-a-change-goes-through",
+    "confirmation",
+    "what-is-refused",
+    "read-only-settings",
+    "managed-resources",
+    "warnings-about-configtoml",
+    "used-by"
   ],
   "/reference/configuration/": [
     "where-the-file-is",
@@ -1189,6 +1273,13 @@
     "securitycredential_broker",
     "used-by"
   ],
+  "/reference/delivery-routing/": [
+    "destinations",
+    "purposes",
+    "a-destination-without-a-room",
+    "the-default-room",
+    "used-by"
+  ],
   "/reference/doctor-checks/": [
     "runtime",
     "models",
@@ -1226,6 +1317,28 @@
     "credential-proxy",
     "secret-overrides",
     "the-stack"
+  ],
+  "/reference/experimental-features/": [
+    "flags",
+    "setting",
+    "checking",
+    "used-by"
+  ],
+  "/reference/files/prompt-files/": [
+    "personamd",
+    "guidelines",
+    "system-promptmd",
+    "used-by"
+  ],
+  "/reference/files/skill-overlays/": [
+    "the-file",
+    "checking",
+    "used-by"
+  ],
+  "/reference/files/tasks-md/": [
+    "markers",
+    "rules",
+    "used-by"
   ],
   "/reference/files/workspace/": [
     "location",
@@ -1303,6 +1416,19 @@
     "settings-and-checks",
     "used-by"
   ],
+  "/reference/settings-plan/": [
+    "commands",
+    "exit-codes",
+    "the-document",
+    "how-a-plan-is-merged",
+    "pruning",
+    "credentials",
+    "path-patches",
+    "group-briefings",
+    "what-a-snapshot-leaves-out",
+    "errors",
+    "used-by"
+  ],
   "/reference/setup-questions/": [
     "in-the-browser",
     "in-the-terminal",
@@ -1346,6 +1472,12 @@
     "the-browser-container",
     "credential-files",
     "logs",
+    "used-by"
+  ],
+  "/reference/user-removal/": [
+    "the-archive",
+    "what-happens-to-each-thing",
+    "exit-codes",
     "used-by"
   ]
 }

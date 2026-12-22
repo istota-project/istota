@@ -90,7 +90,7 @@ Then use `http://192.168.5.2:11434` as its address in Istota's settings, with `/
 
 ## Change the setup
 
-For one setting, use the admin Configuration page, or `istota-stack apply plan.toml` with a [settings plan](../../configuration/declarative-settings.md) on the Mac. To edit the file itself, run `istota-stack shell`, then `sudo -e /srv/app/istota/config/config.toml`, and restart with `istota-stack down && istota-stack up`.
+For one setting, use the admin Configuration page, or `istota-stack apply plan.toml` with a [settings plan](apply-and-snapshot-settings.md) on the Mac. To edit the file itself, run `istota-stack shell`, then `sudo -e /srv/app/istota/config/config.toml`, and restart with `istota-stack down && istota-stack up`.
 
 To go through the setup questions again:
 

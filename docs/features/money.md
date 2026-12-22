@@ -475,7 +475,7 @@ The web tab is **Overview | History | Import**: allocation charts, holdings, val
 
 ## Experimental
 
-Two operations are behind operator feature flags — `lots` (tax lots, `money_tax`) and `wash-sales` (`money_wash_sales`). See [experimental features](../EXPERIMENTAL.md).
+Two operations are behind operator feature flags — `lots` (tax lots, `money_tax`) and `wash-sales` (`money_wash_sales`). See [experimental features](../reference/experimental-features.md).
 
 ## Configuration
 

@@ -1,6 +1,6 @@
 [Unit]
 Description=Apply the configuration changes the web config editor requested
-Documentation=file:///srv/app/istota/src/docs/configuration/web-editor.md
+Documentation=file:///srv/app/istota/src/docs/reference/config-editor.md
 # Started by istota-config-apply.path and istota-config-apply.timer. It loops
 # until nothing is pending, so a trigger that fires while it runs is covered,
 # and it exits 0 at once while another istota-stack command holds the lock.

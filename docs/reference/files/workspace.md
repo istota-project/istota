@@ -54,6 +54,10 @@ Istota creates a user's folders and seeds `TASKS.md`, `CRON.md` and `HEARTBEAT.m
 
 Workspace files have no versions and no trash of their own.
 
+A folder `config/skills/` in the bot's folder holds the user's [skill overlays](skill-overlays.md). [`TASKS.md`](tasks-md.md) and [`PERSONA.md`](prompt-files.md#personamd) have pages of their own.
+
+The bot's folder and `config/` in it must be real folders. When one of them is a link, even to a place in the same workspace, none of the files in `config/` is read or written.
+
 ## What stays outside it
 
 - The framework database and the module databases
@@ -78,6 +82,7 @@ They are under `/srv/app/istota` on the machine or in the VM.
 
 ## Used by
 
-- [Per-user configuration](../../configuration/per-user.md)
+- [How to manage users](../../how-to/operate/manage-users.md)
+- [How to change the persona](../../how-to/extend/change-the-persona.md)
 - [How to back up and restore a Mac install](../../how-to/operate/back-up-and-restore-a-mac-install.md)
 - [How to move to a local workspace](../../how-to/install/move-to-a-local-workspace.md)

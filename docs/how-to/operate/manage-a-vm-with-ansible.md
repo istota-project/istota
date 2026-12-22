@@ -79,7 +79,7 @@ Change the plan in the inventory and run the play. If someone changed settings i
 
 To make the config read-only in the web UI, set `meta: {managed: true}` in `istota_plan`.
 
-The play only adds and changes. To have it also remove the folders, briefings, jobs and checks that a user's plan does not list, set `istota_plan_prune: true`.
+The play only adds and changes. To have it also remove the folders, briefings, jobs and checks that a user's plan does not list, set `istota_plan_prune: true`. `istota_plan_prune_secrets: true` also deletes stored credentials that it leaves out, in the services it names. Look at `--check` before either.
 
 ## Update Istota
 
@@ -124,5 +124,5 @@ Run the play with `--check` again. It reports no change.
 
 ## Related
 
-- [Declarative settings](../../configuration/declarative-settings.md)
+- [How to keep the settings in a file](apply-and-snapshot-settings.md)
 - [Installing plugins](../../plugins/installing.md#with-the-ansible-role)

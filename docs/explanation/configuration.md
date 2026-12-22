@@ -22,6 +22,22 @@ For the install, the file, with two exceptions. An environment variable that ove
 
 Some settings are a mix. The file says what users may choose from, and each user chooses within it. The mail approval policy is one: the operator sets a floor, and a user may be stricter and never weaker.
 
+## Changes from the web
+
+The web app talks to browsers, so it is the part of Istota that is easiest to attack. So it cannot write `config.toml` or restart the stack itself. It leaves a request, and a program on the machine takes it, checks that the result is a configuration Istota can start with, writes it and restarts. That way no change arrives half-written, each one is in the history, the other admins hear of it, and the earlier files are kept. It is not a wall around the settings: treat access to the web app's own container as access to the configuration.
+
+An admin's session alone is not enough either. Each change needs their password or a code again, since a browser that was left open would otherwise be as good as a shell.
+
+The page cannot change everything. Some settings have to agree with something outside the file, such as the address in the certificate, the mount of the workspace, or which containers run. Others would close the page itself, and leave nobody there to correct them. Those are changed on the machine.
+
+## A plan as the source
+
+Some operators would rather keep the settings in a repository than click. A [settings plan](../reference/settings-plan.md) holds the file and the users' settings together. It can be compared with the install, applied, and applied again without effect.
+
+Two sources of the same setting get in each other's way: the next run of the plan would silently undo what someone changed on the page. A plan can therefore claim the configuration, and the page then shows it and does not change it. That is a choice, since a plan may as well be used once, to move settings over.
+
+A plan is no backup. It says what the settings should be, and knows nothing of what has happened since: messages, files, sign-ins, passwords.
+
 ## When a value is wrong
 
 A misspelled key or an impossible value is usually reported and ignored, and the default is used. Refusing to start would be worse, since the same file is read by the daemon, the web app and every command, and one typing mistake would stop them all.
@@ -33,6 +49,6 @@ Since an ignored value is easy to miss in a log, the Configuration page and `ist
 ## Read next
 
 - [`config.toml`](../reference/configuration/index.md), with every setting
-- [Per-user configuration](../configuration/per-user.md)
-- [Changing configuration from the web](../configuration/web-editor.md)
-- [Declarative settings](../configuration/declarative-settings.md), for keeping settings as a file elsewhere
+- [How to manage users](../how-to/operate/manage-users.md)
+- [How to change the configuration from the web](../how-to/operate/change-configuration-from-the-web.md)
+- [How to keep the settings in a file](../how-to/operate/apply-and-snapshot-settings.md)

@@ -12,7 +12,7 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 | `scripts` | User's reusable Python scripts |
 | `memory_search` | Memory search CLI (search, index, reindex, stats, facts, timeline, add-fact, invalidate, delete-fact, fact-history) |
 | `kv` | Key-value store for persistent runtime state |
-| `skills` | On-demand skill loader (`istota-skill skills show <name>` / `list`) — always eager so the model can pull menu skills. Also the read side of [per-skill overlays](../configuration/per-user.md#per-skill-overlays): `overlay <name>` prints one whole, `overlays` is the inventory (skill, bytes, lines, first line, whether it binds, and why not) |
+| `skills` | On-demand skill loader (`istota-skill skills show <name>` / `list`) — always eager so the model can pull menu skills. Also the read side of [per-skill overlays](files/skill-overlays.md): `overlay <name>` prints one whole, `overlays` is the inventory (skill, bytes, lines, first line, whether it binds, and why not) |
 
 ## Communication
 
@@ -94,7 +94,7 @@ One reviewer reads the diff and the surrounding code itself, with read-only file
 | Skill | Keywords | CLI |
 |---|---|---|
 | `wordpress` | wordpress, wp, blog post, cms, acf, custom post type, publish | yes -- sites, describe, list, get, create, update, delete, publish, terms, media, users, settings, plugins, rest, abilities, options, network, fields. One vault entry per site (`wordpress_<name>`); publishing and admin writes need `--confirmed`. See [WordPress](../features/wordpress.md) |
-| `writing` | rewrite, edit, proofread, tighten, polish, sounds like ai, de-ai, humanize, draft a document, article | doc-only -- the long form of the persona's writing section: every habit that reads as machine-written with when to keep it, what to leave alone when editing, matching the writer's voice, and an edit process that checks no fact was lost. On the menu for ordinary tasks; loads eager with `briefing` on briefing tasks. Safe in shared rooms. See [persona](../configuration/persona.md) |
+| `writing` | rewrite, edit, proofread, tighten, polish, sounds like ai, de-ai, humanize, draft a document, article | doc-only -- the long form of the persona's writing section: every habit that reads as machine-written with when to keep it, what to leave alone when editing, matching the writer's voice, and an edit process that checks no fact was lost. On the menu for ordinary tasks; loads eager with `briefing` on briefing tasks. Safe in shared rooms. See [persona](../explanation/persona-and-emissaries.md) |
 
 ## Accounting
 

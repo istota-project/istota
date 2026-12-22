@@ -30,7 +30,7 @@ While the brain works, the bot sends real-time updates to Talk showing what's ha
 
 ### Log channel
 
-Per-user verbose logging of every tool action, with a `[task_id #channel]` prefix and status emoji, for full observability without cluttering the user's chat. This is driven by the `LogChannelSubscriber` and is no longer Talk-only — it routes to any user-routable surface via the `log` routing purpose (`routing["log"]` > the legacy `log_channel` Talk shorthand > off). Edit-capable surfaces (Talk) get the live in-place edited stream; non-edit surfaces (email, ntfy) get a single final-summary delivery. See [delivery routing](../configuration/per-user.md#delivery-routing).
+Per-user verbose logging of every tool action, with a `[task_id #channel]` prefix and status emoji, for full observability without cluttering the user's chat. This is driven by the `LogChannelSubscriber` and is no longer Talk-only — it routes to any user-routable surface via the `log` routing purpose (`routing["log"]` > the legacy `log_channel` Talk shorthand > off). Edit-capable surfaces (Talk) get the live in-place edited stream; non-edit surfaces (email, ntfy) get a single final-summary delivery. See [delivery routing](../reference/delivery-routing.md).
 
 ## Message handling
 

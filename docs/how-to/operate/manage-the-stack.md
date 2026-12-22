@@ -49,9 +49,9 @@ If a command says that another `istota-stack` command holds the lock, wait for t
 
 Choose one way:
 
-- **In the web UI.** An admin opens Admin > Configuration, changes the setting and submits it. The machine checks the change, writes it and restarts the stack.
+- **In the web UI.** An admin [opens Admin > Configuration](change-configuration-from-the-web.md), changes the setting and submits it. The machine checks the change, writes it and restarts the stack.
 - **In the file.** Edit `/srv/app/istota/config/config.toml` with `sudo -e`, then restart the stack.
-- **From a plan.** Run `sudo istota-stack apply plan.toml --backup 10` with a [settings plan](../../configuration/declarative-settings.md). It restarts the stack only when the change needs it.
+- **From a plan.** Run `sudo istota-stack apply plan.toml --backup 10` with a [settings plan](apply-and-snapshot-settings.md). It restarts the stack only when the change needs it.
 
 If the daemon does not start after an edit, read its log. The web UI keeps the previous file as `config/config.toml.bak.<time>`, and so does `apply` when you give it `--backup 10`, which keeps the newest ten. `apply` without it, and an edit by hand, keep nothing, so copy the file first.
 

@@ -258,7 +258,7 @@ These belong to the stack on its VM rather than to a task. `istota-stack` passes
 | `ISTOTA_WORKSPACE_MARKER_REQUIRED` | `1` for `host-folder`: the entrypoint, doctor and the database backup require `.istota-workspace` at the folder's root, since a folder that went away still looks like a mount |
 | `ISTOTA_LOG_DRIVER` | `journald`, so container output reaches the VM's journal. The compose default is `json-file` |
 | `ISTOTA_BUILD_REVISION`, `ISTOTA_BUILD_TAG` | The commit and tag being built, set when a build names a tag. The image keeps both, so the running version reads `<version>+<short commit>` for anything but a release tag |
-| `ISTOTA_REQUESTS_DIR` | `/srv/app/istota/requests`, the [web config editor's](../configuration/web-editor.md) trigger directory, bound into `web` alone. Set only where `provision.sh` made it |
+| `ISTOTA_REQUESTS_DIR` | `/srv/app/istota/requests`, the [web config editor's](config-editor.md) trigger directory, bound into `web` alone. Set only where `provision.sh` made it |
 | `ISTOTA_PLUGINS_DIR` | `/srv/app/istota/plugins`, bound read-only at `/app/plugins` in `daemon` and `web` for [skill plugins](../plugins/installing.md). Set only where `provision.sh` made `plugins/installed` |
 | `ISTOTA_RCLONE_RC_DIR`, `ISTOTA_RCLONE_RC_ENV` | `/srv/app/istota/rclone-rc` and `/srv/app/istota/rclone-rc.env`, the rclone mount's control socket directory and its password file, bound into `daemon` alone. Set with `STORAGE=nextcloud` where `provision.sh` made them |
 | `ISTOTA_EGRESS_HOLD` | `1` while `istota-stack hold` keeps the containers off the network, for doctor, which cannot see the host's firewall |

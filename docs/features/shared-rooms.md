@@ -29,7 +29,7 @@ A shared room has no single owner's bot. Each turn is answered by the assistant 
 | Nobody in the room (a subtask, someone else's scheduled job) | the task's user | nothing | none |
 | A member's own scheduled job or briefing posting here | that member | everything they can reach | none |
 
-So if Alice and Bob share a room, Alice's questions are answered with Alice's calendar and Bob's with his. Neither sees the other's data unless it was written into the room. The bot's character does not change between them: there is one persona per installation, set by the operator (see [Persona](../configuration/persona.md)).
+So if Alice and Bob share a room, Alice's questions are answered with Alice's calendar and Bob's with his. Neither sees the other's data unless it was written into the room. The bot's character does not change between them: there is one persona per installation, set by the operator (see [why](../explanation/persona-and-emissaries.md#one-persona-for-everyone)).
 
 Some things are the same whatever the turn:
 

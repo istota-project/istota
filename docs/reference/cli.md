@@ -17,7 +17,7 @@ istota apply -f PLAN --check --json
 
 `--user` and `--patch` are repeatable on both commands. Snapshot defaults to TOML on stdout; file output is atomic and private. It exports settings without credential values or runtime history and refuses stored briefing definitions with embedded credentials. Diagnostics go to stderr. `--no-meta` removes the ownership-preserving snapshot metadata. `--format ansible` writes the JSON under an `istota_plan` key, a `group_vars` file for the [management role](../how-to/operate/manage-a-vm-with-ansible.md).
 
-Apply exits 0 unchanged, 2 changed or would change, and 1 refused or failed. `--check` uses its own 0 valid / 1 invalid contract and `--json` envelope. `--continue-on-error` permits later independent users after a runtime failure. `--actor` names the group owner a plan's group briefings are written as, and is required for those writes. `--input-format role-vars` reads the management role's private variable envelope instead of a plan. `--backup N` retains configuration backups. See [declarative settings](../configuration/declarative-settings.md) for defaults, pruning, credentials, path patches and partial failure behavior.
+Apply exits 0 unchanged, 2 changed or would change, and 1 refused or failed. `--check` uses its own 0 valid / 1 invalid contract and `--json` envelope. `--continue-on-error` permits later independent users after a runtime failure. `--actor` names the group owner a plan's group briefings are written as, and is required for those writes. `--input-format role-vars` reads the management role's private variable envelope instead of a plan. `--backup N` retains configuration backups. See [settings plans](settings-plan.md) for defaults, pruning, credentials, path patches and partial failure behavior.
 
 ### Task execution
 
@@ -95,7 +95,7 @@ istota user ensure --name USER_ID [--managed | --seed] [--display-name NAME] [--
 
 The former `--default-briefings` flags are retired and return a migration diagnostic. Manage All users delivery mutes in Briefings; use `istota briefings migrate` for existing defaults.
 
-`--default-destination` sets the fallback delivery surface (`talk` | `email` | `ntfy` | `web` | `surface:channel` | comma list). `--route` is repeatable and sets a purpose-keyed override; `PURPOSE` is one of `reply`, `alert`, `log`, `briefing`, `notification`. See [per-user delivery routing](../configuration/per-user.md#delivery-routing).
+`--default-destination` sets the fallback delivery surface (`talk` | `email` | `ntfy` | `web` | `surface:channel` | comma list). `--route` is repeatable and sets a purpose-keyed override; `PURPOSE` is one of `reply`, `alert`, `log`, `briefing`, `notification`. See [per-user delivery routing](delivery-routing.md).
 
 `--managed` records the fields this call writes as set by provisioning: the web UI then refuses to edit them, and a field left out of a later `--managed` call is released. `--seed` writes a new user in full, but on an existing one only fills an empty SMS number or an unbound WhatsApp binding, and releases every managed field. The two cannot be combined. A call with neither flag leaves the managed set alone, so a hand-run `ensure` locks and unlocks nothing. `--default-room TOKEN` is the room a destination that names no room lands in, on web and Talk; an empty value clears it.
 
@@ -458,7 +458,7 @@ istota money lots -u USER                     # tax lots (experimental: money_ta
 istota money wash-sales -u USER               # wash sales (experimental: money_wash_sales)
 ```
 
-`lots` and `wash-sales` are behind operator feature flags — see [experimental features](../EXPERIMENTAL.md).
+`lots` and `wash-sales` are behind operator feature flags — see [experimental features](experimental-features.md).
 
 Config-management subcommands manage the per-user money DB config:
 
@@ -626,7 +626,7 @@ istota config-request mark --id N --status building
 istota config-request finish --id N --status applied|unchanged|refused|failed --output-file PATH
 ```
 
-The host half of the [web config editor](../configuration/web-editor.md). `istota-stack config-apply` runs these; you do not.
+The host half of the [web config editor](config-editor.md). `istota-stack config-apply` runs these; you do not.
 
 ### Migrations into the stack
 
@@ -731,7 +731,7 @@ Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `im
 
 `hold on` keeps the stack's containers off every network outside their own, across reboots, until `hold off`; `hold` with no argument says whether it is on. Either change restarts a running stack onto it. `restore --hold` puts the hold on before it restores, so a restored stack cannot poll mail or send messages until you lift it. See [What `hold` blocks](#what-hold-blocks).
 
-`apply --no-restart` writes the change and records the restart as owed instead of taking it; the next `apply` without the flag restarts once for both. That is how a play that changes the config and then the user settings restarts the stack only once. `--secrets-file` passes a private sidecar with the plan's credentials (see [settings plans](../configuration/declarative-settings.md)).
+`apply --no-restart` writes the change and records the restart as owed instead of taking it; the next `apply` without the flag restarts once for both. That is how a play that changes the config and then the user settings restarts the stack only once. `--secrets-file` passes a private sidecar with the plan's credentials (see [settings plans](settings-plan.md)).
 
 `setup --force` and `setup --web --force` first copy `.env`, `host.env` and `rclone.conf` into `/srv/app/istota/backups/setup-<time>/`, keeping the newest ten. `setup --web --force` then copies the config and the secrets aside, pauses the browser watchdog timer and stops the stack before it prints the address. A finished run installs the new files and starts the stack and the timer again. A run that does not finish (Ctrl-C, `setup-cancel`, an idle hour) puts the previous config and secrets back and starts the stack on them. `--local` publishes the page on `127.0.0.1:<LOCAL_FORWARD_PORT>` from `host.env`, 8080 when that is empty. `restore` and `import-standalone` are for a stack that was never set up, and all three imports refuse while any container of the stack is running.
 

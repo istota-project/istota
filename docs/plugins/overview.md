@@ -23,7 +23,7 @@ There are four ways to change what a skill does or says. Only a bundled skill an
 | Operator override | `config/skills/<name>/skill.md` | the operator | replace the documentation and metadata of a bundled skill or a plugin; no code |
 | Per-user overlay | `/Users/<user>/<bot>/config/skills/<name>.md` | each user | append instructions to one skill's body; no code |
 
-Overrides are described in [Skills](../features/skills.md#discovery-layers), overlays in [Per-user configuration](../configuration/per-user.md#per-skill-overlays).
+Overrides are described in [Skills](../features/skills.md#discovery-layers), overlays in [Skill overlays](../reference/files/skill-overlays.md).
 
 ## Plugin or bundled skill
 

@@ -18,7 +18,7 @@ Then keep a copy of both somewhere other than this Mac:
 - Include `~/Istota` in Time Machine or another backup.
 - Store the master key in a password manager. The login Keychain is a file on this Mac, and iCloud does not sync it.
 
-The backups do not hold the credentials the stack keeps as files: the model key and the mail and Nextcloud passwords. Keep those in a password manager, or let an admin make an encrypted configuration backup in the web UI, which includes them ([Changing configuration from the web](../../configuration/web-editor.md)).
+The backups do not hold the credentials the stack keeps as files: the model key and the mail and Nextcloud passwords. Keep those in a password manager, or let an admin make an encrypted configuration backup in the web UI, which includes them ([how to back up the configuration](back-up-and-restore-the-configuration.md)).
 
 ## Restore
 

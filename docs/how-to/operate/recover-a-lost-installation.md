@@ -357,4 +357,4 @@ Users may have to do some things again: pair WhatsApp, sign in to sites in the b
 
 - [Backups](../../reference/backups.md)
 - [What `hold` blocks](../../reference/cli.md#what-hold-blocks)
-- [Backing up and restoring the configuration](../../configuration/web-editor.md#backing-up-and-restoring-the-configuration)
+- [How to back up and restore the configuration](back-up-and-restore-the-configuration.md)

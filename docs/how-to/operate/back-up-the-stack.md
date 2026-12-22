@@ -44,11 +44,11 @@ To have the daily snapshots on another disk, set `[scheduler] db_backup_dir` to 
 
 ## Save the credentials and settings
 
-In the web UI, an admin opens Admin > Configuration, then Back up configuration, and turns on Include installation secrets. This makes one encrypted `.kdbx` file with the settings, the installation's credentials and the push signing key. The file's password is shown once.
+In the web UI, an admin [makes a configuration backup](back-up-and-restore-the-configuration.md) with Include installation secrets turned on. This makes one encrypted `.kdbx` file with the settings, the installation's credentials and the push signing key. The file's password is shown once.
 
 Store the file, its password and its key file, if you asked for one. Make a new backup after you change a credential.
 
-It leaves out [some things you also need](../../configuration/web-editor.md#backing-up-and-restoring-the-configuration), the master key first of all.
+It leaves out [some things you also need](../../reference/backups.md#the-configuration-backup), the master key first of all.
 
 ## Write down the rest
 
