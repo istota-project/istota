@@ -454,6 +454,34 @@ class TestCompactMessages:
         # The elided conversation section is bounded (plus fixed scaffolding).
         assert len(provider.prompt) < 30000
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("previous_chars", "conversation_chars"),
+        [
+            pytest.param(12_000, 28_000, id="spends-the-same-budget"),
+            pytest.param(60_000, 10_000, id="new-turns-keep-a-quarter"),
+        ],
+    )
+    async def test_the_previous_summary_counts_toward_the_input_budget(
+        self, previous_chars, conversation_chars
+    ):
+        from ._mock_provider import MockProvider
+
+        provider = MockProvider([AssistantMessage(content=[TextContent(text="S")])])
+        await compact_messages(
+            [_user("Q" * 200_000)],
+            "Z" * previous_chars,
+            None,
+            provider,
+            "m",
+            _to_llm,
+            max_input_chars=40_000,
+        )
+        prompt = provider.calls[0]["messages"][-1].content[0].text
+        assert prompt.count("Z") == previous_chars
+        # The serializer's label takes a few characters of the kept head.
+        assert conversation_chars - 100 < prompt.count("Q") <= conversation_chars
+
 
 class TestImageLossNotice:
     """An ``ImageContent`` block matched neither serializer branch, so the

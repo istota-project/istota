@@ -653,8 +653,9 @@ async def compact_messages(
     in place of the dropped turns is the defect this field exists to prevent).
     ``usage`` is the summary call's own spend, reported on failure too.
 
-    ``max_input_chars`` (0 = unbounded) caps the serialized conversation fed to
-    the summarizer so the summary request can't itself overflow the window.
+    ``max_input_chars`` (0 = unbounded) caps the serialized conversation and the
+    previous summary together, so the summary request can't itself overflow the
+    window.
     ``max_tokens`` is the output cap the summary call asks for.
     """
     new_ops = _extract_file_operations(messages_to_compact)
@@ -687,9 +688,12 @@ async def compact_messages(
         # in the middle of a file read, the result the summary must carry
         # (ISSUE-846). Over budget, the cap stops one output crowding out the rest.
         conversation_text = _serialize_for_summary(llm_messages, cap_tool_results=False)
-        if max_input_chars > 0 and len(conversation_text) > max_input_chars:
+        # The previous summary rides in the same prompt, so it spends the budget
+        # too. New turns keep at least a quarter: they are what is being cut.
+        budget = max(max_input_chars // 4, max_input_chars - len(previous_summary or ""))
+        if max_input_chars > 0 and len(conversation_text) > budget:
             conversation_text = _serialize_for_summary(llm_messages)
-            conversation_text = _truncate_middle(conversation_text, max_input_chars)
+            conversation_text = _truncate_middle(conversation_text, budget)
     except Exception as e:  # noqa: BLE001 — conversion must not crash compaction
         logger.warning("Compaction serialization failed: %s", e)
         return _failed(f"serialization failed: {e}", Usage())
