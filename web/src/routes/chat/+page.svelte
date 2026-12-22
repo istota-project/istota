@@ -1990,6 +1990,7 @@
             {queueFull}
             placeholder="Your message…"
             {draftKey}
+            incognitoRoomId={activeRoom?.incognito ? activeRoom.id : null}
             sendSettled={settleSignal}
             replyTo={stagedReply}
             onReplyChange={(msgId) => (stagedReplyId = msgId)}

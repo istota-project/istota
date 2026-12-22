@@ -142,7 +142,7 @@ A room, for everyone in it:
 | | Held mail, and what is under the bell |
 | | The record of mails that were sent |
 | | What the bot noted about a member elsewhere: `USER.md`, dated memories and facts |
-| | A copy of the latest messages in a browser in which chat was not open at that moment, up to 30 days |
+| | A copy of the latest messages in a browser in which chat was not open at that moment, until chat is opened there with a connection |
 | | Backups |
 
 Only the creator deletes a room. Anyone else is offered Leave instead, and a room that is open in Talk has Hide. It is refused while a member's task runs or waits in the room. The notes folder can remain if the workspace cannot be reached at that moment.
@@ -161,7 +161,9 @@ Only the creator deletes a room. Anyone else is offered Leave instead, and a roo
 | Tools | As everywhere. They can open the files of your workspace, `USER.md` too. The bot is told not to read or change your memory there |
 | Read by | You. Admins see the logs of its tasks in the web app, and whoever runs the server can read all that is stored |
 
-Deleting it removes more than for another room: also its entries in the index, the mails it held, its items under the bell and the record of its sent mails. Files and transcripts go only with tasks that are still on record. Finished tasks are deleted after 7 days unless set otherwise, so **files from older turns stay**, in `inbox/web-chat` in your files. So do backups, token counts without text, and whatever a tool made.
+Deleting it removes more than for another room: also its entries in the index, the mails it held, its items under the bell and the record of its sent mails. The transcripts of its tasks go too, and the files attached in it. Those are in the room's own folder, sent or not. Backups, token counts without text and whatever a tool made stay.
+
+Files attached on version 0.58.0 or earlier are in `inbox/web-chat` in your files. Deleting the room removes the ones its messages name, unless another room, a task or a held mail uses the file. It cannot find a file that was never sent, a voice note, or a file of a deleted message.
 
 If some part cannot be removed, the room is gone from the app all the same and the server logs it.
 

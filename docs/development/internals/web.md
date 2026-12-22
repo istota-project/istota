@@ -293,7 +293,7 @@ The dispatch rules are in `.claude/rules/search.md`.
 | `/istota/api/chat/tasks/{id}/retry` | Re-run a failed or cancelled task (POST, `{"mode": "retry"}` or `"resume"`); a refusal is 409 with the message `!retry` gives |
 | `/istota/api/search` | The search dialog's query; see [Search](#search) |
 | `/istota/chat/r/{room}` · `/istota/chat/r/{room}/t/{task}` | Deep link from a notification: redirects to that room (and task) for a member, else to the chat page |
-| `/istota/api/chat/attachments` | Attachment upload (multipart, one file per request) |
+| `/istota/api/chat/attachments` | Attachment upload (multipart, one file per request). `?room=<id>` names the room it is attached in. An incognito room keeps it in its own folder |
 | `/istota/api/chat/voice` | The iOS app's voice task: one recording (multipart `file` and `client_msg_id`) sent into the user's default room as an attachment-only message. Takes the session or a device token with the `voice` scope; a retry under the same key answers 200 with `replay: true` and stores nothing |
 | `/istota/api/workspace/files` | One text file in My files for the Files editor (GET); save it against the revision it was read at (PUT). A changed file is a conflict, not an overwrite |
 | `/istota/api/workspace/notes` | Create a quick note in the quick notes folder (POST; the session or a device token with the `notes` scope; a retried `client_note_id` replays the stored path); replace one (PUT; session only) |
