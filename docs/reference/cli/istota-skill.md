@@ -71,4 +71,4 @@ A value over 128 KiB cannot be given on a command line. Use `--value-file`, or a
 
 - [About skills](../../explanation/skills.md)
 - [Skills](../skills.md)
-- [Adding skills](../../development/adding-skills.md)
+- [Add a bundled skill](../../development/add-a-bundled-skill.md)

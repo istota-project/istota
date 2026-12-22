@@ -317,6 +317,23 @@
     "deferred-db-operations",
     "configuration"
   ],
+  "/development/add-a-bundled-skill/": [
+    "create-the-skill",
+    "write-the-program",
+    "give-it-settings-and-credentials",
+    "tell-the-model-what-changed",
+    "check-it",
+    "related"
+  ],
+  "/development/add-a-deployment-test/": [
+    "choose-the-stack",
+    "choose-a-profile",
+    "add-a-service",
+    "write-the-scenario",
+    "run-it",
+    "prove-that-it-can-fail",
+    "related"
+  ],
   "/development/adding-skills/": [
     "1-create-the-skill-directory",
     "2-write-skillmd-with-frontmatter",
@@ -487,7 +504,8 @@
     "the-path-of-a-task",
     "module-map",
     "browser-container",
-    "design-decisions"
+    "design-decisions",
+    "layout-of-the-repository"
   ],
   "/development/internals/rooms/": [
     "the-room-model",
@@ -536,6 +554,17 @@
     "adding-a-column-to-tasks",
     "database-connections-are-short"
   ],
+  "/development/internals/testbed/": [
+    "what-is-in-it",
+    "two-shapes",
+    "profiles",
+    "services",
+    "what-a-test-stack-changes",
+    "the-email-suite",
+    "the-prompt-goldens",
+    "the-talk-double",
+    "the-upgrade-harness"
+  ],
   "/development/internals/web/": [
     "ios-server-discovery",
     "ios-browser-sign-in",
@@ -567,7 +596,8 @@
     "running-it-by-hand",
     "false-positives",
     "tests",
-    "if-something-already-leaked"
+    "if-something-already-leaked",
+    "what-the-scans-do-not-catch"
   ],
   "/development/setup/": [
     "prerequisites",
@@ -583,6 +613,27 @@
     "dependencies",
     "documentation"
   ],
+  "/development/skill-manifest/": [
+    "fields",
+    "placeholders",
+    "where-a-value-comes-from",
+    "how-credentials-reach-a-skill",
+    "related"
+  ],
+  "/development/test-tiers/": [
+    "markers",
+    "deployment-tiers",
+    "when-to-run-each-tier",
+    "integration",
+    "live",
+    "linux",
+    "smoke-and-full",
+    "testbed",
+    "vm",
+    "scriptstest-upgradesh",
+    "negative-controls",
+    "related"
+  ],
   "/development/testing/": [
     "what-to-install",
     "running-tests",
@@ -591,7 +642,9 @@
     "test-patterns",
     "shared-fixtures-conftestpy",
     "testing-skills",
-    "tdd-workflow"
+    "tdd-workflow",
+    "choose-what-to-run",
+    "related"
   ],
   "/development/writing-documentation/": [
     "which-type-a-passage-is",
@@ -2458,7 +2511,14 @@
     "network-proxy",
     "credential-proxy",
     "secret-overrides",
-    "the-stack"
+    "the-stack",
+    "hostenv-and-env",
+    "what-istota-stack-passes-to-compose",
+    "inside-the-containers",
+    "a-tasks-environment",
+    "on-a-mac",
+    "development",
+    "used-by"
   ],
   "/reference/experimental-features/": [
     "flags",

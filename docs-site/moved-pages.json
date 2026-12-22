@@ -151,7 +151,9 @@
     "from": "/development/setup",
     "to": "/development/setup",
     "anchors": {
-      "documentation": "/development/writing-documentation"
+      "documentation": "/development/writing-documentation",
+      "cli-commands": "/reference/cli/istota#commands",
+      "project-layout": "/development/internals/overview#layout-of-the-repository"
     }
   },
   {
@@ -337,9 +339,9 @@
       "credentials-istota-generates": "/how-to/connect/add-a-credential#let-istota-make-a-password",
       "upgrading-an-existing-vault": "/how-to/operate/upgrade-from-an-old-release#if-credentials-came-from-a-keepass-file",
       "back-up-the-secret-key-separately": "/how-to/operate/back-up-the-stack#copy-the-master-key",
-      "how-credentials-flow-at-runtime": "/development/adding-skills#how-credentials-reach-a-skill",
+      "how-credentials-flow-at-runtime": "/development/skill-manifest#how-credentials-reach-a-skill",
       "credential-proxy-variables": "/reference/sandbox#credentials",
-      "adding-credentials-for-new-integrations": "/development/adding-skills#add-a-credential-for-an-integration",
+      "adding-credentials-for-new-integrations": "/development/add-a-bundled-skill#add-a-credential-for-an-integration",
       "edge-cases": "/explanation/credentials#whose-account-it-is",
       "credential-broker": "/explanation/credentials#how-the-bot-uses-a-password-it-cannot-see",
       "what-it-changes": "/explanation/credentials#what-the-bot-can-see",
@@ -1029,13 +1031,13 @@
       "selection-observability": "/reference/skills#what-is-loaded",
       "on-demand-menu": "/reference/skills#what-is-loaded",
       "bundled-skills": "/reference/skills#the-skills",
-      "skill-anatomy": "/development/adding-skills",
+      "skill-anatomy": "/development/skill-manifest#fields",
       "skill-clis": "/reference/cli/istota-skill",
       "discovery-layers": "/reference/skills#which-version-is-used",
       "per-skill-user-overlays": "/reference/files/skill-overlays",
       "fingerprinting": "/reference/skills#which-version-is-used",
-      "placeholder-substitution": "/development/adding-skills",
-      "creating-new-skills": "/development/adding-skills",
+      "placeholder-substitution": "/development/skill-manifest#placeholders",
+      "creating-new-skills": "/development/add-a-bundled-skill",
       "configuration": "/reference/skills#switching-skills-off"
     }
   },
@@ -1188,5 +1190,47 @@
   {
     "from": "/architecture/database",
     "to": "/development/internals/database"
+  },
+  {
+    "from": "/development/adding-skills",
+    "to": "/development/add-a-bundled-skill",
+    "anchors": {
+      "1-create-the-skill-directory": "/development/add-a-bundled-skill#create-the-skill",
+      "2-write-skillmd-with-frontmatter": "/development/skill-manifest#fields",
+      "3-optional-create-a-cli-module": "/development/add-a-bundled-skill#write-the-program",
+      "4-declare-env-vars-in-the-manifest": "/development/add-a-bundled-skill#give-it-settings-and-credentials",
+      "5-optional-read-workspace-files": "/development/add-a-bundled-skill#write-the-program",
+      "6-note-a-change-the-model-should-know-about": "/development/add-a-bundled-skill#tell-the-model-what-changed",
+      "env-var-sources": "/development/skill-manifest#where-a-value-comes-from",
+      "external-skill-packages": "/how-to/extend/write-a-plugin",
+      "how-credentials-reach-a-skill": "/development/skill-manifest#how-credentials-reach-a-skill"
+    }
+  },
+  {
+    "from": "/development/testing",
+    "to": "/development/testing",
+    "anchors": {
+      "deployment-tiers": "/development/test-tiers#deployment-tiers"
+    }
+  },
+  {
+    "from": "/reference/environment-variables",
+    "to": "/reference/environment-variables",
+    "anchors": {
+      "core-variables": "/reference/environment-variables#a-tasks-environment",
+      "nextcloud": "/reference/environment-variables#a-tasks-environment",
+      "caldav-and-carddav": "/reference/environment-variables#a-tasks-environment",
+      "email": "/reference/environment-variables#a-tasks-environment",
+      "browser": "/reference/environment-variables#a-tasks-environment",
+      "service-integrations": "/reference/environment-variables#a-tasks-environment",
+      "module-setup_env-hooks": "/reference/environment-variables#a-tasks-environment",
+      "google-workspace": "/reference/environment-variables#a-tasks-environment",
+      "developer": "/reference/environment-variables#a-tasks-environment",
+      "package-caches": "/reference/environment-variables#a-tasks-environment",
+      "devbox": "/reference/environment-variables#a-tasks-environment",
+      "network-proxy": "/reference/environment-variables#a-tasks-environment",
+      "credential-proxy": "/reference/environment-variables#a-tasks-environment",
+      "the-stack": "/reference/environment-variables#hostenv-and-env"
+    }
   }
 ]

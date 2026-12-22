@@ -56,6 +56,23 @@ flowchart TB
 
 The agent loop is in the brain, not in the executor. With `ClaudeCodeBrain`, which is the default, the loop is Claude Code's, so its improvements arrive with a new version of the CLI. With `NativeBrain` it is Istota's own, in `agent/`. The executor's part is the same either way.
 
+## Layout of the repository
+
+| Path | Holds |
+| --- | --- |
+| `src/istota/` | The Python package, below |
+| `web/` | The web app, in SvelteKit |
+| `config/` | The example config, and the text that every prompt starts with |
+| `docker/` | The compose files and the images |
+| `host/` | The provisioning of the machine, and `istota-stack` for the server and the Mac |
+| `ansible/` | An optional role for a machine that an inventory manages |
+| `tests/` | The Python tests |
+| `testbed/` | What the deployment tests start: stacks, stubs and probes. See [the testbed](testbed.md) |
+| `scripts/` | Setup, test runners and the release |
+| `docs/`, `docs-site/` | The documentation, and the Docusaurus site that shows it |
+| `schema.sql` | The schema of the framework database |
+| `pyproject.toml` | The Python packages and the pytest settings |
+
 ## Module map
 
 ### Input channels

@@ -192,7 +192,7 @@ if [ -n "${ISTOTA_SANDBOXED:-}" ]; then
     echo "No value of ISTOTA_LINUX_TIER_MODE opens either route." >&2
     echo "Say in the merge request that the change touches the sandbox and that" >&2
     echo "the linux tier is out of reach from a task, and ask for the run before" >&2
-    echo "merge. See docs/development/testing.md, 'Deployment tiers'." >&2
+    echo "merge. See docs/development/test-tiers.md, 'Deployment tiers'." >&2
     # 75, not 1: the tier did not run, which is a different thing from the tier
     # running and going red. 1 is what a real failure exits with here — the
     # daemon precheck below, the bwrap probe, a failing suite — so reusing it

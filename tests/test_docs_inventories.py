@@ -2117,3 +2117,231 @@ _US_STATES = (
     "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
     "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC"
 ).split()
+
+
+ENVIRONMENT_PAGE = ROOT / "docs" / "reference" / "environment-variables.md"
+
+#: Expansions in the machine's scripts that no line of `host.env` sets: a test's
+#: seam, and the unit's own paths.
+NOT_HOST_ENV_KEYS = frozenset({"ISTOTA_STACK_BIN", "ISTOTA_STACK_DIR", "ISTOTA_MOUNT_DIR"})
+
+
+def subsection_of(doc: str, heading: str) -> str:
+    """The text of one `###` section."""
+    m = re.search(rf"^### {re.escape(heading)}\n(.*?)(?=^##|\Z)", doc, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def host_env_keys() -> set[str]:
+    """Every key of `host.env` that something on the machine or in setup reads."""
+    from istota import setup_wizard
+
+    host = ROOT / "host"
+    keys: set[str] = set()
+    for script in ("istota-stack", "provision.sh"):
+        text = (host / script).read_text()
+        found = set(re.findall(r'(?:env_get "\$HOST_ENV"|\bhost_env) ([A-Z][A-Z_]+)', text))
+        assert found, f"no host.env read found in host/{script}"
+        keys |= found
+    for unit in sorted(host.glob("*.service")):
+        text = unit.read_text()
+        if "/host.env" not in text:
+            continue
+        for program in re.findall(r"^ExecStart=\S*/(istota-[\w.-]+)", text, re.M):
+            script = next((p for p in (host / program, host / f"{program}.sh") if p.is_file()), None)
+            if script is None or program == "istota-stack":
+                continue
+            keys |= set(re.findall(r"\$\{([A-Z][A-Z_]+):[-?]", script.read_text()))
+    ingress = (ROOT / "docker" / "nginx" / "istota-ingress.sh").read_text()
+    keys |= set(re.findall(r"\$\{(INGRESS|DOMAIN|TLS_CERT_SOURCE|UPSTREAM_PROXY)\b", ingress))
+    written = re.search(
+        r"return \{(.*?)\n    \}", source_of(setup_wizard.host_env_values), re.S,
+    )
+    keys |= set(re.findall(r'"([A-Z][A-Z_]+)":', written.group(1)))
+    assert len(keys) > 25, sorted(keys)
+    return keys - NOT_HOST_ENV_KEYS
+
+
+def whisper_keys() -> set[str]:
+    from istota.skills.whisper import models
+
+    keys = set(re.findall(r'environ\.get\("([A-Z_]+)"', Path(models.__file__).read_text()))
+    assert keys
+    return keys
+
+
+def compose_files() -> list[Path]:
+    files = sorted((ROOT / "docker").glob("docker-compose*.yml"))
+    assert len(files) > 1
+    return files
+
+
+def compose_variables() -> set[str]:
+    """What the compose files take from outside: `${NAME`, and not compose's `$$` escape."""
+    names: set[str] = set()
+    for path in compose_files():
+        code = "\n".join(re.sub(r"(^|\s)#.*", "", ln) for ln in path.read_text().splitlines())
+        names |= set(re.findall(r"(?<!\$)\$\{([A-Z][A-Z0-9_]+)", code))
+    assert len(names) > 40, sorted(names)
+    return names
+
+
+def services_with_host_env() -> set[str]:
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        """Compose's own tags, `!reset` and `!override`, read as their value."""
+
+    Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+    found: set[str] = set()
+    for path in compose_files():
+        services = yaml.load(path.read_text(), Loader).get("services") or {}
+        found |= {name for name, service in services.items() if "ISTOTA_HOST_ENV" in str(service.get("env_file"))}
+    return found
+
+
+def bundled_env_specs() -> list[tuple[str, object]]:
+    from istota.skills import _loader
+
+    index = _loader.load_skill_index(Path("/nonexistent"), bundled_dir=_loader._BUNDLED_SKILLS_DIR)
+    specs = [(name, spec) for name, meta in index.items() for spec in meta.env_specs]
+    assert len(specs) > 40
+    return specs
+
+
+def skills_by_variable(specs) -> dict[str, set[str]]:
+    skills: dict[str, set[str]] = {}
+    for name, spec in specs:
+        skills.setdefault(spec.var, set()).add(name)
+    return skills
+
+
+def documented_skills(section: str) -> dict[str, set[str]]:
+    """Variable to skills, for the rows whose first two cells are both in backticks."""
+    found: dict[str, set[str]] = {}
+    for names, skills in re.findall(r"^\| (`[^|]*`) \| (`[^|]*`) \|", section, re.M):
+        for name in re.findall(r"`([^`]+)`", names):
+            found.setdefault(name, set()).update(re.findall(r"`([^`]+)`", skills))
+    return found
+
+
+def runtime_variables() -> tuple[set[str], set[str]]:
+    """What `build_task_runtime` names itself: `(the model's, the skill programs' alone)`."""
+    from istota import executor
+    from istota.assignments import caller
+    from istota.browser import owner
+    from istota.lib import egress_log
+    from istota.mail import job_posture
+    from istota.sandbox import host_paths, task_env
+
+    constants = {
+        name: value for module in (host_paths, egress_log, job_posture, caller, owner)
+        for name, value in vars(module).items() if name.endswith("_VAR")
+    }
+    tree = ast.parse(source_of(task_env.build_task_runtime))
+    named: dict[str, set[str]] = {"env": set(), "proxy_base_env": set()}
+
+    def add(target: ast.expr, key: ast.expr | None) -> None:
+        if not isinstance(target, ast.Name) or target.id not in named:
+            return
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            named[target.id].add(key.value)
+        elif isinstance(key, ast.Name) and key.id.endswith("_VAR"):
+            named[target.id].add(constants[key.id])
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript):
+                    add(target.value, target.slice)
+        elif (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "update" and node.args and isinstance(node.args[0], ast.Dict)
+        ):
+            for key in node.args[0].keys:
+                add(node.func.value, key)
+    assert len(named["env"]) > 10 and len(named["proxy_base_env"]) > 5, named
+    withheld = set(executor._EXECUTOR_PROXY_ONLY_VARS)
+    return named["env"] - withheld, named["proxy_base_env"] | withheld
+
+
+class TestTheEnvironmentVariablePage:
+    """Who sets each variable and where it is seen, against what sets it."""
+
+    HOST = "host.env and .env"
+    MODEL = "What the model's commands have"
+    PROGRAMS = "What only skill programs have"
+    CREDENTIALS = "Credentials of a task"
+
+    @classmethod
+    def host_env_table(cls, doc: str) -> list[str]:
+        return codes_in_first_column(section_of(doc, cls.HOST).split("\n### ")[0])
+
+    def test_every_key_of_host_env_has_a_row(self):
+        documented = self.host_env_table(ENVIRONMENT_PAGE.read_text())
+        assert not name_problems(documented, host_env_keys() | whisper_keys())
+
+    def test_a_deleted_and_a_stale_host_env_row_are_reported(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        read = host_env_keys() | whisper_keys()
+        gone = without_rows(doc, "| `ZRAM_ENABLED`")
+        assert name_problems(self.host_env_table(gone), read) == ["ZRAM_ENABLED: not in the table"]
+        stale = doc.replace("| `ZRAM_ENABLED` |", "| `NO_SUCH_KEY` |\n| `ZRAM_ENABLED` |")
+        assert name_problems(self.host_env_table(stale), read) == ["NO_SUCH_KEY: a row for a field nothing reads"]
+
+    @staticmethod
+    def undocumented_compose_variables(doc: str) -> list[str]:
+        stack = (ROOT / "docs" / "reference" / "stack.md").read_text()
+        rows = set(codes_in_first_column(doc)) | set(codes_in_first_column(stack))
+        return sorted(compose_variables() - rows)
+
+    def test_every_variable_the_compose_files_take_has_a_row(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        assert not self.undocumented_compose_variables(doc)
+        assert self.undocumented_compose_variables(without_rows(doc, "`NGINX_PUBLISH`")) == [
+            "NGINX_PUBLISH", "NGINX_PUBLISH_TLS",
+        ]
+
+    def test_the_page_names_the_containers_that_get_host_env(self):
+        assert services_with_host_env() == {"daemon", "nginx"}
+        intro = section_of(ENVIRONMENT_PAGE.read_text(), self.HOST).split("\n| ")[0]
+        assert "in the environment of the `daemon` and `nginx` containers" in intro
+        assert "The `web` container has none of it" in intro
+
+    def test_each_credential_of_a_task_names_the_skills_that_get_it(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        documented = documented_skills(subsection_of(doc, self.CREDENTIALS))
+        # The rows the daemon adds, which no manifest declares.
+        from istota.executor import SKILL_DAEMON_CREDENTIAL_VARS
+
+        added = {
+            var: {s for s, names in SKILL_DAEMON_CREDENTIAL_VARS.items() if var in names}
+            for names in SKILL_DAEMON_CREDENTIAL_VARS.values() for var in names
+        }
+        assert added
+        servarr = documented.pop("ISTOTA_SERVARR_<APP>_API_KEY")
+        assert all(skills == servarr for var, skills in added.items() if "_SERVARR_" in var)
+        expected = skills_by_variable((n, s) for n, s in bundled_env_specs() if s.sensitive)
+        expected |= {var: skills for var, skills in added.items() if "_SERVARR_" not in var}
+        assert documented == expected
+
+    def test_each_plain_variable_of_a_skill_is_where_it_is_seen(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        plain = skills_by_variable(
+            (n, s) for n, s in bundled_env_specs() if not s.sensitive and not s.proxy_only
+        )
+        assert documented_skills(subsection_of(doc, self.MODEL)) == plain
+        withheld = {s.var for _n, s in bundled_env_specs() if s.proxy_only}
+        assert withheld and withheld <= set(codes_in_first_column(subsection_of(doc, self.PROGRAMS)))
+
+    def test_what_the_daemon_sets_is_in_the_table_of_who_sees_it(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        model, programs = runtime_variables()
+        in_model = set(codes_in_first_column(subsection_of(doc, self.MODEL)))
+        in_programs = set(codes_in_first_column(subsection_of(doc, self.PROGRAMS)))
+        assert not model - in_model
+        assert not programs - in_programs
+        assert not (programs - model) & in_model
+        moved = without_rows(doc, "| `ISTOTA_TURN_AUTHOR`")
+        assert "ISTOTA_TURN_AUTHOR" in programs
+        assert "ISTOTA_TURN_AUTHOR" not in codes_in_first_column(subsection_of(moved, self.PROGRAMS))

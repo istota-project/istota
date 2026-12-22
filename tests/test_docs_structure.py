@@ -121,6 +121,11 @@ PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
 
 #: The ones a stage has sorted, whether they moved or kept their path.
 SORTED = frozenset({
+    "development/adding-skills",
+    "development/secret-scanning",
+    "development/setup",
+    "development/testing",
+    "reference/environment-variables",
     "features/memory",
     "features/skills",
     "plugins/installing",

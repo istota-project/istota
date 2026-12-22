@@ -17,7 +17,7 @@ A skill plugin is a [skill](skills.md) in a Python package of its own. You build
 
 Most wishes are about how the bot uses something it has already. For those, an overlay or an override is enough, and there is nothing to maintain. A plugin is for the case where code is needed and the public repository is the wrong place for it: a service inside your company, a tool for one household, something you want to release when you like.
 
-If other people could use the skill too, [a bundled one](../development/adding-skills.md) is better. It is also the only way when the skill needs a library that Istota does not have. A plugin brings no libraries along, since they would be shared with Istota itself, and one new version could break it.
+If other people could use the skill too, [a bundled one](../development/add-a-bundled-skill.md) is better. It is also the only way when the skill needs a library that Istota does not have. A plugin brings no libraries along, since they would be shared with Istota itself, and one new version could break it.
 
 ## What installing one means
 

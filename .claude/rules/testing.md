@@ -10,7 +10,7 @@ paths:
 
 # Verification: the long form
 
-The short form — the commands themselves and which half to run — is in `AGENTS.md`. This is the reasoning behind each rule, kept out of the always-loaded file. The developer-facing version is `docs/development/testing.md`.
+The short form — the commands themselves and which half to run — is in `AGENTS.md`. This is the reasoning behind each rule, kept out of the always-loaded file. The developer-facing versions are `docs/development/testing.md`, and `docs/development/test-tiers.md` for the markers and the deployment tiers.
 
 ## How much to run
 
