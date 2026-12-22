@@ -16,7 +16,7 @@ You need:
 - Room for the VM to use up to 4 GiB of memory and 4 CPU cores.
 - A way to pay for a model: a Claude Code token from `claude setup-token`, an Anthropic or OpenRouter API key, or an OpenAI-compatible server. For a server of your own, add `--terminal-setup` in step 1; the browser setup does not offer it. If it runs on the Mac itself, also [open its port](../operate/manage-the-mac-vm.md#reach-a-service-on-the-mac).
 
-Choose a folder for Istota's files. The default is `~/Istota`. It cannot be in iCloud Drive or a cloud storage folder, under `~/Documents`, `~/Desktop` or `~/Downloads`, or your home folder itself. `create` refuses those, and the [full list](../../reference/cli.md#what-create-refuses) is in the reference.
+Choose a folder for Istota's files. The default is `~/Istota`. It cannot be in iCloud Drive or a cloud storage folder, under `~/Documents`, `~/Desktop` or `~/Downloads`, or your home folder itself. `create` refuses those, and the [full list](../../reference/cli/istota-stack-on-the-mac.md#what-create-refuses) is in the reference.
 
 ## Install
 
@@ -26,7 +26,7 @@ Choose a folder for Istota's files. The default is `~/Istota`. It cannot be in i
    curl -fsSL https://raw.githubusercontent.com/istota-project/istota/main/install.sh | bash -s -- --local
    ```
 
-   For another folder or port, add `--workspace DIR` or `--port N`. For a folder that already holds files, add `--adopt`: the files stay, and the bot can read and change them. The other options are in the [`istota-stack` reference](../../reference/cli.md#create-options).
+   For another folder or port, add `--workspace DIR` or `--port N`. For a folder that already holds files, add `--adopt`: the files stay, and the bot can read and change them. The other options are in the [`istota-stack` reference](../../reference/cli/istota-stack-on-the-mac.md#create-options).
 
    The VM checks the release's signature before it runs anything from it, and installs nothing when the check fails.
 

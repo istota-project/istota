@@ -835,7 +835,7 @@ class TestAdminBotIconWrites:
     async def test_uploads_switched_off_refuses_here_too(self, admin, config, db_path):
         # `max_avatar_kb = 0` is about a *web* upload body, and the admin PUT is
         # one — so it takes the same 503 the user's own upload does. The CLI is
-        # the other door and deliberately keeps working; `docs/reference/cli.md`
+        # the other door and deliberately keeps working; `docs/reference/cli/istota.md`
         # and the configuration reference both say so.
         config.web.max_avatar_kb = 0
         resp = await _put_bot_icon(admin)

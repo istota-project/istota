@@ -143,7 +143,13 @@ SORTED = frozenset({
     "getting-started/mac-app",
     "getting-started/post-install",
     "getting-started/quickstart-server",
+    "reference/cli",
+    "reference/commands",
+    "reference/doctor-checks",
     "reference/encryption",
+    "reference/mobile-pairing-v1",
+    "reference/private-push-v1",
+    "reference/private-push-v2",
 })
 
 #: A page here may sit outside the layout and is not held to the title and

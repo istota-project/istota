@@ -132,7 +132,7 @@ sudo istota-stack reclaim                       # what the stack left behind, wi
 sudo istota-stack reclaim --apply root-caches   # remove the items you name
 ```
 
-Removing an item cannot be undone. Read [what each one is](../../reference/cli.md#what-reclaim-lists) first: the old state volume can hold the only copy of old data. Do not run `docker system prune -a`. It removes the previous release's images, which `rollback` needs.
+Removing an item cannot be undone. Read [what each one is](../../reference/cli/istota-stack.md#what-reclaim-lists) first: the old state volume can hold the only copy of old data. Do not run `docker system prune -a`. It removes the previous release's images, which `rollback` needs.
 
 ## Check that it worked
 
@@ -141,5 +141,5 @@ Removing an item cannot be undone. Read [what each one is](../../reference/cli.m
 ## Related
 
 - [The stack](../../reference/stack.md)
-- [`istota-stack` on the VM](../../reference/cli.md#istota-stack-on-the-vm)
+- [`istota-stack` on the VM](../../reference/cli/istota-stack.md)
 - [How to update Istota](update.md)

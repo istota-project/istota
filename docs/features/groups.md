@@ -73,7 +73,7 @@ Use the current `revision` from `show` for each later change; the example assume
 
 The immutable id uses lowercase letters, digits, `.`, `_` and `-`, 2 to 64 characters, starting with a letter or digit; `none` is reserved for room unlinking. Creation seeds `Groups/<id>/GROUP.md` and an empty `memories/` directory after committing membership. If storage setup fails, the group still exists. Restore the workspace and use Retry storage setup in Admin Groups or `istota group ensure-storage ID`; do not create another group. Membership administration remains available during a storage outage.
 
-The full command list is in the [CLI reference](../reference/cli.md#groups).
+The full command list is in the [CLI reference](../reference/cli/istota.md#groups).
 
 ## Where a group's material loads
 

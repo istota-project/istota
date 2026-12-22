@@ -86,7 +86,7 @@ A user already signed in on another device can sign in the app without typing an
 | `GET /istota/api/mobile/pairings/{id}` | The caller's own code only. Returns `{status}`: `pending`, `signing_in`, `connected`, `expired` or `cancelled`. |
 | `DELETE /istota/api/mobile/pairings/{id}` | Origin check. Cancels a live, unspent code; 204 either way. |
 
-The app spends the code at `POST /istota/auth/mobile/pair`, in the handoff table above. The server keeps only a digest of each code, and a password change, "log out everywhere", or disabling the identity kills a code not yet spent. The payload format, the reader's rules and the test vectors are in [mobile pairing, version 1](../reference/mobile-pairing-v1.md).
+The app spends the code at `POST /istota/auth/mobile/pair`, in the handoff table above. The server keeps only a digest of each code, and a password change, "log out everywhere", or disabling the identity kills a code not yet spent. The payload format, the reader's rules and the test vectors are in [mobile pairing, version 1](../reference/protocols/mobile-pairing-v1.md).
 
 ## Email login
 

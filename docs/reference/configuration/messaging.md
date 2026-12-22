@@ -247,7 +247,7 @@ Push notifications to the iOS app. They need the `push` extra installed.
 |---|---|---|
 | `enabled` | `false` | Turn on push |
 | `delivery` | `"direct"` | `direct`: to Apple, with the APNs key below. `relay`: through the push relay, with each device's own permission and no APNs settings. `relay` needs `content = "private"` and `signing_key_path`. Any other value fails the load |
-| `content` | `"legacy"` | `legacy`: previews in plain text, which Apple can read. `private`: previews encrypted for devices that enrolled a key, and a fixed text for all others ([private push v1](../private-push-v1.md)). Any other value fails the load |
+| `content` | `"legacy"` | `legacy`: previews in plain text, which Apple can read. `private`: previews encrypted for devices that enrolled a key, and a fixed text for all others ([private push v1](../protocols/private-push-v1.md)). Any other value fails the load |
 | `apns_key_path` | `""` | Path of the `.p8` key, readable only by the service's user. `ISTOTA_APNS_KEY_PATH` overrides it |
 | `apns_key_id` | `""` | The key's id |
 | `apns_team_id` | `""` | Your Apple team id |

@@ -86,7 +86,7 @@ def main() -> None:
     valid = {
         "description": "Istota mobile pairing v1 payloads the server emits. `hostname` is [site] hostname; "
                        "`server` is the canonical base built from it; `payload` is the exact QR string. "
-                       "See README.md and docs/reference/mobile-pairing-v1.md.",
+                       "See README.md and docs/reference/protocols/mobile-pairing-v1.md.",
         "version": 1,
         "valid": [{"name": n, "hostname": h, "server": s, "code": code(i), "payload": payload(s, code(i))}
                   for n, h, s, i in VALID],

@@ -84,7 +84,7 @@ The four lifetimes, `auth_throttle_max_email`, `auth_throttle_max_ip`, `auth_mai
 | Method | Signs in with |
 |---|---|
 | `"nextcloud"` | OAuth2 against Nextcloud |
-| `"email"` | An email identity, with a password or an emailed code. Identities are managed with [`istota auth`](../cli.md#web-login-identities). Codes work without passwords once SMTP is set up |
+| `"email"` | An email identity, with a password or an emailed code. Identities are managed with [`istota auth`](../cli/istota.md#web-login-identities). Codes work without passwords once SMTP is set up |
 | `"local_code"` | The Mac app's one-use codes from `istota web login-code`. Needs `[site] hostname = "localhost:<port>"`, or the config does not load. The web app then answers only at `localhost` and `127.0.0.1` on that port. The stack refuses it under any ingress but `local` |
 | `"none"` | Nothing. It must be the only method, and only `istota serve` on the loopback address accepts it; the stack and a direct uvicorn refuse it. It answers only at `localhost`, `127.0.0.1` and `[::1]` on the port `serve` bound, and accepts a POST only from that origin or the Vite dev server on port 5173. A public proxy in front of it gives everyone access |
 

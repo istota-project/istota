@@ -83,5 +83,5 @@ This installs the current tip of `main` with no signature check. Run it again wh
 
 ## Related
 
-- [`istota-stack` on the VM](../../reference/cli.md#istota-stack-on-the-vm)
+- [`istota-stack` on the VM](../../reference/cli/istota-stack.md)
 - [How to verify and rotate the release key](verify-and-rotate-the-release-key.md)

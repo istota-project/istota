@@ -214,4 +214,4 @@ A plan is checked completely before anything is written. After that, each part i
 
 - [How to keep the settings in a file](../how-to/operate/apply-and-snapshot-settings.md)
 - [How to manage a VM with Ansible](../how-to/operate/manage-a-vm-with-ansible.md)
-- [`istota`](cli.md)
+- [`istota`](cli/istota.md)
