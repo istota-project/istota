@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Reading a room on the web marks it read in Talk again.** Since 0.58.0 the Talk side stayed unread, with a "read push to Talk failed" warning in the log each time.
+- The Ansible role can set a private certificate authority, with `istota_ssl_cert_file` and `istota_ssl_cert_dir`. If you set `SSL_CERT_FILE` in `host.env` by hand on a machine the role manages, set the variable before the next run, which otherwise empties it.
 - **A yes given late is no longer thrown away.** A task waiting for your approval kept its age from when it was made, so one you approved after two hours could be failed as "pending too long" before it ran, or dropped if the server restarted while it ran. Its wait now starts at your yes, and a retry or a restart starts it again too. A task that nothing picks up for two hours still fails.
 - **`!status` lists what you wrote in web chat, SMS and WhatsApp under "Your tasks".** It filed those turns under Background, with the jobs, and so did the list that `!stop` shows in a room with nothing running.
 - **Shift-A in Feeds and Disconnect for Garmin ask first.** One key marked every post in view as read, and one press dropped the Garmin connection, which needs your password and second factor to bring back. A saved place that could not be deleted or moved on the map now says so.
