@@ -31,7 +31,7 @@ In the feed settings, behind the cog. Empty is the default.
 | Keep read entries for (days) | `entry_retention_days` | `90` | Read posts are not deleted for their age |
 | Maximum stored entries per feed | `max_entries_per_feed` | `5000` | No limit |
 
-A feed can have an interval of its own. Saving writes the whole list: a feed that is not on the page is removed.
+A feed can have an interval of its own. Saving writes the whole list: a feed that is not on the page is removed, with its posts. A changed address makes a new feed and removes the old one.
 
 ## What is deleted
 

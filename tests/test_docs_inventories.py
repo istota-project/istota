@@ -1699,6 +1699,11 @@ class TestTheHealthPage:
             assert self.facts(doc.replace(old, new)) != wanted
 
 
+def states(text: str, value: str) -> bool:
+    """Whether the text has the value, and not as the end of a longer number."""
+    return re.search(rf"(?<![\d.]){re.escape(value)}", text) is not None
+
+
 class TestTheFeedsPage:
     PAGE = ROOT / "docs" / "reference" / "modules" / "feeds.md"
 
@@ -1739,8 +1744,8 @@ class TestTheFeedsPage:
         return [
             *(f"{n}: {v}" for n, v in wanted["defaults"].items() if defaults.get(n) != str(v)),
             *(f"{n}: a row for a field nothing reads" for n in defaults if n not in wanted["defaults"]),
-            *(f"{n}: {v}" for n, v in wanted["limits"].items() if v not in limits.get(n, "")),
-            *(s for s in wanted["sentences"] if s not in doc),
+            *(f"{n}: {v}" for n, v in wanted["limits"].items() if not states(limits.get(n, ""), v)),
+            *(s for s in wanted["sentences"] if not states(doc, s)),
         ]
 
     def test_the_defaults_and_limits_are_the_codes(self):
@@ -1754,6 +1759,7 @@ class TestTheFeedsPage:
             ("| `90` |", "| `30` |", "entry_retention_days: 90"),
             ("| 16 MiB,", "| 8 MiB,", "One feed: 16 MiB, 90 seconds, five redirects"),
             ("at 03:17:", "at 04:17:", "Once a day, at 03:17:"),
+            ("| 16 MiB,", "| 116 MiB,", "One feed: 16 MiB, 90 seconds, five redirects"),
         ]:
             assert doc.count(old) == 1, old
             assert self.problems(doc.replace(old, new), wanted) == [problem]
@@ -1779,12 +1785,14 @@ class TestTheLocationPage:
 
     @classmethod
     def problems(cls, doc: str) -> list[str]:
-        return [sentence for sentence in cls.sentences() if sentence not in doc]
+        return [sentence for sentence in cls.sentences() if not states(doc, sentence)]
 
     def test_the_limits_are_the_codes(self):
         doc = self.PAGE.read_text()
         assert self.problems(doc) == []
         assert self.problems("") == self.sentences()
+        kept = self.sentences()[-1]
+        assert self.problems(doc.replace(kept, f"1{kept}")) == [kept]
         for sentence in self.sentences():
             assert self.problems(doc.replace(sentence, "")) == [sentence]
 

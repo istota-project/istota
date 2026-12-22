@@ -42,7 +42,7 @@ The room can only have members with an account on this install. If somebody else
 
 ## End it
 
-In the room, write "Stop sharing my location". From anywhere, write "Stop sharing everywhere", which also withdraws shares that wait for your approval. Both work at once, also when tracking is off.
+In the room, write "Stop sharing my location". To end all of them, write "Stop sharing everywhere" in any chat on the web, in Talk or in WhatsApp. That also withdraws time shares that wait for your approval. **It does not withdraw a single share that waits: decline that one yourself.** Both work at once, also when tracking is off. By SMS or email you cannot stop a share.
 
 It also ends by itself: at the time you set, when somebody joins or leaves the room, when the room is archived, and when the bot is switched off in it. Then you have to approve a new one.
 
@@ -50,7 +50,7 @@ It also ends by itself: at the time you set, when somebody joins or leaves the r
 
 ## Check that it worked
 
-Ask "What am I sharing?". The bot lists each room, how exact, and until when. After you stopped, the list is empty.
+Ask "What am I sharing?" **in your private chat**. The bot lists each room, how exact, and until when. After you stopped everything, the list is empty. In a shared room, the answer covers that room only.
 
 ## Related
 

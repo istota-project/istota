@@ -63,7 +63,7 @@ The portfolio stands apart. It shows what your broker's file said on a day. It d
 
 ## What the bot may do
 
-The bot can do nearly everything in this module without asking you. That fits a ledger, in which most things can be corrected, and it does not fit everything. A void of an invoice cannot be undone, nor can a rule applied to a thousand old transactions, nor a deleted snapshot. The bot is told to show you such things first, and an instruction is not a lock. If it matters, do it on the page, where you see the preview yourself. Istota moves no money and files nothing, and that limit does not depend on what the bot is told.
+The bot can do nearly everything in this module without asking you. That fits a ledger, in which most things can be corrected, and it does not fit everything. A void of an invoice cannot be undone, nor can a rule applied to a thousand old transactions, nor a deleted snapshot. The bot is told to show you a rule's effect and a snapshot first, and an instruction is not a lock. For a void it is not even told. If it matters, do it on the page, where you see the preview yourself. The money module makes no payments and files nothing, whatever the bot is told. Paying in a shop is [another matter](../how-to/connect/let-istota-buy-things.md).
 
 ## Related
 

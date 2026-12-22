@@ -18,7 +18,7 @@ Open Money settings > Invoicing. On a phone, "Settings sections" opens the list 
 
 Both ledger accounts must exist before a payment can be booked. Ask the bot to open them if they do not.
 
-**A key cannot be changed later.** The other fields can, and a change holds only for new invoices.
+**A key cannot be changed later.** The other fields can, and a change holds only for new invoices. The entity's bank account is an exception: a payment is booked to the one set on the day you record it.
 
 ## Log the work
 
@@ -54,7 +54,7 @@ When the money is there, [match it](match-payments-to-invoices.md) if your bank 
 
 > Invoice INV-000001 was paid on 1 December. Book it.
 
-That books the income. Mark paid in the menu does not: it only changes the status.
+That books the income, if "Post income to ledger on payment" is on for the client. **If you have more than one ledger, name it**, or the first one is used, and the tax estimate may miss the income. Mark paid in the menu books nothing: it only changes the status.
 
 ## Cancel or correct an invoice
 
@@ -62,7 +62,7 @@ An issued invoice is not edited. You void it, correct the work, and issue a new 
 
 1. If the bot booked a payment for it, take that entry out of the ledger first. **Voiding leaves it there, and the income would be counted twice.** Ask the bot to find the entry "Payment for INV-000001".
 2. In the menu of the invoice, choose "Void invoice…". Read "Work this releases". Give a reason. For a paid one, tick "This invoice was paid. Void anyway".
-3. Correct the work entry, and issue a new invoice as above. It gets the next number.
+3. Correct the work entry, and issue a new invoice as above. If the client has a monthly schedule, do it the same day, since [the next morning's run](schedule-invoices.md#if-none-was-made) may bill the released work. It gets the next number.
 4. Tell your client. They still have the first one, and nobody informs them.
 
 **A void cannot be undone.** The invoice stays in the list as Voided, with its number, and its PDF gets `-VOID` at the end of the name.
@@ -79,7 +79,7 @@ The bot can log work, issue, void and book payments. **There is no approval step
 istota money work -u alice add --date 2026-11-10 --client acme --service design --qty 3
 istota money invoice -u alice generate --period 2026-11 --client acme --dry-run
 istota money invoice -u alice generate --period 2026-11 --client acme
-istota money invoice -u alice paid INV-000001 --date 2026-12-01
+istota money invoice -u alice paid INV-000001 --date 2026-12-01 --ledger business
 ```
 
 Write the options out in full. `--dry-run` prints the preview. If `paid` answers "Ledger validation failed; payment not recorded", an account is missing in the ledger. Open it and run the command again.

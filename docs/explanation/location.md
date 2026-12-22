@@ -24,7 +24,7 @@ A radius that is too small has the same effect. Nobody's position is exact to th
 
 ## What a watch adds
 
-A watch records a run while the phone stays home. The two then contradict each other, and both are right in their way. Istota keeps the phone as the record of where you are, and draws the watch's track into the gaps. So a run shows on the map and does not count as a visit, and nobody who asks where you are gets a point from a watch, which was sent in only later.
+A watch records a run while the phone stays home. The two then contradict each other, and both are right in their way. Istota keeps the phone as the record of where you are, and draws the watch's track into the gaps. So a run shows on the map and does not count as a visit, and nobody you share with gets a point from a watch, which was sent in only later. If you ask your own bot where you are, it can answer with one.
 
 ## Being asked where you are
 

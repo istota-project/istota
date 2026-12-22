@@ -64,7 +64,7 @@ The row of the feed shows when it was last read. If it shows "err:", point at it
 |---|---|
 | "The feed's address is not an http or https URL on a public host." | The address does not start with `http://` or `https://`, or it is on a private network. See [above](#follow-a-feed-on-your-own-network) |
 | "Could not connect to the feed's host.", "The feed took too long to answer." | A typing error in the host's name, or a server that is down. Istota tries again, less often each time |
-| An HTTP status such as 404 | The address is wrong or the feed is gone |
+| An HTTP status such as 404 | The address is wrong or the feed is gone. **If you change the address of a feed, it counts as a new one:** when you save, the old posts are deleted, the starred ones too |
 
 "Refresh all now" has all feeds read within some minutes. No error and no posts has two usual reasons. The address may lead to a normal page and not to a feed. Or the site asked Istota to wait, which it does for up to six hours.
 

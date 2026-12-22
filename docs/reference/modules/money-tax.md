@@ -90,7 +90,7 @@ A state's due dates, its smallest amount for which payments are due, and its con
 
 ## How the year is projected
 
-Your income of the finished months is multiplied up to twelve. After five months the figure is times 12/5. The month that is still running is shown on its own line and is not in the estimate.
+Your income of the finished months is multiplied up to twelve. After five months the figure is times 12/5. The month that is still running is shown on its own line and is not in the estimate. January is an exception: it counts as a whole month from its first day, so a January estimate is rough.
 
 | Payment | Due, federal | Counts at most the income of |
 |---|---|---|

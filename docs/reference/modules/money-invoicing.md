@@ -78,7 +78,7 @@ Two entities cannot have the same pattern, and one that could give out a number 
 
 ## Monthly schedule
 
-With Schedule set to monthly, the daily run at 8:00 issues the client's invoice on the schedule day, or on the last day of a shorter month. **It asks nobody first.** It does nothing in a month in which that client already got an invoice, also one that you made by hand.
+With Schedule set to monthly, the daily run at 8:00 issues the client's invoice on the schedule day, or on the last day of a shorter month. **It asks nobody first.** It does nothing in a month in which that client already got an invoice, also one that you made by hand, unless you voided that one. If there was nothing to bill on the day, each later daily run of the month looks again, and the first that finds work issues the invoice.
 
 | Notice in the bell | When |
 |---|---|
@@ -94,11 +94,13 @@ The due date is the issue date plus the terms in days. Terms that are a text, an
 | How | Marks it paid | Books it in the ledger |
 |---|---|---|
 | Mark paid, on the page | Yes, with today's date | **No** |
-| `invoice paid`, as a command or by asking the bot | Yes, with the date you give | Yes, unless `--no-post`: the bank account gets the total, the income accounts their parts |
+| `invoice paid`, as a command or by asking the bot | Yes, with the date you give | Yes: the bank account gets the total, the income accounts their parts. Not with `--no-post`, and not when "Post income to ledger on payment" is off for the client |
 | Match payment… or Mark as payment for… | Yes, with the date of the payment | No. The import booked it already |
 | Automatic detection | The same | The same |
 
 Income is booked when an invoice is paid and not when it is issued. An invoice that is only marked paid on the page is therefore missing from the reports and the tax estimate, unless the payment is in the ledger from an import.
+
+It books in your first ledger, unless `--ledger` names another. The bank account is the entity's present one, also for an older invoice.
 
 `invoice paid` is refused when the ledger has no `open` line for the bank account or an income account. It then changes nothing. Without an income account on the service, that is `Income:` and the service's name.
 

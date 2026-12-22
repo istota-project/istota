@@ -142,7 +142,7 @@ Not by email or SMS. A guest, a scheduled job and a task that another task start
 | Never shared | History, names of places, visits, wifi, battery, imported tracks |
 | "Declared observation" | The position was reported by the wifi zone and not measured |
 
-A time share ends at its time, on "Stop sharing my location" or "Stop sharing everywhere", when the readers of the room change, when its connection to Talk or WhatsApp changes, when it is archived, and when the bot is switched off there. Each needs a new approval. A new one for the same room replaces the old. With your Location module off, nobody gets an answer, and the share goes on when it is on again before its end. Stopping works in any case. An answer that was already on its way may still arrive.
+A time share ends at its time, on "Stop sharing my location" or "Stop sharing everywhere", when the readers of the room change, when its connection to Talk or WhatsApp changes, when it is archived, and when the bot is switched off there. Each needs a new approval. A new one for the same room replaces the old. With your Location module off, nobody gets an answer, and the share goes on when it is on again before its end. Stopping works then too, from the web, Talk or WhatsApp, and not by SMS or email. It ends time shares. A single share that waits for approval has to be declined. An answer that was already on its way may still arrive.
 
 ### The map
 
@@ -164,7 +164,7 @@ The [guide](../../how-to/records/import-garmin-tracks.md) has the steps.
 | When | Nightly at 03:40, the last 7 days. The button takes 30 days, the bot up to 365 |
 | Left out | A point that has one from the phone within 300 seconds and 150 metres. A declared point does not count as one |
 | Repeated import | Replaces the points of the activity. Nothing is doubled |
-| Used for | The map and the day. Not for visits, sharing, the time zone or Nearby |
+| Used for | The map and the day, and your own question where you are, if it is the newest point. Not for visits, sharing, the time zone or Nearby |
 | A failed night | One notice when its retries are used up. A limit at Garmin just waits for the next night |
 
 ## The time zone

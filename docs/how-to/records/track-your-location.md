@@ -66,7 +66,7 @@ Open Location > Today. The map shows where you are, and Location settings shows 
 - To pause, tap Stop on the card "This device", and Start to go on.
 - To take a device's access away, choose Remove beside it under Devices in Location settings. Its next attempt is refused. This is right for a lost phone too, together with [the other steps](../connect/connect-the-iphone-app.md#if-you-lose-the-phone).
 - **Signing out or changing your password does not stop a tracker.** Remove it from the list.
-- Turning the Location module off hides the pages and keeps the data. **It also stops the cleanup of old points**, so they stay for as long as the module is off.
+- **Turning the Location module off does not stop the tracker.** Tap Stop or remove the device first, or points can go on arriving where you cannot see them. The switch hides the pages and keeps the data. **It also stops the cleanup of old points**, so they stay for as long as the module is off.
 
 ## Ask the bot
 

@@ -970,7 +970,7 @@
       "setup": "/how-to/records/track-your-location#before-you-start",
       "tracking-on-the-device": "/reference/modules/location#on-the-iphone",
       "places": "/reference/modules/location#places-and-visits",
-      "database": "/development/internals/location#storage",
+      "database": "/reference/modules/location#how-long-it-is-kept",
       "garmin-track-import": "/how-to/records/import-garmin-tracks",
       "network-access": "/reference/modules/location#the-address-for-points",
       "web-interface": "/reference/modules/location#pages",
