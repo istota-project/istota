@@ -673,6 +673,24 @@ class TestBackupsOfAMovedCredential:
         assert apply.scrub_moved_credentials(copy, {"ISTOTA_BRAIN_NATIVE_EXTRA_HEADERS": '{"X-Org": "abc"}'})
         assert "abc" not in copy.read_text()
 
+    @pytest.mark.parametrize("first", [
+        "# Istota configuration, written once by `istota setup` and yours to edit.",
+        apply.CONFIG_HEADER.splitlines()[0],
+        apply.WEB_CONFIG_HEADER.splitlines()[0],
+    ])
+    def test_a_scrubbed_copy_still_says_who_wrote_it(self, tmp_path, first):
+        copy = tmp_path / self.BACKUP_NAME
+        copy.write_text(f'{first}\n# old: {self.VALUE}\n\n[nextcloud]\napp_password = "{self.VALUE}"\n')
+        assert apply.scrub_moved_credentials(copy, {"ISTOTA_NEXTCLOUD_APP_PASSWORD": "x"})
+        assert copy.read_text().startswith(f"{first}\n\n")
+        assert self.VALUE not in copy.read_text()
+
+    def test_a_scrubbed_copy_without_a_header_gets_none(self, tmp_path):
+        copy = tmp_path / self.BACKUP_NAME
+        copy.write_text(f'[nextcloud]\napp_password = "{self.VALUE}"\n')
+        assert apply.scrub_moved_credentials(copy, {"ISTOTA_NEXTCLOUD_APP_PASSWORD": "x"})
+        assert "#" not in copy.read_text()
+
     def test_the_pre_localize_copy_is_scrubbed_and_kept(self, monkeypatch, capsys, tmp_path, config_path):
         pre_localize = config_path.with_name("config.toml.pre-localize")
         pre_localize.write_text(f'[nextcloud]\napp_password = "{self.VALUE}"\n')

@@ -253,14 +253,16 @@ istota auth set-password USER [--password-stdin]   # asks for it, or reads it fr
 istota auth invite USER [--send | --print-link]    # a link to set the first password
 istota auth reset USER [--send | --print-link]     # a link to set a new one
 istota auth sign-in-code USER                # a code for the sign-in the user has open
-istota auth disable USER                     # refuse sign-in and end the sessions
+istota auth disable USER [--force]           # refuse sign-in and end the sessions
 istota auth enable USER
 istota auth logout-all USER                  # end the sessions
-istota auth remove USER                      # take the sign-in away; the user and their data stay
+istota auth remove USER [--force]            # take the sign-in away; the user and their data stay
 istota web login-code [--user USER]          # a one-use code for the Mac app
 ```
 
 Sign-in with an email address, for an install whose `[web] auth` has it. `invite` and `reset` send the link by mail unless `--print-link` prints it. **Whoever has the link can set the password**, so give a printed one to the user directly.
+
+`disable` and `remove` refuse the last admin with an enabled email sign-in, as the Users page does. The message names the admin, and the exit code is 1. `--force` does it anyway. `istota auth enable USER` undoes a `disable`.
 
 `sign-in-code` is for a user whose mail does not arrive. The code works only in the browser that asked for it. Anyone can ask in a user's name, so compare the time it prints with the user before you read the code out.
 

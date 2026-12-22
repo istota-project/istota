@@ -174,8 +174,15 @@ def thread_binding(conn, token: str | None):
 
 def find_thread_room(conn, config: "Config", email) -> ThreadRoom | None:
     """The room this message's thread already is, or None. Reads only."""
+    named = {
+        mid for value in (getattr(email, "references", None),
+                          getattr(email, "in_reply_to", None))
+        for mid in parse_message_ids(value)
+    }
     for mid in thread_message_ids(email):
-        token = db.resolve_room_token(conn, SURFACE, mid) or _token_by_stored_mail(conn, mid)
+        token = db.resolve_room_token(conn, SURFACE, mid) or _token_by_stored_mail(
+            conn, mid, by_reply=mid in named,
+        )
         token = db._canonical_room_token(conn, token, cross_surface=False) if token else None
         binding = thread_binding(conn, token)
         if binding is None:
@@ -183,6 +190,37 @@ def find_thread_room(conn, config: "Config", email) -> ThreadRoom | None:
         return ThreadRoom(token=token, ref=binding.surface_ref,
                           host=find_host(conn, token))
     return None
+
+
+def in_switched_off_thread(conn, config: "Config", email) -> bool:
+    """Whether this message is on a thread the bot is switched off in (#1377).
+
+    `!<bot> off` ends reads of the thread on request too, as it does for a Talk
+    conversation (#1366). Raises what the reads raise; a caller that cannot ask
+    returns no mail, since it cannot see the switch.
+    """
+    from istota.rooms.veto import is_vetoed
+
+    room = find_thread_room(conn, config, email)
+    return room is not None and is_vetoed(conn, room.token)
+
+
+def switched_off_threads(conn, user_id: str) -> list[str]:
+    """The tokens of ``user_id``'s own thread rooms that are switched off.
+
+    For a listing to say what it left out. Read from the registry and never
+    from the dropped mail: saying that a hit was dropped would say the words
+    were written there.
+    """
+    from istota.rooms.veto import is_vetoed
+
+    rows = conn.execute(
+        "SELECT b.room_token FROM room_bindings b "
+        "JOIN room_members m ON m.room_token = b.room_token "
+        "WHERE b.surface = ? AND m.user_id = ? ORDER BY b.room_token",
+        (SURFACE, user_id),
+    ).fetchall()
+    return [row["room_token"] for row in rows if is_vetoed(conn, row["room_token"])]
 
 
 def routed_thread_room(
@@ -201,12 +239,42 @@ def routed_thread_room(
     return room, speaking_user(conn, config, room.token, sender) or room.host
 
 
-def _token_by_stored_mail(conn, message_id: str) -> str | None:
-    """The thread room a message id was stored under, by us or by the bot."""
+def dropped_mail_link(
+    conn, room_token: str, sender: str | None, message_id: str | None,
+) -> str | None:
+    """The Message-ID to file for a mail dropped in a switched-off room.
+
+    A reply that names only this mail is on the thread too. The mail passed no
+    gate and its sender chose the id, so the id is kept only from one of the
+    thread's people, and never one another mail already holds: it would put
+    that mail and its replies in the switched-off room (#1377).
+    """
+    if not message_id or not is_present(conn, room_token, sender):
+        return None
+    for table in ("processed_emails", "sent_emails"):
+        if conn.execute(
+            f"SELECT 1 FROM {table} WHERE message_id = ? LIMIT 1", (message_id,),
+        ).fetchone():
+            return None
+    return message_id
+
+
+def _token_by_stored_mail(conn, message_id: str, *, by_reply: bool) -> str | None:
+    """The thread room a message id was stored under, by us or by the bot.
+
+    ``by_reply`` is that the message names the id in References or In-Reply-To.
+    A row for a mail dropped in a switched-off room answers for that only: the
+    mail itself is placed by the ids it names, and one that merely carries the
+    same Message-ID is somebody else's.
+    """
+    skip = "" if by_reply else (
+        " AND COALESCE(routing_method, '') NOT IN ('room_off', 'room_veto')"
+    )
     for table, column in (("processed_emails", "thread_id"),
                           ("sent_emails", "conversation_token")):
+        only = skip if table == "processed_emails" else ""
         for row in conn.execute(
-            f"SELECT {column} FROM {table} WHERE message_id = ? ORDER BY id DESC",
+            f"SELECT {column} FROM {table} WHERE message_id = ?{only} ORDER BY id DESC",
             (message_id,),
         ):
             if not row[0]:
@@ -758,15 +826,12 @@ def held_mail_room_vetoed(conn, config: "Config", task) -> bool:
     the task's answer would still be a reply-all into the switched-off thread.
     Reads only.
     """
-    from istota.rooms.veto import is_vetoed
-
     if config is None or getattr(task, "source_type", None) != SURFACE:
         return False
     held = _held_mail(conn, task)
     if held is None or is_private_mail(config, held[1], task.user_id):
         return False
-    existing = find_thread_room(conn, config, held[1])
-    return existing is not None and is_vetoed(conn, existing.token)
+    return in_switched_off_thread(conn, config, held[1])
 
 
 def _admit_approved_mail(conn, config: "Config", task) -> str | None:
@@ -1023,6 +1088,7 @@ __all__ = [
     "find_thread_room",
     "fold",
     "host_asked",
+    "in_switched_off_thread",
     "intake_facts",
     "is_present",
     "is_private_mail",
@@ -1034,6 +1100,7 @@ __all__ = [
     "reply_all",
     "resolve_thread",
     "speaking_user",
+    "switched_off_threads",
     "thread_message_ids",
     "thread_addressed",
     "thread_binding",

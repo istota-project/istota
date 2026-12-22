@@ -402,6 +402,8 @@ class TestTheImport:
     def test_it_lands_config_secrets_databases_and_the_record(self, source, target, capsys):
         assert bmi.main(target.args(source)) == bmi.EXIT_OK
 
+        # Not the plan's: nothing regenerates an imported config (#1371).
+        assert target.config.read_text().startswith(apply_module.IMPORTED_CONFIG_HEADER)
         written = tomllib.loads(target.config.read_text())
         assert written["db_path"] == "/data/db/istota.db"
         assert written["workspace_path"] == "/mnt/shared"
