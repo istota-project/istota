@@ -50,6 +50,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 | Check | What it answers |
 |---|---|
 | `backups.off_volume` | The database snapshots are not on the same disk as the databases they protect |
+| `backups.stack_files` | Where the workspace is a mount, its `Backups/config/` has the copies of `.env` and `host.env` that a restore needs |
 | `nextcloud.connection` | The bot signs in to Nextcloud as the configured account, and Talk is installed when it is used. An outage warns; a wrong password or account fails |
 | `nextcloud.rclone_rc` | In full Nextcloud integration, the mount's control socket answers with its password and refuses a caller without one |
 

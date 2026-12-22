@@ -1,0 +1,59 @@
+---
+sidebar_label: Search
+---
+
+# Search
+
+The search dialog of the web app: what it covers and how it matches. The bot's own search with `!search` is a [chat command](commands.md) and works in another way.
+
+It opens with the magnifier in the bar, with Cmd+K or Ctrl+K, or with `/` outside a text field.
+
+## Sources
+
+| Source | Content | A result opens |
+|---|---|---|
+| Chats | Messages in rooms you are in, also other people's | The room at the message |
+| Rooms | Their names | The room |
+| Memory | `USER.md`, memory files, rooms' notes and playbooks | The file, or the room |
+| Facts | What the bot holds to be true now | Nothing. The fact is in the result |
+| Briefings | Subjects and texts of past ones | The briefing |
+| Feeds | Titles, authors and texts | The entry |
+| Health | Your documents, lab reports and values, visits, diagnoses, immunizations and medications. Not the general explanations | The record |
+| Location | Names, categories and notes of saved places | The place on the map |
+| Transactions | Payees and notes of income and expenses in your default ledger. Transfers only when the ledger [shows them](../features/money.md#transfers-on-the-transactions-page) | The transactions of that account and year |
+
+The sources from Briefings down are there when you use that module. Transactions are searched only when you ask for them.
+
+Not searched: files of the workspace and their names, archived and hidden rooms, email threads that are not in your list of rooms, and [incognito rooms](web-chat.md#incognito-rooms).
+
+## Matching
+
+| Source | How a word matches |
+|---|---|
+| Chats, Feeds | From the beginning of a word. Phrases in quotes |
+| Memory | From the beginning of a word. Words in quotes are searched one by one |
+| Transactions | As the filter on the Transactions page: regular expressions and `#tag` |
+| Others | Anywhere in the text |
+
+- All words have to match. If nothing does, all sources but Transactions show partial matches and say so.
+- Chats, Feeds and Memory ignore common accents: `cafe` finds `café`. Location does too, also for letters such as `ł` and `ß`. The others do not, and tell `É` from `é`.
+- Text in Chinese, Japanese or Korean without spaces counts as one word in Chats, Feeds and Memory.
+- In Location, a place whose name matches comes before one that matches by category or note, and the exact name first.
+- A transaction with several lines can appear more than once.
+- Meaning is not compared, only text.
+
+## Limits
+
+| | |
+|---|---|
+| Query | 2 to 200 characters, 8 words |
+| Results | 5 from each source, 20 at a time from a chosen one |
+| Time | 1.5 or 2 seconds for each source, 8 for Transactions. One that fails shows "Couldn't search", and the others still answer |
+| Jump to a message | At most 2,000 messages back |
+| Recent searches | 8, in this browser. Only those whose result you opened |
+
+There are no settings. Results are what you may read at that moment: whoever leaves a room no longer finds its messages.
+
+## Used by
+
+- [How to search](../how-to/chat/search.md)

@@ -81,6 +81,8 @@ BAD_HOOK_VALUES: dict[str, object] = {
     "developer.review.snapshot_max_file_bytes": 0,
     "security.sandbox_cache_dir": [1],
     "security.sandbox_cache_max_gb": -1.0,
+    "security.credential_history_days": 0,
+    "security.credential_audit_days": 0,
     "security.credential_broker.scan_max_bytes": 0,
     "security.credential_broker.leaf_validity_hours": 0,
     "security.sandbox_ro_paths": "/srv/app",

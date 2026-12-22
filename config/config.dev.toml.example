@@ -1,13 +1,13 @@
 # Native-brain local dev config (Tier 0–3 of the agent-loop spec).
 #
 # Copy to config/config.dev.toml (gitignored) and point CLI invocations at it:
-#   uv run istota task "..." -u dev -x -c config/config.dev.toml
+#   uv run istota -c config/config.dev.toml task "..." -u dev -x
 #   uv run python scripts/native_repl.py -c config/config.dev.toml --provider live "..."
 #
 # The API key NEVER goes in this file. Provide it as the provider's variable
 # (ISTOTA_PROVIDER_ANTHROPIC_API_KEY), e.g. through direnv/.env, or as a key
-# of the dev user's own:
-#   istota secret ensure -u dev -s provider_keys -k anthropic -v sk-...
+# of the dev user's own, typed or piped in on stdin:
+#   uv run istota -c config/config.dev.toml secret ensure --user dev --service provider_keys --key anthropic --value-stdin
 
 [brain]
 kind = "native"

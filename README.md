@@ -90,7 +90,7 @@ The responsive SvelteKit web app is a primary interface. Use chat to delegate wo
 | Search and notifications | Search across configured sources and an inbox for failures, pending work, and other items that need attention. |
 | Settings and administration | Preferences, delivery, connections, credentials, and wallet; for admins, service health, usage, logs, and configuration editing. |
 
-The record views and ordinary module operations work without a model call. The agent can query several modules in one task: prepare a meeting brief from calendar events and correspondence, compare a trip's visits with its expenses, or turn unread feeds into a morning briefing. See the [web interface](docs/features/web-interface.md) documentation.
+The record views and ordinary module operations work without a model call. The agent can query several modules in one task: prepare a meeting brief from calendar events and correspondence, compare a trip's visits with its expenses, or turn unread feeds into a morning briefing. See the [web interface](docs/reference/web-interface.md) documentation.
 
 You can also reach the agent through [email](docs/features/email.md), [WhatsApp](docs/features/whatsapp.md), [SMS](docs/features/sms.md), [Nextcloud Talk](docs/features/talk.md), or the [CLI](docs/reference/cli/istota.md). These use the same task system; each external service needs its own connection setup.
 
@@ -138,7 +138,7 @@ Each user has separate files, credentials, personal memory, module data, and tas
 
 Shared rooms and groups make collaboration explicit. In shared chat rooms, personal memory is withheld from the prompt. A member's turn runs with that member's full reach; a guest's turn runs as the host and reaches nothing of the host's. Sharing a room is therefore a deliberate audience choice. Email thread rooms differ: a correspondent's admitted mail runs as the host with the host's `USER.md` and a short list of tools, and no memory recall.
 
-See [shared rooms](docs/features/shared-rooms.md) and [groups](docs/features/groups.md).
+See [shared rooms](docs/reference/shared-rooms.md) and [groups](docs/reference/groups.md).
 
 ## Development
 

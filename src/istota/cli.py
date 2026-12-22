@@ -603,23 +603,29 @@ def cmd_serve(args):
 def cmd_run(args):
     """Run the scheduler once (process pending tasks)."""
     from .llm.providers import resolve_process_auth
-    from .scheduler import check_briefings, process_one_task
+    from .scheduler import check_briefings, dry_run_tasks, process_one_task
     config = load_config(Path(args.config) if args.config else None)
     resolve_process_auth(config)
 
+    if args.dry_run:
+        if args.briefings:
+            print("Due briefings are not queued by a dry run")
+        rendered = dry_run_tasks(config, limit=1 if args.once else None)
+        print(f"Rendered {rendered} task(s)" if rendered else "No pending tasks")
+        return
+
     if args.briefings:
         # Check and queue briefings
-        with db.get_db(config.db_path) as conn:
-            briefing_tasks = check_briefings(conn, config)
-            if briefing_tasks:
-                print(f"Queued {len(briefing_tasks)} briefing(s)")
-            else:
-                print("No briefings due")
+        briefing_tasks = check_briefings(config.db_path, config)
+        if briefing_tasks:
+            print(f"Queued {len(briefing_tasks)} briefing(s)")
+        else:
+            print("No briefings due")
 
     # Process tasks
     processed = 0
     while True:
-        result = process_one_task(config, dry_run=args.dry_run)
+        result = process_one_task(config)
         if result is None:
             break
         task_id, success = result
@@ -4197,7 +4203,7 @@ def cmd_chat_backfill_history(args):
 
 def cmd_tasks_file_status(args):
     """Show status of TASKS.md file tasks."""
-    from .tasks_file_poller import discover_tasks_files
+    from .tasks_file_poller import discover_tasks_files, tracked_task_text
     config = load_config(Path(args.config) if args.config else None)
 
     # Discover and show TASKS files
@@ -4227,8 +4233,9 @@ def cmd_tasks_file_status(args):
 
     print(f"Tracked tasks (most recent {len(tasks)}):")
     for t in tasks:
-        content_preview = t.normalized_content[:40]
-        if len(t.normalized_content) > 40:
+        text = ' '.join(tracked_task_text(t).split())
+        content_preview = text[:40]
+        if len(text) > 40:
             content_preview += "..."
         print(f"  [{t.id}] {t.status:12} {t.user_id:15} {content_preview}")
 
@@ -5762,7 +5769,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser = subparsers.add_parser("run", help="Process pending tasks")
     run_parser.add_argument("--once", action="store_true", help="Process only one task")
     run_parser.add_argument("--briefings", action="store_true", help="Check and queue briefings first")
-    run_parser.add_argument("--dry-run", action="store_true", help="Don't actually execute tasks")
+    run_parser.add_argument("--dry-run", action="store_true", help="Print what each pending task would run, and change nothing")
 
     # setup (first-run setup of the stack, inside the image)
     setup_parser = subparsers.add_parser(
