@@ -1,6 +1,8 @@
 # Database
 
-Istota uses SQLite with WAL mode for concurrent access. The framework database is `istota.db`; most of its operations live in `db.py`, and some subsystems keep a store module of their own (`memory/knowledge_graph.py`, `notifications/store.py`, `assignments/store.py`, `briefings/group_store.py` and others). The schema is defined in `schema.sql`. Each per-user module (feeds, location, health, briefings, money) has a database of its own, described [below](#feeds-per-user-feedsdb).
+Istota keeps its state in SQLite. The framework database is `istota.db`, and its schema is `schema.sql`. Most operations on it are in `db.py`, and some subsystems have a store module of their own, such as `memory/knowledge_graph.py`, `notifications/store.py`, `assignments/store.py` and `briefings/group_store.py`. The feeds, location, health, briefings and money modules each have a database per user, [below](#module-databases).
+
+`tests/test_docs_inventories.py` holds the table names on this page to `schema.sql` and to the modules' own schemas. The columns are not repeated here in full: `schema.sql` has them, with comments.
 
 ## Tables
 
@@ -8,7 +10,7 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 
 | Table | Purpose |
 |---|---|
-| `tasks` | Task queue with full lifecycle: id, status, source_type, user_id, prompt, conversation_token, talk_delivery_token, priority, attempts, `last_heartbeat` (worker-liveness ping for stuck-task reclaim, ISSUE-112), execution trace, model/effort overrides, plus `skill` / `skill_args` for skill-task dispatch. For a room turn, `audience` records who read the room (`private` \| `principals` \| `mixed`), `guest_participant_id` is set when the task answers a guest, and `is_group_chat` when the surface reported a group. `about_room_token` names the shared room a turn in a private room is linked to, and `private_park` marks a park whose question was asked privately ([private replies](../development/internals/rooms.md#private-replies)). For a scheduled job, `job_phase` is `precheck` on the run of its CRON.md `precheck` and empty on its prompt; a prompt task a precheck queued carries the precheck's capped stdout in `precheck_output`, and from `email watch` the trigger it printed (`trigger_key`) and the watch cursor to commit once the task succeeds (`trigger_cursor`), all written by the scheduler |
+| `tasks` | Task queue with full lifecycle: id, status, source_type, user_id, prompt, conversation_token, talk_delivery_token, priority, attempts, `last_heartbeat` (the worker's sign of life), execution trace, model/effort overrides, plus `skill` / `skill_args` for skill-task dispatch. For a room turn, `audience` records who read the room (`private` \| `principals` \| `mixed`), `guest_participant_id` is set when the task answers a guest, and `is_group_chat` when the surface reported a group. `about_room_token` names the shared room a turn in a private room is linked to, and `private_park` marks a park whose question was asked privately ([private replies](rooms.md#private-replies)). For a scheduled job, `job_phase` is `precheck` on the run of its CRON.md `precheck` and empty on its prompt; a prompt task a precheck queued carries the precheck's capped stdout in `precheck_output`, and from `email watch` the trigger it printed (`trigger_key`) and the watch cursor to commit once the task succeeds (`trigger_cursor`), all written by the scheduler |
 | `user_resources` | Per-user folder mounts (`folder`) + internal `shared_file` organizer state |
 | `user_profiles` | Per-user profile fields (display_name, timezone, channels, worker overrides, disabled_skills, disabled_modules, email_addresses, trusted_email_senders, correspondent_scopes, weak_turn_scopes, the purpose `routing` table, default room and destination, outbound approval, answer_unknown_senders and correspondent_user_md, relay and calendar delivery, push and chat-display preferences, google_scopes, quick_notes_folder) |
 | `profile_generation` | One counter, bumped by triggers on every write to `user_profiles` and `briefing_configs`. Each process re-applies the profile and briefing overlays only when it moved (`config.refresh_user_profiles_if_changed`), so a saved profile or briefing schedule reaches the scheduler, web app and webhook receiver without a restart |
@@ -18,7 +20,7 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 | `config_change_requests` | The web config editor's pending change to `config.toml`, the deployment credentials or the admins file, waiting for the host applier (`istota config-request`). Secret leaves are stored as sentinels; new credential values are sealed with the master key and nulled when the host takes the row. At most one row is open |
 | `briefing_configs` | Briefing schedule + delivery (cron, conversation_token, `output`, enabled flag). Content lives in the per-user briefings module DB, not here |
 | `secrets` | Per-user encrypted credentials (Fernet over scrypt-derived `ISTOTA_SECRET_KEY`). Every update, delete and restore copies the old value to `secrets_history` ([below](#credentials-wallet-and-egress)) |
-| `location_ingest_tokens` | One row per device that may post to `/webhooks/location`: `user_id`, the SHA-256 `token_hash` (never the token), `token_tail` (last four characters), `kind` (`app` for a token the iOS tracker minted for its own `device_id`, `code` for one shown as a QR code or pasted into Overland), `label`, `created_at`, `last_used_at`. Unique on `(user_id, device_id)` where `device_id` is set, so setting a phone up again replaces its row; at most 20 rows per user. Not tied to a web session. In the framework DB because the receiver resolves the user from the token before it opens a `location.db`. See [GPS location tracking](../development/internals/location.md#ingest-tokens) |
+| `location_ingest_tokens` | One row per device that may post to `/webhooks/location`: `user_id`, the SHA-256 `token_hash` (never the token), `token_tail` (last four characters), `kind` (`app` for a token the iOS tracker minted for its own `device_id`, `code` for one shown as a QR code or pasted into Overland), `label`, `created_at`, `last_used_at`. Unique on `(user_id, device_id)` where `device_id` is set, so setting a phone up again replaces its row; at most 20 rows per user. Not tied to a web session. In the framework DB because the receiver resolves the user from the token before it opens a `location.db`. See [GPS location tracking](location.md#ingest-tokens) |
 | `device_tokens` | One row per `(user_id, device_id)` for the iOS shell's native actions: the SHA-256 `token_hash` (never the token), `token_tail`, `scopes` (space-separated, sorted; `notes` and `voice`), `label`, `created_at`, `last_used_at` (written at most once a minute). Minting again for a device replaces the token in place. Accepted only by `POST /istota/api/workspace/notes`, `POST /istota/api/chat/voice` and `DELETE /istota/api/devices/self`; removed with the user's profile. Settings → Devices lists it joined with the same phone's `location_ingest_tokens` row on `device_id`, and `DELETE /istota/api/devices/phones/{device_id}` removes both in one transaction. See `istota.webui.device_tokens` |
 | `quick_note_keys` | Idempotency keys for quick notes, `(user_id, client_note_id)` with the written file's `path` (NULL while the create is in flight). A retried create replays to the stored path. Pruned after 30 days on each create, and removed with the user's profile |
 | `google_oauth_tokens` | Google OAuth access/refresh token pairs (Fernet-encrypted at rest) |
@@ -27,6 +29,8 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 | `task_steers` | Mid-run steering notes for a running task (`!steer`): per-task monotonic `seq`, `pending` / `consumed` / `dropped`, plus who steered and from which surface |
 | `istota_kv` | Per-user key-value store for script runtime state |
 | `shared_kv` | Cross-user namespaced JSON store. Reads are open; writes are admin-only and fail closed. Substrate for curated shared briefing content |
+| `i18n_strings` | Translations of Istota's own messages, one row per language and template, with the hash of the English text they were made from |
+| `geocode_cache` / `reverse_geocode_cache` | Answers of the geocoder, shared by all users and with no user column. Rows older than `location_ping_retention_days` are deleted |
 | `_migration_state` | Markers for one-time data migrations, so each runs exactly once |
 | `db_creation` | One row: a random `creation_id` stamped the first time `init_db` runs on the file. The backup records it with each snapshot and quarantines a framework snapshot whose id differs from the last good one, which is how a database recreated over a lost one is told apart from the real one. A restore stamps and records the id it puts in place |
 
@@ -37,7 +41,7 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 | `talk_poll_state` | Last message ID per Talk conversation |
 | `talk_messages` | Poller-fed message cache for conversation context |
 | `processed_emails` | Email dedup with RFC 5322 thread tracking |
-| `email_poll_state` | Inbound poll cursor, one row per polled folder: `folder, uidvalidity, last_uid, updated_at`. Each tick takes the oldest `email_poll_batch_size` UIDs *above* `last_uid`, so the batch is a boundary rather than a window and a backlog drains instead of truncating. A changed `uidvalidity` means the mailbox was recreated and UIDs restarted, so the cursor is meaningless and resets (ISSUE-250) |
+| `email_poll_state` | Inbound poll cursor, one row per polled folder: `folder, uidvalidity, last_uid, updated_at`. Each tick takes the oldest `email_poll_batch_size` UIDs *above* `last_uid`, so a backlog drains over several ticks. A changed `uidvalidity` means that the mailbox was made anew, and the cursor resets |
 | `sent_emails` | Outbound email tracking: threading replies onto the bot's sends |
 | `mail_accounts` | Mail accounts a user connected: IMAP host, port, security and folder, plus optional SMTP and sender identity. Metadata only; the passwords are `secrets` rows under service `mail_account`. `mail/accounts.py` is the only writer |
 | `processed_sms` / `sent_sms` | Inbound SMS dedup (provider, message and event ids, disposition, no body) and one row per logical outbound SMS (status, segments, body length and SHA-256, never the text) |
@@ -47,12 +51,13 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 | `processed_whatsapp` / `sent_whatsapp` | Inbound WhatsApp dedup (no body, number or payload stored) and one row per logical outbound message, inserted `pending` before the API call so a timeout leaves `unknown` rather than a resend; carries Meta's pricing fields |
 | `whatsapp_parked_status` | A status callback that arrived while one of the bot's sends was between claim and settle, keyed by a fingerprint of the message id rather than the id; pruned past its window |
 | `whatsapp_runtime` | One row: the Cloud API billing block, and the Baileys pairing request the web page or CLI wrote for the daemon to act on |
-| `signup_tags` | One row per credential Istota created with a signup address: `tag, user_id, slug`, plus `reserved_at`, `opened_at` (null while the vault write is pending), `task_minted_at` and `closed_at`. `UNIQUE(user_id, slug)`. Deleting the credential from the vault closes the tag. See [signup addresses](../reference/messaging/email.md) |
+| `signup_tags` | One row per credential Istota created with a signup address: `tag, user_id, slug`, plus `reserved_at`, `opened_at` (null while the vault write is pending), `task_minted_at` and `closed_at`. `UNIQUE(user_id, slug)`. Deleting the credential from the vault closes the tag. See [signup addresses](../../reference/messaging/email.md) |
 | `signup_emails` | Mail filed against an open signup tag: `tag, user_id, sender, subject, body, received_at`. Never used as a task prompt; read through `istota-skill email signup-inbox`. Bodies are blanked after `[email] signup_body_retention_days`, rows kept. The matching `processed_emails` row has `routing_method = 'signup'` |
 | `trusted_email_senders` | Per-user fnmatch allowlist for the email trust gate, read in both directions (inbound confirmation and outbound approval) |
-| `email_sender_flags` | One row per mail flagged as a suspected injection attempt: `user_id`, `sender` (the lowercased address), `task_id`, `reason` (from a fixed set), `flagged_at`. `UNIQUE(user_id, task_id)`, so one mail counts once. Rows outlive their task, and those past `email_sender_flag_window_days` are pruned. No mail text or model wording is stored. See [flagged senders](../reference/messaging/email.md#flagged-senders) |
-| `outbound_drafts` | Outbound mail held by the approval gate: recipients, subject, body, headers and origin surface snapshotted at hold time, plus `status` (`pending` \| `sending` \| `sent` \| `discarded` \| `dismissed`, an interrupted send the user closed), the room it belongs to and the task that composed it. Released rows carry `sent_message_id`. `account_id` names the connected account it goes out through (NULL for the bot box), `account_backend` is `gmail_api` for the Gmail account, which has no `mail_accounts` row, and `gmail_thread_id` is the Gmail thread a held reply or forward goes out on. Never expired — see [answering a held draft](../reference/messaging/email.md#held-drafts) |
-| `email_thread_grants` | Who Istota may mail on one thread without approval under `outside_threads`: `user_id`, `thread_key` (a thread room token, or `gmail:gmail:<threadId>`), the folded `address`, `source` (`own_send` \| `draft_release` \| `inbound_admit`), `task_id`, `granted_at`, `last_used_at` (the bot's last send to that address on that thread) and `revoked_at`. `UNIQUE(user_id, thread_key, address)`. Written only by a human act on the thread (`mail/thread_grants.py`) — see [threads you are part of](../reference/messaging/email.md#people-cleared-for-a-thread) |
+| `email_sender_flags` | One row per mail flagged as a suspected injection attempt: `user_id`, `sender` (the lowercased address), `task_id`, `reason` (from a fixed set), `flagged_at`. `UNIQUE(user_id, task_id)`, so one mail counts once. Rows outlive their task, and those past `email_sender_flag_window_days` are pruned. No mail text or model wording is stored. See [flagged senders](../../reference/messaging/email.md#flagged-senders) |
+| `outbound_drafts` | Outbound mail held by the approval gate: recipients, subject, body, headers and origin surface snapshotted at hold time, plus `status` (`pending` \| `sending` \| `sent` \| `discarded` \| `dismissed`, an interrupted send the user closed), the room it belongs to and the task that composed it. Released rows carry `sent_message_id`. `account_id` names the connected account it goes out through (NULL for the bot box), `account_backend` is `gmail_api` for the Gmail account, which has no `mail_accounts` row, and `gmail_thread_id` is the Gmail thread a held reply or forward goes out on. Never expired — see [answering a held draft](../../reference/messaging/email.md#held-drafts) |
+| `draft_answer_decisions` | How the reply classifier read each answer to a held draft or a parked question: which rule decided, the answer, model and latency. No text. Pruned after `[email] draft_reply_decision_retention_days` |
+| `email_thread_grants` | Who Istota may mail on one thread without approval under `outside_threads`: `user_id`, `thread_key` (a thread room token, or `gmail:gmail:<threadId>`), the folded `address`, `source` (`own_send` \| `draft_release` \| `inbound_admit`), `task_id`, `granted_at`, `last_used_at` (the bot's last send to that address on that thread) and `revoked_at`. `UNIQUE(user_id, thread_key, address)`. Written only by a human act on the thread (`mail/thread_grants.py`) — see [threads you are part of](../../reference/messaging/email.md#people-cleared-for-a-thread) |
 | `email_own_sends` | A fresh send that cleared the one address the user named, written by the send seam once the mail has gone: `task_id`, `message_id`, `address`, `thread_key` (the Gmail thread it started; NULL on the bot box), `sent_at`. The deferred `own_send` grant is applied only to what a row here names |
 | `mail_job_sends` | What a scheduled job sent from the Gmail account: `scheduled_job_id`, `account`, `gmail_thread_id`, `gmail_message_id`, `sent_at`. Read only by the correspondent posture's `email thread` filter, so a job sees its own replies on the trigger's thread and none of the user's other mail there. Holds no authorization; pruned with `task_usage` |
 | `task_events` | Task-event-streaming log: `id, task_id, seq, kind, payload (JSON), created_at`, `UNIQUE(task_id, seq)`. One persisted, typed event stream per task feeding Talk / SSE / log / push consumers. `seq` is monotonic per task (writer-assigned, resumed across retries via `get_max_task_event_seq`); rows are deleted only by `cleanup_old_tasks` (retention) |
@@ -66,11 +71,11 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 
 ### Rooms
 
-The room model (defined in `schema.sql`) supersedes the de-facto tasks-as-history store with a surface-neutral room + message model. How the tables fit together for a room more than one person reads is in [rooms and multi-user chat](../development/internals/rooms.md).
+The room model (defined in `schema.sql`) has one registry of rooms and one transcript for all surfaces. How the tables fit together for a room more than one person reads is in [rooms and multi-user chat](rooms.md).
 
 | Table | Purpose |
 |---|---|
-| `rooms` | Canonical room registry keyed on `conversation_token`; `origin` (the surface it was created on: talk, web, email, sms or whatsapp), display name, `archived` flag, the standing per-room `model` / `effort` / `brain` / `provider` defaults applied by `record_inbound` (with the `model_namespace` the model belongs to), `group_id` for a [group](../reference/groups.md) link, `membership_source` (`room` for its own roster, `group` for the linked group's current members), `incognito` (set at creation, web rooms with one member only; `tasks.incognito` is what the memory writers read), and `answered_unknown` (an email thread a stranger's first mail started and that was answered without asking; never cleared, and a correspondent's turn there loads `USER.md` only on an explicit `correspondent_user_md = on`) |
+| `rooms` | Canonical room registry keyed on `conversation_token`; `origin` (the surface it was created on: talk, web, email, sms or whatsapp), display name, `archived` flag, the standing per-room `model` / `effort` / `brain` / `provider` defaults applied by `record_inbound` (with the `model_namespace` the model belongs to), `group_id` for a [group](../../reference/groups.md) link, `membership_source` (`room` for its own roster, `group` for the linked group's current members), `incognito` (set at creation, web rooms with one member only; `tasks.incognito` is what the memory writers read), and `answered_unknown` (an email thread a stranger's first mail started and that was answered without asking; never cleared, and a correspondent's turn there loads `USER.md` only on an explicit `correspondent_user_md = on`) |
 | `room_bindings` | One row per (room, surface) exposing a room; maps canonical token to each surface's ref. A ref is unique per surface |
 | `room_token_migration` | Permanent forwarding from an old token (a pre-migration token, a phone room's pre-mint hash) to its room. Survives room deletion as a tombstone |
 | `messages` | Canonical transcript (role user\|assistant\|system, `task_id`, `origin_surface`, `external_ids` mirror ledger). Who wrote a row is `author_user_id` for an Istota user, `author_label` for a sanitized outside sender, and `author_participant_id` for the `room_participants` row. `about_room_token` tags a private reply with the shared room it is about |
@@ -85,6 +90,7 @@ The room model (defined in `schema.sql`) supersedes the de-facto tasks-as-histor
 | `room_dismissals` | Per-user "hide this room" tombstone, cleared by the user's own next inbound |
 | `room_read_state` | Per-surface, per-user read cursors driving unread badges |
 | `message_stars` | Per-user starred messages (Talk has no per-message star API, so this is web-only) |
+| `id_high_water` | The highest id that `messages` and `message_deletions` ever issued. Both ids are stream cursors, so an id must not be given out twice after a deletion |
 | `message_deletions` | Hard-delete ledger with its own stream cursor, so a reconnecting client learns what vanished while it was away. Pruned at 30 days |
 
 ### Groups
@@ -97,7 +103,7 @@ The room model (defined in `schema.sql`) supersedes the de-facto tasks-as-histor
 | `group_events` | Group audit log: actor, event type, subject user and details |
 | `group_room_requests` | One row per group-room creation request, so a retried request returns the room the first one made; the same request id with different parameters is a conflict |
 
-See [groups](../reference/groups.md).
+See [groups](../../reference/groups.md).
 
 ### Notifications
 
@@ -105,15 +111,13 @@ See [groups](../reference/groups.md).
 |---|---|
 | `notifications` | The durable open set of what is waiting on a user — the inbox behind the app-bar bell. One row per thing needing attention: `source` (the registered producer), `dedup_key` (its stable identity), an optional `object_type` / `object_id` the resolver validates, `severity`, `actionable`, `title` / `body` / `params`, an in-app `link` checked against an allowlist on every read, `occurrences`, `seen_at`, and `state` (`open` \| `resolved` \| `dismissed` \| `stale`). `UNIQUE (user_id, source, dedup_key)` is what makes a producer idempotent |
 
-Two things about this table are load-bearing and easy to undo by accident.
+`last_delivered_at` records only a send that reached a destination. `send_notification` returns False when none is configured, and a send that reached nobody must not suppress the next one.
 
-`last_delivered_at` records only a send that actually reached a destination. `send_notification` returns False when none is configured, and suppressing a re-delivery on the strength of a send that reached nobody is the exact failure the inbox exists to fix.
+The order is `updated_at DESC`, not `created_at DESC`. A reopened row keeps its `created_at`, and by that order it would raise the badge while it sorts below fifty newer rows.
 
-Ordering is `updated_at DESC`, not `created_at DESC` — hence `idx_notifications_user_state`. A reopen preserves `created_at` and refreshes `updated_at`; under `created_at` ordering an old row reopened today would deliver a push and bump the badge while sorting below fifty newer rows, so it would be unreachable in the panel. Never seen means never closed for an auto-resolving source.
+`idx_notifications_object` leads with `user_id`, and so does `resolve_by_object`. Panel ids come from the per-user health module DB, where every user has a panel `12`, so a close path keyed on `(source, object_type, object_id)` alone would close other users' rows too.
 
-`idx_notifications_object` leads with `user_id`, and so does `resolve_by_object`. Panel ids come from the per-user health module DB, where every user has a panel `12`, so a close path keyed on `(source, object_type, object_id)` alone would resolve every other user's row when one user confirms theirs.
-
-See [notifications and the inbox](../development/internals/web.md#notifications).
+See [notifications and the inbox](web.md#notifications).
 
 ### Web sign-in and devices
 
@@ -122,11 +126,11 @@ See [notifications and the inbox](../development/internals/web.md#notifications)
 | `web_auth_identities` | Native web login identities: email, scrypt `password_hash`, `credential_epoch` (bumped to revoke sessions), `disabled`. Separate from inbound email routing addresses |
 | `web_auth_retired_epochs` | Epochs of deleted email identities and removed users, so their sessions stay revoked |
 | `web_auth_tokens` | One-use enrol, reset and login links, stored as digests |
-| `web_auth_sign_ins` | Pending email sign-ins (ISSUE-574): a code and a client secret, both stored as digests |
+| `web_auth_sign_ins` | Pending email sign-ins: a code and a client secret, both stored as digests |
 | `web_auth_attempts` | Sign-in attempts by kind and key, for throttling |
 | `web_auth_step_ups` | Step-up confirmations for sensitive actions, bound to the session and the action |
 | `web_mobile_auth_requests` | Short-lived browser approvals for the iOS app's sign-in; raw codes and verifiers are never stored |
-| `web_mobile_pairings` | QR sign-in codes a signed-in browser shows for the iOS app ([mobile pairing](../reference/protocols/mobile-pairing-v1.md)): a digest of each five-minute, single-use code, the minting user's sign-in method and credential epoch, and the handoff request a spend created |
+| `web_mobile_pairings` | QR sign-in codes a signed-in browser shows for the iOS app ([mobile pairing](../../reference/protocols/mobile-pairing-v1.md)): a digest of each five-minute, single-use code, the minting user's sign-in method and credential epoch, and the handoff request a spend created |
 | `secret_links` | One-purpose links that let a user enter a secret without a web session (`webui/secret_links.py`); token digests only, and `params` never holds a secret |
 | `push_devices` | Native push registrations: platform token, auth binding, encryption keys, relay route and enrolment state |
 | `push_state` | Per-user chat watermark: the last message pushed |
@@ -148,7 +152,7 @@ See [notifications and the inbox](../development/internals/web.md#notifications)
 | `egress_grants` | What an owner approved for a subject's network reach (`cron:<name>` or `assignment:<id>`): a host, a skill, or a public or open reach. A row means approved |
 | `egress_refused` | What a subject tried and was refused, with a hit count, for the owner to review. Grants nothing |
 
-See [wallet](../reference/wallet.md) and `.claude/rules/sandbox.md`.
+See [wallet](../../reference/wallet.md), [Security](security.md) and [Network access](egress.md).
 
 ### Relays and sharing
 
@@ -166,14 +170,13 @@ See [wallet](../reference/wallet.md) and `.claude/rules/sandbox.md`.
 | `received_invitations` | Invitations other people sent a user, from authenticated mail whose sender is the organizer |
 | `calendar_feed_tokens` | The SHA-256 digest of each user's calendar feed token; one live token per user |
 
-See `.claude/rules/relay.md` and `.claude/rules/sharing.md`.
+See [Messaging](messaging.md) and [Connections](connections.md).
 
 ### Scheduling
 
 | Table | Purpose |
 |---|---|
 | `scheduled_jobs` | Cron job definitions (synced from CRON.md, plus the auto-seeded `_module.*` rows): schedule, timezone, prompt, command or skill, model, effort and brain overrides, the failure counters and `auto_disabled_at`, the job's network `reach` and `egress_request`, `send_mail` (`held` \| `policy`), the `precheck` command and `mail_posture` (empty derives it, or `correspondent` \| `owner`) |
-| `briefing_configs` | Briefing schedule + delivery per user |
 | `briefing_state` | Last-run timestamps per briefing per user |
 | `shared_block_configs` | Admin-managed definitions of module-owned shared briefing blocks (cron, render mode, trust flag, sources JSON). Seeded once from config, DB-authoritative thereafter |
 | `briefing_shared_block_state` | Last-run timestamps for shared-block generation (global, not per user) |
@@ -185,11 +188,11 @@ See `.claude/rules/relay.md` and `.claude/rules/sharing.md`.
 | `group_briefing_preferences` / `group_briefing_group_preferences` | A member's mutes for one edition, or for every edition of a group |
 | `group_briefing_migrations` | Progress of the move from legacy shared briefings to group editions |
 
-Group briefing runs are pruned at `[briefings] archive_retention_days` by the cleanup pass. See [briefings](../development/internals/briefings.md).
+Group briefing runs are pruned at `[briefings] archive_retention_days` by the cleanup pass. See [briefings](briefings.md).
 
 ### Assignments
 
-Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like `task_usage`. See [assignments](../reference/assignments.md) and `.claude/rules/assignments.md`.
+Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like `task_usage`. See [Assignments](assignments.md).
 
 | Table | Purpose |
 |---|---|
@@ -209,7 +212,7 @@ Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like
 |---|---|
 | `sleep_cycle_state` | Per-user nightly memory extraction state |
 | `channel_sleep_cycle_state` | Per-channel memory extraction state |
-| `memory_chunks` | Text chunks for hybrid search; carries `valid_from` / `valid_until` episode-window columns (ISSUE-109) so a chunk whose episode has closed self-suppresses from recall |
+| `memory_chunks` | Text chunks for hybrid search; carries `valid_from` / `valid_until` episode-window columns, after which a chunk is no longer recalled |
 | `memory_chunks_fts` | FTS5 virtual table (trigger-synced from memory_chunks) |
 | `memory_chunks_vec` | sqlite-vec embeddings for `memory_chunks`, created on demand by `ensure_vec_table()`; not in `schema.sql` |
 | `knowledge_facts` | Temporal subject/predicate/object triples (freeform predicates, fuzzy dedup); `valid_from` / `valid_until` bound a fact's currency |
@@ -231,24 +234,23 @@ Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like
 | `task_usage_models` | Per-model split of one `task_usage` row, where the brain reports one |
 | `code_review_calls` | Rounds charged per task by the `code_review` skill's own model calls (`task_id, calls, updated_at`), counting rounds whether or not the response parsed. Cascades with the task |
 
-`task_usage` is deliberately **not** foreign-keyed to `tasks`. `cleanup_old_tasks` deletes tasks at `task_retention_days` (7) and a usage row must outlive that, at `usage_retention_days` (180), so `task_id` dangles afterwards. It is NULL outright for the daemon's own model calls, which have no task — the sleep cycle, shared briefing blocks, health OCR, code review — and `origin` names which. The denormalized identity columns (`user_id`, `source_type`, `brain_kind`, `model`) keep every row self-sufficient, so no aggregate ever joins `tasks`. `tasks.id` is `AUTOINCREMENT`, so a dangling `task_id` can never be reassigned.
+`task_usage` has no foreign key to `tasks`, on purpose. `cleanup_old_tasks` deletes tasks at `task_retention_days` (7) and a usage row must outlive that, at `usage_retention_days` (180), so `task_id` dangles afterwards. It is NULL outright for the daemon's own model calls, which have no task — the sleep cycle, shared briefing blocks, health OCR, code review — and `origin` names which. The denormalized identity columns (`user_id`, `source_type`, `brain_kind`, `model`) keep every row self-sufficient, so no aggregate ever joins `tasks`. `tasks.id` is `AUTOINCREMENT`, so a dangling `task_id` can never be reassigned.
 
-Two traps in this table. Every date comparison against it uses the ISO-Z format `created_at` stores, **not** the `datetime('now')` idiom `cleanup_old_tasks` uses — `' '` (0x20) sorts below `'T'` (0x54), so mixing the two silently drops boundary-day rows instead of raising. And every token aggregate must filter on `has_totals`: a run killed before its result frame has meaningless zeroes in the token columns.
+Two traps in this table. Every date comparison against it uses the ISO-Z format `created_at` stores, not the `datetime('now')` idiom `cleanup_old_tasks` uses. A space sorts below `T`, so mixing the two drops rows of the boundary day with no error. And every token aggregate must filter on `has_totals`: a run killed before its result frame has meaningless zeroes in the token columns.
 
-The `task_usage_models` foreign key is documentation only. Istota never sets `PRAGMA foreign_keys=ON`, so `prune_old_usage` deletes children explicitly and parents second, on one connection.
+The `task_usage_models` foreign key is there for the reader only. Istota never sets `PRAGMA foreign_keys=ON`, so `prune_old_usage` deletes children explicitly and parents second, on one connection.
 
-See [token usage and cost](../reference/usage.md) for what is recorded and how it is read back.
+See [token usage and cost](../../reference/usage.md) for what is recorded and how it is read back.
 
-### Tracking
+### Unused
 
 | Table | Purpose |
 |---|---|
-| `monarch_synced_transactions` | Unread. See below |
-| `csv_imported_transactions` | Unread. See below |
+| `monarch_synced_transactions` / `csv_imported_transactions` | Nothing reads or writes these two. The live ones have the same names and are in each user's `money.db`. They stay because dropping them would be a migration on installs that may have rows |
 
-Invoice timing tables (`invoice_schedule_state`, `invoice_overdue_notified`) live in the per-user money DB (`money/db.py`), not the framework `istota.db`.
+## Module databases
 
-Watch the names: `money/db.py` creates its *own* `monarch_synced_transactions`, `csv_imported_transactions`, and `kv_store` in the per-user money DB. **Those are the live ones.** The two framework tables above predate the money module and have had no writer since it arrived with its own copy; the framework code that read and wrote them is gone (ISSUE-427). The tables stay declared because two empty tables cost nothing and dropping them is a migration on deployments that may hold rows. Write nothing new against them.
+`Config.module_db_path(user_id, module)` gives the path, by default `{db_path.parent}/modules/{user}/{module}.db`. Every one is on local disk in WAL mode, as is the framework database. WAL needs a shared memory file that does not work on the rclone mount. `python -m istota.maintenance.db_relocate` moves the databases of an install that still has them there. Files a user sees, such as health uploads, ledgers and feed exports, stay in the workspace. `maintenance/db_backup.py` takes the snapshots and `maintenance/db_restore.py` puts them back. See [Backups](../../reference/backups.md).
 
 ### Feeds (per-user feeds.db)
 
@@ -261,11 +263,9 @@ Watch the names: `money/db.py` creates its *own* `monarch_synced_transactions`, 
 | `entry_images` | Repeat-image index (`entry_id`, `image_key`, `seen_ts`) backing the reader's reblog-image suppression |
 | `schema_meta` | Schema version, the global default poll interval, and `feeds_settings.image_dedupe_window_days` |
 
-A poll **updates** an entry it has already seen rather than discarding it, so a provider fix or a richer render reaches entries already on file instead of applying only to new ones. User state (`status`, `starred`, `starred_at`) and `fetched_at` are never overwritten — `fetched_at` is the first sighting, which keeps "recently added" ordering and the image-dedupe look-back stable — and a field is only overwritten by a non-empty value, so a sparser re-fetch cannot blank a title. The "N new entries" count still means newly inserted; refreshes are counted separately.
+A poll updates an entry it has already seen, so a correction by the publisher arrives. User state (`status`, `starred`, `starred_at`) and `fetched_at` are never overwritten: `fetched_at` is the first sighting. And a field is only overwritten by a non-empty value, so a sparser re-fetch cannot blank a title. The "N new entries" count still means newly inserted; refreshes are counted separately.
 
 ### Location (per-user location.db)
-
-Location tables live in a per-user `location.db`, not in the framework DB. The module package at `src/istota/location/` provides `resolve_for_user(user_id, config)`.
 
 | Table | Purpose |
 |---|---|
@@ -275,8 +275,6 @@ Location tables live in a per-user `location.db`, not in the framework DB. The m
 | `location_state` | Per-user location tracking state |
 | `dismissed_clusters` | Clusters the user chose not to save as places |
 | `schema_meta` | Schema version |
-
-The two Nominatim caches (`geocode_cache`, `reverse_geocode_cache`) remain in the framework `istota.db` for cross-user dedup. They have no user column. Rows older than `location_ping_retention_days` are deleted.
 
 ### Health (per-user health.db)
 
@@ -298,8 +296,6 @@ The two Nominatim caches (`geocode_cache`, `reverse_geocode_cache`) remain in th
 | `health_settings` | Profile (DOB, height, sex) and unit display preferences |
 | `schema_meta` | Schema version |
 
-Only the `.db` is local; document and panel bytes stay in the workspace on the mount.
-
 ### Briefings (per-user briefings.db)
 
 Blocks, their sources, and the archive of rendered results live in a per-user `briefings.db`. Schedule and delivery stay framework-owned in `briefing_configs`.
@@ -317,26 +313,29 @@ Archived results are pruned by `[briefings] archive_retention_days` on insert, a
 
 ### Money (per-user money.db)
 
-The money module keeps its ledgers' metadata, settings and bookkeeping state in a per-user `money.db` (`money/db.py`, `money/config_store.py`, `money/portfolio.py`). The ledgers themselves stay in the workspace.
+The schema is in `money/db.py`, `money/config_store.py` and `money/portfolio.py`. The ledgers are files in the workspace.
 
 | Tables | Purpose |
 |---|---|
 | `invoices`, `invoice_lines`, `invoice_payment_matches`, `invoice_schedule_state`, `invoice_overdue_notified` | Invoices, their lines (an entry is billed at most once), matched payments, and the scheduling and overdue-notice state |
 | `invoicing_settings`, `invoicing_companies`, `invoicing_clients`, `invoicing_services` | Invoicing configuration |
 | `work_entries` | Logged work, billed through `invoice_lines` |
+| `money_transactions`, `money_bookings` | Imported transactions, and what each ledger did with each one |
+| `money_import_batches`, `money_import_staged_rows` | One batch per uploaded file or sync, and the parsed rows that wait for the commit |
+| `money_import_conversions`, `money_import_layouts` | Statements being converted to a CSV, and the layouts learned from them |
+| `import_accounts`, `import_account_ledgers` | The accounts that imports come from, and the account each one is in each ledger |
+| `ledger_routes` | What each ledger takes from an import, its order and whether it is archived |
+| `money_categories`, `category_ledger_accounts`, `money_tags` | Categories, the account a category books to in a given ledger, and tags |
 | `monarch_settings`, `monarch_profiles`, `monarch_tag_filters`, `monarch_synced_transactions` | Monarch sync configuration (`monarch_tag_filters` holds include tags only) and the transactions already synced |
-| `csv_imported_transactions`, `transaction_rules_v2` | CSV import dedup and categorization rules. The v1 `transaction_rules` table and the `monarch_account_map` and `monarch_category_map` tables exist only until the v2 rule migration has run, and are dropped then |
+| `csv_imported_transactions`, `transaction_rules_v2` | CSV import dedup and categorization rules |
+| `transaction_rules`, `monarch_account_map`, `monarch_category_map` | Older rules. They exist until the migration to `transaction_rules_v2` has run, and are dropped then |
 | `tax_settings`, `tax_schedules`, `tax_year_rates`, `tax_account_patterns` | Quarterly tax estimator inputs |
 | `money_fx_rates` | Exchange rates from NBP and the ECB as published, with the table reference; never updated or deleted |
 | `money_fx_coverage` | The range of days the exchange-rate sync has fetched, per source and currency |
 | `portfolio_accounts`, `portfolio_positions`, `portfolio_snapshots`, `portfolio_classifications` | Portfolio holdings, snapshots and classifications |
 | `kv_store`, `schema_meta` | Module key-value state and schema version |
 
-See [money](../reference/modules/money.md).
-
-### Module DB storage
-
-The framework `istota.db` and all five per-user module DBs (feeds, health, location, money, briefings) run **WAL on local disk**, at `Config.module_db_path(user_id, module)` — by default `{db_path.parent}/modules/{user}/{module}.db`. Only the `.db` files are local; user-facing workspace files (health uploads, money ledgers, feeds exports) stay on the Nextcloud mount. Module DBs were moved off the mount because WAL's mmap'd `-shm` file SIGBUSes on the rclone FUSE mount, which had forced them onto `journal_mode=DELETE` and left them with no reader/writer concurrency. `python -m istota.maintenance.db_relocate` is the one-time idempotent migrator; `db_backup` snapshots the now-local DBs back to dated directories on the mount for off-host durability, and `db_restore` copies them back. Each snapshot is gzip-compressed (`framework/istota.db.gz`, `<user>/<module>.db.gz`, a quarantined one `<name>.db.gz.suspect`), and where a master key is set it is then encrypted with age (`<name>.db.gz.age`) under a passphrase derived from that key; [Encryption](../reference/encryption.md) gives the derivation. Snapshots written before compression are plain `.db` files, and `db_restore` and the importers read all three forms, the encrypted one only with the master key. `gunzip -k` turns a `.gz` one back into a database by hand, and [Opening an encrypted backup by hand](../reference/backups.md#encryption) does the same for a `.gz.age` one. A restore decompresses beside the live file and renames it into place, so it needs free space for a second copy of each database. A release from before compression sees only the plain files: after a rollback to one, or in a Mac app pinned to one, its restore takes the newest snapshot taken before the upgrade, or finds none once retention has removed them. A release from before encryption is in the same position with the `.gz.age` files.
+See [Money](money.md).
 
 ## Key operations
 
@@ -346,7 +345,7 @@ The framework `istota.db` and all five per-user module DBs (feeds, health, locat
 create_task(conn, prompt, user_id, source_type="cli", ...)  # -> task_id
 claim_task(conn, worker_id, user_id=None, queue=None)        # -> Task | None
 update_task_status(conn, task_id, status, result=None, ...)  # completed/failed
-set_task_pending_retry(conn, task_id, error, retry_delay_minutes)  # exponential backoff
+set_task_pending_retry(conn, task_id, error, retry_delay_minutes)  # waits before the retry
 set_task_confirmation(conn, task_id, confirmation_prompt)     # -> pending_confirmation
 cancel_task(conn, task_id)                                    # sets status 'cancelled'
 is_task_cancelled(conn, task_id)                              # reads cancel_requested
@@ -372,7 +371,7 @@ prune_old_usage(conn, retention_days)               # -> count deleted (children
 
 ## Single source of truth for `Task` columns
 
-Every `Task`-returning helper (`claim_task`, `get_task`, `get_pending_confirmation*`, `get_reply_parent_task`, `get_stale_pending_tasks`, `get_completed_*_since`) routes its `SELECT` / `RETURNING` clause through a single `_TASK_COLUMNS` constant. Adding a column means editing one place; missing columns now raise `IndexError` rather than silently returning `None`.
+Every helper that returns a `Task` selects the shared `_TASK_COLUMNS` list. [Adding a column to tasks](tasks.md#adding-a-column-to-tasks) has the six places that a new column goes to.
 
 ## WAL mode
 

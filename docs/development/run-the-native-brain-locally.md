@@ -1,6 +1,6 @@
 # Run the native brain locally
 
-This page is for work on the native brain's loop: run it from a checkout, without the stack. [Setup](setup.md) has the general loop, and [Brain](../architecture/brain.md) the design.
+This page is for work on the native brain's loop: run it from a checkout, without the stack. [Setup](setup.md) has the general loop, and [Brain](internals/brain.md) the design.
 
 The sandbox is Linux only, so on a Mac it is off here. A run on a Mac shows that the logic is right. It says nothing about isolation: check that on Linux or in the image ([Testing](testing.md)).
 

@@ -31,7 +31,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LINUX_DRIVER = REPO_ROOT / "scripts" / "test-linux.sh"
 UPGRADE_DRIVER = REPO_ROOT / "scripts" / "test-upgrade.sh"
-TESTING_DOC = REPO_ROOT / "docs" / "development" / "testing.md"
+TESTING_DOC = REPO_ROOT / "docs" / "development" / "test-tiers.md"
 AGENTS_DOC = REPO_ROOT / "AGENTS.md"
 
 RUNNERS = pytest.mark.parametrize(
@@ -391,7 +391,7 @@ def _section(doc: Path, heading: str) -> str:
 DOC_SECTIONS = pytest.mark.parametrize(
     ("doc", "heading"),
     [(TESTING_DOC, "## Deployment tiers"), (AGENTS_DOC, "## Verification")],
-    ids=["testing.md", "AGENTS.md"],
+    ids=["test-tiers.md", "AGENTS.md"],
 )
 
 

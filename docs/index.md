@@ -42,7 +42,7 @@ Heartbeat checks ──┘                                  │              ├
                                                       └──> memory, resources, room history
 ```
 
-Read the [architecture overview](architecture/overview.md) for the full task path and module map.
+Read [how Istota works](explanation/architecture.md) for the parts and the way of a message.
 
 ## Personal data stays under your control
 
@@ -72,7 +72,7 @@ The older standalone install, an unsandboxed single-user process, was removed. `
 
 ## Explore the documentation
 
-- [Architecture overview](architecture/overview.md)
+- [How Istota works](explanation/architecture.md)
 - [Web interface](reference/web-interface.md)
 - [SMS](reference/messaging/sms.md)
 - [WhatsApp](reference/messaging/whatsapp.md)
