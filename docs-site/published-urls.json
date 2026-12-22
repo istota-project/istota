@@ -394,6 +394,15 @@
     "the-baileys-sidecar",
     "trying-a-change"
   ],
+  "/development/internals/money/": [
+    "surfaces",
+    "reading-a-ledger",
+    "the-transaction-store",
+    "renaming-an-account",
+    "exchange-rates",
+    "invoices",
+    "yearly-figures"
+  ],
   "/development/internals/rooms/": [
     "the-room-model",
     "members-and-participants",
@@ -530,6 +539,16 @@
     "long-tasks",
     "what-a-task-costs",
     "read-next"
+  ],
+  "/explanation/money/": [
+    "a-ledger-is-a-file",
+    "between-the-bank-and-the-ledger",
+    "who-decides-the-category",
+    "money-that-only-moves",
+    "several-currencies",
+    "what-the-figures-are-for",
+    "what-the-bot-may-do",
+    "related"
   ],
   "/explanation/network-access/": [
     "why-an-address-is-enough",
@@ -1760,6 +1779,93 @@
     "related"
   ],
   "/how-to/records/": [],
+  "/how-to/records/categorise-transactions-with-rules/": [
+    "sort-one-transaction",
+    "make-a-rule-from-it",
+    "change-what-is-already-booked",
+    "decide-which-rule-wins",
+    "split-a-transaction",
+    "ask-the-bot",
+    "for-the-operator-the-command-line",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/estimate-taxes/": [
+    "say-who-you-are",
+    "say-which-income-counts",
+    "fill-in-the-rest",
+    "read-the-answer",
+    "pay-and-note-it",
+    "for-the-operator-the-command-line",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/import-bank-transactions/": [
+    "get-the-file",
+    "import-on-the-web",
+    "or-ask-the-bot",
+    "check-the-result",
+    "undo-it",
+    "for-the-operator-the-command-line",
+    "related"
+  ],
+  "/how-to/records/issue-polish-invoices/": [
+    "set-up-the-entity",
+    "set-up-clients-and-services",
+    "issue",
+    "a-correction",
+    "near-the-exemption-limit",
+    "the-revenue-register",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/match-payments-to-invoices/": [
+    "match-one-by-hand",
+    "let-istota-match-them",
+    "payments-to-review",
+    "undo-a-match",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/schedule-invoices/": [
+    "turn-it-on",
+    "each-month",
+    "if-none-was-made",
+    "turn-it-off",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/send-an-invoice/": [
+    "set-up-once",
+    "log-the-work",
+    "issue-the-invoice",
+    "send-it",
+    "record-the-payment",
+    "cancel-or-correct-an-invoice",
+    "ask-the-bot",
+    "for-the-operator-the-command-line",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/sync-with-monarch/": [
+    "sign-in",
+    "start-the-first-sync",
+    "when-something-changes-in-monarch",
+    "stop-the-sync",
+    "move-an-older-install-to-the-store",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/track-a-portfolio/": [
+    "before-the-first-file",
+    "import-a-snapshot",
+    "sort-the-accounts-and-symbols",
+    "read-it",
+    "delete-a-snapshot",
+    "check-that-it-worked",
+    "or-ask-the-bot",
+    "related"
+  ],
   "/how-to/records/work-with-files/": [
     "find-a-file",
     "add-files",
@@ -2272,6 +2378,48 @@
     "effort-levels",
     "checks-when-settings-are-applied",
     "names-from-before-providers",
+    "used-by"
+  ],
+  "/reference/modules/": [],
+  "/reference/modules/money-invoicing/": [
+    "entities-clients-and-services",
+    "work-entries",
+    "invoices",
+    "monthly-schedule",
+    "payments",
+    "polish-invoices",
+    "older-installs",
+    "used-by"
+  ],
+  "/reference/modules/money-tax/": [
+    "what-it-reads",
+    "what-it-covers",
+    "tax-years",
+    "states",
+    "how-the-year-is-projected",
+    "the-payment",
+    "used-by"
+  ],
+  "/reference/modules/money-transactions/": [
+    "files-that-can-be-imported",
+    "the-preview",
+    "import-accounts",
+    "what-a-ledger-takes",
+    "rules",
+    "splits",
+    "the-review-queue",
+    "monarch-money",
+    "undoing-an-import",
+    "the-transactions-page",
+    "used-by"
+  ],
+  "/reference/modules/money/": [
+    "ledgers",
+    "currencies",
+    "portfolio",
+    "where-the-data-is",
+    "who-can-read-it",
+    "experimental-commands",
     "used-by"
   ],
   "/reference/nextcloud/": [

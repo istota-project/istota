@@ -125,7 +125,7 @@ A card is filled only into a field whose page or frame is on one of the approved
 
 `completed` and `failed` are reports. Neither failing, cancelling nor removing a card reverses a charge. A purchase can be cancelled while it is `held`, `authorized` or `filled`.
 
-The page lists the last 50. The records outlive the task. Nothing is written to [Money](../features/money.md).
+The page lists the last 50. The records outlive the task. Nothing is written to [Money](modules/money.md).
 
 ## The skill
 

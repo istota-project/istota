@@ -332,7 +332,7 @@ The money module keeps its ledgers' metadata, settings and bookkeeping state in 
 | `portfolio_accounts`, `portfolio_positions`, `portfolio_snapshots`, `portfolio_classifications` | Portfolio holdings, snapshots and classifications |
 | `kv_store`, `schema_meta` | Module key-value state and schema version |
 
-See [money](../features/money.md).
+See [money](../reference/modules/money.md).
 
 ### Module DB storage
 

@@ -41,7 +41,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/location/history` | Earlier days | Location |
 | `/location/settings` | Trackers and place detection | Location |
 | `/money` | Leads to `/money/transactions` | Money |
-| `/money/transactions` | [Transactions](../features/money.md) | Money |
+| `/money/transactions` | [Transactions](modules/money-transactions.md) | Money |
 | `/money/transactions/import` | Import a statement | Money |
 | `/money/transactions/review` | Transactions to check | Money |
 | `/money/reports/income-statement` | Income statement | Money |

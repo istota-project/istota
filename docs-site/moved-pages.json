@@ -922,6 +922,46 @@
     }
   },
   {
+    "from": "/features/money",
+    "to": "/reference/modules/money",
+    "anchors": {
+      "ledgers": "/reference/modules/money#ledgers",
+      "a-ledgers-settings-page": "/reference/modules/money-transactions#what-a-ledger-takes",
+      "transfers-on-the-transactions-page": "/reference/modules/money-transactions#the-transactions-page",
+      "renaming-an-account": "/reference/modules/money#renaming-an-account",
+      "currencies": "/reference/modules/money#currencies",
+      "exchange-rates": "/reference/modules/money#exchange-rates",
+      "statements-in-the-ledgers-currency": "/reference/modules/money#which-days-rate",
+      "transaction-sync": "/reference/modules/money-transactions#monarch-money",
+      "transaction-rules": "/reference/modules/money-transactions#rules",
+      "fidelity-full-view-import": "/reference/modules/money-transactions#files-that-can-be-imported",
+      "importing-any-statement-as-a-standard-csv": "/reference/modules/money-transactions#the-standard-csv",
+      "converting-other-statements": "/reference/modules/money-transactions#files-that-can-be-imported",
+      "monarch-into-the-store": "/how-to/records/sync-with-monarch#move-an-older-install-to-the-store",
+      "splitting-a-transaction": "/reference/modules/money-transactions#splits",
+      "settling-invoices-from-the-feed": "/reference/modules/money-invoicing#automatic-detection",
+      "business": "/reference/modules/money-invoicing#work-entries",
+      "work-entries-and-invoices": "/reference/modules/money-invoicing#invoices",
+      "generating-invoices": "/reference/modules/money-invoicing#what-is-billed",
+      "scheduled-invoicing-and-its-notices": "/reference/modules/money-invoicing#monthly-schedule",
+      "voiding": "/reference/modules/money-invoicing#voiding",
+      "payments": "/reference/modules/money-invoicing#payments",
+      "invoice-currency": "/reference/modules/money-invoicing#invoices",
+      "tax-jurisdiction": "/reference/modules/money-invoicing#polish-invoices",
+      "polish-invoices": "/reference/modules/money-invoicing#polish-invoices",
+      "number-series": "/reference/modules/money-invoicing#numbers",
+      "revenue-register-and-the-vat-exemption-limit": "/reference/modules/money-invoicing#the-revenue-register",
+      "invoice-dates": "/reference/modules/money-invoicing#invoices",
+      "moving-from-the-yearly-work-files": "/reference/modules/money-invoicing#older-installs",
+      "backups": "/reference/modules/money#where-the-data-is",
+      "exporting": "/reference/modules/money#where-the-data-is",
+      "taxes": "/reference/modules/money-tax#what-it-reads",
+      "portfolio": "/reference/modules/money#portfolio",
+      "experimental": "/reference/modules/money#experimental-commands",
+      "configuration": "/reference/configuration/modules-and-users#money"
+    }
+  },
+  {
     "from": "/messaging",
     "to": "/how-to/connect"
   }
