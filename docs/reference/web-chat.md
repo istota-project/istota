@@ -141,6 +141,7 @@ A room, for everyone in it:
 | Every member's My notes about it | Transcripts of its tasks, up to 14 days |
 | | Held mail, and what is under the bell |
 | | The record of mails that were sent |
+| | For an email thread the bot is switched off in, [the switch](shared-rooms.md#while-the-bot-is-off) |
 | | What the bot noted about a member elsewhere: `USER.md`, dated memories and facts |
 | | A copy of the latest messages in a browser in which chat was not open at that moment, until chat is opened there with a connection |
 | | Backups |

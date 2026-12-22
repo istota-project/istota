@@ -1,5 +1,6 @@
 """Database operations for istota task queue."""
 
+import hashlib
 import json
 import logging
 import re
@@ -5139,20 +5140,84 @@ def delete_web_chat_room(
     room row itself. The ``CHANNEL.md`` directory and channel ``memory_chunks``
     are not touched here — the caller removes the former best-effort; the latter
     is a documented residual.
+
+    An email thread the bot is switched off in keeps its switch
+    (`_keep_thread_switch`, #1381).
     """
     room = get_web_chat_room(conn, room_id)
     if room is None or room.user_id != user_id:
         return False
-    _delete_room_rows(conn, room.token)
+    kept = _keep_thread_switch(conn, room.token)
+    _delete_room_rows(conn, room.token, keep_switch=kept)
     return True
 
 
-def _delete_room_rows(conn: sqlite3.Connection, token: str) -> None:
+def _keep_thread_switch(conn: sqlite3.Connection, token: str) -> bool:
+    """Whether the room being deleted is an email thread the bot is switched
+    off in, reducing what outlives it to the switch.
+
+    No `rooms` row stays, only: the email binding (the thread's root
+    Message-ID), the policy (whose thread it is, when it was switched off),
+    `room_vetoes` (who has to agree before it comes back; a guest is spelled by
+    address there, so the host can be told whom to ask) and the thread's people,
+    their addresses replaced by `thread_person_digest`. Read by
+    `transport.email.threads.find_thread_room`, lifted by
+    `rooms.veto.apply`, archived with its user by `removal_archive`.
+    """
+    token = _canonical_room_token(conn, token, cross_surface=False)
+    if conn.execute(
+        "SELECT 1 FROM room_policy p JOIN room_bindings b "
+        "ON b.room_token = p.room_token AND b.surface = 'email' "
+        "WHERE p.room_token = ? AND p.vetoed_at IS NOT NULL", (token,),
+    ).fetchone() is None:
+        return False
+    conn.execute(
+        "UPDATE room_policy SET vetoed_by = NULL, speech_mode = NULL, "
+        "disposition = NULL, host_user_id = COALESCE(host_user_id, "
+        "(SELECT user_id FROM rooms WHERE token = room_policy.room_token)) "
+        "WHERE room_token = ?", (token,),
+    )
+    conn.execute(
+        "UPDATE room_vetoes SET participant_id = NULL WHERE room_token = ?", (token,),
+    )
+    conn.execute(
+        "UPDATE room_bindings SET external_name = NULL WHERE room_token = ?", (token,),
+    )
+    people = {
+        row[0] for row in conn.execute(
+            "SELECT surface_ref FROM room_participants "
+            "WHERE room_token = ? AND surface = 'email' AND left_at IS NULL", (token,),
+        )
+    }
+    conn.execute("DELETE FROM room_participants WHERE room_token = ?", (token,))
+    conn.executemany(
+        "INSERT INTO room_participants (room_token, surface, surface_ref, kind) "
+        "VALUES (?, 'email', ?, 'guest')",
+        [(token, thread_person_digest(token, address)) for address in sorted(people)],
+    )
+    return True
+
+
+def thread_person_digest(token: str, address: str) -> str:
+    """How `_keep_thread_switch` records one of the thread's people: enough to
+    recognise them when they write, without their address."""
+    return hashlib.sha256(f"{token}\0{address}".encode()).hexdigest()
+
+
+def drop_thread_switch(conn: sqlite3.Connection, token: str) -> None:
+    """Forget the switch of a deleted email thread room (`_keep_thread_switch`)."""
+    for table in ("room_vetoes", "room_policy", "room_bindings", "room_participants"):
+        conn.execute(f"DELETE FROM {table} WHERE room_token = ?", (token,))
+
+
+def _delete_room_rows(
+    conn: sqlite3.Connection, token: str, *, keep_switch: bool = False,
+) -> None:
     """Every row keyed on a room's token, the room itself included.
 
     The body of `delete_web_chat_room`, shared with the side-room removal in
     `_migrate_private_replies`. Commits nothing: the caller's transaction
-    holds it.
+    holds it. ``keep_switch`` leaves the rows `_keep_thread_switch` names.
     """
     refs = _room_ref_tokens(conn, token, include_surface_refs=False)
     ref_marks = ", ".join("?" for _ in refs)
@@ -5190,13 +5255,19 @@ def _delete_room_rows(conn: sqlite3.Connection, token: str) -> None:
     )
     conn.execute(f"DELETE FROM messages WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM message_deletions WHERE room_token IN ({ref_marks})", refs)
-    conn.execute(f"DELETE FROM room_bindings WHERE room_token IN ({ref_marks})", refs)
+    if keep_switch:
+        conn.execute(
+            f"DELETE FROM room_bindings WHERE room_token IN ({ref_marks}) "
+            "AND surface != 'email'", refs,
+        )
+    else:
+        conn.execute(f"DELETE FROM room_bindings WHERE room_token IN ({ref_marks})", refs)
+        conn.execute(f"DELETE FROM room_policy WHERE room_token IN ({ref_marks})", refs)
+        conn.execute(f"DELETE FROM room_vetoes WHERE room_token IN ({ref_marks})", refs)
+        conn.execute(f"DELETE FROM room_participants WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_read_state WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_members WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_dismissals WHERE room_token IN ({ref_marks})", refs)
-    conn.execute(f"DELETE FROM room_participants WHERE room_token IN ({ref_marks})", refs)
-    conn.execute(f"DELETE FROM room_policy WHERE room_token IN ({ref_marks})", refs)
-    conn.execute(f"DELETE FROM room_vetoes WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_notices WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_epochs WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM rooms WHERE token IN ({ref_marks})", refs)
@@ -13059,15 +13130,41 @@ def cleanup_old_processed_emails(
     up are the ones that produced no task at all (bot self-mail, ``discarded``,
     quiet senders), and those have no transcript row to protect them.
 
+    A row filed under an email thread the bot is switched off in is what ties a
+    later reply naming only that mail to the switch, so it stays, stripped to
+    its Message-ID (#1381). Once the thread is on again it is pruned as usual.
+
     ``retention_days <= 0`` disables the prune.
     """
     if retention_days <= 0:
         return 0
 
-    cursor = conn.execute(
-        """
-        DELETE FROM processed_emails
+    switched_off = (
+        # `thread_id IS NOT NULL` keeps this two-valued: NULL IN (...) is NULL,
+        # and the DELETE's NOT of that would keep every mail with no thread.
+        "message_id IS NOT NULL AND thread_id IS NOT NULL AND thread_id IN "
+        "(SELECT p.room_token FROM room_policy p JOIN room_bindings b "
+        " ON b.room_token = p.room_token AND b.surface = 'email' "
+        " WHERE p.vetoed_at IS NOT NULL)"
+    )
+    conn.execute(
+        f"""
+        UPDATE processed_emails SET sender_email = '', subject = NULL,
+            "references" = NULL, in_reply_to = NULL, recipients = NULL, mail_meta = NULL
         WHERE processed_at < datetime('now', '-' || ? || ' days')
+        AND sender_email != '' AND {switched_off}
+        AND (
+            task_id IS NULL
+            OR NOT EXISTS (SELECT 1 FROM messages WHERE messages.task_id = processed_emails.task_id)
+        )
+        """,
+        (retention_days,),
+    )
+    cursor = conn.execute(
+        f"""
+        DELETE FROM processed_emails
+        WHERE NOT ({switched_off})
+        AND processed_at < datetime('now', '-' || ? || ' days')
         AND (
             task_id IS NULL
             OR NOT EXISTS (SELECT 1 FROM messages WHERE messages.task_id = processed_emails.task_id)
