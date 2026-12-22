@@ -2049,6 +2049,7 @@ function createSession(): ChatSession {
           policy: fresh.policy ?? null,
           off: fresh.off ?? null,
           managed_by: fresh.managed_by ?? null,
+          removal: fresh.removal ?? null,
           unread_count: unreadFor(fresh),
           starred_count: fresh.starred_count ?? 0,
           // Whichever stamp is newer. This response was built before it was
@@ -2707,6 +2708,7 @@ function createSession(): ChatSession {
         // frame without the key (an older server) says nothing (ISSUE-819).
         shared: 'shared' in fresh ? fresh.shared : next[idx].shared,
         managed_by: 'managed_by' in fresh ? (fresh.managed_by ?? null) : next[idx].managed_by,
+        removal: 'removal' in fresh ? (fresh.removal ?? null) : next[idx].removal,
       };
       // Same invalidation the local save does, for a brain changed on another
       // surface: `!brain` on Talk, or this user's other device. The frame is
@@ -4213,6 +4215,7 @@ function createSession(): ChatSession {
     }
   }
 
+  /** Whatever the server does with it for this user: hide, leave or delete. */
   async function deleteRoom(id: number) {
     try {
       await deleteChatRoom(id);
@@ -4221,7 +4224,8 @@ function createSession(): ChatSession {
       if (e instanceof ChatRoomBusyError) {
         notifyWarning('This room has a task in progress — wait for it to finish or cancel it.');
       } else {
-        notifyError("Couldn't delete room.");
+        const action = get(rooms).find((r) => r.id === id)?.removal ?? 'delete';
+        notifyError(`Couldn't ${action} room.`);
       }
       return;
     }

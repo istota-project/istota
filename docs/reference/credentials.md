@@ -44,7 +44,7 @@ SMS, WhatsApp and push credentials are used by the daemon and the web service on
 
 ### Where each one is held
 
-Admin > Configuration shows a badge beside each credential that has a field there. The keys and headers of `anthropic` and `openrouter` have none, and are set with `istota-stack put-files` or setup.
+Admin > Configuration shows a badge beside each credential that has a field there. The keys and headers of `anthropic` and `openrouter` are in the `[providers]` section under the names of their files. The headers are entered as one JSON object.
 
 | Badge | Meaning |
 |---|---|

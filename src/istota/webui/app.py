@@ -6105,6 +6105,7 @@ def _room_snapshot(username: str) -> dict[str, dict]:
                 # on another device shows its group without the 30s poll.
                 "shared": db.room_is_shared(conn, r.token),
                 "managed_by": group_managed_by(conn, r, username),
+                "removal": _room_removal(conn, r, r.token, username),
             }
     return out
 
@@ -9248,6 +9249,7 @@ def _chat_list_rooms(username: str) -> list[dict]:
                 r, phone_bindings.get(r.token), email_thread=r.token in email_threads,
             ))
             d.update(_room_sharing(conn, r, username))
+            d["removal"] = _room_removal(conn, r, r.token, username)
             # The kebab offers "My notes" for a shared room and for any room
             # the user already has notes about (one they have since left alone).
             d["has_my_notes"] = r.token in noted
@@ -9299,6 +9301,7 @@ def _chat_create_room(username: str, name: str, *, incognito: bool = False) -> d
         room = db.create_web_chat_room(conn, username, name, incognito=incognito)
     d = _room_to_dict(room)
     d["incognito"] = incognito
+    d["removal"] = "delete"
     # Nothing has been said in it yet, so its activity stamp is its birth — but
     # it has to carry one, or the sidebar's activity sort would file the room
     # the user just created below every room they haven't touched in weeks.
@@ -9599,6 +9602,33 @@ def _is_talk_backed(conn, reg, token: str) -> bool:
     return db.get_room_binding(conn, token, "talk") is not None
 
 
+def _room_removal(conn, reg, token: str, username: str) -> str | None:
+    """What `_chat_delete_room` does for this member: ``"hide"``, ``"leave"``
+    or ``"delete"``, and None for a group-owned room, which it refuses.
+
+    Sent to the client as ``removal``, so the dialog says what the delete will
+    do rather than working it out again (#1365).
+    """
+    from istota import db
+
+    if db.is_group_owned_room(reg):
+        return None
+    # A Talk-backed room is hidden per-user, not destroyed: deleting from web
+    # must not wipe a Nextcloud Talk conversation's mirrored history, and,
+    # because the room is shared (ISSUE-134), must not hide it from the other
+    # participants. A promoted room is Talk-backed too, and was destroyed until
+    # ISSUE-408, which was never a delete: nothing is sent to Talk and the poll
+    # re-registered the surviving conversation on its next cycle.
+    if _is_talk_backed(conn, reg, token):
+        return "hide"
+    # Every member holds a handle of their own, so owning one does not make the
+    # room yours. A member who did not create it leaves it; only the creator
+    # destroys what everyone else reads.
+    if reg is not None and reg.user_id != username:
+        return "leave"
+    return "delete"
+
+
 class _RoomSettingsRefused(Exception):
     """A shared room's setting changed by someone who is not its host (403)."""
 
@@ -9871,6 +9901,7 @@ def _chat_update_room(
                 email_thread=is_email_thread_room(conn, reg.token),
             ))
         d.update(_room_sharing(conn, reg, username))
+        d["removal"] = _room_removal(conn, reg, updated.token, username)
     return d
 
 
@@ -9903,23 +9934,18 @@ def _chat_delete_room(username: str, room_id: int) -> str:
         room = _own_handle(conn, username, room_id)
         if room is None:
             return "not_found"
+        reg = db.get_room(conn, room.token)
+        removal = _room_removal(conn, reg, room.token, username)
         # A group's room is left by leaving the group, and goes only with it:
         # neither a member's leave nor the creator's delete applies.
-        if db.is_group_owned_room(db.get_room(conn, room.token)):
+        if removal is None:
             return "group_managed"
         if db.count_active_web_tasks(conn, room.token, username) > 0:
             return "busy"
-        # A Talk-backed room is hidden per-user, not destroyed: deleting from web
-        # must not wipe a Nextcloud Talk conversation's mirrored history, and —
-        # because the room is shared (ISSUE-134) — must not hide it from the
-        # other participants. Drop only this user's membership + archive their own
-        # handle; the global `rooms.archived` flag stays reserved for "the bot
-        # left the Nextcloud room" (archive_orphaned_talk_rooms). A promoted room
-        # is Talk-backed too, and took the other branch until ISSUE-408 — the
-        # delete was never a delete, since nothing is sent to Talk and the poll
-        # re-registered the surviving conversation on its next cycle.
-        reg = db.get_room(conn, room.token)
-        if _is_talk_backed(conn, reg, room.token):
+        # Drop only this user's membership and archive their own handle; the
+        # global `rooms.archived` flag stays reserved for "the bot left the
+        # Nextcloud room" (archive_orphaned_talk_rooms).
+        if removal == "hide":
             db.remove_room_member(conn, room.token, username)
             # Durable hide tombstone: the poll-time Talk-room registration
             # backfill re-adds membership for every participant, so dropping the
@@ -9929,10 +9955,7 @@ def _chat_delete_room(username: str, room_id: int) -> str:
             db.dismiss_room(conn, room.token, username)
             db.update_web_chat_room(conn, room_id, archived=True)
             return "ok"
-        # Every member holds a handle of their own, so owning *this* handle does
-        # not make the room yours. A member who did not create it leaves it;
-        # only the creator destroys what everyone else reads.
-        if reg is not None and reg.user_id != username:
+        if removal == "leave":
             db.drop_web_room_member(conn, room.token, username)
             return "ok"
         # The creator's delete destroys what every member reads, so it waits on
@@ -10897,9 +10920,12 @@ def _promoted_room_dict(room_id: int, token: str, talk_token: str) -> dict | Non
     with db.get_db(_config.db_path) as conn:
         handle = db.get_web_chat_room(conn, room_id)
         reg = db.get_room(conn, token)
-    if handle is None:
-        return None
+        if handle is None:
+            return None
+        removal = _room_removal(conn, reg, token, handle.user_id)
     d = _room_to_dict(handle)
+    # Opening a room in Talk turns its delete into a hide.
+    d["removal"] = removal
     if reg is not None:
         d["name"] = db.room_display_name(reg, handle)
         d["model"] = reg.model

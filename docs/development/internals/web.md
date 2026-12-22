@@ -276,7 +276,7 @@ The dispatch rules are in `.claude/rules/search.md`.
 | `/istota/api/settings/nextcloud-sharing` | The user's calendars and address books at the bot's share level (GET); set levels, judged by a re-read (PUT) |
 | `/istota/api/settings/nextcloud-token` | Disconnect Nextcloud (DELETE); `?unshare=true` removes the bot's shares first and keeps the token if any remain |
 | `/istota/api/admin/*` | Admin dashboard aggregates (stats, logs, config view) — allowlist-gated |
-| `/istota/api/chat/rooms` | Room CRUD (list/create); `PATCH /chat/rooms/{id}` renames and changes per-user settings, `listed` among them (an email thread only; any other room is 400); `DELETE` hard-deletes |
+| `/istota/api/chat/rooms` | Room CRUD (list/create); `PATCH /chat/rooms/{id}` renames and changes per-user settings, `listed` among them (an email thread only; any other room is 400); `DELETE` deletes the room, takes the caller out of it or hides it from their list, as its `removal` says |
 | `/istota/api/chat/rooms/{id}/promote` | Create a Talk conversation for a web-origin room and bind them, or replace a binding whose conversation was deleted |
 | `/istota/api/chat/rooms/{id}/email-grants` | An email thread room's [grants](../../features/email.md#threads-you-are-part-of) (GET), with the idle days and the caller's sending policy; `DELETE /chat/rooms/{id}/email-grants/{address}` revokes one (204). The thread's host only: anyone else, and any other room, gets 404 |
 | `/istota/api/chat/rooms/{id}/read` · `/chat/rooms/read-all` · `/chat/read-seen` | Mark read cursors; `read-seen` takes the message ids seen in All, Unread and Starred |

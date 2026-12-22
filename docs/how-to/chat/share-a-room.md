@@ -72,7 +72,7 @@ It is refused while any member has a task running there, or a question waiting f
 
 The search index, the transcripts of tasks, backups and what the bot noted in a member's own memory can still hold text from the room afterwards. See [Web chat](../../reference/web-chat.md#what-deleting-removes).
 
-Only the creator can delete a room. For anyone else, Delete only takes them out of it. A room that is open in Talk is not deleted here but hidden from your own list, and comes back when you write in it.
+Only the creator can delete a room. Anyone else is offered Leave room there, which takes only them out of it. A room that is open in Talk has Hide room instead. That takes it off your own list, and it comes back when you write in it.
 
 ## Check that it worked
 
