@@ -159,7 +159,10 @@ def _definition_from_row(row: db.ScheduledJob) -> dict:
 
 
 def _row_state(row: db.ScheduledJob) -> str:
-    return egress.job_run_state({"enabled": row.enabled, "auto_disabled_at": row.auto_disabled_at})
+    return egress.job_run_state({
+        "enabled": row.enabled, "auto_disabled_at": row.auto_disabled_at,
+        "file_error": row.file_error,
+    })
 
 
 def _job_view(
@@ -207,6 +210,8 @@ def _job_view(
     }
     if dropped:
         view["file_error"] = _COMMAND_DROPPED
+    elif not in_file and row is not None and row.file_error:
+        view["file_error"] = f"{row.file_error}. It does not run until this is corrected."
     return view
 
 

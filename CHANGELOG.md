@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A mistake in CRON.md no longer costs a job its approvals.** An entry with a wrong schedule, timezone or other mistake was deleted as a job while it did not load, with everything you had approved for it. The job is now kept as it was and does not run until the entry is corrected. You are told once about each mistake in the file, also about an entry with no name.
 - **Narrowing a job in CRON.md takes effect.** A job approved for Full access kept it when you changed its `reach` to `limited` or `public`, or took `reach` out. A host or skill removed from its `egress` list stayed approved too. The approval now goes the next time the file is read, and putting the old value back asks you again.
 - **An alert when a user's WhatsApp number has a different account.** On the Baileys connection whoever has a user's number is that user, and nobody was told when the number had passed to another person. Istota now remembers the WhatsApp account behind the number, and alerts the user and the admins when a message comes from a different one. The message is still accepted, so an admin should remove a number that is no longer the user's at once.
 - **The advice for a WhatsApp session that ended works.** The alert and `istota doctor` said to stop Istota before `istota whatsapp pair --reset`, which on the stack leaves nothing to do the pairing. They now say to leave it running and re-pair from Admin › Connections or with that command.

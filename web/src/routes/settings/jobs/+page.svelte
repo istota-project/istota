@@ -244,7 +244,8 @@
       { label: job.editable ? 'Edit' : 'View', onSelect: () => selection.push({ job: job.id }) },
     ];
     if (isModuleJob(job)) return items;
-    if (!isHolding(job)) items.push({ label: 'Run now', disabled: busy, onSelect: () => run(job) });
+    if (!isHolding(job) && !job.file_error)
+      items.push({ label: 'Run now', disabled: busy, onSelect: () => run(job) });
     items.push(
       job.state === 'running'
         ? { label: 'Disable', disabled: busy, onSelect: () => setEnabled(job, false) }
@@ -310,7 +311,7 @@
       {#snippet actions()}
         {#if !isModuleJob(job)}
           <div class="hstack wrap">
-            {#if !isHolding(job)}
+            {#if !isHolding(job) && !job.file_error}
               <Button size="sm" variant="secondary" disabled={busy} onclick={() => run(job)}
                 >Run now</Button
               >
@@ -349,6 +350,10 @@
       <p class="caption">
         Istota stopped running this job after repeated failures, which a refused host can cause.
         Enable it to start it again.
+      </p>
+    {:else if job.file_error}
+      <p class="caption">
+        {job.file_error} What you approved for it is kept. {@render cronFix()}
       </p>
     {/if}
 
@@ -482,7 +487,9 @@
                     {#if job.pending}
                       <span class="caption">Waiting for the next sync</span>
                     {:else if job.file_error}
-                      <Badge size="sm" variant="neutral">Not running</Badge>
+                      <Badge size="sm" variant={STATE_VARIANT.unreadable}
+                        >{STATE_LABEL.unreadable}</Badge
+                      >
                     {:else}
                       <Badge size="sm" variant={STATE_VARIANT[job.state]}
                         >{STATE_LABEL[job.state]}</Badge

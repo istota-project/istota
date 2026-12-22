@@ -5074,7 +5074,7 @@ def _admin_scheduler_section(conn: sqlite3.Connection) -> dict:
         """
         SELECT id, user_id, name, cron_expression, enabled, last_run_at,
                last_success_at, consecutive_failures, last_error,
-               auto_disabled_at, timezone
+               auto_disabled_at, file_error, timezone
         FROM scheduled_jobs
         ORDER BY user_id, name
         """,
@@ -5090,7 +5090,7 @@ def _admin_scheduler_section(conn: sqlite3.Connection) -> dict:
         # per-job label distinguishes them and this count cannot.
         enabled = bool(r["enabled"])
         suspended_at = _iso_utc(r["auto_disabled_at"])
-        if enabled and not suspended_at:
+        if enabled and not suspended_at and not r["file_error"]:
             active += 1
         else:
             paused += 1
@@ -5102,6 +5102,7 @@ def _admin_scheduler_section(conn: sqlite3.Connection) -> dict:
             "timezone": r["timezone"] or "",
             "enabled": enabled,
             "auto_disabled_at": suspended_at,
+            "file_error": r["file_error"],
             "last_run_at": _iso_utc(r["last_run_at"]),
             "last_success_at": _iso_utc(r["last_success_at"]),
             "consecutive_failures": r["consecutive_failures"] or 0,

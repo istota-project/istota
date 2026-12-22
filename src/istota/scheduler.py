@@ -3544,8 +3544,8 @@ def _finish_precheck(config: Config, task: db.Task, outcome: PrecheckOutcome) ->
 def _queue_prompt_after_precheck(
     conn, config: Config, task: db.Task, job: "db.ScheduledJob | None", outcome: PrecheckOutcome,
 ) -> str:
-    if job is None or not job.enabled or job.auto_disabled_at is not None:
-        return "found work, but the job is gone or switched off; nothing queued"
+    if job is None or not job.enabled or job.auto_disabled_at is not None or job.file_error:
+        return "found work, but the job is gone, switched off or not loading; nothing queued"
     try:
         prompt_id = _create_scheduled_job_task(
             conn, config, job, parent_task_id=task.parent_task_id,
@@ -10537,8 +10537,11 @@ def _sync_cron_files(conn, app_config: Config) -> None:
         content_digest,
         load_cron_document,
         migrate_db_jobs_to_file,
+        owner_problems,
         sync_cron_jobs_to_db,
     )
+    from .notifications import store
+    from .notifications.resolvers import cron_entry
 
     for user_id in list(app_config.users):
         key = f"cron:{user_id}"
@@ -10591,14 +10594,13 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                             "for %s; the rows are unchanged and the next sync "
                             "will retry", len(user_db_jobs), user_id,
                         )
-                elif not doc.jobs and not doc.states_no_jobs:
-                    retry = bool(doc.unread_names)
-                    # The file lists jobs and the parser could use none of
-                    # them — an unreadable `prompt_file`, a typo in a key.
-                    # Syncing that would orphan-delete every row while the
-                    # definitions sit in the file, and nothing would bring
-                    # them back: the next tick reads the same file the same
-                    # way. Hold, the way an unparseable fence is held.
+                elif not (
+                    doc.jobs or doc.states_no_jobs or doc.held or doc.unread_names
+                ):
+                    # The file lists jobs and no name in it can be read, so
+                    # nothing says which rows its entries are. Syncing that
+                    # would orphan-delete every row while the definitions sit
+                    # in the file. Hold, the way an unparseable fence is held.
                     logger.warning(
                         "CRON.md for %s lists jobs and none of them could be "
                         "read; leaving the %d existing scheduled job(s) alone "
@@ -10621,6 +10623,7 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                         conn, user_id, doc.jobs,
                         is_admin=app_config.is_admin(user_id),
                         unread_names=doc.unread_names,
+                        held=doc.held,
                         ceiling=app_config.security.scheduled_job_max_unapproved,
                         config=app_config,
                         file_digest=content_digest(doc.content),
@@ -10629,6 +10632,11 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                         egress.raise_refused_bell(app_config, conn, user_id, refused_subjects)
                         # The task that wrote the file may have ended first (#1336).
                         job_approval_links.post_pending(app_config, conn, user_id)
+                notices = cron_entry.sync(
+                    conn, user_id, owner_problems(conn, app_config, user_id, doc),
+                )
+                conn.commit()
+                store.deliver_pending(app_config, notices)
             else:
                 # No CRON.md — try one-time migration from DB. False here is
                 # the ordinary case (nothing to migrate, or the file already
@@ -11390,6 +11398,8 @@ def run_scheduled_job_now(
     label = f"Job '{job.name}'"
     if is_module_job(job.name):
         return None, f"{label} is managed by a module and can't be run by hand."
+    if job.file_error:
+        return None, f"{label} does not run until its entry in CRON.md is corrected."
     if job.once and rooms_egress.once_job_waiting(
         conn, job.user_id, job.name,
         ceiling=app_config.security.scheduled_job_max_unapproved,

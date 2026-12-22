@@ -1149,3 +1149,22 @@ describe('a job waiting on its owner (#1336)', () => {
     expect(screen.getByRole('heading', { name: 'Declared by this job' })).toBeInTheDocument();
   });
 });
+
+it('a kept job whose entry does not load says why, offers no run, and keeps its approvals', async () => {
+  open(
+    `${LIST}?job=1`,
+    job({
+      state: 'unreadable',
+      editable: false,
+      revision: null,
+      file_error: "Job 'digest': cron '61' is not a cron schedule.",
+    }),
+  );
+  expect(await screen.findByText('Not running')).toBeInTheDocument();
+  expect(screen.getByText(/What you approved for it is kept/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Fix it in CRON\.md/ })).toHaveAttribute(
+    'href',
+    CONFIG_EDITOR,
+  );
+  expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
+});

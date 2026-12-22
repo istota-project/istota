@@ -14,6 +14,7 @@ _CATEGORY_LABELS = {
     "health_panel": "Health reviews",
     "relay_question": "Questions from others",
     "job_failure": "Failed jobs",
+    "cron_entry": "Problems in CRON.md",
     "message_relay": "Relayed messages",
     "admin_profile_change": "Account changes",
     "admin_config_change": "Configuration changes",

@@ -439,6 +439,8 @@ export interface AdminStatsJob {
    *  overwrites that one on every sync tick. A job runs only when it is
    *  enabled and not suspended. */
   auto_disabled_at: string | null;
+  /** Why the job's CRON.md entry does not load, or null. Such a job does not run. */
+  file_error?: string | null;
   last_run_at: string | null;
   last_success_at: string | null;
   consecutive_failures: number;
@@ -6799,7 +6801,7 @@ export interface NetworkRefusal {
   origin?: 'declared' | 'runtime';
 }
 export interface NetworkJob {
-  run_state: 'running' | 'disabled' | 'suspended';
+  run_state: 'running' | 'disabled' | 'suspended' | 'unreadable';
   digest: string;
   once: boolean;
   waiting: boolean;
@@ -6914,7 +6916,7 @@ export interface ScheduledJob {
   follows_user_clock: boolean;
   enabled: boolean;
   once: boolean;
-  state: 'running' | 'disabled' | 'suspended';
+  state: 'running' | 'disabled' | 'suspended' | 'unreadable';
   last_run_at: string | null;
   last_success_at: string | null;
   /** Null for a job the scheduler is not firing, or whose zone does not load. */
@@ -6925,7 +6927,8 @@ export interface ScheduledJob {
   revision: string | null;
   editable: boolean;
   network: NetworkSubject | null;
-  /** Why the sync drops this job: in the file, and never to be a row. */
+  /** Why the job's entry in the file does not run: it was dropped, or it does not load
+   *  and the job is kept without running until it does. */
   file_error?: string;
 }
 export interface ScheduledJobs {

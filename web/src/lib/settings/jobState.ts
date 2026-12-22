@@ -3,18 +3,20 @@
  * own Scheduled jobs page and the network access card: one mapping, so the three
  * cannot disagree on a word or a colour.
  */
-export type JobState = 'running' | 'disabled' | 'suspended';
+export type JobState = 'running' | 'disabled' | 'suspended' | 'unreadable';
 
 export const STATE_LABEL = {
   running: 'Running',
   disabled: 'Disabled',
   suspended: 'Suspended',
+  unreadable: 'Not running',
 } as const;
 
 export const STATE_VARIANT = {
   running: 'success',
   disabled: 'neutral',
   suspended: 'warn',
+  unreadable: 'warn',
 } as const;
 
 const ACCESS = {

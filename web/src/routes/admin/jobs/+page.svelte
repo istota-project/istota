@@ -42,6 +42,7 @@
    *  reads as disabled, the state someone chose. */
   function stateOf(job: AdminStatsJob): JobState {
     if (!job.enabled) return 'disabled';
+    if (job.file_error) return 'unreadable';
     return job.auto_disabled_at ? 'suspended' : 'running';
   }
 
@@ -164,6 +165,7 @@
                   <td class="col-user">{job.user_id}</td>
                   <td class="col-job">
                     <div class="cell-main">{job.name}</div>
+                    {#if job.file_error}<p class="caption">{job.file_error}</p>{/if}
                     {#if job.last_error}
                       <Disclosure summary="Last error">
                         <pre class="last-error">{job.last_error}</pre>

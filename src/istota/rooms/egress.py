@@ -69,11 +69,13 @@ SEND_MAIL_VALUES = (SEND_MAIL_HELD, SEND_MAIL_POLICY)
 _LATER_DIGEST_COLUMNS = frozenset({"send_mail", "precheck", "mail_posture"})
 _JOB_ROW_COLUMNS = (
     "id, name, cron_expression, timezone, reach, once, egress_request, enabled, "
-    "auto_disabled_at, " + ", ".join(DIGEST_COLUMNS)
+    "auto_disabled_at, file_error, " + ", ".join(DIGEST_COLUMNS)
 )
 JOB_RUNNING = "running"
 JOB_DISABLED = "disabled"
 JOB_SUSPENDED = "suspended"
+#: Its CRON.md entry does not load, so the row is kept and does not run (#1387).
+JOB_UNREADABLE = "unreadable"
 #: `link` is the one-use page a job's declared requests are approved from (#1336).
 DECIDERS = frozenset({"web", "cli", "migration", "link"})
 POSTURE_PUBLIC = "public"
@@ -1448,6 +1450,8 @@ def job_run_state(row: "Mapping | sqlite3.Row") -> str:
     A job both disabled and suspended reads as disabled, the state someone chose."""
     if not row["enabled"]:
         return JOB_DISABLED
+    if row["file_error"]:
+        return JOB_UNREADABLE
     return JOB_SUSPENDED if row["auto_disabled_at"] else JOB_RUNNING
 
 
