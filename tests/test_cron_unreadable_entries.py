@@ -222,3 +222,15 @@ class TestTheOwnerIsTold:
         doc = cron_loader.parse_cron_document(
             f"```toml\n{GOOD}{BROKEN['cron']}{FINE}```\n", config, USER)
         assert doc.held == {}
+
+
+def test_a_name_reserved_for_modules_is_reported(config):
+    entry = FINE.replace("watch", "_module.mine")
+    problem, = cron_loader.cron_document_errors(
+        "```toml\n" + GOOD + entry + "```\n", config, USER,
+    )
+    assert "_module.mine" in problem and "reserved" in problem
+    _tick(config, GOOD, entry)
+    notice, = _notices(config)
+    assert "module.mine" in notice and "reserved" in notice
+    assert _names(config) == {"good"}

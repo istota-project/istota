@@ -1160,6 +1160,11 @@ def _parse_job(
             f"Job '{name or '(unnamed)'}': needs both a name and a cron schedule"
         )
         return
+    if name.startswith(_MODULE_JOB_PREFIX):
+        errors.append(
+            f"Job '{name}': names starting with '{_MODULE_JOB_PREFIX}' are reserved for "
+            "Istota's own jobs, so it is not scheduled. Give it another name"
+        )
     # A row with a schedule croniter refuses raised out of `check_scheduled_jobs`
     # and stopped every user's jobs behind it, every tick (#959).
     if not croniter.is_valid(cron):

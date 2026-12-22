@@ -262,6 +262,16 @@ class TestTheListing:
         assert job["editable"] is False
         assert job["revision"] is None
 
+    async def test_a_job_dropped_for_its_room_says_so_and_does_not_wait(self, signed_client, config):  # noqa: F811
+        _cron_file(config, DIGEST_JOB + '\n[[jobs]]\nname = "stray"\ncron = "0 7 * * *"\n'
+                   'prompt = "hi"\ntarget = "web:notmine"\n')
+        with db.get_db(config.db_path) as conn:
+            conn.execute("DELETE FROM scheduled_jobs WHERE name = 'stray'")
+        job = _named(await _listing(signed_client), "stray")
+        assert job["pending"] is False
+        assert "room" in job["file_error"]
+        assert job["editable"] is False
+
     async def test_a_command_job_the_sync_drops_is_not_pending_forever(self, signed_client, config):  # noqa: F811
         _cron_file(config, body='[[jobs]]\nname = "shell"\ncron = "0 9 * * *"\ncommand = "ls"\n')
         assert _row(config, "shell") is None
