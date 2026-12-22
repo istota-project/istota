@@ -1050,6 +1050,38 @@ def _unlisted_provider_rows(config: "Config", reach: tuple[str, ...]) -> list[st
     ]
 
 
+def _output_cap_findings(config: "Config", catalogue) -> list[str]:  # noqa: ANN001
+    """Overrides whose ``output_cap`` is ignored (not a positive int; ``0`` is
+    unset) or cut to the model's known output limit when it is sent."""
+    from .brain._resolve import native_provider_id
+
+    def _is_int(value) -> bool:  # noqa: ANN001
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    # By ref, since an OpenRouter id can spell a shipped model's ref.
+    by_ref = {m.ref: m for m in catalogue.models()}
+    ids = {m.id for m in by_ref.values()}
+    warns: list[str] = []
+    for key, override in catalogue.overrides.items():
+        legacy = key in catalogue.legacy_override_keys
+        if "output_cap" not in override or not (legacy or key in by_ref or key in ids):
+            continue
+        cap = override["output_cap"]
+        if _is_int(cap) and cap == 0:
+            continue
+        where = f"[brain.native.model_overrides.{key!r}]" if legacy else f"[models.overrides.{key!r}]"
+        if not _is_int(cap) or cap < 0:
+            warns.append(f"{where} output_cap is not a positive whole number, so it is ignored")
+            continue
+        info = by_ref.get(key)
+        if info is None or legacy:
+            info = catalogue.served_by(native_provider_id(config) or "", key)
+        limit = info.max_output_tokens
+        if _is_int(limit) and 0 < limit < cap:
+            warns.append(f"{where} output_cap {cap} is above the model's output limit, so {limit} is the most sent")
+    return warns
+
+
 def check_models_catalogue(config: "Config", probe: bool) -> CheckResult:
     """The model catalogue: the shipped file, each provider's discovery cache,
     and the config that names models.
@@ -1062,7 +1094,8 @@ def check_models_catalogue(config: "Config", probe: bool) -> CheckResult:
     resolves to nothing (`_configured_model_findings`). WARN for a cache past
     twice its TTL, a discovering provider with no cache yet or whose last fetch
     failed, an Anthropic model the API lists with no shipped price, a renamed
-    `[brain.native]` catalogue key, an override naming no model, a Claude id
+    `[brain.native]` catalogue key, an override naming no model, an override's
+    ``output_cap`` that is ignored or above the model's limit, a Claude id
     the catalogue does not list, and an alias resolving to a deprecated model.
     Reads the caches and the config file only; spawns nothing and
     opens no socket, so it is the same under `probe=False`. Names only, never
@@ -1108,6 +1141,13 @@ def check_models_catalogue(config: "Config", probe: bool) -> CheckResult:
         if key not in refs and key not in ids:
             warns.append(f"[models.overrides.{key!r}] names no model the catalogue has")
             remedies.append("Key each [models.overrides] entry by a provider/id the catalogue lists, or remove it.")
+    cap_warns = _output_cap_findings(config, catalogue)
+    if cap_warns:
+        warns.extend(cap_warns)
+        remedies.append(
+            "Set each output_cap to a positive whole number no higher than the model's "
+            "max_output_tokens, or remove it to use [brain.native] max_tokens."
+        )
 
     specs = build_providers(config)
     listing_path = anthropic_listing_key_path(config)
