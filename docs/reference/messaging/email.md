@@ -23,7 +23,7 @@ A **signup address** takes mail only while the credential it was made for exists
 The first line that applies decides:
 
 1. Mail to a signup address is stored.
-2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../../features/sharing.md), are handled at once. They start no task.
+2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../sharing.md), are handled at once. They start no task.
 3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host.
 4. Mail to a plus address belongs to that user.
 5. Mail from an address in a user's settings belongs to that user.
@@ -137,7 +137,8 @@ A held mail is a draft with a number. It is sent exactly as shown, and only the 
 | State | Meaning |
 |---|---|
 | Waiting | Neither sent nor discarded |
-| Sending | Approved, but the result is unknown. The mail may be out. Istota offers no action, so that it is not sent twice |
+| Sending | Approved and going out. Nothing can be done until it is sent or has failed |
+| Send interrupted | Istota stopped while sending. The mail may be out. Look in the Sent folder, then press Dismiss in web chat or under the bell. It closes the draft and sends nothing |
 | Sent, discarded | Done |
 
 The review page of an HTML mail lists the addresses that the mail loads or links to, up to 100. A held briefing goes out as plain text.
@@ -196,9 +197,9 @@ Mail between a user and the bot alone is one room of the user's. Their first mai
 
 | | An IMAP account | Gmail |
 |---|---|---|
-| Connected with | Server and password, in Settings > Connections or [`istota mail-account`](../cli/istota.md) | [Google](../../features/google-workspace.md), with Gmail |
+| Connected with | Server and password, in Settings > Connections or [`istota mail-account`](../cli/istota.md) | [Google](../google-workspace.md), with Gmail |
 | Name | Chosen by the user | `gmail` |
-| Read only or read and send | "Allow sending" | The Gmail access level. Sending needs `gmail.modify` in the operator's [`scopes`](../../features/google-workspace.md#settings) |
+| Read only or read and send | "Allow sending" | The Gmail access level. Sending needs `gmail.modify` in the operator's [`scopes`](../configuration/integrations.md#google_workspace) |
 | Delete | No | To the trash, after the user confirms |
 | Search | IMAP | Gmail's own, such as `from:anna@example.com newer_than:7d` |
 | Lists of senders and newsletters | Yes | No |

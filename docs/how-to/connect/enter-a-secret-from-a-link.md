@@ -59,4 +59,4 @@ Then write your next message in the same conversation, and Istota can use the cr
 
 - [Secret links](../../reference/credentials.md#secret-links)
 - [About credentials](../../explanation/credentials.md)
-- [Connecting Google from a chat](../../features/google-workspace.md#connecting-from-chat)
+- [How to connect Google from a chat](connect-your-google-account.md#from-a-chat)

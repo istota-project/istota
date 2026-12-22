@@ -4397,7 +4397,7 @@ export interface EmailNoteParts {
   remark: string;
 }
 
-export type OutgoingMailState = 'sent' | 'held' | 'failed' | 'discarded';
+export type OutgoingMailState = 'sent' | 'held' | 'failed' | 'discarded' | 'unconfirmed';
 
 export interface OutgoingMail {
   to: string[];
@@ -5421,8 +5421,11 @@ export interface DraftUrl {
 
 export interface OutboundDraft {
   id: number;
-  /** Absent on an unreadable row, which is the only field it does carry. */
+  /** Absent on an unreadable row, unless that row is `sending`. */
   status?: 'pending' | 'sending';
+  /** On a `sending` row: a live process is sending it. False means the send was
+   *  interrupted, and only then can the draft be dismissed. */
+  send_in_progress?: boolean;
   room_token?: string | null;
   task_id?: number | null;
   subject?: string;
@@ -5470,7 +5473,7 @@ export interface DraftActionResult {
   status: number;
   failure?: DraftFailure;
   /** On `conflict`: what the row is now. */
-  state?: 'pending' | 'sending' | 'sent' | 'discarded' | 'gone';
+  state?: 'pending' | 'sending' | 'sent' | 'discarded' | 'dismissed' | 'gone';
   error?: string;
   message_id?: string;
   /** The re-read row a successful PATCH returns. */
@@ -5548,6 +5551,11 @@ export function approveOutboundDraft(draftId: number): Promise<DraftActionResult
 
 export function discardOutboundDraft(draftId: number): Promise<DraftActionResult> {
   return draftAction(`/chat/drafts/${draftId}/discard`);
+}
+
+/** Close a draft whose send was interrupted. Nothing is sent. */
+export function dismissOutboundDraft(draftId: number): Promise<DraftActionResult> {
+  return draftAction(`/chat/drafts/${draftId}/dismiss`);
 }
 
 export function editOutboundDraft(draftId: number, body: string): Promise<DraftActionResult> {
@@ -6334,8 +6342,9 @@ export interface ResolvedNotification {
   object_id: string | null;
   actions: NotificationAction[];
   status_note: string | null;
-  /** Dismiss beside the actions, on a row whose actions are all links (ISSUE-1297). */
-  dismissible?: boolean;
+  /** True: Dismiss beside the actions, on a row whose actions are all links
+   *  (ISSUE-1297). False: no Dismiss on a row with no actions (#1379). */
+  dismissible?: boolean | null;
 }
 
 export interface NotificationCounts {
@@ -6774,6 +6783,9 @@ export interface WalletPurchase {
     | 'declined'
     | 'cancelled';
   created_at: string;
+  /** Closed after a fill and still counted toward the auto budget. */
+  releasable: boolean;
+  budget_released_at: string | null;
 }
 export interface WalletSettings {
   currency_precision: { default: number; exceptions: Record<string, number> };
@@ -7293,6 +7305,9 @@ export function saveWalletPolicy(policy: WalletPolicy): Promise<{ ok: boolean }>
 }
 export function cancelWalletPurchase(id: number): Promise<{ ok: boolean }> {
   return apiFetch(`/settings/wallet/purchases/${id}/cancel`, { method: 'POST' });
+}
+export function releaseWalletPurchase(id: number): Promise<{ ok: boolean }> {
+  return apiFetch(`/settings/wallet/purchases/${id}/release`, { method: 'POST' });
 }
 
 export type MailSecurity = 'tls' | 'starttls';

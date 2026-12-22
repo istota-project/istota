@@ -44,9 +44,8 @@ from istota.sandbox.host_paths import write_resolved
 
 from . import acf, media
 from .client import WordPressError, fence, fence_tree, selector
-from .common import gate, lookup, quoted, read_json_file
+from .common import gate, live_clause, lookup, quoted, read_json_file
 from .connector import _shown, check_page, connector_ability, run_connector
-from .content import LIVE_STATUSES
 from .discovery import FIELD_ABILITIES
 from .generic import annotations, run_ability
 
@@ -72,8 +71,6 @@ _AT_RE = re.compile(r"\A(ops\[[0-9]{1,2}\] )?[A-Za-z0-9_/-]{1,1100}\Z")
 #: How much of a value a `would` line shows.
 _SHOWN_CHARS = 300
 _UNKNOWN = object()
-#: Where an edit that removes no row runs without --confirmed, as `update` does.
-_UNGATED_STATUSES = frozenset({"draft", "pending", "auto-draft"})
 
 
 def _invalid(message: str, **extra) -> WordPressError:
@@ -661,10 +658,7 @@ def _subject(args, context: dict) -> str:
 
 def _actions(args, context: dict, seen: list[dict]) -> list[str]:
     """The `would` lines, or none for a draft edit that loses no rows."""
-    status = context.get("post_status")
-    # An attachment is `inherit` and public, and a status this list does not
-    # know is asked about rather than assumed private.
-    live = args.page is None and status not in _UNGATED_STATUSES
+    live = live_clause(context.get("post_status")) if args.page is None else ""
     locked = context.get("locked_by")
     removes = [(op, s) for op, s in zip(args.field_ops, seen) if op["op"] == "remove"]
     dropped = [d for s in seen for d in s.get("dropped", [])]
@@ -673,11 +667,7 @@ def _actions(args, context: dict, seen: list[dict]) -> list[str]:
         return []
     subject = _subject(args, context)
     changes = "; ".join(_describe_op(op, s, args.uploads) for op, s in zip(args.field_ops, seen))
-    head = f"change {subject}"
-    if live:
-        head += (f", which is live ({status})" if status in LIVE_STATUSES
-                 else f", which is not a draft ({status})")
-    actions = [f"{head}: {changes}"]
+    actions = [f"change {subject}{live}: {changes}"]
     if locked:
         actions.append(
             f"change {subject} while {locked} has it open in the editor; their next "
@@ -763,7 +753,9 @@ def cmd_fields_edit(args) -> dict:
             f"marks it, so this verb will not run it.",
             "connector_mismatch",
         )
-    gate(args, ctx, _actions(args, context, seen))
+    # `live_clause` fences the status itself, so it gets the one the site sent.
+    asked = {**context, "post_status": read.get("post_status")}
+    gate(args, ctx, _actions(args, asked, seen))
 
     upload_ids, report = acf.run_uploads(ctx, args.uploads, args.deadline)
     uploaded = [{"path": row["path"], "id": row["id"]} for row in report]

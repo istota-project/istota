@@ -156,7 +156,7 @@ class ResolvedNotification:
     object_id: str | None
     actions: tuple[NotificationAction, ...] = ()
     status_note: str | None = None
-    dismissible: bool = False
+    dismissible: bool | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -1138,7 +1138,7 @@ def _rendered(row: NotificationRow, view: NotificationView) -> ResolvedNotificat
         object_id=row.object_id,
         actions=tuple(view.actions or ()),
         status_note=view.status_note,
-        dismissible=bool(view.dismissible),
+        dismissible=view.dismissible,
     )
 
 

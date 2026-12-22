@@ -121,6 +121,13 @@ PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
 
 #: The ones a stage has sorted, whether they moved or kept their path.
 SORTED = frozenset({
+    "features/contacts",
+    "features/google-workspace",
+    "features/nextcloud",
+    "features/servarr",
+    "features/sharing",
+    "features/wallet",
+    "features/wordpress",
     "architecture/egress",
     "features/assignments",
     "features/briefings",

@@ -42,7 +42,7 @@ Some actions wait for your approval. The question is in the chat, with Confirm a
 
 **Read what is asked before you confirm.** "Approval asked for" is in the bot's own words. A held mail shows the recipients and the whole text; check both, since Send cannot be taken back. You can press Edit to change the text, but not the recipients.
 
-If a held mail says that it may already have gone out, look in your Sent folder. The card offers no button then, because pressing Send could send it twice.
+If a held mail says that it may already have gone out, look in your Sent folder. The card offers no Send then, because pressing it could send the mail twice. When you have looked, press Dismiss there or under the bell. It closes the card and sends nothing.
 
 ## Go on after a failed answer
 

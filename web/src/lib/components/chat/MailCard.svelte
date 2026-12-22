@@ -24,6 +24,7 @@
     held: 'warn',
     failed: 'danger',
     discarded: 'neutral',
+    unconfirmed: 'warn',
   };
 
   let {

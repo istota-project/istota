@@ -41,7 +41,7 @@ NETWORK_SITES = "istota/network-sites"
 INSTALL = (
     "Build the plugin zip with scripts/build-wordpress-connector.sh in the istota "
     "repository and upload it in wp-admin under Plugins, Add New, Upload Plugin "
-    "(network-activate it on a multisite network). See docs/features/wordpress.md."
+    "(network-activate it on a multisite network). See docs/how-to/connect/connect-wordpress.md."
 )
 #: What a site with the 0.1 plugin answers for the field abilities.
 OUTDATED = (

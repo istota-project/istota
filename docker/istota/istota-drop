@@ -13,5 +13,9 @@
 # because the files are 0400 and owned by 10001, and uid 0 here holds no
 # CAP_DAC_OVERRIDE to read them with.
 export HOME=/data/home
+# Compose passes a variable nobody set as an empty one, and OpenSSL takes an
+# empty path as a trust store with nothing in it.
+[ -n "${SSL_CERT_FILE:-}" ] || unset SSL_CERT_FILE
+[ -n "${SSL_CERT_DIR:-}" ] || unset SSL_CERT_DIR
 exec setpriv --reuid=10001 --regid=10001 --init-groups --inh-caps=-all --bounding-set=-all -- \
     /usr/local/bin/istota-secrets "$@"

@@ -6,7 +6,7 @@ sidebar_label: Move to a local workspace
 
 This guide shows you how to move an install's files out of Nextcloud and onto the machine that runs Istota. It applies when the workspace is in the bot's Nextcloud files, which `host.env` records as `STORAGE=nextcloud`. Talk and the `nextcloud` skill stay connected to your Nextcloud.
 
-The Nextcloud copy is left in place, so you can [go back](#going-back). [Storage](../../reference/stack.md#storage) describes the two modes, and [Where the workspace lives](../../features/nextcloud.md#where-the-workspace-lives) says what each means for the `nextcloud` skill.
+The Nextcloud copy is left in place, so you can [go back](#going-back). [Storage](../../reference/stack.md#storage) describes the two modes, and [Nextcloud](../../reference/nextcloud.md#the-skill) says what each means for the `nextcloud` skill.
 
 Tell your users before you start. After the move, changes they make in their Nextcloud folder no longer reach Istota.
 

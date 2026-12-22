@@ -63,6 +63,19 @@ def test_terminal_verbs(cli, verb):
     assert cli("status", pid)["purchase"]["state"] == {"fail": "failed", "cancel": "cancelled"}[verb]
 
 
+def test_the_skill_cannot_give_a_filled_purchase_its_budget_back(cli, wallet_env):
+    """#1392: `fail` leaves the budget spent, and no verb releases it."""
+    path, config, _, task_id = wallet_env
+    before = cli("cards")["remaining_auto_budget_cents"]
+    pid = buy(cli)["purchase_id"]
+    with db.get_db(path) as conn:
+        purchases.claim_fill(conn, config, user_id="alice", task_id=task_id, purchase_id=pid)
+    cli("fail", str(pid), "--reason", "Declined")
+    assert cli("cards")["remaining_auto_budget_cents"] == before - 2499
+    verbs = wallet.build_parser()._subparsers._group_actions[0].choices
+    assert set(verbs) == {"cards", "request", "status", "complete", "fail", "cancel"}
+
+
 def test_held_and_pending_refusal(cli, wallet_env):
     path, _, _, _ = wallet_env
     with db.get_db(path) as conn:
