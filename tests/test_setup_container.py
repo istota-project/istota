@@ -2436,9 +2436,12 @@ class TestMovingTheLocalPort:
         config = self._files(stack)[0]
         document = tomllib.loads(config.read_text())
         document["web"]["oauth2_redirect_uri"] = uri
-        config.write_text(apply.render_config(document))
+        header = apply.setup_config_header(inline_credentials=False)
+        config.write_text(apply.render_config(document, header=header))
         assert self._run(stack) == 0
-        assert tomllib.loads(config.read_text())["web"]["oauth2_redirect_uri"] == moved
+        text = config.read_text()
+        assert tomllib.loads(text)["web"]["oauth2_redirect_uri"] == moved
+        assert text.split("\n", 1)[0] == header.split("\n", 1)[0]
 
     def test_a_second_run_changes_nothing(self, stack):
         assert self._run(stack) == 0
