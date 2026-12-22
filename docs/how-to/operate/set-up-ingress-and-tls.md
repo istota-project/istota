@@ -16,6 +16,8 @@ Go through setup again, and choose the new mode when it asks about the web addre
 sudo istota-stack setup --web --force
 ```
 
+It writes the whole `config.toml` from its answers, so a setting that setup does not ask about goes back to its default. [Read what that resets](manage-the-stack.md#go-through-setup-again) first.
+
 It changes `host.env`, `.env` and `[site] hostname` together. If you edit them one by one instead and `DOMAIN` and `[site] hostname` differ, the daemon refuses to start.
 
 - **At your own address** (`direct`). Point the DNS name at the machine and open ports 80 and 443. The machine gets a Let's Encrypt certificate and renews it. Until the first one arrives, port 443 does not answer.

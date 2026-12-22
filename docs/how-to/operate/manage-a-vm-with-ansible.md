@@ -26,6 +26,8 @@ Two files in that directory have the detail. `ansible/defaults/main.yml` lists e
 
    To avoid starting it at all, install with `--terminal-setup` and no terminal, which stops after the build.
 
+   Such a machine has no settings to take over, so you write them all: `istota_plan` with the whole configuration, and in `istota_secrets` also `istota_web_session_secret_key`, a random value from `openssl rand -hex 32`. Without that key the web UI does not start. `ansible/README.md` has a small example. If you would rather not write the configuration by hand, finish setup first and go on with step 2.
+
 2. If it has been set up, take its settings into the inventory:
 
    ```bash

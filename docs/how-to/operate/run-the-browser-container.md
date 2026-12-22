@@ -20,6 +20,8 @@ Setup asks whether the bot can browse the web. To turn it on later:
    sudo istota-stack down && sudo istota-stack up
    ```
 
+   If `.env` has `ISTOTA_TAG_UNSIGNED=1`, add `--unsigned` to `update` and use the name in `ISTOTA_TAG`, such as `main-<commit>`.
+
 Or run `sudo istota-stack setup --web --force`, which does all of it. It writes the whole configuration from its answers, so [read what that resets](manage-the-stack.md#go-through-setup-again) first.
 
 If the machine is short of memory, set `BROWSER_MAX_INSTANCES=1` in `.env` and run `sudo istota-stack up`. Then only one user's Chrome runs at a time.

@@ -124,7 +124,21 @@ Start with a clean Debian 13 machine. Do not go through setup on it: setup makes
 
    Add `--date 2026-10-01` for the backup of one day. `--hold` keeps the restored stack off the network until you lift it.
 
-7. Read the result. If it says that nothing was restored, correct the reason it gives and run it again. If there is no config copy, continue with [On a server, by hand](#on-a-server-by-hand), from its step 2. If it names a database that failed, note it; the rest is in place.
+7. Read the result before you go on:
+
+   - **`framework: restored` and no other failure.** Everything is back.
+   - **It says that nothing was restored.** Correct the reason it gives and run it again.
+   - **There is no config copy.** Continue with [On a server, by hand](#on-a-server-by-hand), from its step 2.
+   - **`framework` has any other result.** The settings are in place, but no database is. Do not start the stack, which would begin an empty install. Correct the reason and run the restore again.
+   - **`framework: restored`, but a module failed**, such as `money:alice: error`. Running `istota-stack restore` again is refused, because the main database is back. Restore that one module while the stack is still stopped:
+
+     ```bash
+     istota-stack compose run --rm --no-deps --entrypoint istota-drop daemon \
+         python -m istota.maintenance.db_restore --user alice --module money
+     ```
+
+     Add `--date` for an older snapshot if the newest one is damaged.
+
 8. Delete `key-file`, and continue with [Put the credentials back](#put-the-credentials-back).
 
 ## On a server, from your own archive
@@ -146,6 +160,14 @@ This is the way back for an install that kept its files on the server. `istota-s
    ```bash
    sudo /srv/app/istota/src/host/provision.sh
    ```
+
+4. If the install ran skill plugins, install them again before the first start. The archive has their wheels but not the installed plugins, and a daemon that starts without a plugin deletes that plugin's scheduled jobs and their network approvals:
+
+   ```bash
+   sudo istota-stack plugins sync
+   ```
+
+   It prints `changed` and exits 2 when it installed them.
 
 The archive has the credentials, so go to [Start it and check it](#start-it-and-check-it). What was recorded after the archive was made is lost.
 
@@ -189,14 +211,23 @@ Use this when `istota-stack restore` has no copy of the settings to work from.
    Keep the lines that begin with `ISTOTA_TAG`. [`host.env` and `.env`](../../reference/environment-variables.md#hostenv-and-env) has the keys for a proxy or a certificate of your own. If you have the old `stack.env` and `host.env` from `Backups/config/`, copy the values from them.
 
 6. If the snapshots are not in the workspace's `Backups/db/snapshots/`, copy them there. On local storage that is `/srv/app/istota/data/workspace/Backups/db/snapshots/`, owned by uid 10001.
-7. Restore the databases. Run this twice: the first run brings back the list of users, and the second the module databases of every user on it:
+7. Check that the restore finds the snapshots. This lists their dates:
+
+   ```bash
+   sudo istota-stack compose run --rm --no-deps --entrypoint istota-drop daemon \
+       python -m istota.maintenance.db_restore --list
+   ```
+
+   If it says `no snapshots found`, they are not where the settings say. Correct that first.
+
+   Then restore the databases. Run this twice: the first run brings back the list of users, and the second the module databases of every user on it:
 
    ```bash
    sudo istota-stack compose run --rm --no-deps --entrypoint istota-drop daemon \
        python -m istota.maintenance.db_restore --all
    ```
 
-   `refused_empty` beside a module is a module that user never used. The command then exits 1, and that is not a problem. For the framework database, or any other failure, stop and read the message.
+   Read the output, not the exit status. Both runs must print `framework: restored` with a date. `framework: no_snapshot` means that nothing was restored, although the command exits 0. `refused_empty` beside a module is a module that user never used; the command then exits 1, and that is not a problem. For any other failure, stop and read the message.
 
 8. Set the machine up:
 
@@ -254,6 +285,11 @@ No database backup has the installation's own credentials: the model key, and th
 A restored bot polls mail, runs jobs and sends messages as soon as it can reach the network. Leaving credentials out does not prevent that, since the restored database holds working ones. The hold does. Check the install before you lift it.
 
 1. On a server, point the hostname's DNS at the new machine if its address changed. With a Let's Encrypt certificate, the web UI answers only when the name points here and the certificate has been issued. A new hostname also needs new OAuth callback and webhook addresses at the services that use them.
+
+   No backup holds `/srv/app/istota/certs/`, so a certificate from outside goes back by hand. If you use one of your own, put `fullchain.pem` and `privkey.pem` there again.
+
+   Behind a reverse proxy, the restored settings name the old machine's private address. If this machine has another one, set it with `sudo istota-stack host-env LISTEN_ADDR=10.0.0.5`, and change the same address in the `NGINX_PUBLISH` or `NGINX_PUBLISH_TLS` line of `/srv/app/istota/.env`. Then run `sudo /srv/app/istota/src/host/provision.sh`, forward the proxy to the new address, and copy the new `certs/fullchain.pem` to it if it checks a self-signed certificate ([Behind a reverse proxy](set-up-ingress-and-tls.md#behind-a-reverse-proxy)).
+
 2. Start the stack. It is still held:
 
    - On a Mac, or on a server after `istota-stack restore`: `istota-stack up`.
@@ -276,7 +312,9 @@ A restored bot polls mail, runs jobs and sends messages as soon as it can reach 
 
    On a server, programs outside the containers, such as the Nextcloud mount, are not held. If that matters, block the machine's outgoing traffic at its provider too.
 
-4. Sign in as an admin and open a few rooms and modules. If you cannot sign in, `sudo istota auth reset <user> --print-link` prints a password link where email sign-in is on.
+4. Sign in as an admin with a password, and open a few rooms and modules. If you have no password, `sudo istota auth reset <user> --print-link` prints a link to set one where email sign-in is on.
+
+   Signing in with Nextcloud or with a mailed code cannot work while the hold is on, since both need the network. If the install has only Nextcloud sign-in, do steps 5 to 8 from the command line, and sign in after you lift the hold. Do not lift it just to sign in.
 5. Check that the master key belongs to the databases. A key and a database can both look right and not match. From a terminal, export the stored credentials of a user who has some, then delete the file:
 
    ```bash
@@ -294,9 +332,10 @@ Then let it out:
 
 ```bash
 sudo istota-stack hold off
-sudo systemctl enable --now istota-stack   # on a server: start at boot
-istota-stack create                        # on a Mac: start with the VM, and build what is missing
+sudo systemctl enable --now istota-stack   # on a server
 ```
+
+On a Mac, run `istota-stack hold off`, then `istota-stack create`, which makes Istota start with the VM again and builds what is missing.
 
 ## With the configuration backup alone
 
