@@ -84,6 +84,20 @@ That refusal also covers a disabled or suspended `once` job, which the page does
 
 A `once` job that declared nothing still fires limited and takes its refusal rows with it when it deletes itself. An occurrence deletes its job only if it ran the text the row and the file still hold: the completion path compares `tasks` with the row, and `cron_loader.remove_finished_once_job` compares the file under its lock, since an edit may not have reached the row. An edit kept this way goes through the sync's edit path, so its approval is dropped and the job holds again, and the sync clears `last_run_at` so that a dated job is not left a year from its next slot.
 
+## Stored credentials
+
+An assignment, and a job without a room, hold a stored credential only by an approval of their own (#1391). It uses the tables above: a request is a `credential:<name>` row in `egress_refused`, an approval is `credential:<name>` in `egress_grants` for an assignment and `credential:<digest>:<name>` for a job, since a credential in a job is as strong as the text that uses it. The digest rule, the re-ask with its diff and the lifecycle in CRON.md are those of `open` and `mail`. Host grants stay separate: approving a credential does not open its site.
+
+`broker.grants.needs_approval` says which tasks this is: a wake and every task that descends from one, room or no room, and a task without a room that descends from a job. `ensure_credential_grants` writes an approved name to the task's snapshot with revision 0 (`APPROVAL_REVISION`; `put_grant` counts from 1), and `check_credential_use` asks for the approval again at each use, so taking it back stops a running task. `egress.credential_subject` answers only for the wake or the occurrence itself, so a subtask and a `!retry` copy get none.
+
+- **One writer.** `approve_credential`, called by `POST /settings/network/credential` alone. `add_grant`, `decide_declared`, the one-use link and the CLI refuse the kind, and `open_declared` leaves it out, so neither the chat card nor the link shows one.
+- **The request says nothing back.** `vault_access_request` answers the same for a name that exists and one that does not. A refused `get`, entry or one-time code files the same request by itself; a placeholder the proxy refused does not. Both write the refusal log, and the owner's page is the first place where the name is looked up.
+- **Which jobs can hold one.** `egress.credential_bar` names why a job cannot: it has a room, is public, answers other people's mail, or runs a skill command. The sync ends the approvals of a job that comes under one.
+- **When the name goes.** Deleting a credential, or moving a field to another entry, calls `egress.forget_credential`, so a new credential under the name starts without approvals.
+- **Reading a value.** The public socket otherwise follows the reveal policy and not grants. For these tasks it asks for the approval too, or a credential marked readable would be open to every wake.
+
+With the broker off none of this is checked: the pages show no Credentials card, the sync files no request and clears the open ones, and a `once` job waits on none. Forge tokens and share secrets cannot be approved here.
+
 ## The deployment default
 
 A job's `reach` says what it runs as: `limited`, `public` or `full`. `private` is the earlier spelling of `limited`, and a job that states nothing is limited. `[security] scheduled_job_max_unapproved` is the widest a job gets with no approval, `public` by default. A typo reads as `limited`, and the config editor asks for a typed confirmation. `egress.unapproved_reach` holds [the table](../../reference/files/cron-md.md#network-access).
@@ -155,7 +169,7 @@ Each of these is known. What a user should take from them is in [About network a
 - **Skill CLIs run host-side.** The CONNECT list does not bound them. A `local` skill is local because the model cannot pick its destination beyond the verb rules, and that survey is not a proof.
 - **Mail with a person in the loop.** A held draft may carry private data out once a person approves it. Istota cannot see where an own address forwards to.
 - **`ntfy --click` and links in mail to the user.** A URL the model wrote reaches the user's own device and leaves only if they tap it.
-- **Credentials a limited task keeps.** A limited task keeps its vault and grants. A placeholder can go only to an approved host, and `istota-credential get` for an entry marked readable returns the value into the task, where it can leave only by an approved host or an open verb.
+- **Credentials a limited task keeps.** A limited task keeps its vault and grants; a wake or a job without a room has only what its owner approved for it ([stored credentials](#stored-credentials)). A placeholder can go only to an approved host, and `istota-credential get` for an entry marked readable returns the value into the task, where it can leave only by an approved host or an open verb.
 - **Writers left open on `briefings_config`.** `group run`, `group delete`, `group delivery`, `group revoke-approval`, `schedule set` and `schedule remove` change no prompt or source and stay open under the flag.
 - **Pollers.** An already-subscribed feed's poller, `feeds refresh` and `poll` keep fetching. A limited task cannot change what they fetch.
 - **A limited job's publish target.** A job runs limited without approval, and `publish_shared_kv` sends its answer to shared KV, from where it reaches other users' briefings. `_publish_result_to_shared_kv` gates on the writer, who has to be an admin, and reads no reach.

@@ -1752,6 +1752,7 @@ def cmd_egress(args):
                 egress.describe_subject(
                     conn, args.user, subject,
                     ceiling=config.security.scheduled_job_max_unapproved,
+                    broker=config.security.credential_broker.enabled,
                 )
                 for subject in egress.list_subject_names(conn, args.user)
             ]
@@ -1759,7 +1760,10 @@ def cmd_egress(args):
                 print(json.dumps({"user": args.user, "subjects": subjects}, indent=2))
                 return
             for item in subjects:
-                entries = [*item["hosts"], *(f"skill:{name}" for name in item["skills"])]
+                entries = [
+                    *item["hosts"], *(f"skill:{name}" for name in item["skills"]),
+                    *(f"credential:{name}" for name in item["credentials"]),
+                ]
                 state = f"{item['by_default']}-by-default" if item["by_default"] else item["state"]
                 # A job's name comes from CRON.md, which a model can write.
                 subject = egress.visible_line(item["subject"])

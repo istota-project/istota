@@ -27,7 +27,7 @@
     type AssignmentItem,
     type AssignmentTopUpResult,
   } from '$lib/api';
-  import { NetworkAccessCard } from '$lib/components/settings';
+  import { CredentialAccessCard, NetworkAccessCard } from '$lib/components/settings';
   import { renderUntrustedMarkdown } from '$lib/markdown';
   import { invalidateNotificationCounts } from '$lib/stores/notifications';
   import {
@@ -642,6 +642,11 @@
     subject={detail.network}
     showJobText={false}
     externalSkills={detail.external_skills}
+    onChanged={changed}
+  />
+  <CredentialAccessCard
+    subject={detail.network}
+    offered={detail.credentials ?? null}
     onChanged={changed}
   />
 {/if}

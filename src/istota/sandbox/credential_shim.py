@@ -22,7 +22,7 @@ It replaces the socket client ``skills/developer.setup_env`` used to generate.
 With the broker enabled, developer credential helpers use placeholders. The
 legacy ``env`` verb still uses the same public socket and reveal policy.
 
-Ten verbs::
+Eleven verbs::
 
     istota-credential list                       # shared credential names
     istota-credential placeholder <name>         # inert auth-header text
@@ -35,6 +35,11 @@ Ten verbs::
     istota-credential recovery-set <name>         # recovery codes on stdin
     istota-credential request-link <name> --url URL [--username]
                                                   # the user types it into a link
+    istota-credential request-access <name>       # ask the user to approve it here
+
+``request-access`` is for an assignment's wake and a scheduled job without a room,
+which hold a stored credential only once the user approved it for them. It sends
+a name, grants nothing, and answers the same for a name that does not exist.
 
 ``request-link`` asks the proxy to send the user a one-use link to a form where
 they enter the credential themselves. The proxy delivers the link to their
@@ -150,6 +155,7 @@ USAGE = (
     "  istota-credential recovery-set NAME [--format codes|phrase|block]  # read stdin\n"
     "  istota-credential new SLUG [--username USER] [--url URL] [--length N] [--no-symbols]\n"
     "  istota-credential request-link NAME --url URL [--username]\n"
+    "  istota-credential request-access NAME\n"
 )
 
 
@@ -452,6 +458,9 @@ def _cmd_placeholder(args: list[str]) -> int:
                 raise ProxyError("credential_is_otp_seed: use browse --fill-otp")
             hosts = item.get("bound_hosts", [])
             print("Bound hosts: " + (", ".join(hosts) or "unbound"), file=sys.stderr)
+            if reply.get("needs_approval") is True and item.get("grant") != "granted":
+                print("Not approved for this assignment or job, so the site gets this text as it "
+                      f"is. Ask with: istota-credential request-access {name}", file=sys.stderr)
             print("{{cred:" + name + "}}", end="")
             return 0
     raise ProxyError("credential name is unavailable")
@@ -528,6 +537,21 @@ def _cmd_request_link(args: list[str]) -> int:
     if not all(isinstance(reply.get(field), str) for field in _LINK_FIELDS):
         raise ProxyError("the credential proxy answered unparseably")
     print(json.dumps({field: reply[field] for field in _LINK_FIELDS}))
+    return 0
+
+
+def _cmd_request_access(args: list[str]) -> int:
+    if len(args) != 1 or args[0].startswith("--"):
+        print(USAGE, file=sys.stderr)
+        return EXIT_REFUSED
+    reply = _request({"type": "vault_access_request", "name": args[0]})
+    if reply.get("requested") is not True:
+        raise ProxyError("the credential proxy answered unparseably")
+    print(json.dumps({
+        "name": args[0], "requested": True,
+        "note": "The user is asked when this run ends. If they approve, a later run has it. "
+                "This does not say whether the credential exists.",
+    }))
     return 0
 
 
@@ -745,6 +769,7 @@ def main(argv: list[str] | None = None) -> int:
         "otp-set": lambda: _cmd_otp_set(rest),
         "recovery-set": lambda: _cmd_recovery_set(rest),
         "request-link": lambda: _cmd_request_link(rest),
+        "request-access": lambda: _cmd_request_access(rest),
     }
     handler = handlers.get(verb)
     if handler is None:

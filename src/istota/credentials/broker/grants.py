@@ -12,6 +12,10 @@ from .bindings import get_binding, forge_bindings, credential_name, get_entry_bi
 
 NAMESPACE = "_credential_grants"
 
+#: The snapshot revision of a name held by an approval on the job's or the assignment's
+#: page (`rooms.egress`) and not by a grant to rooms. `put_grant` counts from 1.
+APPROVAL_REVISION = 0
+
 AUTO_GRANT_PREFIX = "auto:"
 AUTO_GRANT_DONE = "granted"
 AUTO_GRANT_PENDING = "pending"
@@ -257,6 +261,40 @@ def _in_scope(grant, task, scheduled):
                 and (grant["scope_mode"] == "all" or task["conversation_token"] in grant["rooms"]))
 
 
+def _lineage_has(conn, task_id, user_id, condition):
+    """Whether this task or one of its ancestors matches, walked as
+    `_link_saved_for_lineage` does."""
+    return conn.execute(
+        f"""WITH RECURSIVE lineage(id, parent, depth) AS (
+               SELECT id, parent_task_id, 0 FROM tasks WHERE id = ? AND user_id = ?
+               UNION ALL
+               SELECT t.id, t.parent_task_id, l.depth + 1 FROM tasks t
+               JOIN lineage l ON t.id = l.parent WHERE l.depth < 64
+           )
+           SELECT 1 FROM tasks WHERE id IN (SELECT id FROM lineage) AND ({condition}) LIMIT 1""",
+        (task_id, user_id),
+    ).fetchone() is not None
+
+
+_OF_AN_ASSIGNMENT = "source_type = 'assignment' OR assignment_id IS NOT NULL"
+
+
+def needs_approval(conn, task_id, user_id):
+    """Whether this task holds a credential only by approval of its own subject (#1391):
+    an assignment's wake, a job with no room, and whatever descends from either."""
+    if _lineage_has(conn, task_id, user_id, _OF_AN_ASSIGNMENT):
+        return True
+    row = conn.execute("SELECT conversation_token FROM tasks WHERE id=? AND user_id=?",
+                       (task_id, user_id)).fetchone()
+    return (row is not None and not row[0]
+            and _lineage_has(conn, task_id, user_id, "scheduled_job_id IS NOT NULL"))
+
+
+def _approved(conn, task_id):
+    from istota.rooms import egress
+    return egress.task_credentials(conn, db.get_task(conn, task_id))
+
+
 def _withheld(binding, withheld_scopes):
     # A guest's turn withholds every scope, which keeps the host's credentials
     # out of the task (multiplayer D2): a vault entry whenever anything is withheld,
@@ -303,15 +341,23 @@ def ensure_credential_grants(conn, task_id, user_id, *, withheld_scopes=frozense
         return {}
     task, scheduled = _task_context(conn, task_id, user_id)
     if not task["credential_grants_initialized"]:
+        # What a grant to rooms covers never includes an assignment, room or no room.
+        by_room = not _lineage_has(conn, task_id, user_id, _OF_AN_ASSIGNMENT)
         for row in conn.execute("SELECT name FROM credential_grants WHERE user_id=?", (user_id,)):
             name = row["name"]
             grant = get_grant(conn, user_id, name)
             binding = get_entry_binding(conn, user_id, name)
-            if (binding and binding["hosts"] and _in_scope(grant, task, scheduled)
+            if (by_room and binding and binding["hosts"] and _in_scope(grant, task, scheduled)
                     and not _withheld(binding, withheld_scopes)
                     and not _link_saved_for_lineage(conn, task_id, user_id, name)):
                 conn.execute("INSERT OR IGNORE INTO credential_task_grants VALUES (?, ?, ?, ?)",
                              (task_id, user_id, name, grant["policy_revision"]))
+        for name in sorted(_approved(conn, task_id)):
+            binding = get_entry_binding(conn, user_id, name)
+            if (binding and binding["hosts"] and not _withheld(binding, withheld_scopes)
+                    and not _link_saved_for_lineage(conn, task_id, user_id, name)):
+                conn.execute("INSERT OR IGNORE INTO credential_task_grants VALUES (?, ?, ?, ?)",
+                             (task_id, user_id, name, APPROVAL_REVISION))
         conn.execute("UPDATE tasks SET credential_grants_initialized=1 WHERE id=? AND user_id=?",
                      (task_id, user_id))
     return {row["name"]: row["policy_revision"] for row in conn.execute(
@@ -320,7 +366,8 @@ def ensure_credential_grants(conn, task_id, user_id, *, withheld_scopes=frozense
 
 
 def check_credential_use(conn, task_id, user_id, name):
-    """The grant half of a live check: snapshot, revision and scope, no host.
+    """The grant half of a live check: snapshot, revision and scope, no host. A name held
+    by approval has no revision: the approval must still be there.
 
     The private skill channel asks only this, because the host a skill hands
     the value to is the skill's own check (the browser fill's origin).
@@ -331,6 +378,8 @@ def check_credential_use(conn, task_id, user_id, name):
     policy_name = credential_name(conn, user_id, name)
     snapshot = conn.execute("SELECT policy_revision FROM credential_task_grants "
                             "WHERE task_id=? AND user_id=? AND name=?", (task_id, user_id, policy_name)).fetchone()
+    if snapshot is not None and snapshot[0] == APPROVAL_REVISION:
+        return None if policy_name in _approved(conn, task_id) else "credential_not_granted"
     grant = get_grant(conn, user_id, name)
     if snapshot is None or grant is None:
         return "credential_not_granted"
@@ -358,7 +407,7 @@ def check_credential_grant(conn, task_id, user_id, name, host, header, *, config
         binding = None
     if binding is None or host not in binding["hosts"]:
         return "credential_not_bound"
-    if host.startswith("http://") and not grant["allow_http"]:
+    if host.startswith("http://") and not (grant and grant["allow_http"]):
         return "credential_https_required"
     if header.lower() not in binding["headers"]:
         return "credential_header_not_allowed"

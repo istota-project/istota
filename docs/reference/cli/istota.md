@@ -141,6 +141,8 @@ This is the one place where another user's approvals can be changed. A user has 
 | `public` | Reading public addresses, for this text | The same, and when the job's `reach` is not `"public"` |
 | `mail` | Mail under the user's own Sending mail setting, for this text | The same, and when the job's `send_mail` is not `"policy"` |
 
+A stored credential (`credential:NAME`) is listed and can be revoked here, and only its owner can approve one, [on the page](../credentials.md#assignments-and-jobs-without-a-room).
+
 An approval of `open`, `public` or `mail` ends when the job's text changes. `revoke` takes an entry as `list --json` prints it, with its digest. The job does not ask again for what you revoked. An unknown subject and a refused entry exit 1.
 
 See [Network access of a job](../files/cron-md.md#network-access) and [What each task may reach](../sandbox.md#what-each-task-may-reach).
