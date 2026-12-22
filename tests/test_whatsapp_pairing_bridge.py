@@ -958,7 +958,9 @@ class TestTheBranchesNothingReachedBefore:
 
             result = await instance.repair_session(USER)
             assert result.reason == PAIRING_RESET_REFUSED
-            assert "istota whatsapp pair --reset" in result.message
+            # `pair --reset` would attach to this same bridge (#1383).
+            assert "Restart this process" in result.message
+            assert "istota whatsapp pair" not in result.message
 
     async def test_a_failed_delegated_reset_spends_no_restart(
         self, config, sockets, monkeypatch,

@@ -689,7 +689,9 @@ class TestTheWindowMirror:
 
         message = row(config.db_path)["message"]
         assert "Connections" in message
-        assert "istota whatsapp pair" in message
+        # `--reset`, for the confirmation; and nothing to stop first (#1383).
+        assert "istota whatsapp pair --reset" in message
+        assert "stop the istota daemon and any sidecar unit and run `istota whatsapp pair" not in message
         # The refusal the old wording walked into.
         assert "request a re-pair again" not in message.lower()
 

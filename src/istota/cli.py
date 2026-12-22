@@ -2889,8 +2889,9 @@ def _whatsapp_attach_refusal(config) -> str | None:
             f"The pairing code would be published to {relay}, which the task "
             f"sandbox binds ({bound}) — a model task could read it and link "
             "itself as a device. Point [whatsapp.baileys] pairing_relay_path "
-            "outside it, or stop the scheduler and pair from this terminal, "
-            "which writes no relay file at all."
+            "outside it and restart istota. Only on an install without "
+            "containers can you stop the daemon and any sidecar unit instead "
+            "and pair from this terminal, which writes no relay file at all."
         )
     return None
 
@@ -3492,8 +3493,7 @@ def cmd_whatsapp_pair(args):
     stopped the socket is gone and the probe is silent — while a sidecar run as
     its own systemd unit or compose service is still running and still holding
     the session directory. Own-sidecar mode therefore names the sidecar as well
-    as the daemon before it spawns anything, as do the two doctor/alert
-    remedies. A real guard is an advisory lock inside the session directory
+    as the daemon before it spawns anything. A real guard is an advisory lock inside the session directory
     taken by whichever process opens it, which needs a lock on the Node side
     and belongs with the unit that runs it.
 

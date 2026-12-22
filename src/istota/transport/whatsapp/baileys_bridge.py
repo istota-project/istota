@@ -3050,7 +3050,7 @@ class BaileysBridge:
                     "aside once, and on the shape where it runs the sidecar "
                     "itself that is the bound — asking again is a retry loop "
                     "against a link WhatsApp watches for churn. Restart this "
-                    "process, or run `istota whatsapp pair --reset` afresh."
+                    "process and ask again."
                 ),
             )
 
@@ -3943,7 +3943,7 @@ class BaileysBridge:
         if self._on_qr is None:
             logger.info(
                 "whatsapp.baileys.qr_offered: the session is unpaired. Run "
-                "`istota whatsapp pair` to link it.",
+                "`istota whatsapp pair --reset` to link it.",
             )
             return
         self._call_back(self._on_qr, value, label="qr")

@@ -65,7 +65,7 @@ Files that were attached are not sent again. Attach them to a new message instea
 
 A scheduled job or a briefing needs its id. It runs as it is defined now, so a job that you corrected runs corrected, and `!resume` also starts it from the beginning. It is refused while the job runs, and for five minutes after its last run. A job that failed for good also has Run now under the bell.
 
-A task that runs, waits or finished cannot be retried.
+A task that runs, waits or finished cannot be retried. A task that you asked for by SMS or WhatsApp cannot be retried either, and neither command works by SMS.
 
 ## Check that it worked
 
