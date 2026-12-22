@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from istota.lib.atomic_write import replace_at
 from istota.lib.filenames import MAX_NAME_BYTES, safe_filename
+from istota.lib.workspace_marker import mount_problem
 from istota.sandbox.host_paths import owner_path_parts
 from istota.sandbox.user_scope import is_scopable_user_id
 
@@ -2549,6 +2550,24 @@ def upload_file_to_inbox_v2(
 _DATED_MEMORY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
 
 
+def workspace_mount_problem(config: "Config") -> str | None:
+    """Why a configured workspace mount cannot be trusted now, or None.
+
+    A mount that went away leaves its mountpoint behind as an empty local
+    directory, or a host folder's empty stand-in, in which nothing written
+    survives (ISSUE-1152) and every file reads as deleted. None for a local
+    workspace, which has no mount to lose.
+    """
+    mount = getattr(config, "workspace_mount_path", None)
+    if mount is None:
+        return None
+    try:
+        resolved = Path(mount).resolve()
+    except (OSError, RuntimeError, ValueError):
+        resolved = Path(mount)
+    return mount_problem(resolved, bool(getattr(config, "storage_is_nextcloud", False)))
+
+
 def open_walked_dir(root: Path | None, *parts: str) -> tuple[int | None, bool]:
     """``(fd, absent)`` on ``{root}/{parts...}``, walked with no link followed.
 
@@ -2569,10 +2588,14 @@ def open_walked_dir(root: Path | None, *parts: str) -> tuple[int | None, bool]:
         return None, False
 
 
+def is_dated_memory_name(name: str) -> bool:
+    return _DATED_MEMORY_PATTERN.match(name) is not None
+
+
 def dated_memory_names(dir_fd: int) -> list[str]:
     """The regular ``YYYY-MM-DD.md`` files in ``dir_fd``, sorted by name."""
     with os.scandir(dir_fd) as entries:
-        listed = sorted(e.name for e in entries if _DATED_MEMORY_PATTERN.match(e.name))
+        listed = sorted(e.name for e in entries if is_dated_memory_name(e.name))
     names = []
     for name in listed:
         try:

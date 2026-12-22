@@ -820,16 +820,9 @@ def _workspace_problem(config: "Config") -> str | None:
     empty stand-in where nothing reads as "nothing to archive" and the files
     come back with the mount. The rule `db_backup` and the persona sync use.
     """
-    from istota.lib.workspace_marker import mount_problem
+    from istota.storage import workspace_mount_problem
 
-    mount = config.workspace_mount_path
-    if mount is None:
-        return None
-    try:
-        resolved = Path(mount).resolve()
-    except OSError as exc:
-        return f"the workspace mount {mount} cannot be resolved ({exc.strerror or exc})"
-    problem = mount_problem(resolved, config.storage_is_nextcloud)
+    problem = workspace_mount_problem(config)
     return f"the workspace mount is not usable: {problem}" if problem else None
 
 

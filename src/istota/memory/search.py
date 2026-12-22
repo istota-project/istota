@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import sqlite3
+import stat
 import struct
 import threading
 from dataclasses import dataclass, field
@@ -882,6 +883,7 @@ def reindex_skill_overlays(
         open_overlay_dir,
         read_overlay_bytes,
     )
+    from istota.storage import workspace_mount_problem  # noqa: PLC0415 - import cycle
 
     # `has_workspace` before the join, not after: `workspace_path` is None
     # without a workspace and `None / "Users/…"` is a TypeError. This
@@ -894,10 +896,17 @@ def reindex_skill_overlays(
     if not bot_dir:
         return 0, 0
     user_root = config.workspace_path / f"Users/{user_id}"
+    if workspace_mount_problem(config) is not None:
+        return 0, 0
     overlay_dir = contained_overlay_dir(
         user_root / bot_dir / "config" / "skills", user_root
     )
-    if overlay_dir is None or not overlay_dir.is_dir():
+    if overlay_dir is None:
+        return 0, 0
+    if not overlay_dir.is_dir():
+        if _overlay_folder_is_gone(user_root, bot_dir):
+            for stale in _stale_overlay_sources(conn, user_id, set()):
+                _delete_source_chunks(conn, user_id, "skill_overlay", stale)
         return 0, 0
 
     try:
@@ -985,6 +994,21 @@ def reindex_skill_overlays(
     for stale in _stale_overlay_sources(conn, user_id, live):
         _delete_source_chunks(conn, user_id, "skill_overlay", stale)
     return files, chunks
+
+
+def _overlay_folder_is_gone(user_root: Path, bot_dir: str) -> bool:
+    """Whether ``config/skills`` was deleted, rather than not reachable: absent
+    from a ``config`` folder that opens."""
+    from istota.storage import open_walked_dir  # noqa: PLC0415 - import cycle
+
+    fd, _absent = open_walked_dir(user_root, bot_dir, "config")
+    if fd is None:
+        return False
+    os.close(fd)
+    fd, absent = open_walked_dir(user_root, bot_dir, "config", "skills")
+    if fd is not None:
+        os.close(fd)
+    return absent
 
 
 def _stale_overlay_sources(
@@ -1121,6 +1145,182 @@ def reindex_user_memory(conn: sqlite3.Connection, config, user_id: str) -> int:
     )
 
 
+def reindex_dated_files(
+    conn: sqlite3.Connection,
+    namespace: str,
+    source_type: str,
+    root: Path | None,
+    parts: tuple[str, ...],
+    *,
+    index: bool = True,
+    force: bool = False,
+) -> tuple[int, int]:
+    """Bring the rows of one ``memories/`` folder in line with its files.
+    Returns ``(files, chunks)`` indexed.
+
+    Search serves the rows, not the files, and the nightly write indexes only
+    the file it wrote, so a dated memory deleted or corrected by hand kept its
+    old text (ISSUE-1406). As `sleep_cycle.reindex_playbook_files` does: the
+    rows of a file that is gone or blank are deleted, then, with ``index``, a
+    file whose text differs from its rows is indexed again; ``force`` indexes
+    every file. Deletes go first because rows are unique per ``content_hash``.
+
+    Only what this pass established is gone goes. ``root`` has to open, the
+    folder has to be there or absent rather than unopenable, and a file the
+    listing leaves out is looked up by name. A file that cannot be stat'd or
+    read keeps its rows. Whether the workspace itself can be trusted is the
+    caller's question (`storage.workspace_mount_problem`).
+
+    Rows of the same type under any other path, as `memory_search index file`
+    makes, are not looked at.
+    """
+    from istota.storage import (  # noqa: PLC0415 - import cycle
+        is_dated_memory_name,
+        open_walked_dir,
+        read_regular_file,
+    )
+
+    if root is None:
+        return 0, 0
+    folder = root.joinpath(*parts)
+    real = source_path(folder)
+    # Before the listing, so a file written and indexed while this runs is not
+    # taken for a stale one. By name: rows can sit under either spelling.
+    indexed: dict[str, set[str]] = {}
+    for (source_id,) in conn.execute(
+        "SELECT DISTINCT source_id FROM memory_chunks WHERE user_id = ? AND source_type = ?",
+        (namespace, source_type),
+    ).fetchall():
+        parent, name = os.path.split(source_id)
+        if parent in (real, str(folder)) and is_dated_memory_name(name):
+            indexed.setdefault(name, set()).add(source_id)
+
+    texts: dict[str, str] = {}
+    held: set[str] = set()
+    dir_fd, absent = open_walked_dir(root, *parts)
+    if dir_fd is None:
+        root_fd, _absent = open_walked_dir(root)
+        if root_fd is None or not absent:
+            if root_fd is not None:
+                os.close(root_fd)
+            return 0, 0
+        os.close(root_fd)
+    else:
+        try:
+            with os.scandir(dir_fd) as entries:
+                names = {e.name for e in entries if is_dated_memory_name(e.name)}
+            for name in sorted(names | set(indexed)):
+                try:
+                    st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    held.add(name)
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                text, refusal = read_regular_file(Path(name), dir_fd=dir_fd)
+                if refusal is not None:
+                    held.add(name)
+                elif text and text.strip():
+                    texts[name] = text
+        except OSError as e:
+            logger.warning("dated memory reindex skipped for %s: %s", namespace, e)
+            return 0, 0
+        finally:
+            os.close(dir_fd)
+
+    stale = [name for name in indexed if name not in texts and name not in held]
+    for name in stale:
+        for source_id in indexed[name]:
+            _delete_source_chunks(conn, namespace, source_type, source_id)
+    if stale:
+        logger.info("Dropped %d dated memory file(s) gone from disk for %s", len(stale), namespace)
+    if not index:
+        return 0, 0
+
+    # An edited file's rows go before any file is indexed: one of them can be
+    # the only row of text another file still has.
+    chunked = {name: chunk_text(text) for name, text in texts.items()}
+    attached: dict[str, dict[str, tuple[str | None, str | None]]] = {}
+    for name, chunks in chunked.items():
+        rows = [
+            row for source_id in indexed.get(name, ())
+            for row in conn.execute(
+                "SELECT content, topic, valid_until FROM memory_chunks "
+                "WHERE user_id = ? AND source_type = ? AND source_id = ?",
+                (namespace, source_type, source_id),
+            )
+        ]
+        # The night's topic and episode end belong to a chunk's text, so a
+        # chunk that is still there keeps them.
+        attached[name] = {r[0]: (r[1], r[2]) for r in rows}
+        if not set(attached[name]) <= set(chunks):
+            for source_id in indexed.get(name, ()):
+                _delete_source_chunks(conn, namespace, source_type, source_id)
+
+    files = total = 0
+    for name, chunks in sorted(chunked.items()):
+        if not force and all(_is_indexed(conn, namespace, chunk) for chunk in chunks):
+            continue
+        marks = [attached[name].get(chunk, (None, None)) for chunk in chunks]
+        n = index_file(
+            conn, namespace, str(folder / name), texts[name], source_type,
+            topic_per_chunk=[m[0] for m in marks],
+            valid_until_per_chunk=[m[1] for m in marks],
+        )
+        if n > 0:
+            files += 1
+            total += n
+    return files, total
+
+
+def _is_indexed(conn: sqlite3.Connection, namespace: str, chunk: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM memory_chunks WHERE user_id = ? AND content_hash = ?",
+        (namespace, _content_hash(chunk)),
+    ).fetchone() is not None
+
+
+def reindex_room_dated_files(
+    conn: sqlite3.Connection, config, token: str, *, index: bool = True, force: bool = False,
+) -> tuple[int, int]:
+    """`reindex_dated_files` for one room's ``Channels/<token>/memories``."""
+    return reindex_dated_files(
+        conn, f"channel:{token}", "channel_memory",
+        config.workspace_path / "Channels", (token, "memories"),
+        index=index, force=force,
+    )
+
+
+def room_folder_is_under_another_name(conn: sqlite3.Connection, config, token: str) -> bool:
+    """Whether ``Channels/<token>`` is missing only because the room's folder
+    has not been renamed yet.
+
+    A renamed room's rows move to its new token before its folder does
+    (`room_mount_reconcile`), so the missing folder is no deletion then. Once
+    the folder has the new name, rows under an old one describe files that are
+    not there, and recall reads them, so they are not held.
+    """
+    from .. import db
+    from istota.storage import open_walked_dir  # noqa: PLC0415 - import cycle
+
+    channels = config.workspace_path / "Channels"
+
+    def is_there(name: str) -> bool:
+        fd, absent = open_walked_dir(channels, name)
+        if fd is not None:
+            os.close(fd)
+        return not absent
+
+    row = conn.execute(
+        "SELECT new_token FROM room_token_migration WHERE old_token = ?", (token,),
+    ).fetchone()
+    if is_there(token) or (row is not None and is_there(row[0])):
+        return False
+    return any(is_there(ref) for ref in db.room_ref_tokens(conn, token, include_surface_refs=False))
+
+
 def reindex_all(
     conn: sqlite3.Connection,
     config,
@@ -1173,80 +1373,69 @@ def reindex_all(
                 stats["conversations"] += 1
                 stats["chunks"] += n
 
-    # Reindex memory files if mount available. Every read below is the
-    # hardened one, through a directory walked with no link followed: these
-    # trees are written from the user's own sandbox, and a plain `read_text`
-    # by name indexed whatever a planted link pointed at, another user's
-    # memory included, where recall then served it (ISSUE-981).
-    if config.workspace_path:
-        from istota.storage import (  # noqa: PLC0415 - import cycle
-            dated_memory_names,
-            open_walked_dir,
-            read_regular_file,
-        )
+    if not config.workspace_path:
+        return stats
 
-        from istota.sandbox.user_scope import scoped_user_dir  # noqa: PLC0415
+    from istota.storage import (  # noqa: PLC0415 - import cycle
+        validate_conversation_token,
+        workspace_mount_problem,
+    )
 
-        memories_dir = config.workspace_path / f"Users/{user_id}/memories"
-        user_root = scoped_user_dir(config.workspace_path / "Users", user_id)
-        dir_fd, _absent = open_walked_dir(user_root, "memories")
-        if dir_fd is not None:
+    problem = workspace_mount_problem(config)
+    if problem is not None:
+        # An empty stand-in, where every memory file would read as deleted.
+        logger.warning("memory files not reindexed: %s", problem)
+        stats["files_skipped"] = problem
+        return stats
+
+    # Every read below is the hardened one, through a directory walked with no
+    # link followed: these trees are written from the user's own sandbox, and a
+    # plain `read_text` by name indexed whatever a planted link pointed at,
+    # another user's memory included, where recall then served it (ISSUE-981).
+    from istota.sandbox.user_scope import scoped_user_dir  # noqa: PLC0415
+
+    # Before USER.md: rows are unique per content hash, and that pass always
+    # runs, so it restores a chunk whose row a stale dated file held.
+    files, n = reindex_dated_files(
+        conn, user_id, "memory_file",
+        scoped_user_dir(config.workspace_path / "Users", user_id), ("memories",), force=True,
+    )
+    stats["memory_files"] += files
+    stats["chunks"] += n
+
+    stats["chunks"] += reindex_user_memory(conn, config, user_id)
+
+    n_files, n_chunks = reindex_skill_overlays(conn, config, user_id)
+    stats["skill_overlays"] = n_files
+    stats["chunks"] += n_chunks
+
+    # Channel memory files, dated and durable
+    channels_dir = config.workspace_path / "Channels"
+    if channels_dir.is_dir():
+        stats["channel_memories"] = 0
+        stats["channel_durable"] = 0
+        tokens = {d.name for d in channels_dir.iterdir() if d.is_dir()}
+        # And rooms with rows and no folder, whose files are what is gone.
+        for token in channel_chunk_tokens(conn):
             try:
-                for name in dated_memory_names(dir_fd):
-                    content, _reason = read_regular_file(Path(name), dir_fd=dir_fd)
-                    if content and content.strip():
-                        n = index_file(conn, user_id, str(memories_dir / name), content, "memory_file")
-                        if n > 0:
-                            stats["memory_files"] += 1
-                            stats["chunks"] += n
-            finally:
-                os.close(dir_fd)
-
-        stats["chunks"] += reindex_user_memory(conn, config, user_id)
-
-        n_files, n_chunks = reindex_skill_overlays(conn, config, user_id)
-        stats["skill_overlays"] = n_files
-        stats["chunks"] += n_chunks
-
-    # Reindex channel memory files (dated + durable CHANNEL.md)
-    if config.workspace_path:
-        channels_dir = config.workspace_path / "Channels"
-        if channels_dir.is_dir():
-            stats["channel_memories"] = 0
-            stats["channel_durable"] = 0
-            for token_dir in sorted(channels_dir.iterdir()):
-                if not token_dir.is_dir():
-                    continue
-                token = token_dir.name
-                if db.room_is_incognito(conn, token):
-                    continue
-                channel_user_id = f"channel:{token}"
-                memories_dir = token_dir / "memories"
-                dir_fd, _absent = open_walked_dir(channels_dir, token, "memories")
-                if dir_fd is not None:
-                    try:
-                        for name in dated_memory_names(dir_fd):
-                            content, _reason = read_regular_file(Path(name), dir_fd=dir_fd)
-                            if not (content and content.strip()):
-                                continue
-                            n = index_file(
-                                conn,
-                                channel_user_id,
-                                str(memories_dir / name),
-                                content,
-                                "channel_memory",
-                            )
-                            if n > 0:
-                                stats["channel_memories"] += 1
-                                stats["chunks"] += n
-                    finally:
-                        os.close(dir_fd)
-                # Durable CHANNEL.md — durable like USER.md, refreshed on edit.
-                # The leaf `O_NOFOLLOW`: no task can rename the room's folder.
-                n = reindex_channel_memory(conn, channel_user_id, token_dir / "CHANNEL.md")
-                if n > 0:
-                    stats["channel_durable"] += 1
-                    stats["chunks"] += n
+                tokens.add(validate_conversation_token(token))
+            except ValueError:
+                continue
+        for token in sorted(tokens):
+            if db.room_is_incognito(conn, token):
+                continue
+            if room_folder_is_under_another_name(conn, config, token):
+                continue
+            files, n = reindex_room_dated_files(conn, config, token, force=True)
+            stats["channel_memories"] += files
+            stats["chunks"] += n
+            # The leaf `O_NOFOLLOW`: no task can rename the room's folder.
+            n = reindex_channel_memory(
+                conn, f"channel:{token}", channels_dir / token / "CHANNEL.md",
+            )
+            if n > 0:
+                stats["channel_durable"] += 1
+                stats["chunks"] += n
 
     return stats
 
