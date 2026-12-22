@@ -2067,7 +2067,7 @@ def fx_sync(ctx, backfill_days):
 
 @fx_group.command("show")
 @click.option("--source", type=click.Choice(["NBP", "ECB"], case_sensitive=False),
-              default="NBP", show_default=True)
+              default="ECB", show_default=True)
 @click.option("--currency", help="The foreign currency, e.g. USD (default: every stored one)")
 @click.option("--date", "day", help="YYYY-MM-DD: the rate on or before it, and the one before it")
 @pass_ctx

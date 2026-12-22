@@ -125,9 +125,9 @@ istota-skill money import-csv /path/to/export.csv --account Assets:Bank:Checking
 # Run periodic money tasks (Monarch sync + exchange rates + invoice scheduler) — invoked by cron, but usable ad hoc
 istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--skip-fx] [--no-match-invoices] [--tolerance 5]
 
-# Exchange rates: fetch what the ledgers need (NBP, else the ECB) into fx-prices.beancount
+# Exchange rates: fetch what the ledgers need (the ECB, or NBP for zloty ledgers) into fx-prices.beancount
 istota-skill money fx sync [--backfill-days N]
-# Stored rates only; --date gives the rate on or before the day and the last one before it
+# Stored rates only (ECB unless --source NBP); --date gives the rate on or before the day and the last one before it
 istota-skill money fx show [--source NBP|ECB] [--currency USD] [--date YYYY-MM-DD]
 
 # Ryczałt revenue register (ewidencja przychodów) of a Polish entity; --format csv answers {"csv": "..."} in JPK_EWP's column order

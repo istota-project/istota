@@ -2370,7 +2370,7 @@ def build_parser():
     p_fx_sync.add_argument("--backfill-days", type=int,
                            help="Fetch at least this many days back, whatever is stored already")
     p_fx_show = fx_sub.add_parser("show", help="Show stored rates; fetches nothing")
-    p_fx_show.add_argument("--source", choices=["NBP", "ECB"], default="NBP")
+    p_fx_show.add_argument("--source", choices=["NBP", "ECB"], default="ECB")
     p_fx_show.add_argument("--currency", help="The foreign currency, e.g. USD")
     p_fx_show.add_argument("--date", metavar="YYYY-MM-DD",
                            help="The rate on or before this date, and the one before it")

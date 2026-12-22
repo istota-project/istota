@@ -16,8 +16,9 @@ stored rates alone do not say so: issuing an invoice stores a few days of its ow
 
 ``fx-prices.beancount`` sits beside the ledgers it serves, in the ledgers
 folder, because an ``include`` is resolved from the including ledger's folder
-and the ledger guard refuses anything outside it. It is append-only and holds
-each stored rate once, keyed on (date, base, quote, source). A ledger gets
+and the ledger guard refuses anything outside it. It holds each stored rate once, keyed on (date,
+base, quote, source), all from one source (`ledger_source`): new rates are
+appended, and a change of source replaces the old one's. A ledger gets
 ``include "fx-prices.beancount"`` once, and only after the file holds a price,
 because an include naming a missing file is an error for every reader.
 """
@@ -29,6 +30,8 @@ import io
 import logging
 import os
 import re
+import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -49,24 +52,29 @@ NBP_MAX_RANGE_DAYS = 93
 BACKFILL_DAYS = 10
 # How far back a sync reaches for a gap, an older posting or an older stored rate.
 MAX_CATCH_UP_DAYS = 366
-_MAX_BODY_BYTES = 1 << 20
+_MAX_BODY_BYTES = 4 << 20
+_MAX_ECB_CSV_BYTES = 16 << 20
 CROSS_PLACES = Decimal("0.000001")
 
 NBP_URL = "https://api.nbp.pl/api/exchangerates/rates/a/{code}/{start}/{end}/?format=json"
-ECB_URL = (
-    "https://data-api.ecb.europa.eu/service/data/EXR/D.{code}.EUR.SP00.A"
-    "?startPeriod={start}&endPeriod={end}&format=csvdata"
-)
+# The whole history in one file. The ECB's query API (data-api.ecb.europa.eu)
+# left most requests unanswered for 10 to 60 seconds when tried in December 2026.
+ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip"
+_ECB_CSV_NAME = "eurofxref-hist.csv"
+#: In NBP's table A and not among the ECB's reference rates.
+NBP_ONLY_CURRENCIES = frozenset({"CLP", "UAH", "XDR"})
 _NBP_TABLE_RE = re.compile(r"\d{1,3}/A/NBP/\d{4}")
 _HEADER = (
     "; Exchange rates written by Istota from money_fx_rates. New rates are\n"
-    "; appended; a rate already here is not written again.\n"
+    "; appended; a change of source replaces the old source's rates.\n"
 )
 _PRICE_KEY_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2})[ \t]+price[ \t]+([A-Z]{3})[ \t]+\S+[ \t]+([A-Z]{3})[ \t]*\n'
     r'[ \t]+source:[ \t]+"([^"\n]*)"',
     re.MULTILINE,
 )
+#: What follows `_PRICE_KEY_RE` in an entry `_price_entry` wrote: its `ref` and a blank line.
+_PRICE_TAIL_RE = re.compile(r'\n(?:[ \t]+ref:[^\n]*(?:\n|\Z))?(?:[ \t]*\n)?')
 _INCLUDE_RE = re.compile(rf"^include[ \t]+\"{re.escape(PRICE_FILE_NAME)}\"", re.MULTILINE)
 
 
@@ -163,28 +171,45 @@ def parse_nbp(payload, code: str) -> list[FxRate]:
     return rates
 
 
-def parse_ecb(text: str, code: str) -> list[FxRate]:
-    """The ECB's CSV answer for one currency, as rates ``code`` per one euro."""
-    where = f"ECB {code}"
-    if not text.strip():
-        return []
-    reader = csv.DictReader(io.StringIO(text))
-    missing = {"CURRENCY", "CURRENCY_DENOM", "TIME_PERIOD", "OBS_VALUE"} - set(reader.fieldnames or ())
-    if missing:
-        raise FxFetchError(f"{where}: the CSV has no {', '.join(sorted(missing))} column")
-    ref = f"ECB EXR D.{code}.EUR.SP00.A"
+def _ecb_csv(data: bytes) -> str:
+    """The history file's CSV, unpacked to a bounded size."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            # zipfile unpacks no more than the size the entry states.
+            if archive.getinfo(_ECB_CSV_NAME).file_size > _MAX_ECB_CSV_BYTES:
+                raise FxFetchError("ECB: the history file is too large")
+            return archive.read(_ECB_CSV_NAME).decode("utf-8")
+    except (zipfile.BadZipFile, zlib.error, KeyError, NotImplementedError, RuntimeError, ValueError) as exc:
+        if isinstance(exc, FxFetchError):
+            raise
+        raise FxFetchError(f"ECB: the answer is not the history file ({type(exc).__name__})") from None
+
+
+def parse_ecb(data: bytes, codes: list[str], *, start: date = date.min) -> list[FxRate]:
+    """The ECB's history file, as rates for ``codes`` per one euro, oldest first.
+
+    A row per day and a column per currency, ``N/A`` where a currency has no
+    rate that day. A currency with no column is one the ECB does not publish.
+    """
+    reader = csv.DictReader(io.StringIO(_ecb_csv(data)))
+    columns = reader.fieldnames or ()
+    if "Date" not in columns or "USD" not in columns:
+        raise FxFetchError("ECB: the history file has no Date or USD column")
+    wanted = [code for code in codes if code in columns]
     rates: list[FxRate] = []
     for row in reader:
-        if row["CURRENCY"] != code or row["CURRENCY_DENOM"] != "EUR":
-            raise FxFetchError(f"{where}: the CSV holds another series")
-        if not (row["OBS_VALUE"] or "").strip():
+        day = _iso_day(row["Date"], "ECB")
+        if day < start:
             continue
-        rates.append(FxRate(
-            source="ECB", base="EUR", quote=code,
-            rate_date=_iso_day(row["TIME_PERIOD"], where),
-            rate=_positive_rate(row["OBS_VALUE"].strip(), where), ref=ref,
-        ))
-    return rates
+        for code in wanted:
+            value = (row[code] or "").strip()
+            if value in ("", "N/A"):
+                continue
+            rates.append(FxRate(
+                source="ECB", base="EUR", quote=code, rate_date=day,
+                rate=_positive_rate(value, f"ECB {code}"), ref=f"ECB EXR D.{code}.EUR.SP00.A",
+            ))
+    return sorted(rates, key=lambda r: (r.rate_date, r.quote))
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +248,7 @@ def _client():
 
     return httpx.Client(
         timeout=FETCH_TIMEOUT_SECONDS, follow_redirects=False,
-        headers={"User-Agent": "istota-money", "Accept": "application/json, text/csv"},
+        headers={"User-Agent": "istota-money", "Accept": "application/json, application/zip"},
     )
 
 
@@ -232,8 +257,9 @@ def fetch_rates(
 ) -> list[FxRate]:
     """Every published rate for ``currencies`` from ``start`` to ``end``.
 
-    One request per currency, and for NBP per range of at most 93 days. A 404
-    is a range with no table, not an error. ``end`` is held to today, since
+    For NBP one request per currency and range of at most 93 days, where a 404
+    is a range with no table, not an error. For the ECB one request in all,
+    for its whole history. ``end`` is held to today, since
     neither source publishes ahead. Raises `FxFetchError`.
     """
     if source not in SOURCES:
@@ -248,7 +274,13 @@ def fetch_rates(
         for code in currencies:
             if not is_iso_currency(code) or code == QUOTE_CURRENCY[source]:
                 raise ValueError(f"{source} cannot quote {code!r}")
-            if source == "NBP":
+        if source == "ECB":
+            response = _get(client, ECB_URL, "ECB")
+            if response is None:
+                raise FxFetchError("ECB: HTTP 404")
+            rates.extend(parse_ecb(response.content, currencies, start=start))
+        else:
+            for code in currencies:
                 for lo, hi in _ranges(start, end, NBP_MAX_RANGE_DAYS):
                     where = f"NBP {code} {lo}..{hi}"
                     url = NBP_URL.format(code=code.lower(), start=lo, end=hi)
@@ -260,12 +292,6 @@ def fetch_rates(
                     except ValueError:
                         raise FxFetchError(f"{where}: the answer is not JSON") from None
                     rates.extend(parse_nbp(payload, code))
-            else:
-                where = f"ECB {code} {start}..{end}"
-                url = ECB_URL.format(code=code, start=start, end=end)
-                response = _get(client, url, where)
-                if response is not None:
-                    rates.extend(parse_ecb(response.text, code))
     finally:
         if own:
             client.close()
@@ -484,40 +510,54 @@ def sync_rates(
     posting that needs each currency, and ``backfill_days`` asks for at least
     that many days back, whatever is stored. A fetch failure is logged with
     its source, currency and range, reported in ``errors`` and costs that
-    currency alone. Commits after each currency, so the database is never
-    locked across a request.
+    request's currencies alone: one for NBP, all of them for the ECB, whose
+    one file holds every currency. Commits after each currency, so the
+    database is never locked across a request.
     """
     result = FxSyncResult()
     for source, currencies in sources.items():
+        starts: dict[str, date] = {}
         for code in currencies:
             base, quote = pair_for(source, code)
-            covered = _coverage(conn, source, base, quote)
             start = _sync_start(
-                covered, today, needed_from=(needed_from or {}).get(code),
+                _coverage(conn, source, base, quote), today,
+                needed_from=(needed_from or {}).get(code),
                 oldest_stored=_oldest_stored(conn, source, base, quote),
                 backfill_days=backfill_days,
             )
-            if start > today:
-                continue
+            if start <= today:
+                starts[code] = start
+        requests = [list(starts)] if source == "ECB" and starts else [[code] for code in starts]
+        for codes in requests:
             try:
-                rates = fetch_rates(source, [code], start, today, client=client)
-            except (FxFetchError, ValueError) as exc:
-                logger.warning(
-                    "fx fetch failed source=%s currency=%s range=%s..%s: %s",
-                    source, code, start, today, exc,
+                fetched = fetch_rates(
+                    source, codes, min(starts[code] for code in codes), today, client=client,
                 )
-                result.errors.append({
-                    "source": source, "currency": code, "start": start.isoformat(),
-                    "end": today.isoformat(), "error": str(exc),
-                })
+            except (FxFetchError, ValueError) as exc:
+                for code in codes:
+                    logger.warning(
+                        "fx fetch failed source=%s currency=%s range=%s..%s: %s",
+                        source, code, starts[code], today, exc,
+                    )
+                    result.errors.append({
+                        "source": source, "currency": code, "start": starts[code].isoformat(),
+                        "end": today.isoformat(), "error": str(exc),
+                    })
                 continue
-            inserted, conflicts = store_rates(conn, rates)
-            _record_coverage(
-                conn, source, base, quote, covered=covered, start=start, rates=rates, today=today,
-            )
-            conn.commit()
-            result.stored.extend(inserted)
-            result.conflicts.extend(conflicts)
+            for code in codes:
+                base, quote = pair_for(source, code)
+                rates = [
+                    r for r in fetched
+                    if (r.base, r.quote) == (base, quote) and r.rate_date >= starts[code]
+                ]
+                inserted, conflicts = store_rates(conn, rates)
+                _record_coverage(
+                    conn, source, base, quote, covered=_coverage(conn, source, base, quote),
+                    start=starts[code], rates=rates, today=today,
+                )
+                conn.commit()
+                result.stored.extend(inserted)
+                result.conflicts.extend(conflicts)
     return result
 
 
@@ -526,37 +566,45 @@ def sync_rates(
 # ---------------------------------------------------------------------------
 
 
-def cross_source(fx_sources) -> str | None:
-    """The source a ledger's rates come from: NBP when named, else the ECB."""
-    for source in ("NBP", "ECB"):
-        if source in fx_sources:
-            return source
-    return None
+def ledger_source(fx_sources, needs: list[tuple[str | None, frozenset[str]]]) -> str | None:
+    """The one source a folder's ledgers take their rates from.
+
+    ``needs`` is each ledger's operating currency and the foreign currencies
+    it holds. The folder shares a price file, so its ledgers share a source.
+    With both named it is the ECB, except NBP where a ledger converts into
+    zloty or holds a currency only NBP publishes.
+    """
+    named = [source for source in SOURCES if source in fx_sources]
+    if len(named) < 2:
+        return named[0] if named else None
+    for operating, foreign in needs:
+        if foreign and (operating == "PLN" or foreign & NBP_ONLY_CURRENCIES):
+            return "NBP"
+    return "ECB"
 
 
 def currencies_to_fetch(
-    fx_sources, ledger_needs: list[tuple[str | None, frozenset[str]]], *,
+    fx_sources, ledger_needs: list[tuple[str | None, str | None, frozenset[str]]], *,
     entity_currencies: frozenset[str] = frozenset(),
 ) -> dict[str, list[str]]:
     """Per source, the currencies to fetch for ledgers holding foreign ones.
 
-    ``ledger_needs`` is each ledger's operating currency and the foreign
-    currencies it holds or has an import account in. A ledger needs each of
-    those and its operating currency, from one source, so every rate a ledger
-    converts by names one source's tables. The source's own quote currency
-    needs no fetch. ``entity_currencies`` (``pl_billing_currencies``) come
-    from NBP alone, and only while ``fx_sources`` names it.
+    ``ledger_needs`` is each ledger's source (`ledger_source`), operating
+    currency and the foreign currencies it holds or has an import account in.
+    A ledger needs each of those and its operating currency, from one source,
+    so every rate a ledger converts by names one source's tables. The
+    source's own quote currency needs no fetch. ``entity_currencies``
+    (``pl_billing_currencies``) come from NBP alone, and only while
+    ``fx_sources`` names it.
     """
     wanted: dict[str, set[str]] = {}
-    source = cross_source(fx_sources)
-    if source is not None:
+    for source, operating, foreign in ledger_needs:
+        if source is None or not foreign:
+            continue
         codes = wanted.setdefault(source, set())
-        for operating, foreign in ledger_needs:
-            if not foreign:
-                continue
-            codes |= set(foreign)
-            if operating and is_iso_currency(operating):
-                codes.add(operating)
+        codes |= set(foreign)
+        if operating and is_iso_currency(operating):
+            codes.add(operating)
     if entity_currencies and "NBP" in fx_sources:
         wanted.setdefault("NBP", set()).update(entity_currencies)
     out = {}
@@ -648,18 +696,66 @@ def cross_rates(rates: list[FxRate], pairs) -> list[FxRate]:
     return derived
 
 
+def _source_name(source: str) -> str:
+    """``NBP`` for ``NBP`` and for ``NBP cross``."""
+    return source.split(" ", 1)[0]
+
+
+def _switch_day(old: set[tuple[str, str, str, str]], new: list[FxRate], pairs) -> str | None:
+    """The first day a new source's rates stand in for the ``old`` entries.
+
+    None while the new source has no rate for a pair the old entries convert,
+    so a failed or partial first fetch never takes a working rate away.
+    """
+    if not new:
+        return None
+    first: dict[frozenset[str], str] = {}
+    for rate in new:
+        pair, day = frozenset((rate.base, rate.quote)), rate.rate_date.isoformat()
+        first[pair] = min(day, first.get(pair, day))
+    served = {frozenset((base, quote)) for _day, base, quote, _source in old}
+    needed = served & {frozenset(pair) for pair in pairs}
+    if _source_name(new[0].source) == "ECB":
+        # Waiting for a rate the ECB never publishes would leave the file as it is for good.
+        needed = {pair for pair in needed if not pair & NBP_ONLY_CURRENCIES}
+    if not needed <= set(first):
+        return None
+    return max((first[pair] for pair in needed), default=min(first.values()))
+
+
+def _without(text: str, drop: set[tuple[str, str, str, str]]) -> str:
+    """``text`` without the price entries in ``drop``; everything else is kept."""
+    kept, position = [], 0
+    for match in _PRICE_KEY_RE.finditer(text):
+        if match.groups() not in drop:
+            continue
+        kept.append(text[position:match.start()])
+        tail = _PRICE_TAIL_RE.match(text, match.end())
+        position = tail.end() if tail else match.end()
+    return "".join(kept) + text[position:]
+
+
 def write_price_file(folder: Path, rates: list[FxRate], *, pairs=()) -> dict:
     """Append each of ``rates`` the folder's price file does not hold yet.
 
-    ``pairs`` are the ``(held currency, operating currency)`` pairs the
-    folder's ledgers convert between, and each gets the derived rates
-    `cross_rates` makes from ``rates``, written beside the published ones.
+    ``rates`` are one source's. ``pairs`` are the ``(held currency, operating
+    currency)`` pairs the folder's ledgers convert between, and each gets the
+    derived rates `cross_rates` makes from ``rates``, written beside the
+    published ones.
+
+    Where the file holds another source's rates, those are removed from the
+    first day ``rates`` serve every pair they did (`_switch_day`), and earlier
+    days keep them: beancount takes one price per pair and day, so two
+    sources on one day would leave which one to the order of the file. Until
+    then nothing is written. The removed rates are still in the store.
+
     Under the ledger folder's lock, the lock every ledger write takes, with
-    the file read and appended without following a link. Returns ``written``
-    (prices appended) and ``prices`` (prices the file holds now).
+    the file read and written without following a link. Returns ``written``
+    (prices appended), ``prices`` (prices the file holds now) and, when some
+    were, ``replaced`` (another source's prices removed).
     """
-    from .edit import _ledger_lock
-    from .transactions import _append_entries_unlocked, _read_ledger_bytes
+    from .edit import _atomic_write, _ledger_lock
+    from .transactions import _append_entries_unlocked, _read_ledger_bytes, backup_ledger
 
     path = Path(folder) / PRICE_FILE_NAME
     every = list(rates) + cross_rates(rates, pairs)
@@ -667,19 +763,38 @@ def write_price_file(folder: Path, rates: list[FxRate], *, pairs=()) -> dict:
         existing = _read_ledger_bytes(path)
         text = existing.decode("utf-8") if existing is not None else ""
         keys = _price_keys(text)
+        since = ""
+        drop: set[tuple[str, str, str, str]] = set()
+        current = {_source_name(rate.source) for rate in rates}
+        other = {key for key in keys if _source_name(key[3]) not in current}
+        if other:
+            day = _switch_day(other, every, pairs)
+            if day is None:
+                return {"written": 0, "prices": len(keys)}
+            # A day already moved stays moved.
+            since = min([day, *(key[0] for key in keys - other)])
+            drop = {key for key in other if key[0] >= since}
         entries: list[str] = []
         if existing is None:
             entries.append(_HEADER.rstrip("\n"))
+        keys -= drop
         for rate in sorted(every, key=lambda r: (r.rate_date, r.source, r.base, r.quote)):
             key = (rate.rate_date.isoformat(), rate.base, rate.quote, rate.source)
-            if key in keys:
+            if key in keys or key[0] < since:
                 continue
             keys.add(key)
             entries.append(_price_entry(rate))
         written = len(entries) - (1 if existing is None else 0)
-        if written:
+        if drop:
+            # One replace for both halves, so no reader finds the days empty.
+            backup_ledger(path)
+            _atomic_write(path, _without(text, drop) + "".join(f"\n{e}\n" for e in entries))
+        elif written:
             _append_entries_unlocked(path, entries)
-    return {"written": written, "prices": len(keys)}
+    out = {"written": written, "prices": len(keys)}
+    if drop:
+        out["replaced"] = len(drop)
+    return out
 
 
 def has_include(ledger_path: Path) -> bool:
@@ -800,8 +915,12 @@ def run_sync(
             for code in foreign | {operating}:
                 needed_from[code] = min(posted + [needed_from.get(code, date.max)])
 
+    by_folder: dict[Path, list[tuple[str | None, frozenset[str]]]] = {}
+    for path, operating, foreign in needs.values():
+        by_folder.setdefault(path.parent, []).append((operating, foreign))
+    folder_source = {f: ledger_source(fx_sources, held) for f, held in by_folder.items()}
     sources = currencies_to_fetch(
-        fx_sources, [(op, foreign) for _p, op, foreign in needs.values()],
+        fx_sources, [(folder_source[p.parent], op, foreign) for p, op, foreign in needs.values()],
         entity_currencies=entity_currencies,
     )
     result = sync_rates(
@@ -811,11 +930,9 @@ def run_sync(
     if ledger_errors:
         out["ledger_errors"] = ledger_errors
 
-    source = cross_source(fx_sources)
     wanting = {key: path for key, (path, _op, foreign) in needs.items() if foreign}
-    if not wanting or source is None:
+    if not wanting or not fx_sources:
         return out
-    rates = stored_rates(conn, source=source)
     folders = sorted({path.parent for path in wanting.values()})
     written_folders: set[Path] = set()
     for folder in folders:
@@ -826,6 +943,7 @@ def run_sync(
             for code in foreign
         }
         try:
+            rates = stored_rates(conn, source=folder_source[folder])
             outcome = write_price_file(folder, rates, pairs=pairs)
         except Exception as exc:  # noqa: BLE001 - retried next run; the rates are stored
             logger.warning("fx price file not written in %s", folder, exc_info=True)

@@ -4,8 +4,10 @@ No test reaches the network: httpx is mocked with `httpx.MockTransport`, and
 lookups read rates inserted straight into `money_fx_rates`.
 """
 
+import io
 import json
 import logging
+import zipfile
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
@@ -42,11 +44,32 @@ def _nbp_text(code="USD", rates=NBP_USD_RATES):
 
 NBP_USD = json.loads(_nbp_text(), parse_float=Decimal)
 
-ECB_CHF = (
-    "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE,OBS_STATUS\n"
-    "EXR.D.CHF.EUR.SP00.A,D,CHF,EUR,SP00,A,2026-12-17,0.9412,A\n"
-    "EXR.D.CHF.EUR.SP00.A,D,CHF,EUR,SP00,A,2026-12-18,0.9398,A\n"
+# The ECB's history file: a column per currency, a row per day, newest first,
+# `N/A` for a day a currency has no rate, and a trailing comma on every line.
+ECB_CSV = (
+    "Date,USD,CHF,PLN,BGN,\n"
+    "2026-12-18,1.0704,0.9293,4.4383,N/A,\n"
+    "2026-12-17,1.0711,0.9302,4.4565,N/A,\n"
+    "2026-12-16,1.0704,0.9326,4.4683,N/A,\n"
 )
+
+
+def _ecb_zip(text=ECB_CSV, name="eurofxref-hist.csv"):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(name, text)
+    return out.getvalue()
+
+
+def _both_handler(calls=None, *, ecb=None, nbp=None):
+    """The ECB's file on its own host, NBP's API on the other."""
+    def handler(request):
+        if request.url.host == "www.ecb.europa.eu":
+            if calls is not None:
+                calls.append(str(request.url))
+            return ecb(request) if ecb else httpx.Response(200, content=_ecb_zip())
+        return (nbp or _nbp_handler(calls))(request)
+    return handler
 
 
 def _client(handler):
@@ -108,17 +131,29 @@ class TestParsers:
             fx.parse_nbp(bad, "USD")
 
     def test_ecb_is_stored_as_published_foreign_units_per_euro(self):
-        rates = fx.parse_ecb(ECB_CHF, "CHF")
-        assert rates == [
-            FxRate("ECB", "EUR", "CHF", date(2026, 12, 17), Decimal("0.9412"),
-                   "ECB EXR D.CHF.EUR.SP00.A"),
-            FxRate("ECB", "EUR", "CHF", date(2026, 12, 18), Decimal("0.9398"),
-                   "ECB EXR D.CHF.EUR.SP00.A"),
-        ]
+        rates = fx.parse_ecb(_ecb_zip(), ["CHF"])
+        assert rates[-1] == FxRate("ECB", "EUR", "CHF", date(2026, 12, 18), Decimal("0.9293"),
+                                   "ECB EXR D.CHF.EUR.SP00.A")
+        assert [r.rate_date.day for r in rates] == [16, 17, 18]
 
-    def test_ecb_refuses_a_csv_without_its_columns(self):
-        with pytest.raises(FxFetchError, match="column"):
-            fx.parse_ecb("a,b\n1,2\n", "CHF")
+    def test_ecb_leaves_out_a_day_or_a_currency_with_no_rate(self):
+        assert fx.parse_ecb(_ecb_zip(), ["BGN", "TWD"]) == []
+
+    @pytest.mark.parametrize("data", [
+        b"<html>not a zip</html>",
+        _ecb_zip("a,b\n1,2\n"),
+        _ecb_zip("Date,USD,\n2026-12-18,abc,\n"),
+        _ecb_zip("Date,USD,\nsoon,1.07,\n"),
+        _ecb_zip(name="other.csv"),
+    ], ids=["not-a-zip", "no-date-column", "bad-rate", "bad-day", "no-history-file"])
+    def test_ecb_refuses_a_file_that_is_not_its_history(self, data):
+        with pytest.raises(FxFetchError):
+            fx.parse_ecb(data, ["USD"])
+
+    def test_ecb_refuses_a_file_that_unpacks_too_large(self, monkeypatch):
+        monkeypatch.setattr(fx, "_MAX_ECB_CSV_BYTES", 50)
+        with pytest.raises(FxFetchError, match="too large"):
+            fx.parse_ecb(_ecb_zip(), ["USD"])
 
 
 class TestFetch:
@@ -139,19 +174,19 @@ class TestFetch:
         assert "/2026-01-01/2026-04-03/" in calls[0]
         assert "/2026-04-04/2026-06-30/" in calls[1]
 
-    def test_ecb_through_the_api(self):
-        seen = []
+    def test_ecb_is_one_request_naming_no_currency(self):
+        calls = []
+        rates = fx.fetch_rates("ECB", ["CHF", "USD"], date(2026, 12, 17), date(2026, 12, 18),
+                               client=_client(_both_handler(calls)))
+        assert calls == ["https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip"]
+        assert sorted((r.quote, r.rate_date.day) for r in rates) == [
+            ("CHF", 17), ("CHF", 18), ("USD", 17), ("USD", 18),
+        ]
 
-        def handler(request):
-            seen.append(request.url)
-            return httpx.Response(200, text=ECB_CHF)
-
-        rates = fx.fetch_rates("ECB", ["CHF"], date(2026, 12, 15), date(2026, 12, 18),
-                               client=_client(handler))
-        assert len(rates) == 2
-        assert seen[0].host == "data-api.ecb.europa.eu"
-        assert seen[0].path.endswith("/EXR/D.CHF.EUR.SP00.A")
-        assert seen[0].params["startPeriod"] == "2026-12-15"
+    def test_a_missing_ecb_file_is_an_error_not_an_empty_range(self):
+        with pytest.raises(FxFetchError, match="404"):
+            fx.fetch_rates("ECB", ["USD"], date(2026, 12, 17), date(2026, 12, 18),
+                           client=_client(lambda request: httpx.Response(404)))
 
     @pytest.mark.parametrize("response", [
         httpx.Response(500, text="down"),
@@ -270,6 +305,22 @@ class TestStore:
         assert calls == [] and result.stored == []
 
 
+    def test_an_ecb_sync_is_one_request_whatever_the_currencies(self, conn):
+        calls = []
+        result = fx.sync_rates(conn, {"ECB": ["CHF", "PLN", "USD"]}, date(2026, 12, 18),
+                               client=_client(_both_handler(calls)))
+        assert len(calls) == 1 and len(result.stored) == 9 and result.errors == []
+        fx.sync_rates(conn, {"ECB": ["CHF", "PLN", "USD"]}, date(2026, 12, 18),
+                      client=_client(_both_handler(calls)))
+        assert len(calls) == 1
+
+    def test_a_failed_ecb_request_names_each_currency_it_cost(self, conn):
+        result = fx.sync_rates(conn, {"ECB": ["CHF", "USD"]}, date(2026, 12, 18),
+                               client=_client(lambda request: httpx.Response(503)))
+        assert [e["currency"] for e in result.errors] == ["CHF", "USD"]
+        assert fx.stored_rates(conn) == []
+
+
 def _daily_handler(calls=None, *, quiet_from=date(2027, 1, 1)):
     """NBP answering every weekday: the month times 100 plus the day, as a rate."""
     from datetime import timedelta
@@ -381,20 +432,42 @@ class TestSyncLeavesNoGap:
         assert {r.base for r in result.stored} == {"CHF", "USD"}
 
 
-class TestWhichCurrencies:
-    def test_nbp_serves_the_ledgers_when_named(self):
-        assert fx.currencies_to_fetch(["NBP", "ECB"], [("USD", frozenset({"PLN", "EUR"}))]) == {
-            "NBP": ["EUR", "USD"],
-        }
+class TestWhichSource:
+    BOTH = ["ECB", "NBP"]
 
-    def test_the_ecb_serves_them_otherwise(self):
-        assert fx.currencies_to_fetch(["ECB"], [("USD", frozenset({"CHF"}))]) == {
-            "ECB": ["CHF", "USD"],
-        }
+    @pytest.mark.parametrize("needs, source", [
+        ([("USD", {"EUR"})], "ECB"),
+        ([("USD", {"CAD", "PLN"})], "ECB"),
+        ([("PLN", {"USD"})], "NBP"),
+        # One price file serves the folder, so one zloty ledger decides for all.
+        ([("USD", {"CAD"}), ("PLN", {"USD"})], "NBP"),
+        # NBP publishes the hryvnia and the ECB does not.
+        ([("USD", {"CAD", "UAH"})], "NBP"),
+        # Neither does this one, so nothing is gained by leaving the ECB.
+        ([("USD", {"TWD"})], "ECB"),
+        # A zloty ledger holding only zloty converts nothing.
+        ([("USD", {"CAD"}), ("PLN", set())], "ECB"),
+    ])
+    def test_with_both_named(self, needs, source):
+        needs = [(operating, frozenset(held)) for operating, held in needs]
+        assert fx.ledger_source(self.BOTH, needs) == source
+        assert fx.ledger_source(["NBP", "ECB"], needs) == source
+
+    def test_one_named_serves_everything(self):
+        assert fx.ledger_source(["NBP"], [("USD", frozenset({"EUR"}))]) == "NBP"
+        assert fx.ledger_source(["ECB"], [("PLN", frozenset({"USD"}))]) == "ECB"
+        assert fx.ledger_source([], [("USD", frozenset({"EUR"}))]) is None
+
+
+class TestWhichCurrencies:
+    def test_each_ledger_takes_its_folders_source(self):
+        assert fx.currencies_to_fetch(["NBP", "ECB"], [
+            ("NBP", "PLN", frozenset({"EUR"})), ("ECB", "USD", frozenset({"CHF"})),
+        ]) == {"NBP": ["EUR"], "ECB": ["CHF", "USD"]}
 
     def test_a_single_currency_ledger_and_an_empty_setting_need_nothing(self):
-        assert fx.currencies_to_fetch(["NBP"], [("USD", frozenset())]) == {}
-        assert fx.currencies_to_fetch([], [("USD", frozenset({"PLN"}))]) == {}
+        assert fx.currencies_to_fetch(["NBP"], [("NBP", "USD", frozenset())]) == {}
+        assert fx.currencies_to_fetch([], [(None, "USD", frozenset({"PLN"}))]) == {}
 
 
 USD_LEDGER_WITH_PLN = """option "operating_currency" "USD"
@@ -450,8 +523,8 @@ class TestPriceFile:
         assert '2026-12-18 price USD 3.6120 PLN\n  source: "NBP"\n  ref: "246/A/NBP/2026"' in text
 
     def test_ecb_rows_are_written_per_euro(self, tmp_path):
-        fx.write_price_file(tmp_path, fx.parse_ecb(ECB_CHF, "CHF"))
-        assert "2026-12-17 price EUR 0.9412 CHF" in (tmp_path / fx.PRICE_FILE_NAME).read_text()
+        fx.write_price_file(tmp_path, fx.parse_ecb(_ecb_zip(), ["CHF"]))
+        assert "2026-12-17 price EUR 0.9302 CHF" in (tmp_path / fx.PRICE_FILE_NAME).read_text()
 
     def test_no_file_without_a_rate(self, tmp_path):
         assert fx.write_price_file(tmp_path, []) == {"written": 0, "prices": 0}
@@ -549,6 +622,90 @@ class TestCrossRates:
                           client=_client(lambda request: httpx.Response(404)))
         assert out["includes"] == [{"ledger": "main", "added": True}]
         assert "price CHF 1.120460 USD" in (tmp_path / fx.PRICE_FILE_NAME).read_text()
+
+
+class TestSwitchingSource:
+    """The price file moves to one source, and never holds two for a day."""
+
+    PAIRS = {("CHF", "USD")}
+
+    def _nbp(self, days=(15, 16, 17, 18)):
+        return [
+            FxRate("NBP", code, "PLN", date(2026, 12, day), Decimal(rate), f"{day}/A/NBP/2026")
+            for day in days for code, rate in (("CHF", "4.0471"), ("USD", "3.6120"))
+        ]
+
+    def _ecb(self, codes=("CHF", "USD")):
+        return fx.parse_ecb(_ecb_zip(), list(codes))
+
+    def _entries(self, folder):
+        text = (folder / fx.PRICE_FILE_NAME).read_text()
+        return {(day, source.split()[0]) for day, _b, _q, source in fx._price_keys(text)}
+
+    def test_the_new_source_replaces_the_old_from_its_first_day(self, tmp_path):
+        fx.write_price_file(tmp_path, self._nbp(), pairs=self.PAIRS)
+        path = tmp_path / fx.PRICE_FILE_NAME
+        path.write_text(path.read_text() + "\n; a note of mine\n2026-12-17 price VTI 200 USD\n")
+        out = fx.write_price_file(tmp_path, self._ecb(), pairs=self.PAIRS)
+        assert out["replaced"] == 9
+        # The ECB's first stored day is the 16th, so the 15th keeps NBP's rate.
+        assert self._entries(tmp_path) == {
+            ("2026-12-15", "NBP"), ("2026-12-16", "ECB"), ("2026-12-17", "ECB"),
+            ("2026-12-18", "ECB"),
+        }
+        text = path.read_text()
+        assert "; a note of mine" in text and "2026-12-17 price VTI 200 USD" in text
+        assert fx.write_price_file(tmp_path, self._ecb(), pairs=self.PAIRS)["written"] == 0
+        assert path.read_text() == text
+
+    def test_nothing_moves_until_the_new_source_serves_every_pair(self, tmp_path):
+        fx.write_price_file(tmp_path, self._nbp(), pairs=self.PAIRS)
+        before = (tmp_path / fx.PRICE_FILE_NAME).read_text()
+        for rates in ([], self._ecb(["USD"])):
+            assert fx.write_price_file(tmp_path, rates, pairs=self.PAIRS)["written"] == 0
+            assert (tmp_path / fx.PRICE_FILE_NAME).read_text() == before
+
+    def test_a_currency_the_ecb_never_publishes_does_not_hold_the_rest_back(self, tmp_path):
+        """`fx_sources = ["ECB"]` over a file NBP wrote for a ledger holding UAH too."""
+        pairs = self.PAIRS | {("UAH", "USD")}
+        uah = [FxRate("NBP", "UAH", "PLN", date(2026, 12, 18), Decimal("0.0851"), "t")]
+        fx.write_price_file(tmp_path, self._nbp() + uah, pairs=pairs)
+        assert fx.write_price_file(tmp_path, self._ecb(), pairs=pairs)["written"] > 0
+        assert ("2026-12-18", "NBP") not in self._entries(tmp_path)
+
+    def test_a_usd_ledger_moves_from_nbp_to_the_ecb(self, conn, tmp_path):
+        from istota.money.core.ledger import run_bean_check, run_bean_query
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(USD_LEDGER_WITH_PLN.replace("2026-12-15 *", "2026-12-17 *"))
+        ledgers = [{"name": "main", "path": ledger}]
+
+        def sync(sources):
+            return fx.run_sync(conn, ledgers=ledgers, fx_sources=sources, import_accounts=[],
+                               today=date(2026, 12, 18), client=_client(_both_handler()))
+
+        assert sync(("NBP",))["currencies"] == {"NBP": ["USD"]}
+        assert sync(("ECB", "NBP"))["currencies"] == {"ECB": ["PLN", "USD"]}
+        rows = run_bean_query(
+            ledger, "SELECT convert(position, 'USD', date) AS usd WHERE account = 'Assets:PKO'",
+        )
+        # 3612 PLN at the ECB's 1.0711 / 4.4565; NBP's 3.6205 would give 997.65.
+        assert "868.1" in str(rows), rows
+        ok, errors = run_bean_check(ledger)
+        assert ok, errors
+        # NBP's rates stay in the store.
+        assert fx.stored_rates(conn, source="NBP")
+
+    def test_a_link_at_the_name_is_refused_on_a_switch_too(self, tmp_path):
+        real = tmp_path / "elsewhere"
+        real.mkdir()
+        fx.write_price_file(real, self._nbp(), pairs=self.PAIRS)
+        folder = tmp_path / "ledgers"
+        folder.mkdir()
+        (folder / fx.PRICE_FILE_NAME).symlink_to(real / fx.PRICE_FILE_NAME)
+        with pytest.raises(OSError):
+            fx.write_price_file(folder, self._ecb(), pairs=self.PAIRS)
+        assert self._entries(real) == {(f"2026-12-{d}", "NBP") for d in (15, 16, 17, 18)}
 
 
 class TestInversePrice:
@@ -761,9 +918,18 @@ class TestPolishEntityCurrencies:
         assert fx.INCLUDE_LINE not in ledger.read_text()
 
     def test_they_join_the_ledgers_own_nbp_currencies(self):
-        sources = fx.currencies_to_fetch(["NBP"], [("USD", frozenset({"PLN"}))],
+        sources = fx.currencies_to_fetch(["NBP"], [("NBP", "USD", frozenset({"PLN"}))],
                                          entity_currencies=frozenset({"CHF"}))
         assert sources == {"NBP": ["CHF", "USD"]}
+
+    def test_a_dollar_ledger_beside_a_pl_entity_still_takes_the_ecb(self, conn, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(USD_LEDGER_WITH_CHF)
+        out = fx.run_sync(conn, ledgers=[{"name": "main", "path": ledger}],
+                          fx_sources=("ECB", "NBP"), import_accounts=[], today=date(2026, 12, 18),
+                          entity_currencies=frozenset({"USD"}), client=_client(_both_handler()))
+        assert out["currencies"] == {"ECB": ["CHF", "USD"], "NBP": ["USD"]}
+        assert "NBP" not in (tmp_path / fx.PRICE_FILE_NAME).read_text()
 
     def test_nothing_is_fetched_from_nbp_unless_the_operator_names_it(self):
         assert fx.currencies_to_fetch(["ECB"], [], entity_currencies=frozenset({"USD"})) == {}
@@ -806,8 +972,8 @@ class TestConfig:
         path.write_text(body)
         return load_config(path, apply_db_overlays=False)
 
-    def test_nbp_by_default(self, tmp_path):
-        assert self._load(tmp_path, "").money.fx_sources == ["NBP"]
+    def test_both_by_default(self, tmp_path):
+        assert self._load(tmp_path, "").money.fx_sources == ["ECB", "NBP"]
 
     def test_names_are_upper_cased_and_unknown_ones_dropped(self, tmp_path):
         config = self._load(tmp_path, '[money]\nfx_sources = ["ecb", "XYZ", "NBP", "ECB"]\n')
@@ -915,7 +1081,8 @@ class TestRunScheduled:
         with db.get_db(ctx.db_path) as connection:
             _insert(connection, "NBP", "USD", "PLN", "2026-12-11", "3.6378", "241/A/NBP/2026")
             _insert(connection, "NBP", "USD", "PLN", "2026-12-14", "3.6291", "242/A/NBP/2026")
-        result = self._invoke(ctx, "fx", "show", "--currency", "usd", "--date", "2026-12-14")
+        result = self._invoke(ctx, "fx", "show", "--source", "nbp", "--currency", "usd",
+                              "--date", "2026-12-14")
         assert result.exit_code == 0, result.output
         rate = json.loads(result.output)["rates"][0]
         assert rate["on_or_before"]["ref"] == "242/A/NBP/2026"

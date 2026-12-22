@@ -734,12 +734,13 @@ celebration = ["🎉"]
 # statement_timeout_seconds = 120.0
 # The longest PDF statement accepted, in pages.
 # statement_max_pages = 30
-# Exchange-rate sources the daily money job fetches from, host-side: "NBP"
-# (api.nbp.pl, PLN per unit) and "ECB" (data-api.ecb.europa.eu, units per
-# euro). A request names only a currency and a date range. A ledger holding a
-# currency other than its own takes its rates from NBP when named, else the
-# ECB, written to fx-prices.beancount beside the ledgers. Empty turns it off.
-# fx_sources = ["NBP"]
+# Exchange-rate sources the daily money job fetches from, host-side: "ECB"
+# (www.ecb.europa.eu, units per euro) and "NBP" (api.nbp.pl, PLN per unit).
+# With both, ledgers holding a currency other than their own take the ECB's
+# rates, or NBP's where one converts into zloty or holds a currency only NBP
+# publishes, written to fx-prices.beancount beside them. Polish entities'
+# invoices need NBP. Empty turns it off.
+# fx_sources = ["ECB", "NBP"]
 
 [logging]
 # Log level: INFO (default) or DEBUG (verbose)

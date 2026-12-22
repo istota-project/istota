@@ -2668,10 +2668,12 @@ class MoneyModuleConfig:
     ``statement_max_pages`` is the longest PDF statement accepted.
 
     ``fx_sources`` names the exchange-rate sources the daily money job fetches
-    from, ``NBP`` (api.nbp.pl) and ``ECB`` (data-api.ecb.europa.eu), host-side
-    and outside the CONNECT allowlist, as the Monarch sync is. A request names
-    only a currency and a date range. A ledger holding a currency other than
-    its own takes its rates from NBP when named, else the ECB. Empty turns the
+    from, ``ECB`` (www.ecb.europa.eu) and ``NBP`` (api.nbp.pl), host-side
+    and outside the CONNECT allowlist, as the Monarch sync is. An NBP
+    request names only a currency and a date range, an ECB one nothing. With
+    both named, ledgers holding a currency other than their own take the
+    ECB's rates, or NBP's where one converts into zloty or holds a currency
+    only NBP publishes; ``PL`` entities always take NBP's. Empty turns the
     fetch off.
     """
     autoclass_lookup: bool = True
@@ -2683,7 +2685,7 @@ class MoneyModuleConfig:
     statement_model: str = "general"
     statement_timeout_seconds: float = 120.0
     statement_max_pages: int = 30
-    fx_sources: list[str] = field(default_factory=lambda: ["NBP"])
+    fx_sources: list[str] = field(default_factory=lambda: ["ECB", "NBP"])
 
 
 @dataclass
