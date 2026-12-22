@@ -127,7 +127,7 @@ The bot searches the index when it thinks an earlier conversation matters, or wh
 
 | Entry | Added | Refreshed or removed |
 |---|---|---|
-| A turn | When its task succeeds. Not for incognito rooms, guests' messages, silent jobs, and command and skill jobs. A turn is also found by others in its room; mail from somebody else is added for the thread alone | With the message, when you [delete it in web chat](web-chat.md#what-deleting-removes) |
+| A turn | When its task succeeds. Not for incognito rooms, guests' messages, silent jobs, and command and skill jobs. A turn is also found by others in its room; mail from somebody else is added for the thread alone | With the message or the room, when you [delete it in web chat](web-chat.md#what-deleting-removes) |
 | `USER.md`, room notes | Once a day | Once a day, also when the file was deleted |
 | A dated file | The night it is written | Once a day, also when the file was deleted |
 | A playbook | The night it is written | Within a day, while playbooks are on |
@@ -148,9 +148,11 @@ Meaning is compared with a small model that runs on the server. Without it, sear
 | A playbook | Within a day | Within a day | When a similar task succeeds again | |
 | An addition to a skill | From the next task on | Up to six hours | No | |
 | A message, in web chat | At once | No | No | [What deleting removes](web-chat.md#what-deleting-removes) |
-| A room | At once | Yes: your turns there, and the room's memories that were indexed. Not after an incognito room | No | [The same](web-chat.md#what-deleting-removes) |
+| A room | At once | No | No | [The same](web-chat.md#what-deleting-removes). What the nightly pass wrote down from it for a member: dated memories, facts and playbooks |
 
 A file is taken as deleted only while the workspace can be reached. If its mount is gone, search keeps the entries until it is back. A file you had the bot index with `memory_search index file` outside `memories` is not checked: its text stays in search until its entry gets too old.
+
+An older release left the turns of a deleted room in search. They are removed once a day, except turns that only a member's own part of the index still has. Nothing tells those from any other old conversation, and they stay until they get too old.
 
 "Too old" is `memory_retention_days` of [the user's](configuration/memory-and-skills.md#sleep_cycle) or [the room's](configuration/memory-and-skills.md#channel_sleep_cycle) setting. **It is `0` by default, and then nothing gets too old.** With a number, dated files and the entries for turns and dated files are deleted after that many days. `USER.md`, room notes and facts are not.
 

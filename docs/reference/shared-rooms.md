@@ -178,7 +178,7 @@ In web chat a member is not removed while a task of theirs runs in the room or w
 | `CHANNEL.md`, which web chat calls Room notes | Every member |
 | Colour, notifications, hiding a Talk room | Each for themselves |
 | Deleting a message in web chat | Its author |
-| Deleting a web room | The creator. It deletes the transcript, `CHANNEL.md` and everyone's My notes, not the search index or backups. It is refused while a member's task runs there or waits for an answer. A Talk room can only be hidden |
+| Deleting a web room | The creator. It deletes the transcript, `CHANNEL.md`, everyone's My notes and the room's part of the search index, not backups. It is refused while a member's task runs there or waits for an answer. A Talk room can only be hidden |
 | Stopping, steering, retrying or answering a task | Whoever it belongs to. For admins see [Commands](commands.md#shared-rooms) |
 
 In a [group's room](groups.md#group-rooms) the owners of the group take the host's place in this list, and nobody changes the members or deletes the room.

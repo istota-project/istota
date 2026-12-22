@@ -67,7 +67,7 @@ At night, Istota reads the day's conversations and writes down what looks lastin
 1. In web chat, find the messages that say it, and choose Delete under each. That also works in your Talk, WhatsApp, SMS and email rooms. In a shared room you can delete only what you wrote, and the answers to it. It takes them out of the search index as well.
 2. Delete the messages of today's clean-up too, right away. Your own conversations are read at 2:00 in your time zone, and rooms at 3:00 UTC, which can be your afternoon or evening.
 
-**If you also want to delete the room, delete the messages first.** Deleting an ordinary room leaves its conversations in the search index, and then there is no message left to delete.
+Deleting a whole web room does the same for everything said in it, for every member.
 
 A copy in WhatsApp, in an SMS or in your mailbox is not deleted by this. You cannot get a deleted message back.
 

@@ -10047,18 +10047,16 @@ def _incognito_room_residue(conn, reg, tokens: list[str]) -> _RoomResidue | None
 
 def _wipe_incognito_room(username: str, token: str, residue: _RoomResidue) -> None:
     """What deleting an incognito room removes beyond the rows and `Channels/<token>`:
-    indexed chunks, held drafts, inbox rows, the sent-mail ledger's rows for its
+    held drafts, inbox rows, the sent-mail ledger's rows for its
     tasks, session transcripts, its tasks' prompt files and the files uploaded in it.
 
     Best-effort after the commit, like the `CHANNEL.md` removal. A failure is
     logged by kind, and never with a path, which can carry an upload's name.
     """
     from istota import db
-    from istota.memory.search import delete_namespace_chunks
 
     try:
         with db.get_db(_config.db_path) as conn:
-            delete_namespace_chunks(conn, f"channel:{token}")
             conn.execute("DELETE FROM outbound_drafts WHERE room_token = ?", (token,))
             conn.execute("DELETE FROM notifications WHERE room_token = ?", (token,))
             conn.execute("DELETE FROM sent_emails WHERE conversation_token = ?", (token,))

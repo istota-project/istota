@@ -3042,6 +3042,11 @@ def process_channel_sleep_cycle(
     return True
 
 
+def _room_is_outside_memory(conn: "db.sqlite3.Connection", token: str) -> bool:
+    """An incognito room, and a deleted one whose folder could not be removed."""
+    return db.room_is_incognito(conn, token) or db.room_is_deleted(conn, token)
+
+
 def _reindex_channel_dated(
     config: Config, conn: "db.sqlite3.Connection", conversation_token: str,
 ) -> None:
@@ -3051,7 +3056,7 @@ def _reindex_channel_dated(
         reindex_room_dated_files(
             conn, config, conversation_token,
             index=_index_memory_files(config)
-            and not db.room_is_incognito(conn, conversation_token),
+            and not _room_is_outside_memory(conn, conversation_token),
         )
     except Exception as e:
         logger.warning("dated memory reindex failed for room %s: %s", conversation_token, e)
@@ -3079,7 +3084,7 @@ def _reindex_channel_durable(
     try:
         # As in `reindex_all`; the daily pass visits every room folder, so the
         # check is here, not upstream.
-        if db.room_is_incognito(conn, conversation_token):
+        if _room_is_outside_memory(conn, conversation_token):
             return
         channel_md = _get_mount_path(config, get_channel_memory_path(conversation_token))
     except Exception:
@@ -3303,11 +3308,19 @@ def maintain_channel_memory(
 def run_channel_memory_maintenance(
     conn: "db.sqlite3.Connection", config: Config,
 ) -> list[str]:
-    """Memory retention for every room in `channel_retention_tokens`.
+    """Memory retention for every room in `channel_retention_tokens`, after
+    dropping what deleted rooms left in the index.
 
     Returns the rooms passed. Runs daily from `scheduler.check_memory_maintenance`.
     """
     done: list[str] = []
+    # First: a room's own retention prunes the rows that name its turns.
+    try:
+        from .search import forget_deleted_rooms
+        forget_deleted_rooms(conn)
+    except Exception as e:
+        logger.error("Clearing the index of deleted rooms failed: %s", e)
+    _release_write_lock(conn)
     for token in channel_retention_tokens(config, conn):
         try:
             maintain_channel_memory(config, conn, token)

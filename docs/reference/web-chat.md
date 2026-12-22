@@ -136,17 +136,17 @@ A room, for everyone in it:
 
 | Removed | Stays |
 |---|---|
-| Messages, stars, tasks and their logs, members and settings | Entries in the search index |
-| The room's folder with its notes | Files that were attached, in `inbox/web-chat` in the files of whoever attached them |
-| Every member's My notes about it | Transcripts of its tasks, up to 14 days |
+| Messages, stars, tasks and their logs, members and settings | Files that were attached, in `inbox/web-chat` in the files of whoever attached them |
+| The room's folder with its notes | Transcripts of its tasks, up to 14 days |
+| Every member's My notes about it | What the bot noted about a member elsewhere: `USER.md`, dated memories, facts and playbooks |
+| Its entries in the search index, for every member and for people who have left | The search entry of something not asked here, such as a job of another room that was answered here |
 | | Held mail, and what is under the bell |
 | | The record of mails that were sent |
 | | For an email thread the bot is switched off in, [the switch](shared-rooms.md#while-the-bot-is-off) |
-| | What the bot noted about a member elsewhere: `USER.md`, dated memories and facts |
 | | A copy of the latest messages in a browser in which chat was not open at that moment, until chat is opened there with a connection |
 | | Backups |
 
-Only the creator deletes a room. Anyone else is offered Leave instead, and a room that is open in Talk has Hide. It is refused while a member's task runs or waits in the room. The notes folder can remain if the workspace cannot be reached at that moment.
+Only the creator deletes a room. Anyone else is offered Leave instead, and a room that is open in Talk has Hide. It is refused while a member's task runs or waits in the room. If the search index cannot be cleared, nothing is deleted and the room stays. The notes folder can remain if the workspace cannot be reached at that moment.
 
 ## Incognito rooms
 

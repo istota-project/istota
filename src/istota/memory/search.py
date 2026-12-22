@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import struct
 import threading
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -1048,12 +1049,59 @@ def delete_turn_chunks(conn: sqlite3.Connection, task_id: int) -> None:
     delete_chunk_ids(conn, [r[0] for r in rows])
 
 
-def delete_namespace_chunks(conn: sqlite3.Connection, namespace: str) -> None:
-    """Every chunk under one namespace. Leaves the commit to the caller."""
-    rows = conn.execute(
-        "SELECT id FROM memory_chunks WHERE user_id = ?", (namespace,),
+def delete_room_chunks(
+    conn: sqlite3.Connection,
+    refs: list[str],
+    *,
+    turn_ids: Collection[int] = (),
+    shown_ids: Collection[int] = (),
+) -> int:
+    """Every chunk of a deleted room. Leaves the commit to the caller.
+
+    ``refs`` are the room's tokens: everything under their ``channel:``
+    namespaces goes, and so does each turn indexed there or named by
+    ``turn_ids``, under whichever user it was indexed, a former member
+    included (ISSUE-1407). ``shown_ids`` are turns the room's transcript holds
+    whose task row is gone, so nothing says outright which room they ran in;
+    one indexed for another room stays.
+
+    One scan rather than a delete per turn, since no index leads on
+    ``source_id``.
+    """
+    namespaces = {f"channel:{ref}" for ref in refs}
+    turns = conn.execute(
+        "SELECT id, user_id, source_id FROM memory_chunks WHERE source_type = 'conversation'",
     ).fetchall()
-    delete_chunk_ids(conn, [row[0] for row in rows])
+    here = {r[2] for r in turns if r[1] in namespaces}
+    elsewhere = {r[2] for r in turns if r[1].startswith("channel:") and r[1] not in namespaces}
+    gone = here | {str(i) for i in turn_ids} | ({str(i) for i in shown_ids} - elsewhere)
+    chunk_ids = {r[0] for r in turns if r[2] in gone}
+    for namespace in namespaces:
+        chunk_ids.update(r[0] for r in conn.execute(
+            "SELECT id FROM memory_chunks WHERE user_id = ?", (namespace,),
+        ))
+    delete_chunk_ids(conn, sorted(chunk_ids))
+    return len(chunk_ids)
+
+
+def forget_deleted_rooms(conn: sqlite3.Connection) -> int:
+    """Remove what rooms deleted before ISSUE-1407 left in the index, and what
+    a turn indexed while its room was being deleted. Returns chunks removed.
+
+    Only rooms `db.room_is_deleted` is certain of. Their own namespace names
+    their turns, which is how the members' copies are found; one whose room
+    copy retention has already pruned cannot be told from any other old turn
+    and stays.
+    """
+    from .. import db
+
+    deleted = [t for t in channel_chunk_tokens(conn) if db.room_is_deleted(conn, t)]
+    if not deleted:
+        return 0
+    removed = delete_room_chunks(conn, deleted)
+    conn.commit()
+    logger.info("Dropped %d chunks of %d deleted room(s)", removed, len(deleted))
+    return removed
 
 
 def reindex_durable_file(
@@ -1373,6 +1421,8 @@ def reindex_all(
                 stats["conversations"] += 1
                 stats["chunks"] += n
 
+    forget_deleted_rooms(conn)
+
     if not config.workspace_path:
         return stats
 
@@ -1422,7 +1472,7 @@ def reindex_all(
             except ValueError:
                 continue
         for token in sorted(tokens):
-            if db.room_is_incognito(conn, token):
+            if db.room_is_incognito(conn, token) or db.room_is_deleted(conn, token):
                 continue
             if room_folder_is_under_another_name(conn, config, token):
                 continue
