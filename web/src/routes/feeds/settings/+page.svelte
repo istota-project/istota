@@ -50,7 +50,7 @@
   let refreshing = $state(false);
   let error = $state('');
   let info = $state('');
-  // The stored list changed after this page read it, so a save was refused.
+  // The stored list changed after this page read it, so a save is refused.
   // The edits stay on screen until the user drops them.
   let conflicted = $state(false);
   // Until the config has loaded once there is nothing to edit: a failure then
@@ -73,6 +73,8 @@
   // and reported a duplicate slug only after closing and dropping the draft.
   let addingCategory: { slug: string; title: string } | null = $state(null);
   const confirmDelete = createConfirm<{ kind: 'feed' | 'category'; idx: number; label: string }>();
+
+  const importTarget = createConfirm<File>();
 
   let fileInput: HTMLInputElement | undefined = $state();
 
@@ -119,6 +121,13 @@
   }
 
   onMount(refresh);
+
+  // Save is in the app bar, so the page can be scrolled far below the alert.
+  function showConflict(el: HTMLElement) {
+    el.focus({ preventScroll: true });
+    // jsdom has no scrollIntoView.
+    el.scrollIntoView?.({ block: 'center' });
+  }
 
   function isConflict(e: unknown): boolean {
     return (e as { body?: { code?: string } | null } | null)?.body?.code === 'conflict';
@@ -338,13 +347,22 @@
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
+    // The import reads the list again, which replaces what the page holds.
+    if (draft.dirty) importTarget.ask(file);
+    else await runImport(file);
+  }
+
+  async function runImport(file: File) {
     importing = true;
+    const before = JSON.stringify(config);
     error = '';
     info = '';
     try {
       const result = await importOpml(file);
       info = `Imported: ${result.feeds_added} feeds added, ${result.feeds_updated} updated, ${result.categories_added} new categories, ${result.rewritten_bridger_urls} bridger URLs rewritten.`;
-      await refresh();
+      // Edited while the import ran: keep that, and offer the reload instead.
+      if (JSON.stringify(config) !== before) conflicted = true;
+      else await refresh();
     } catch (e) {
       error = e instanceof Error ? e.message : 'OPML import failed';
     } finally {
@@ -373,14 +391,16 @@
     </Alert>
   {:else}
     {#if conflicted}
-      <Alert title="Your subscriptions changed while this page was open" role="alert">
-        Nothing was saved, and your edits are still here. The list was changed somewhere else, for
-        example by the assistant or in another tab. Reload to see the current list, then make your
-        edits again.
-        {#snippet actions()}
-          <Button variant="secondary" size="sm" onclick={refresh}>Discard mine and reload</Button>
-        {/snippet}
-      </Alert>
+      <div class="conflict" tabindex="-1" {@attach showConflict}>
+        <Alert title="Your subscriptions changed while this page was open" role="alert">
+          Nothing on this page was saved, and your edits are still here. The list was changed
+          somewhere else, for example by the assistant or in another tab. Reload to see the current
+          list, then make your edits again.
+          {#snippet actions()}
+            <Button variant="secondary" size="sm" onclick={refresh}>Discard mine and reload</Button>
+          {/snippet}
+        </Alert>
+      </div>
     {/if}
     {#if diagnostics}
       <Card title="Diagnostics">
@@ -691,6 +711,17 @@
     </div>
   </FormModal>
 {/if}
+
+<ConfirmDialog
+  bind:open={importTarget.open}
+  title="Import OPML"
+  message="Are you sure you want to import this file? You have unsaved changes on this page, and the import drops them. To keep them, cancel and save first."
+  confirmLabel="Discard and import"
+  onConfirm={() => {
+    const file = importTarget.target;
+    if (file) void runImport(file);
+  }}
+/>
 
 {#if confirmDelete.target}
   <ConfirmDialog

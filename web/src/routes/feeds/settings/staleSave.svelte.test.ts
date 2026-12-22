@@ -86,8 +86,10 @@ describe('a save from a page behind the stored list', () => {
     await typeTitle('Mine');
     await saveViaHeader();
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was saved');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing on this page was saved');
     expect(titleInput()).toHaveValue('Mine');
+    // Save is in the app bar, so the page may be scrolled far below the alert.
+    expect(screen.getByRole('alert').parentElement).toHaveFocus();
     expect(get(headerSave)!.dirty).toBe(true);
 
     await fireEvent.click(screen.getByRole('button', { name: 'Discard mine and reload' }));

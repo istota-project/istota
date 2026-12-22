@@ -48,7 +48,7 @@ Choose a feed, a category, Unread or Starred in the sidebar. On a phone, open it
 
 ## Move your subscriptions in or out
 
-At the bottom of the feed settings, "Import OPML…" adds the feeds of a file from another reader. It removes none, and a feed that you have already is updated. "Download OPML" gives you the list. It has the feeds and categories, and not the posts, stars or what you read. An address with a password in it is in the file as it is.
+At the bottom of the feed settings, "Import OPML…" adds the feeds of a file from another reader. It removes none, and a feed that you have already is updated. If the page has unsaved changes, it asks first, since the import drops them. "Download OPML" gives you the list. It has the feeds and categories, and not the posts, stars or what you read. An address with a password in it is in the file as it is.
 
 ## Unsubscribe
 
