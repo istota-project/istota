@@ -404,7 +404,7 @@ features = []
 # cargo. Note it applies to *every* task rather than only developer ones —
 # there is no per-skill operator list. Matching is exact `host:port` with no
 # wildcards, so a missing entry fails at the boundary and reads as a broken
-# install. See docs/deployment/security.md for what is deliberately uncovered.
+# install. See docs/reference/sandbox.md for what is deliberately uncovered.
 
 [nextcloud]
 # Nextcloud server URL, for Talk, the nextcloud skill, OCS and DAV. Setting it

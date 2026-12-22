@@ -331,6 +331,11 @@
     "restoring-the-pre-337-routine",
     "trimming-it"
   ],
+  "/development/internals/security/": [
+    "what-a-claim-rests-on",
+    "how-the-network-list-was-measured",
+    "where-each-use-of-cryptography-is"
+  ],
   "/development/secret-scanning/": [
     "setup",
     "when-a-scanner-cannot-run",
@@ -382,6 +387,22 @@
     "what-the-vm-takes-from-the-mac",
     "the-mac-app-or-the-command-line",
     "with-or-without-nextcloud",
+    "read-next"
+  ],
+  "/explanation/security/": [
+    "what-istota-relies-on",
+    "what-a-task-can-see",
+    "credentials",
+    "what-a-task-may-send-out",
+    "other-peoples-words",
+    "the-browser",
+    "the-development-container",
+    "the-local-vm",
+    "the-mac-app",
+    "which-releases-it-accepts",
+    "the-master-key-and-backups",
+    "choices-about-encryption",
+    "what-stays-open",
     "read-next"
   ],
   "/features/assignments/": [
@@ -996,6 +1017,15 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/verify-and-rotate-the-release-key/": [
+    "before-you-start",
+    "check-the-key-a-machine-trusts",
+    "follow-the-projects-rotation",
+    "replace-the-key-by-hand",
+    "if-no-key-is-trusted-after-a-restore",
+    "check-that-it-worked",
+    "related"
+  ],
   "/messaging/": [],
   "/plugins/installing/": [
     "on-the-stack",
@@ -1087,7 +1117,8 @@
     "in-transit",
     "authentication-and-signing",
     "decisions",
-    "what-doctor-checks"
+    "what-doctor-checks",
+    "used-by"
   ],
   "/reference/environment-variables/": [
     "core-variables",
@@ -1152,6 +1183,35 @@
     "opening",
     "other-payloads",
     "test-vectors"
+  ],
+  "/reference/release-signing/": [
+    "the-release-key",
+    "where-a-machine-keeps-it",
+    "what-is-checked",
+    "rotation-records",
+    "how-an-update-follows-them",
+    "the-history-file",
+    "retired-keys",
+    "rollback",
+    "what-a-rotation-does-not-do",
+    "used-by",
+    "former-keys"
+  ],
+  "/reference/sandbox/": [
+    "what-runs-in-it",
+    "what-a-task-sees",
+    "what-is-hidden",
+    "the-environment",
+    "credentials",
+    "network-access",
+    "tasks-with-less",
+    "model-calls-that-are-not-tasks",
+    "deferred-files",
+    "checks-only-admins-may-schedule",
+    "the-devbox",
+    "without-the-sandbox",
+    "settings-and-checks",
+    "used-by"
   ],
   "/reference/setup-questions/": [
     "in-the-browser",

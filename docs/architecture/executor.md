@@ -96,7 +96,7 @@ Authorization is decoupled from skill selection. `derive_authorized_skills(selec
 
 `derive_skill_credential_map(authorized, skill_index)` builds the per-skill map the proxy uses to scope credential injection — a skill CLI invocation only ever sees credentials its own manifest declared. `derive_lookup_allowlist(authorized, skill_index)` is the union the proxy will respond to over its `credential` request type — reached from a task as `istota-credential env <VAR>` — with `_PROXY_LOOKUP_BLOCKED` subtracted as a defense-in-depth hard reject. That set is `ISTOTA_SECRET_KEY`, so a buggy `setup_env` hook can't expose the master Fernet key over the lookup channel, plus the outbound proxy variables (a proxy URL can carry basic-auth userinfo) and the daemon credentials injected into single skills. A sensitive value resolved from config is the instance's, such as the bot's Nextcloud and mailbox passwords, and is left out of the union unless its spec sets `by_name`; only the developer forge tokens do, for the git credential helper (ISSUE-1062).
 
-See [security](../deployment/security.md#authorization-model) for the full model and rejection logging.
+See [the task sandbox](../reference/sandbox.md#credentials) for what is refused and logged.
 
 ## Streaming events
 

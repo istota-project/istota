@@ -127,10 +127,12 @@ SORTED = frozenset({
     "deployment/moving-the-bundled-nextcloud",
     "deployment/moving-to-a-local-workspace",
     "deployment/running-the-stack",
+    "deployment/security",
     "getting-started/local-install",
     "getting-started/mac-app",
     "getting-started/post-install",
     "getting-started/quickstart-server",
+    "reference/encryption",
 })
 
 #: A page here may sit outside the layout and is not held to the title and

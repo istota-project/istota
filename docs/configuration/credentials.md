@@ -7,7 +7,7 @@ One question decides where a credential lives: **whose account is it?**
 
 ## Global credentials (bot identity)
 
-These belong to the Istota instance, not to any user. They live in `config.toml` (or env var overrides) and are loaded once at startup. The [credential proxy](../deployment/security.md#credential-proxy) strips them from Claude's environment and injects them only into authorized skill subprocesses.
+These belong to the Istota instance, not to any user. They live in `config.toml` (or env var overrides) and are loaded once at startup. The [credential proxy](../reference/sandbox.md#credentials) strips them from Claude's environment and injects them only into authorized skill subprocesses.
 
 | Credential | Config section | Env var override | Consumed by |
 |---|---|---|---|
@@ -279,7 +279,7 @@ Authorization is **decoupled from skill selection**. A skill is authorized for c
 
 Auto-authorization passes `fallbacks_disabled=True` to the resolver: an instance-wide `EnvironmentFile` fallback for an operator-set value cannot fan out and auto-authorize every user, defeating the per-user privacy posture.
 
-For more on the proxy architecture, PID-scoped socket paths, and rejection logging, see [security: credential proxy](../deployment/security.md#credential-proxy).
+For more on the proxy architecture, PID-scoped socket paths, and rejection logging, see [the task sandbox](../reference/sandbox.md#credentials).
 
 ## Credential proxy variables
 

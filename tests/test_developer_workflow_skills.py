@@ -1062,7 +1062,7 @@ class TestLoadBudget:
     model sits that is indistinguishable from a flaky network, and the recipe
     directly above the new line tells it to install per worktree, so without it
     the model retries an install that cannot succeed until the task's budget is
-    gone. `docs/deployment/security.md` carries the operator-facing half; the
+    gone. `docs/reference/sandbox.md` carries the operator-facing half; the
     model never reads that file.
 
     761 -> 763 for ISSUE-318, two net lines against that same paragraph,

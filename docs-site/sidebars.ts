@@ -53,6 +53,7 @@ const sidebars: SidebarsConfig = {
           items: [
             'how-to/operate/manage-the-stack',
             'how-to/operate/update',
+            'how-to/operate/verify-and-rotate-the-release-key',
             'how-to/operate/back-up-the-stack',
             'how-to/operate/recover-a-lost-installation',
             'how-to/operate/set-up-ingress-and-tls',
@@ -180,13 +181,6 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
-      label: 'Deployment',
-      items: [
-        'deployment/security',
-      ],
-    },
-    {
-      type: 'category',
       label: 'Development',
       items: [
         'development/setup',
@@ -195,6 +189,7 @@ const sidebars: SidebarsConfig = {
         'development/secret-scanning',
         'development/development-rules-user',
         'development/writing-documentation',
+        'development/internals/security',
       ],
     },
     {
@@ -205,13 +200,15 @@ const sidebars: SidebarsConfig = {
         'reference/setup-questions',
         'reference/stack',
         'reference/backups',
+        'reference/sandbox',
+        'reference/release-signing',
+        'reference/encryption',
         'reference/files/workspace',
         'reference/bare-metal-import',
         'reference/commands',
         'reference/doctor-checks',
         'reference/skills-index',
         'reference/environment-variables',
-        'reference/encryption',
         'reference/private-push-v1',
         'reference/private-push-v2',
         'reference/mobile-pairing-v1',
@@ -220,7 +217,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Explanation',
-      items: ['explanation/deployment'],
+      items: ['explanation/deployment', 'explanation/security'],
     },
   ],
 };

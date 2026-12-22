@@ -11,7 +11,7 @@
 # the incoming key in host/release-signing-key.pub and its five copies
 # (install.sh's and host/mac/istota-stack's DEFAULT_SIGNING_KEY,
 # host/cloud-init.yaml's RELEASE_SIGNING_KEY, ansible/defaults/main.yml's
-# istota_release_signing_key, the key block in docs/deployment/security.md),
+# istota_release_signing_key, the key block in docs/reference/release-signing.md),
 # rewrites both SUPERSEDED_SIGNING_KEYS lists from the records, and prints the
 # new fingerprint for the docs. Nothing is written until both keys have signed
 # the record in a scratch directory and both signatures verify. It commits
@@ -161,7 +161,7 @@ COPIES = [
     "host/mac/istota-stack",
     "host/cloud-init.yaml",
     "ansible/defaults/main.yml",
-    "docs/deployment/security.md",
+    "docs/reference/release-signing.md",
 ]
 SUPERSEDED = ["install.sh", "host/mac/istota-stack"]
 LIST_RE = re.compile(r"^SUPERSEDED_SIGNING_KEYS='[^'\n]*'$", re.M)

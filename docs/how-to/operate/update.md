@@ -24,7 +24,7 @@ An update keeps the config, the credentials, the databases and everyone's files.
    sudo istota doctor
    ```
 
-If the update stops during the build, the running stack stays as it was. If the message says a tag's signature does not match, do not work around it with `--unsigned`: the release is not signed by the key this machine trusts. See [Release signing](../../deployment/security.md#release-signing).
+If the update stops during the build, the running stack stays as it was. If the message says a tag's signature does not match, do not work around it with `--unsigned`: the release is not signed by the key this machine trusts. See [how to verify and rotate the release key](verify-and-rotate-the-release-key.md).
 
 If you come from an old release, read [how to upgrade from an old release](upgrade-from-an-old-release.md) first for the changes that need a step of yours.
 
@@ -84,4 +84,4 @@ This installs the current tip of `main` with no signature check. Run it again wh
 ## Related
 
 - [`istota-stack` on the VM](../../reference/cli.md#istota-stack-on-the-vm)
-- [Release key rotation](../../deployment/security.md#release-key-rotation)
+- [How to verify and rotate the release key](verify-and-rotate-the-release-key.md)

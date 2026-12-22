@@ -262,7 +262,7 @@ ROTATE =REPO / "scripts" / "rotate-release-key.sh"
 # two that carry SUPERSEDED_SIGNING_KEYS.
 KEY_COPIES = (
     "install.sh", "host/mac/istota-stack", "host/cloud-init.yaml",
-    "ansible/defaults/main.yml", "docs/deployment/security.md",
+    "ansible/defaults/main.yml", "docs/reference/release-signing.md",
 )
 SUPERSEDED_LISTS = ("install.sh", "host/mac/istota-stack")
 

@@ -67,4 +67,4 @@ Remove the user from `users` and run the same `update`. The container goes and t
 
 - [Devboxes](../../reference/stack.md#devboxes)
 - [`[devbox]` settings](../../configuration/reference.md#devbox)
-- [The development container](../../deployment/security.md#the-development-container)
+- [The development container](../../explanation/security.md#the-development-container)
