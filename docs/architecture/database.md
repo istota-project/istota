@@ -148,7 +148,7 @@ See [notifications and the inbox](../development/internals/web.md#notifications)
 | `egress_grants` | What an owner approved for a subject's network reach (`cron:<name>` or `assignment:<id>`): a host, a skill, or a public or open reach. A row means approved |
 | `egress_refused` | What a subject tried and was refused, with a hit count, for the owner to review. Grants nothing |
 
-See [wallet](../features/wallet.md) and `.claude/rules/sandbox.md`.
+See [wallet](../reference/wallet.md) and `.claude/rules/sandbox.md`.
 
 ### Relays and sharing
 

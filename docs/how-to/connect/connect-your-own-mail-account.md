@@ -17,9 +17,9 @@ What the bot reads can end up in its answer and in the history of the chat. In a
 
 ## Connect Gmail
 
-Gmail needs no password here. [Connect Google](../../features/google-workspace.md#4-connect-a-users-google-account) in Settings > Connections, and choose an access level for Gmail. The mailbox is then there, under the name `gmail`. If sending is not offered, your operator has not allowed it.
+Gmail needs no password here. [Connect Google](connect-your-google-account.md) in Settings > Connections, and choose an access level for Gmail. The mailbox is then there, under the name `gmail`. If sending is not offered, your operator has not allowed it.
 
-To take it away again, disconnect Google on the same card, or lower the Gmail access. **Disconnecting also discards mail that was waiting to go out from Gmail.**
+To take it away again, disconnect Google on the same card, or lower the Gmail access, save, and choose Reconnect. Before the reconnect, nothing changes. **Disconnecting also discards mail that was waiting to go out from Gmail.**
 
 ## Connect another mailbox
 

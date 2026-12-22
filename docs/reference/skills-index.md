@@ -29,9 +29,9 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `calendar` | calendar, event, meeting, schedule, appointment | yes -- calendars, list (alias `agenda`), create, update, delete. Reads CalDAV calendars, the ICS feeds the user shared (`feed:<id>`) and received invitations (`feed:invitations`); writes to Istota's own `istota` calendar are applied when the task finishes. Auto-selected for briefings. See [sharing](../features/sharing.md) |
-| `contacts` | contact, contacts, address book, phone number, email address, carddav, vcard | yes -- books, search, show, create, update, delete. Searches Nextcloud address books shared with the bot and Google Contacts together. See [contacts](../features/contacts.md) |
-| `shares` | shared folder, federated share, ocm, folder share | yes -- list, ls, get, put, mkdir, move, delete. Reads and writes the folders users shared with Istota over Open Cloud Mesh, as `share:<id>`. See [sharing](../features/sharing.md) |
+| `calendar` | calendar, event, meeting, schedule, appointment | yes -- calendars, list (alias `agenda`), create, update, delete. Reads CalDAV calendars, the ICS feeds the user shared (`feed:<id>`) and received invitations (`feed:invitations`); writes to Istota's own `istota` calendar are applied when the task finishes. Auto-selected for briefings. See [sharing](sharing.md) |
+| `contacts` | contact, contacts, address book, phone number, email address, carddav, vcard | yes -- books, search, show, create, update, delete. Searches Nextcloud address books shared with the bot and Google Contacts together. See [contacts](contacts.md) |
+| `shares` | shared folder, federated share, ocm, folder share | yes -- list, ls, get, put, mkdir, move, delete. Reads and writes the folders users shared with Istota over Open Cloud Mesh, as `share:<id>`. See [sharing](sharing.md) |
 | `todos` | todo, task, checklist, reminder, done, complete | doc-only |
 | `reminders` | remind, reminder, alert me, notify me | doc-only |
 | `rooms` | room, rooms, this room, which room, channel, post to | yes -- list (every room you are in, with the `target` descriptor that delivers into it) |
@@ -59,7 +59,7 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 | `transcribe` | transcribe, ocr, screenshot, scan, image | yes -- OCR via Tesseract |
 | `whisper` | transcribe, whisper, audio, voice, speech | yes -- transcribe, models, download (faster-whisper, CPU int8) |
 | `notes` | note, save, write, markdown | doc-only (companion to transcribe) |
-| `servarr` | sonarr, radarr, lidarr, prowlarr, servarr, arr, download, torrent, queue, film, movie, tv show, series, album, request | yes -- apps, status, describe, search, add, queue, why, wanted, search-now, requests, indexers. Admins get every verb; users in `[servarr] requesters` may search, request with the stack's defaults and follow their requests. Gated on `requires_capability: [servarr]`. See [Servarr](../features/servarr.md) |
+| `servarr` | sonarr, radarr, lidarr, prowlarr, servarr, arr, download, torrent, queue, film, movie, tv show, series, album, request | yes -- apps, status, describe, search, add, queue, why, wanted, search-now, requests, indexers. Admins get every verb; users in `[servarr] requesters` may search, request with the stack's defaults and follow their requests. Gated on `requires_capability: [servarr]`. See [Servarr](servarr.md) |
 
 ## Development
 
@@ -93,7 +93,7 @@ One reviewer reads the diff and the surrounding code itself, with read-only file
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `wordpress` | wordpress, wp, blog post, cms, acf, custom post type, publish | yes -- sites, describe, list, get, create, update, delete, publish, terms, media, users, settings, plugins, rest, abilities, options, network, fields. One vault entry per site (`wordpress_<name>`); publishing and admin writes need `--confirmed`. See [WordPress](../features/wordpress.md) |
+| `wordpress` | wordpress, wp, blog post, cms, acf, custom post type, publish | yes -- sites, describe, list, get, create, update, delete, publish, terms, media, users, settings, plugins, rest, abilities, options, network, fields. One vault entry per site (`wordpress_<name>`); publishing and admin writes need `--confirmed`. See [WordPress](wordpress.md) |
 | `writing` | rewrite, edit, proofread, tighten, polish, sounds like ai, de-ai, humanize, draft a document, article | doc-only -- the long form of the persona's writing section: every habit that reads as machine-written with when to keep it, what to leave alone when editing, matching the writer's voice, and an edit process that checks no fact was lost. On the menu for ordinary tasks; loads eager with `briefing` on briefing tasks. Safe in shared rooms. See [persona](../explanation/persona-and-emissaries.md) |
 
 ## Accounting
@@ -108,7 +108,7 @@ One reviewer reads the diff and the surrounding code itself, with read-only file
 |---|---|---|
 | `google_workspace` | google drive, google docs, google sheets, google calendar, google chat, google workspace, gmail, spreadsheet, gws | yes -- a thin `istota-skill google_workspace …` entry point that execs the `gws` binary, plus `connect-link`, which sends the user a one-use link to connect Google from chat |
 
-Requires an OAuth connection, made in the [web dashboard](../features/google-workspace.md) or from chat through `connect-link` ([connecting from chat](../features/google-workspace.md#connecting-from-chat)). Token injected via `setup_env()` hook.
+Requires an OAuth connection, made in the [web dashboard](../how-to/connect/connect-your-google-account.md) or from chat through `connect-link` ([connecting from chat](../how-to/connect/connect-your-google-account.md#from-a-chat)). Token injected via `setup_env()` hook.
 
 ## Location
 
@@ -149,7 +149,7 @@ Codifies a spec-driven development workflow. Specs live in `{notes_folder}/Specs
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `wallet` | buy, purchase, order, checkout, pay for, wallet | yes -- cards (labels, last four digits and the remaining automatic budget, never a number), request (ask to use a card at a merchant for an amount; `held` waits for the user's approval), status, complete, fail, cancel. An authorized card is filled by `browse interact --fill-card` without the task reading it. See [wallet](../features/wallet.md) |
+| `wallet` | buy, purchase, order, checkout, pay for, wallet | yes -- cards (labels, last four digits and the remaining automatic budget, never a number), request (ask to use a card at a merchant for an amount; `held` waits for the user's approval), status, complete, fail, cancel. An authorized card is filled by `browse interact --fill-card` without the task reading it. See [wallet](wallet.md) |
 
 ## Safety
 
