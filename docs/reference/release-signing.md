@@ -116,7 +116,7 @@ A key is retired when either is true:
 
 | Who | With a retired key |
 |---|---|
-| `provision.sh` | Never writes one to `allowed_signers`. When `host.env` names a retired key and `allowed_signers` a current one, as after a restore from an older backup, it keeps `allowed_signers` and writes that key back to `host.env`. When both are retired it writes nothing and warns, and `update` refuses until `istota-stack trust-signer` names a key |
+| `provision.sh` | Never writes one to `allowed_signers`. When `host.env` names a retired key and `allowed_signers` a current one, as after a restore from an older backup, it keeps `allowed_signers` and writes that key back to `host.env`. When both are retired it writes nothing and warns. The current key has to be set with `istota-stack trust-signer` before the next `update` |
 | `istota-stack trust-signer` | Refuses it, and names the record or change that retired it. `trust-signer --force KEY` writes it anyway, and the key is current again |
 | `install.sh --server`, run again | Keeps the machine's key, with a warning, when `--signing-key` names a key this machine retired. A key the machine never trusted is refused |
 | The [management role](../how-to/operate/manage-a-vm-with-ansible.md) | Writes its key to `host.env` only until the machine can answer `istota-stack release-key`. After that, its key changes nothing when it is the machine's key or a retired one, and is trusted with `trust-signer` otherwise |
