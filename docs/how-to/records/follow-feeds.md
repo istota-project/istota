@@ -19,7 +19,7 @@ Or tell the bot "Subscribe to https://example.com/feed.xml".
 
 The first posts come within some minutes. A new account starts with five feeds as examples. Delete them if you do not want them.
 
-**Saving writes the whole list as the page shows it.** If the bot or another window added a feed since you opened the page, that feed is removed. Reload the page before you edit.
+**Saving writes the whole list as the page shows it.** If the bot or another window changed the list since you opened the page, nothing is saved and the page says so. Your edits stay on it. Choose "Discard mine and reload" for the current list, then make them again.
 
 ### Follow a Tumblr blog
 

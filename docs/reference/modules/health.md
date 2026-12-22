@@ -64,9 +64,9 @@ Stored in the unit shown. The pages show weight, height and temperature in the u
 | `vo2_max` | ml/kg/min | VO₂ max | yes |
 | `respiration_avg` | brpm | Breaths in a minute, awake | yes |
 
-The BMI is worked out from the last weight and your height, and not stored. Blood pressure and resting heart rate in a confirmed lab report are also entered here. No page and no command of the bot changes or deletes a measurement, except those that came from a lab report, which go with it.
+The BMI is worked out from the last weight and your height, and not stored. Blood pressure and resting heart rate in a confirmed lab report are also entered here. A measurement cannot be changed. It can be deleted, in the list on the Stats page or by the bot. Those that came from a lab report also go with it, and come back when it is saved again.
 
-[Garmin](../../how-to/connect/connect-garmin.md) values are added once for each day and never replaced.
+[Garmin](../../how-to/connect/connect-garmin.md) values are added once for each day and never replaced. One that you delete is added again by a sync that covers its day. The daily sync covers the last two days, and Sync health data on the card the last seven.
 
 ## Lab reports
 
@@ -153,6 +153,7 @@ Allowed are PDF, plain text, and pictures as JPEG, PNG, HEIC, WebP or TIFF. Only
 
 | You delete | Goes | Stays |
 |---|---|---|
+| A measurement | It | The lab report that it came from |
 | A lab report | Its values, its file, and the measurements taken from it | |
 | A document | The file, from every record | The records, and what was read from it |
 | A visit | The visit | Its reports, conditions, medications and documents, without the link. A document without another record goes after 24 hours |
