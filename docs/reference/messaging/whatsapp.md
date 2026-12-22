@@ -102,7 +102,7 @@ What is particular to WhatsApp:
 | Commands | The reply goes to the member's private chat |
 | `STOP`, `HELP`, unsupported files | No reply in the group. An opt-out in the private chat does not stop answers in groups |
 | Sending there | Only the group's own answers, and [posts](../shared-rooms.md#private-replies) approved by a member. No jobs, alerts or messages from other rooms |
-| Web chat | Members read it. Writing is on WhatsApp only. A waiting question can be answered in web chat too |
+| Web chat | Members read it. Writing is on WhatsApp only, and nobody can be added from web chat. A waiting question can be answered in web chat too |
 
 **Photos, GIFs and voice notes in a group.** The sidecar fetches each one as it arrives. What becomes of it depends on who sent it:
 

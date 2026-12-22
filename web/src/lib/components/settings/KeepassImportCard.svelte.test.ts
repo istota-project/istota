@@ -27,6 +27,9 @@ async function preview() {
         changed_fields: [],
         reason: null,
         default_selected: true,
+        gets_access: true,
+        kept_fields: [],
+        removed_fields: [],
       },
       {
         name: 'changed',
@@ -37,6 +40,9 @@ async function preview() {
         changed_fields: ['value'],
         reason: null,
         default_selected: false,
+        gets_access: false,
+        kept_fields: ['username'],
+        removed_fields: ['pin'],
       },
       {
         name: 'same',
@@ -47,6 +53,9 @@ async function preview() {
         changed_fields: [],
         reason: null,
         default_selected: false,
+        gets_access: false,
+        kept_fields: [],
+        removed_fields: [],
       },
     ],
   });
@@ -85,7 +94,14 @@ it('renders groups with only new entries selected and sends the source key file'
   expect((screen.getByLabelText('changed') as HTMLInputElement).checked).toBe(false);
   expect((screen.getByLabelText('same') as HTMLInputElement).disabled).toBe(true);
   expect(screen.getByText(/no istota group/)).toBeTruthy();
-  vi.mocked(applyKeepassImport).mockResolvedValue({ imported: ['new'], not_imported: {} });
+  expect(screen.getAllByText(/gives access in all rooms/)).toHaveLength(1);
+  expect(screen.getByText(/the stored one stays: username/)).toBeTruthy();
+  expect(screen.getByText(/Importing removes the stored: pin/)).toBeTruthy();
+  vi.mocked(applyKeepassImport).mockResolvedValue({
+    imported: ['new'],
+    not_imported: {},
+    granted: ['new'],
+  });
   await fireEvent.click(screen.getByRole('button', { name: 'Import selected' }));
   await waitFor(() =>
     expect(vi.mocked(applyKeepassImport)).toHaveBeenCalledWith(
@@ -97,7 +113,9 @@ it('renders groups with only new entries selected and sends the source key file'
       expect.any(AbortSignal),
     ),
   );
-  await screen.findByText('Imported 1 credential.');
+  await screen.findByText(
+    'Imported 1 credential. New access in all rooms and in scheduled tasks: new.',
+  );
   expect(
     (
       screen.getByLabelText('File passphrase', {

@@ -325,11 +325,6 @@
           : null,
   );
   const isPromoted = $derived(canPromote && !!room.talk_token);
-  // An imported (Talk-origin) room is hidden per-user, not destroyed — this
-  // must match the backend's hide condition (`reg.origin == 'talk'`), NOT
-  // `onTalk`: a promoted web room (origin='web' + talk_token) is still hard-
-  // deleted, so it must read as a delete, not a hide.
-  const isImported = $derived(room.origin === 'talk');
   let promoting = $state(false);
   async function handlePromote() {
     if (!onPromote || promoting) return;
@@ -363,7 +358,7 @@
   let notificationsValue = $state<RoomNotifications>(
     untrack(() => room.push_notifications ?? 'default'),
   );
-  let showDeleteConfirm = $state(false);
+  let showRemoveConfirm = $state(false);
   // A member add waiting on its confirmation, and why the last one failed.
   const pendingAdd = createConfirm<AddRequest>();
   let addError = $state('');
@@ -387,7 +382,7 @@
       guestReplyValue = room.policy?.guest_reply ?? 'direct';
       speechModeValue = room.policy?.speech_mode ?? '';
       dispositionValue = room.policy?.disposition ?? '';
-      showDeleteConfirm = false;
+      showRemoveConfirm = false;
       pendingAdd.cancel();
       addError = '';
     }
@@ -448,12 +443,12 @@
     onSave(patch);
   }
 
-  // Only one dialog is up at a time: settings steps aside while the delete or
+  // Only one dialog is up at a time: settings steps aside while the remove or
   // add confirm is shown, and its unsaved edits are still here afterwards.
   // Hiding it for a confirm is not a close, so it must not reach `onClose`.
   // The add confirm lives here rather than in the members pane because that
   // pane is unmounted while settings is hidden.
-  const confirming = $derived(showDeleteConfirm || pendingAdd.open);
+  const confirming = $derived(showRemoveConfirm || pendingAdd.open);
 
   function handleOpenChange(next: boolean) {
     if (!next && !confirming) onClose();
@@ -826,7 +821,7 @@
         Leaving this room means leaving {managedBy.display_name}.
         <a href={managedBy.manage_url}>Manage membership in Groups</a>
       </p>
-    {:else if isImported}
+    {:else if room.removal === 'hide'}
       <p class="caption hide-hint">
         Hiding only removes this room from your web chat list. The Nextcloud Talk conversation and
         its messages aren't deleted, and it reappears here if you post in it again.
@@ -835,17 +830,17 @@
   </div>
 
   {#snippet footer()}
-    {#if managedBy}
-      <!-- Nothing to delete or hide here: the room goes with its group. -->
-    {:else if isImported}
-      <!-- A hide is reversible (re-engagement un-hides), so it's a one-click
-			     action with no type-the-name confirm — unlike a real delete. -->
+    <!-- What removing does is the server's answer (`removal`), never worked out
+         here. A group's room has none: it is left in Groups. -->
+    {#if room.removal === 'hide'}
+      <!-- A hide is reversible (posting brings the room back), so one click. -->
       <span class="footer-start">
-        <Button variant="danger" size="sm" onclick={onDelete}>Hide</Button>
+        <Button variant="danger" size="sm" onclick={onDelete}>Hide room</Button>
       </span>
-    {:else}
+    {:else if room.removal}
       <span class="footer-start">
-        <Button variant="danger" size="sm" onclick={() => (showDeleteConfirm = true)}>Delete</Button
+        <Button variant="danger" size="sm" onclick={() => (showRemoveConfirm = true)}
+          >{room.removal === 'leave' ? 'Leave room' : 'Delete room'}</Button
         >
       </span>
     {/if}
@@ -854,14 +849,26 @@
   {/snippet}
 </Modal>
 
-<ConfirmDialog
-  bind:open={showDeleteConfirm}
-  title="Delete room"
-  message={`Permanently deletes "${room.name}" and all its messages. This cannot be undone.`}
-  challenge={room.name}
-  confirmLabel="Delete this room"
-  onConfirm={onDelete}
-/>
+{#if room.removal === 'leave'}
+  <ConfirmDialog
+    bind:open={showRemoveConfirm}
+    title="Leave room"
+    message={`Are you sure you want to leave "${room.name}"? You are taken out of its members and it goes from your room list. The room and its messages stay for the others.`}
+    confirmLabel="Leave this room"
+    onConfirm={onDelete}
+  />
+{:else}
+  <ConfirmDialog
+    bind:open={showRemoveConfirm}
+    title="Delete room"
+    message={room.shared
+      ? `Permanently deletes "${room.name}" and all its messages, for every member. This cannot be undone.`
+      : `Permanently deletes "${room.name}" and all its messages. This cannot be undone.`}
+    challenge={room.name}
+    confirmLabel="Delete this room"
+    onConfirm={onDelete}
+  />
+{/if}
 
 <ConfirmDialog
   bind:open={pendingAdd.open}

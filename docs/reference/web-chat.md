@@ -41,6 +41,7 @@ In the room's three-dot menu, under Settings. Hosts and guests are explained in 
 | Show in room list | You, for an email thread | Lists it with your other rooms. Only you see the change |
 | Mail without approval | The host of an email thread | Shows and takes back the [addresses the bot may answer without asking](messaging/email.md#people-cleared-for-a-thread) |
 | Hide | You | Takes a room that is open in Talk off your list, until you write in it again |
+| Leave | A member of somebody else's web room | Takes you out of it. The room and its messages stay |
 | Delete | The creator | Deletes the room for everyone |
 
 The menu also has Memory, the room's notes (`CHANNEL.md`). In a shared room it is Room notes, which everyone in the room reads, and [My notes](shared-rooms.md#my-notes), which only you read.
@@ -144,7 +145,7 @@ A room, for everyone in it:
 | | A copy of the latest messages in a browser in which chat was not open at that moment, up to 30 days |
 | | Backups |
 
-Only the creator deletes a room. Anyone else who chooses Delete leaves it. It is refused while a member's task runs or waits in the room. The notes folder can remain if the workspace cannot be reached at that moment.
+Only the creator deletes a room. Anyone else is offered Leave instead, and a room that is open in Talk has Hide. It is refused while a member's task runs or waits in the room. The notes folder can remain if the workspace cannot be reached at that moment.
 
 ## Incognito rooms
 

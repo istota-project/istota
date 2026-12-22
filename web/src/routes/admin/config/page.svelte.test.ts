@@ -275,6 +275,54 @@ describe('the change set', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Credentials' })).toBeNull();
   });
+
+  it('draws a credential held inside a table field in that section (#1358)', async () => {
+    const providers = configField({
+      path: ['providers'],
+      type: 'dict',
+      editor: 'table',
+      value: {},
+      toml: '',
+    });
+    mount(
+      configView([imapHost], {
+        sections: [
+          { key: 'email', label: '[email]', fields: [imapHost] },
+          { key: 'providers', label: '[providers]', fields: [providers] },
+        ],
+        secrets: [
+          configSecret({
+            name: 'istota_provider_openrouter_api_key',
+            config_key: 'providers.openrouter.api_key',
+            section: 'providers',
+            set: true,
+            source: 'file',
+          }),
+          configSecret({
+            name: 'istota_provider_openrouter_extra_headers',
+            config_key: 'providers.openrouter.extra_headers',
+            section: 'providers',
+          }),
+        ],
+      }),
+    );
+    const input = await screen.findByLabelText(/^istota_provider_openrouter_api_key/);
+    const section = input.closest('section') as HTMLElement;
+    expect(within(section).getByRole('heading', { name: '[providers]' })).toBeInTheDocument();
+    expect(within(section).getByText('Set')).toBeInTheDocument();
+    expect(
+      within(section).getByLabelText(/^istota_provider_openrouter_extra_headers/),
+    ).toBeInTheDocument();
+
+    await fireEvent.input(input, { target: { value: 'fixture-key' } });
+    api.previewConfigChange.mockResolvedValue(configPreview());
+    await fireEvent.click(screen.getByRole('button', { name: 'Review changes' }));
+    await waitFor(() => expect(api.previewConfigChange).toHaveBeenCalled());
+    expect(api.previewConfigChange.mock.calls.at(-1)?.[0]).toMatchObject({
+      ops: [],
+      secrets: { istota_provider_openrouter_api_key: 'fixture-key' },
+    });
+  });
 });
 
 describe('the current file', () => {
@@ -918,6 +966,7 @@ describe('the [servarr] apps editor', () => {
         name: `istota_servarr_${name}_api_key`,
         label: `servarr.apps.${name}.api_key`,
         config_key: `servarr.apps.${name}.api_key`,
+        section: 'servarr',
         set: name === 'radarr',
         source: name === 'radarr' ? 'file' : 'none',
         read_only_reason: readOnlyReason,
@@ -979,6 +1028,17 @@ describe('the [servarr] apps editor', () => {
     expect((await block('sonarr')).getByText('Not connected.')).toBeInTheDocument();
     expect(screen.queryByText(/card in Connections has a form/)).toBeNull();
     expect(screen.queryByRole('link', { name: 'Open Connections' })).toBeNull();
+  });
+
+  it('leaves the keys to the app blocks, and draws them itself only without the blocks', async () => {
+    mountServarr();
+    await block('radarr');
+    expect(screen.queryByText(RADARR_FILE)).toBeNull();
+    cleanup();
+
+    api.getAdminConnections.mockRejectedValue(new Error('down'));
+    mount(configView([imapHost, ...servarrFields()], { secrets: keyFiles() }));
+    expect(await screen.findByLabelText(new RegExp(`^${RADARR_FILE}`))).toBeInTheDocument();
   });
 
   it('sends a changed URL as an op and a new key under its file name', async () => {

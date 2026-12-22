@@ -794,6 +794,19 @@ function rosterParticipants(participants, botIds) {
 }
 
 /*
+ * Whether `rosterParticipants` could carry everyone on the list. False when an
+ * entry names neither id it reads or the list is over the cap: the daemon then
+ * takes nobody's absence from the roster as their having left (#1367).
+ */
+function rosterIsComplete(participants) {
+  return participants.length <= MAX_GROUP_MEMBERS && participants.every((entry) => (
+    entry && typeof entry === 'object'
+    && [entry.id, entry.phoneNumber, entry.jid, entry.lid].some((value) => (
+      typeof value === 'string'
+      && (value.endsWith(USER_JID_DOMAIN) || value.endsWith(LID_JID_DOMAIN))))));
+}
+
+/*
  * Keys that ride *alongside* a message's content and are never content
  * themselves. A stanza carrying nothing but these was received but not read.
  */
@@ -2974,6 +2987,7 @@ class Session {
   async sendGroupRoster(jid, { metadata = null, addedBy = '', botRemoved = false } = {}) {
     if (!isGroupJid(jid)) return;
     let participants = [];
+    let complete = true;
     let subject = null;
     let adder = '';
     if (botRemoved) {
@@ -2989,7 +3003,14 @@ class Session {
           return;
         }
       }
-      participants = rosterParticipants(meta && meta.participants, this.botIds());
+      // A read roster names at least the bot. An empty one was not read, and
+      // sent on it would tell the daemon that everyone left (#1367).
+      if (!meta || !Array.isArray(meta.participants) || meta.participants.length === 0) {
+        log('warn', 'a group roster came back empty');
+        return;
+      }
+      participants = rosterParticipants(meta.participants, this.botIds());
+      complete = rosterIsComplete(meta.participants);
       const lidToPn = new Map();
       for (const entry of participants) {
         if (entry.lid && entry.jid) lidToPn.set(bareJid(entry.lid), entry.jid);
@@ -3004,6 +3025,7 @@ class Session {
       group_jid: jid,
       subject,
       participants,
+      complete,
       added_by: adder,
       bot_present: !botRemoved,
     }, null, () => {
@@ -3706,6 +3728,7 @@ module.exports = {
   MAX_MENTIONS,
   mentionsBot,
   rosterParticipants,
+  rosterIsComplete,
   deriveMediaDir,
   encode,
   hasReadableContent,

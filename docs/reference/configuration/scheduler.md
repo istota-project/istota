@@ -26,13 +26,13 @@ Seconds unless the name says otherwise. A `0` switches something off, or keeps t
 | `shared_file_check_interval` | `120` | Between checks for files shared with the bot, with the same rule. `0` turns them off |
 | `tree_watch_interval` | `30` | Between checks, with full Nextcloud integration, of whether anything in the bot's files changed. `0` turns it off: `TASKS.md`, `CRON.md` and shared files are then read on their own intervals, and a change made in Nextcloud can take ten minutes to show on the VM's mount |
 | `heartbeat_check_interval` | `60` | Between checks of `HEARTBEAT.md`. `0` turns them off |
-| `db_health_check_interval` | `86400` | Between SQLite checks (`quick_check`) of all databases, with a `REINDEX` where one helps |
+| `db_health_check_interval` | `86400` | Between SQLite checks (`quick_check`) of all databases, with a `REINDEX` where one helps. `0` turns them off |
 | `doctor_check_interval` | `3600` | Between runs of the `istota doctor` checks. `0` turns them off |
 | `worktree_reap_interval` | `21600` | Between clean-ups of developer worktrees. `0` turns them off. See `[developer] worktree_reap_enabled` |
 | `sandbox_cache_sweep_interval` | `21600` | Between clean-ups of the package caches. `0` turns them off. See `[security] sandbox_cache_sweep_enabled` |
 | `avatar_import_interval` | `21600` | Between imports of Nextcloud profile pictures. `0` turns them off. A new user's picture shows after the next one. See `[web] avatar_import_from_nextcloud` |
 | `skill_overlay_reindex_interval` | `21600` | Between updates of the memory search index for users' [skill overlays](../files/skill-overlays.md), one of them right after a start. `0` turns them off. Needs `[memory_search] enabled` and `auto_index_memory_files`, and a workspace |
-| `credential_backup_interval` | `86400` | Between scheduled credential backups. Must be above 0: a `0` does not turn them off, but writes the day's backup again and again. There are no backups for a user with no backup recipient registered |
+| `credential_backup_interval` | `86400` | Between scheduled credential backups. `0` turns them off. There are no backups for a user with no backup recipient registered |
 | `scheduler_stats_interval` | `60` | Between `scheduler_stats` log lines with threads, open files, memory, running tasks and workers, on the `istota.scheduler.stats` logger. `0` turns them off |
 | `loop_stall_alert_seconds` | `180` | Log an error and alert the operator once when the main loop has not completed a pass for this long. `0` turns it off |
 

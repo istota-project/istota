@@ -6196,6 +6196,10 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     # An empty string means "unset" here, not a relative path of `.`.
     "security.sandbox_cache_dir": lambda raw, key: coerce_str(raw or "", key),
     "security.sandbox_cache_max_gb": _positive_float,
+    # The default and not a floor of one day: a prune cannot be undone, and a 0
+    # may have meant "keep everything".
+    "security.credential_history_days": _positive_int,
+    "security.credential_audit_days": _positive_int,
     "security.credential_broker.scan_max_bytes": _positive_int,
     "security.credential_broker.leaf_validity_hours": _positive_int,
     # Each of these validates against a closed vocabulary or a path policy and

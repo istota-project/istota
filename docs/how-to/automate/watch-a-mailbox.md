@@ -71,7 +71,11 @@ If nothing happens, open the job's page. It shows the last error. No error and n
 
 ## What the bot has when it answers
 
-Such a job treats the mail like one from a stranger, though the job is yours. It reaches this one message, not the rest of your mailbox, and none of your files or memories. It may have [your profile](../chat/let-istota-answer-people-you-dont-know.md#turn-it-on).
+Such a job treats the mail like one from a stranger, though the job is yours. It reaches the message it answers, not the rest of your mailbox, and none of your files or memories. With Gmail it also sees its own answers on the thread and what came from the same address after them.
+
+**A sender's address can be forged.** Somebody who knows the conversation can write into it under the address of the person the bot is answering. Have answers wait for you where a wrong one would cost you something.
+
+The job may have [your profile](../chat/let-istota-answer-people-you-dont-know.md#turn-it-on).
 
 A job without `send_mail = "policy"` is different: it runs with what your jobs normally have. **Then do not let it answer strangers without looking.** You can set this yourself, under "How it answers mail" on the job's page. "As a correspondent" is the narrow way. "With my full context" gives the bot your memory while it reads a stranger's text.
 

@@ -69,6 +69,8 @@
         );
         clear();
         result = `Imported ${count} credential${count === 1 ? '' : 's'}.`;
+        if (response.granted.length)
+          result += ` New access in all rooms and in scheduled tasks: ${response.granted.join(', ')}.`;
         if (refused.length) result += ` Not imported: ${refused.join(', ')}.`;
         onImported?.();
       } else {
@@ -159,7 +161,18 @@
               {#if item.changed_fields.length}<p class="caption">
                   Changed since last import: {item.changed_fields.join(', ')}
                 </p>{/if}
+              {#if item.kept_fields.length}<p class="caption">
+                  Empty or unreadable in the file, so the stored one stays: {item.kept_fields.join(
+                    ', ',
+                  )}
+                </p>{/if}
+              {#if item.removed_fields.length}<p class="caption">
+                  Importing removes the stored: {item.removed_fields.join(', ')}
+                </p>{/if}
               {#if item.hosts.length}<p class="caption">{item.hosts.join(', ')}</p>{/if}
+              {#if item.gets_access}<p class="caption">
+                  Importing it gives access in all rooms and in scheduled tasks.
+                </p>{/if}
               {#if item.reason}<p class="caption">{item.reason}</p>{/if}
             </div>
           {/each}

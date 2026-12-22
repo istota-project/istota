@@ -30,7 +30,7 @@ The bot reads what other people in the room wrote, and one of them could write s
 
 The bot records what everyone writes in the room, whether it answers or not, and whether the writer has an account or not. It has to, to know what a question is about when somebody asks one. "Reply only when addressed" makes it quieter. It does not make it listen less. Nor does turning off answers to guests. In a Talk group it also reads the latest messages from before it came.
 
-The people in the room did not all choose this. That is why the bot introduces itself when the first guest is there, and why anybody can switch it off, a guest too. From then on it records nothing in that room, though a member can still ask it to look something up in a Talk conversation. To bring it back takes a member, and the consent of everyone who switched it off, as long as they are there. What it had recorded before is not deleted by this. On a mail thread it does not introduce itself, but the operator can have a line added to its mails.
+The people in the room did not all choose this. That is why the bot introduces itself when the first guest is there, and why anybody can switch it off, a guest too. From then on it records nothing in that room, and nobody can have it read the Talk conversation from another chat. To bring it back takes a member, and the consent of everyone who switched it off, as long as they are there. What it had recorded before is not deleted by this. On a mail thread it does not introduce itself, but the operator can have a line added to its mails.
 
 ## Why it is sometimes silent
 

@@ -31,7 +31,7 @@ from istota.mail import sender_flags
 from istota.memory.knowledge_graph import add_fact, ensure_table
 
 from .support.plugin_fixture import build_plugins
-from .support.rooms import plain_talk_room
+from .support.rooms import plain_talk_room, switch_bot
 
 # The root conftest neutralizes `subscription_usage.get_snapshot` for the whole
 # suite, so a doctor sweep on a laptop cannot read the real keychain or reach the
@@ -2320,6 +2320,44 @@ class TestCmdSearch:
         # Usage string should mention the filter flags.
         assert "--since" in result
         assert "--memories" in result
+
+    async def test_talk_hits_from_a_switched_off_room_are_left_out(self, make_config, db_path):
+        """`!<bot> off` ends live reads of the room, `!search`'s included (#1366)."""
+        config = make_config()
+        with db.get_db(db_path) as conn:
+            grp = plain_talk_room(conn, "alice", token="grp", name="grp")
+            db.add_room_member(conn, grp.canonical, "bob", acknowledged=True)
+            switch_bot(conn, "grp", "off")
+        written_since = [_talk_hit("said after the switch", "grp")]
+        recorded = [_hit("recorded before the switch", token="grp")]
+
+        result, _, _ = await _search(config, "--all said", recorded, written_since)
+        assert "said after the switch" not in result
+        assert "recorded before the switch" in result
+        assert "switched off in 1 of your rooms" in result
+        result, _, _ = await _search(config, "--memories --room grp said")
+        assert "switched off" not in result
+
+        for memory in (recorded, []):
+            result, _, _ = await _search(config, "--room grp said", memory, written_since)
+            assert "said after the switch" not in result
+            assert "switched off in that room" in result
+
+        with db.get_db(db_path) as conn:
+            switch_bot(conn, "grp", "on")
+        result, _, _ = await _search(config, "--room grp said", [], written_since)
+        assert "said after the switch" in result
+        assert "switched off" not in result
+
+    async def test_a_search_does_not_say_another_users_room_is_off(self, make_config, db_path):
+        config = make_config()
+        with db.get_db(db_path) as conn:
+            room = plain_talk_room(conn, "bob", token="theirs", name="theirs")
+            db.add_room_member(conn, room.canonical, "carol", acknowledged=True)
+            switch_bot(conn, "theirs", "off", user_id="bob")
+        for args in ("--room theirs said", "--all said"):
+            result, _, _ = await _search(config, args)
+            assert "switched off" not in result
 
     async def test_search_current_room_no_results(self, make_config):
         config = make_config()

@@ -96,6 +96,8 @@
   let appsInitial = $state<ServarrAppsForm | null>(null);
   let appsForm = $state<ServarrAppsForm | null>(null);
   let appsProblems = $state<Record<string, string>>({});
+  /** The connection could not be read, so the table editor stands in. */
+  let appsUnavailable = $state(false);
 
   /** `[models.aliases]` has a row per alias with a model picker per
    *  namespace rather than a TOML table, when the view carries a catalogue. */
@@ -234,8 +236,19 @@
         : view.applier.reason,
   );
 
-  /** File credentials no config key reads, so no section field shows them. */
-  let standaloneSecrets = $derived(view ? view.secrets.filter((s) => !s.config_key) : []);
+  /** File credentials with no field of their own: no config key reads them, or
+   *  the key is inside a table field (`providers`). The apps editor draws the
+   *  `[servarr.apps]` keys itself, so those show here only without it, or while
+   *  one typed here is still in the draft. */
+  let standaloneSecrets = $derived(
+    view
+      ? view.secrets.filter((s) =>
+          s.config_key?.startsWith('servarr.apps.')
+            ? appsUnavailable || s.name in draft.secrets
+            : !s.config_key || !!s.section,
+        )
+      : [],
+  );
 
   /** Those with no section in the view keep a card of their own. */
   let orphanSecrets = $derived(
@@ -246,6 +259,13 @@
     return (
       secret.name.toLowerCase().includes(needle) || secret.label.toLowerCase().includes(needle)
     );
+  }
+
+  /** Headers are one JSON object in their file, not a TOML table. */
+  function standaloneHint(secret: ConfigSecretFile): string {
+    return secret.config_key?.endsWith('.extra_headers')
+      ? `${secret.label}, as a JSON object of header names to values`
+      : secret.label;
   }
 
   let secretByKey = $derived(secretsByConfigKey(view));
@@ -384,6 +404,7 @@
     } catch {
       // Keep the last connection; with none, the table editor stands in.
     }
+    appsUnavailable = !servarr;
     if (!servarr) return;
     const after = servarrAppsForm(servarr, view.secrets);
     if (appsForm && appsInitial) {
@@ -868,7 +889,7 @@
   {/if}
 {/snippet}
 
-<!-- A secret file no config key reads, laid out as a section's own credential
+<!-- A credential with no field of its own, laid out as a section's own credential
      field: the name in the label column, the status at the row's far end. -->
 {#snippet standaloneSecret(secret: ConfigSecretFile)}
   {@const status = credentialStatus(secret.set, secret.source)}
@@ -877,7 +898,7 @@
       <FieldRow>
         <ConfigSecretField
           label={secret.name}
-          hint={secret.label}
+          hint={standaloneHint(secret)}
           inline
           configured={secret.set}
           {status}
@@ -888,7 +909,7 @@
     {:else}
       <ConfigSecretField
         label={secret.name}
-        hint={secret.label}
+        hint={standaloneHint(secret)}
         inline
         configured={secret.set}
         {status}
