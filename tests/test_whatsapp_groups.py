@@ -102,10 +102,10 @@ def _apply(config, *events):
         return handle_whatsapp_batch(conn, config, list(events), provider=BAILEYS)
 
 
-def _roster(members, *, added_by="", bot_present=True, subject="Family"):
+def _roster(members, *, added_by="", bot_present=True, subject="Family", complete=True):
     return proto.group_roster({
         "group_jid": GROUP, "subject": subject, "added_by": added_by,
-        "bot_present": bot_present,
+        "bot_present": bot_present, "complete": complete,
         "participants": [
             {"jid": m, "lid": ""} if isinstance(m, str) else m for m in members
         ],
@@ -422,6 +422,137 @@ class TestTheHostLeaving:
 
         assert result.disposition == "roster_synced"
         assert result.leave_group_jid is None
+
+
+class TestAMemberTheGroupDoesNotList:
+    """#1367: someone the host added from web read a group whose members could
+    not see them. A roster that says who everyone is ends that."""
+
+    @pytest.fixture
+    def carol(self, config):
+        """Alice's group, with Carol added from web; Carol has a number."""
+        config.users["carol"] = UserConfig(display_name="Carol")
+        _apply(config, _roster([ALICE_JID, BOB_JID, GUEST_JID], added_by=ALICE_JID))
+        with db.get_db(config.db_path) as conn:
+            db.set_whatsapp_binding(conn, "carol", bootstrap_phone_number="+15550001111")
+            db.add_web_room_member(conn, _room(config), "carol")
+            db.ensure_web_chat_handle(conn, "carol", _room(config), "Family")
+        return config
+
+    def _members(self, config):
+        with db.get_db(config.db_path) as conn:
+            return db.list_room_members(conn, _room(config))
+
+    def _notices(self, config):
+        return _rows(config, "SELECT user_id, title, body FROM notifications")
+
+    def test_the_next_roster_takes_them_out_and_tells_them(self, carol):
+        (result,) = _apply(carol, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
+
+        assert result.disposition == "roster_synced" and result.leave_group_jid is None
+        assert self._members(carol) == ["alice", "bob"]
+        assert _rows(carol, "SELECT * FROM web_chat_rooms WHERE user_id='carol'") == []
+        (notice,) = self._notices(carol)
+        assert notice["user_id"] == "carol" and "Family" in notice["body"]
+        with db.get_db(carol.db_path) as conn:
+            assert room_policy.current_host(
+                conn, room_policy.ensure_policy(conn, _room(carol))) == "alice"
+
+    def test_a_handle_without_a_membership_goes_too(self, carol):
+        with db.get_db(carol.db_path) as conn:
+            db.remove_room_member(conn, _room(carol), "carol")
+        _apply(carol, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
+
+        assert _rows(carol, "SELECT * FROM web_chat_rooms WHERE user_id='carol'") == []
+
+    def test_someone_with_no_number_is_told_how_to_get_the_room_back(self, carol):
+        """They may be one of the group's guests. Nothing says so, so they lose
+        the room, but never silently; a number and a message bring it back."""
+        with db.get_db(carol.db_path) as conn:
+            conn.execute("DELETE FROM whatsapp_user_bindings WHERE user_id='carol'")
+        _apply(carol, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
+        assert self._members(carol) == ["alice", "bob"]
+        assert "WhatsApp number" in self._notices(carol)[0]["body"]
+
+        with db.get_db(carol.db_path) as conn:
+            db.set_whatsapp_binding(conn, "carol", bootstrap_phone_number="+15559990000")
+        _apply(carol, _message("me again", sender=GUEST_JID, message_id="C1"))
+        assert self._members(carol) == ["alice", "bob", "carol"]
+        _apply(carol, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
+        assert self._members(carol) == ["alice", "bob", "carol"]
+
+    def test_an_incomplete_roster_ends_nobody(self, carol):
+        """The host is missing from it, and may still be in the group."""
+        for members in ([BOB_JID, GUEST_JID], []):
+            (result,) = _apply(carol, _roster(members, complete=False))
+
+            assert result.disposition == "roster_synced"
+            assert result.leave_group_jid is None
+            assert self._members(carol) == ["alice", "bob", "carol"]
+        with db.get_db(carol.db_path) as conn:
+            assert not db.get_room(conn, _room(carol)).archived
+        (result,) = _apply(carol, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
+        assert self._members(carol) == ["alice", "bob"]
+        with db.get_db(carol.db_path) as conn:
+            assert room_policy.get_policy(conn, _room(carol)).host_user_id == "alice"
+
+    @pytest.mark.parametrize("gone, disposition, left", [
+        (ALICE_JID, "host_left", ["alice", "bob"]),
+        (BOB_JID, "roster_synced", ["alice"]),
+    ])
+    def test_a_departure_a_lid_hid_is_found_by_the_next_roster(
+        self, config, gone, disposition, left,
+    ):
+        """D14 for the host, and no notice: they left the group themselves."""
+        _apply(config, _roster([ALICE_JID, BOB_JID, GUEST_JID], added_by=ALICE_JID))
+        rest = [jid for jid in (ALICE_JID, BOB_JID) if jid != gone]
+        _apply(config, _roster([*rest, {"jid": "", "lid": GUEST_LID}]))
+        (result,) = _apply(config, _roster([*rest, GUEST_JID]))
+
+        assert result.disposition == disposition
+        assert self._members(config) == left
+        assert self._notices(config) == []
+
+    @pytest.mark.parametrize("members", [
+        [ALICE_JID, BOB_JID, {"jid": "", "lid": GUEST_LID}],
+        [ALICE_JID, BOB_JID, {"jid": "not-a-jid", "lid": ""}],
+    ])
+    def test_a_roster_that_cannot_say_who_is_there_drops_nobody(self, carol, members):
+        (result,) = _apply(carol, _roster(members))
+
+        assert result.leave_group_jid is None
+        with db.get_db(carol.db_path) as conn:
+            assert db.is_room_member(conn, _room(carol), "carol")
+        assert self._notices(carol) == []
+
+    def test_an_unreadable_entry_does_not_end_the_hosts_seat(self, carol):
+        """It could be the host, whose departure leaves the group for good."""
+        (result,) = _apply(carol, _roster([BOB_JID, {"jid": "not-a-jid", "lid": ""}]))
+
+        assert result.leave_group_jid is None
+
+    def test_a_member_whose_listed_number_is_not_matched_yet_stays(self, carol):
+        """Their identity came from another adapter, so the group turn waits
+        for their first direct message; their number is on the list."""
+        with db.get_db(carol.db_path) as conn:
+            conn.execute("UPDATE whatsapp_user_bindings SET bsuid='US.1', "
+                         "bootstrap_phone_number='+15559990000' WHERE user_id='carol'")
+        _apply(carol, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
+
+        assert self._members(carol) == ["alice", "bob", "carol"]
+
+    def test_a_member_whose_binding_was_cleared_stays(self, carol):
+        with db.get_db(carol.db_path) as conn:
+            conn.execute("DELETE FROM whatsapp_user_bindings WHERE user_id='bob'")
+        _apply(carol, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
+
+        assert self._members(carol) == ["alice", "bob"]
+
+    def test_they_go_when_the_host_leaves_too(self, carol):
+        (result,) = _apply(carol, _roster([BOB_JID, GUEST_JID]))
+
+        assert result.disposition == "host_left"
+        assert self._members(carol) == ["alice", "bob"]
 
 
 # ---------------------------------------------------------------------------
