@@ -8,6 +8,8 @@ This guide shows you how to use the bot together with other people: in web chat,
 
 What you ask in a shared room is answered in front of everyone there, with your own data. See [About shared rooms](../../explanation/shared-rooms.md).
 
+**What was said in a room can come up in front of whoever joins it, on every surface.** Use a private room for the rest.
+
 **On an install without a sandbox** (`istota serve` on macOS), do not share a room with people you do not trust with your files. A task for a guest can read and change files on the disk there, `CRON.md` included, whose jobs run as you.
 
 ## Add someone to a web room
@@ -19,7 +21,7 @@ You can add people to a room that you created. They need an account on this inst
 3. **Read the dialog.** It says how many messages the person will see. They get the whole conversation from before, with every answer the bot gave you there. This cannot be taken back once they have read it.
 4. Press "Add and share the history".
 
-To keep the earlier conversation to yourself, make a new room and add them there.
+The bot uses the earlier conversation in its answers too. To keep it to yourself, make a new room and add them there.
 
 Some rooms take no one: an incognito room, your private chat by phone, an email thread and a [group's room](set-up-a-group.md#make-a-room-for-the-whole-group). The members of a room that is open in Talk are changed in Talk.
 
@@ -84,4 +86,4 @@ Open Settings in the room's menu. Members lists who is in the room. Ask one of t
 
 - [How to set when the bot answers](set-when-istota-answers.md)
 - [Shared rooms](../../reference/shared-rooms.md)
-- [How to share your location with a room](../../features/location.md#sharing-with-a-room)
+- [How to share your location with a room](../records/share-your-location.md)

@@ -10,8 +10,7 @@ and the room is registered here, never by `record_inbound`.
 - **The roster** comes from the sidecar's `groupMetadata` read, sent when a
   group is first seen and again on every `group-participants.update`
   (`apply_roster`). The first roster a room is registered with is its
-  founders, recorded as the epoch baseline; a later join always splits (D3),
-  since WhatsApp has no history acknowledgment.
+  founders, recorded as the epoch baseline; a later join is recorded (D3).
 - **The host** is the istota user whose bound number added the bot, else the
   first principal on the roster. A group with no istota user in it is not
   registered: there is nobody a guest's turn could run as.
@@ -266,13 +265,11 @@ def _person(user_id: str | None, ref: str) -> str:
 def _relabel(conn, room_token: str, lid: str, ref: str, user_id: str | None) -> None:
     """A participant first seen by LID whose number is now known (D1).
 
-    The present row moves to the phone JID, and so does any epoch it started
-    and any veto it holds, since `front_stage_cutoff` and the veto both match
-    by how the person is spelled now: left on the LID spelling, a joiner whose
-    number appeared would stop narrowing the front stage, and a vetoer would
-    read as having left (ISSUE-1147). It relies on one frame naming both the
+    The present row moves to the phone JID, and so do its recorded join and any
+    veto it holds, since a veto matches by how the person is spelled now: left
+    on the LID spelling, a vetoer would read as having left (ISSUE-1147). It relies on one frame naming both the
     LID and the number: a later frame naming the person by number alone makes
-    a second row, and the LID row then leaves with its epoch and veto.
+    a second row, and the LID row then leaves with its veto.
     """
     if not lid or lid == ref:
         return
@@ -302,7 +299,7 @@ def _sync(
 
     Everyone else on the surface is marked as having left, which is what keeps
     `room_is_shared` about who is in the group now. A join that grows the
-    audience starts an epoch unless ``acknowledged`` (the founders).
+    audience is recorded unless ``acknowledged`` (the founders).
     """
     present: list[str] = []
     for ref, lid, user_id, name in people:
@@ -391,8 +388,7 @@ def _register(
         return WhatsAppEventResult("group_bind_refused")
     token = room.token
     db.observe_external_room_name(conn, token, SURFACE, roster.subject)
-    # Founders, not joiners: the group existed before the bot saw it, and
-    # everyone in it now is who its history was written for.
+    # Founders, not joiners: the group existed before the bot saw it.
     for user_id in users:
         if user_id != host:
             db.add_room_member(conn, token, user_id, acknowledged=True)

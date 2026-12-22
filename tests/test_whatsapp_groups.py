@@ -265,8 +265,7 @@ class TestTheRosterRegistersTheRoom:
 
 
 class TestALaterRoster:
-    def test_a_join_always_splits(self, config):
-        """D3: WhatsApp has no history acknowledgment."""
+    def test_a_join_is_recorded(self, config):
         _apply(config, _roster([ALICE_JID, BOB_JID]))
         _apply(config, _message("before the guest came"))
         _apply(config, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
@@ -274,8 +273,6 @@ class TestALaterRoster:
         epochs = _rows(config, "SELECT person FROM room_epochs "
                        "WHERE room_token=? AND epoch > 0", (_room(config),))
         assert epochs == [{"person": f"whatsapp:{GUEST_JID}"}]
-        with db.get_db(config.db_path) as conn:
-            assert db.front_stage_cutoff(conn, _room(config))
 
     def test_somebody_off_the_roster_has_left(self, config):
         _apply(config, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
@@ -285,7 +282,7 @@ class TestALaterRoster:
                        "WHERE room_token=? AND surface_ref=?", (_room(config), GUEST_JID))
         assert row["left_at"] is not None
 
-    def test_a_number_that_appears_upgrades_the_lid_row_and_its_epoch(self, config):
+    def test_a_number_that_appears_upgrades_the_lid_row_and_its_join(self, config):
         """D1: an unmapped LID is a guest, and a later mapping upgrades it."""
         _apply(config, _roster([ALICE_JID, BOB_JID]))
         _apply(config, _message("before the guest came"))
@@ -298,8 +295,6 @@ class TestALaterRoster:
         epochs = _rows(config, "SELECT person FROM room_epochs "
                        "WHERE room_token=? AND epoch > 0", (_room(config),))
         assert epochs == [{"person": f"whatsapp:{GUEST_JID}"}]
-        with db.get_db(config.db_path) as conn:
-            assert db.front_stage_cutoff(conn, _room(config))
 
     def test_the_bot_removed_archives_the_room(self, config):
         _apply(config, _roster([ALICE_JID, BOB_JID]))
@@ -312,7 +307,7 @@ class TestALaterRoster:
 
 class TestAGuestBoundToAUser:
     """ISSUE-995: a guest whose number is later bound to an istota user is
-    the same reader. Their join epoch follows them from `whatsapp:<jid>` to
+    the same reader. Their recorded join follows them from `whatsapp:<jid>` to
     `u:<user>`, and their first turn as a principal is not a second join."""
 
     def _guest_era(self, config):
@@ -322,18 +317,15 @@ class TestAGuestBoundToAUser:
         _apply(config, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
         _apply(config, _message("hello all", sender=GUEST_JID, message_id="G1"))
         with db.get_db(config.db_path) as conn:
-            cutoff = db.front_stage_cutoff(conn, _room(config))
             db.set_whatsapp_binding(conn, "max", bootstrap_phone_number="+15559990000")
-        assert cutoff
-        return cutoff
 
     def _epochs(self, config):
         return _rows(config, "SELECT reason, person FROM room_epochs "
                      "WHERE room_token=? AND epoch > 0 ORDER BY epoch",
                      (_room(config),))
 
-    def test_a_first_turn_before_any_roster_keeps_the_boundary(self, config):
-        as_guest = self._guest_era(config)
+    def test_a_first_turn_before_any_roster_is_no_second_join(self, config):
+        self._guest_era(config)
         _apply(config, _message("hi, it's max", sender=GUEST_JID, message_id="G2"))
 
         assert self._epochs(config) == [
@@ -341,22 +333,17 @@ class TestAGuestBoundToAUser:
         ]
         with db.get_db(config.db_path) as conn:
             assert db.is_room_member(conn, _room(config), "max")
-            assert db.front_stage_cutoff(conn, _room(config)) == as_guest
 
-    def test_a_roster_before_the_first_turn_keeps_the_boundary(self, config):
-        as_guest = self._guest_era(config)
+    def test_a_roster_before_the_first_turn_is_no_second_join(self, config):
+        self._guest_era(config)
         _apply(config, _roster([ALICE_JID, BOB_JID, GUEST_JID]))
-        with db.get_db(config.db_path) as conn:
-            assert db.front_stage_cutoff(conn, _room(config)) == as_guest
         _apply(config, _message("hi, it's max", sender=GUEST_JID, message_id="G2"))
 
         assert self._epochs(config) == [
             {"reason": "whatsapp_join", "person": "u:max"},
         ]
-        with db.get_db(config.db_path) as conn:
-            assert db.front_stage_cutoff(conn, _room(config)) == as_guest
 
-    def test_a_guest_known_by_lid_keeps_the_boundary_on_a_first_turn(self, config):
+    def test_a_guest_known_by_lid_joins_once_on_a_first_turn(self, config):
         """A guest the roster showed by LID alone, who then writes with their
         number: the message moves their row as a roster would, rather than
         leaving it and joining a second time under the number."""
@@ -367,9 +354,7 @@ class TestAGuestBoundToAUser:
         _apply(config, _message("hello all", sender="", lid=GUEST_LID,
                                 message_id="G1"))
         with db.get_db(config.db_path) as conn:
-            as_guest = db.front_stage_cutoff(conn, _room(config))
             db.set_whatsapp_binding(conn, "max", bootstrap_phone_number="+15559990000")
-        assert as_guest
         _apply(config, _message("hi, it's max", sender=GUEST_JID, lid=GUEST_LID,
                                 message_id="G2"))
 
@@ -380,8 +365,6 @@ class TestAGuestBoundToAUser:
                         "WHERE room_token=? AND left_at IS NULL ORDER BY id",
                         (_room(config),))
         assert present[2:] == [{"surface_ref": GUEST_JID, "user_id": "max"}]
-        with db.get_db(config.db_path) as conn:
-            assert db.front_stage_cutoff(conn, _room(config)) == as_guest
 
 
 class TestTheHostLeaving:

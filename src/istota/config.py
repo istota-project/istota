@@ -939,7 +939,7 @@ class SchedulerConfig:
     max_subtask_depth: int = 3  # reject deferred subtask creation when parent chain is this deep (0 = no subtasks)
     max_subtask_prompt_chars: int = 8000  # skip deferred subtasks whose prompt exceeds this (0 = unlimited)
     talk_cache_max_per_conversation: int = 200  # max cached talk messages per conversation
-    location_ping_retention_days: int = 365  # delete location pings older than this (0 = unlimited)
+    location_ping_retention_days: int = 365  # delete location pings and looked-up addresses older than this (0 = unlimited)
     log_channel_show_skills: bool = True  # include selected skills in log channel messages
 
 
