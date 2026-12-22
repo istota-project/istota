@@ -11,6 +11,7 @@ tests are at the end of this file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -27,13 +28,10 @@ ALLOWED_DIRECTORIES = {
     "tutorials", "how-to", "reference", "explanation", "development", "agents",
 }
 
-#: The pages from before the restructure that no stage has sorted yet, by path
-#: under `docs/` without `.md`. A listed page may sit outside the layout and is
-#: not held to the title and issue-number rules. That is why the pages which
-#: keep their path (`index`, `reference/commands`, `development/setup`) are here
-#: too: the stage that cleans one up takes it off. The list only shrinks, and
-#: goes when it is empty.
-NOT_YET_MOVED = frozenset({
+#: The pages there were before the restructure, by path under `docs/` without
+#: `.md`. Never edited: the digest holds it, so that a page written since cannot
+#: be added here to escape the rules.
+PAGES_BEFORE_THE_RESTRUCTURE = frozenset({
     "EXPERIMENTAL",
     "architecture/brain",
     "architecture/context",
@@ -117,6 +115,17 @@ NOT_YET_MOVED = frozenset({
     "reference/private-push-v2",
     "reference/skills-index",
 })
+PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
+    "b5190ea612cd94ab098426c1763fcfc2dc271428410455d8e6a6c97077c8b082"
+)
+
+#: The ones a stage has sorted, whether they moved or kept their path.
+SORTED = frozenset({
+})
+
+#: A page here may sit outside the layout and is not held to the title and
+#: issue-number rules. All three constants go when it is empty.
+NOT_YET_MOVED = PAGES_BEFORE_THE_RESTRUCTURE - SORTED
 
 #: Tracked files whose `docs/….md` paths are not pages of this tree.
 PATH_REFERENCE_EXEMPT = (
@@ -188,19 +197,23 @@ def published_urls(root: Path) -> dict[str, list[str]]:
 # -- the rules ----------------------------------------------------------------
 
 
+def page_list_problems(old: frozenset[str], old_digest: str, done: frozenset[str]) -> list[str]:
+    problems = [f"{page}: in SORTED but not a page from before the restructure" for page in sorted(done - old)]
+    if hashlib.sha256("\n".join(sorted(old)).encode()).hexdigest() != old_digest:
+        problems.append("PAGES_BEFORE_THE_RESTRUCTURE was changed; a new page follows the layout instead")
+    return problems
+
+
 def layout_problems(root: Path, not_yet_moved: frozenset[str]) -> list[str]:
     problems = []
     current = pages(root)
-    published = published_urls(root)
     for page in sorted(current - not_yet_moved):
         top, slash, _ = page.partition("/")
         if page != "index" and not (slash and top in ALLOWED_DIRECTORIES):
             problems.append(f"{page}: outside the page-type directories")
     for page in sorted(not_yet_moved):
         if page not in current:
-            problems.append(f"{page}: in NOT_YET_MOVED but gone; take it off the list")
-        if page_url(page) not in published:
-            problems.append(f"{page}: in NOT_YET_MOVED but newer than the restructure")
+            problems.append(f"{page}: not in SORTED, but gone")
     return problems
 
 
@@ -287,6 +300,48 @@ def address_problems(root: Path) -> list[str]:
     return problems
 
 
+def record_problems(root: Path) -> list[str]:
+    """What is wrong with `published-urls.json` as the record of every address."""
+    site = root / "docs-site"
+    digest = hashlib.sha256((site / "published-urls.json").read_bytes()).hexdigest()
+    problems = []
+    if digest != (site / "published-urls.sha256").read_text(encoding="utf-8").strip():
+        problems.append("published-urls.json was changed by hand, not by check-moved.mjs --record")
+    published = published_urls(root)
+    problems += [f"{url}: a page that is not recorded" for url in sorted(current_urls(root) - set(published))]
+    return problems
+
+
+def removed_addresses(before: dict[str, list[str]], now: dict[str, list[str]]) -> list[str]:
+    """The pages and sections one version of `published-urls.json` has and a later one lacks."""
+    removed = []
+    for url, sections in before.items():
+        if url not in now:
+            removed.append(url)
+        removed += [f"{url}#{section}" for section in sections if section not in now.get(url, [])]
+    return removed
+
+
+def git_output(root: Path, *args: str) -> str | None:
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def published_on_main(root: Path) -> list[dict[str, list[str]]]:
+    """`published-urls.json` where this checkout left main, for each copy of main there is.
+
+    Not main's tip, which may have grown since. Empty in an exported tree, and
+    in a clone too shallow to hold that commit.
+    """
+    found = []
+    for main in ("main", "origin/main"):
+        base = git_output(root, "merge-base", "HEAD", main)
+        text = base and git_output(root, "show", f"{base}:docs-site/published-urls.json")
+        if text:
+            found.append(json.loads(text))
+    return found
+
+
 def dead_path_references(root: Path, files: list[str]) -> list[str]:
     """`docs/….md` in these files, plain, relative or as an install's or GitHub's path."""
     prefix = r"(?:(?:\.\./)+|\./|(?:file://)?/srv/app/istota/src/|https://github\.com/istota-project/istota/\w+/main/)?"
@@ -308,6 +363,10 @@ def dead_path_references(root: Path, files: list[str]) -> list[str]:
 # -- the real tree ------------------------------------------------------------
 
 
+def test_the_list_of_old_pages_only_shrinks():
+    assert page_list_problems(PAGES_BEFORE_THE_RESTRUCTURE, PAGES_BEFORE_THE_RESTRUCTURE_DIGEST, SORTED) == []
+
+
 def test_every_page_is_in_the_layout_or_waiting_to_move():
     assert layout_problems(ROOT, NOT_YET_MOVED) == []
 
@@ -326,6 +385,16 @@ def test_every_page_is_in_the_sidebar_once():
 
 def test_every_published_address_still_resolves():
     assert address_problems(ROOT) == []
+
+
+def test_the_record_of_addresses_is_whole_and_unedited():
+    assert record_problems(ROOT) == []
+
+
+def test_no_address_on_main_was_taken_off_the_record():
+    now = json.loads((ROOT / "docs-site" / "published-urls.json").read_text(encoding="utf-8"))
+    for before in published_on_main(ROOT):
+        assert removed_addresses(before, now) == []
 
 
 def test_every_docs_path_named_in_the_tree_exists():
@@ -354,21 +423,35 @@ def tree(root: Path, docs: dict[str, str] | None = None, sidebar: str = "",
         path.write_text(text, encoding="utf-8")
     (site / "sidebars.ts").write_text(sidebar, encoding="utf-8")
     (site / "moved-pages.json").write_text(json.dumps(moved or []), encoding="utf-8")
-    (site / "published-urls.json").write_text(json.dumps(published or {}), encoding="utf-8")
+    write_record(site, published or {})
     return root
+
+
+def write_record(site: Path, published: dict) -> None:
+    text = json.dumps(published)
+    (site / "published-urls.json").write_text(text, encoding="utf-8")
+    (site / "published-urls.sha256").write_text(hashlib.sha256(text.encode()).hexdigest() + "\n", encoding="utf-8")
 
 
 def test_layout_reports_a_stray_page_and_a_stale_list(tmp_path):
     root = tree(
         tmp_path,
         docs={"index": "", "stray": "", "features/new": "", "features/old": "", "how-to/chat/fine": ""},
-        published={"/features/old/": [], "/features/gone/": []},
     )
-    assert layout_problems(root, frozenset({"features/old", "features/gone", "how-to/chat/fine"})) == [
+    assert layout_problems(root, frozenset({"features/old", "features/gone"})) == [
         "features/new: outside the page-type directories",
         "stray: outside the page-type directories",
-        "features/gone: in NOT_YET_MOVED but gone; take it off the list",
-        "how-to/chat/fine: in NOT_YET_MOVED but newer than the restructure",
+        "features/gone: not in SORTED, but gone",
+    ]
+
+
+def test_a_new_page_cannot_join_the_old_ones():
+    old, digest = PAGES_BEFORE_THE_RESTRUCTURE, PAGES_BEFORE_THE_RESTRUCTURE_DIGEST
+    changed = "PAGES_BEFORE_THE_RESTRUCTURE was changed; a new page follows the layout instead"
+    assert page_list_problems(old | {"features/new"}, digest, NONE_WAITING) == [changed]
+    assert page_list_problems(old - {"index"} | {"features/new"}, digest, NONE_WAITING) == [changed]
+    assert page_list_problems(old, digest, frozenset({"features/new"})) == [
+        "features/new: in SORTED but not a page from before the restructure",
     ]
 
 
@@ -488,6 +571,39 @@ def test_two_old_pages_may_send_one_section_name_to_one_place(tmp_path):
     ]
 
 
+def test_the_record_reports_a_hand_edit_and_a_page_it_lacks(tmp_path):
+    root = tree(tmp_path, docs={"index": "", "reference/new": ""}, published={"/": ["a"], "/gone/": []})
+    assert record_problems(root) == ["/reference/new: a page that is not recorded"]
+    (root / "docs-site" / "published-urls.json").write_text('{"/": [], "/reference/new/": []}')
+    assert record_problems(root) == ["published-urls.json was changed by hand, not by check-moved.mjs --record"]
+
+
+def test_an_address_taken_off_the_record_is_reported_against_main(tmp_path):
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(tmp_path / "repo"), "-c", "user.name=t", "-c", "user.email=t@example.com",
+             "-c", "core.hooksPath=/dev/null", *args],
+            check=True, capture_output=True,
+        )
+
+    root = tree(tmp_path / "repo", published={"/a/": ["x", "y"], "/b/": ["z"]})
+    assert published_on_main(root) == []  # an exported tree
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-qm", "one")
+    git("checkout", "-qb", "work")
+    write_record(root / "docs-site", {"/a/": ["x"]})
+    git("commit", "-qam", "two")
+    # Main moves on, and what it gains there is not missing here.
+    git("checkout", "-q", "main")
+    write_record(root / "docs-site", {"/a/": ["x", "y"], "/b/": ["z"], "/later/": []})
+    git("commit", "-qam", "three")
+    git("checkout", "-q", "work")
+    [before] = published_on_main(root)
+    assert removed_addresses(before, {"/a/": ["x"]}) == ["/a/#y", "/b/", "/b/#z"]
+    assert removed_addresses(before, {**before, "/new/": []}) == []
+
+
 def test_a_path_to_a_page_that_is_gone_is_reported(tmp_path):
     root = tree(tmp_path, docs={"reference/real": ""})
     # Built here, so that this file does not itself name a page that is gone.
@@ -505,14 +621,13 @@ def test_a_path_to_a_page_that_is_gone_is_reported(tmp_path):
 # -- check-moved.mjs ----------------------------------------------------------
 
 
-def built_site(root: Path, built: dict[str, str], moved: list, published: dict | None) -> Path:
+def built_site(root: Path, built: dict[str, str], moved: list, published: dict) -> Path:
     for page, html in built.items():
         path = root / "build" / page / "index.html"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(html, encoding="utf-8")
     (root / "moved-pages.json").write_text(json.dumps(moved), encoding="utf-8")
-    if published is not None:
-        (root / "published-urls.json").write_text(json.dumps(published), encoding="utf-8")
+    write_record(root, published)
     return root
 
 
@@ -535,11 +650,14 @@ BUILT = {
 }
 
 
+RECORDED = {"/": ["start"], "/new/": ["kept"], "/other/": ["arrived"]}
+
+
 def test_check_moved_accepts_sections_that_resolve(tmp_path):
     site = built_site(
         tmp_path, BUILT,
         moved=[{"from": "/old", "to": "/new", "anchors": {"went": "/other#arrived", "deleted": "/other"}}],
-        published={"/": ["start"], "/old/": ["kept", "demoted", "went", "deleted"]},
+        published={**RECORDED, "/old/": ["kept", "demoted", "went", "deleted"]},
     )
     result = check_moved(site)
     assert (result.returncode, result.stderr) == (0, "")
@@ -551,7 +669,7 @@ def test_check_moved_reports_each_section_that_does_not(tmp_path):
         moved=[{"from": "/old", "to": "/new", "anchors": {
             "kept": "/other", "bad-page": "/nowhere", "bad-hash": "/other#nothing", "stub": "/old",
         }}],
-        published={"/": ["start", "cut"], "/old/": ["lost"], "/gone/": ["x"]},
+        published={**RECORDED, "/": ["start", "cut"], "/old/": ["lost"], "/gone/": ["x"]},
     )
     result = check_moved(site)
     assert result.returncode == 1
@@ -573,7 +691,7 @@ def test_check_moved_reports_one_section_sent_to_two_places(tmp_path):
             {"from": "/old", "to": "/new", "anchors": {"same": "/other", "split": "/other#arrived"}},
             {"from": "/older", "to": "/new", "anchors": {"same": "/other", "split": "/other"}},
         ],
-        published={},
+        published=RECORDED,
     )
     result = check_moved(site)
     assert result.returncode == 1
@@ -582,9 +700,45 @@ def test_check_moved_reports_one_section_sent_to_two_places(tmp_path):
     ]
 
 
-def test_check_moved_records_the_baseline_only_once(tmp_path):
-    site = built_site(tmp_path, BUILT, moved=[], published=None)
+def test_check_moved_wants_every_built_page_and_section_recorded(tmp_path):
+    site = built_site(tmp_path, BUILT, moved=[], published={"/": ["start"], "/new/": []})
+    result = check_moved(site)
+    assert result.returncode == 1
+    advice = "is not in published-urls.json: run node docs-site/scripts/check-moved.mjs --record"
+    assert sorted(result.stderr.splitlines()) == [
+        f"check-moved: /new/#kept {advice}",
+        f"check-moved: /other/ {advice}",
+        f"check-moved: /other/#arrived {advice}",
+    ]
+
+
+def test_check_moved_record_adds_and_never_removes(tmp_path):
+    site = built_site(tmp_path, BUILT, moved=[], published={"/gone/": ["x"], "/new/": ["went"]})
     assert check_moved(site, "--record").returncode == 0
     recorded = json.loads((site / "published-urls.json").read_text())
-    assert recorded == {"/": ["start"], "/new/": ["kept"], "/old/": [], "/other/": ["arrived"]}
-    assert check_moved(site, "--record").returncode == 1
+    # The redirect stub at /old/ is not an address of its own.
+    assert recorded == {
+        "/": ["start"], "/gone/": ["x"], "/new/": ["went", "kept"], "/other/": ["arrived"],
+    }
+    again = (site / "published-urls.json").read_bytes()
+    assert check_moved(site, "--record").returncode == 0
+    assert (site / "published-urls.json").read_bytes() == again
+    assert "changed by hand" not in check_moved(site).stderr
+
+
+@pytest.mark.parametrize("damage", ["edited", "missing"])
+@pytest.mark.parametrize("args", [(), ("--record",)])
+def test_check_moved_refuses_a_record_edited_by_hand(tmp_path, damage, args):
+    site = built_site(tmp_path, BUILT, moved=[], published={**RECORDED, "/gone/": []})
+    record = site / "published-urls.json"
+    if damage == "edited":
+        record.write_text(json.dumps(RECORDED))
+    else:
+        record.unlink()
+    result = check_moved(site, *args)
+    assert result.returncode == 1
+    assert "from git" in result.stderr
+    if damage == "edited":
+        assert json.loads(record.read_text()) == RECORDED
+    else:
+        assert not record.exists()

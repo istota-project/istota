@@ -365,6 +365,16 @@
     "testing-skills",
     "tdd-workflow"
   ],
+  "/development/writing-documentation/": [
+    "which-type-a-passage-is",
+    "where-a-page-goes",
+    "what-each-type-must-be",
+    "on-every-page",
+    "add-a-page",
+    "move-split-or-merge-a-page",
+    "build-and-check-the-site",
+    "record-new-addresses"
+  ],
   "/features/assignments/": [
     "who-can-use-it",
     "starting-one",

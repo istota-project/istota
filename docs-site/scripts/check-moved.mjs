@@ -1,12 +1,17 @@
-// Whether every section the docs site had before the restructure still resolves.
+// Whether every section the docs site has published still resolves.
 //
 //   node scripts/check-moved.mjs              check build/ against published-urls.json
-//   node scripts/check-moved.mjs --record     write published-urls.json from build/
+//   node scripts/check-moved.mjs --record     add what build/ has to published-urls.json
 //   ... --site DIR                            use DIR instead of docs-site/
 //
 // It reads the built HTML because the real heading ids are only there. Pages
 // are checked from the sources by tests/test_docs_structure.py; this checks
 // sections, and runs after every `npm run build` as `postbuild`.
+//
+// published-urls.json only grows. --record is its one writer, and leaves the
+// file's digest beside it in published-urls.sha256, so an entry taken out by
+// hand is reported here and by the test suite with no git history to compare.
+import {createHash} from 'node:crypto';
 import {existsSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -19,6 +24,7 @@ const site =
     : path.resolve(args[siteFlag + 1]);
 const buildDir = path.join(site, 'build');
 const publishedFile = path.join(site, 'published-urls.json');
+const digestFile = path.join(site, 'published-urls.sha256');
 const movedFile = path.join(site, 'moved-pages.json');
 
 function withSlash(url) {
@@ -43,16 +49,43 @@ function readBuild() {
   return pages;
 }
 
-function record(pages) {
-  if (existsSync(publishedFile)) {
-    return [`${publishedFile} exists. It is the baseline from before the restructure and is not written again.`];
+function digest(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+/** Why published-urls.json is not as --record left it, or null when it is. */
+function publishedProblem() {
+  if (!existsSync(publishedFile) || !existsSync(digestFile)) {
+    return 'published-urls.json or published-urls.sha256 is missing: restore both from git';
   }
-  const published = {};
-  for (const url of [...pages.keys()].sort()) {
-    published[url] = pages.get(url).sections;
+  if (digest(readFileSync(publishedFile)) !== readFileSync(digestFile, 'utf8').trim()) {
+    return 'published-urls.json was changed by hand: restore it and published-urls.sha256 from git, then run --record';
   }
-  writeFileSync(publishedFile, `${JSON.stringify(published, null, 2)}\n`);
-  return [];
+  return null;
+}
+
+/** The pages and sections in the build that `published` does not have, as [url, section]. */
+function unrecorded(pages, published) {
+  const missing = [];
+  for (const [url, page] of pages) {
+    if (page.isRedirect) continue;
+    if (!published[url]) missing.push([url, null]);
+    for (const section of page.sections) {
+      if (!published[url]?.includes(section)) missing.push([url, section]);
+    }
+  }
+  return missing;
+}
+
+function record(pages, published) {
+  for (const [url, section] of unrecorded(pages, published)) {
+    published[url] ??= [];
+    if (section !== null) published[url].push(section);
+  }
+  const sorted = Object.fromEntries(Object.keys(published).sort().map((url) => [url, published[url]]));
+  const text = `${JSON.stringify(sorted, null, 2)}\n`;
+  writeFileSync(publishedFile, text);
+  writeFileSync(digestFile, `${digest(text)}\n`);
 }
 
 /** Why `/page#hash` does not resolve in this build, or null when it does. */
@@ -101,19 +134,27 @@ function check(pages, published, moved) {
       problems.push(`${url}#${section}: not on ${withSlash(entry?.to ?? url)}, and moved-pages.json does not say where it went`);
     }
   }
+  for (const [url, section] of unrecorded(pages, published)) {
+    const address = section === null ? url : `${url}#${section}`;
+    problems.push(`${address} is not in published-urls.json: run node docs-site/scripts/check-moved.mjs --record`);
+  }
   return problems;
 }
 
 const pages = existsSync(buildDir) ? readBuild() : new Map();
-let problems;
+const damaged = publishedProblem();
+let problems = [];
 if (pages.size === 0) {
   problems = [`no built pages under ${buildDir}`];
-} else if (args.includes('--record')) {
-  problems = record(pages);
+} else if (damaged) {
+  problems = [damaged];
 } else {
   const published = JSON.parse(readFileSync(publishedFile, 'utf8'));
-  const moved = JSON.parse(readFileSync(movedFile, 'utf8'));
-  problems = check(pages, published, moved);
+  if (args.includes('--record')) {
+    record(pages, published);
+  } else {
+    problems = check(pages, published, JSON.parse(readFileSync(movedFile, 'utf8')));
+  }
 }
 
 for (const problem of problems) console.error(`check-moved: ${problem}`);
