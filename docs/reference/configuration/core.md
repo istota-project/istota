@@ -141,7 +141,7 @@ A user may store a CARTO key of their own in the Location settings. That user's 
 
 ## `[i18n]`
 
-The language of Istota's own fixed messages: held-mail notices and their replies, the `/secret` pages and link messages. Each user picks one in Settings. A model translates the English text in the background, and a message goes out in English until its translation has passed the checks. See [languages](../../features/languages.md).
+The language of Istota's own fixed messages: held-mail notices and their replies, the `/secret` pages and link messages. Each user picks one in Settings. A model translates the English text in the background, and a message goes out in English until its translation has passed the checks. See [languages](../languages.md).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -226,6 +226,7 @@ A user's calendars are those whose `DAV:owner` is that user's principal: `princi
 
 ## Used by
 
+- [How to set up sign-in](../../how-to/operate/set-up-sign-in.md)
 - [How to go through setup again](../../how-to/operate/manage-the-stack.md#go-through-setup-again)
 - [How to set up ingress and TLS](../../how-to/operate/set-up-ingress-and-tls.md)
 - [How to move sign-in to email](../../how-to/operate/move-sign-in-to-email.md)

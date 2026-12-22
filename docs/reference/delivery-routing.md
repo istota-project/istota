@@ -60,4 +60,4 @@ A room can be named only after it was made, since that is when it gets its token
 ## Used by
 
 - [How to manage users](../how-to/operate/manage-users.md)
-- [Notifications](../features/notifications.md)
+- [Notifications](notifications.md)

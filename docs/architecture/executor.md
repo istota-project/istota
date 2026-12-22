@@ -42,7 +42,7 @@ An assignment wake adds a `## Assignment` section after the persona (its guideli
 
 Before the split all of this travelled as one string in the model's first user turn. The native brain's first compaction therefore replaced Istota's identity, rules, tool surface and skill bodies with a model-written summary, and the task carried on for hours without them (ISSUE-375). Two consequences of the classification are worth knowing. The workspace layout and the four time lines are in the system half despite reading as task facts, because rules 1, 7, 8 and 9 name them and those rules survive compaction — an instruction pointing at deleted material is the same bug in a smaller frame. And `## Response format` now permanently precedes `## User's request`, where it used to follow it; the guidelines are instructions and travel with the instructions.
 
-A dry run prints both halves under fixed `===== SYSTEM =====` and `===== USER =====` labels and returns before writing anything. A real run writes the user half to `prompt.txt` and the system half to `system_prompt.txt`, both in the task's control directory — `{temp_dir}/.control/{user_id}/task_{id}/`, created by the executor at `0700` and writable by no task.
+A dry run prints both halves under fixed `===== SYSTEM =====` and `===== USER =====` labels and returns before writing either half; it calls no model to pick the older messages, and attachment copies go in the control directory of task 0. A real run writes the user half to `prompt.txt` and the system half to `system_prompt.txt`, both in the task's control directory — `{temp_dir}/.control/{user_id}/task_{id}/`, created by the executor at `0700` and writable by no task.
 
 ## Brain invocation
 

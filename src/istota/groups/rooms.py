@@ -292,11 +292,6 @@ def _reconcile_roster(
         "AND surface = 'web' AND user_id IS NOT NULL AND left_at IS NULL",
         (token,),
     )}
-    refs = db._room_ref_tokens(conn, token, include_surface_refs=False)
-    placeholders = ", ".join("?" for _ in refs)
-    holders = {row["user_id"] for row in conn.execute(
-        f"SELECT user_id FROM web_chat_rooms WHERE token IN ({placeholders})", refs,
-    )}
     # Joining the group acknowledged its rooms' history (the add-member
     # transaction refuses without it), so `add_web_room_member` starts no epoch.
     added = sorted(members - (on_roster & present))
@@ -307,7 +302,7 @@ def _reconcile_roster(
         )
     for user_id in sorted(members):
         db.ensure_web_chat_handle(conn, user_id, token, room.name or "room")
-    removed = sorted((on_roster | present | holders) - members)
+    removed = sorted(db.room_reader_ids(conn, token) - members)
     pids = []
     for user_id in removed:
         db.drop_web_room_member(conn, token, user_id)

@@ -162,6 +162,21 @@ def is_vetoed_ref(conn, surface: str, surface_ref: str) -> bool:
     return is_vetoed(conn, token)
 
 
+def switched_off_talk_rooms(conn, user_id: str) -> list[str]:
+    """The Talk refs of ``user_id``'s own rooms that are switched off.
+
+    For a search across rooms to say what it left out (#1366). Read from the
+    registry and never from the hits: saying that a hit was dropped would say
+    the words were written there.
+    """
+    from istota.rooms.scopes import is_current_member
+
+    return sorted(
+        ref for token, ref in db.talk_refs_for_member(conn, user_id).items()
+        if is_vetoed(conn, token) and is_current_member(conn, token, user_id)
+    )
+
+
 def task_room_vetoed(conn, task) -> bool:
     """Whether the room a task's answer would land in has been switched off.
 

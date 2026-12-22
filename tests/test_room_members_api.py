@@ -350,6 +350,7 @@ class TestListingMembers:
             # discloses.
             "message_count": 1,
             "email_thread": False,
+            "whatsapp_group": False,
             # Its own roster: no group decides who is in it.
             "managed_by": None,
         }

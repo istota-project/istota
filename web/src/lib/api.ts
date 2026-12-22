@@ -4123,8 +4123,8 @@ export interface ChatRoom {
    * not make the thread writable. */
   read_only?: boolean;
   /** The phone binding is a WhatsApp group, not the creator's private thread.
-   * Its parked questions are answered from web and it takes members; only the
-   * composer is gone (ISSUE-585). */
+   * Its parked questions are answered from web, and its members are the
+   * group's (#1367). */
   phone_group?: boolean;
   /** The room is an email thread: a view of the mail, read-only here with
    * `read_only` set. The reply is drafted from the user's private chat. */
@@ -4848,16 +4848,22 @@ export interface RoomMember {
   user_id: string;
   display_name: string;
   is_owner: boolean;
+  /** WhatsApp group rooms only: the group does not list this member, and the
+   *  viewer may take them out. */
+  removable?: boolean;
 }
 
 export interface RoomMembers {
   members: RoomMember[];
-  /** Only the creator manages membership, and never of a Talk-backed room. */
+  /** Only the creator manages membership, and never of a Talk-backed room or a
+   *  WhatsApp group's. */
   can_manage: boolean;
   /** Transcript rows an add discloses to the new member. */
   message_count: number;
   /** An email thread room belongs to its host and takes no members. */
   email_thread?: boolean;
+  /** A WhatsApp group's room: its members are changed in WhatsApp. */
+  whatsapp_group?: boolean;
   /** A group-owned room's people are its group's, managed in Groups. */
   managed_by?: RoomManagedBy | null;
 }
@@ -7510,6 +7516,12 @@ export interface KeepassImportItem {
   changed_fields: string[];
   reason: string | null;
   default_selected: boolean;
+  /** Importing it gives tasks access, in all rooms and on a schedule. */
+  gets_access: boolean;
+  /** Stored fields that are empty or unreadable in the file, so they stay. */
+  kept_fields: string[];
+  /** Stored fields the file has no usable value for, so importing deletes them. */
+  removed_fields: string[];
 }
 
 export interface KeepassImportPreview {
@@ -7523,6 +7535,8 @@ export interface KeepassImportPreview {
 export interface KeepassImportResult {
   imported: string[];
   not_imported: Record<string, string>;
+  /** The imported entries that got access they did not have. */
+  granted: string[];
 }
 
 function keepassImportForm(file: File, passphrase: string, keyfile: File | null): FormData {

@@ -296,12 +296,111 @@ class TestRestoreAll:
         cfg.db_path.unlink()
         loc.unlink()
 
-        results = db_restore.restore_all(cfg)
+        results = db_restore.restore_all(cfg, load=lambda: cfg)
         by_label = {r["label"]: r["status"] for r in results}
         assert by_label["framework"] == "restored"
         assert by_label["location:alice"] == "restored"
         assert cfg.db_path.exists()
         assert _place_count(loc) == 1
+
+
+class TestRestoreAllOnANewMachine:
+    """The by-hand recovery (#1355): the users are rows of the framework
+    database being restored, and a script has only the exit status."""
+
+    def _lost(self, tmp_path, monkeypatch, *, places: int = 1):
+        """A backed-up install whose databases are gone, with no user in
+        config.toml, and `db_restore` reading that config."""
+        from istota import config as config_module
+        from istota import user_profiles
+
+        for name in ("ISTOTA_CONFIG_PATH", "ISTOTA_SECRET_KEY"):
+            monkeypatch.delenv(name, raising=False)
+        (tmp_path / "mount").mkdir()
+        config_path = tmp_path / "config.toml"
+        config_path.write_text(
+            f'db_path = "{tmp_path / "istota.db"}"\n'
+            f'workspace_path = "{tmp_path / "mount"}"\n'
+            f'module_data_dir = "{tmp_path / "local"}"\n'
+            "[scheduler]\n"
+            f'db_backup_dir = "{tmp_path / "backups"}"\n'
+        )
+        load = config_module.load_config
+        db.init_db(tmp_path / "istota.db")
+        user_profiles.ensure_profile(tmp_path / "istota.db", "alice")
+        cfg = load(config_path)
+        assert list(cfg.users) == ["alice"]
+        loc = _seed_module_db(cfg, "alice", "location")
+        for n in range(places):
+            _add_place(loc, name=f"place-{n}")
+        db_backup.backup_databases(cfg, today="2026-07-12")
+        cfg.db_path.unlink()
+        loc.unlink()
+        monkeypatch.setattr(config_module, "load_config", lambda *a, **k: load(config_path))
+        assert load(config_path).users == {}
+        return cfg, loc
+
+    def _main(self, monkeypatch, *args) -> int:
+        monkeypatch.setattr("sys.argv", ["db_restore", "--all", *args])
+        return db_restore.main()
+
+    def test_one_run_restores_the_restored_users_modules(self, tmp_path, monkeypatch, capsys):
+        cfg, loc = self._lost(tmp_path, monkeypatch)
+        assert self._main(monkeypatch) == 0, capsys.readouterr()
+        assert "location:alice: restored" in capsys.readouterr().out
+        assert cfg.db_path.exists()
+        assert _place_count(loc) == 1
+
+    def test_no_snapshot_at_all_is_a_failure(self, tmp_path, monkeypatch, capsys):
+        import shutil
+
+        cfg, _ = self._lost(tmp_path, monkeypatch)
+        shutil.rmtree(tmp_path / "backups")
+        assert self._main(monkeypatch) == 1
+        assert "framework: no_snapshot" in capsys.readouterr().err
+        assert not cfg.db_path.exists()
+
+    def test_a_never_used_module_does_not_fail_the_run(self, tmp_path, monkeypatch, capsys):
+        _, loc = self._lost(tmp_path, monkeypatch, places=0)
+        assert self._main(monkeypatch) == 0, capsys.readouterr()
+        assert _place_count(loc) == 0
+        # And again, over the empty database the first run put there.
+        assert self._main(monkeypatch) == 0, capsys.readouterr()
+
+    def test_an_empty_snapshot_over_live_rows_still_fails_it(self, tmp_path, monkeypatch, capsys):
+        cfg, loc = self._lost(tmp_path, monkeypatch, places=0)
+        _seed_module_db(cfg, "alice", "location")
+        _add_place(loc)
+        assert self._main(monkeypatch) == 1
+        assert "location:alice: refused_empty" in capsys.readouterr().err
+        assert _place_count(loc) == 1
+
+    def test_users_that_cannot_be_read_fail_the_run(self, tmp_path, monkeypatch, capsys):
+        """A snapshot from before a column the profile reader needs."""
+        cfg, loc = self._lost(tmp_path, monkeypatch)
+        db.init_db(cfg.db_path)
+        from istota import user_profiles
+
+        user_profiles.ensure_profile(cfg.db_path, "alice")
+        conn = sqlite3.connect(cfg.db_path)
+        conn.execute("ALTER TABLE user_profiles DROP COLUMN quiet_email_senders")
+        conn.commit()
+        conn.close()
+        db_backup.backup_databases(cfg, today="2026-07-13")
+        db_backup.record_accepted_creation_id(cfg, db_backup._creation_id(cfg.db_path))
+        db_backup.backup_databases(cfg, today="2026-07-13")
+        cfg.db_path.unlink()
+        assert self._main(monkeypatch, "--date", "2026-07-13") == 1
+        assert "users: error: " in capsys.readouterr().err
+        assert not loc.exists()
+
+    def test_a_dry_run_says_the_modules_are_not_listed(self, tmp_path, monkeypatch, capsys):
+        cfg, _ = self._lost(tmp_path, monkeypatch)
+        assert self._main(monkeypatch, "--dry-run") == 0
+        out = capsys.readouterr().out
+        assert "framework: would_restore" in out
+        assert "users in the framework snapshot" in out
+        assert not cfg.db_path.exists()
 
 
 def _task_count(path: Path) -> int:
@@ -361,7 +460,7 @@ class TestRestoreCompressed:
         cfg.db_path.unlink()
         loc.unlink()
 
-        by_label = {r["label"]: r["status"] for r in db_restore.restore_all(cfg)}
+        by_label = {r["label"]: r["status"] for r in db_restore.restore_all(cfg, load=lambda: cfg)}
         assert by_label["framework"] == "restored"
         assert by_label["location:alice"] == "restored"
         assert _place_count(loc) == 1

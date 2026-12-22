@@ -1098,7 +1098,7 @@ class TestTheApprovalQuestionParks:
     """#1317: the rule's new shapes and the classifier park through the real
     completion path, and a failed classifier leaves the answer delivered."""
 
-    def _run(self, config, answer, completer=None, *, source_type="email", dry_run=False):
+    def _run(self, config, answer, completer=None, *, source_type="email"):
         from istota.scheduler import process_one_task
 
         _room, task_id = _seed_room_task(config, source_type=source_type)
@@ -1111,7 +1111,7 @@ class TestTheApprovalQuestionParks:
         with patch("istota.scheduler.execute_task",
                    return_value=(True, answer, None, None)), \
                 patch("istota.executor.build_narrow_completer", side_effect=_build):
-            assert process_one_task(config, dry_run=dry_run) is not None
+            assert process_one_task(config) is not None
         with db.get_db(config.db_path) as conn:
             return db.get_task(conn, task_id), built
 
@@ -1166,15 +1166,6 @@ class TestTheApprovalQuestionParks:
             completer=lambda _p: "yes", source_type="scheduled",
         )
         assert task.status == "completed"
-        assert built == []
-
-    @patch("istota.scheduler.run_coro", side_effect=asyncio.run)
-    def test_a_dry_run_calls_no_model(self, _rc, make_config, db_path, fake_talk):
-        _task, built = self._run(
-            _confirming_config(make_config),
-            "Draft:\n\nHi Pat.\n\nReady for me to send it to Pat?",
-            completer=lambda _p: "yes", dry_run=True,
-        )
         assert built == []
 
     @patch("istota.scheduler.run_coro", side_effect=asyncio.run)

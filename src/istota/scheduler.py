@@ -1466,7 +1466,7 @@ def _talk_result_mirror_body(
 HELD_ATTACHMENTS_UNREACHABLE = "Could not fetch this mail's attachments from the mailbox."
 
 
-def _fetch_held_mail_attachments(config: Config, task: "db.Task", *, dry_run: bool = False):
+def _fetch_held_mail_attachments(config: Config, task: "db.Task"):
     """``(task, failure)``: a held mail's attachments fetched before it runs.
 
     A mail held for confirmation left its attachments in the mailbox; the
@@ -1476,9 +1476,9 @@ def _fetch_held_mail_attachments(config: Config, task: "db.Task", *, dry_run: bo
     still set; on the last attempt the task runs without them instead and
     says why, since a failed approved mail in a thread room tells nobody. It
     never raises: nothing between the claim and `execute_task` would catch it
-    and the task would sit `running`. A dry run fetches nothing.
+    and the task would sit `running`.
     """
-    if dry_run or task.source_type != "email":
+    if task.source_type != "email":
         return task, None
     from .transport.email.held_attachments import (
         fetch_held_attachments, give_up_held_attachments,
@@ -4189,7 +4189,7 @@ def _remove_once_job_from_cron_md(
 
 
 def process_one_task(
-    config: Config, dry_run: bool = False, user_id: str | None = None,
+    config: Config, user_id: str | None = None,
     queue: str | None = None,
 ) -> tuple[int, bool] | None:
     """Claim and process one pending task; see `_process_one_task`.
@@ -4200,10 +4200,69 @@ def process_one_task(
     each return having to. A task left pending, locked, running or parked is
     not finished; the gate's `reap_orphans` ends its wake once it is terminal.
     """
-    processed = _process_one_task(config, dry_run=dry_run, user_id=user_id, queue=queue)
-    if processed is not None and not dry_run:
+    processed = _process_one_task(config, user_id=user_id, queue=queue)
+    if processed is not None:
         _finish_assignment_wake(config, processed[0])
     return processed
+
+
+def dry_run_tasks(config: Config, limit: int | None = None) -> int:
+    """Print what each claimable task would run, and return how many there were.
+
+    Claims nothing, so every row stays as it was, and never enters
+    `process_one_task`, which has no dry-run mode: a flag checked at each of its
+    effects missed the job runs and most delivery legs (#1361). The list is read
+    once, so a pass ends although its tasks stay pending. Printed and never
+    logged, since a prompt holds the user's memory and history.
+    """
+    with db.get_db_if_present(config.db_path) as conn:
+        tasks = db.list_claimable_tasks(conn, limit=limit) if conn is not None else []
+    for task in tasks:
+        label = f"Task {task.id} ({task.source_type}, {task.user_id})"
+        try:
+            ok, text = _render_task(config, task)
+        except Exception as e:  # noqa: BLE001 — one task must not hide the rest
+            logger.debug("dry run: task %d not rendered", task.id, exc_info=True)
+            ok, text = False, f"{type(e).__name__}: {e}"
+        print(f"{label}{'' if ok else ': cannot be rendered'}\n{text}\n")
+    return len(tasks)
+
+
+def _render_task(config: Config, task: db.Task) -> tuple[bool, str]:
+    """``(ok, text)``: what running ``task`` would do, with nothing written for it.
+
+    A Talk attachment that would have to be fetched from Nextcloud, and a held
+    mail's attachments, keep the name the row has. The others are transcribed
+    and read as for a run, with temporary files.
+    """
+    from .groups.rooms import task_delivery_refused
+    with db.get_db(config.db_path) as conn:
+        if task_delivery_refused(conn, task):
+            return True, "It would be cancelled: its group room no longer admits its author."
+        user_resources = db.get_user_resources(conn, task.user_id)
+
+    if task.source_type in ("group_briefing_generation", "group_briefing_delivery"):
+        return True, "A group briefing step, which has no single prompt."
+    if task.source_type == "briefing" and task.briefing_name:
+        # Not built: gathering its sources takes the next reminder off the queue
+        # and sets up the briefings module.
+        return True, f"Briefing: {task.briefing_name}"
+    if task.skill:
+        return True, f"Skill job: {task.skill} {task.skill_args or '[]'}"
+    if task.command:
+        return True, f"Command job: {task.command}"
+
+    if task.source_type == "talk" and task.attachments:
+        if config.storage_is_nextcloud:  # a lookup under the mount, not a fetch
+            task = replace(task, attachments=download_talk_attachments(
+                config, task, task.attachments,
+            ))
+    elif task.attachments:
+        task = replace(task, attachments=localize_workspace_attachments(
+            config, task.user_id, task.attachments,
+        ))
+    ok, text, _actions, _trace = execute_task(task, config, user_resources, dry_run=True)
+    return ok, text
 
 
 def _finish_assignment_wake(config: Config, task_id: int) -> None:
@@ -4226,7 +4285,7 @@ def _finish_assignment_wake(config: Config, task_id: int) -> None:
 
 
 def _process_one_task(
-    config: Config, dry_run: bool = False, user_id: str | None = None,
+    config: Config, user_id: str | None = None,
     queue: str | None = None,
 ) -> tuple[int, bool] | None:
     """
@@ -4281,7 +4340,7 @@ def _process_one_task(
         from .briefings.group_delivery import deliver_task
         run_group_task = deliver_task if task.source_type == "group_briefing_delivery" else generate_task
         with _task_heartbeat(config, task_id):
-            success, result = (True, "dry_run") if dry_run else run_group_task(task, config)
+            success, result = run_group_task(task, config)
         with db.get_db(config.db_path) as conn:
             current = db.get_task(conn, task_id)
             if (current is None or current.status == "cancelled"
@@ -4304,7 +4363,7 @@ def _process_one_task(
         log_dests = effective_log_destinations(config, task.user_id)
     log_channel_prefix = ""
     log_callback = None
-    if log_dests and not dry_run:
+    if log_dests:
         # Resolve the *source* channel name for the log prefix — only when the
         # task originated on Talk (an OCS display-name lookup is meaningless for
         # email / repl origins, which fall back to source_type).
@@ -4375,7 +4434,7 @@ def _process_one_task(
     with _task_heartbeat(config, task_id):
         held_failure = None
         if not task.skill and not task.command:
-            task, held_failure = _fetch_held_mail_attachments(config, task, dry_run=dry_run)
+            task, held_failure = _fetch_held_mail_attachments(config, task)
         run: SkillRun | tuple[bool, str] | None = None
         if task.skill:
             run = _execute_skill_task(task, config)
@@ -4425,8 +4484,7 @@ def _process_one_task(
             ack_token = (
                 _talk_target_for_delivery(config, task)
                 if (_supports_ack and task.source_type == "talk"
-                    and task.conversation_token and not dry_run
-                    and not task.declinable)
+                    and task.conversation_token and not task.declinable)
                 else None
             )
             if ack_token:
@@ -4463,7 +4521,7 @@ def _process_one_task(
 
             # Push notification subscriber, gated by source type.
             if (task.source_type in config.scheduler.push_notification_sources
-                    and not dry_run and not task.declinable):
+                    and not task.declinable):
                 event_writer.subscribe(PushNotificationSubscriber(
                     config, task,
                     threshold_seconds=config.scheduler.push_notification_threshold_seconds,
@@ -4483,7 +4541,7 @@ def _process_one_task(
 
             # Execute the task (outside the db context to avoid long locks)
             success, result, actions_taken, execution_trace = execute_task(
-                task, config, user_resources, dry_run=dry_run, event_writer=event_writer,
+                task, config, user_resources, event_writer=event_writer,
             )
             ran_model = True
             # A confirmed re-run keeps the parked attempt's work ahead of its
@@ -4505,35 +4563,34 @@ def _process_one_task(
     # superseded us; abandon our result rather than deliver a duplicate or
     # double-apply deferred ops. The superseding worker owns delivery + the
     # terminal event frame (its EventWriter resumes seq), so we just bail.
-    if not dry_run:
-        from .groups.rooms import task_delivery_refused
-        with db.get_db(config.db_path) as conn:
-            _current = db.get_task(conn, task_id)
-            _refused = _current is not None and task_delivery_refused(conn, _current)
-        if _refused:
-            # Removed from the group (or the group archived) while this ran.
-            # The cancel may have lost the race to completion, so the result
-            # takes the cancelled path whatever it was: nothing is stored,
-            # posted or streamed, and no deferred op is replayed.
-            logger.info("Task %d: its group room no longer admits its author; "
-                        "withholding the result", task_id)
-            success, result = False, "Cancelled by user"
-        if _current is None or _current.attempt_count != task.attempt_count:
-            logger.warning(
-                "Task %d superseded mid-run (claimed attempt=%s, now=%s) — "
-                "discarding this worker's result without delivering",
-                task_id, task.attempt_count,
-                _current.attempt_count if _current else "deleted",
-            )
-            return (task_id, False)
-        # A precheck's own result posts nowhere: exit 0 queues the prompt and 1
-        # skips it, both here. Anything else takes the failure path below.
-        if task.job_phase == db.JOB_PHASE_PRECHECK and not _refused and run is not None:
-            outcome = _precheck_outcome(task, run)
-            if isinstance(outcome, PrecheckOutcome):
-                _finish_precheck(config, task, outcome)
-                return (task_id, True)
-            success, result = False, outcome
+    from .groups.rooms import task_delivery_refused
+    with db.get_db(config.db_path) as conn:
+        _current = db.get_task(conn, task_id)
+        _refused = _current is not None and task_delivery_refused(conn, _current)
+    if _refused:
+        # Removed from the group (or the group archived) while this ran.
+        # The cancel may have lost the race to completion, so the result
+        # takes the cancelled path whatever it was: nothing is stored,
+        # posted or streamed, and no deferred op is replayed.
+        logger.info("Task %d: its group room no longer admits its author; "
+                    "withholding the result", task_id)
+        success, result = False, "Cancelled by user"
+    if _current is None or _current.attempt_count != task.attempt_count:
+        logger.warning(
+            "Task %d superseded mid-run (claimed attempt=%s, now=%s) — "
+            "discarding this worker's result without delivering",
+            task_id, task.attempt_count,
+            _current.attempt_count if _current else "deleted",
+        )
+        return (task_id, False)
+    # A precheck's own result posts nowhere: exit 0 queues the prompt and 1
+    # skips it, both here. Anything else takes the failure path below.
+    if task.job_phase == db.JOB_PHASE_PRECHECK and not _refused and run is not None:
+        outcome = _precheck_outcome(task, run)
+        if isinstance(outcome, PrecheckOutcome):
+            _finish_precheck(config, task, outcome)
+            return (task_id, True)
+        success, result = False, outcome
 
     # Consumed here, failure included, and before anything else reads it: the
     # drain is skipped on a park, so a marker left to it would re-park the
@@ -4705,7 +4762,7 @@ def _process_one_task(
 
     briefing_document = None
     briefing_title = None
-    if success and task.source_type == "briefing" and not dry_run:
+    if success and task.source_type == "briefing":
         try:
             normalized = _normalize_briefing_result(config, task, result)
             if normalized is not None:
@@ -4737,11 +4794,11 @@ def _process_one_task(
             if stopped_location is not None:
                 relay_question = dict(stopped_location)
     authorization_question = relay_question if relay_question and relay_question["kind"] in _AUTHORIZATION_KINDS else None
-    if authorization_question and not success and not dry_run:
+    if authorization_question and not success:
         from istota.relay.relays import close_task_questions
         with db.get_db(config.db_path) as conn:
             close_task_questions(conn, task_id, reason="attempt_failed")
-    if relay_question and authorization_question is None and not dry_run:
+    if relay_question and authorization_question is None:
         if run_coro(present_question(config, task=task, success=success)):
             if event_writer is not None:
                 event_writer.finish()
@@ -4752,7 +4809,7 @@ def _process_one_task(
     # `result` stays NULL, so neither history reader nor the transcript
     # backfill can turn the reason into an answer; the reason is in the audit.
     _decline = speech_gate.decline_reason(result) if (
-        success and task.declinable and not dry_run
+        success and task.declinable
     ) else None
     if _decline is not None:
         from .executor import task_deferred_dir
@@ -4821,7 +4878,7 @@ def _process_one_task(
     # reply-all still reaches the correspondent.
     _own_email_thread_room = False
     _thread_token = None
-    if task.source_type == "email" and not dry_run:
+    if task.source_type == "email":
         from .transport.email.threads import thread_room_for_task
         with db.get_db(config.db_path) as conn:
             _thread_token = thread_room_for_task(conn, task)
@@ -4860,34 +4917,33 @@ def _process_one_task(
         declared_ask is not None
         or asks_for_confirmation(result, approval_questions=_attended)
     )
-    if (_may_park and _attended and not is_confirmation_request and not dry_run
+    if (_may_park and _attended and not is_confirmation_request
             and config.scheduler.confirmation_classifier):
         _candidate = approval_question_candidate(result)
         if _candidate is not None:
             is_confirmation_request = classify_confirmation(config, task, _candidate)
 
-    if authorization_question and success and not dry_run:
+    if authorization_question and success:
         result = authorization_question["preview"]
         is_confirmation_request = True
 
     # The room was switched off while this task ran (multiplayer D12): its
     # answer is not recorded there and does not reach it. Progress it posted
     # while running is not taken back.
-    if not dry_run:
-        from istota.rooms.veto import task_room_vetoed
-        with db.get_db(config.db_path) as conn:
-            vetoed = task_room_vetoed(conn, task)
-            if vetoed:
-                db.cancel_task(conn, task_id)
-                db.log_task(conn, task_id, "info",
-                            "Answer dropped: the room was switched off")
+    from istota.rooms.veto import task_room_vetoed
+    with db.get_db(config.db_path) as conn:
+        vetoed = task_room_vetoed(conn, task)
         if vetoed:
-            logger.info("Task %d: its room was switched off; answer dropped", task_id)
-            if event_writer is not None:
-                event_writer.emit("cancelled")
-                event_writer.emit("done", {"stop_reason": "cancelled", "duration_seconds": 0})
-                event_writer.finish()
-            return (task_id, False)
+            db.cancel_task(conn, task_id)
+            db.log_task(conn, task_id, "info",
+                        "Answer dropped: the room was switched off")
+    if vetoed:
+        logger.info("Task %d: its room was switched off; answer dropped", task_id)
+        if event_writer is not None:
+            event_writer.emit("cancelled")
+            event_writer.emit("done", {"stop_reason": "cancelled", "duration_seconds": 0})
+            event_writer.finish()
+        return (task_id, False)
 
     # A guest's turn under `guest_reply = held` (multiplayer D4 item 2): the
     # answer is proposed to the host privately as a held `room post`, and
@@ -4897,7 +4953,7 @@ def _process_one_task(
     # (`confirmations.approve`). A host who changed or left since the turn
     # gets nothing, and neither does the room.
     guest_route = None
-    if success and task.guest_participant_id is not None and not dry_run:
+    if success and task.guest_participant_id is not None:
         with db.get_db(config.db_path) as conn:
             guest_mode = private_replies_mod.guest_reply_mode(conn, task)
             if guest_mode == "held":
@@ -4983,7 +5039,7 @@ def _process_one_task(
     conversations_to_index: list[tuple[str, str, str]] = []
 
     with db.get_db(config.db_path) as conn:
-        if not dry_run and success:
+        if success:
             # The post-run check above ran on its own connection, so a group
             # removal committing since then would still let the answer in.
             # Taking the write lock before asking again makes the answer and
@@ -5001,7 +5057,7 @@ def _process_one_task(
                 # A relay or authorization question held on this answer goes too.
                 from istota.relay.relays import close_task_questions
                 close_task_questions(conn, task_id, reason="attempt_failed")
-        if (not dry_run and authorization_question
+        if (authorization_question
                 and authorization_question["kind"] in _STOPPABLE_AUTHORIZATION_KINDS):
             from istota.relay.requests import write_transaction
             # Keep this lock through parking so stop cannot race the state check.
@@ -5258,7 +5314,6 @@ def _process_one_task(
                 if (
                     task.source_type == "whatsapp"
                     and task.transcribed_audio
-                    and not dry_run
                 ):
                     _row = db.get_task(conn, task_id)
                     # The file is about to go, so the transcript has to be
@@ -6175,7 +6230,7 @@ def _process_one_task(
 
     # A location share's map, after the text it belongs to has landed. Only
     # the cards attached to this answer's row, only into their own room.
-    if (response_msg_id and talk_token and success and not dry_run
+    if (response_msg_id and talk_token and success
             and not is_failure_notify and not shared_room_notice
             and stored_assistant_msg_id is not None):
         from .location.map_delivery import deliver_talk_maps
@@ -6243,8 +6298,7 @@ def _process_one_task(
                 )
                 failure_alert_title = f"Could not send the email reply — task #{task.id}"
                 failure_alert_push = task_alert_source.undelivered_push(failure_alert_title)
-    if (success and task.source_type == "email" and not is_confirmation_request
-            and not dry_run):
+    if (success and task.source_type == "email" and not is_confirmation_request):
         if _thread_token is None:
             note_step = "not an email thread"
         elif task.guest_participant_id is not None:
@@ -6305,7 +6359,7 @@ def _process_one_task(
             # A location share's map rides the answer as its image, only on
             # the task's own result into the room the card was recorded for.
             whatsapp_map = None
-            if (success and not dry_run and post_whatsapp_reference_id is None
+            if (success and post_whatsapp_reference_id is None
                     and not is_failure_notify and task.source_type == "whatsapp"
                     and stored_assistant_msg_id is not None and task.conversation_token):
                 whatsapp_map = prepare_whatsapp_map(
@@ -6375,7 +6429,7 @@ def _process_one_task(
 
     # After every leg above, so the notice follows the answer in the room. A
     # task that runs again, or waits on a question, posts it when it finishes.
-    if not dry_run and not will_run_again and not is_confirmation_request:
+    if not will_run_again and not is_confirmation_request:
         _write_draft_notices(config, task)
 
     # A confirmation prompt whose Talk push failed already has the right notice
@@ -12053,13 +12107,32 @@ def build_interval_gates(
         from istota.webui.auth import prune_step_ups
         from istota.webui import secret_links
         from istota.webui.mobile_auth import prune_requests
-        with db.get_db(config.db_path) as conn:
-            store.prune_history(conn, older_than_days=config.security.credential_history_days)
-            audit.prune(conn, older_than_days=config.security.credential_audit_days)
-            config_requests.prune(conn)
-        prune_step_ups(config.db_path)
-        prune_requests(config.db_path)
-        secret_links.prune(config.db_path)
+
+        def history() -> None:
+            with db.get_db(config.db_path) as conn:
+                store.prune_history(conn, older_than_days=config.security.credential_history_days)
+
+        def audit_log() -> None:
+            with db.get_db(config.db_path) as conn:
+                audit.prune(conn, older_than_days=config.security.credential_audit_days)
+
+        def change_requests() -> None:
+            with db.get_db(config.db_path) as conn:
+                config_requests.prune(conn)
+
+        # Each on its own, so one that fails does not leave the rest undone (#1351).
+        for name, clean_up in (
+            ("credential history", history),
+            ("credential audit log", audit_log),
+            ("configuration requests", change_requests),
+            ("step-up codes", lambda: prune_step_ups(config.db_path)),
+            ("mobile sign-in requests", lambda: prune_requests(config.db_path)),
+            ("secret links", lambda: secret_links.prune(config.db_path)),
+        ):
+            try:
+                clean_up()
+            except Exception as e:  # noqa: BLE001
+                logger.error("Credential maintenance: %s not pruned: %s", name, e)
 
     def _operator_persona(now: float) -> None:
         from istota.prompts.persona import sync_operator_persona
@@ -12319,6 +12392,7 @@ def build_interval_gates(
             name="db-health",
             run=_db_health,
             field="db_health_check_interval",
+            enabled=lambda c: c.scheduler.db_health_check_interval > 0,
             background=True,
         ),
         # The drift this catches happens *after* boot — the auto-update cron
@@ -12524,6 +12598,7 @@ def build_interval_gates(
             name="credential-backup",
             run=_credential_backup,
             field="credential_backup_interval",
+            enabled=lambda c: c.scheduler.credential_backup_interval > 0,
             seed=_credential_backup_last_time,
             background=True,
             on_error="Credential backup failed: %s",
@@ -12720,11 +12795,17 @@ def run_scheduler(config: Config, max_tasks: int | None = None, dry_run: bool = 
     """
     Run the scheduler once (for cron-style invocation).
     Returns number of tasks processed.
+
+    A dry run only renders what is pending: polling and the periodic checks
+    read mail, answer commands and create tasks, so none of them runs.
     """
     processed = 0
     # This process builds CLI envs and routes tasks between brains.
     from .llm.providers import resolve_process_auth
     resolve_process_auth(config)
+
+    if dry_run:
+        return dry_run_tasks(config, limit=max_tasks or None)
 
     # Hydrate user configs from Nextcloud API
     try:
@@ -12782,7 +12863,7 @@ def run_scheduler(config: Config, max_tasks: int | None = None, dry_run: bool = 
 
     # Process tasks
     while True:
-        result = process_one_task(config, dry_run=dry_run)
+        result = process_one_task(config)
         if result is None:
             break
 
@@ -13545,7 +13626,7 @@ def main():
     parser.add_argument("-c", "--config", help="Path to config file")
     parser.add_argument("--daemon", "-d", action="store_true", help="Run as daemon (continuous loop)")
     parser.add_argument("--max-tasks", type=int, help="Maximum tasks to process (single run mode)")
-    parser.add_argument("--dry-run", action="store_true", help="Don't actually execute tasks")
+    parser.add_argument("--dry-run", action="store_true", help="Print what each pending task would run, and change nothing")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
     args = parser.parse_args()
 
@@ -13564,7 +13645,7 @@ def main():
             raise SystemExit(1)
     else:
         processed = run_scheduler(config, max_tasks=args.max_tasks, dry_run=args.dry_run)
-        logger.info("Processed %d task(s)", processed)
+        logger.info("%s %d task(s)", "Rendered" if args.dry_run else "Processed", processed)
 
 
 if __name__ == "__main__":
