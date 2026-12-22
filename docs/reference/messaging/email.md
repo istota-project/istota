@@ -173,7 +173,7 @@ Everyone in From, To and Cc is a participant. The host is the only member, and o
 
 Naming is `@Istota` anywhere, or the bot's name as the first word of a line. Quoted text does not count.
 
-A reply goes to everyone on the last mail, as far as the rules above let it out. `!istota off` as the first line of a mail stops the bot on the thread. The bot does not say that it is an AI, unless `thread_disclosure_footer` is on.
+A reply goes to everyone on the last mail, as far as the rules above let it out. `!istota off` as the first line of a mail [switches the bot off](../../how-to/chat/switch-istota-off-in-a-room.md) on the thread. The bot does not say that it is an AI, unless `thread_disclosure_footer` is on.
 
 ### The thread in web chat
 

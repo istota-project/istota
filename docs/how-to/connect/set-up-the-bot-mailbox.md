@@ -24,7 +24,7 @@ The mailbox needs:
 
 ## Enter the mailbox
 
-During the first setup, give the same answers to setup's questions about email. Setup does not ask about `confirm_sender_match`: set it as below as soon as you can sign in, and then go on with [the next section](#check-that-it-signs-in).
+During the first setup, give the same answers to setup's questions about email. It also asks for the mail server's authserv-id. **Enter it only after [the check below](#check-whose-mail-counts-as-yours)**, since setup then has Istota rely on that server's verdict. If you skip it, set `confirm_sender_match` to `gate` as below as soon as you can sign in. Then go on with [the next section](#check-that-it-signs-in).
 
 1. In Admin > Configuration, find the `[email]` section. Set these:
 
