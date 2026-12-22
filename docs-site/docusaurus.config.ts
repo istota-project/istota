@@ -1,12 +1,12 @@
 import type * as Preset from '@docusaurus/preset-classic';
 import type {Config} from '@docusaurus/types';
 import {themes as prismThemes} from 'prism-react-renderer';
+import movedPages from './moved-pages.json';
 
 // The markdown lives at the repository root in `docs/`, not inside this
-// directory. Hundreds of references across the tree name those paths —
-// `docs/features/whatsapp.md` in docker-compose comments,
-// in `.claude/rules/`, in source docstrings — so the files stay where they are
-// and the site points at them.
+// directory: comments, rules files and messages across the tree name those
+// paths. A page that moves gets an entry in `moved-pages.json`, which keeps its
+// old address working; `docs/development/writing-documentation.md` says how.
 const config: Config = {
   title: 'Istota',
   tagline: 'Self-hosted personal AI operating system',
@@ -23,8 +23,8 @@ const config: Config = {
   organizationName: 'istota-project',
   projectName: 'istota',
 
-  // The build is the link audit: 193 relative `.md` links and their anchors
-  // are checked here and nowhere else.
+  // The build is the link audit: relative `.md` links and their anchors are
+  // checked here and nowhere else.
   onBrokenLinks: 'throw',
   onBrokenAnchors: 'throw',
 
@@ -41,14 +41,15 @@ const config: Config = {
     mermaid: true,
   },
   themes: ['@docusaurus/theme-mermaid'],
+  clientModules: ['./src/clientModules/movedAnchors.ts'],
   plugins: [
     [
       '@docusaurus/plugin-client-redirects',
       {
-        redirects: [
-          {from: '/getting-started/quickstart-docker', to: '/getting-started/quickstart-server'},
-          {from: '/deployment/docker', to: '/deployment/running-the-stack'},
-        ],
+        // An entry whose page stayed at its path only carries section anchors.
+        redirects: movedPages
+          .filter(({from, to}) => from !== to)
+          .map(({from, to}) => ({from, to})),
       },
     ],
   ],

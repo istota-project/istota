@@ -82,11 +82,6 @@ const sidebars: SidebarsConfig = {
       // not everything that can reach a user: `features/notifications` is the
       // web UI's inbox and `features/usage` is reporting, and neither is a
       // surface you hold a conversation on.
-      //
-      // The files stay under `docs/features/`, so these pages keep their URLs.
-      // Their paths are named from the compose comments,
-      // `.claude/rules/` and several docstrings; moving them is a much larger
-      // change than regrouping the nav, and is not what this is.
       type: 'category',
       label: 'Messaging',
       link: {
@@ -142,6 +137,7 @@ const sidebars: SidebarsConfig = {
         'development/adding-skills',
         'development/secret-scanning',
         'development/development-rules-user',
+        'development/writing-documentation',
       ],
     },
     {
