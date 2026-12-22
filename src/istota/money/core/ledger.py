@@ -3,36 +3,16 @@
 from __future__ import annotations
 
 import ast
-import csv
-import os
 import re
 import subprocess
-import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from .ledger_reader import LedgerReader, bean_argv, bean_env, parse_query_csv, read_ledger
 from .models import PurchaseTransaction, SaleTransaction
-
-
-_BEAN_GUARD = Path(__file__).with_name("bean_guard.py")
-# The child reads a ledger a task can write; it inherits none of the caller's
-# secrets, and -I keeps the ledger's folder and PYTHON* variables off its path.
-_CHILD_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ")
-
-
-def _bean_argv(tool: str) -> list[str]:
-    """bean-check or bean-query, run through the ledger guard (ISSUE-1022)."""
-    return [sys.executable, "-I", str(_BEAN_GUARD), tool]
-
-
-def _bean_env() -> dict[str, str]:
-    env = {k: os.environ[k] for k in _CHILD_ENV_KEYS if k in os.environ}
-    env.setdefault("LANG", "C.UTF-8")
-    env["BEANCOUNT_DISABLE_LOAD_CACHE"] = "1"
-    return env
 
 
 def run_bean_check(ledger_path: Path) -> tuple[bool, list[str]]:
@@ -43,9 +23,9 @@ def run_bean_check(ledger_path: Path) -> tuple[bool, list[str]]:
     """
     try:
         result = subprocess.run(
-            [*_bean_argv("check"), str(ledger_path)],
+            [*bean_argv("check"), str(ledger_path)],
             capture_output=True,
-            env=_bean_env(),
+            env=bean_env(),
             text=True,
             # stderr echoes the offending ledger line, so it carries whatever
             # the payee holds; `replace` keeps a diagnostic from raising.
@@ -68,9 +48,9 @@ def run_bean_query(ledger_path: Path, query: str, *, timeout: float | None = Non
     """Run bean-query and return results as list of dicts."""
     try:
         result = subprocess.run(
-            [*_bean_argv("query"), str(ledger_path), query, "-f", "csv"],
+            [*bean_argv("query"), str(ledger_path), query, "-f", "csv"],
             capture_output=True,
-            env=_bean_env(),
+            env=bean_env(),
             text=True,
             encoding="utf-8",
             timeout=120 if timeout is None else timeout,
@@ -79,16 +59,7 @@ def run_bean_query(ledger_path: Path, query: str, *, timeout: float | None = Non
             error_msg = result.stderr.strip() or "Query failed"
             raise ValueError(error_msg)
 
-        output = result.stdout.strip()
-        if not output:
-            return []
-
-        rows = []
-        reader = csv.DictReader(output.split("\n"))
-        for row in reader:
-            rows.append(dict(row))
-
-        return rows
+        return parse_query_csv(result.stdout)
     except FileNotFoundError:
         raise ValueError("bean-query not found. Is beancount installed?")
     except subprocess.TimeoutExpired as exc:
@@ -244,25 +215,14 @@ def ledger_currencies(ledger_path: Path) -> tuple[str | None, frozenset[str]]:
 
 def posted_currencies(ledger_path: Path) -> tuple[str | None, dict[str, date]]:
     """`ledger_currencies`, with the date of each held currency's oldest posting."""
-    from beancount.core.data import Transaction
-
-    from .bean_guard import load_ledger
+    from .bean_guard import held_currencies, load_ledger
     from .importers.base import is_iso_currency
 
     entries, _errors, options = load_ledger(ledger_path)
     operating = list(options.get("operating_currency") or [])
-    held: dict[str, date] = {}
-    for entry in entries:
-        if not isinstance(entry, Transaction):
-            continue
-        for posting in entry.postings:
-            if posting.units is None or not isinstance(posting.units.currency, str):
-                continue
-            code = posting.units.currency
-            held[code] = min(entry.date, held.get(code, entry.date))
     return (
         operating[0] if operating else None,
-        {code: day for code, day in held.items() if is_iso_currency(code)},
+        {code: day for code, day in held_currencies(entries).items() if is_iso_currency(code)},
     )
 
 
@@ -275,6 +235,17 @@ def foreign_currencies(ledger_path: Path) -> frozenset[str]:
 # The date the shipped template opens its accounts at (data/main.beancount.tmpl).
 OPEN_DATE = "2000-01-01"
 OPENED_BY_KEY = "opened-by"
+
+
+def _foreign_to(reader: LedgerReader) -> tuple[str | None, bool]:
+    """The operating currency, and whether the ledger holds another ISO currency."""
+    from .importers.base import is_iso_currency
+
+    facts = reader.facts()
+    operating = facts.operating_currency
+    return operating, bool(operating) and any(
+        code != operating and is_iso_currency(code) for code in facts.held
+    )
 
 
 def ensure_accounts_open(ledger_path: Path, accounts, *, marker: str | None = None) -> list[str]:
@@ -309,7 +280,7 @@ class YearOutOfRange(ValueError):
     """A year whose end no date can represent."""
 
 
-def account_rows_for_year(ledger_path: Path, year: int, *, today: date) -> list[dict]:
+def account_rows_for_year(reader: LedgerReader, year: int, *, today: date) -> list[dict]:
     """Every account for one year, as the income statement and balance sheet pages show it.
 
     Income and expenses are the year's total. Every other account is its
@@ -318,16 +289,21 @@ def account_rows_for_year(ledger_path: Path, year: int, *, today: date) -> list[
     sum. A year with no representable end is :class:`YearOutOfRange`.
     """
     _year_end, bound = _year_bound(year, today)
-    rows = run_bean_query(
-        ledger_path,
+    rows = reader.query(
         "SELECT account, sum(position) WHERE"
         f" (account ~ '^(Income|Expenses):' AND year = {int(year)})"
         f" OR (account !~ '^(Income|Expenses):' AND date < {bound.isoformat()})"
         " GROUP BY account",
     )
+    return _with_empty_accounts(rows, reader, opened_before=bound)
+
+
+def _with_empty_accounts(
+    rows: list[dict], reader: LedgerReader, *, opened_before: date | None = None,
+) -> list[dict]:
     seen = {r["account"] for r in rows}
-    for account in list_open_accounts(ledger_path, opened_before=bound):
-        if account not in seen:
+    for account, opened in reader.facts().opens.items():
+        if account not in seen and (opened_before is None or opened < opened_before):
             rows.append({"account": account, "sum(position)": ""})
     rows.sort(key=lambda r: r["account"])
     return rows
@@ -345,21 +321,10 @@ def _year_bound(year: int, today: date) -> tuple[date, date]:
     return year_end, bound
 
 
-def all_time_rows(ledger_path: Path) -> list[dict]:
+def all_time_rows(reader: LedgerReader) -> list[dict]:
     """Every account's all-time sum, plus each opened account with nothing posted."""
-    rows = run_bean_query(
-        ledger_path, "SELECT account, sum(position) GROUP BY account ORDER BY account",
-    )
-    seen = {r["account"] for r in rows}
-    try:
-        extra = list_open_accounts(ledger_path)
-    except Exception:  # noqa: BLE001 - the sums stand without the empty accounts
-        extra = []
-    for account in extra:
-        if account not in seen:
-            rows.append({"account": account, "sum(position)": ""})
-    rows.sort(key=lambda r: r["account"])
-    return rows
+    rows = reader.query("SELECT account, sum(position) GROUP BY account ORDER BY account")
+    return _with_empty_accounts(rows, reader)
 
 
 def account_statement(ledger_path: Path, year: int | None, *, today: date) -> dict:
@@ -371,20 +336,25 @@ def account_statement(ledger_path: Path, year: int | None, *, today: date) -> di
     an ISO currency other than it also gets `converted_figures` on each row
     and the answer.
     """
+    with read_ledger(ledger_path) as reader:
+        return _account_statement(reader, year, today=today)
+
+
+def _account_statement(reader: LedgerReader, year: int | None, *, today: date) -> dict:
     if year is not None:
-        rows = account_rows_for_year(ledger_path, year, today=today)
+        rows = account_rows_for_year(reader, year, today=today)
         year_end, bound = _year_bound(year, today)
         rate_date = bound - timedelta(days=1)
     else:
-        rows = all_time_rows(ledger_path)
+        rows = all_time_rows(reader)
         year_end = bound = None
         rate_date = today
-    operating, held = ledger_currencies(ledger_path)
+    operating, foreign = _foreign_to(reader)
     answer: dict = {"status": "ok", "accounts": rows, "operating_currency": operating}
-    if not operating or not (held - {operating}):
+    if not foreign:
         return answer
     figures = converted_figures(
-        ledger_path, operating, rate_date=rate_date, bound=bound,
+        reader, operating, rate_date=rate_date, bound=bound,
         year=year, year_end=year_end,
     )
     _attach_figures(rows, figures)
@@ -440,7 +410,7 @@ class _Figures:
 
 
 def converted_figures(
-    ledger_path: Path, currency: str, *, rate_date: date, bound: date | None,
+    reader: LedgerReader, currency: str, *, rate_date: date, bound: date | None,
     year: int | None, year_end: date | None = None, balance_sheet: bool = True,
 ) -> dict:
     """Each account in ``currency``, and the currency translation that ties them.
@@ -478,8 +448,7 @@ def converted_figures(
     if bound is not None:
         flow_targets.append(f"date < {bound.isoformat()} AS through")
         flow_groups.append("through")
-    flow_rows = run_bean_query(
-        ledger_path,
+    flow_rows = reader.query(
         f"SELECT {', '.join(flow_targets)}, {_converted_columns(currency, 'date')}"
         f" WHERE {' AND '.join(flow_where)}"
         f" GROUP BY {', '.join(flow_groups)}, posted, converted",
@@ -503,8 +472,7 @@ def converted_figures(
         where = "account !~ '^(Income|Expenses):'"
         if bound is not None:
             where += f" AND date < {bound.isoformat()}"
-        balance_rows = run_bean_query(
-            ledger_path,
+        balance_rows = reader.query(
             f"SELECT account, {_converted_columns(currency, day, 'units(position)')},"
             f" currency(cost(position)) AS costed, sum(number(cost(position))) AS cost_total,"
             f" currency({cost}) AS cost_converted, sum(number({cost})) AS cost_converted_total"
@@ -632,10 +600,8 @@ def search_transactions(
         " entry_meta('id') as id"
         f"{where} ORDER BY date DESC"
     )
-    if timeout is None:
-        rows = run_bean_query(ledger_path, bql)
-    else:
-        rows = run_bean_query(ledger_path, bql, timeout=timeout)
+    with read_ledger(ledger_path, timeout=timeout) as reader:
+        rows = reader.query(bql)
     for row in rows:
         # The CSV joins the set with commas, which no tag name can contain.
         row["tags"] = [tag for tag in (row.get("tags") or "").split(",") if tag]
@@ -718,32 +684,33 @@ def report(
         return {"status": "error", "error": f"Unknown report type: {report_type}"}
 
     try:
-        rows = run_bean_query(ledger_path, bql)
-        result = {
-            "status": "ok",
-            "report_type": report_type,
-            "year": year,
-            "row_count": len(rows),
-            "results": rows,
-        }
-        if report_type != "cash-flow":
-            result.update(_report_figures(ledger_path, report_type, year, rows, today))
-        return result
+        with read_ledger(ledger_path) as reader:
+            rows = reader.query(bql)
+            result = {
+                "status": "ok",
+                "report_type": report_type,
+                "year": year,
+                "row_count": len(rows),
+                "results": rows,
+            }
+            if report_type != "cash-flow":
+                result.update(_report_figures(reader, report_type, year, rows, today))
+            return result
     except ValueError as e:
         return {"status": "error", "error": str(e)}
 
 
 def _report_figures(
-    ledger_path: Path, report_type: str, year: int | None, rows: list[dict], today: date | None,
+    reader: LedgerReader, report_type: str, year: int | None, rows: list[dict], today: date | None,
 ) -> dict:
-    operating, held = ledger_currencies(ledger_path)
-    if not operating or not (held - {operating}):
+    operating, foreign = _foreign_to(reader)
+    if not foreign:
         return {"operating_currency": operating}
     balance_sheet = report_type == "balance-sheet"
     year_end = date(year + 1, 1, 1) if year else None
     rate_date = year_end - timedelta(days=1) if year_end else (today or date.today())
     figures = converted_figures(
-        ledger_path, operating, rate_date=rate_date,
+        reader, operating, rate_date=rate_date,
         bound=year_end if balance_sheet else None, year=year, year_end=year_end,
         balance_sheet=balance_sheet,
     )

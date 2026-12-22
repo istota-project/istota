@@ -150,12 +150,12 @@ async def test_authenticated_on_demand_response(config, monkeypatch):
     from istota.money.core import ledger as queries
     app = _patch_app(config)
     web._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"user_id": "alice"})
-    actual = queries.run_bean_query
+    actual = queries.read_ledger
     calls = []
     def track(*args, **kwargs):
         calls.append((args, kwargs))
         return actual(*args, **kwargs)
-    monkeypatch.setattr(queries, "run_bean_query", track)
+    monkeypatch.setattr(queries, "read_ledger", track)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://example.com") as client:
         assert (await client.get("/istota/api/search?q=Coffee&sources=money")).status_code == 401
         await client.get("/istota/callback", follow_redirects=False)
@@ -219,7 +219,7 @@ def test_query_timeout_kills_and_reaps_subprocess(tmp_path, monkeypatch):
         spawned.append(process)
         return process
     monkeypatch.setattr(queries.subprocess, "Popen", track)
-    monkeypatch.setattr(queries, "_bean_argv", lambda _: [sys.executable])
+    monkeypatch.setattr(queries, "bean_argv", lambda _: [sys.executable])
     start = time.monotonic()
     with pytest.raises(TimeoutError):
         queries.run_bean_query(Path("-c"), "import time; time.sleep(30)", timeout=0.5)

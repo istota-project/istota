@@ -326,3 +326,12 @@ describe('money load failures', () => {
     expect(await screen.findByText('Failed to load report')).toBeTruthy();
   });
 });
+
+describe('the account list', () => {
+  it('is loaded once for the sidebar and the edit form', async () => {
+    vi.mocked(getAccounts).mockClear();
+    mount();
+    await screen.findByRole('button', { name: 'Savings' });
+    expect(getAccounts).toHaveBeenCalledTimes(1);
+  });
+});

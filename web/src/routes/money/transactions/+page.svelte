@@ -4,7 +4,6 @@
   import {
     getTransactions,
     getPostings,
-    getAccounts,
     getCategories,
     getImportedTransaction,
     getLedgerSettings,
@@ -21,6 +20,7 @@
     selectedAccount,
     selectedYear,
     filterText,
+    getTransactionAccounts,
     getTransactionNavigation,
   } from '$lib/money/stores/transactions';
   import { selectedLedger } from '$lib/money/stores/ledger';
@@ -44,6 +44,7 @@
   import PaymentLinkDialog from '$lib/components/money/PaymentLinkDialog.svelte';
 
   const navigateToAccount = getTransactionNavigation();
+  const accountNames = getTransactionAccounts();
 
   // The list stays mounted, faded, through a reload, so it would keep its offset.
   let scroller: HTMLElement | undefined = $state();
@@ -60,9 +61,6 @@
   let total = $state(0);
   let currentPage = $state(1);
   let perPage = 100;
-
-  // Account names for the edit form's dropdown.
-  let accountNames: string[] = $state([]);
 
   // Edit-transaction modal state.
   let editingTxn: TransactionRow | null = $state(null);
@@ -260,11 +258,7 @@
   // An all-years query is slower than one year, so a filter change routinely
   // overtakes the load before it; only the newest answer may land.
   const loads = latest();
-  const accountNameLoads = latest();
-  onDestroy(() => {
-    loads.dispose();
-    accountNameLoads.dispose();
-  });
+  onDestroy(() => loads.dispose());
 
   async function load(opts: {
     ledger: string;
@@ -316,19 +310,6 @@
     const opts = currentOpts(1);
     currentPage = 1;
     load(opts);
-  });
-
-  // Keep an account-name list for the edit form's dropdown.
-  $effect(() => {
-    const ledger = $selectedLedger;
-    const current = accountNameLoads.next();
-    getAccounts({ ledger: ledger || undefined })
-      .then((resp) => {
-        if (current()) accountNames = resp.accounts.map((a) => a.account);
-      })
-      .catch(() => {
-        if (current()) accountNames = [];
-      });
   });
 
   function goToPage(page: number) {
@@ -509,7 +490,7 @@
 {#if editingTxn}
   <TransactionForm
     txn={editingTxn}
-    accounts={accountNames}
+    accounts={accountNames()}
     onSave={handleEditSave}
     onCancel={() => (editingTxn = null)}
   />

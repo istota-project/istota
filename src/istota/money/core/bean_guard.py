@@ -24,18 +24,23 @@ A refused ledger loads as no entries and one error. Run as a script it is
 ``bean-check`` or ``bean-query`` with the guard in place:
 ``python -I bean_guard.py check|query LEDGER ...``. A query must be one
 statement of the query language, not a shell command (``.output`` writes a
-file). The script imports only the stdlib-only ``istota.sandbox.confined``.
+file). ``serve LEDGER`` loads once and answers a query per line, for
+``ledger_reader``. The script imports only the stdlib-only
+``istota.sandbox.confined``.
 """
 
 from __future__ import annotations
 
 import ast
 import functools
+import glob
 import importlib
 import io
+import json
 import os
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -76,6 +81,9 @@ EVAL_CONFIG_FUNCTIONS = frozenset({
 })
 QUERY_STATEMENTS = frozenset({"select", "balances", "journal", "print"})
 MAX_FILE_BYTES = 64 * 1024 * 1024
+# A file changed this recently can change again without its timestamps showing
+# it, on a filesystem that keeps them coarsely.
+SETTLED_NS = 2_000_000_000
 
 _original_parse_file = parser.parse_file
 _original_aggregate = loader.aggregate_options_map
@@ -103,6 +111,11 @@ def _read_confined(filename: str) -> bytes | None:
         _refuse(f'the ledger reads "{filename}", which is not a plain file inside its folder')
         return None
     with os.fdopen(fd, "rb") as handle:
+        # Before the read, so an edit during it leaves a stat that no longer matches.
+        st = os.fstat(fd)
+        _load.files.append((filename, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < SETTLED_NS:
+            _load.cacheable = False
         content = handle.read(MAX_FILE_BYTES + 1)
     if len(content) > MAX_FILE_BYTES:
         _refuse(f'"{filename}" is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB')
@@ -118,9 +131,13 @@ def _confined_parse_file(file, report_filename=None, report_firstline=1, encodin
     content = _read_confined(filename)
     if content is None:
         content = b""
-    return _original_parse_file(
+    parsed = _original_parse_file(
         io.BytesIO(content), filename, report_firstline, encoding, debug, **kw,
     )
+    if any(glob.has_magic(name) for name in parsed[2]["include"]):
+        # A new file could match it, and no file read here would show that.
+        _load.cacheable = False
+    return parsed
 
 
 def _aggregate_without_pythonpath(options_map, other_options_map):
@@ -196,6 +213,8 @@ def install() -> None:
 def _begin(path) -> None:
     _load.root = Path(os.path.dirname(os.path.abspath(os.fspath(path))))
     _load.refusals = []
+    _load.files = []
+    _load.cacheable = True
 
 
 def _end() -> list[str]:
@@ -231,6 +250,87 @@ def is_refusal(error) -> bool:
     return isinstance(error, GuardRefusal)
 
 
+def held_currencies(entries) -> dict:
+    """Every currency a posting holds, with the date of its oldest posting."""
+    held: dict = {}
+    for entry in entries:
+        if not isinstance(entry, data.Transaction):
+            continue
+        for posting in entry.postings:
+            if posting.units is None or not isinstance(posting.units.currency, str):
+                continue
+            code = posting.units.currency
+            held[code] = min(entry.date, held.get(code, entry.date))
+    return held
+
+
+def _facts(entries, errors, options) -> dict:
+    """The first answer of ``serve``: `ledger_reader.LedgerFacts`, and the files read.
+
+    ``files`` is None when their stats cannot show that the ledger changed: a
+    wildcard include, a file still settling, or a load error (a missing
+    include that later appears).
+    """
+    opens: dict[str, str] = {}
+    for entry in entries:
+        if isinstance(entry, data.Open):
+            day = entry.date.isoformat()
+            opens[entry.account] = min(day, opens.get(entry.account, day))
+    cacheable = _load.cacheable and not any(isinstance(e, loader.LoadError) for e in errors)
+    return {
+        "facts": {
+            "opens": opens,
+            "operating_currency": (options.get("operating_currency") or [None])[0],
+            "held": {code: day.isoformat() for code, day in held_currencies(entries).items()},
+        },
+        "files": _load.files if cacheable else None,
+    }
+
+
+def serve(path: str) -> int:
+    """Load ``path`` once, then answer each JSON query line on stdin with a JSON line."""
+    from beanquery.shell import BQLShell
+
+    # Only answers may reach the pipe, whatever beancount or a plugin prints.
+    answers, sys.stdout = sys.stdout, sys.stderr
+
+    def answer(value: dict) -> None:
+        answers.write(json.dumps(value) + "\n")
+        answers.flush()
+
+    install()
+    _begin(path)
+    try:
+        shell = BQLShell("beancount:" + path, io.StringIO(), False, False, "csv", errors=False)
+        table = shell.context.tables["entries"]
+        first = _facts(table.entries, shell.context.errors, table.options)
+    except Exception as exc:
+        answer({"error": f"{type(exc).__name__}: {exc}"})
+        return 1
+    finally:
+        refusals = _end()
+    if refusals:
+        answer({"error": refusals[0]})
+        return 2
+    answer(first)
+    for line in sys.stdin:
+        query = json.loads(line)
+        reason = query_refusal(query)
+        if reason:
+            answer({"error": reason})
+            continue
+        shell.outfile = io.StringIO()
+        try:
+            shell.onecmd(query)
+        except Exception as exc:
+            answer({"error": f"{type(exc).__name__}: {exc}"})
+        else:
+            # The newlines bean-query's own output has once read as text.
+            text = shell.outfile.getvalue().replace("\r\n", "\n").replace("\r", "\n")
+            answer({"csv": text})
+    return 0
+
+
 def query_refusal(query: str) -> str | None:
     words = query.replace("(", " ").split()
     if not words or words[0].lower() not in QUERY_STATEMENTS:
@@ -239,11 +339,13 @@ def query_refusal(query: str) -> str | None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[0] not in ("check", "query"):
-        print("usage: bean_guard.py check|query LEDGER ...", file=sys.stderr)
+    if len(argv) < 2 or argv[0] not in ("check", "query", "serve"):
+        print("usage: bean_guard.py check|query|serve LEDGER ...", file=sys.stderr)
         return 2
     tool, args = argv[0], argv[1:]
     args[0] = os.path.abspath(args[0])
+    if tool == "serve":
+        return serve(args[0])
     if tool == "check":
         from beancount.scripts.check import main as command
     else:

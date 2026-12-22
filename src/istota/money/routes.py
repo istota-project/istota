@@ -362,7 +362,8 @@ async def api_accounts(
     The statements' answer also carries each account in the ledger's
     operating currency when it holds another (`ledger.account_statement`).
     """
-    from istota.money.core.ledger import YearOutOfRange, account_statement, run_bean_query
+    from istota.money.core.ledger import YearOutOfRange, account_statement
+    from istota.money.core.ledger_reader import read_ledger
 
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
     if not ledger_path:
@@ -370,15 +371,20 @@ async def api_accounts(
 
     if year and year_totals:
         bql = f"SELECT account, sum(position) WHERE year = {int(year)} GROUP BY account ORDER BY account"
+
+        def read():
+            with read_ledger(ledger_path) as reader:
+                return reader.query(bql)
+
         try:
-            rows = run_bean_query(ledger_path, bql)
+            rows = await asyncio.to_thread(read)
         except ValueError as e:
             return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
         return {"status": "ok", "accounts": rows}
 
     try:
-        return account_statement(
-            ledger_path, year or None, today=_resolve_today(request, user["username"]),
+        return await asyncio.to_thread(
+            account_statement, ledger_path, year or None, today=_resolve_today(request, user["username"]),
         )
     except YearOutOfRange as e:
         return JSONResponse({"status": "error", "error": str(e)}, status_code=400)
@@ -403,7 +409,7 @@ async def api_transactions(
     if not ledger_path:
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
-    try:
+    def read():
         rows = search_transactions(
             ledger_path, filter, account=account, exact_account=exact_account, year=year,
         )
@@ -420,6 +426,9 @@ async def api_transactions(
             "page": page,
             "per_page": per_page,
         }
+
+    try:
+        return await asyncio.to_thread(read)
     except ValueError as e:
         return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
 
@@ -436,7 +445,8 @@ async def api_postings(
 ):
     from datetime import date as calendar_date
 
-    from istota.money.core.ledger import bql_equals, run_bean_query
+    from istota.money.core.ledger import bql_equals
+    from istota.money.core.ledger_reader import read_ledger
 
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
     if not ledger_path:
@@ -460,8 +470,12 @@ async def api_postings(
     )
     bql = f"SELECT {select_cols}{where} ORDER BY account"
 
+    def read():
+        with read_ledger(ledger_path) as reader:
+            return reader.query(bql)
+
     try:
-        rows = run_bean_query(ledger_path, bql)
+        rows = await asyncio.to_thread(read)
         if need_grouping:
             from collections import defaultdict
             groups: dict[tuple, list] = defaultdict(list)
@@ -512,7 +526,8 @@ async def api_transaction_update(
     if not ledger_path:
         return JSONResponse({"status": "error", "error": "ledger not found"}, status_code=404)
 
-    result = edit_transaction(
+    result = await asyncio.to_thread(
+        edit_transaction,
         ledger_path,
         txn_id,
         old_account=body.get("old_account"),
@@ -552,8 +567,8 @@ async def api_report(
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
     try:
-        return report(
-            ledger_path, report_type, year, today=_resolve_today(request, user["username"]),
+        return await asyncio.to_thread(
+            report, ledger_path, report_type, year, today=_resolve_today(request, user["username"]),
         )
     except ValueError as e:
         return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
@@ -571,7 +586,7 @@ async def api_check(
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
     try:
-        return check(ledger_path)
+        return await asyncio.to_thread(check, ledger_path)
     except ValueError as e:
         return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
 

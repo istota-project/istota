@@ -29,6 +29,19 @@ export function transactionsUrl(account: string, year: number): string {
   return `${base}/money/transactions/?${query}`;
 }
 
+const TRANSACTION_ACCOUNTS = Symbol('transaction-accounts');
+
+/** The selected ledger's account names, loaded once by the transactions layout. */
+export function setTransactionAccounts(names: () => string[]): void {
+  setContext(TRANSACTION_ACCOUNTS, names);
+}
+
+export function getTransactionAccounts(): () => string[] {
+  const names = getContext<(() => string[]) | undefined>(TRANSACTION_ACCOUNTS);
+  if (!names) throw new Error('getTransactionAccounts() outside the transactions layout');
+  return names;
+}
+
 const TRANSACTION_NAVIGATION = Symbol('transaction-navigation');
 type TransactionNavigation = (account: string) => void;
 

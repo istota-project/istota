@@ -389,10 +389,8 @@ class TestQueryCommand:
 
 
 class TestReportCommand:
-    @patch("istota.money.core.ledger.run_bean_query")
-    def test_income_statement(self, mock_query, runner, tmp_path, single_ledger):
+    def test_income_statement(self, runner, tmp_path, single_ledger):
         _, ledgers = single_ledger
-        mock_query.return_value = []
         result = _invoke(runner, ["report", "income-statement"],
             tmp_path=tmp_path, ledgers=ledgers)
         assert result.exit_code == 0

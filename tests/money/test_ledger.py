@@ -25,7 +25,13 @@ from istota.money.core.ledger import (
     detect_wash_sales,
     wash_sales,
 )
+from istota.money.core.ledger_reader import LedgerReader, read_ledger
 from istota.money.core.models import PurchaseTransaction, SaleTransaction
+
+
+def _rows_for_year(ledger, year, *, today):
+    with read_ledger(ledger) as reader:
+        return account_rows_for_year(reader, year, today=today)
 
 
 class TestBeanCheck:
@@ -293,12 +299,13 @@ class TestQuery:
 
 
 class TestReport:
-    @patch("istota.money.core.ledger.run_bean_query")
-    def test_income_statement(self, mock_query):
-        mock_query.return_value = [
-            {"account": "Income:Salary", "sum(position)": "-60000 USD"},
-        ]
-        result = report(Path("/test/ledger.beancount"), "income-statement", 2026)
+    def test_income_statement(self, tmp_path):
+        ledger = _write(tmp_path, (
+            "2026-01-01 open Assets:Bank USD\n2026-01-01 open Income:Salary USD\n"
+            '2026-02-01 * "Pay"\n  Assets:Bank  60000 USD\n  Income:Salary\n'
+        ))
+        result = report(ledger, "income-statement", 2026)
+        assert [r["account"] for r in result["results"]] == ["Income:Salary"]
         assert result["status"] == "ok"
         assert result["report_type"] == "income-statement"
         assert result["year"] == 2026
@@ -369,18 +376,18 @@ class TestAccountRowsForYear:
         return ledger
 
     def test_current_year_balances_stop_at_today(self, tmp_path):
-        rows = account_rows_for_year(self._ledger(tmp_path), 2026, today=date(2026, 12, 11))
+        rows = _rows_for_year(self._ledger(tmp_path), 2026, today=date(2026, 12, 11))
         amounts = {r["account"]: r["sum(position)"].strip() for r in rows}
         assert amounts["Assets:Bank"] == "90.00 USD"
         assert amounts["Expenses:Food"] == "15.00 USD"
 
     def test_past_year_balances_run_to_its_end(self, tmp_path):
-        rows = account_rows_for_year(self._ledger(tmp_path), 2026, today=date(2027, 2, 1))
+        rows = _rows_for_year(self._ledger(tmp_path), 2026, today=date(2027, 2, 1))
         amounts = {r["account"]: r["sum(position)"].strip() for r in rows}
         assert amounts["Assets:Bank"] == "85.00 USD"
 
     def test_sorted_by_account(self, tmp_path):
-        rows = account_rows_for_year(self._ledger(tmp_path), 2025, today=date(2026, 1, 5))
+        rows = _rows_for_year(self._ledger(tmp_path), 2025, today=date(2026, 1, 5))
         names = [r["account"] for r in rows]
         assert names == sorted(names)
         assert "Expenses:Food" in names
@@ -709,12 +716,12 @@ class TestStatementsInTheLedgersCurrency:
 
     def test_a_single_currency_ledger_runs_no_conversion_query(self, tmp_path):
         ledger = _write(tmp_path, _BALANCE_SHEET_LEDGER)
-        with patch("istota.money.core.ledger.run_bean_query", wraps=run_bean_query) as spy:
+        with patch.object(LedgerReader, "query", autospec=True, side_effect=LedgerReader.query) as spy:
             answer = account_statement(ledger, 2025, today=date(2026, 1, 5))
         assert spy.call_count == 1
         assert set(answer) == {"status", "accounts", "operating_currency"}
         assert answer["operating_currency"] == "USD"
-        assert answer["accounts"] == account_rows_for_year(ledger, 2025, today=date(2026, 1, 5))
+        assert answer["accounts"] == _rows_for_year(ledger, 2025, today=date(2026, 1, 5))
 
     def test_the_report_carries_the_converted_column(self, tmp_path):
         ledger = _write(tmp_path, _PLN_LEDGER_HEAD + _PAID_IN_USD + (

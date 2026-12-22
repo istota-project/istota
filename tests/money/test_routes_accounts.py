@@ -222,3 +222,33 @@ class TestAccountsRoute:
         resp = client.get("/api/money/accounts")
         names = [r["account"] for r in resp.json()["accounts"]]
         assert names == sorted(names)
+
+
+@pytest.mark.parametrize("route, module, name", [
+    ("/accounts", "ledger", "account_statement"),
+    ("/accounts?year=2026&year_totals=true", "ledger_reader", "read_ledger"),
+    ("/transactions", "ledger", "search_transactions"),
+    ("/postings?date=2026-01-01", "ledger_reader", "read_ledger"),
+    ("/report/cash-flow", "ledger", "report"),
+    ("/check", "ledger", "check"),
+])
+def test_a_ledger_read_leaves_the_event_loop_free(make_client, monkeypatch, route, module, name):
+    # One parse on the loop stalls every other user's request.
+    import asyncio
+    import importlib
+
+    on_loop = []
+
+    def read(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop.append(False)
+        else:
+            on_loop.append(True)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(importlib.import_module(f"istota.money.core.{module}"), name, read)
+    client = make_client(_seed_empty_ledger)
+    assert client.get(f"/api/money{route}").status_code == 500
+    assert on_loop == [False]

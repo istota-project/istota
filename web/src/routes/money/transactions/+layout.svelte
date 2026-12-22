@@ -11,6 +11,7 @@
     selectedYear,
     filterText,
     encodeTransactionSelection,
+    setTransactionAccounts,
     setTransactionNavigation,
     type TransactionSelection,
   } from '$lib/money/stores/transactions';
@@ -149,6 +150,7 @@
     );
   }
   setTransactionNavigation(navigateToAccount);
+  setTransactionAccounts(() => accounts.map((row) => row.account));
 
   function selectAccount(fullName: string) {
     navigateToAccount($selectedAccount === fullName ? '' : fullName);
@@ -164,12 +166,14 @@
       if (!current()) return;
       accounts = resp.accounts;
     } catch {
-      // page handles its own loading/error
+      // The page shows its own error; another ledger's accounts must not stay.
+      if (current()) accounts = [];
     }
   }
 
   $effect(() => {
-    loadAccounts($selectedLedger);
+    // Again on the way back from a subpage, since an import can open accounts.
+    if (!onSubpage) loadAccounts($selectedLedger);
   });
 
   $effect(() => {

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Money's ledger pages load faster.** Statements, account lists and transactions read a ledger once per request instead of up to five times, and an unchanged ledger is answered from memory. An edit made anywhere shows on the next load. Reading a large ledger no longer holds up everyone else's pages.
 - **Exchange rates come from the European Central Bank.** Money used the Polish central bank for every ledger, whatever its currencies. It now uses the ECB, and the Polish bank only for złoty ledgers, Polish entities' invoices and currencies the ECB does not publish. **Upgrade note:** the ECB's rates replace the earlier ones in `fx-prices.beancount` where they cover the same days, so converted totals can move slightly. A `[money] fx_sources` naming one source still means that source for everything.
 - **The speech gate reads recent messages nearly whole.** The classifier that decides whether an unaddressed message in a shared room is for the bot saw at most 400 characters of each message. The newest message, the one before it and the bot's last message now get up to 8,000, set by `[speech_gate] recent_message_chars`. Older messages keep the 400 limit.
 - **WhatsApp runs on Baileys 7.3.0.** It was on 7.0.0. The update brings the library's security fixes from 7.0.2 and 7.2.2, among them forged server certificates and crashes from malformed messages. Your pairing carries over.
