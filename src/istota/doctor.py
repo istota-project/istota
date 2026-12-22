@@ -1051,8 +1051,8 @@ def _unlisted_provider_rows(config: "Config", reach: tuple[str, ...]) -> list[st
 
 
 def _output_cap_findings(config: "Config", catalogue) -> list[str]:  # noqa: ANN001
-    """Overrides whose ``output_cap`` is ignored (not a positive int; ``0`` is
-    unset) or cut to the model's known output limit when it is sent."""
+    """Overrides whose ``output_cap`` is ignored (not a positive int, ``0`` being
+    unset, or keyed by a bare id) or cut to the model's known output limit."""
     from .brain._resolve import native_provider_id
 
     def _is_int(value) -> bool:  # noqa: ANN001
@@ -1073,9 +1073,13 @@ def _output_cap_findings(config: "Config", catalogue) -> list[str]:  # noqa: ANN
         if not _is_int(cap) or cap < 0:
             warns.append(f"{where} output_cap is not a positive whole number, so it is ignored")
             continue
-        info = by_ref.get(key)
-        if info is None or legacy:
+        if legacy:
             info = catalogue.served_by(native_provider_id(config) or "", key)
+        elif key in by_ref:
+            info = by_ref[key]
+        else:
+            warns.append(f"{where} is not keyed by provider/id, so its output_cap is ignored")
+            continue
         limit = info.max_output_tokens
         if _is_int(limit) and 0 < limit < cap:
             warns.append(f"{where} output_cap {cap} is above the model's output limit, so {limit} is the most sent")
@@ -1145,8 +1149,8 @@ def check_models_catalogue(config: "Config", probe: bool) -> CheckResult:
     if cap_warns:
         warns.extend(cap_warns)
         remedies.append(
-            "Set each output_cap to a positive whole number no higher than the model's "
-            "max_output_tokens, or remove it to use [brain.native] max_tokens."
+            "Key each output_cap override by provider/id, with a positive whole number no "
+            "higher than the model's max_output_tokens, or remove it to use [brain.native] max_tokens."
         )
 
     specs = build_providers(config)

@@ -952,6 +952,18 @@ class TestModelsCatalogue:
         assert "200000" in result.detail and "128000" in result.detail
         assert "output_cap" in result.remedy
 
+    @pytest.mark.parametrize("cap", [4000, 200000])
+    def test_an_output_cap_keyed_by_a_bare_id_warns_that_it_is_ignored(self, make_config, cap):
+        from istota.llm import catalog
+
+        self._override("claude-opus-5-5", output_cap=cap)
+        assert catalog.current_catalogue().served_by("anthropic", "claude-opus-5-5").output_cap == 0
+        result = self._run(make_config())
+        assert result.status == WARN
+        assert "not keyed by provider/id" in result.detail
+        assert "output limit" not in result.detail
+        assert "provider/id" in result.remedy
+
     def test_a_legacy_overrides_output_cap_is_judged_against_natives_model(self, make_config):
         from istota.config import BrainConfig, NativeBrainConfig
         from istota.llm import catalog

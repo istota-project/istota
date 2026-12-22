@@ -118,9 +118,11 @@ output_cap = 64000
 
 The number sent is the cap, lowered to the model's `max_output_tokens` where that is known and to a quarter of the context window. With the default of 32000, a model with a 32,768-token window is asked for 8192. The window rule applies to `output_cap` too: 64000 on a 200,000-token window sends 50000.
 
+A model whose window is not known is taken to have 200,000 tokens, so its cap is not lowered. Many OpenAI-compatible servers list model ids without a window. For a small model on one, set `context_window` on its entry, or the server may refuse the request.
+
 Thinking counts toward the cap. Effort does not change it, so a model that runs at `xhigh` or `max` may need a higher `output_cap`.
 
-`output_cap` has no effect on the `claude_code` brain, where the `claude` CLI picks its own cap. An override's `output_cap` that is not a positive whole number is ignored. Doctor's `models.catalogue` warns about one, and about an override's `output_cap` above the model's known limit.
+`output_cap` has no effect on the `claude_code` brain, where the `claude` CLI picks its own cap. An override's `output_cap` is ignored when it is not a positive whole number, or when the entry is keyed by a bare id rather than `<provider>/<id>`. Doctor's `models.catalogue` warns about both, and about an override's `output_cap` above the model's known limit.
 
 ### The shipped Anthropic list
 
