@@ -1,0 +1,242 @@
+---
+sidebar_label: Web app
+---
+
+# The web app
+
+The pages of the web app, their addresses, who sees them, and the sections of Settings and Admin. Each area has pages of its own, linked below.
+
+## The app bar
+
+At 1,024 pixels or wider, the bar at the top has a link for each area. Below that, and on a phone, they are under the menu button at the right.
+
+| Link | Shown to |
+|---|---|
+| Chat | Everyone |
+| Files | Everyone with a workspace, a Drive connection or folders shared from another server |
+| Groups | Members of a group, and admins |
+| Briefings, Feeds, Location, Money, Health | Users with that [module](configuration/modules-and-users.md) |
+| Admin | Admins |
+
+At the right are your name, which opens Settings, [Search](search.md), the [bell](notifications.md#the-bell), the switch between light and dark, and Log out, which asks first. The theme is remembered for each browser.
+
+When a new version of the app is on the server, a message offers to reload the page. It does not reload by itself.
+
+## Addresses
+
+All of them start with `/istota`. Without a sign-in, they lead to the sign-in page first.
+
+| Address | Page | For |
+|---|---|---|
+| `/` | Dashboard, with a card for each area you can use | Everyone |
+| `/chat` | [Web chat](web-chat.md) | Everyone |
+| `/files` | [Files](files/workspace.md#the-files-page) | Everyone with files |
+| `/notes/new` | [New note](files/workspace.md#quick-notes) | Everyone |
+| `/groups` | [Groups](groups.md) | Members and admins |
+| `/briefings` | The latest [briefings](../features/briefings.md) and the archive | Briefings |
+| `/briefings/settings` | Their content, schedule and delivery | Briefings |
+| `/feeds` | [Feed](../features/feeds.md) reader | Feeds |
+| `/feeds/settings` | Subscriptions, categories, import and export | Feeds |
+| `/location` | [Location](../features/location.md): today and your places | Location |
+| `/location/history` | Earlier days | Location |
+| `/location/settings` | Trackers and place detection | Location |
+| `/money` | Leads to `/money/transactions` | Money |
+| `/money/transactions` | [Transactions](../features/money.md) | Money |
+| `/money/transactions/import` | Import a statement | Money |
+| `/money/transactions/review` | Transactions to check | Money |
+| `/money/reports/income-statement` | Income statement | Money |
+| `/money/reports/balance-sheet` | Balance sheet | Money |
+| `/money/reports/cash-flow` | Cash flow | Money |
+| `/money/business/work` | Work entries | Money |
+| `/money/business/invoices` | Invoices | Money |
+| `/money/business/revenue-register` | Revenue register, for an entity under Polish law | Money |
+| `/money/business/clients` | Leads to `/money/settings/invoicing` | Money |
+| `/money/business/settings` | Leads to `/money/settings/invoicing` | Money |
+| `/money/taxes` | Tax estimates | Money |
+| `/money/portfolio` | Leads to `/money/portfolio/overview` | Money |
+| `/money/portfolio/overview` | Portfolio | Money |
+| `/money/portfolio/history` | Its snapshots | Money |
+| `/money/portfolio/import` | Import a snapshot | Money |
+| `/money/settings` | Money settings, with the Monarch connection | Money |
+| `/money/settings/ledgers` | Ledgers | Money |
+| `/money/settings/ledgers/ledger` | One ledger | Money |
+| `/money/settings/ledgers/convert` | Convert Monarch categories | Money |
+| `/money/settings/ledgers/monarch` | Move Monarch into the store | Money |
+| `/money/settings/categories` | Categories | Money |
+| `/money/settings/transactions` | Transaction rules | Money |
+| `/money/settings/invoicing` | Clients, entities and services | Money |
+| `/money/settings/taxes` | Tax settings | Money |
+| `/money/settings/portfolio` | Portfolio settings | Money |
+| `/health` | Leads to `/health/stats` | Health |
+| `/health/stats` | [Body measurements](../features/health.md) | Health |
+| `/health/labs` | Lab values by date | Health |
+| `/health/labs/marker` | One value over time | Health |
+| `/health/labs/panel` | One lab report | Health |
+| `/health/labs/upload` | Add a lab report | Health |
+| `/health/bloodwork` | Old address of `/health/labs` | Health |
+| `/health/bloodwork/marker` | Old address of `/health/labs/marker` | Health |
+| `/health/bloodwork/panel` | Old address of `/health/labs/panel` | Health |
+| `/health/bloodwork/upload` | Old address of `/health/labs/upload` | Health |
+| `/health/medications` | Medications | Health |
+| `/health/medications/detail` | One medication | Health |
+| `/health/history` | Medical history | Health |
+| `/health/history/diagnoses` | Conditions | Health |
+| `/health/history/encounter` | One visit | Health |
+| `/health/history/import` | Import a visit | Health |
+| `/health/immunizations` | Immunizations | Health |
+| `/health/immunizations/detail` | One immunization | Health |
+| `/health/immunizations/vaccine` | One vaccine | Health |
+| `/health/immunizations/import` | Import immunizations | Health |
+| `/health/documents` | Documents | Health |
+| `/health/settings` | Health settings | Health |
+| `/settings` | [Settings](#settings), Account | Everyone |
+| `/settings/preferences` | Preferences | Everyone |
+| `/settings/notifications` | Notifications | Everyone |
+| `/settings/delivery` | Delivery | Everyone |
+| `/settings/credentials` | Credentials | Everyone |
+| `/settings/wallet` | Wallet | Everyone |
+| `/settings/jobs` | Scheduled jobs | Everyone |
+| `/settings/network` | Leads to `/settings/jobs` | Everyone |
+| `/settings/assignments` | Assignments | Admins, where the feature is on |
+| `/settings/connections` | Connections | Everyone |
+| `/settings/plugins` | Plugins | Everyone |
+| `/settings/devices` | Devices | Everyone |
+| `/admin` | [Admin](#admin), Status | Admins |
+| `/admin/users` | Users | Admins |
+| `/admin/groups` | Groups | Admins |
+| `/admin/briefings` | Briefings | Admins |
+| `/admin/jobs` | Scheduled jobs | Admins |
+| `/admin/health` | Health | Admins |
+| `/admin/config` | Configuration | Admins |
+| `/admin/connections` | Connections | Admins |
+| `/admin/languages` | Languages | Admins |
+| `/admin/browsers` | Browsers | Admins |
+| `/admin/logs` | Logs | Admins |
+| `/login` | Sign-in | Signed out |
+| `/auth/sign-in-code` | Enter an emailed code | Signed out |
+| `/auth/reset` | Ask for a password link | Signed out |
+| `/auth/set-password` | Set a password from a link | Signed out |
+| `/auth/local` | Sign-in from the Mac app | Signed out |
+| `/auth/error` | A Nextcloud or Google sign-in that failed, and why | Signed out |
+| `/auth/mobile/authorize/[request]` | Approve a sign-in of the iPhone app | Whoever signs in |
+| `/auth/mobile/complete` | The end of that sign-in | The app |
+| `/secret` | [A one-use link](credentials.md#secret-links): enter a credential, connect Google, review a held mail, or approve a job's requests | Whoever has the link |
+| `/google/connected` | Google was connected from a link | Whoever has the link |
+| `/setup` | [First setup](setup-questions.md), only while it runs | Whoever has the setup code |
+
+An address without its module leads to no data. A link in a notification, `/chat/r/<room>`, opens the room for its members and the chat page for others.
+
+## Browser history
+
+What you select on a page is in its address, so it survives a reload and can be bookmarked. Back returns to the last selection, except where a new choice replaces the old one. Search text, open windows and display choices are not in the address. An address gives nobody access: whoever opens it sees what they may see.
+
+| Page | Selection | Parameter | Back returns to the last one |
+|---|---|---|---|
+| Chat | Room | `room` | Yes |
+| Chat | All, Unread or Starred | `view` | Yes |
+| Chat | A turn, a message | `room` with `task`, `msg` or `ts` | Yes |
+| Briefings | One briefing | `id`, or `briefing` and `run` | Yes |
+| Briefings | By name, by group | `name`, `group` | Yes |
+| Feeds | Feed, category, Starred or Unread | `feed`, `category`, `view` | Yes |
+| Feeds | One entry | `entry` | Yes |
+| Files | Place and folder, or a list | `place` and `path`, or `view` | Yes |
+| Groups, Admin groups | Group | `group` | Yes |
+| Money transactions | Ledger, account | `ledger`, `account` | Yes |
+| Money transactions | Year, or `all` | `year` | No |
+| Health stats | Dates | `range` | No |
+| Location history | Dates | `date`, or `start` and `end` | No |
+| Location | Place | `place` | |
+| Scheduled jobs in Settings | One job, or `new` | `job` | Yes |
+| Assignments in Settings | One assignment | `assignment` | No |
+| Admin logs | Source | `source` | Yes |
+| Admin browsers | User | `user` | Yes |
+| Admin configuration | Section | `section` | |
+
+An unknown value falls back to the page's own start. Opening Chat without a room opens the one you had last.
+
+## Signing in
+
+The sign-in page shows the [methods that the operator chose](configuration/core.md#sign-in-methods).
+
+| Way | |
+|---|---|
+| Password | With "Forgot password?", which mails a link that works for one hour |
+| Email code | Six digits, valid for 10 minutes, in the browser that asked for it. Five wrong tries end the code |
+| Log in with Nextcloud | At your Nextcloud |
+| Code from another device | In the [iPhone app](../how-to/connect/connect-the-iphone-app.md) |
+
+The times are the values unless the operator changed them. There are no passkeys. An address gets at most three mails with links or codes in an hour. The page answers the same for an address that nobody has.
+
+A sign-in lasts seven days from the last use. It ends early when you log out; when your password or login address changes, on every device; when an admin signs you out or disables your sign-in; and when the operator turns off the method that you used.
+
+Log out ends the session of this browser only. Messages that chat [stored in the browser](web-chat.md#without-a-connection) stay in it.
+
+## Settings
+
+On a narrow screen, the sections are behind the button at the top left.
+
+| Section | Contents |
+|---|---|
+| Account | Profile picture, display name, email addresses, timezone, [language](languages.md). Security, for users with an email sign-in: login address and password |
+| Preferences | Theme and text size, unread marks, trusted and quiet senders, modules and skills to turn off, how much of outside mail shows in chat, whether [mail waits for your approval](../features/email.md#the-outbound-approval-gate), [mail from people you do not know](../features/email.md#answering-people-you-dont-know), text messages, the [quick notes](files/workspace.md#quick-notes) folder |
+| Notifications | [Push to the iPhone app](notifications.md#push-settings) |
+| Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |
+| Credentials | [What tasks may use](credentials.md), and import and export |
+| Wallet | [Payment cards](../features/wallet.md) |
+| Scheduled jobs | [Your jobs](../features/scheduling.md#managing-jobs), their runs and what each may reach |
+| Assignments | [Your assignments](../features/assignments.md), where the feature is on |
+| Connections | Nextcloud, with its [calendars and address books](../features/nextcloud.md#sharing-calendars-and-address-books-with-istota), [Google](../features/google-workspace.md), Garmin, Karakeep, ntfy and mail accounts. What you type into a field is stored encrypted and never shown again |
+| Plugins | [Installed plugins](../plugins/installing.md#giving-a-plugin-its-credentials) and their credentials |
+| Devices | Add a phone. Phones that can send notes, voice or location, and other trackers, each with a button to take its access away |
+| App settings | In the iPhone app only |
+
+Changing your password ends every session, also the one you use. A field marked "Set by your administrator" can be changed only by the operator.
+
+## Admin
+
+| Section | Contents |
+|---|---|
+| Status | Tasks, workers, databases, models, the [limits of a Claude plan](usage.md#the-claude-plans-limits) and [token usage](usage.md). A banner shows when the main model service is down and another one or none is used |
+| Users | Users, their sign-in and their [settings](#a-users-settings) |
+| Groups | [Groups](groups.md) |
+| Briefings | Every briefing, to pause or delete |
+| Scheduled jobs | Every job, to pause or delete, and the modules' own |
+| Health | The [checks](doctor-checks.md) as they last ran |
+| Configuration | The [config editor](config-editor.md), with backup and restore |
+| Connections | Whether WhatsApp, Google and other services are set up. Google's card has the callback address and the allowed access. It does not test the credentials |
+| Languages | [Translations](languages.md) |
+| Browsers | Running browsers of users. View shows and controls one, after the admin gives their password or a mailed code. "View only" takes no input. It closes after an hour, or when the admin's rights change. [A proxy of your own](../how-to/operate/set-up-ingress-and-tls.md#behind-a-reverse-proxy) has to pass WebSockets |
+| Logs | The service's log and those of tasks, which hold parts of requests and answers |
+
+"Last active" in the list of users counts only what they did themselves, not their jobs and briefings. A cost is shown only where money was charged.
+
+## A user's settings
+
+Admin > Users > Edit settings. [How to manage users](../how-to/operate/manage-users.md) shows its use.
+
+| Part | Contents |
+|---|---|
+| Identity | Display name, timezone. Whether they are an admin, to read only |
+| Login | The login address. It has a Save of its own. "Also add to email addresses" lists it for mail to the bot as well |
+| Email | Addresses, trusted and quiet senders, and whether outgoing mail waits for approval. "Deployment default" follows [`outbound_approval_default`](configuration/messaging.md#email). A level below `outbound_approval_floor` is refused |
+| Phone | SMS and WhatsApp numbers, as `+` with country code, shown where that service is on. "Reset identity" forgets the phone and keeps the number, for a user who moved it to a new phone |
+| Access and limits | Modules and skills to turn off, how many tasks run at once (empty for the server's value), and the first briefings |
+| Channels | Rooms for logs and alerts, to read only |
+
+- All changed fields are saved, or none.
+- **Changing the login address ends all of the user's sessions,** Nextcloud's too, and makes earlier invitation and reset links useless.
+- Changing a WhatsApp number that is in use forgets the enrolled phone and any opt-out.
+- An address or number that belongs to another user is refused. `istota doctor --only users.email_address_uniqueness` lists older duplicates.
+- A field marked "Set by deployment" was set with `istota user ensure --managed`. `istota user ensure --name <id> --seed` makes it editable again.
+- The user is told that an admin changed their addresses, numbers or login. The message names the fields, not the values.
+- Changes work within seconds, without a restart.
+
+## On a home screen
+
+The web app can be added to the home screen of a phone, with its icon and in the theme you chose. On Android it stays upright, and the icon's menu has New note. It needs a connection to open.
+
+## Used by
+
+- [How to set up sign-in](../how-to/operate/set-up-sign-in.md)
+- [How to connect the iPhone app](../how-to/connect/connect-the-iphone-app.md)
+- [How to use web chat](../how-to/chat/use-web-chat.md)
