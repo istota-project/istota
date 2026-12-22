@@ -96,7 +96,7 @@ In a friendly room:
 
 ### What the small model reads
 
-Up to eight of the room's latest messages, from the last time somebody joined, with long ones cut, and the bot's name. They are marked as other people's text. Its reason is stored and is not shown in the room. The sizes, the model and the time limit are [settings](configuration/messaging.md#speech_gate). A message without words, such as a photo alone, is not put to it, but for the file above. Each call is in [Usage records](usage.md#where-a-call-came-from) as `speech_gate`.
+Up to eight of the room's latest messages, with long ones cut, and the bot's name. They are marked as other people's text. Its reason is stored and is not shown in the room. The sizes, the model and the time limit are [settings](configuration/messaging.md#speech_gate). A message without words, such as a photo alone, is not put to it, but for the file above. Each call is in [Usage records](usage.md#where-a-call-came-from) as `speech_gate`.
 
 ### Acknowledgements
 
@@ -139,7 +139,7 @@ A shared room's turn also gets:
 
 | What | Whose |
 |---|---|
-| The transcript since the last [join](#joining-and-leaving), other people's messages marked as theirs | The room's |
+| The recent transcript, other people's messages marked as theirs. It includes what was said [before somebody joined](#joining-and-leaving) | The room's |
 | `CHANNEL.md`, marked as notes and not instructions, also after the room is private again | The room's |
 | Model, effort and brain | The room's |
 | Persona and house rules | The install's |
@@ -153,15 +153,17 @@ Where there is no sandbox (`istota serve` on macOS), the limits hold for the pro
 
 | Event | What the person sees | What the bot does |
 |---|---|---|
-| Added to a web room | The whole transcript. Whoever adds them has to confirm it | Goes on using all of it |
-| Joins a Talk or WhatsApp group | What the app shows. A member can open the room's whole transcript in web chat | Uses only what was said since, for its answers, its search of the room, and the small model |
+| Added to a web room | The whole transcript. Whoever adds them has to confirm it | Goes on using all of the room's history |
+| Joins a Talk or WhatsApp group | What the app shows. A member can open the room's whole transcript in web chat | The same |
 | Copied on an email thread | The mail they get | The same |
 | Leaves, or is removed | The room is gone from their list, and old links to it do not open. Their copies in Talk, WhatsApp or mail are theirs | Keeps their messages in the transcript. Stops using their notes and reach there |
 | The host leaves a Talk room, or a web room's host is removed from the install | | Records, and answers nobody until `!room host` |
 | The host leaves a WhatsApp group | The room is gone from every list. The transcript is kept | Leaves the group and archives the room |
 | A user is [removed from the install](user-removal.md) | Nothing | Takes them out of every room. No room or message is deleted |
 
-The limit after a join is one on what the bot uses. It does not hide anything from a person, and does not cover `CHANNEL.md`, `!export`, a private chat [linked to the room](#private-replies), or a Talk conversation that a member asks the bot to read or search.
+A join hides nothing from the bot: its answers, its search of the room and the small model use what was said before, in every kind of room. What was said in the room can come up in front of whoever joins, so use a private room for the rest.
+
+Of the time when one person alone read the room, the bot uses the messages the transcript shows and nothing else: not what it did for an answer, not the result of a job that posted nothing. `!more`, `!retry` and `!resume` do not take such a task in the room, and the memory search leaves out what the transcript does not hold. In web chat, a member who is added can open the steps of recent answers in the transcript, those from before included. `CHANNEL.md` is read by everyone, with what was written in it before.
 
 In web chat a member is not removed while a task of theirs runs in the room or waits for an answer. Whoever leaves a Talk conversation or a WhatsApp group loses the room in web chat when Istota next reads the list of participants. In a WhatsApp group, so does anybody with an account whom that list does not show, and Istota tells them. While the list has an entry with no phone number, nobody is dropped, since it could be anyone. Nobody leaves an email thread by not being copied.
 

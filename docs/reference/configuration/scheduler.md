@@ -109,7 +109,7 @@ Anyone who has had mail from the bot knows a user's `bot+<user>@` address, and e
 | `email_retention_days` | `7` | Mail in the bot's mailbox, which is deleted after this. `0` keeps it |
 | `processed_email_retention_days` | `90` | The list of mail already handled. Never less than `email_retention_days` plus one, and kept for good when that is 0. A row that a stored conversation refers to is kept, and of an email thread the bot is switched off in, the Message-ID. `0` keeps all |
 | `temp_file_retention_days` | `7` | Tasks' temporary files. `0` keeps them |
-| `location_ping_retention_days` | `365` | Location points. `0` keeps them |
+| `location_ping_retention_days` | `365` | Location points, also those of users who have turned the location module off, and the addresses looked up for stops and calendar events. Visits and saved places stay. `0` keeps all |
 | `talk_cache_max_per_conversation` | `200` | Talk messages cached per room. A count, not days. `0` empties the cache |
 
 ### Subtasks

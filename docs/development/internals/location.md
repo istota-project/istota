@@ -14,7 +14,7 @@ A user's data is in `{module_data_dir}/{user_id}/location.db`, on local disk, op
 | `location_state` | The state machine's current place |
 | `dismissed_clusters` | Areas not to suggest again |
 
-The Nominatim caches `geocode_cache` and `reverse_geocode_cache` are in the framework database, shared by all users. Code that needs one opens a second connection with `location.db.with_geocode_conn(framework_db_path)`.
+The Nominatim caches `geocode_cache` and `reverse_geocode_cache` are in the framework database, shared by all users. Code that needs one opens a second connection with `location.db.with_geocode_conn(framework_db_path)`. The scheduler deletes rows older than `location_ping_retention_days` from both.
 
 ## Ingest tokens
 
@@ -60,7 +60,7 @@ A day's summary ends a stop at the first later point elsewhere, less the travel 
 
 ## Sharing
 
-`sharing.py` decides, and `share_maps.py` and `map_delivery.py` draw. The skill's commands are `location share [--room ROOM] [--precision exact|area] [--last-known] [--map auto|off] --request-key KEY`, `location share --for 1h --request-key KEY`, `location sharing` and `location unshare [--room ROOM | --all]`. `--map off` is refused with `--for`. Members read with `room location --user USER [--map auto|off]` or `room locations`, and can always stop with `room location-stop [--all]`, whose module gate is separate. A repeated request key returns the first observation.
+`sharing.py` decides, and `share_maps.py` and `map_delivery.py` draw. The skill's commands are `location share [--room ROOM] [--precision exact|area] [--last-known] [--map auto|off] --request-key KEY`, `location share --for 1h --request-key KEY`, `location sharing` and `location unshare [--room ROOM | --all]`. `--map off` is refused with `--for`. Members read with `room location --user USER [--map auto|off]` or `room locations`, and can always stop with `room location-stop [--all]`, whose module gate is separate. A stop also takes an SMS or email turn of the owner's own (`sharing.stopping_task`), and withdraws the one-time posts that are held or queued. A repeated request key returns the first observation.
 
 A map goes with an answer only when the answer has the observation's `map_url` unchanged. A card whose answer never carried it is deleted after 7 days. A message has at most three. The browser service draws from a page that Istota sends it (`browser/document_render.py`), which loads tiles and never calls Istota. A picture is 640 × 360. A room on both Talk and WhatsApp gets it once, on Talk. When an approved post gets no picture where one was announced, the owner's private notice says so.
 

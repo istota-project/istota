@@ -23,7 +23,7 @@ Every module is on for every user. `disabled_modules` in [`[users.<id>]`](#users
 | `reconcile_min_dwell_sec` | `60` | Shortest visit it finds, in seconds |
 | `webhooks_port` | `8765` | Not read by anything. The web app serves the webhooks |
 
-How long points are kept is `location_ping_retention_days` in [`[scheduler]`](scheduler.md#retention). The map's background is [`[web.map]`](core.md#webmap).
+How long points and looked-up addresses are kept is `location_ping_retention_days` in [`[scheduler]`](scheduler.md#retention). The map's background is [`[web.map]`](core.md#webmap).
 
 ## `[health]`
 
