@@ -41,6 +41,7 @@ In the room's three-dot menu, under Settings. Hosts and guests are explained in 
 | Show in room list | You, for an email thread | Lists it with your other rooms. Only you see the change |
 | Mail without approval | The host of an email thread | Shows and takes back the [addresses the bot may answer without asking](../features/email.md#threads-you-are-part-of) |
 | Hide | You | Takes a room that is open in Talk off your list, until you write in it again |
+| Leave | A member of somebody else's web room | Takes you out of it. The room and its messages stay |
 | Delete | The creator | Deletes the room for everyone |
 
 The menu also has Memory, the room's notes (`CHANNEL.md`). In a shared room it is Room notes, which everyone in the room reads, and [My notes](shared-rooms.md#my-notes), which only you read.
