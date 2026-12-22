@@ -17,7 +17,7 @@ The daemon writes these every 24 hours (`[scheduler] db_backup_interval`) and ke
 | Row counts, and the framework database's creation id | `Backups/db/snapshots/<date>/manifest.json` | always |
 | `config.toml` and the admins file | `Backups/config/<date>/config.toml.age`, `admins.age` | where the workspace is a mount |
 
-`istota-stack update`, `setup`, `apply` and `import-standalone` copy `.env` and `host.env` to `Backups/config/<date>/` as `stack.env` and `host.env`, also only where the workspace is a mount. They hold no credential and are not encrypted. The newest set is kept past the retention.
+`istota-stack update`, `setup`, `apply` and `import-standalone` copy `.env` and `host.env` to `Backups/config/<date>/` as `stack.env` and `host.env`, also only where the workspace is a mount. They hold no credential and are not encrypted. The newest set is kept past the retention. The first `setup` of an install with a Nextcloud workspace runs before the mount is up and copies nothing; the next `update`, `setup` or `apply` does.
 
 A credential that has its own file is taken out of the `config.toml` copy. One that is written only in `config.toml` stays in it.
 
@@ -126,11 +126,11 @@ Each file takes a few seconds. A file that does not open was encrypted under a d
 
 ## What `istota-stack restore` does
 
-It reads the workspace at `/mnt/shared` and the master key on stdin, so it works only where the workspace is a mount. It writes the master key, `config.toml`, the admins file, the databases, `.env` (keeping the machine's own release tag) and `host.env`, and makes a new web session key. The users come from the restored database. It then builds what the restored config needs and the images lack, and runs `provision.sh` when `host.env` changed. It leaves the stack stopped, but `provision.sh` enables it to start at the next boot.
+It reads the workspace at `/mnt/shared` and the master key on stdin, so it works only where the workspace is a mount. It writes the master key, `config.toml`, the admins file, the databases, `.env` (keeping the machine's own release tag) and `host.env`, and makes a new web session key. The users come from the restored database. It then builds what the restored config needs and the images lack, and runs `provision.sh` when `host.env` changed. With no `stack.env` or `host.env` copy it says so, and leaves the machine's own. It leaves the stack stopped, but `provision.sh` enables it to start at the next boot.
 
 | Option | Effect |
 |---|---|
-| `--date YYYY-MM-DD` | That day's copies. Without it, the newest config copy, and the newest snapshot of each database that opens |
+| `--date YYYY-MM-DD` | That day's copies. Without it, the newest config copy, and the newest snapshot of each database that opens, so one damaged snapshot can leave databases of different days |
 | `--force` | Restores a framework snapshot that holds no data |
 | `--hold` | Holds the containers off the network first ([What `hold` blocks](cli.md#what-hold-blocks)) |
 
@@ -138,7 +138,7 @@ It refuses, with nothing restored and exit 1, when:
 
 - any container of the stack is running, or no release has been installed
 - the workspace holds no config copy, or no framework snapshot
-- a config copy or snapshot does not open with the key
+- the config copy, or every framework snapshot, does not open with the key; with `--date`, that day's
 - `/data/.secret_key`, `config.toml` or the admins file is there and differs from what it would write
 - the database already holds tasks
 - the snapshot was written by a newer release than the installed one
