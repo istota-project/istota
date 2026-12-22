@@ -16,8 +16,9 @@ names are not, since the model has to echo them back exactly.
   with ``reason: confirmation_required`` and a description of exactly what
   would happen, and sends nothing but ``GET`` first. All the gated actions of
   one call are collected into one description, so the agreement the user gives
-  covers everything ``--confirmed`` will then do. Editing a post that is
-  already public is gated too: on a live site the edit is the publication.
+  covers everything ``--confirmed`` will then do. Editing or trashing a post
+  that is already public is gated too (`common.live_clause`): on a live site
+  the edit is the publication.
 - *One send.* A create (a post or a term) or a delete is never retried, and an
   ambiguous ending is ``outcome_unknown`` with the lookup to run. An update to
   an existing id is retried once, since sending it twice leaves one state.
@@ -41,10 +42,14 @@ from istota.sandbox.host_paths import write_resolved
 from . import acf, media
 from .client import WordPressError, fence, fence_tree, raw_text, selector, selectors
 from .common import (  # noqa: F401 (MAX_LIMIT, limit_arg, total_header re-exported)
+    LIVE_STATUSES,
     MAX_LIMIT,
+    current_item,
     gate,
     int_or_none,
+    item_label,
     limit_arg,
+    live_clause,
     lookup,
     lookup_hint,
     read_text_file,
@@ -330,12 +335,9 @@ def cmd_terms_create(args) -> dict:
 
 CREATE_STATUSES = ("draft", "pending")
 UPDATE_STATUSES = ("draft", "pending", "publish", "future", "private")
-#: Statuses a reader outside the editing team can see, or will on a date.
-LIVE_STATUSES = frozenset({"publish", "future", "private"})
 MAX_CONTENT_BYTES = 8 * 1024 * 1024
 MAX_META_BYTES = 1024 * 1024
 _TEXT_FIELDS = ("title", "content", "excerpt")
-_TITLE_IN_DESCRIPTION = 80
 
 
 def parse_date(value: str) -> tuple[str, str]:
@@ -451,13 +453,6 @@ def build_payload(args) -> dict:
     return payload
 
 
-def _label(item: dict, type_slug: str, post_id: int) -> str:
-    title = raw_text(item.get("title"))
-    if len(title) > _TITLE_IN_DESCRIPTION:
-        title = title[:_TITLE_IN_DESCRIPTION] + "..."
-    return f'"{fence(title)}" ({type_slug} #{post_id})'
-
-
 def _when(args) -> str:
     """The date clause of a publish or schedule, so the user sees when it goes live.
 
@@ -469,14 +464,6 @@ def _when(args) -> str:
     key, value = args.date_field
     zone = " UTC" if key == "date_gmt" else " site time"
     return f", dated {value}{zone} (at once if that time has passed)"
-
-
-def _current(ctx, route: str, post_id: int) -> dict:
-    item, _ = ctx.client.get(f"{route}/{post_id}", params={"context": "edit"}, base=ctx.base)
-    if not isinstance(item, dict):
-        raise WordPressError("The site answered with something that is not a post.",
-                             "bad_response")
-    return item
 
 
 def _find_by_slug(ctx, route: str, slug: str) -> dict | None:
@@ -655,7 +642,7 @@ def _written(ctx, route: str, type_slug: str, post_id: int, written, payload: di
     """The result of a post write: the item as re-read, and what did not land."""
     term_fields = taxonomy_fields(ctx, type_slug)
     try:
-        after = _current(ctx, route, post_id)
+        after = current_item(ctx, route, post_id)
     except WordPressError as exc:
         item = written if isinstance(written, dict) else {"id": post_id}
         return {
@@ -763,23 +750,28 @@ def cmd_create(args) -> dict:
 def cmd_update(args) -> dict:
     ctx = args.wp
     route = type_route(ctx, args.type)
-    current = _current(ctx, route, args.id)
+    current = current_item(ctx, route, args.id)
     payload = build_payload(args)
     ids, missing = resolve_terms(ctx, args.type, args.term_names, create=args.create_terms)
     acf.check_schema(ctx, args.type, args.acf_values)
-    label = _label(current, args.type, args.id)
+    label = item_label(current, args.type, args.id)
     actions = []
     status_now = current.get("status")
-    if status_now in LIVE_STATUSES:
+    live = live_clause(status_now)
+    if live:
         fields = set(payload) | set(args.term_names)
         if args.featured_slot is not None:
             fields.add("featured_media")
         fields |= {f"acf.{name}" for name in args.acf_values or {}}
-        actions.append(f"change {', '.join(sorted(fields))} of {label}, which is live "
-                       f"({status_now})")
+        actions.append(f"change {', '.join(sorted(fields))} of {label}{live}")
     status_new = payload.get("status")
-    if status_new in LIVE_STATUSES and status_new != status_now:
-        actions.append(f"make {label} {status_new}{_when(args)}")
+    if status_new and status_new != status_now and (live or status_new in LIVE_STATUSES):
+        when = _when(args) if status_new in LIVE_STATUSES else ""
+        off = ""
+        if status_now == "publish":
+            off = ", which takes it off the site"
+            off += " until then" if status_new == "future" else ""
+        actions.append(f"make {label} {status_new}{when}{off}")
     actions += _terms_actions(missing)
     gate(args, ctx, actions)
     report, created_terms = _prepare_write(ctx, args, payload, ids, missing)
@@ -797,12 +789,12 @@ def cmd_update(args) -> dict:
 def cmd_publish(args) -> dict:
     ctx = args.wp
     route = type_route(ctx, args.type)
-    current = _current(ctx, route, args.id)
+    current = current_item(ctx, route, args.id)
     payload: dict = {"status": "publish"}
     if args.date_field:
         key, value = args.date_field
         payload[key] = value
-    gate(args, ctx, [f"publish {_label(current, args.type, args.id)}{_when(args)}"])
+    gate(args, ctx, [f"publish {item_label(current, args.type, args.id)}{_when(args)}"])
     item, _ = ctx.client.request("POST", f"{route}/{args.id}", json=payload,
                                  base=ctx.base, idempotent=True)
     return {"status": "ok", **ctx.envelope(), "published": True,
@@ -810,13 +802,27 @@ def cmd_publish(args) -> dict:
 
 
 def cmd_delete(args) -> dict:
-    """Trash a post, or with ``--force --confirmed`` delete it for good."""
+    """Trash a post, or with ``--force`` delete it for good.
+
+    The post is read first either way. Trashing one that is live takes it off
+    the site, so that is gated as an edit to it is; one that cannot be read is
+    not deleted.
+    """
     ctx = args.wp
     route = type_route(ctx, args.type)
+    current = current_item(ctx, route, args.id)
+    label = item_label(current, args.type, args.id)
+    live = live_clause(current.get("status"))
     if args.force:
-        current = _current(ctx, route, args.id)
-        gate(args, ctx, [f"permanently delete {_label(current, args.type, args.id)}, "
-                         f"skipping the trash"])
+        gate(args, ctx, [f"permanently delete {label}, skipping the trash"])
+    elif current.get("status") == "trash":
+        raise WordPressError(
+            f"{label} is already in the trash, so nothing was sent. --force deletes it "
+            f"for good, after the user agrees.",
+            "request_refused",
+        )
+    elif live:
+        gate(args, ctx, [f"move {label}{live}, to the trash"])
     try:
         ctx.client.request("DELETE", f"{route}/{args.id}",
                            params={"force": "true"} if args.force else None,

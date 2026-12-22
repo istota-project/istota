@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **WordPress: trashing a live post asks first.** The bot could move a published, scheduled or private post to the trash without asking, although any edit to one needs your agreement. It now reads the post first and asks unless it is a draft or pending. Changing a media item's title, alt text or caption asks too, so a scheduled job that did either unattended is now refused.
 - **A held mail whose send was interrupted can be dismissed.** When Istota stopped while sending a mail you had approved, its card and its line under the bell stayed for good, since nobody can tell whether the mail went out. Both now have a Dismiss button, which closes them and sends nothing. It does not show while the mail is really being sent.
 - **Sign-in codes and approved mail work with a mail server on a private certificate authority.** `SSL_CERT_FILE` and `SSL_CERT_DIR` in `host.env` reached only the daemon, so mail the web interface sends itself was refused. Both now reach it too, and an empty value means the default certificates instead of none.
 - **A group briefing says which days of your calendar it shares.** "1 day ahead" read only the day of the run, and every other choice also counted that day. The field, the approval and the list of shared sources now name the days that are read. What is shared has not changed, and approvals stay in force.

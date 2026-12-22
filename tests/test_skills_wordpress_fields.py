@@ -594,6 +594,12 @@ class TestTheGate:
         assert out["reason"] == "confirmation_required"
         assert f"which is not a draft ({status})" in out["would"][0]
 
+    def test_a_status_that_is_not_a_slug_is_fenced_once(self, env, capsys):
+        Fields(env.site, status="needs review")
+        _, out = run(edit("--set", 'blocks/0/title="New"'), capsys)
+        fenced = frame_untrusted("needs review", "WORDPRESS CONTENT")
+        assert f"which is not a draft ({fenced})" in out["would"][0]
+
     def test_an_options_page_is_gated(self, env, capsys, site):
         _, out = run(edit("--set", 'hero/heading="x"', token=token_of(_value()["hero"]),
                           target=("--page", "acf-options")), capsys)

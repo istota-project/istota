@@ -40,7 +40,15 @@ from istota.sandbox.host_paths import memory_refusal, open_resolved, resolve_in_
 from istota.skills._hostpath import egress_roots
 
 from .client import UPLOAD_TIMEOUT, WordPressError, fence, raw_text, selector
-from .common import limit_arg, lookup, total_header
+from .common import (
+    current_item,
+    gate,
+    item_label,
+    limit_arg,
+    live_clause,
+    lookup,
+    total_header,
+)
 
 MEDIA_ROUTE = "wp/v2/media"
 #: Files one invocation may upload, between the argv and every ACF marker.
@@ -381,8 +389,15 @@ def check_media_update(args) -> None:
 
 
 def cmd_media_update(args) -> dict:
+    """Change an attachment's text, gated by the rule for a live post: an
+    attachment has its own page, and galleries print its caption."""
     ctx = args.wp
     payload = {k: v for k, v in _meta_args(args).items() if v is not None}
+    current = current_item(ctx, MEDIA_ROUTE, args.id)
+    live = live_clause(current.get("status"))
+    if live:
+        gate(args, ctx, [f"change {', '.join(sorted(payload))} of "
+                         f"{item_label(current, 'media', args.id)}{live}"])
     item, _ = ctx.client.request("POST", f"{MEDIA_ROUTE}/{args.id}", json=payload,
                                  base=ctx.base, idempotent=True)
     try:
