@@ -1469,7 +1469,8 @@ class TestPersonalCommandsInSharedRooms:
                               source_type="web")
             here = _task(conn, "a room question", token=token, status="completed",
                          source_type="web")
-            conn.execute("UPDATE tasks SET execution_trace = ?", (trace,))
+            conn.execute("UPDATE tasks SET execution_trace = ?, audience = 'principals'",
+                         (trace,))
             conn.commit()
 
         refused = await dispatch(config, "alice", token, f"!more {elsewhere}", surface="web")
@@ -1531,12 +1532,13 @@ class TestPersonalCommandsInSharedRooms:
         assert "private chat with me" in result.text
         assert _PRIVATE_TEXT not in result.text
 
-    async def test_more_refuses_a_turn_from_before_someone_joined(self, make_config):
+    async def test_more_refuses_a_turn_from_before_the_room_was_shared(self, make_config):
         config = make_config()
         trace = json.dumps([{"type": "text", "text": "trace text"}])
         with db.get_db(config.db_path) as conn:
             token = db.register_room(conn, None, "alice", origin="web", name="r").token
             before = _task(conn, _PRIVATE_TEXT, token=token, status="completed", source_type="web")
+            conn.execute("UPDATE tasks SET audience = 'private' WHERE id = ?", (before,))
             db.add_room_member(conn, token, "bob")
             db.upsert_room_participant(
                 conn, room_token=token, surface="web", surface_ref="bob",
@@ -1544,6 +1546,7 @@ class TestPersonalCommandsInSharedRooms:
             )
             after = _task(conn, "asked with bob here", token=token, status="completed",
                           source_type="web")
+            conn.execute("UPDATE tasks SET audience = 'principals' WHERE id = ?", (after,))
             conn.execute("UPDATE tasks SET execution_trace = ?", (trace,))
             conn.commit()
         config.users = {"alice": UserConfig(), "bob": UserConfig()}
