@@ -37,6 +37,7 @@ from .config import Config
 # The static room-model table: a stdlib-only leaf importing nothing, so it
 # costs this module — which is imported on the Talk polling path — nothing.
 from istota.rooms.surfaces import is_room_member, is_weak_surface
+from istota.transport.registry import PERSON_SOURCE_TYPES
 # The cost-render rule, imported rather than copied. It already has two
 # implementations — this one and `web/src/lib/usageFormat.ts` — pinned against
 # each other by a parity test; a third, inside a surface, is exactly what those
@@ -621,12 +622,6 @@ async def cmd_help(ctx: CommandContext):
     return "\n".join(lines)
 
 
-# The source types `!status` files under "Your tasks" rather than "Background",
-# shared with the `!stop` listing so one task cannot be labelled two ways.
-# Deliberately *not* "every surface a person types at": `web` is absent, which
-# predates this and is `!status`'s own question to answer, not this command's.
-_INTERACTIVE_SOURCE_TYPES = frozenset({"talk", "email", "cli"})
-
 # SQLite stores an INTEGER in eight bytes and raises `OverflowError` out of the
 # driver above that, so the length bound is what keeps a long run of digits from
 # reaching the database at all. 18 digits is comfortably inside the limit and far
@@ -696,7 +691,7 @@ def _stop_listing(rows) -> str:
     lines = []
     for row in rows:
         tag = (
-            "" if row["source_type"] in _INTERACTIVE_SOURCE_TYPES
+            "" if row["source_type"] in PERSON_SOURCE_TYPES
             else f" [{row['source_type']}]"
         )
         lines.append(f"- `#{row['id']}`{tag}")
@@ -2412,10 +2407,10 @@ async def cmd_status(ctx: CommandContext):
         rows = [r for r in rows if _weak_turn_here(ctx, db.get_task(conn, r["id"]))]
 
     interactive = [
-        r for r in rows if r["source_type"] in _INTERACTIVE_SOURCE_TYPES
+        r for r in rows if r["source_type"] in PERSON_SOURCE_TYPES
     ]
     background = [
-        r for r in rows if r["source_type"] not in _INTERACTIVE_SOURCE_TYPES
+        r for r in rows if r["source_type"] not in PERSON_SOURCE_TYPES
     ]
 
     status_emoji = {

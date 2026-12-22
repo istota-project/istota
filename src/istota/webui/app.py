@@ -91,6 +91,7 @@ from istota.workspace.preview import PREVIEW_MAX_BYTES, classify as classify_pre
 from istota.storage import NOTES_MAX_BYTES
 from istota.workspace import text_files
 from istota.nextcloud.ocs import OcsError, ocs_data
+from istota.transport.registry import PERSON_SOURCE_TYPES
 from istota.usage.telemetry import SYSTEM_USER_ID
 from istota.location.logic import (
     _location_discover_places,
@@ -4640,23 +4641,10 @@ def _db_backup_summary(config) -> tuple[int, str | None]:
     return count, iso
 
 
-# The spellings here must be the ones writers actually store on ``tasks``:
-# ``istota_file`` (tasks_file_poller), not the ``tasks_file`` this set carried
-# until ISSUE-253 and which no writer has ever produced. Not the same list as
-# ``executor._INTERACTIVE_SOURCE_TYPES`` / ``transport.routing``'s — those
-# answer "can a reply be routed back to this surface", which ``cli`` and
-# ``istota_file`` fail while still being a person doing something.
-#
-# Wider in one direction only, which a test now holds rather than a comment:
-# routing's set is a *subset* of this one, since a surface a reply can be
-# routed back to is a person by construction. ``sms`` and ``whatsapp`` were in
-# routing's from the day each landed and in neither this set nor the hand-typed
-# list in its own positive control, so both stayed missing for a month
-# (ISSUE-499) — that control duplicates the list to catch a member no writer
-# produces, and cannot catch one no author thought of.
-_INTERACTIVE_SOURCES = frozenset(
-    {"talk", "email", "istota_file", "cli", "web", "repl", "sms", "whatsapp"}
-)
+# "Is a person doing something". Not ``executor._INTERACTIVE_SOURCE_TYPES`` or
+# ``transport.routing``'s: those ask whether a live reply can be routed back,
+# which ``cli`` and ``istota_file`` fail. A test holds routing's as a subset.
+_INTERACTIVE_SOURCES = PERSON_SOURCE_TYPES
 _AUTOMATED_SOURCES = frozenset({"scheduled", "briefing", "heartbeat", "subtask", "assignment"})
 
 
