@@ -35,7 +35,7 @@ import pytest
 
 from istota import doctor
 from istota.config import Config, UserConfig
-from istota.transport.whatsapp import baileys_bridge, pairing_relay
+from istota.transport.whatsapp import baileys_bridge, baileys_runtime, pairing_relay
 from istota.transport.whatsapp import media as media_rules
 
 from .support.drift import source_of
@@ -193,6 +193,9 @@ class TestTheBridgeCheck:
         # registered account, and every start logs in rather than offering a
         # code. The remedy named the one command that provably does nothing.
         assert "istota whatsapp pair --reset" in result.remedy
+        # The alert's own steps, with nothing to stop first (#1383).
+        assert baileys_runtime.RE_PAIR_STEPS in result.remedy
+        assert "stop" not in result.remedy.lower()
 
     def test_an_unrecorded_backoff_is_named_on_the_same_arm(self, tmp_path):
         """ISSUE-501. Where the sidecar can neither read nor write its backoff
@@ -290,7 +293,8 @@ class TestTheBridgeCheck:
         assert result.status == doctor.WARN
         assert "no paired WhatsApp session" in result.detail
         assert "every send is refused" in result.detail
-        assert "istota whatsapp pair" in result.remedy
+        # A plain `pair` is refused as a live session while the daemon runs.
+        assert "istota whatsapp pair --reset" in result.remedy
 
     def test_a_reconnecting_session_does_not_tell_them_to_re_pair(
         self, tmp_path,
@@ -427,7 +431,7 @@ class TestTheSessionCheck:
         result = _run(_config(tmp_path), "whatsapp.baileys_session")
 
         assert result.status == doctor.WARN
-        assert "istota whatsapp pair" in result.remedy
+        assert "istota whatsapp pair --reset" in result.remedy
 
     def test_a_world_readable_directory_fails(self, tmp_path):
         self._paired(tmp_path, mode=0o755)

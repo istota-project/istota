@@ -30,7 +30,7 @@ An admin gives a user a number. The first message from it enrolls them.
 | Opted out | Sent `STOP` |
 
 - After enrolling, the id decides. On the Cloud API, a number that later writes with another id is refused, and there is an alert.
-- **On Baileys, whoever has the number is the user**, also when the number has been given to somebody else since. Remove a number from the user's account before it is given up.
+- **On Baileys, whoever has the number is the user**, also when the number has been given to somebody else since. Remove a number from the user's account before it is given up. When a message comes from the number but from a different WhatsApp account than before, it is accepted, and the user and the admins get an alert. If the number is no longer the user's, remove it. If the user only set up WhatsApp again, use "Reset identity" and have them write again.
 - "Reset identity" forgets the id, and the next message from the number enrolls again. A changed number also forgets the opt-out and the service window.
 - A message from anyone else starts nothing and is not kept. The log has a fingerprint of the sender. On Baileys, the sidecar has fetched a photo or voice note by then, and it is deleted.
 
@@ -73,7 +73,7 @@ The first message makes a room named WhatsApp. It has all messages, answers, com
 
 | | |
 |---|---|
-| Writing | On the phone only. Nothing in the web app sends a message to WhatsApp |
+| Writing | On the phone only. What you write in the web app is not sent to WhatsApp. The one thing that is: the answer to a WhatsApp task that you run again with [`!retry`](../commands.md) from another room, within the [service window](#the-service-window) on Cloud |
 | Name | Can be changed |
 | Readers | The user alone. Nobody can be added |
 | Default room | Never chosen by itself |
@@ -100,7 +100,7 @@ What is particular to WhatsApp:
 | | |
 |---|---|
 | Members | Those whose number belongs to a user. Others are guests. Someone whose number is added later is a member from their next message |
-| Commands | The reply goes to the member's private chat |
+| Commands | The reply goes to the member's private chat. A task run again with `!retry` or `!resume` answers in the group |
 | `STOP`, `HELP`, unsupported files | No reply in the group. An opt-out in the private chat does not stop answers in groups |
 | Sending there | Only the group's own answers, and [posts](../shared-rooms.md#private-replies) approved by a member. No jobs, alerts or messages from other rooms |
 | Web chat | Members read it. Writing is on WhatsApp only, and nobody can be added from web chat. A waiting question can be answered in web chat too |

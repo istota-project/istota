@@ -65,7 +65,9 @@ Files that were attached are not sent again. Attach them to a new message instea
 
 A scheduled job or a briefing needs its id. It runs as it is defined now, so a job that you corrected runs corrected, and `!resume` also starts it from the beginning. It is refused while the job runs, and for five minutes after its last run. A job that failed for good also has Run now under the bell.
 
-A task that runs, waits or finished cannot be retried.
+The answer goes where that of the first run would have gone. For a task you asked for on WhatsApp that is the WhatsApp chat or group, also when you send the command from somewhere else. With Meta's Cloud API, it is sent only within 24 hours of your last WhatsApp message. After that, unless a template is set up, read it in the room in web chat.
+
+A task that runs, waits or finished cannot be retried, and neither can one in a room that you have left or where the bot is switched off. A task that you asked for by SMS cannot be retried either, and neither command works by SMS.
 
 ## Check that it worked
 

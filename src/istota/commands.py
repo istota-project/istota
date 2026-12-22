@@ -3510,8 +3510,10 @@ async def cmd_more(ctx: CommandContext):
 
 # Interactive source types eligible for a user-initiated retry. A retry is a
 # fresh conversational turn in the same room, so only room-scoped interactive
-# tasks qualify.
-_RETRYABLE_SOURCE_TYPES = ("talk", "email", "repl", "web")
+# tasks qualify. No weak surface is in it, so `!retry` and `!resume` are refused
+# there (#1383): a copy keeps the original's source type, and re-running a task
+# of a strong surface from SMS would start a turn at that surface's reach.
+_RETRYABLE_SOURCE_TYPES = ("talk", "email", "repl", "web", "whatsapp")
 
 # Automated occurrences of a job the user defined. Re-running one queues a fresh
 # occurrence of the job's *current* definition rather than cloning the failed
@@ -3551,6 +3553,50 @@ def retry_refusal(config, user_id: str, task: "db.Task") -> str | None:
     return None
 
 
+def _author_left_room(conn, room_token: str, user_id: str) -> bool:
+    """Whether ``user_id`` is out of the room, not only out of its web list.
+
+    Hiding a Talk room or removing a WhatsApp group in web chat deletes the
+    member row while the person is still in the conversation, so a present
+    participant row decides first.
+    """
+    rows, present = conn.execute(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE left_at IS NULL) "
+        "FROM room_participants WHERE room_token = ? AND user_id = ? "
+        "AND kind = 'principal'",
+        (room_token, user_id),
+    ).fetchone()
+    if rows:
+        return present == 0
+    return not (db.is_room_member(conn, room_token, user_id)
+                or db.is_room_dismissed(conn, room_token, user_id))
+
+
+def _rerun_room_refusal(conn, user_id: str, task: "db.Task") -> str | None:
+    """Why a copy of ``task`` may not answer into its room any more, else None.
+
+    A task id reaches from any room and the copy answers where the original was
+    asked, so a former member could post into a group they left, and an answer
+    to a room that is switched off would be dropped once it was written.
+    """
+    from istota.rooms.veto import is_vetoed
+    from istota.transport.routing import is_whatsapp_group_room
+
+    if not task.conversation_token:
+        return None
+    room = db.get_room(conn, db._canonical_room_token(conn, task.conversation_token))
+    if room is None:
+        return None
+    if _author_left_room(conn, room.token, task.user_id):
+        who = "you are" if task.user_id == user_id else "its author is"
+        return f"Task #{task.id} is in a room {who} no longer in."
+    if is_vetoed(conn, room.token):
+        return f"Task #{task.id} is in a room where I am switched off."
+    if room.archived and is_whatsapp_group_room(conn, room.token):
+        return f"Task #{task.id} is in a WhatsApp group that is archived, so its answer can't be sent."
+    return None
+
+
 async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, str]":
     """Resolve the failed/cancelled task a `!retry`/`!resume` targets.
 
@@ -3578,9 +3624,6 @@ async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, s
             return None, f"Task #{target_id} not found."
         if task.user_id != user_id and not config.is_admin(user_id):
             return None, f"Task #{task.id} belongs to another user."
-        refusal = _weak_retry_refusal(ctx, task)
-        if refusal is not None:
-            return None, refusal
         # The reply quotes the task's prompt.
         refusal = _task_refusal(ctx, task)
         if refusal is not None:
@@ -3606,26 +3649,10 @@ async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, s
     task = db.get_task(conn, row["id"])
     if task is None:
         return None, "No failed or cancelled task in this room to retry."
-    refusal = _weak_retry_refusal(ctx, task) or _task_refusal(ctx, task)
+    refusal = _task_refusal(ctx, task)
     if refusal is not None:
         return None, refusal
     return task, ""
-
-
-def _weak_retry_refusal(ctx: CommandContext, task: "db.Task") -> str | None:
-    """A weak surface re-runs only a task it asked itself, in this room.
-
-    A copy keeps the original's source type, so re-running a web task from
-    SMS would start a strong-surface turn; a scheduled job or briefing would
-    run at the job's reach.
-    """
-    if not ctx.weak:
-        return None
-    if task.source_type in _RUN_NOW_SOURCE_TYPES:
-        return _weak_refusal(ctx, "Running a scheduled job or briefing now")
-    if task.source_type != ctx.surface or not _task_in_this_room(ctx, task):
-        return _weak_refusal(ctx, "Re-running a task from another room or surface")
-    return None
 
 
 def _create_retry_task(conn, original: "db.Task", prompt: str) -> int:
@@ -3830,6 +3857,9 @@ def retry_task(
         return refusal
     if task.source_type in _RUN_NOW_SOURCE_TYPES:
         return _run_job_now(conn, config, task, resume)
+    refusal = _rerun_room_refusal(conn, user_id, task)
+    if refusal is not None:
+        return refusal
 
     preview = task.prompt[:80] + "..." if len(task.prompt) > 80 else task.prompt
     progress = _render_prior_progress(task) if resume else None
@@ -3873,7 +3903,7 @@ async def _retry_command(ctx: CommandContext, *, resume: bool) -> str:
     "retry",
     "Re-run a failed/cancelled task from scratch: `!retry` (last in room) or "
     "`!retry #<id>`, which also runs a failed scheduled job or briefing again",
-    weak="checked",
+    weak="refused",
 )
 async def cmd_retry(ctx: CommandContext):
     return await _retry_command(ctx, resume=False)
@@ -3883,7 +3913,7 @@ async def cmd_retry(ctx: CommandContext):
     "resume",
     "Re-run a failed/cancelled task, continuing from its prior progress: "
     "`!resume` or `!resume #<id>`",
-    weak="checked",
+    weak="refused",
 )
 async def cmd_resume(ctx: CommandContext):
     return await _retry_command(ctx, resume=True)

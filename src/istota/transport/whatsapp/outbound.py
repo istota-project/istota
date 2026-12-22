@@ -1550,15 +1550,8 @@ def _write_billing_alerts(conn, user_id: str, task_id) -> tuple[object, ...]:
     and the id names a private conversation. `istota whatsapp billing-status`
     prints it in full, which is the private operator surface for it.
     """
-    from ...config import load_admin_users  # noqa: PLC0415
     from istota.notifications.resolvers import task_alert  # noqa: PLC0415
 
-    readers = [user_id]
-    try:
-        readers += sorted(load_admin_users() - {user_id})
-    except Exception:
-        # An unreadable admins file must not cost the recipient their alert.
-        logger.warning("whatsapp.billing.admins_unreadable", exc_info=True)
     raised = [
         task_alert.write(
             conn, reader,
@@ -1568,7 +1561,7 @@ def _write_billing_alerts(conn, user_id: str, task_id) -> tuple[object, ...]:
             params={"task_id": task_id if reader == user_id else None,
                     "status": "billing_blocked"},
         )
-        for reader in readers
+        for reader in task_alert.user_and_admins(user_id)
     ]
     return tuple(item for item in raised if item is not None)
 

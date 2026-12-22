@@ -10285,6 +10285,8 @@ def _baileys_bridge_status(name: str) -> CheckResult:
         # error string is one of the places a number turns up.
         from istota.notifications.resolvers.task_alert import _slug
 
+        from .transport.whatsapp.baileys_runtime import RE_PAIR_STEPS
+
         fatal = _slug(status.get("fatal_reason"), fallback="unknown")
         # **The one condition with no other surface** (ISSUE-501). The sidecar
         # spaces out the doomed logins of an unlinked session on a ladder it
@@ -10323,11 +10325,7 @@ def _baileys_bridge_status(name: str) -> CheckResult:
                 # as a registered account, so every start attempts a login and
                 # no code is ever offered. This remedy named the one command
                 # that could not work.
-                "Stop the istota scheduler and any sidecar running as a unit "
-                "of its own, run `istota whatsapp pair --reset` — which keeps "
-                "the old session as a timestamped sibling rather than deleting "
-                "it — scan the code from WhatsApp's Linked Devices screen, "
-                "then start them again."
+                RE_PAIR_STEPS
                 + (
                     " Check why first: the session directory is full or "
                     "read-only, or `logout-backoff.json` itself is a "
@@ -10436,7 +10434,7 @@ def _baileys_bridge_status(name: str) -> CheckResult:
             ),
             remedy=(
                 "Pair from the admin Connections pane, or run `istota "
-                "whatsapp pair`. Sends are recorded as failed until a code "
+                "whatsapp pair --reset`. Sends are recorded as failed until a code "
                 "is scanned; they are not queued."
                 if unpaired else
                 "The session is reconnecting; check `sidecar.log` in the "
@@ -11022,7 +11020,7 @@ def _baileys_live_session(name: str, path: Path) -> CheckResult:
             "WhatsApp session",
             remedy=(
                 "Pair the number from Admin, Connections, or with `istota "
-                "whatsapp pair` on the host."
+                "whatsapp pair --reset`."
             ),
             scope=DEPLOYMENT,
         )

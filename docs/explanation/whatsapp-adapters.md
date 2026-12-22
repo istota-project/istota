@@ -54,7 +54,7 @@ Istota knows a person by the account that WhatsApp names, and that differs betwe
 
 Through Meta, the id is WhatsApp's own, and the phone number only serves to recognise a person the first time. If the number is given up and somebody else gets it, their id is a different one, and the message is refused.
 
-With pairing, the id contains the phone number. **Whoever gets the number later is that user for Istota**, with access to all they have, and nothing raises an alarm. So a user who gives up a number should have an admin remove it from their account first.
+With pairing, the id contains the phone number. **Whoever gets the number later is that user for Istota**, with access to all they have. Istota remembers which WhatsApp account the number belonged to, and alerts the user and the admins when a message comes from a different one. The message is still accepted, because WhatsApp does not say whether a person who only sets up their own number again keeps the same account id. The alert is also no guarantee: WhatsApp does not always send that id. So a user who gives up a number should have an admin remove it from their account first.
 
 Neither way helps when the person's phone or account is in other hands. Whoever has it writes as that user.
 
