@@ -15,7 +15,7 @@ import csv
 import io
 import json
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from . import fx
@@ -112,7 +112,7 @@ def register_for(conn, config, entity: str, year: int, *, fetch: bool = True) ->
     Rows come from the entity's invoices that are not voided and carry a
     ``PL`` snapshot; a row's year is its revenue date's. ``conn`` is the
     store's connection. ``fetch`` lets ``fx.rate_before`` fetch a rate the
-    store lacks, and commits after each, so the store is not locked across the
+    store lacks (the CLI passes False when ``fx_sources`` leaves NBP out), and commits after each, so the store is not locked across the
     next request; a row whose rate cannot be had carries no PLN amount and
     says so in its note. ``config`` names a client the snapshot does not.
     """
@@ -146,6 +146,8 @@ def register_for(conn, config, entity: str, year: int, *, fetch: bool = True) ->
                 rate = fx.rate_before(conn, "NBP", currency, "PLN", when, fetch=fetch)
             except fx.FxRateUnavailable:
                 rate = None
+            if rate is not None and rate.rate_date < when - timedelta(days=fx.BACKFILL_DAYS):
+                rate = None  # unfetched, the store may answer any older table
             if fetch:
                 conn.commit()
             if rate is None:

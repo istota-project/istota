@@ -744,6 +744,8 @@ export interface GeneratedInvoice {
   currency: string;
   terms: string;
   entity?: string;
+  /** On a preview: its NBP rate is not stored yet, and issuing fetches it. */
+  rate_pending?: boolean;
   entry_uids: string[];
   entry_descriptions: string[];
   /** An exempt PL entity's VAT exemption limit after this invoice; a preview's is a running total. */

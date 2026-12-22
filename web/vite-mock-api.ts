@@ -14544,6 +14544,9 @@ const handlers: MockHandler[] = [
             terms: '30',
             entry_uids: entries.map((w) => w.uid),
             entry_descriptions: entries.map((w) => w.description),
+            ...(body.dry_run && entity?.jurisdiction === 'PL' && billingCurrency(client) !== 'PLN'
+              ? { rate_pending: true }
+              : {}),
             ...(entity?.jurisdiction === 'PL' &&
             entity.vat_status === 'exempt_subjective' &&
             client?.country === 'PL' &&

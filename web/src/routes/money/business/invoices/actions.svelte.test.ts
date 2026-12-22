@@ -583,6 +583,33 @@ describe('the generate dialog', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('leaves Issue on for an invoice whose rate issuing fetches, and reports a failed fetch', async () => {
+    const refusal = {
+      ...REFUSAL,
+      error: 'fx_rate_unavailable',
+      detail: 'The NBP rate for USD could not be fetched: HTTP 503. Try again in a moment',
+    };
+    handlers['/invoices/generate'] = (body) =>
+      body.dry_run
+        ? generated(true, [preview({ rate_pending: true })], [])
+        : Response.json(
+            { status: 'error', error: refusal.error, refused: [refusal], invoices: [] },
+            { status: 422 },
+          );
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Generate invoices' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }));
+
+    expect(await within(dialog).findByText(/One invoice needs an NBP exchange rate/)).toBeTruthy();
+    const issue = within(dialog).getByRole('button', { name: 'Issue 1 invoice' });
+    expect(issue).toBeEnabled();
+    await fireEvent.click(issue);
+
+    expect(await within(dialog).findByText(/could not be fetched: HTTP 503/)).toBeTruthy();
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('No invoice was issued');
+  });
+
   it('offers no issue when every client is refused, and says why', async () => {
     handlers['/invoices/generate'] = (body) => generated(body.dry_run, [], [REFUSAL]);
     render(Page);

@@ -170,9 +170,11 @@
         issued = result;
         step = 'issued';
         error =
-          `The issued invoices differ from the preview: ${result.invoice_count} issued ` +
-          `for ${summed(result)}, against ${previewed.invoice_count} previewed ` +
-          `for ${summed(previewed)}.`;
+          result.invoice_count === 0
+            ? 'No invoice was issued. The table says why.'
+            : `The issued invoices differ from the preview: ${result.invoice_count} issued ` +
+              `for ${summed(result)}, against ${previewed.invoice_count} previewed ` +
+              `for ${summed(previewed)}.`;
       }
       onIssued(result, matched);
     } catch (e) {
@@ -194,6 +196,7 @@
   const refused: InvoiceRefusal[] = $derived((issued ?? previewed)?.refused ?? []);
   const count = $derived(previewed?.invoice_count ?? 0);
   const issueLabel = $derived(`Issue ${count} invoice${count === 1 ? '' : 's'}`);
+  const ratesPending = $derived(shown.filter((inv) => inv.rate_pending).length);
   const limitWarnings = $derived(exemptLimitWarnings(shown, entities));
 </script>
 
@@ -278,6 +281,12 @@
     </table>
   {/if}
 
+  {#if ratesPending > 0}
+    <p class="caption notice">
+      {ratesPending === 1 ? 'One invoice needs' : `${ratesPending} invoices need`} an NBP exchange rate
+      that is not stored yet. Issuing fetches it, and issues nothing that needs it if that fails.
+    </p>
+  {/if}
   {#if step !== 'filters'}
     <p class="caption notice">No email is sent to clients.</p>
   {/if}

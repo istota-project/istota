@@ -1553,3 +1553,50 @@ class TestInvoiceCurrency:
 
         assert resp.status_code == 200, resp.text
         assert resp.json()["invoice"]["currency"] == "CHF"
+
+
+class TestPolishRateSources:
+    """ISSUE-1397: the page's preview and `[money] fx_sources`."""
+
+    def _client(self, tmp_path, monkeypatch, sources):
+        from istota.money.core import fx
+
+        fetched: list = []
+        monkeypatch.setattr(fx, "fetch_rates", lambda *a, **k: fetched.append(a) or [])
+        cfg = tmp_path / "invoicing.toml"
+        cfg.write_text(
+            'accounting_path = "."\nnext_invoice_number = 1\ninvoice_output = "invoices"\n\n'
+            '[company]\nname = "My Co"\ncurrency = "PLN"\njurisdiction = "PL"\n'
+            'tax_id = "1234563218"\nvat_status = "exempt_subjective"\n\n'
+            '[clients.alpine]\nname = "Alpine"\nterms = 30\ncountry = "CH"\ncurrency = "USD"\n\n'
+            '[services.dev]\ndisplay_name = "Dev"\nrate = 100\n'
+        )
+        add_work_entry(tmp_path, date.today().isoformat(), "alpine", "dev", qty=3)
+        client = _app_client(UserContext(
+            data_dir=tmp_path, ledgers=[], db_path=tmp_path / "data" / "money.db",
+            invoicing_config_path=cfg, user_root=tmp_path, fx_sources=sources,
+        ))
+        return client, fetched
+
+    def test_the_preview_counts_an_invoice_whose_rate_issuing_fetches(self, tmp_path, monkeypatch):
+        client, fetched = self._client(tmp_path, monkeypatch, ("ECB", "NBP"))
+        body = client.post("/api/money/invoices/generate", json={"dry_run": True}).json()
+        assert (body["invoice_count"], body["refused"]) == (1, [])
+        assert body["invoices"][0]["rate_pending"] is True
+        assert fetched == []
+
+    @pytest.mark.parametrize("sources", [(), ("ECB",)])
+    def test_without_nbp_neither_the_preview_nor_issuing_asks_for_it(
+        self, tmp_path, monkeypatch, sources,
+    ):
+        client, fetched = self._client(tmp_path, monkeypatch, sources)
+        preview = client.post("/api/money/invoices/generate", json={"dry_run": True}).json()
+        assert preview["invoice_count"] == 0
+        assert "fx_sources" in preview["refused"][0]["detail"]
+        issued = client.post("/api/money/invoices/generate", json={"dry_run": False})
+        assert (issued.status_code, issued.json()["error"]) == (422, "fx_rate_unavailable")
+        manual = client.post("/api/money/invoices", json={
+            "client": "alpine", "items": [{"description": "Licence", "amount": 300}],
+        })
+        assert manual.status_code == 422, manual.text
+        assert fetched == []

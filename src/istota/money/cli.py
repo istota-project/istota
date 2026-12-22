@@ -1259,6 +1259,7 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
             invoice_output_dir=invoice_output_dir,
             db_path=ctx.db_path, record_schedule=True,
             entry_uids=list(entry_uids) or None, user_root=ctx.user_root,
+            nbp="NBP" in ctx.fx_sources,
         )
     except InvoicesRefused as e:
         if not dry_run:
@@ -1514,7 +1515,7 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
             accounting_path=accounting_path, invoice_output_dir=invoice_output_dir,
             client_key=client_key, lines=lines, entity=entity,
             db_path=ctx.db_path, config_path=ctx.invoicing_config_path,
-            user_root=ctx.user_root,
+            user_root=ctx.user_root, nbp="NBP" in ctx.fx_sources,
         )
     except InvoiceTaxError as e:
         _output({"status": "error", "error": e.message, "code": e.code})
@@ -2029,12 +2030,13 @@ def revenue_register(ctx, entity, year, fmt):
     except ValueError as e:
         _output({"status": "error", "error": str(e)})
         return
+    fetch = "NBP" in ctx.fx_sources
     with db.get_db(ensure_store(data_dir)) as conn:
         if fmt == "csv":
-            click.echo(register.register_csv(register.register_for(conn, config, entity, year)),
-                       nl=False)
+            rows = register.register_for(conn, config, entity, year, fetch=fetch)
+            click.echo(register.register_csv(rows), nl=False)
             return
-        view = register.register_view(conn, config, entity, year)
+        view = register.register_view(conn, config, entity, year, fetch=fetch)
     if fmt == "table":
         click.echo(_register_table(view))
         return
@@ -2232,6 +2234,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance
                     client_filter=client_key, dry_run=dry_run,
                     invoice_output_dir=invoice_output_dir,
                     db_path=ctx.db_path, record_schedule=True, user_root=ctx.user_root,
+                    nbp="NBP" in ctx.fx_sources,
                 )
             except Exception as exc:
                 logging.getLogger("istota.money.cli").warning(

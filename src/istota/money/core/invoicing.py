@@ -685,6 +685,7 @@ def generate_invoices_for_period(
     record_schedule: bool = False,
     entry_uids: list[str] | None = None,
     user_root: Path | None = None,
+    nbp: bool = True,
 ) -> list[dict]:
     """Generate invoices for uninvoiced work entries.
 
@@ -713,6 +714,11 @@ def generate_invoices_for_period(
     ``accounting_path / config.invoice_output`` for backward compatibility.
     With ``user_root`` every PDF is written, checked and removed through a
     no-follow walk from it (ISSUE-775).
+
+    ``nbp`` is whether ``[money] fx_sources`` names NBP, the one source of a
+    Polish invoice's rate; without it no rate is requested. A preview never
+    requests one: an invoice whose rate issuing will fetch carries
+    ``rate_pending``.
     """
     kwargs = dict(
         config=config,
@@ -728,6 +734,7 @@ def generate_invoices_for_period(
         record_schedule=record_schedule,
         entry_uids=entry_uids,
         user_root=user_root,
+        nbp=nbp,
     )
     if dry_run:
         return _generate_invoices(**kwargs)
@@ -749,6 +756,7 @@ def _generate_invoices(
     record_schedule: bool = False,
     entry_uids: list[str] | None = None,
     user_root: Path | None = None,
+    nbp: bool = True,
 ) -> list[dict]:
     from istota.money.db import set_invoice_schedule_generation
     from istota.money.work import (
@@ -833,7 +841,7 @@ def _generate_invoices(
                     config, entity, client_config, billable_entries, invoice_date,
                     currency=currency, data_dir=data_dir,
                     period=None if entry_uids else period, exempt_pending=pending,
-                    fetch=not dry_run,
+                    fetch=not dry_run, nbp=nbp,
                 )
                 snapshots.append(snapshot)
                 tax_year = vat.snapshot_tax_year(snapshot) if snapshot else 0
@@ -895,6 +903,8 @@ def _generate_invoices(
             }
             if entity_key != config.default_entity or len(config.companies) > 1:
                 summary["entity"] = entity_key
+            if snapshot.get("rate_pending"):
+                summary["rate_pending"] = True
 
             if not dry_run:
                 html = generate_invoice_html(invoice, logo_path=logo_path)
@@ -1015,6 +1025,7 @@ def tax_snapshot_for(
     period: str | None = None,
     exempt_pending: dict[int, Decimal] | None = None,
     fetch: bool = True,
+    nbp: bool = True,
 ) -> dict:
     """The tax snapshot for an invoice about to be issued, ``{}`` for a non-``PL`` entity.
 
@@ -1024,7 +1035,8 @@ def tax_snapshot_for(
 
     Opens the store only for a ``PL`` entity, for the NBP rate, which
     :func:`istota.money.core.fx.rate_before` fetches and stores when the store
-    has none recent enough, unless ``fetch`` is False (the preview). Raises
+    has none recent enough, unless ``fetch`` is False (the preview) or ``nbp``
+    is (``[money] fx_sources`` leaves NBP out). Raises
     :class:`istota.money.core.vat.InvoiceTaxError`.
     """
     if entity.jurisdiction != "PL":
@@ -1037,7 +1049,7 @@ def tax_snapshot_for(
             config, entity, client, entries, issue_date,
             sale_for_entries(entries, issue_date, period=period),
             currency=currency, conn=conn, line_overrides=line_overrides,
-            exempt_pending=exempt_pending, fetch=fetch,
+            exempt_pending=exempt_pending, fetch=fetch, nbp=nbp,
         )
 
 
@@ -2251,6 +2263,7 @@ def create_manual_invoice(
     db_path: Path | None = None,
     config_path: Path | None = None,
     user_root: Path | None = None,
+    nbp: bool = True,
 ) -> dict:
     """Create a one-off invoice from line items, render its PDF and record it.
 
@@ -2284,7 +2297,7 @@ def create_manual_invoice(
             invoice_output_dir=invoice_output_dir, client_key=client_key,
             client_config=client_config, resolved_entity=resolved_entity,
             entity=entity, parsed=parsed, db_path=db_path, config_path=config_path,
-            user_root=user_root,
+            user_root=user_root, nbp=nbp,
         )
 
 
@@ -2302,6 +2315,7 @@ def _issue_manual_invoice(
     db_path: Path | None,
     config_path: Path | None,
     user_root: Path | None = None,
+    nbp: bool = True,
 ) -> dict:
     from istota.money.work import _reading, create_invoice, insert_entry, write_transaction
 
@@ -2338,7 +2352,7 @@ def _issue_manual_invoice(
     )
     tax = tax_snapshot_for(
         config, resolved_entity, client_config, printed_order, invoice_date,
-        currency=currency, data_dir=data_dir, line_overrides=line_tax_fields,
+        currency=currency, data_dir=data_dir, line_overrides=line_tax_fields, nbp=nbp,
     )
     inv = Invoice(
         number=number_str, date=invoice_date, due_date=due_date,

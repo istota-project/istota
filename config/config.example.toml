@@ -744,7 +744,8 @@ celebration = ["🎉"]
 # With both, ledgers holding a currency other than their own take the ECB's
 # rates, or NBP's where one converts into zloty or holds a currency only NBP
 # publishes, written to fx-prices.beancount beside them. Polish entities'
-# invoices need NBP. Empty turns it off.
+# invoices need NBP: without it, one in another currency than PLN is refused
+# unless its rate is stored already. Empty turns every request off.
 # fx_sources = ["ECB", "NBP"]
 
 [logging]
