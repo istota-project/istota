@@ -128,19 +128,19 @@ Runs one message on another model, on Talk and web chat. `ALIAS` is a name that 
 
 ## Trust
 
-`!trust` adds an address to one list with two effects: mail **from** it is answered without asking you, and mail **to** it is sent without your approval under the policy `untrusted`. `!untrust` takes both back. See [what trusting a sender means](../features/email.md#what-trusting-a-sender-means).
+`!trust` adds an address to one list with two effects: mail **from** it is answered without asking you, and mail **to** it is sent without your approval under the policy `untrusted`. `!untrust` takes both back. See [what trusting a sender means](messaging/email.md#the-trusted-list).
 
 ## Flagged senders
 
-Istota notes the sender of mail that looks like an attempt to give it orders. After enough of those, mail from that address waits for you, even when a pattern in your trust list matches it. An address that you trusted by name does not wait. See [flagged senders](../features/email.md#flagged-senders).
+Istota notes the sender of mail that looks like an attempt to give it orders. After enough of those, mail from that address waits for you, even when a pattern in your trust list matches it. An address that you trusted by name does not wait. See [flagged senders](messaging/email.md#flagged-senders).
 
 `!flagged` shows how often, when last, why, and whether mail from the address waits now. `!unflag` clears the address. Mail that already waits still needs an answer, and an answer with `!confirm` clears nothing.
 
 ## Drafts
 
-Mail to somebody you did not approve [waits as a draft](../features/email.md#the-outbound-approval-gate). `!drafts` lists the drafts with their ids and recipients, and hidden recipients (Bcc) as a number. Without an id, `send` and `discard` work when exactly one draft waits.
+Mail to somebody you did not approve [waits as a draft](messaging/email.md#which-outgoing-mail-waits). `!drafts` lists the drafts with their ids and recipients, and hidden recipients (Bcc) as a number. Without an id, `send` and `discard` work when exactly one draft waits.
 
-A draft whose sending was interrupted is not listed, because nobody can tell whether it went out. The web UI shows it. Web chat also shows drafts as cards: see [answering a held draft](../features/email.md#answering-a-held-draft).
+A draft whose sending was interrupted is not listed, because nobody can tell whether it went out. The web UI shows it. Web chat also shows drafts as cards: see [answering a held draft](messaging/email.md#held-drafts).
 
 ## Search
 

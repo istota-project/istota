@@ -85,6 +85,8 @@ const sidebars: SidebarsConfig = {
           },
           items: [
             'how-to/connect/choose-a-model-provider',
+            'how-to/connect/set-up-the-bot-mailbox',
+            'how-to/connect/connect-your-own-mail-account',
             'how-to/connect/add-a-credential',
             'how-to/connect/enter-a-secret-from-a-link',
             'how-to/connect/import-and-export-credentials',
@@ -114,9 +116,22 @@ const sidebars: SidebarsConfig = {
             'how-to/chat/switch-istota-off-in-a-room',
             'how-to/chat/set-up-a-group',
             'how-to/chat/ask-someone-a-question',
+            'how-to/chat/approve-or-discard-held-mail',
+            'how-to/chat/let-istota-answer-people-you-dont-know',
             'how-to/chat/start-an-incognito-room',
             'how-to/chat/change-your-language',
           ],
+        },
+        {
+          type: 'category',
+          label: 'Automate',
+          link: {
+            type: 'generated-index',
+            title: 'Automate work',
+            description: 'Let the bot work on a schedule, or when something happens.',
+            slug: '/how-to/automate',
+          },
+          items: ['how-to/automate/watch-a-mailbox'],
         },
         {
           type: 'category',
@@ -206,7 +221,6 @@ const sidebars: SidebarsConfig = {
       },
       items: [
         'features/talk',
-        'features/email',
         'features/whatsapp',
         'features/sms',
       ],
@@ -226,6 +240,7 @@ const sidebars: SidebarsConfig = {
         'development/internals/security',
         'development/internals/rooms',
         'development/internals/web',
+        'development/internals/email',
       ],
     },
     {
@@ -263,6 +278,17 @@ const sidebars: SidebarsConfig = {
             'reference/cli/istota-skill',
             'reference/cli/istota-scheduler',
           ],
+        },
+        {
+          type: 'category',
+          label: 'Messaging',
+          link: {
+            type: 'generated-index',
+            title: 'Messaging reference',
+            description: 'How the bot behaves on each channel it is written to on.',
+            slug: '/reference/messaging',
+          },
+          items: ['reference/messaging/email'],
         },
         'reference/commands',
         'reference/config-editor',
@@ -320,6 +346,7 @@ const sidebars: SidebarsConfig = {
         'explanation/security',
         'explanation/credentials',
         'explanation/shared-rooms',
+        'explanation/email-trust',
         'explanation/models-and-brains',
         'explanation/configuration',
         'explanation/persona-and-emissaries',

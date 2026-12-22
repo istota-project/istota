@@ -636,5 +636,45 @@
       "api-routes": "/development/internals/web#api-routes",
       "deployment": "/reference/stack#services"
     }
+  },
+  {
+    "from": "/features/email",
+    "to": "/how-to/connect/set-up-the-bot-mailbox",
+    "anchors": {
+      "receiving-email": "/reference/messaging/email#which-user-a-mail-belongs-to",
+      "email-confirmation-gate": "/reference/messaging/email#which-incoming-mail-waits",
+      "confirm_sender_match": "/how-to/connect/set-up-the-bot-mailbox#check-whose-mail-counts-as-yours",
+      "what-the-default-assumes": "/how-to/connect/set-up-the-bot-mailbox#check-whose-mail-counts-as-yours",
+      "the-dmarc-canary": "/development/internals/email#judging-the-sender",
+      "authserv_id-and-why-the-default-has-a-blind-spot": "/how-to/connect/set-up-the-bot-mailbox#check-whose-mail-counts-as-yours",
+      "two-checks-that-run-either-way": "/development/internals/email#judging-the-sender",
+      "with-confirm_sender_match-set-to-verify-or-gate": "/development/internals/email#judging-the-sender",
+      "answering-a-held-mail-by-email": "/reference/messaging/email#answers-by-mail",
+      "what-trusting-a-sender-means": "/reference/messaging/email#the-trusted-list",
+      "what-someone-elses-mail-can-reach": "/reference/messaging/email#what-somebody-elses-mail-can-reach",
+      "answering-people-you-dont-know": "/how-to/chat/let-istota-answer-people-you-dont-know",
+      "your-profile-on-correspondents-turns": "/how-to/chat/let-istota-answer-people-you-dont-know#turn-it-on",
+      "suspicious-email-alerts": "/reference/messaging/email#flagged-senders",
+      "flagged-senders": "/reference/messaging/email#flagged-senders",
+      "sending-email": "/reference/messaging/email#which-outgoing-mail-waits",
+      "the-outbound-approval-gate": "/reference/messaging/email#which-outgoing-mail-waits",
+      "choosing-your-own-policy": "/how-to/chat/approve-or-discard-held-mail#have-less-mail-held",
+      "answering-a-held-draft": "/how-to/chat/approve-or-discard-held-mail#a-mail-that-wants-to-go-out",
+      "threads-you-are-part-of": "/reference/messaging/email#people-cleared-for-a-thread",
+      "forwarding-a-message": "/development/internals/email#sending",
+      "mail-the-bot-sends": "/reference/messaging/email#email-threads",
+      "finding-a-reply-to-something-the-bot-sent": "/development/internals/email#threads-and-notes",
+      "email-thread-rooms": "/reference/messaging/email#email-threads",
+      "what-the-thread-room-shows": "/reference/messaging/email#the-thread-in-web-chat",
+      "the-note-in-your-private-chat": "/reference/messaging/email#the-note-in-the-private-chat",
+      "your-private-email-room": "/reference/messaging/email#the-private-email-room",
+      "your-own-mail-accounts": "/how-to/connect/connect-your-own-mail-account",
+      "gmail": "/how-to/connect/connect-your-own-mail-account#connect-gmail",
+      "watching-a-connected-account": "/how-to/automate/watch-a-mailbox",
+      "what-a-job-answering-the-mail-can-reach": "/reference/messaging/email#watching-an-account",
+      "configuration": "/reference/configuration/messaging#email",
+      "volume-limits": "/reference/messaging/email#limits",
+      "per-user-email-settings": "/reference/configuration/modules-and-users"
+    }
   }
 ]

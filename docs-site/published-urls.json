@@ -338,6 +338,15 @@
     "graduation",
     "removal"
   ],
+  "/development/internals/email/": [
+    "the-poll",
+    "judging-the-sender",
+    "holding-incoming-mail",
+    "what-a-correspondents-turn-reaches",
+    "sending",
+    "threads-and-notes",
+    "connected-accounts-and-watching"
+  ],
   "/development/internals/rooms/": [
     "the-room-model",
     "members-and-participants",
@@ -455,6 +464,16 @@
     "what-the-vm-takes-from-the-mac",
     "the-mac-app-or-the-command-line",
     "with-or-without-nextcloud",
+    "read-next"
+  ],
+  "/explanation/email-trust/": [
+    "who-wrote-this",
+    "what-somebody-elses-mail-may-do",
+    "trust-goes-both-ways",
+    "who-may-the-bot-write-to",
+    "answering-strangers",
+    "your-own-mailbox",
+    "what-this-does-not-protect-against",
     "read-next"
   ],
   "/explanation/models-and-brains/": [
@@ -917,7 +936,25 @@
     "next-steps"
   ],
   "/how-to/": [],
+  "/how-to/automate/": [],
+  "/how-to/automate/watch-a-mailbox/": [
+    "make-the-job",
+    "approve-what-it-needs",
+    "decide-which-answers-wait",
+    "check-that-it-works",
+    "what-the-bot-has-when-it-answers",
+    "stop-it",
+    "related"
+  ],
   "/how-to/chat/": [],
+  "/how-to/chat/approve-or-discard-held-mail/": [
+    "a-mail-that-came-in",
+    "a-mail-that-wants-to-go-out",
+    "have-less-mail-held",
+    "if-something-looks-wrong",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/chat/ask-someone-a-question/": [
     "ask",
     "check-the-question-before-it-goes-out",
@@ -944,6 +981,14 @@
     "related"
   ],
   "/how-to/chat/export-a-conversation/": [
+    "related"
+  ],
+  "/how-to/chat/let-istota-answer-people-you-dont-know/": [
+    "know-what-a-stranger-can-do",
+    "turn-it-on",
+    "decide-whether-answers-go-out-by-themselves",
+    "check-that-it-works",
+    "turn-it-off",
     "related"
   ],
   "/how-to/chat/reply-privately-from-a-shared-room/": [
@@ -1056,6 +1101,14 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/connect/connect-your-own-mail-account/": [
+    "decide-what-the-bot-may-do",
+    "connect-gmail",
+    "connect-another-mailbox",
+    "check-that-it-works",
+    "change-or-remove-an-account",
+    "related"
+  ],
   "/how-to/connect/enter-a-secret-from-a-link/": [
     "ask-for-the-link",
     "check-the-link-before-you-type",
@@ -1082,6 +1135,16 @@
     "set-it-up",
     "if-the-daemon-does-not-start",
     "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/set-up-the-bot-mailbox/": [
+    "before-you-start",
+    "enter-the-mailbox",
+    "check-that-it-signs-in",
+    "check-whose-mail-counts-as-yours",
+    "give-each-user-their-addresses",
+    "check-that-it-works",
+    "decide-what-goes-out-without-approval",
     "related"
   ],
   "/how-to/extend/": [],
@@ -1744,6 +1807,24 @@
     "what-stays-english",
     "how-a-translation-is-made",
     "the-language-in-a-link",
+    "used-by"
+  ],
+  "/reference/messaging/": [],
+  "/reference/messaging/email/": [
+    "addresses",
+    "which-user-a-mail-belongs-to",
+    "which-incoming-mail-waits",
+    "what-somebody-elses-mail-can-reach",
+    "flagged-senders",
+    "which-outgoing-mail-waits",
+    "held-drafts",
+    "answers-by-mail",
+    "email-threads",
+    "the-private-email-room",
+    "connected-accounts",
+    "watching-an-account",
+    "limits",
+    "what-doctor-checks",
     "used-by"
   ],
   "/reference/mobile-pairing-v1/": [

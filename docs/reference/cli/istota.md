@@ -228,10 +228,10 @@ Only the options you give are written. A repeatable option replaces the stored l
 | `--log-channel TOKEN`, `--alerts-channel TOKEN` | The Talk rooms for logs, and for alerts and questions |
 | `--trusted-sender PATTERN` | Repeatable. Mail from these addresses is answered without asking, and **mail to them is sent without approval** under the policy `untrusted`. `*` matches any text |
 | `--quiet-sender PATTERN` | Repeatable. Mail from these is filed and starts no task |
-| `--outbound-approval POLICY` | Which mail waits for approval: `off`, `outside_threads`, `untrusted`, `all`. `""` follows `[email] outbound_approval_default`. A value weaker than `outbound_approval_floor` has no effect. See [the approval gate](../../features/email.md#the-outbound-approval-gate) |
-| `--answer-unknown-senders on\|off` | Whether a stranger's first mail is answered without asking the user. `""` follows the install. See [answering people you don't know](../../features/email.md#answering-people-you-dont-know) |
+| `--outbound-approval POLICY` | Which mail waits for approval: `off`, `outside_threads`, `untrusted`, `all`. `""` follows `[email] outbound_approval_default`. A value weaker than `outbound_approval_floor` has no effect. See [the approval gate](../messaging/email.md#which-outgoing-mail-waits) |
+| `--answer-unknown-senders on\|off` | Whether a stranger's first mail is answered without asking the user. `""` follows the install. See [answering people you don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md) |
 | `--correspondent-user-md on\|off` | Whether `USER.md` is read when the bot answers someone else's mail. `""` is the default: on, unless strangers are answered |
-| `--correspondent-scope NAME`, `--clear-correspondent-scopes` | Repeatable. A skill, or `web`, that someone else's mail may reach beyond the default. `files`, `memory`, `recall`, `memory_search` and `developer` are refused. See [what it can reach](../../features/email.md#what-someone-elses-mail-can-reach) |
+| `--correspondent-scope NAME`, `--clear-correspondent-scopes` | Repeatable. A skill, or `web`, that someone else's mail may reach beyond the default. `files`, `memory`, `recall`, `memory_search` and `developer` are refused. See [what it can reach](../messaging/email.md#what-somebody-elses-mail-can-reach) |
 | `--external-turn-display full\|collapsed\|hidden` | How much of a mail from outside is shown in web chat. `collapsed` is the default |
 | `--briefing-email-html`, `--no-briefing-email-html` | Whether briefings by mail are HTML. On by default |
 | `--disabled-module NAME` | Repeatable: `feeds`, `money`, `location`, `health`, `briefings`. `''` turns all on |

@@ -85,12 +85,12 @@ A user, by id. `istota setup` writes one for the first admin. The table seeds a 
 | `max_background_workers` | `0` | Background tasks at once. `0` follows `[scheduler]` |
 | `disabled_skills` | `[]` | Skills switched off for this user |
 | `disabled_modules` | `[]` | Modules switched off for this user |
-| `trusted_email_senders` | `[]` | Address patterns. Their mail runs without asking, and mail to them is sent without approval unless the approval policy is `all` ([what trusting a sender means](../../features/email.md#what-trusting-a-sender-means)) |
+| `trusted_email_senders` | `[]` | Address patterns. Their mail runs without asking, and mail to them is sent without approval unless the approval policy is `all` ([what trusting a sender means](../messaging/email.md#the-trusted-list)) |
 | `quiet_email_senders` | `[]` | Address patterns. Their mail is filed and starts no task |
 | `outbound_approval` | `""` | The user's [approval policy](messaging.md#approval-policies). Empty follows `[email] outbound_approval_default` |
 | `answer_unknown_senders` | `""` | `on` or `off`. Empty follows `[email] answer_unknown_senders_default` |
 | `correspondent_user_md` | `""` | `on` or `off`: whether `USER.md` is loaded when Istota answers somebody else's mail. Empty is on, unless the user answers unknown senders |
-| `correspondent_scopes` | `[]` | More skills that such a mail may reach, or `web` for the web tools. An invalid entry fails the load ([what someone else's mail can reach](../../features/email.md#what-someone-elses-mail-can-reach)) |
+| `correspondent_scopes` | `[]` | More skills that such a mail may reach, or `web` for the web tools. An invalid entry fails the load ([what someone else's mail can reach](../messaging/email.md#what-somebody-elses-mail-can-reach)) |
 | `external_turn_display` | `"collapsed"` | How a mail from outside shows in web chat: `full`, `collapsed` or `hidden` |
 | `briefing_email_html` | `true` | Send briefings by mail as HTML as well as text |
 | `show_nav_unread_badges` | `false` | Mark sections with unread items in the web app's navigation |

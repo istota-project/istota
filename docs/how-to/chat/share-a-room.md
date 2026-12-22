@@ -48,7 +48,7 @@ The host can also add people with an account to the room in web chat, under Memb
 
 ## Use it on an email thread
 
-Put the bot's address in To. The thread becomes a room for you alone, and everybody else on it is a correspondent. **The bot's answer goes to everyone on the message, and a question of yours is answered with your own data.** Some replies wait for your approval first, and some do not. See [Email thread rooms](../../features/email.md#email-thread-rooms).
+Put the bot's address in To. The thread becomes a room for you alone, and everybody else on it is a correspondent. **The bot's answer goes to everyone on the message, and a question of yours is answered with your own data.** Some replies wait for your approval first, and some do not. See [Email thread rooms](../../reference/messaging/email.md#email-threads).
 
 ## Leave a room, or remove somebody
 

@@ -16,7 +16,7 @@ Chat in the web app: its rooms, what each state of a message means, how a messag
 | Crossed-out eye | [Incognito](#incognito-rooms) | Yes |
 | Phone | Your [SMS](../features/sms.md) chat | No. You answer by text. Your own texts are marked "Sent by SMS" |
 | WhatsApp bubble, filled for your own chat and an outline for a group | [WhatsApp](../features/whatsapp.md) | No. You write on WhatsApp. Your own texts are marked "Sent on WhatsApp" |
-| No mark of its own | Your [private email room](../features/email.md#your-private-email-room), or an [email thread](../features/email.md#what-the-thread-room-shows) | No. Ask about it in your private chat |
+| No mark of its own | Your [private email room](messaging/email.md#the-private-email-room), or an [email thread](messaging/email.md#the-thread-in-web-chat) | No. Ask about it in your private chat |
 
 Email threads are in the collapsed group "Email threads" below the other rooms. They are not in All, Unread and Starred, and not in the unread total. "Show in room list" in a thread's menu puts it with the other rooms, for you only.
 
@@ -39,7 +39,7 @@ In the room's three-dot menu, under Settings. Hosts and guests are explained in 
 | Room token | Everyone in it | The room's address, to use as `web:<token>` in [routing](delivery-routing.md) |
 | Nextcloud Talk | The host, in a room made here | "Also open in Talk" makes a Talk conversation for the room. "Reconnect to Talk" makes a new one when the old one was deleted |
 | Show in room list | You, for an email thread | Lists it with your other rooms. Only you see the change |
-| Mail without approval | The host of an email thread | Shows and takes back the [addresses the bot may answer without asking](../features/email.md#threads-you-are-part-of) |
+| Mail without approval | The host of an email thread | Shows and takes back the [addresses the bot may answer without asking](messaging/email.md#people-cleared-for-a-thread) |
 | Hide | You | Takes a room that is open in Talk off your list, until you write in it again |
 | Delete | The creator | Deletes the room for everyone |
 

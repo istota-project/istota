@@ -149,6 +149,7 @@ SORTED = frozenset({
     "deployment/moving-to-a-local-workspace",
     "deployment/running-the-stack",
     "deployment/security",
+    "features/email",
     "features/usage",
     "getting-started/local-install",
     "getting-started/mac-app",
