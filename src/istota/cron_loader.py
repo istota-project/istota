@@ -785,7 +785,7 @@ def _validate_mail_posture(
 
 def _validate_egress(
     name: str, config, user_id: str, value, errors: list[str] | None = None,
-    unread: list[str] | None = None,
+    unread: list[str] | None = None, *, room: object = "",
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The requests a job's `egress` may hold, normal form, duplicates gone, and the
     skills refused for now, which the file keeps.
@@ -794,7 +794,9 @@ def _validate_egress(
     model-writable. `open:` and `public:` are refused because they name a job's
     text, which has its own request. A skill its owner could not approve, or an
     endpoint the deployment does not allow, is dropped, or a `once` job would wait
-    on a button that refuses. ``unread`` collects a sentence for each entry that could
+    on a button that refuses. So is a credential on a job with a ``room``, which has the
+    credential's own access. One that names no credential the user has is kept as it is:
+    saying so would tell a task what exists (#1391). ``unread`` collects a sentence for each entry that could
     not be read, which is no request and also not an entry the owner took out.
     """
     if errors is None:
@@ -803,7 +805,7 @@ def _validate_egress(
         unread = []
     if not isinstance(value, list):
         logger.warning("Job '%s' (user %s): egress is not a list; ignoring it", name, user_id)
-        errors.append(f"Job '{name}': egress must be a list of hosts and skill:<name> entries")
+        errors.append(f"Job '{name}': egress must be a list of hosts, skill:<name> and credential:<name> entries")
         unread.append(errors[-1])
         return (), ()
     entries: dict[str, None] = {}
@@ -818,10 +820,20 @@ def _validate_egress(
             errors.append(f"Job '{name}': egress entry {position}: {exc}")
             unread.append(errors[-1])
             continue
+        if parsed.kind == egress.CREDENTIAL and egress.requested_credential(parsed.text):
+            if room:
+                errors.append(
+                    f"Job '{name}': egress entry {position}: a job with a room asks for no "
+                    "credential; it uses the credential's own room access"
+                )
+                kept.append(parsed.text)
+                continue
+            entries[parsed.text] = None
+            continue
         if parsed.kind not in (*egress.HOST_KINDS, "skill"):
             logger.warning("Job '%s' (user %s): egress entry %d refused", name, user_id, position)
             errors.append(
-                f"Job '{name}': egress entry {position} must be a host or skill:<name>; "
+                f"Job '{name}': egress entry {position} must be a host, skill:<name> or credential:<name>; "
                 'use reach = "public" to ask for public access'
             )
             unread.append(errors[-1])
@@ -1242,6 +1254,7 @@ def _parse_job(
                 reach = _validate_reach(name, user_id, j.get("reach"), None, problems[0])
                 declared, kept = _validate_egress(
                     name, config, user_id, j.get("egress", []), None, problems[1],
+                    room=j.get("room"),
                 )
                 unread[name] = CronJob(
                     name=name, cron=cron, reach=reach, egress=declared, egress_kept=kept,
@@ -1323,7 +1336,7 @@ def _parse_job(
     reach = _validate_reach(name, user_id, j.get("reach"), errors, reach_unread)
     egress_unread: list[str] = []
     declared, egress_kept = _validate_egress(
-        name, config, user_id, j.get("egress", []), errors, egress_unread,
+        name, config, user_id, j.get("egress", []), errors, egress_unread, room=room,
     )
     job = CronJob(
         name=name,
@@ -2080,6 +2093,7 @@ def sync_cron_jobs_to_db(
             file_values["egress_request"] = _declared_with_unread(conn, user_id, fj, existing)
         if _sync_job_approvals(
             conn, user_id, fj, existing, file_values, ceiling, file_digest=file_digest,
+            broker=config is None or config.security.credential_broker.enabled,
         ):
             refused_subjects.append(egress.cron_subject(fj.name))
         missed = None
@@ -2507,11 +2521,19 @@ def _declared_with_unread(conn, user_id: str, fj: "CronJob", existing) -> str | 
     grants = egress.grants_for(conn, user_id, egress.cron_subject(fj.name))
     held = [
         entry for entry in egress.declared_entries(existing.egress_request)
-        if entry not in fj.egress and entry in grants
+        if entry not in fj.egress and _still_approved(grants, entry)
         and (fj.egress_problem or entry in fj.egress_kept)
     ]
     entries = [*fj.egress, *held]
     return json.dumps(entries) if entries else None
+
+
+def _still_approved(grants: frozenset[str], entry: str) -> bool:
+    """Whether any approval of this entry is held, whatever text a credential's names."""
+    name = egress.requested_credential(entry)
+    if name is None:
+        return entry in grants
+    return any(grant.startswith("credential:") and grant.endswith(f":{name}") for grant in grants)
 
 
 def _narrow_unread_job(conn, user_id: str, fj: "CronJob", existing, ceiling: str) -> None:
@@ -2549,7 +2571,7 @@ def _narrow_unread_job(conn, user_id: str, fj: "CronJob", existing, ceiling: str
 
 def _sync_job_approvals(
     conn, user_id: str, fj: "CronJob", existing, file_values: dict[str, object],
-    ceiling: str = "limited", *, file_digest: str | None = None,
+    ceiling: str = "limited", *, file_digest: str | None = None, broker: bool = True,
 ) -> bool:
     """What this tick's edit does to a job's egress grants. True if it asked the
     owner something new.
@@ -2606,11 +2628,21 @@ def _sync_job_approvals(
     # The deployment covers it: nothing is left to ask, whatever an edit or an earlier
     # tick did.
     covered = egress.REACH_REQUESTS.get(runs_as)
+    barred = egress.credential_bar({**file_values, "name": fj.name}) is not None
+    if barred:
+        egress.end_credentials(conn, user_id, subject)
+    elif not broker:
+        egress.clear_credential_requests(conn, user_id, subject)
+    asks_credentials = broker and not barred
+    taken_out = set(
+        egress.declared_entries(existing.egress_request) if existing is not None else (),
+    ).difference(egress.declared_entries(file_values["egress_request"]))
     grants = egress.grants_for(conn, user_id, subject)
     ask = [
         entry for entry in dropped
         if entry != covered and f"{entry}:{digest}" not in grants
         and entry not in closed and egress.reach_permits(fj.reach, entry)
+        and not (egress.requested_credential(entry) and (not asks_credentials or entry in taken_out))
     ]
     if covered:
         egress.clear_refused(conn, user_id, subject, covered)
@@ -2640,7 +2672,11 @@ def _sync_job_approvals(
             ask.append(mail)
     for entry in ask:
         egress.note_refused(
-            conn, user_id, subject, entry, reopen=True, origin=egress.ORIGIN_DECLARED,
+            conn, user_id, subject, entry, reopen=True,
+            origin=(
+                egress.ORIGIN_DECLARED
+                if entry in egress.JOB_REQUESTS or entry in fj.egress else egress.ORIGIN_RUNTIME
+            ),
             file_digest=file_digest,
         )
         if entry in approved_old_text:
@@ -2651,6 +2687,8 @@ def _sync_job_approvals(
         conn, user_id, subject, file_values["egress_request"],
         existing.egress_request if existing is not None else None,
         ask=runs_as == egress.REACH_LIMITED,
+        ask_credentials=asks_credentials,
+        digest=digest,
         file_digest=file_digest,
     )
     egress_refused.resolve_if_settled(conn, user_id, subject, by="system")
@@ -3160,14 +3198,20 @@ def job_revision(job: CronJob) -> str:
 
 def job_text_digest(job: CronJob, *, is_admin: bool) -> str:
     """The digest the next sync will compute for this job, by the sync's own steps."""
+    return egress.job_digest(_values_the_sync_writes(job, is_admin=is_admin))
+
+
+def _values_the_sync_writes(job: CronJob, *, is_admin: bool) -> dict[str, object]:
     cmd_val, skill_val, skill_args_val = _resolve_job_dispatch(job)
-    return egress.job_digest(_file_owned_values(
+    return _file_owned_values(
         job, cmd_val, skill_val, skill_args_val,
         fj_brain_or_none(job, is_admin), fj_provider_or_none(job, is_admin),
-    ))
+    )
 
 
-def pending_decisions(conn, user_id: str, job: CronJob, *, ceiling: str, is_admin: bool) -> dict:
+def pending_decisions(
+    conn, user_id: str, job: CronJob, *, ceiling: str, is_admin: bool, broker: bool = True,
+) -> dict:
     """What this job, as the file states it now, waits on its owner for (#1336).
 
     Read from the file rather than the row, so the answer holds the moment a task has
@@ -3179,7 +3223,9 @@ def pending_decisions(conn, user_id: str, job: CronJob, *, ceiling: str, is_admi
     """
     subject = egress.cron_subject(job.name)
     grants = egress.grants_for(conn, user_id, subject)
-    digest = job_text_digest(job, is_admin=is_admin)
+    values = _values_the_sync_writes(job, is_admin=is_admin)
+    digest = egress.job_digest(values)
+    asks_credentials = broker and egress.credential_bar({**values, "name": job.name}) is None
     by_default = egress.unapproved_reach(job.reach, ceiling)
     approved = None
     if job.reach == egress.POSTURE_PUBLIC and f"public:{digest}" in grants:
@@ -3191,8 +3237,14 @@ def pending_decisions(conn, user_id: str, job: CronJob, *, ceiling: str, is_admi
     request = egress.REACH_REQUESTS.get(job.reach)
     if request and runs_as != job.reach:
         asks.append((request, f"reach:{job.reach}"))
-    if by_default == egress.REACH_LIMITED:
-        asks.extend((entry, entry) for entry in job.egress if entry not in grants)
+    asks.extend(
+        (entry, entry) for entry in job.egress
+        if not egress.entry_granted(grants, entry, digest)
+        and (
+            asks_credentials if egress.requested_credential(entry)
+            else by_default == egress.REACH_LIMITED
+        )
+    )
     if (
         job.send_mail == egress.SEND_MAIL_POLICY
         and runs_as == egress.REACH_LIMITED

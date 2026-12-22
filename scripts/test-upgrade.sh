@@ -129,7 +129,7 @@ if [ -n "${ISTOTA_SANDBOXED:-}" ]; then
     echo "Say in the merge request that the change touches a migration, a config" >&2
     echo "key or config.toml generation and that the upgrade tier is out of reach" >&2
     echo "from a task, and ask for the run before merge." >&2
-    echo "See docs/development/testing.md, 'Deployment tiers'." >&2
+    echo "See docs/development/test-tiers.md, 'Deployment tiers'." >&2
     # 75 — the tier did not run. See the note in scripts/test-linux.sh; this
     # script already reserves 2 for a usage error and 1 for a real failure.
     exit 75

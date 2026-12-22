@@ -34,12 +34,14 @@ from istota.lib.skill_module import (
     PLUGIN_SECRET_KEY_RE,
     PLUGIN_SERVICE_RE,
     bundled_skill_module,
+    env_problem,
     find_plugin_spec,
     plugin_entry_points,
     plugin_name_problem,
     same_dir,
     valid_plugin_value,
 )
+from istota.lib.skill_module import parse_frontmatter as _parse_frontmatter
 from istota.sandbox.confined import open_dir as open_overlay_dir  # noqa: F401 - re-exported for its callers
 
 from ._types import EnvSpec, PluginProblem, SkillMeta, is_plugin
@@ -51,7 +53,7 @@ _BUNDLED_SKILLS_DIR = Path(__file__).parent
 
 
 def _parse_env_specs(data: list[dict]) -> list[EnvSpec]:
-    """Parse [[env]] entries from a skill.toml into EnvSpec objects."""
+    """The EnvSpecs of an `env` that `env_problem` passed."""
     from istota.skills._env import model_credential_spec
 
     specs = []
@@ -65,14 +67,12 @@ def _parse_env_specs(data: list[dict]) -> list[EnvSpec]:
             user_path_fn=entry.get("user_path_fn", ""),
             service=entry.get("service", ""),
             key=entry.get("key", ""),
-            sensitive=bool(entry.get("sensitive", False)),
-            by_name=bool(entry.get("by_name", False)),
-            admin_only=bool(entry.get("admin_only", False)),
-            proxy_only=bool(entry.get("proxy_only", False)),
+            sensitive=entry.get("sensitive", False),
+            by_name=entry.get("by_name", False),
+            admin_only=entry.get("admin_only", False),
+            proxy_only=entry.get("proxy_only", False),
             fallback_var=entry.get("fallback_var", ""),
-            gate_has_discovered_calendars=bool(
-                entry.get("gate_has_discovered_calendars", False)
-            ),
+            gate_has_discovered_calendars=entry.get("gate_has_discovered_calendars", False),
         )
         # A model credential reaches a skill only as `model_caller_env`'s
         # copy, so a manifest naming one loses that entry, not the skill.
@@ -84,79 +84,6 @@ def _parse_env_specs(data: list[dict]) -> list[EnvSpec]:
             continue
         specs.append(spec)
     return specs
-
-
-def _parse_frontmatter(md_path: Path) -> dict | None:
-    """Parse YAML frontmatter from a skill.md file.
-
-    Supports a minimal subset: scalar values, booleans, inline YAML lists
-    [a, b, c], and JSON-encoded values (for env specs).
-    Returns parsed dict or None if no frontmatter found or parse error.
-    """
-    if not md_path.exists():
-        return None
-    try:
-        text = md_path.read_text()
-    except Exception:
-        return None
-    if not text.startswith("---"):
-        return None
-    end = text.find("\n---", 3)
-    if end == -1:
-        return None
-    yaml_text = text[3:end].strip()
-    try:
-        data = {}
-        lines = yaml_text.split("\n")
-        idx = 0
-        while idx < len(lines):
-            line = lines[idx].strip()
-            idx += 1
-            if not line or line.startswith("#"):
-                continue
-            colon = line.find(":")
-            if colon == -1:
-                continue
-            key = line[:colon].strip()
-            value = line[colon + 1:].strip()
-            # Block-style list (key: on its own line, then `- item` lines).
-            # The minimal parser otherwise only understands inline [a, b] lists,
-            # so a block list would silently parse to "" and any gate keyed on
-            # it (e.g. requires_capability) would fail OPEN. Consume the block.
-            if value == "":
-                items = []
-                while idx < len(lines) and lines[idx].strip().startswith("- "):
-                    items.append(lines[idx].strip()[2:].strip().strip("'\""))
-                    idx += 1
-                if items:
-                    data[key] = items
-                else:
-                    data[key] = ""  # genuinely empty scalar (prior behavior)
-                continue
-            # Parse booleans
-            if value.lower() == "true":
-                data[key] = True
-            elif value.lower() == "false":
-                data[key] = False
-            # Parse inline list: [a, b, c]
-            elif value.startswith("[") and value.endswith("]"):
-                inner = value[1:-1].strip()
-                if not inner:
-                    data[key] = []
-                # Check if it looks like JSON (contains { })
-                elif "{" in inner:
-                    data[key] = json.loads(value)
-                else:
-                    data[key] = [item.strip().strip("'\"") for item in inner.split(",") if item.strip()]
-            elif value.startswith("["):
-                # Malformed list (unclosed bracket) — skip this field
-                logger.warning("Malformed list in frontmatter key %r: %s", key, value[:50])
-            else:
-                data[key] = value.strip("'\"")
-        return data if data else None
-    except Exception as e:
-        logger.warning("Failed to parse frontmatter in %s: %s", md_path, e)
-        return None
 
 
 def _strip_frontmatter(text: str) -> str:
@@ -179,6 +106,20 @@ def _egress_value(raw: object) -> str:
     return "local" if raw == "local" else "external"
 
 
+def _has_unread_env(md_path: Path) -> bool:
+    """Whether a skill.md whose frontmatter did not parse has an ``env`` in it."""
+    try:
+        text = md_path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    if not text.startswith("---"):
+        return False
+    frontmatter = text[3:].split("\n---", 1)[0]
+    return re.search(r"""^\s*["']?env["']?\s*:""", frontmatter, re.M | re.I) is not None
+
+
 def _load_skill_meta(skill_dir: Path, *, toml_fallback: bool = True) -> SkillMeta | None:
     """Load skill metadata from a directory.
 
@@ -194,12 +135,14 @@ def _load_skill_meta(skill_dir: Path, *, toml_fallback: bool = True) -> SkillMet
 
     fm = _parse_frontmatter(md_path)
     toml_data: dict = {}
+    toml_unreadable = False
 
     if toml_fallback and toml_path.exists():
         try:
             with open(toml_path, "rb") as f:
                 toml_data = tomllib.load(f)
         except Exception as e:
+            toml_unreadable = True
             logger.warning("Failed to parse %s: %s", toml_path, e)
 
     if not fm and not toml_data:
@@ -226,12 +169,19 @@ def _load_skill_meta(skill_dir: Path, *, toml_fallback: bool = True) -> SkillMet
     # Frontmatter uses "triggers" for keywords
     keywords = _get_list("triggers") if (fm and "triggers" in fm) else _get_list("keywords")
 
-    # Env specs: frontmatter uses JSON array in "env" field, toml uses [[env]]
+    # All or nothing: with some entries lost, a credential could go on without
+    # its `sensitive` mark. The warning carries no text from the manifest.
     env_raw = _get("env", [])
-    if isinstance(env_raw, list) and env_raw and isinstance(env_raw[0], dict):
-        env_specs = _parse_env_specs(env_raw)
-    else:
-        env_specs = []
+    problem = env_problem(env_raw)
+    if problem is None and toml_unreadable and not (fm and "env" in fm):
+        problem = "may be in the skill.toml that does not parse"
+    if fm is None and _has_unread_env(md_path):
+        problem = "is in a skill.md that does not parse"
+    if problem is not None:
+        logger.warning(
+            "env_refused skill=%s: env %s, so the skill gets no variables", skill_dir.name, problem,
+        )
+    env_specs = _parse_env_specs(env_raw) if env_raw and problem is None else []
 
     return SkillMeta(
         name=skill_dir.name,
@@ -245,6 +195,7 @@ def _load_skill_meta(skill_dir: Path, *, toml_fallback: bool = True) -> SkillMet
         companion_skills=_get_list("companion_skills"),
         exclude_skills=_get_list("exclude_skills"),
         env_specs=env_specs,
+        env_refused=problem is not None,
         dependencies=_get_list("dependencies"),
         requires_capability=_get_list("requires_capability"),
         exclude_memory=_get_bool("exclude_memory"),
@@ -374,33 +325,22 @@ def _forbidden_env_spec(skill: str, fm: dict) -> bool:
     Every variable is `PLUGIN_<NAME>_…` and every secret service `plugin_…`.
     """
     raw = fm.get("env", [])
-    if raw == "" or raw == []:
-        return False
-    if not isinstance(raw, list):
+    if env_problem(raw) is not None:
         return True
     var_re = re.compile(rf"PLUGIN_{re.escape(skill.upper())}_[A-Z0-9_]+")
     for entry in raw:
-        if not isinstance(entry, dict) or set(entry) - _PLUGIN_ENV_FIELDS:
+        if set(entry) - _PLUGIN_ENV_FIELDS:
             return True
         source = entry.get("from")
         if source not in _PLUGIN_ENV_SOURCES:
             return True
-        var = entry.get("var")
-        if not isinstance(var, str) or var_re.fullmatch(var) is None:
+        if var_re.fullmatch(entry["var"]) is None:
             return True
         if source == "secret":
-            service, key = entry.get("service"), entry.get("key")
-            if not isinstance(service, str) or PLUGIN_SERVICE_RE.fullmatch(service) is None:
+            if PLUGIN_SERVICE_RE.fullmatch(entry.get("service", "")) is None:
                 return True
-            if not isinstance(key, str) or PLUGIN_SECRET_KEY_RE.fullmatch(key) is None:
+            if PLUGIN_SECRET_KEY_RE.fullmatch(entry.get("key", "")) is None:
                 return True
-        if "sensitive" in entry and not isinstance(entry["sensitive"], bool):
-            return True
-        when = entry.get("when", "")
-        if not isinstance(when, str) and not (
-            isinstance(when, list) and all(isinstance(w, str) for w in when)
-        ):
-            return True
     return False
 
 

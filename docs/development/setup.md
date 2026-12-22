@@ -1,54 +1,39 @@
 # Development setup
 
+This guide shows you how to set up a checkout, run Istota from it, and try a whole deployment on a Mac.
+
 ## Prerequisites
 
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/) for package management
-- A Nextcloud instance (for integration tests)
+- Python 3.11 or later
+- [uv](https://docs.astral.sh/uv/)
+- `gitleaks` 8.19 or later, for the scan of each commit
+- Bash 4.4 or later as the first `bash` on your `PATH`, for the same scan. macOS has 3.2, so install one there with `brew install bash`
+- Node.js, if you change the web app or the documentation site
+
+Some work needs more. [External tooling](#external-tooling) has the list.
 
 ## Install
 
 ```bash
 git clone https://github.com/istota-project/istota.git
 cd istota
-uv sync --extra test
+scripts/setup.sh
 ```
 
-`test` is `all` minus the two heavy ML extras, and it is what the suite needs — 291 MB against the 1.1 GB `--all-extras` costs, which is worth having when the venv is per-worktree. Use `--extra all` instead when you want the real torch and faster-whisper to hand-test against; the one test that needs them carries the `ml` marker and is deselected either way. See [Testing](testing.md).
+The script switches on the [commit scan](#enable-the-pre-commit-scan), installs the packages with `uv sync --extra test`, makes an empty database at `data/tasks.db`, and copies `config/config.example.toml` to `config/config.toml` if you have none.
 
-`scripts/setup.sh` does this install along with the pre-commit hook setup below.
+The `test` extra is everything the test suite needs. A bare `uv sync` is not enough. To try the features with heavy packages by hand, use `uv sync --all-extras`. [Testing](testing.md#what-to-install) says what each costs.
 
-To install only specific feature groups:
-
-```bash
-uv sync                          # Core only — NOT enough to run the suite
-uv sync --extra test             # every extra the suite needs
-uv sync --extra calendar         # caldav + icalendar
-uv sync --extra email            # imap-tools
-uv sync --extra markets          # yfinance
-uv sync --extra transcribe       # pytesseract (OCR; Pillow is a core dep)
-uv sync --extra memory-search    # sqlite-vec + sentence-transformers
-uv sync --extra whisper          # faster-whisper for audio transcription
-uv sync --extra feeds            # feedparser + bleach (native RSS/Atom feeds)
-uv sync --extra location         # fastapi + uvicorn + geopy
-uv sync --extra web              # fastapi + uvicorn + authlib
-```
-
-The other extras are `contacts`, `money`, `garmin`, `signaling`, `sms`, `whatsapp`, `vault` and `push`; `pyproject.toml` says what each one installs.
-
-There is no `docs` extra: the documentation site is Docusaurus, and its toolchain is npm. See [Writing documentation](writing-documentation.md).
-
-Skills with missing dependencies are automatically excluded from prompt selection. Use `!skills` in chat to check availability.
+A skill whose packages are missing is left out of the prompt. `!skills` in chat shows which are available.
 
 ## Enable the pre-commit scan
 
-This repository is public, so commits are scanned for credentials and private
-data. The hook is checked in but has to be enabled per clone:
+This repository is public, so each commit is scanned for credentials and private data. The hook is in the repository, and each clone has to switch it on:
 
 ```bash
-brew install gitleaks                                # or see the gitleaks README
-git config core.hooksPath .githooks                  # scripts/setup.sh also does this
-cp .private-data-local.example .private-data-local   # gitignored; add your own terms
+brew install gitleaks bash                           # On Linux, see the page below
+git config core.hooksPath .githooks                  # scripts/setup.sh does this too
+cp .private-data-local.example .private-data-local   # Ignored by git. Add your own terms
 ```
 
 See [Secret scanning](secret-scanning.md).
@@ -83,11 +68,11 @@ host/mac/istota-stack create --repo "$PWD" --workspace ~/IstotaTry --port 8181
 
 `create` copies the VM's `istota-stack`, `istota` and Lima template over an install it finds in `~/.local/bin`, even when run from a checkout; the empty `ISTOTA_MAC_BIN_DIR` keeps it away from an install you already run. `--repo` mounts the checkout read-only, provisions from it at every boot, and installs `update --unsigned latest`, or the `--tag` you give, rather than a signed release. The first `create` builds the images and takes several minutes, then opens the setup page in the browser; `--terminal-setup` asks the questions in the terminal instead. Give the VM a `--port` no other install holds (8181 above; `create` refuses a held one). The setup page and the web UI both use that port. Without `--cpus`, `--memory` or `--disk`, `create` makes a new VM with 4 CPUs, 4 GiB of memory and a disk of up to 40 GiB, without asking, and refuses one with less than 25 GiB free under `LIMA_HOME`; `set-size` changes a made VM.
 
-To try the re-run, `host/mac/istota-stack setup --web --force` opens the page again over the configured stack, and Ctrl-C in the middle should put the previous setup back and start the stack. That signal crossing `limactl shell` is the one part no test reaches.
+To try the re-run, `host/mac/istota-stack setup --web --force` opens the page again over the configured stack, and Ctrl-C in the middle puts the previous setup back and starts the stack.
 
 Remove it with `host/mac/istota-stack destroy --purge`, which asks you to type the instance name and deletes the VM, the workspace folder, the Keychain item (service `istota.local`, account `secret-key-istota-try`) and the state file `~/.config/istota-stack/istota-try.env`. A plain `destroy` leaves the last three.
 
-This is a manual run. The `vm` test tier (`scripts/test-vm.sh`, instance `istota-vm-1`) is the automated one. It creates its VM with `limactl` rather than the Mac's `create`, so it never drives the Mac half; `tests/vm/test_web_setup.py` runs the VM's `setup --web` and `setup --web --force` through the setup page's API.
+This is a manual run. The `vm` test tier (`scripts/test-vm.sh`, instance `istota-vm-1`) is the automated one. It makes its VM with `limactl` and not with the Mac's `create`, so it covers what happens in the VM and not the Mac's script.
 
 ## Initialize by hand
 
@@ -107,7 +92,7 @@ Create `config/config.toml` from `config/config.example.toml` and fill in what y
 # Execute a single task
 uv run istota task "Hello" -u alice -x
 
-# Dry run (shows assembled prompt without calling Claude)
+# Show the assembled prompt without a model
 uv run istota task "Hello" -u alice -x --dry-run
 
 # Process every pending task, then exit (--once stops after one task)
@@ -117,76 +102,55 @@ uv run istota run
 uv run istota-scheduler
 ```
 
-## CLI commands
-
-```bash
-uv run istota task "prompt" -u USER -x [--dry-run]  # Execute task
-uv run istota task "prompt" -u USER -t ROOM -x       # With conversation context
-uv run istota resource ensure -u USER -t folder -p PATH  # Declare a folder mount
-uv run istota resource list -u USER                   # List resources
-uv run istota run [--once] [--briefings]              # Process tasks
-uv run istota serve                                   # Scheduler + web UI in one process
-uv run istota repl                                    # Interactive REPL
-uv run istota chat backfill-history                   # Web chat room maintenance
-uv run istota email list|poll|test                    # Email commands
-uv run istota user ensure|list|show|lookup|remove     # User management
-uv run istota briefings schedule|blocks|sources|shared|archive   # Briefings
-uv run istota doctor [--only NAME]                    # Runtime self-check
-uv run istota secret ensure|list|remove               # Encrypted credential store
-uv run istota calendar discover|test                  # Calendar commands
-uv run istota nextcloud ...                           # Nextcloud helpers
-uv run istota experimental list                       # Operator feature flags
-uv run istota tasks-file poll|status [-u USER]        # TASKS.md commands
-uv run istota kv get|set|list|delete|namespaces       # Key-value store
-uv run istota list [-s STATUS] [-u USER]              # List tasks
-uv run istota show <task-id>                          # Task details
-```
-
-The full command surface is in the [CLI reference](../reference/cli/istota.md).
-
-## Project layout
-
-```
-src/istota/          # Python package
-config/              # Configuration files
-tests/               # pytest test suite
-testbed/             # Staging environment for the deployment tiers -- compose
-                     #   shapes, service stubs, DB probe. Its own pyproject.toml,
-                     #   beside src/ rather than inside tests/ because it is not
-                     #   part of the shipped application
-web/                 # SvelteKit frontend
-docs/                # Documentation markdown
-docs-site/           # Docusaurus site that renders docs/
-docker/              # Docker Compose stack and images
-host/                # Provisioning and istota-stack for the dedicated VM
-ansible/             # Optional management role for an estate-managed VM
-scripts/             # Setup and runner scripts
-schema.sql           # Database schema
-pyproject.toml       # Project metadata and dependencies
-```
-
-Which tests to run, and when, is [testing](testing.md). The short version: `scripts/qt` while iterating (only the tests your change affects), then the named test files that cover the change plus `ruff` before the commit. The full suite (`scripts/qtest uv run pytest`) runs only when someone asks for it.
+[`istota`](../reference/cli/istota.md) has every command, and [the layout of the repository](internals/overview.md#layout-of-the-repository) says where the code is. Before you commit, run the [tests for your change](testing.md).
 
 ## External tooling
 
-These are not Python packages -- they're system-level tools used at runtime:
+These programs are not Python packages:
 
-| Tool | Purpose | Required |
-|---|---|---|
+| Tool | For | Needed |
+| --- | --- | --- |
 | `claude` CLI | Claude Code execution engine | for the `claude_code` brain, the default; not for `[brain] kind = "native"` |
 | `rclone` | Nextcloud file access, when testing against a Nextcloud | optional |
 | `bwrap` (bubblewrap) | Filesystem sandbox (Linux only; the image has it) | optional on a dev host |
-| `tesseract` | OCR engine: the `transcribe` skill, and the automatic pass over every image attachment | optional |
+| `tesseract` | Text in images: the `transcribe` skill, and the automatic pass over every image attachment | optional |
 | Docker | The image, smoke and full test tiers | optional |
 | Lima | The `vm` test tier, and the stack on a Mac | optional |
-| Node.js | SvelteKit frontend build | optional (web UI only) |
+| Node.js | The web app and the documentation site | optional |
 
 ## Dependencies
 
-Core (always installed): `httpx`, `h11`, `requests`, `croniter`, `tomli`, `tomli-w`, `cryptography`, `Pillow`, `pillow-heif`, `segno`, `pyyaml` and `openpyxl`. Pillow and its HEIC plugin are core rather than an extra because every image attachment is decoded, rotated, resized and re-encoded before the model sees it (`istota/image_attachments.py`); `cryptography` backs the encrypted secrets store; `h11` is what the credential broker parses HTTP/1.1 with; `segno` draws the QR code for `istota whatsapp pair`; `pyyaml` reads the old Ansible role's variables for `istota migrate role-vars`. `openpyxl` reads a bank statement exported as XLSX for the money import.
+`pyproject.toml` lists every package. The core ones are always installed:
 
-Automatic OCR is the part that degrades. Without the `transcribe` extra or the `tesseract` binary, every image attachment still reaches the model through the vision path — the prompt's OCR section says `OCR unavailable` per image instead of carrying text, and nothing fails. With Pillow missing, which a core dependency makes unlikely, images are left as ordinary attachment paths and each one is named to the model as unavailable rather than passed over in silence.
+| Package | For |
+| --- | --- |
+| `httpx`, `requests` | HTTP |
+| `h11` | Reading HTTP/1.1 in the credential broker |
+| `croniter` | Cron expressions |
+| `babel` | Dates and languages |
+| `click` | Command lines of some skills and modules |
+| `cryptography` | The encrypted store of credentials |
+| `pyrage` | The encryption of backups |
+| `Pillow`, `pillow-heif` | Preparing each image attachment for the model |
+| `openpyxl` | Bank statements in XLSX |
+| `segno` | The QR code of `istota whatsapp pair` |
+| `tomli`, `tomli-w`, `pyyaml` | Reading and writing TOML, and reading YAML |
 
-Optional extras add feature-specific dependencies. Notable packages across extras: `caldav` + `icalendar` (calendar), `imap-tools` (email), `yfinance` (markets), `feedparser` (RSS), `pytesseract` (OCR), `faster-whisper` (audio), `sqlite-vec` + `sentence-transformers` (memory search), `fastapi` + `uvicorn` (web/location).
+Each extra adds a feature. Install one with `uv sync --extra <name>`:
 
-Three extras compose others rather than naming packages: `local` (a lean single-user install), `all` (every module), and `test` (`all` minus `memory-search` and `whisper`, for a checkout that runs the suite). Dependencies that only the tests need live in the `dev` dependency group, which `uv sync` installs by default — not in an extra, so that a lean install cannot silently lose them.
+| Extra | For |
+| --- | --- |
+| `calendar`, `contacts`, `email` | CalDAV, CardDAV and IMAP |
+| `web`, `location` | The web app, and location with its receiver |
+| `feeds`, `money`, `markets`, `garmin` | Those modules. `garmin` needs Python 3.12 |
+| `transcribe`, `whisper` | Text in images, and speech |
+| `memory-search` | Search by meaning in memory |
+| `signaling`, `sms`, `whatsapp`, `push` | Those channels |
+| `vault` | Import and export of KeePass files |
+| `local` | A small set: `web`, `feeds`, `calendar`, `email`, `markets` |
+| `all` | Every feature |
+| `test` | `all` without `memory-search` and `whisper` |
+
+What only the tests need is in the `dev` group, which `uv sync` always installs. The documentation site uses npm: see [Writing documentation](writing-documentation.md#build-and-check-the-site).
+
+Without the `transcribe` extra or the `tesseract` program, the model still sees each image, and the prompt says `OCR unavailable` in place of the text.

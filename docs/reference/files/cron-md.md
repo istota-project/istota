@@ -60,11 +60,11 @@ A field that is not in this table is ignored without an error. "Reported" means 
 | `enabled` | true or false | `true` | `false` keeps the job in the file and does not run it | The default is used, reported |
 | `once` | true or false | `false` | `true` removes the job from the file after a run that worked. [More](#one-time-jobs) | The default is used, reported |
 | `target` | string | None: the result is posted nowhere | [Rooms and delivery](#rooms-and-delivery) | An unknown destination is left out at delivery, logged. A room the user is not in: the job does not run, reported |
-| `room` | string | None | The token of the room the job runs in. **Without one, the job gets none of the user's [stored credentials](../credentials.md)** while the credential broker is on, which is the default | A room the user is not in, or something that is not a room token: the job is deleted, reported |
+| `room` | string | None | The token of the room the job runs in. **Without one, the job has only the [stored credentials](../credentials.md#assignments-and-jobs-without-a-room) approved on its page** while the credential broker is on, which is the default. With one, each credential's own access counts | A room the user is not in, or something that is not a room token: the job is deleted, reported |
 | `silent_unless_action` | true or false | `false` | [What it does](#quiet-jobs) | The default is used, reported |
 | `skip_log_channel` | true or false | `false` | `true` keeps the job's runs out of the user's [log destination](../delivery-routing.md#purposes) | The default is used, reported |
 | `reach` | string | None: `limited`, or `full` where the operator's setting is `full` | `"limited"`, `"public"`, `"full"`. [More](#network-access) | `limited`, reported |
-| `egress` | list of strings | Empty | Hosts, `host:port` and `skill:<name>` that the job asks for, 17 at most | A bad entry asks for nothing, reported. Entries after the 17th are ignored, reported |
+| `egress` | list of strings | Empty | Hosts, `host:port`, `skill:<name>` and `credential:<name>` that the job asks for, 17 at most | A bad entry asks for nothing, reported. Entries after the 17th are ignored, reported |
 | `send_mail` | string | `"held"` | `"held"`, `"policy"`. [More](#mail) | `held`, reported |
 | `mail_posture` | string | Decided by the job | `"correspondent"`, `"owner"`. [More](#mail) | The default is used, reported. `"correspondent"` without a `precheck` is ignored, reported |
 | `model` | string | The usual model for scheduled work | A [model or alias](../models.md) | From somebody who is not an admin, a name that is not known or not enabled stays in the file, and the usual model runs, reported. From an admin it is used as written, logged |
@@ -229,6 +229,7 @@ A job with `reach = "limited"` is limited under every setting. A job that waits 
 | `"news.example.com"` | That host at port 443, and not `www.news.example.com`. No address with `https://`, a path or `*` |
 | `"192.168.1.10:8080"` | One service in the operator's network, for shell commands. Only where the operator allows it with an `egress` grant in [`[private_hosts]`](../configuration/core.md#private_hosts) or in `extra_hosts`, or for a credential that an admin added. Over plain HTTP it needs a credential bound to it with HTTP allowed |
 | `"skill:browse"` | A skill that reaches out itself. The others, such as `feeds` or `calendar`, need no approval, and to name one is an error |
+| `"credential:portal"` | One of the user's [stored credentials](../credentials.md#assignments-and-jobs-without-a-room), by name and never by value. Only for a job without a `room`; on another job it is an error. The credential's site needs an entry of its own |
 
 A limited job cannot add a feed or a bookmark, change what a briefing or a shared block reads, or send to another ntfy topic. [What each task may reach](../sandbox.md#what-each-task-may-reach) has the whole list, and the [proxy's refusals](../sandbox.md#what-the-proxy-checks) are with the sandbox.
 
@@ -238,6 +239,7 @@ A limited job cannot add a feed or a bookmark, change what a briefing or a share
 |---|---|
 | A host, a `host:port` or a skill | It is removed on the job's page, or taken out of `egress` in the file, or the job is deleted or gets another name |
 | Public access, full access | `reach` in the file asks for less, or is taken out |
+| A stored credential | As for public access below, or its entry is taken out of `egress`, the credential is deleted, or the job gets a `room`, public access or mail from other people to answer |
 | Public access, full access, mail | It is removed, the job is deleted or gets another name, or the job's text changes: `prompt`, the text of a `prompt_file`, `command`, `precheck`, `send_mail`, `mail_posture`, `publish_shared_kv` or `publish_shared_kv_trusted` |
 
 A change to the schedule, the model or the delivery ends none, and neither does switching the job off. A change to `reach` or `egress` in the file can only take access away. It counts from the next time the file is read. A run that waits then gets the narrower access, and one that is under way keeps what it started with. To write the old value back asks again. To remove a job from the file and add it again later is to start without approvals.

@@ -74,7 +74,7 @@ The applications hold your records, the scheduler runs background work, and the 
 - **Work between conversations.** Reminders, recurring prompts, briefings, and heartbeat checks run through the scheduler. Repeatable operations can run as scheduled commands without calling a model.
 - **Memory you can inspect.** Markdown memory, conversation search, a temporal knowledge graph, and reusable playbooks carry context between tasks. Memory is scoped to users, rooms, and groups.
 
-The toolset is extensible. Operators can override a skill's instructions, users can add their own instructions to a skill, contributors can add new skills, and anyone can ship a skill in its own package as a plugin. See the [list of skills](docs/reference/skills.md), [per-skill overlays](docs/how-to/extend/adjust-a-skill.md), [adding skills](docs/development/adding-skills.md) and [skill plugins](docs/explanation/plugins.md).
+The toolset is extensible. Operators can override a skill's instructions, users can add their own instructions to a skill, contributors can add new skills, and anyone can ship a skill in its own package as a plugin. See the [list of skills](docs/reference/skills.md), [per-skill overlays](docs/how-to/extend/adjust-a-skill.md), [adding skills](docs/development/add-a-bundled-skill.md) and [skill plugins](docs/explanation/plugins.md).
 
 ## A web UI for the work and its records
 
@@ -149,7 +149,7 @@ uv sync --extra test
 npm --prefix web ci
 ```
 
-Start with the [development setup](docs/development/setup.md), [architecture overview](docs/architecture/overview.md), and [testing guide](docs/development/testing.md). Linux sandbox and deployment changes have dedicated test tiers; the ordinary unit suite does not exercise those boundaries.
+Start with the [development setup](docs/development/setup.md), [overview of the code](docs/development/internals/overview.md), and [testing guide](docs/development/testing.md). Linux sandbox and deployment changes have dedicated test tiers; the ordinary unit suite does not exercise those boundaries.
 
 ## License
 

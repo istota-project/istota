@@ -2146,7 +2146,7 @@ def poll_emails(config: Config) -> list[int]:
                     #     vetoer's agreement only, and only from a sender the
                     #     receiving MTA authenticated (DMARC pass); a member
                     #     switches the room back on from the web view, or
-                    #     with `!room threads` once the room is deleted (#1381).
+                    #     with `!room deleted` once the room is deleted (#1381).
                     if thread_room is not None:
                         first_line = next(
                             (line for line in (email.body or "").splitlines()

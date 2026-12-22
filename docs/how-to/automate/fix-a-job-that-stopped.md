@@ -31,7 +31,7 @@ A job is suspended when five runs in a row have failed, unless your operator cho
    | The error speaks of | Do |
    |---|---|
    | A host or a skill that was refused | [Approve it](give-a-job-network-access.md#approve-single-hosts-or-a-skill), if you know why the job needs it |
-   | A sign-in or a password | Renew it under Settings > Connections or Credentials. For a stored credential, also check that "Allow scheduled tasks" is on for it, and that the job has a `room`. Without a room it gets no credential |
+   | A sign-in or a password | Renew it under Settings > Connections or Credentials. For a stored credential, also check that "Allow scheduled tasks" is on for it. If the job has no `room`, [approve the credential on its page](give-a-job-network-access.md#let-it-use-a-stored-credential) instead |
    | A time limit | Give the job less to do at once |
    | A usage limit, or a model that does not answer | Wait. If the job names a brain, no other steps in for it |
    | A command that ended with a number | Run the script by hand, and correct it |

@@ -142,7 +142,7 @@ A room, for everyone in it:
 | Its entries in the search index, for every member and for people who have left | The search entry of something not asked here, such as a job of another room that was answered here |
 | | Held mail, and what is under the bell |
 | | The record of mails that were sent |
-| | For an email thread the bot is switched off in, [the switch](shared-rooms.md#while-the-bot-is-off) |
+| | For an email thread or a WhatsApp group the bot is switched off in, [the switch](shared-rooms.md#while-the-bot-is-off) |
 | | A copy of the latest messages in a browser in which chat was not open at that moment, until chat is opened there with a connection |
 | | Backups |
 

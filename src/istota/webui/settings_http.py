@@ -45,6 +45,19 @@ def parse_id(text: str) -> int | None:
     return None
 
 
+def offered_credentials(config, conn, user_id: str) -> list[dict] | None:
+    """The stored credentials this user could approve for a job or an assignment, name
+    and sites, never a value. None with the broker off, where no approval is checked."""
+    from istota.rooms import egress
+
+    if not config.security.credential_broker.enabled:
+        return None
+    return [
+        {"name": name, "hosts": hosts}
+        for name, hosts in egress.offered_credentials(conn, user_id).items()
+    ]
+
+
 def usable_external_skills(config, user_id: str) -> dict:
     """The `external` skills this user could use at all, name to metadata."""
     from istota.skills._loader import usable_external_skills as usable

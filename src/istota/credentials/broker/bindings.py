@@ -93,8 +93,10 @@ def put_binding(conn, user_id, name, binding):
     previous = credential_name(conn, user_id, name)
     if previous != owner:
         # Never carry a field-only grant into another entry's shared policy.
+        from istota.rooms.egress import forget_credential
         from .grants import delete_grant
         delete_grant(conn, user_id, name)
+        forget_credential(conn, user_id, name)
     db.kv_set(conn, user_id, "_credential_fields", name, owner)
     conn.execute("""
         INSERT INTO credential_bindings (user_id, name, hosts, headers, revealable, source, kind)

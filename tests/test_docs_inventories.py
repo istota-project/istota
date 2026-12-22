@@ -23,6 +23,7 @@ a commit is what catches that direction.
 from __future__ import annotations
 
 import argparse
+import ast
 import dataclasses
 import re
 import sys
@@ -33,7 +34,7 @@ from unittest import mock
 import click
 import pytest
 
-from istota import cli, cli_briefings, commands, cron_loader, doctor, heartbeat
+from istota import cli, cli_briefings, commands, cron_loader, doctor, heartbeat, scheduler
 from istota import config as config_module
 from istota.assignments import charter as assignment_charter
 from istota.assignments import lifecycle as assignment_lifecycle
@@ -73,8 +74,10 @@ from istota.money.core import vat as money_vat
 from istota.money.core.importers import standard_csv as money_standard_csv
 from istota.nextcloud import capabilities as nextcloud_capabilities
 from istota.skills import assignment as assignment_skill
+from istota.rooms import surfaces as room_surfaces
 from istota.skills._loader import load_skill_index
 from istota.skills import servarr as servarr_skill
+from istota.skills import tasks as tasks_skill
 from istota.skills.servarr import access as servarr_access
 from istota.skills import wordpress as wordpress_skill
 from istota.transport import registry as registry_module
@@ -163,12 +166,12 @@ def secret_overrides() -> list[tuple[str, str, str]]:
 class TestTheTransportInventory:
     def test_the_overview_names_every_transport_and_counts_them(self):
         pairs = registered_transports()
-        overview = (ROOT / "docs" / "architecture" / "overview.md").read_text()
+        overview = (ROOT / "docs" / "development" / "internals" / "overview.md").read_text()
 
         line = next(
             (ln for ln in overview.splitlines() if "transports ship" in ln), None,
         )
-        assert line, "docs/architecture/overview.md has no 'N transports ship' sentence"
+        assert line, "docs/development/internals/overview.md has no 'N transports ship' sentence"
 
         # Scoped to the sentence, never the file: "Web" appears all over this
         # page, so a file-wide substring test passes vacuously.
@@ -1867,6 +1870,236 @@ class TestTheFeedsPage:
             assert self.problems(doc.replace(old, new), wanted) == [problem]
 
 
+def table_names(text: str, header: str) -> list[str]:
+    """The code spans in the first column of the table under ``header``."""
+    names: list[str] = []
+    lines = iter(text.splitlines())
+    if not any(line.startswith(header) for line in lines):
+        return []
+    next(lines, None)  # the rule below the header
+    for line in lines:
+        if not line.startswith("|"):
+            break
+        names += re.findall(r"`([\w-]+)`", line.split("|")[1])
+    return names
+
+
+class TestTheTasksPage:
+    PAGE = ROOT / "docs" / "reference" / "tasks.md"
+    INTERNALS = ROOT / "docs" / "development" / "internals" / "tasks.md"
+    #: The calls that put a row in `tasks`, or hand one to a call that does.
+    CREATORS = frozenset({"create_task", "record_inbound", "IncomingMessage"})
+    #: Where those calls take a source type from a variable, `(file, expression)`,
+    #: each a value that is in the set already.
+    PASSED_ON = frozenset({
+        ("cli.py", "source_type"),  # `--source-type`, else `talk` or `cli`
+        ("commands.py", "original.source_type"),  # a repeated task keeps its own
+        ("rooms/private_replies.py", "dest.surface"),  # a room surface
+        ("transport/ingest.py", "source_type"),  # the caller's
+        ("transport/ingest.py", "surface"),  # a room surface
+        ("transport/ingest.py", "msg.source_type"),  # the `IncomingMessage`'s
+    })
+
+    @classmethod
+    def source_types(cls) -> set[str]:
+        """Literal source types at those calls, plus the room surfaces: a phone
+        turn's type is its surface's name, which reaches the call as a variable."""
+        found = {
+            name for name, spec in room_surfaces.SURFACES.items()
+            if spec.room_role is not None
+        }
+        assert found, "no room surface"
+        literals, passed_on = 0, set()
+        for path in sorted((ROOT / "src" / "istota").rglob("*.py")):
+            tree = ast.parse(path.read_text())
+            constants = {
+                target.id: node.value.value
+                for node in tree.body
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                for target in node.targets if isinstance(target, ast.Name)
+            }
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                if name not in cls.CREATORS:
+                    continue
+                for keyword in node.keywords:
+                    if keyword.arg != "source_type":
+                        continue
+                    value = (
+                        keyword.value.value if isinstance(keyword.value, ast.Constant)
+                        else constants.get(getattr(keyword.value, "id", ""))
+                    )
+                    if value is not None:
+                        found.add(value)
+                        literals += 1
+                    else:
+                        where = path.relative_to(ROOT / "src" / "istota").as_posix()
+                        passed_on.add((where, ast.unparse(keyword.value)))
+        assert literals > 10, "the scan no longer sees the calls that create tasks"
+        assert passed_on == cls.PASSED_ON, "a source type the scan cannot read: say where it comes from"
+        return found
+
+    @staticmethod
+    def statuses() -> set[str]:
+        """From the skill's list, which has to agree with the schema's comment."""
+        comment = re.search(
+            r"^\s*status TEXT DEFAULT 'pending',?\s*--\s*(.+)$",
+            (ROOT / "schema.sql").read_text(), re.M,
+        )
+        assert comment, "schema.sql no longer lists the statuses beside tasks.status"
+        listed = set(re.findall(r"[a-z_]+", comment.group(1)))
+        assert listed == set(tasks_skill.TASK_STATUSES)
+        return listed
+
+    @staticmethod
+    def problems(doc: str, header: str, wanted: set[str]) -> list[str]:
+        named = table_names(doc, header)
+        return sorted([
+            *(f"missing: {name}" for name in wanted - set(named)),
+            *(f"not in the code: {name}" for name in set(named) - wanted),
+            *(f"twice: {name}" for name in set(named) if named.count(name) > 1),
+        ])
+
+    def test_the_statuses_are_the_codes(self):
+        doc, wanted = self.PAGE.read_text(), self.statuses()
+        assert self.problems(doc, "| Status |", wanted) == []
+        assert self.problems("", "| Status |", wanted) == [f"missing: {s}" for s in sorted(wanted)]
+        assert self.problems(
+            doc.replace("| `locked` |", "| `claimed` |"), "| Status |", wanted,
+        ) == ["missing: locked", "not in the code: claimed"]
+
+    def test_the_source_types_are_the_ones_the_code_creates(self):
+        doc, wanted = self.PAGE.read_text(), self.source_types()
+        assert self.problems(doc, "| Source type |", wanted) == []
+        assert self.problems(
+            doc.replace("| `signup` |", "| `mailbox` |"), "| Source type |", wanted,
+        ) == ["missing: signup", "not in the code: mailbox"]
+
+    def test_a_source_type_the_scan_cannot_read_fails(self, monkeypatch):
+        monkeypatch.setattr(type(self), "PASSED_ON", self.PASSED_ON - {("cli.py", "source_type")})
+        with pytest.raises(AssertionError, match="cannot read"):
+            self.source_types()
+
+    def test_the_contributor_page_names_the_same_source_types(self):
+        doc = self.INTERNALS.read_text()
+        section = doc.split("\n## Creating a task\n")[1].split("\n## ")[0]
+        rows = [line for line in section.splitlines() if line.startswith("|")][2:]
+        assert rows
+        named = {n for row in rows for n in re.findall(r"`(\w+)`", row.split("|")[3])}
+        assert named == self.source_types()
+
+    def test_the_numbers_are_the_defaults(self):
+        doc, s = self.PAGE.read_text(), Config().scheduler
+        wanted = [
+            f"within {s.stale_pending_fail_hours} hours after it could start",
+            f"stopped after {s.task_timeout_minutes} minutes",
+            f"{s.confirmation_timeout_minutes // 60} hours without an answer",
+            f"are deleted after {s.task_retention_days} days",
+        ]
+        assert [w for w in wanted if not states(doc, w)] == []
+        assert s.max_retry_age_minutes == 60 and "asked for over an hour ago" in doc
+
+
+class TestTheDatabasePage:
+    PAGE = ROOT / "docs" / "development" / "internals" / "database.md"
+    #: Module -> the heading of its section on the page.
+    MODULES = {
+        "feeds": "### Feeds", "location": "### Location", "health": "### Health",
+        "briefings": "### Briefings", "money": "### Money",
+    }
+    #: Made on demand by `memory/search.py` where sqlite-vec loads.
+    ON_DEMAND = {"memory_chunks_vec"}
+    TABLE = re.compile(r"CREATE (?:VIRTUAL )?TABLE IF NOT EXISTS (\w+)\s*(?:\(|USING)")
+
+    @classmethod
+    def tables(cls, *paths: Path) -> set[str]:
+        found = {name for path in paths for name in cls.TABLE.findall(path.read_text())}
+        assert found, f"no tables in {[p.name for p in paths]}"
+        return found
+
+    @staticmethod
+    def named(section: str) -> set[str]:
+        return {
+            name for line in section.splitlines() if line.startswith("| `")
+            for name in re.findall(r"`(\w+)`", line.split("|")[1])
+        }
+
+    def section(self, doc: str, start: str, end: str) -> str:
+        assert doc.count(f"\n{start}") == 1, start
+        return doc.split(f"\n{start}")[1].split(f"\n{end}")[0]
+
+    def test_the_framework_tables_are_the_schemas(self):
+        doc = self.PAGE.read_text()
+        framework = self.section(doc, "## Tables", "## ")
+        wanted = self.tables(ROOT / "schema.sql") | self.ON_DEMAND
+        assert self.named(framework) == wanted
+        assert wanted - self.named(framework.replace("| `signup_tags` |", "| x |")) == {"signup_tags"}
+
+    @pytest.mark.parametrize("module", sorted(MODULES))
+    def test_a_modules_tables_are_its_schemas(self, module):
+        doc = self.PAGE.read_text()
+        named = self.named(self.section(doc, self.MODULES[module], "##"))
+        paths = sorted((ROOT / "src" / "istota" / module).glob("*.py"))
+        assert named == self.tables(*paths)
+
+
+class TestTheSchedulerPage:
+    PAGE = ROOT / "docs" / "development" / "internals" / "scheduler.md"
+
+    @staticmethod
+    def rows(doc: str) -> list[tuple[str, str, str]]:
+        """`(gate, interval, thread)` for each name in the gate table, in order."""
+        section = doc.split("\n## Main loop\n")[1].split("\n### ")[0]
+        found = []
+        for line in section.splitlines():
+            if not line.startswith("| `"):
+                continue
+            names, interval, thread = (cell.strip() for cell in line.strip("|").split("|"))
+            # A parenthesis after the names says what the gate does.
+            for name in re.findall(r"`([\w-]+)`", re.sub(r"\(.*?\)", "", names)):
+                found.append((name, interval, thread))
+        return found
+
+    @staticmethod
+    def problems(rows: list[tuple[str, str, str]]) -> list[str]:
+        gates = scheduler.build_interval_gates(Config())
+        assert len(gates) > 30
+        wanted = {gate.name: gate for gate in gates}
+        out = [f"missing: {name}" for name in wanted if name not in {r[0] for r in rows}]
+        for name, interval, thread in rows:
+            gate = wanted.get(name)
+            if gate is None:
+                out.append(f"no such gate: {name}")
+                continue
+            if thread.startswith("background") != gate.background:
+                out.append(f"{name}: wrong thread")
+            if gate.field and gate.field not in interval:
+                out.append(f"{name}: {gate.field}")
+            if gate.field is None:
+                value = f"{gate.fixed_interval:g}s" if gate.fixed_interval else "every tick"
+                if not states(interval, value):
+                    out.append(f"{name}: {value}")
+        return out
+
+    def test_the_gates_are_the_codes(self):
+        doc = self.PAGE.read_text()
+        assert self.problems(self.rows(doc)) == []
+        assert self.problems(self.rows(doc.replace("| 900s; `[location]", "| 90s; `[location]"))) == [
+            "travel-timezone: 900s"]
+        assert self.problems(self.rows(doc.replace("`tree-watch`", "`tree-look`"))) == [
+            "missing: tree-watch", "no such gate: tree-look"]
+
+
+class TestTheModuleMap:
+    def test_every_package_is_on_the_map(self):
+        overview = (ROOT / "docs" / "development" / "internals" / "overview.md").read_text()
+        packages = {p.parent.name for p in (ROOT / "src" / "istota").glob("*/__init__.py")}
+        assert len(packages) > 30
+        assert {p for p in packages if f"`{p}/" not in overview} == set()
+
+
 class TestTheLocationPage:
     PAGE = ROOT / "docs" / "reference" / "modules" / "location.md"
 
@@ -1903,3 +2136,378 @@ _US_STATES = (
     "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
     "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC"
 ).split()
+
+
+ENVIRONMENT_PAGE = ROOT / "docs" / "reference" / "environment-variables.md"
+
+#: Expansions in the machine's scripts that no line of `host.env` sets: a test's
+#: seam, and the unit's own paths.
+NOT_HOST_ENV_KEYS = frozenset({"ISTOTA_STACK_BIN", "ISTOTA_STACK_DIR", "ISTOTA_MOUNT_DIR"})
+
+
+def subsection_of(doc: str, heading: str) -> str:
+    """The text of one `###` section."""
+    m = re.search(rf"^### {re.escape(heading)}\n(.*?)(?=^##|\Z)", doc, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def host_env_keys() -> set[str]:
+    """Every key of `host.env` that something on the machine or in setup reads."""
+    from istota import setup_wizard
+
+    host = ROOT / "host"
+    keys: set[str] = set()
+    for script in ("istota-stack", "provision.sh"):
+        text = (host / script).read_text()
+        found = set(re.findall(r'(?:env_get "\$HOST_ENV"|\bhost_env) ([A-Z][A-Z_]+)', text))
+        assert found, f"no host.env read found in host/{script}"
+        keys |= found
+    for unit in sorted(host.glob("*.service")):
+        text = unit.read_text()
+        if "/host.env" not in text:
+            continue
+        for program in re.findall(r"^ExecStart=\S*/(istota-[\w.-]+)", text, re.M):
+            script = next((p for p in (host / program, host / f"{program}.sh") if p.is_file()), None)
+            if script is None or program == "istota-stack":
+                continue
+            keys |= set(re.findall(r"\$\{([A-Z][A-Z_]+):[-?]", script.read_text()))
+    ingress = (ROOT / "docker" / "nginx" / "istota-ingress.sh").read_text()
+    keys |= set(re.findall(r"\$\{(INGRESS|DOMAIN|TLS_CERT_SOURCE|UPSTREAM_PROXY)\b", ingress))
+    written = re.search(
+        r"return \{(.*?)\n    \}", source_of(setup_wizard.host_env_values), re.S,
+    )
+    keys |= set(re.findall(r'"([A-Z][A-Z_]+)":', written.group(1)))
+    assert len(keys) > 25, sorted(keys)
+    return keys - NOT_HOST_ENV_KEYS
+
+
+def whisper_keys() -> set[str]:
+    from istota.skills.whisper import models
+
+    keys = set(re.findall(r'environ\.get\("([A-Z_]+)"', Path(models.__file__).read_text()))
+    assert keys
+    return keys
+
+
+def compose_files() -> list[Path]:
+    files = sorted((ROOT / "docker").glob("docker-compose*.yml"))
+    assert len(files) > 1
+    return files
+
+
+def compose_variables() -> set[str]:
+    """What the compose files take from outside: `${NAME`, not compose's `$$` escape, and
+    a build argument with no value, `- NAME`."""
+    names: set[str] = set()
+    bare: set[str] = set()
+    for path in compose_files():
+        code = "\n".join(re.sub(r"(^|\s)#.*", "", ln) for ln in path.read_text().splitlines())
+        names |= set(re.findall(r"(?<!\$)\$\{([A-Z][A-Z0-9_]+)", code))
+        bare |= set(re.findall(r"^\s*- ([A-Z][A-Z0-9_]+)\s*$", code, re.M))
+    bare -= {"SETUID", "SETGID", "SETPCAP", "ALL"}  # capabilities
+    assert len(names) > 40 and bare, (sorted(names), sorted(bare))
+    return names | bare
+
+
+def exported_secret_names() -> set[str]:
+    """The variable of each compose secret file that `istota-secrets` exports."""
+    compose = (ROOT / "docker" / "docker-compose.yml").read_text()
+    files = set(re.findall(r"file: \$\{ISTOTA_SECRETS_DIR[^}]*\}/(\w+)", compose))
+    script = (ROOT / "docker" / "istota" / "istota-secrets").read_text()
+    kept = re.search(r"^\s*(istota_\w+(?:\|istota_\w+)*)\) continue", script, re.M)
+    assert len(files) > 25 and kept
+    return {name.upper() for name in files - set(kept.group(1).split("|"))}
+
+
+def services_with_host_env() -> set[str]:
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        """Compose's own tags, `!reset` and `!override`, read as their value."""
+
+    Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+    found: set[str] = set()
+    for path in compose_files():
+        services = yaml.load(path.read_text(), Loader).get("services") or {}
+        found |= {name for name, service in services.items() if "ISTOTA_HOST_ENV" in str(service.get("env_file"))}
+    return found
+
+
+def bundled_env_specs() -> list[tuple[str, object]]:
+    from istota.skills import _loader
+
+    index = _loader.load_skill_index(Path("/nonexistent"), bundled_dir=_loader._BUNDLED_SKILLS_DIR)
+    specs = [(name, spec) for name, meta in index.items() for spec in meta.env_specs]
+    assert len(specs) > 40
+    return specs
+
+
+def skills_by_variable(specs) -> dict[str, set[str]]:
+    skills: dict[str, set[str]] = {}
+    for name, spec in specs:
+        skills.setdefault(spec.var, set()).add(name)
+    return skills
+
+
+def documented_skills(section: str) -> dict[str, set[str]]:
+    """Variable to skills, for the rows whose first two cells are both in backticks."""
+    found: dict[str, set[str]] = {}
+    for names, skills in re.findall(r"^\| (`[^|]*`) \| (`[^|]*`) \|", section, re.M):
+        for name in re.findall(r"`([^`]+)`", names):
+            found.setdefault(name, set()).update(re.findall(r"`([^`]+)`", skills))
+    return found
+
+
+#: What `named_in` cannot read off a function because a call or a loop fills it
+#: in, and what stands for it: the names themselves, or None where the skills'
+#: manifests are the source and have a test of their own.
+FILLED_IN = {
+    "env.update(user_timezone_env(config, task, conn=conn))": "USER_TZ_VAR",
+    "env.update(pipefail_env())": "SHELLOPTS_VAR",
+    "env[k]": None,
+    "env[key]": None,  # `passthrough_env_vars`, the operator's own names
+    "env[identity_key]": ("USER", "LOGNAME"),
+    "proxy_base_env.update(skill_cli_tls_env(proxy_base_env, credential_env))": "SKILL_CLI_TLS_VARS",
+    "proxy_base_env.update(servarr_daemon_keyed_env(os.environ))": "SERVARR_DAEMON_KEYED_VAR",
+}
+
+
+def named_in(function) -> tuple[dict[str, set[str]], set[str]]:
+    """The variables a function writes to `env` and `proxy_base_env`, and the
+    writes whose names it cannot read. A name in a constant is looked up in the
+    function's module and in what the function imports."""
+    import importlib
+
+    module = sys.modules[function.__module__]
+    tree = ast.parse(source_of(function))
+    constants = dict(vars(module))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            source = importlib.import_module("." * node.level + (node.module or ""), module.__package__)
+            constants.update({
+                a.asname or a.name: getattr(source, a.name) for a in node.names if hasattr(source, a.name)
+            })
+    named: dict[str, set[str]] = {"env": set(), "proxy_base_env": set()}
+    unread: set[str] = set()
+
+    def add(target: str, key: ast.expr | None, written: str) -> None:
+        value = key.value if isinstance(key, ast.Constant) else constants.get(getattr(key, "id", ""))
+        if isinstance(value, str):
+            named[target].add(value)
+        else:
+            unread.add(written)
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Subscript) and getattr(target.value, "id", "") in named:
+                    add(target.value.id, target.slice, ast.unparse(target))
+                elif getattr(target, "id", "") in named and isinstance(node.value, ast.Dict):
+                    for key in node.value.keys:
+                        add(target.id, key, ast.unparse(node.value))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            target = getattr(node.func.value, "id", "")
+            if target not in named or node.func.attr not in {"update", "setdefault"}:
+                continue
+            if node.func.attr == "setdefault":
+                add(target, node.args[0], ast.unparse(node))
+            elif node.args and isinstance(node.args[0], ast.Dict):
+                for key in node.args[0].keys:
+                    add(target, key, ast.unparse(node))
+            else:
+                unread.add(ast.unparse(node))
+    return named, unread
+
+
+def runtime_variables() -> tuple[set[str], set[str]]:
+    """What the daemon itself sets for a task: `(the model's, the skill programs' alone)`."""
+    from istota import config, executor
+    from istota.sandbox import confined_command, shell_exec, skill_proxy, task_env, tool_server
+
+    model: set[str] = set()
+    programs: set[str] = set()
+    unread: set[str] = set()
+    for function in (executor.build_clean_env, task_env.build_task_runtime):
+        named, missed = named_in(function)
+        assert len(named["env"]) > 4, function.__name__
+        model |= named["env"]
+        programs |= named["proxy_base_env"]
+        unread |= missed
+    assert unread == set(FILLED_IN), "a write whose variables the scan cannot read"
+    for written, name in FILLED_IN.items():
+        if name is None:
+            continue
+        if isinstance(name, str):
+            name = next(getattr(m, name) for m in (task_env, executor, config, shell_exec) if hasattr(m, name))
+        # The programs' trust-store names are in prose under their table.
+        if written.startswith("env"):
+            model |= {name} if isinstance(name, str) else set(name)
+        elif isinstance(name, str):
+            programs.add(name)
+    # Set around the environment: by the bridge in the sandbox, a
+    # confined command and the proxy's channel to a program.
+    model |= set(tool_server._PROXY_ENV_VARS)
+    for module, name, kind in (
+        (confined_command, "PRECOMMIT_SCANS_REQUIRED", model), (skill_proxy, "ISTOTA_CRED_FD", programs),
+    ):
+        assert f'env["{name}"] = ' in Path(module.__file__).read_text()
+        kind.add(name)
+    withheld = set(executor._EXECUTOR_PROXY_ONLY_VARS)
+    return model - withheld, programs | withheld
+
+
+class TestTheEnvironmentVariablePage:
+    """Who sets each variable and where it is seen, against what sets it."""
+
+    HOST = "host.env and .env"
+    MODEL = "What the model's commands have"
+    PROGRAMS = "What only skill programs have"
+    CREDENTIALS = "Credentials of a task"
+
+    @classmethod
+    def host_env_table(cls, doc: str) -> list[str]:
+        return codes_in_first_column(section_of(doc, cls.HOST).split("\n### ")[0])
+
+    def test_every_key_of_host_env_has_a_row(self):
+        documented = self.host_env_table(ENVIRONMENT_PAGE.read_text())
+        assert not name_problems(documented, host_env_keys() | whisper_keys())
+
+    def test_a_deleted_and_a_stale_host_env_row_are_reported(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        read = host_env_keys() | whisper_keys()
+        gone = without_rows(doc, "| `ZRAM_ENABLED`")
+        assert name_problems(self.host_env_table(gone), read) == ["ZRAM_ENABLED: not in the table"]
+        stale = doc.replace("| `ZRAM_ENABLED` |", "| `NO_SUCH_KEY` |\n| `ZRAM_ENABLED` |")
+        assert name_problems(self.host_env_table(stale), read) == ["NO_SUCH_KEY: a row for a field nothing reads"]
+
+    @staticmethod
+    def undocumented_compose_variables(doc: str) -> list[str]:
+        stack = (ROOT / "docs" / "reference" / "stack.md").read_text()
+        rows = set(codes_in_first_column(doc)) | set(codes_in_first_column(stack))
+        return sorted(compose_variables() - rows)
+
+    def test_every_variable_the_compose_files_take_has_a_row(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        assert not self.undocumented_compose_variables(doc)
+        assert self.undocumented_compose_variables(without_rows(doc, "`NGINX_PUBLISH`")) == [
+            "NGINX_PUBLISH", "NGINX_PUBLISH_TLS",
+        ]
+        assert self.undocumented_compose_variables(without_rows(doc, "`INSTALL_CLAUDE_CODE`")) == [
+            "INSTALL_CLAUDE_CODE",
+        ]
+
+    @staticmethod
+    def undocumented_secrets(doc: str) -> list[str]:
+        rows = codes_in_first_column(doc)
+        patterns = [re.escape(row).replace("<ID>", r"\w+") for row in rows]
+        return sorted(n for n in exported_secret_names() if not any(re.fullmatch(p, n) for p in patterns))
+
+    def test_every_secret_file_has_a_row_under_its_variable(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        assert self.undocumented_secrets(doc) == []
+        assert self.undocumented_secrets(without_rows(doc, "`ANTHROPIC_API_KEY`")) == ["ANTHROPIC_API_KEY"]
+
+    def test_the_claude_token_names_the_services_that_mount_it(self):
+        import yaml
+
+        services = yaml.safe_load((ROOT / "docker" / "docker-compose.yml").read_text())["services"]
+        holders = {n for n, s in services.items() if "claude_code_oauth_token" in (s.get("secrets") or [])}
+        row = next(
+            ln for ln in ENVIRONMENT_PAGE.read_text().splitlines()
+            if ln.startswith("| `CLAUDE_CODE_OAUTH_TOKEN` |")
+        )
+        assert holders and set(re.findall(r"`([^`]+)`", row.split("|")[2])) == holders
+
+    def test_the_page_names_the_containers_that_get_host_env(self):
+        assert services_with_host_env() == {"daemon", "nginx"}
+        intro = section_of(ENVIRONMENT_PAGE.read_text(), self.HOST).split("\n| ")[0]
+        assert "in the environment of the `daemon` and `nginx` containers" in intro
+        assert "The `web` container has none of it" in intro
+
+    def test_each_credential_of_a_task_names_the_skills_that_get_it(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        documented = documented_skills(subsection_of(doc, self.CREDENTIALS))
+        # The rows the daemon adds, which no manifest declares.
+        from istota.executor import SKILL_DAEMON_CREDENTIAL_VARS
+
+        added = {
+            var: {s for s, names in SKILL_DAEMON_CREDENTIAL_VARS.items() if var in names}
+            for names in SKILL_DAEMON_CREDENTIAL_VARS.values() for var in names
+        }
+        assert added
+        servarr = documented.pop("ISTOTA_SERVARR_<APP>_API_KEY")
+        assert all(skills == servarr for var, skills in added.items() if "_SERVARR_" in var)
+        expected = skills_by_variable((n, s) for n, s in bundled_env_specs() if s.sensitive)
+        expected |= {var: skills for var, skills in added.items() if "_SERVARR_" not in var}
+        assert documented == expected
+
+    def test_each_plain_variable_of_a_skill_is_where_it_is_seen(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        plain = skills_by_variable(
+            (n, s) for n, s in bundled_env_specs() if not s.sensitive and not s.proxy_only
+        )
+        assert documented_skills(subsection_of(doc, self.MODEL)) == plain
+        withheld = {s.var for _n, s in bundled_env_specs() if s.proxy_only}
+        assert withheld and withheld <= set(codes_in_first_column(subsection_of(doc, self.PROGRAMS)))
+
+    @classmethod
+    def runtime_problems(cls, doc: str) -> dict[str, list[str]]:
+        """The two tables against what sets them, in both directions."""
+        model, programs = runtime_variables()
+        plain = {s.var for _n, s in bundled_env_specs() if not s.sensitive and not s.proxy_only}
+        withheld = {s.var for _n, s in bundled_env_specs() if s.proxy_only}
+        found = {
+            cls.MODEL: name_problems(codes_in_first_column(subsection_of(doc, cls.MODEL)), model | plain),
+            cls.PROGRAMS: name_problems(
+                codes_in_first_column(subsection_of(doc, cls.PROGRAMS)), programs | withheld),
+        }
+        return {heading: problems for heading, problems in found.items() if problems}
+
+    def test_what_the_daemon_sets_is_in_the_table_of_who_sees_it(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        assert self.runtime_problems(doc) == {}
+        assert self.runtime_problems(without_rows(doc, "| `ISTOTA_TURN_AUTHOR`")) == {
+            self.PROGRAMS: ["ISTOTA_TURN_AUTHOR: not in the table"]}
+        for row, heading in (("ISTOTA_BOT_DIR_NAME", self.MODEL), ("ISTOTA_EGRESS_LOG", self.PROGRAMS)):
+            stale = doc.replace(f"| `{row}` |", f"| `NO_SUCH_VAR` | x |\n| `{row}` |")
+            assert self.runtime_problems(stale) == {heading: ["NO_SUCH_VAR: a row for a field nothing reads"]}
+
+    def test_a_write_the_scan_cannot_read_fails(self, monkeypatch):
+        gone = {k: v for k, v in FILLED_IN.items() if "servarr" not in k}
+        monkeypatch.setitem(globals(), "FILLED_IN", gone)
+        with pytest.raises(AssertionError, match="cannot read"):
+            runtime_variables()
+
+    def test_the_trust_store_names_of_the_programs_are_named(self):
+        from istota.executor import SKILL_CLI_TLS_VARS
+
+        prose = subsection_of(ENVIRONMENT_PAGE.read_text(), self.PROGRAMS).split("\nWith `SSL_CERT_FILE`")[1]
+        named = {"SSL_CERT_FILE", *re.findall(r"`([A-Z_]+)`", prose)}
+        assert named == set(SKILL_CLI_TLS_VARS)
+
+
+class TestTheBundledSkillGuide:
+    """The guide's `env:` samples, loaded the way a skill is."""
+
+    PAGE = ROOT / "docs" / "development" / "add-a-bundled-skill.md"
+
+    @staticmethod
+    def variables(sample: str, directory: Path) -> list[str]:
+        from istota.skills import _loader
+
+        body = sample if sample.startswith("---") else f"---\ndescription: x\n{sample}---\n"
+        directory.mkdir()
+        (directory / "skill.md").write_text(body)
+        return [spec.var for spec in _loader._load_skill_meta(directory).env_specs]
+
+    def test_every_sample_declares_the_variables_it_shows(self, tmp_path):
+        blocks = re.findall(r"^( *)```yaml\n(.*?)^ *```", self.PAGE.read_text(), re.M | re.S)
+        samples = [
+            "".join(ln.removeprefix(indent) for ln in block.splitlines(keepends=True))
+            for indent, block in blocks if "env:" in block
+        ]
+        assert len(samples) == 3
+        assert self.variables(samples[1], tmp_path / "inline") == self.variables(samples[2], tmp_path / "listed")
+        for n, sample in enumerate(samples):
+            shown = re.findall(r'"var":"(\w+)"', sample)
+            assert shown and self.variables(sample, tmp_path / str(n)) == shown

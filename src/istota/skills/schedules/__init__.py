@@ -122,7 +122,10 @@ def cmd_access(args):
         # The sync drops these, so nothing about them waits on anyone; `check` says why.
         dropped = cron_loader._room_refusals(conn, config, user_id, jobs)
         report = [
-            cron_loader.pending_decisions(conn, user_id, job, ceiling=ceiling, is_admin=is_admin)
+            cron_loader.pending_decisions(
+                conn, user_id, job, ceiling=ceiling, is_admin=is_admin,
+                broker=config.security.credential_broker.enabled,
+            )
             for job in jobs
             if job.name not in dropped
         ]

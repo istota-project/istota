@@ -358,10 +358,20 @@ def update(conn, user_id: str, name: str, *, value: str | None, username: str | 
             raise LocalCredentialError(
                 field, f"{name} would clash with the existing credential {field_name}"
             )
-    if not binding["hosts"] and _grants.get_grant(conn, user_id, name) is not None:
-        raise LocalCredentialError(
-            "url", "this credential has access settings; remove its access first, or keep a site"
-        )
+    if not binding["hosts"]:
+        from istota.rooms.egress import credential_approved
+
+        if _grants.get_grant(conn, user_id, name) is not None:
+            raise LocalCredentialError(
+                "url",
+                "this credential has access settings; remove its access first, or keep a site",
+            )
+        if credential_approved(conn, user_id, name):
+            raise LocalCredentialError(
+                "url",
+                "an assignment or a scheduled job may use this credential; remove it on that "
+                "page first, or keep a site",
+            )
 
     _write_fields(conn, user_id, name, username_name, url_name, otp_name,
                   value=value, username=username, url=url, otp=otp, binding=binding, actor=actor)

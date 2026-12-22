@@ -37,6 +37,7 @@ from .config import Config
 # The static room-model table: a stdlib-only leaf importing nothing, so it
 # costs this module — which is imported on the Talk polling path — nothing.
 from istota.rooms.surfaces import is_room_member, is_weak_surface
+from istota.transport.registry import PERSON_SOURCE_TYPES
 # The cost-render rule, imported rather than copied. It already has two
 # implementations — this one and `web/src/lib/usageFormat.ts` — pinned against
 # each other by a parity test; a third, inside a surface, is exactly what those
@@ -621,12 +622,6 @@ async def cmd_help(ctx: CommandContext):
     return "\n".join(lines)
 
 
-# The source types `!status` files under "Your tasks" rather than "Background",
-# shared with the `!stop` listing so one task cannot be labelled two ways.
-# Deliberately *not* "every surface a person types at": `web` is absent, which
-# predates this and is `!status`'s own question to answer, not this command's.
-_INTERACTIVE_SOURCE_TYPES = frozenset({"talk", "email", "cli"})
-
 # SQLite stores an INTEGER in eight bytes and raises `OverflowError` out of the
 # driver above that, so the length bound is what keeps a long run of digits from
 # reaching the database at all. 18 digits is comfortably inside the limit and far
@@ -696,7 +691,7 @@ def _stop_listing(rows) -> str:
     lines = []
     for row in rows:
         tag = (
-            "" if row["source_type"] in _INTERACTIVE_SOURCE_TYPES
+            "" if row["source_type"] in PERSON_SOURCE_TYPES
             else f" [{row['source_type']}]"
         )
         lines.append(f"- `#{row['id']}`{tag}")
@@ -1884,7 +1879,7 @@ async def cmd_room(ctx: CommandContext):
         # Every verb sets something, or (`notes`) reads about other rooms.
         what = {
             "notes": "Reading your notes about rooms",
-            "threads": "Switching email threads on",
+            "deleted": "Switching me on in rooms you deleted",
         }.get(sub, "Changing this room's settings")
         refusal = _weak_refusal(ctx, what)
         if refusal is not None:
@@ -1893,8 +1888,8 @@ async def cmd_room(ctx: CommandContext):
     if sub == "notes":
         return _room_notes(ctx, room, rest)
 
-    if sub == "threads":
-        return _room_threads(ctx, room, rest)
+    if sub == "deleted":
+        return _room_deleted(ctx, room, rest)
 
     if room is None:
         return "This room isn't registered yet — send a message first, then set its default."
@@ -2032,7 +2027,7 @@ async def cmd_room(ctx: CommandContext):
         "`!room host`, `!room guests <off|held|direct>`, "
         "`!room speak [mention|classifier|off|default]`, "
         "`!room disposition [reserved|friendly|default]`, "
-        "`!room group [<id>|none]`, `!room notes [<room>]`, `!room threads [on <n>]`. "
+        "`!room group [<id>|none]`, `!room notes [<room>]`, `!room deleted [on <n>]`. "
         "Use `default` to clear."
     )
 
@@ -2181,13 +2176,14 @@ def _room_notes(ctx: CommandContext, room, query: str) -> str:
     return f"**Your notes about {label}**\n\n{notes}"
 
 
-def _room_threads(ctx: CommandContext, room, args: str) -> str:
-    """`!room threads [on <n>]`: the user's email threads that are switched off
-    and whose room they deleted, and the way to switch one on again (#1381).
+def _room_deleted(ctx: CommandContext, room, args: str) -> str:
+    """`!room deleted [on <n>]`: the email threads and WhatsApp groups the user
+    deleted the room of while I was switched off there, and the way to switch
+    one on again (#1381, #1403).
 
-    Stands in for the `!<bot> on` a member sends in the thread's room on the
-    web, so it is refused wherever `!room notes` is: the list names subjects
-    and correspondents.
+    Stands in for the `!<bot> on` a member sends in the room on the web, so it
+    is refused wherever `!room notes` is: the list names subjects and
+    correspondents.
     """
     from istota.confirmations import flatten
     from istota.rooms import veto as room_veto
@@ -2195,44 +2191,59 @@ def _room_threads(ctx: CommandContext, room, args: str) -> str:
 
     conn, user_id = ctx.conn, ctx.user_id
     if room is None or _in_shared_room(ctx) or _in_incognito_room(ctx):
-        return "Use your private chat with me for your email threads."
+        return "Use your private chat with me for the rooms you deleted."
+    word = room_veto.command_word(ctx.config)
 
-    def label(thread: dict) -> str:
-        subject = flatten(thread["subject"] or "") or "a thread whose subject I no longer have"
-        return f"{subject}, switched off {thread['at']} UTC"
+    def label(kept: dict) -> str:
+        if kept["surface"] == "whatsapp":
+            what = "A WhatsApp group"
+        else:
+            subject = flatten(kept["subject"] or "")
+            what = f"Email thread: {subject}" if subject else (
+                "An email thread whose subject I no longer have")
+        return f"{what}, switched off {kept['at']} UTC"
 
-    def waiting(thread: dict) -> str:
-        return ", ".join(
-            "you" if person == f"u:{user_id}" else flatten(person.partition(":")[2])
-            for person in thread["waiting"]
-        )
+    def waiting(kept: dict) -> str:
+        # A guest of a group is kept as a digest, which says nothing to anyone.
+        guests = [p for p in kept["waiting"] if not p.startswith("u:")]
+        names = ["you" if person == f"u:{user_id}" else flatten(person.partition(":")[2])
+                 for person in kept["waiting"]
+                 if person not in guests or kept["surface"] != "whatsapp"]
+        if guests and kept["surface"] == "whatsapp":
+            names.append("a guest" if len(guests) == 1 else f"{len(guests)} guests")
+        return ", ".join(names)
 
-    threads = room_veto.deleted_threads(conn, user_id)
-    if not threads:
-        return "No email thread of yours is switched off without a room."
+    rooms = room_veto.deleted_rooms(conn, user_id)
+    if not rooms:
+        return "No room you deleted has me switched off."
     words = args.split()
     if (len(words) == 2 and words[0].lower() == "on"
             and re.fullmatch(r"[0-9]{1,6}", words[1])
-            and 1 <= int(words[1]) <= len(threads)):
-        thread = threads[int(words[1]) - 1]
+            and 1 <= int(words[1]) <= len(rooms)):
+        kept = rooms[int(words[1]) - 1]
+        in_group = kept["surface"] == "whatsapp"
         outcome = room_veto.apply(
-            conn, ctx.config, room_token=thread["token"], verb=room_veto.ON,
-            author=ParticipantRef(surface=ctx.surface, surface_ref=user_id, user_id=user_id),
+            conn, ctx.config, room_token=kept["token"], verb=room_veto.ON,
+            # From this private chat, whatever surface that is on.
+            author=ParticipantRef(surface="web", surface_ref=user_id, user_id=user_id),
         )
         if outcome is not None and outcome.state == room_veto.ON:
-            return (f"I'm back on in the thread {label(thread)}. "
-                    "The next mail on it makes a new room.")
-        left = next((t for t in room_veto.deleted_threads(conn, user_id)
-                     if t["token"] == thread["token"]), thread)
-        word = room_veto.command_word(ctx.config)
-        return (f"Noted for the thread {label(thread)}. I stay off until these people "
-                f"agree, each by a mail on the thread with `!{word} on` as its first "
-                f"line: {waiting(left)}.")
-    lines = ["Email threads I am switched off in and whose room you deleted. "
-             "`!room threads on <number>` switches one on:"]
-    for number, thread in enumerate(threads, 1):
-        who = waiting(thread)
-        lines.append(f"{number}. {label(thread)}" + (f" by {who}" if who else ""))
+            return (f"I'm back on. {label(kept)}. The next "
+                    + ("message a member writes there" if in_group else "mail on it")
+                    + " makes a new room.")
+        left = next((r for r in room_veto.deleted_rooms(conn, user_id)
+                     if r["token"] == kept["token"]), kept)
+        how = (f"by sending `!{word} on` in the group" if in_group else
+               f"by a mail on the thread with `!{word} on` as its first line")
+        return (f"Noted. {label(kept)}. I stay off until these people agree, "
+                f"each {how}: {waiting(left)}.")
+    lines = ["Rooms you deleted while I was switched off there. "
+             "`!room deleted on <number>` switches one on:"]
+    for number, kept in enumerate(rooms, 1):
+        who = waiting(kept)
+        lines.append(f"{number}. {label(kept)}" + (f" by {who}" if who else ""))
+    if any(kept["surface"] == "whatsapp" for kept in rooms):
+        lines.append(f"A member can also send `!{word} on` in the WhatsApp group.")
     return "\n".join(lines)
 
 
@@ -2412,10 +2423,10 @@ async def cmd_status(ctx: CommandContext):
         rows = [r for r in rows if _weak_turn_here(ctx, db.get_task(conn, r["id"]))]
 
     interactive = [
-        r for r in rows if r["source_type"] in _INTERACTIVE_SOURCE_TYPES
+        r for r in rows if r["source_type"] in PERSON_SOURCE_TYPES
     ]
     background = [
-        r for r in rows if r["source_type"] not in _INTERACTIVE_SOURCE_TYPES
+        r for r in rows if r["source_type"] not in PERSON_SOURCE_TYPES
     ]
 
     status_emoji = {
