@@ -128,7 +128,7 @@ A card is filled only into a field whose page or frame is on one of the approved
 
 Release, on Settings > Wallet, takes a purchase out of the 30-day budget. It is offered for an automatic one that is `failed`, `cancelled` or `unreported` and still counts. Only the user can choose it, on that page. The bot cannot.
 
-The page lists the last 50, and older ones that can be released. The records outlive the task. Nothing is written to [Money](../features/money.md).
+The page lists the last 50, and older ones that can be released. The records outlive the task. Nothing is written to [Money](modules/money.md).
 
 ## The skill
 

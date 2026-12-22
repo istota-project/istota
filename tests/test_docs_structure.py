@@ -123,6 +123,7 @@ PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
 SORTED = frozenset({
     "features/contacts",
     "features/google-workspace",
+    "features/money",
     "features/nextcloud",
     "features/servarr",
     "features/sharing",
@@ -165,6 +166,9 @@ SORTED = frozenset({
     "deployment/running-the-stack",
     "deployment/security",
     "features/email",
+    "features/feeds",
+    "features/health",
+    "features/location",
     "features/usage",
     "getting-started/local-install",
     "getting-started/mac-app",
