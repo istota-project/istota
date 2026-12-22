@@ -574,9 +574,10 @@ def build_task_runtime(
         # What is mounted at the workspace, for `memory_search reindex`: without
         # these a host folder reads as an undeclared mount there, and the
         # reindex leaves the files alone (`storage.workspace_mount_problem`).
-        for name in (FSTYPE_ENV, REQUIRED_ENV):
-            if name in os.environ:
-                proxy_base_env[name] = os.environ[name]
+        if FSTYPE_ENV in os.environ:
+            proxy_base_env[FSTYPE_ENV] = os.environ[FSTYPE_ENV]
+        if REQUIRED_ENV in os.environ:
+            proxy_base_env[REQUIRED_ENV] = os.environ[REQUIRED_ENV]
         # What a shared room withholds, for the host-path allowlist: with
         # `files` withheld a skill CLI's roots drop the user's workspace, as the
         # sandbox's binds do. Only here, never in the model's env.
