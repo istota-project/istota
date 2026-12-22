@@ -31,7 +31,7 @@ A job is suspended when five runs in a row have failed, unless your operator cho
    | The error speaks of | Do |
    |---|---|
    | A host or a skill that was refused | [Approve it](give-a-job-network-access.md#approve-single-hosts-or-a-skill), if you know why the job needs it |
-   | A sign-in or a password | Renew it under Settings > Connections or Credentials |
+   | A sign-in or a password | Renew it under Settings > Connections or Credentials. For a stored credential, also check that "Allow scheduled tasks" is on for it, and that the job has a `room`. Without a room it gets no credential |
    | A time limit | Give the job less to do at once |
    | A usage limit, or a model that does not answer | Wait. If the job names a brain, no other steps in for it |
    | A command that ended with a number | Run the script by hand, and correct it |
@@ -55,7 +55,7 @@ Your jobs are in one file, `CRON.md`. The page lists what is wrong in it.
    | Message | Correct it so |
    |---|---|
    | is not a cron schedule | Five parts with spaces between, such as `0 9 * * 1` |
-   | is not a timezone Istota knows | A name such as `America/New_York`, not `EST` or `PST` |
+   | is not a timezone Istota knows | A name such as `America/New_York`, not `PST` |
    | must be a TOML boolean | `true` or `false` without quotes |
    | another job above already has this name | Give one of them another name |
    | is not one of your rooms | The token of a room that you are in |

@@ -24,9 +24,11 @@ The third is about failure. A chat that fails says so in the chat. A job that wr
 
 ## Why the text is approved, and not the job
 
-If a job is to have more, you approve its exact wording. A job is only its text. The one that reads "summarise the news" and the one that reads "summarise the news and send my notes along" may have the same name, and only one of them did you agree to.
+If a job is to have more, you approve its exact wording, since its text is what says what it does. The one that reads "summarise the news" and the one that reads "summarise the news and send my notes along" may have the same name, and only one of them did you agree to.
 
 The bot can edit the file where jobs are kept. That is what makes "remind me tomorrow" work. The file can therefore only ask for more than your operator lets every job have. You give the answer, on the job's page or through a link that is sent to you. When the text changes, the answer has lost its question, and Istota asks again.
+
+The answer covers the text and nothing the text points to. If a job follows a list in one of your files, or runs a script there, a later change to that file changes what the job does, and nobody asks you.
 
 Single hosts are different. They say where a job may go and not what it does, so they stay when you correct a spelling mistake.
 

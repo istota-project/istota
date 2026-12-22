@@ -35,6 +35,8 @@ At first an assignment reaches only the services that Istota is set up with. It 
 2. Under "Network access", add each host it needs, such as `installer.example.com`, or a skill.
 3. After the first wakes, look there again. What it tried and could not reach is listed, and so is a notice under the bell. Add only what you expected.
 
+It cannot use the credentials you stored, so do not give it work that needs a password from there.
+
 **The browser and the devbox can send to anywhere once you add them.** [About network access](../../explanation/network-access.md) says what that means.
 
 ## Follow it

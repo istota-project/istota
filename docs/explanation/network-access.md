@@ -20,7 +20,7 @@ Istota therefore asks of each task whether a person is there, and what it holds.
 
 **When nobody is there**, a task gets one or the other. A scheduled job starts limited: it has your data, and reaches only what you approved for it. A public job is the reverse. It may read every public site, and has nothing of yours in hand. An assignment is always limited, and so is a line in `TASKS.md`, for which nothing can be approved.
 
-**Both at once** a job gets only as full access. You give it for one exact text, or the operator lets all jobs have it.
+**Both at once** a job gets only as full access. You give it for one exact text, or the operator lets all jobs have it. Jobs that are older than this rule also have it, until their owner chooses Limited. `istota doctor` counts them.
 
 **When somebody else is asking**, a guest in a room or the writer of a mail, the task has nothing of yours to begin with, or only the little that you allowed.
 
@@ -58,6 +58,8 @@ The exception is a site for which you stored a credential and gave the task acce
 - **The browser and the devbox know no hosts.** Once a job or an assignment has one of them, it can send to anywhere.
 - **An approved host stays approved.** If the job's text changes, its hosts and skills remain. A job that has your data and one approved host can send that host whatever it has. Look at them when you no longer need them.
 - **A public job's text is not read by anyone** on most installs. The job has nothing of yours but what somebody, or the bot, wrote into the text.
+- **Only the job's text is approved.** A file that the job follows, or a script that it runs, can be changed afterwards by anyone who can write there, a limited task of yours included. A job with full access then does what the file says.
+- **What an admin's job publishes needs no approval.** A job of an admin can put its answer where every user's briefings can read it (`publish_shared_kv`), also when it is limited. A task that can write the admin's `CRON.md` can add such a job.
 - **What is written down travels.** A limited task can leave a sentence in a file or a memory, and you ask about it tomorrow in a chat that has the open web.
 - **Search terms go to the search provider**, and stock symbols to the price service. This is so in limited tasks too.
 - **Your own approval.** A draft that you send, or a link in a message that you open, is your decision, even if a page wrote the text.

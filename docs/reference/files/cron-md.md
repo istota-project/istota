@@ -58,7 +58,7 @@ A field that is not in this table is ignored without an error. "Reported" means 
 | `enabled` | true or false | `true` | `false` keeps the job in the file and does not run it | The default is used, reported |
 | `once` | true or false | `false` | `true` removes the job from the file after a run that worked. [More](#one-time-jobs) | The default is used, reported |
 | `target` | string | None: the result is posted nowhere | [Rooms and delivery](#rooms-and-delivery) | An unknown destination is left out at delivery, logged. A room the user is not in: the job does not run, reported |
-| `room` | string | None | The token of the room the job runs in | A room the user is not in, or something that is not a room token: the job is deleted, reported |
+| `room` | string | None | The token of the room the job runs in. **Without one, the job gets none of the user's [stored credentials](../credentials.md)** while the credential broker is on, which is the default | A room the user is not in, or something that is not a room token: the job is deleted, reported |
 | `silent_unless_action` | true or false | `false` | [What it does](#quiet-jobs) | The default is used, reported |
 | `skip_log_channel` | true or false | `false` | `true` keeps the job's runs out of the user's [log destination](../delivery-routing.md#purposes) | The default is used, reported |
 | `reach` | string | None: `limited`, or `full` where the operator's setting is `full` | `"limited"`, `"public"`, `"full"`. [More](#network-access) | `limited`, reported |
@@ -212,6 +212,8 @@ How far a job gets without approval is the operator's setting [`scheduled_job_ma
 | `public`, the default | `limited`, and `public` for a job that asks for it | `full` |
 | `full` | Everything. A job without `reach` runs as `full` | Nothing |
 
+**Under `full`, any task that can write `CRON.md` can make a job with full access**, a limited task included. That job has the browser profile, every skill and every public host, and its mail follows the user's setting. `istota doctor` warns.
+
 A job with `reach = "limited"` is limited under every setting, unless wider access was approved for its text. A job that waits for approval runs as `limited` until it has it, unless it is a `once` job.
 
 | `egress` entry | Asks for |
@@ -247,7 +249,7 @@ Under "except on threads I'm part of", the job's first reply on a thread still w
 
 ## Publishing a result
 
-With `publish_shared_kv`, a run that worked puts its result where the [shared block](../briefings.md) of any user's briefing can read it. A name alone goes to the namespace `briefing_shared_blocks`. An empty result is skipped, and the last one stays. When the result cannot be published, the run counts as failed.
+With `publish_shared_kv`, a run that worked puts its result where the [shared block](../briefings.md) of any user's briefing can read it. A name alone goes to the namespace `briefing_shared_blocks`. An empty result is skipped, and the last one stays. When the result cannot be published, the run counts as failed. Only an admin's job can publish. No approval is asked, also for a limited job, although its answer can contain what it read in the admin's files and memory.
 
 ## Brain, provider and model
 

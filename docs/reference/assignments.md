@@ -80,7 +80,7 @@ A wake is a task of its own. It is not retried when it fails, and it cannot star
 | | |
 |---|---|
 | Your files, calendar and contacts | As in your private chat |
-| Stored credentials | Those that you gave it access to. They can be sent only to a host it may reach |
+| Stored credentials | None while the [credential broker](sandbox.md) is on, which is the default. A wake is a task with no room, and [such a task gets none](credentials.md) |
 | The network | The services Istota is set up with, and the hosts and skills you added under "Network access". Those stay until you remove them |
 | The browser, the devbox, Google Workspace, questions to other users and every other skill that sends data out | Only if you added the skill |
 | Mail | Mail to your own addresses is sent. Any other waits as a draft, whatever your Sending mail setting |

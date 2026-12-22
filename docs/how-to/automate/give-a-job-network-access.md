@@ -8,7 +8,7 @@ This guide shows you how to decide what a scheduled job may reach on the interne
 
 ## Choose how much it needs
 
-A new job is limited: it has your files and memory, and reaches no website until you name it. A page that it reads can hold instructions meant for the bot. So give each job the first of these that is enough:
+A new job is limited: it has your files and memory, and reaches no website until you name it. A job from before Istota had these limits is not: it has full access until you choose Limited, and its page says that it runs as it did before. A page that it reads can hold instructions meant for the bot. So give each job the first of these that is enough:
 
 | Your job | Give it |
 |---|---|
@@ -56,7 +56,7 @@ The job now reads any public site and has none of your files, memory, credential
 
 ## Give it full access
 
-1. Read the job's text. It is what you approve.
+1. Read the job's text. It is what you approve. **A file it follows or a script it runs is not part of that**: whoever can change the file can later change what the job does. For such a job, stay with single hosts.
 2. Under Access, choose Full access.
 3. The dialog shows the text again. If it warns about hidden characters, do not approve before you know where they come from.
 4. Choose Approve, or Change access if your operator allows it without approval.

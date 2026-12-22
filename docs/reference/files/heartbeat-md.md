@@ -111,7 +111,7 @@ While the same checks keep failing, it alerts once in 24 hours at most. When oth
 | `message` | `Check failed: {value}` | The alert when the condition is not met. `{value}` stands for the output |
 | `timeout` | `30` | Seconds before the command is ended and the check fails |
 
-The command sees the user's folder, and not the host's files or other users'. `df -h /` therefore says nothing about the host: name a path in the workspace. Its network is the services that [the operator set up](../sandbox.md#network-access). Its skill calls work, and what they change is changed at once.
+The command sees the user's folder, and not the host's files or other users'. `df -h /` therefore says nothing about the host: name a path in the workspace. Its network is the services that [the operator set up](../sandbox.md#network-access). Skill calls work, and what they change is changed at once. A skill that reaches out itself, such as `browse`, is refused, and a check has no approval for it.
 
 A pipeline fails when any part of it does. `grep` without a match counts as a failure, so add `|| true` where that is not meant. A pipeline that ends in `head` or `grep -q` can end with status 141, because the reader stopped early.
 
