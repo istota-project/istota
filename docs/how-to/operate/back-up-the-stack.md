@@ -23,7 +23,14 @@ Keep it apart from the database backups. Whoever has both can read every credent
 ## If the workspace is in Nextcloud
 
 1. Check that the daily backups arrive. In the bot's Nextcloud files, or on the server in `/srv/mount/nextcloud/content/Backups/`, look for a recent date under `db/snapshots/` and under `config/`.
-2. Make sure that your backup of the Nextcloud covers the bot's files. The snapshots and everyone's files are there.
+2. Check that a date under `config/` also has `stack.env` and `host.env`, with the hostname and the way in. A first setup does not write them. If there are none, deploy the release you run again, which does:
+
+   ```bash
+   sudo grep ISTOTA_TAG= /srv/app/istota/.env
+   sudo istota-stack update vX.Y.Z
+   ```
+
+3. Make sure that your backup of the Nextcloud covers the bot's files. The snapshots and everyone's files are there.
 
 ## If the files are on the server
 
@@ -57,7 +64,7 @@ It leaves out [some things you also need](../../configuration/web-editor.md#back
 - The release key, if you do not use the project's: `sudo istota-stack release-key`.
 - The wheels in `/srv/app/istota/plugins/src/`, if you run skill plugins.
 - Any setting you gave the machine yourself, such as a static site's files or a certificate.
-- A way back into an admin account without mail. `sudo istota auth reset <user> --print-link` prints a password link on a machine where email sign-in is on.
+- A way back into an admin account without mail. `sudo istota auth reset <user> --print-link` prints a password link on a machine where email sign-in is on and the admin has an email identity. `sudo istota auth add <user> --email <address> --print-link` makes one.
 
 ## Take a backup now
 
