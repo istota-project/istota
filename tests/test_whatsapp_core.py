@@ -874,7 +874,7 @@ class TestWhatsAppSchemaMigration:
         ):
             assert binding_indexes[name] == 1, f"{name} is not unique"
         assert {
-            "user_id", "bootstrap_phone_number", "bsuid", "jid", "provider",
+            "user_id", "bootstrap_phone_number", "bsuid", "jid", "lid", "provider",
             "send_id", "username",
             "opted_out_at", "last_user_message_at", "enrolled_at", "last_seen_at",
             "updated_at",

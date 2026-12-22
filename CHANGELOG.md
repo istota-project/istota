@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An alert when a user's WhatsApp number has a different account.** On the Baileys connection whoever has a user's number is that user, and nobody was told when the number had passed to another person. Istota now remembers the WhatsApp account behind the number, and alerts the user and the admins when a message comes from a different one. The message is still accepted, so an admin should remove a number that is no longer the user's at once.
 - **The advice for a WhatsApp session that ended works.** The alert and `istota doctor` said to stop Istota before `istota whatsapp pair --reset`, which on the stack leaves nothing to do the pairing. They now say to leave it running and re-pair from Admin › Connections or with that command.
 - **`!retry` and `!resume` are refused by SMS.** `!help` listed them there, but no task asked for by text can be run again.
 - **A job answering your Gmail is no longer shown forged follow-ups.** After its first reply on a thread, anyone could write there under your correspondent's address and be read as them. The job now sees a later message only when Gmail confirmed that it came from that address's domain, and is told when one was left out. Follow-ups from a domain without a DMARC policy are left out too, though each still starts its own run.

@@ -164,6 +164,33 @@ def _task(config, task_id):
         return db.get_task(conn, task_id)
 
 
+class TestTheAccountBehindAMembersNumber:
+    """#1384 in a group: a member's turn runs at that user's full reach."""
+
+    def test_another_account_is_alerted_and_never_learned(self, config):
+        _apply(config, _roster([ALICE_JID, BOB_JID], added_by=ALICE_JID))
+        (first,) = _apply(config, _message("hello", lid="100000000000042@lid"))
+        assert first.pending_alerts == ()
+
+        (second,) = _apply(config, _message(
+            "hello again", lid="100000000000099@lid", message_id="M2",
+        ))
+
+        assert second.user_id == "alice"
+        assert len(second.pending_alerts) == 1
+        with db.get_db(config.db_path) as conn:
+            assert db.get_whatsapp_binding(conn, "alice").lid == "100000000000042@lid"
+
+    def test_a_number_not_matched_to_its_user_yet_learns_nothing(self, config):
+        with db.get_db(config.db_path) as conn:
+            db.reset_whatsapp_identity(conn, "alice")
+        _apply(config, _roster([ALICE_JID, BOB_JID], added_by=BOB_JID))
+        _apply(config, _message("hello", lid="100000000000042@lid"))
+        with db.get_db(config.db_path) as conn:
+            binding = db.get_whatsapp_binding(conn, "alice")
+        assert binding.jid == "" and binding.lid == ""
+
+
 # ---------------------------------------------------------------------------
 # The roster makes the room
 # ---------------------------------------------------------------------------
