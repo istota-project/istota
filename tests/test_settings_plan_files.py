@@ -43,14 +43,22 @@ def seed(install):
                           '```\nAfter\n')
 
 
+def scheduled_jobs(install):
+    with db.get_db(install[1].db_path) as conn:
+        return [tuple(row) for row in conn.execute("SELECT * FROM scheduled_jobs ORDER BY id")]
+
+
 def test_merge_keeps_prose_and_unrelated_toml_without_syncing(install):
     seed(install)
-    before_db = install[1].db_path.read_bytes()
+    with db.get_db(install[1].db_path) as conn:
+        cron_loader.sync_cron_jobs_to_db(conn, "alice", cron_loader.load_cron_jobs(install[1], "alice"))
+    before = scheduled_jobs(install)
+    assert len(before) == 2
     context, operations = preview(install, [{"name": "daily", "target": "email"}])
     assert [(op.identity, op.action) for op in operations] == [("daily", "update")]
     result = engine.execute_plan(operations, context)
     assert result.exit_code == 2 and not result.restart_required
-    assert install[1].db_path.read_bytes() == before_db
+    assert scheduled_jobs(install) == before
     content = install[2].read_text()
     assert content.startswith('Before\n```toml\n') and content.endswith('```\nAfter\n')
     doc = cron_loader.parse_cron_document(content, context.config, "alice")

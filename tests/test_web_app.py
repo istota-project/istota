@@ -2695,7 +2695,7 @@ class TestSettingsEndpoints:
 
     async def test_provider_keys_are_cli_only_but_still_known(self, tmp_path, client, app):
         # No web card, but CLI/runtime validation accepts provider_keys so
-        # `istota secret ensure -s provider_keys -k <id>` and the executor's
+        # `istota secret ensure --service provider_keys --key <id>` and the executor's
         # per-user key keep working. Any provider id is a key; native_brain,
         # which it replaced, is gone (`istota init` moves its rows).
         from istota.credentials import schema as secret_schema

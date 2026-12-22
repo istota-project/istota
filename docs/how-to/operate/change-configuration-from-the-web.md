@@ -83,31 +83,39 @@ If the command prints nothing and the page still shows the change as waiting, th
 
 After three minutes without Istota, the page tells you to repair it on the machine.
 
-1. Look at what is wrong: `sudo istota-stack status`, then `sudo istota-stack compose logs --tail 50 daemon web`.
+1. Look at what is wrong: `sudo istota-stack compose ps`, then `sudo istota-stack compose logs --tail 50 daemon web`.
 2. Undo what the change wrote. That is one or more of the three below. Do only those that your change touched.
 
 ### A setting
 
-1. List the kept files, newest first. The time in the name is in UTC:
+1. List the kept files, newest first:
 
    ```bash
    sudo sh -c 'ls -t /srv/app/istota/config/config.toml.bak.*'
    ```
 
+   The name has the time of the change, in UTC. The newest must be from the change that you want to undo. If it is older, that change touched only credentials or admins, and there is nothing to undo here.
+
 2. See what putting the newest back would change:
 
    ```bash
-   cd /srv/app/istota/config
-   sudo diff config.toml.bak.<time> config.toml
+   sudo diff /srv/app/istota/config/config.toml.bak.<time> /srv/app/istota/config/config.toml
    ```
 
-   It must show your change and nothing else. If it shows something else, the file is from before an earlier change, and putting it back would undo that one. Then correct the one setting in `config.toml` by hand instead, and go on with the restart in step 4.
+   It must show your change and nothing else. A change from the web also sorts the file and drops its comments. If it was the first one since setup or since an edit by hand, the comparison shows most of the file. Compare the sorted lines then, and pass over the comments:
+
+   ```bash
+   diff <(sudo sort /srv/app/istota/config/config.toml.bak.<time>) <(sudo sort /srv/app/istota/config/config.toml)
+   ```
+
+   If another setting differs too, putting the file back would undo that one as well. Then correct the one setting in `config.toml` by hand instead, and go on with the restart in step 4.
 
 3. Keep the present file, and put the old one back:
 
    ```bash
-   sudo cp -p config.toml config.toml.before-undo
-   sudo install -m 0600 -o 10001 -g 10001 config.toml.bak.<time> config.toml
+   sudo cp -p /srv/app/istota/config/config.toml /srv/app/istota/config/config.toml.before-undo
+   sudo install -m 0600 -o 10001 -g 10001 \
+       /srv/app/istota/config/config.toml.bak.<time> /srv/app/istota/config/config.toml
    ```
 
 4. Restart. `up` alone would leave the running programs on the settings they have:
@@ -116,7 +124,11 @@ After three minutes without Istota, the page tells you to repair it on the machi
    sudo istota-stack down && sudo istota-stack up
    ```
 
-5. When you can sign in again, delete `config.toml.before-undo`. It can hold credentials.
+5. When you can sign in again, delete the file you kept. It can hold credentials:
+
+   ```bash
+   sudo rm /srv/app/istota/config/config.toml.before-undo
+   ```
 
 ### A credential, the admins or a password
 

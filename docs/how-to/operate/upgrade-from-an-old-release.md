@@ -6,7 +6,7 @@ sidebar_label: Upgrade from an old release
 
 This guide shows you how to finish an update that an ordinary `istota-stack update` cannot finish on its own. Each section says how to tell whether it applies. Most installs need none of them.
 
-Update first, as in [how to update Istota](update.md). `config.toml` is yours, and no release rewrites it, so a renamed setting stays under its old name until you change it.
+Update first, as in [how to update Istota](update.md). From a release older than 0.55.0 an ordinary update is refused, because the release key has changed since. [Go through 0.55.0](verify-and-rotate-the-release-key.md#follow-the-projects-rotation) then. `config.toml` is yours, and no release rewrites it, so a renamed setting stays under its old name until you change it.
 
 ## If the daemon refuses the bundled Nextcloud
 

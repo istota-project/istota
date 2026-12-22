@@ -244,7 +244,7 @@ Reading in the All, Unread and Starred views marks messages read. A message coun
 
 **Files**: the files and connections Istota can reach for you, with a text editor, quick notes, your config files, scripts and pins. Shown when you have a workspace, a Drive connection, or folder shares from other servers. See [Files](files.md).
 
-**Groups**: one overview per group you belong to, with its notebook, members, rooms, briefings and shared files. Shown when you belong to a group, and to every admin. See [Groups](groups.md).
+**Groups**: one overview per group you belong to, with its notebook, members, rooms, briefings and shared files. Shown when you belong to a group, and to every admin. See [Groups](../reference/groups.md).
 
 **Dashboard**: shows available features for the authenticated user. When [Google Workspace](google-workspace.md) is enabled, users link their Google accounts from Settings → Connections. Admin → Connections has a Google Workspace card with configuration status, the callback URL and allowed service access. Its Configure action opens the Google fields in Admin → Configuration; the card reports loaded settings, without testing credentials or connecting a user's account.
 

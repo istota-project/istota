@@ -4176,7 +4176,7 @@ def cmd_chat_backfill_history(args):
 
 def cmd_tasks_file_status(args):
     """Show status of TASKS.md file tasks."""
-    from .tasks_file_poller import discover_tasks_files
+    from .tasks_file_poller import discover_tasks_files, tracked_task_text
     config = load_config(Path(args.config) if args.config else None)
 
     # Discover and show TASKS files
@@ -4206,8 +4206,9 @@ def cmd_tasks_file_status(args):
 
     print(f"Tracked tasks (most recent {len(tasks)}):")
     for t in tasks:
-        content_preview = t.normalized_content[:40]
-        if len(t.normalized_content) > 40:
+        text = ' '.join(tracked_task_text(t).split())
+        content_preview = text[:40]
+        if len(text) > 40:
             content_preview += "..."
         print(f"  [{t.id}] {t.status:12} {t.user_id:15} {content_preview}")
 

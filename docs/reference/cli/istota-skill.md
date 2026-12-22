@@ -49,7 +49,7 @@ In a task, the last three are carried out after the task succeeds. `set-contains
 
 | | `istota-skill kv` | [`istota kv`](istota.md#key-value-store) |
 |---|---|---|
-| Whose store | The task's user. `--group ID` is the store of one of their [groups](../../features/groups.md) | Any user, with `-u` |
+| Whose store | The task's user. `--group ID` is the store of one of their [groups](../groups.md) | Any user, with `-u` |
 | `set --value-file` | A file in the task's own folders | Any file that the command can read |
 | Sets | Yes | No |
 
