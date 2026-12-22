@@ -27,6 +27,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Knowledge facts and stored values | The search index is deleted, since it is made from other data |
 | Held mail | Discarded first, so that it can never be sent |
 | Private SMS, WhatsApp and email rooms, with their messages | The rooms are deleted afterwards. The next message from the same number starts an empty one |
+| The switch of an email thread the bot was off in, when they had deleted its room | The bot is no longer off there for other users on the thread |
 | Rooms in the web app that nobody else was ever in, with their messages | The rooms and their part of the search index are deleted afterwards |
 | Assignments and tasks | Assignments are abandoned and waiting tasks cancelled first. A running task is told to stop |
 | Files and module databases | |

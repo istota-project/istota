@@ -101,6 +101,9 @@ class ThreadRoom:
     ref: str
     #: The istota user the thread's mail belongs to.
     host: str
+    #: The room was deleted while the bot was switched off in it: only the
+    #: switch is left (`db._keep_thread_switch`), so it is always vetoed.
+    deleted: bool = False
 
 
 @dataclass(frozen=True)
@@ -172,8 +175,29 @@ def thread_binding(conn, token: str | None):
     return binding
 
 
+def _thread_at(conn, token: str | None) -> ThreadRoom | None:
+    """The thread room under ``token``, or what is left of one deleted while
+    the bot was switched off in it (#1381), or None."""
+    if not token:
+        return None
+    if db.get_room(conn, token) is not None:
+        binding = thread_binding(conn, token)
+        return binding and ThreadRoom(token=token, ref=binding.surface_ref,
+                                      host=find_host(conn, token))
+    policy = room_policy.get_policy(conn, token)
+    if policy is None or policy.vetoed_at is None:
+        return None
+    binding = db.get_room_binding(conn, token, SURFACE)
+    return binding and ThreadRoom(token=token, ref=binding.surface_ref,
+                                  host=policy.host_user_id, deleted=True)
+
+
 def find_thread_room(conn, config: "Config", email) -> ThreadRoom | None:
-    """The room this message's thread already is, or None. Reads only."""
+    """The room this message's thread already is, or None. Reads only.
+
+    A thread whose room was deleted while the bot was switched off in it is
+    found too, marked ``deleted``: the switch outlives the room (#1381).
+    """
     named = {
         mid for value in (getattr(email, "references", None),
                           getattr(email, "in_reply_to", None))
@@ -184,11 +208,9 @@ def find_thread_room(conn, config: "Config", email) -> ThreadRoom | None:
             conn, mid, by_reply=mid in named,
         )
         token = db._canonical_room_token(conn, token, cross_surface=False) if token else None
-        binding = thread_binding(conn, token)
-        if binding is None:
-            continue
-        return ThreadRoom(token=token, ref=binding.surface_ref,
-                          host=find_host(conn, token))
+        room = _thread_at(conn, token)
+        if room is not None:
+            return room
     return None
 
 
@@ -206,7 +228,8 @@ def in_switched_off_thread(conn, config: "Config", email) -> bool:
 
 
 def switched_off_threads(conn, user_id: str) -> list[str]:
-    """The tokens of ``user_id``'s own thread rooms that are switched off.
+    """The tokens of ``user_id``'s own thread rooms that are switched off, those
+    whose room they deleted included.
 
     For a listing to say what it left out. Read from the registry and never
     from the dropped mail: saying that a hit was dropped would say the words
@@ -217,8 +240,13 @@ def switched_off_threads(conn, user_id: str) -> list[str]:
     rows = conn.execute(
         "SELECT b.room_token FROM room_bindings b "
         "JOIN room_members m ON m.room_token = b.room_token "
-        "WHERE b.surface = ? AND m.user_id = ? ORDER BY b.room_token",
-        (SURFACE, user_id),
+        "WHERE b.surface = ? AND m.user_id = ? "
+        "UNION SELECT b.room_token FROM room_bindings b "
+        "JOIN room_policy p ON p.room_token = b.room_token "
+        "WHERE b.surface = ? AND p.host_user_id = ? "
+        "AND NOT EXISTS (SELECT 1 FROM rooms r WHERE r.token = b.room_token) "
+        "ORDER BY b.room_token",
+        (SURFACE, user_id, SURFACE, user_id),
     ).fetchall()
     return [row["room_token"] for row in rows if is_vetoed(conn, row["room_token"])]
 
@@ -280,7 +308,7 @@ def _token_by_stored_mail(conn, message_id: str, *, by_reply: bool) -> str | Non
             if not row[0]:
                 continue
             token = db._canonical_room_token(conn, row[0], cross_surface=False)
-            if thread_binding(conn, token) is not None:
+            if _thread_at(conn, token) is not None:
                 return token
     return None
 
@@ -288,7 +316,11 @@ def _token_by_stored_mail(conn, message_id: str, *, by_reply: bool) -> str | Non
 def is_present(conn, room_token: str, sender: str | None) -> bool:
     """Whether the envelope sender is already one of the thread's people."""
     address = fold(parseaddr(sender or "")[1])
-    return bool(address) and conn.execute(
+    if not address:
+        return False
+    if db.get_room(conn, room_token) is None:
+        address = db.thread_person_digest(room_token, address)
+    return conn.execute(
         "SELECT 1 FROM room_participants WHERE room_token = ? AND surface = ? "
         "AND surface_ref = ? AND left_at IS NULL LIMIT 1",
         (room_token, SURFACE, address),
@@ -296,11 +328,16 @@ def is_present(conn, room_token: str, sender: str | None) -> bool:
 
 
 def speaking_user(conn, config: "Config", room_token: str, sender: str | None) -> str | None:
-    """The istota user a turn speaks as: the sender's user, only if a member."""
+    """The istota user a turn speaks as: the sender's user, only if a member.
+
+    A thread's one member is its host, who stays that when the room is deleted
+    while switched off.
+    """
     user = config.find_user_by_email(fold(parseaddr(sender or "")[1]))
     if user and db.is_room_member(conn, room_token, user):
         return user
-    return None
+    room = _thread_at(conn, room_token) if user else None
+    return user if room is not None and room.deleted and room.host == user else None
 
 
 def author_ref(conn, config: "Config", room_token: str, sender: str | None) -> ParticipantRef:
@@ -505,10 +542,9 @@ def _bound_room(conn, ids: list[str]) -> ThreadRoom | None:
     for mid in ids:
         token = db.resolve_room_token(conn, SURFACE, mid)
         token = db._canonical_room_token(conn, token, cross_surface=False) if token else None
-        binding = thread_binding(conn, token)
-        if binding is not None:
-            return ThreadRoom(token=token, ref=binding.surface_ref,
-                              host=find_host(conn, token))
+        room = _thread_at(conn, token)
+        if room is not None:
+            return room
     return None
 
 
@@ -557,6 +593,8 @@ def _register_sent_thread(
     people = [(address, name) for address, name in _addresses([*to, *cc])
               if not is_bot_address(config, address)]
     existing = _bound_room(conn, root_ids)
+    if existing is not None and existing.deleted:
+        return None
     if existing is not None:
         if existing.host != user_id:
             logger.warning("Sent mail for %s threads onto a room they do not host; "

@@ -70,6 +70,8 @@ If the host leaves a room on Talk, or the account of a web room's host is remove
 
 It is refused while any member has a task running there, or a question waiting for an answer. Try again afterwards. Look at your list of rooms to see that the room is gone.
 
+The room of an email thread can be deleted in the same way. The next mail on the thread makes a new one, unless the bot is switched off there: then it [stays off](switch-istota-off-in-a-room.md#switch-it-back-on).
+
 The search index, the transcripts of tasks, backups and what the bot noted in a member's own memory can still hold text from the room afterwards. See [Web chat](../../reference/web-chat.md#what-deleting-removes).
 
 Only the creator can delete a room. Anyone else is offered Leave room there, which takes only them out of it. A room that is open in Talk has Hide room instead. That takes it off your own list, and it comes back when you write in it.
