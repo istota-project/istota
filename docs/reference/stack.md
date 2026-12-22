@@ -14,7 +14,7 @@ The stack is the set of containers Istota runs as, on a Debian 13 machine dedica
 |---|---|---|
 | `daemon` | always | The scheduler and the tasks. Its container is `istota-daemon-1` |
 | `web` | always | The web UI and the webhook receiver |
-| `nginx` | always | The only published entry port |
+| `nginx` | always | The entry to the stack |
 | `browser` | profile `browser` | Chrome for web browsing, with a VNC display per user |
 | `whatsapp-baileys` | profile `whatsapp-baileys` | The sidecar for a paired WhatsApp session |
 | `signaling` | profile `signaling` | Talk's signaling server |
@@ -124,7 +124,7 @@ These volumes are in no backup.
 
 ## Ingress and TLS
 
-`nginx` is the only listener the stack publishes. `INGRESS` in `host.env` is the mode:
+`nginx` is the entry to the stack, and by default the only service that other machines can reach. The browser's API and console and the Talk signaling server are published too, on the machine's loopback unless `.env` says otherwise. `INGRESS` in `host.env` is the mode:
 
 | `INGRESS` | nginx listens on | TLS |
 |---|---|---|

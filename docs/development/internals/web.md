@@ -320,7 +320,7 @@ The SvelteKit build is served as static files for all other `/istota/*` paths.
 | `web_chat_rooms` | A user's handle on a room: colour, push mode, whether it is listed |
 | `notifications` | The rows behind the bell |
 
-Column-level detail is in [database](../../architecture/database.md) and `schema.sql`.
+Column-level detail is in [database](database.md) and `schema.sql`.
 
 ## Where the code lives
 

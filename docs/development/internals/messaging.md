@@ -20,7 +20,7 @@ Every channel is a transport in `src/istota/transport/`. Inbound it normalizes a
 
 With signaling on (`transport/talk/signaling.py`, `supervisor.py`), the poll loop is not started, so there is one driver at a time. `room_sync_interval` compares each room's latest message id with the cursor and fetches the rooms that are behind. The daemon does not start when no server is registered in Talk or `websockets` is missing, and there is no fallback to polling.
 
-**Progress.** The id of the first acknowledgement is stored on the task, and `TalkEventSubscriber` edits that message from the [task event stream](../../architecture/scheduler.md#task-event-streaming). `LogChannelSubscriber` reads the same stream on its own, prefixes its lines with `[task_id #channel]` and serves the `log` purpose: an edited stream where the surface can edit, one summary where it cannot. Tool output of several lines is cut to the first. Neither quotes.
+**Progress.** The id of the first acknowledgement is stored on the task, and `TalkEventSubscriber` edits that message from the [task event stream](scheduler.md#task-event-streaming). `LogChannelSubscriber` reads the same stream on its own, prefixes its lines with `[task_id #channel]` and serves the `log` purpose: an edited stream where the surface can edit, one summary where it cannot. Tool output of several lines is cut to the first. Neither quotes.
 
 The split at 30,000 characters is below Talk's own limit of 32,000.
 

@@ -301,7 +301,7 @@ A task cannot reach a database, so some changes are written as JSON files in the
 
 The scheduler writes one file of this kind itself, `task_<id>_health_op_failures.json`, when a health operation fails part way, so that the rows can be recovered. It is not deleted on a retry.
 
-A task that answers somebody else's mail, a text message or a stranger's page has most of these dropped. A public job keeps only `subtasks`. [Deferred DB operations](../architecture/scheduler.md#deferred-db-operations) covers retries.
+A task that answers somebody else's mail, a text message or a stranger's page has most of these dropped. A public job keeps only `subtasks`. [Deferred DB operations](../development/internals/scheduler.md#deferred-db-operations) covers retries.
 
 ## Checks only admins may schedule
 

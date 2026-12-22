@@ -169,7 +169,7 @@ def make_registry(config: "Config") -> TransportRegistry:
     (``tests/test_docs_inventories.py``), which reads them out of this
     function's *source* rather than calling it — a registry built from a
     default ``Config`` is missing the four gated ones. A ninth transport
-    therefore wants a line in ``docs/architecture/overview.md`` and, if
+    therefore wants a line in ``docs/development/internals/overview.md`` and, if
     anything arrives over it, the input-channel diagram in ``docs/index.md``.
     """
     from .email import EmailTransport

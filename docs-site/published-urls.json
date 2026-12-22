@@ -317,6 +317,23 @@
     "deferred-db-operations",
     "configuration"
   ],
+  "/development/add-a-bundled-skill/": [
+    "create-the-skill",
+    "write-the-program",
+    "give-it-settings-and-credentials",
+    "tell-the-model-what-changed",
+    "check-it",
+    "related"
+  ],
+  "/development/add-a-deployment-test/": [
+    "choose-the-stack",
+    "choose-a-profile",
+    "add-a-service",
+    "write-the-scenario",
+    "run-it",
+    "prove-that-it-can-fail",
+    "related"
+  ],
   "/development/adding-skills/": [
     "1-create-the-skill-directory",
     "2-write-skillmd-with-frontmatter",
@@ -338,6 +355,28 @@
     "graduation",
     "removal"
   ],
+  "/development/internals/assignments/": [
+    "the-tables",
+    "one-writer-of-the-state",
+    "creating-a-wake",
+    "running-a-wake",
+    "finishing-a-wake",
+    "no-file-access-under-the-write-lock",
+    "activation"
+  ],
+  "/development/internals/brain/": [
+    "layout",
+    "brain-protocol",
+    "model-identity",
+    "brainrequest",
+    "brainresult",
+    "claudecodebrain",
+    "nativebrain",
+    "brain-fallback-availability-failover",
+    "api-error-helpers",
+    "configuration",
+    "adding-a-new-brain"
+  ],
   "/development/internals/briefings/": [
     "one-gather-one-call",
     "groups",
@@ -353,6 +392,21 @@
     "wordpress",
     "the-arr-apps",
     "wallet"
+  ],
+  "/development/internals/context/": [
+    "selection-algorithm",
+    "talk-context",
+    "db-context",
+    "shared-rooms",
+    "background-task-exclusion"
+  ],
+  "/development/internals/database/": [
+    "tables",
+    "module-databases",
+    "key-operations",
+    "single-source-of-truth-for-task-columns",
+    "wal-mode",
+    "schema-initialization"
   ],
   "/development/internals/egress/": [
     "the-finding-behind-it",
@@ -377,6 +431,16 @@
     "sending",
     "threads-and-notes",
     "connected-accounts-and-watching"
+  ],
+  "/development/internals/executor/": [
+    "prompt-assembly",
+    "brain-invocation",
+    "environment-variables",
+    "credential-proxy-and-authorization",
+    "streaming-events",
+    "result-composition",
+    "output-validation",
+    "security-functions"
   ],
   "/development/internals/feeds/": [
     "storage",
@@ -409,6 +473,15 @@
     "garmin-import",
     "the-time-zone"
   ],
+  "/development/internals/memory/": [
+    "read-path-executor",
+    "write-paths",
+    "retention",
+    "storage-layout",
+    "knowledge-graph-integration",
+    "failure-modes-and-degradation",
+    "cli-surface"
+  ],
   "/development/internals/messaging/": [
     "talk",
     "phone-rooms",
@@ -426,6 +499,13 @@
     "exchange-rates",
     "invoices",
     "yearly-figures"
+  ],
+  "/development/internals/overview/": [
+    "the-path-of-a-task",
+    "module-map",
+    "browser-container",
+    "design-decisions",
+    "layout-of-the-repository"
   ],
   "/development/internals/rooms/": [
     "the-room-model",
@@ -447,10 +527,43 @@
     "tables",
     "where-the-code-lives"
   ],
+  "/development/internals/scheduler/": [
+    "modes",
+    "persistent-asyncio-runtime",
+    "main-loop",
+    "memory-pressure",
+    "worker-pool",
+    "task-event-streaming",
+    "delivery-routing",
+    "deferred-db-operations",
+    "cleanup"
+  ],
   "/development/internals/security/": [
     "what-a-claim-rests-on",
     "how-the-network-list-was-measured",
     "where-each-use-of-cryptography-is"
+  ],
+  "/development/internals/tasks/": [
+    "creating-a-task",
+    "claiming-a-task",
+    "running-a-task",
+    "handling-the-result",
+    "stopping-a-running-task",
+    "after-the-transaction",
+    "log-channel-messages",
+    "adding-a-column-to-tasks",
+    "database-connections-are-short"
+  ],
+  "/development/internals/testbed/": [
+    "what-is-in-it",
+    "two-shapes",
+    "profiles",
+    "services",
+    "what-a-test-stack-changes",
+    "the-email-suite",
+    "the-prompt-goldens",
+    "the-talk-double",
+    "the-upgrade-harness"
   ],
   "/development/internals/web/": [
     "ios-server-discovery",
@@ -483,7 +596,8 @@
     "running-it-by-hand",
     "false-positives",
     "tests",
-    "if-something-already-leaked"
+    "if-something-already-leaked",
+    "what-the-scans-do-not-catch"
   ],
   "/development/setup/": [
     "prerequisites",
@@ -499,6 +613,27 @@
     "dependencies",
     "documentation"
   ],
+  "/development/skill-manifest/": [
+    "fields",
+    "placeholders",
+    "where-a-value-comes-from",
+    "how-credentials-reach-a-skill",
+    "related"
+  ],
+  "/development/test-tiers/": [
+    "markers",
+    "deployment-tiers",
+    "when-to-run-each-tier",
+    "integration",
+    "live",
+    "linux",
+    "smoke-and-full",
+    "testbed",
+    "vm",
+    "scriptstest-upgradesh",
+    "negative-controls",
+    "related"
+  ],
   "/development/testing/": [
     "what-to-install",
     "running-tests",
@@ -507,7 +642,9 @@
     "test-patterns",
     "shared-fixtures-conftestpy",
     "testing-skills",
-    "tdd-workflow"
+    "tdd-workflow",
+    "choose-what-to-run",
+    "related"
   ],
   "/development/writing-documentation/": [
     "which-type-a-passage-is",
@@ -518,6 +655,14 @@
     "move-split-or-merge-a-page",
     "build-and-check-the-site",
     "record-new-addresses"
+  ],
+  "/explanation/architecture/": [
+    "what-runs-where",
+    "the-way-of-a-message",
+    "work-without-a-message",
+    "what-you-can-leave-out",
+    "what-follows-from-the-design",
+    "read-next"
   ],
   "/explanation/configuration/": [
     "why-there-are-two",
@@ -2366,7 +2511,14 @@
     "network-proxy",
     "credential-proxy",
     "secret-overrides",
-    "the-stack"
+    "the-stack",
+    "hostenv-and-env",
+    "what-istota-stack-passes-to-compose",
+    "inside-the-containers",
+    "a-tasks-environment",
+    "on-a-mac",
+    "development",
+    "used-by"
   ],
   "/reference/experimental-features/": [
     "flags",
@@ -2870,6 +3022,13 @@
     "credential-files",
     "logs",
     "used-by"
+  ],
+  "/reference/tasks/": [
+    "statuses",
+    "retries",
+    "errors-that-name-a-status-change",
+    "source-types",
+    "where-they-are-shown"
   ],
   "/reference/usage/": [
     "what-is-recorded",

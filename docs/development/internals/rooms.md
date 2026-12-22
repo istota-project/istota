@@ -147,7 +147,7 @@ Without bubblewrap (`istota serve` on macOS), withholding removes the scope from
 
 ## What the model is told
 
-The prompt has two halves (see [executor](../../architecture/executor.md)). In a shared room the system half carries a **room card** (`executor.room_card`) in place of the old one-line group notice. It is built from tables, never from model output, and lists:
+The prompt has two halves (see [executor](executor.md)). In a shared room the system half carries a **room card** (`executor.room_card`) in place of the old one-line group notice. It is built from tables, never from model output, and lists:
 
 - who reads the room: members by Istota user id, guests as a count, never a display name;
 - the room's standing rule: each member's turn runs as that member, with their own reach, a confirmation goes to the asker's own private chat with the bot, and what happens to a guest's message under the room's `guest_reply` (answered as the host with nothing beyond the reply, that reply held for the host's approval, or recorded and not answered). This line is on every card, so a model asked to explain the room does not generalise this turn's principal into the room's owner or invent an approval rule;
@@ -258,7 +258,7 @@ A room's `group_id` is a filter: it decides which group's notebook a turn may lo
 | `tasks.audience`, `tasks.guest_participant_id`, `tasks.is_group_chat` | Per-task record of who read the room and whose turn it answered |
 | `tasks.about_room_token`, `tasks.private_park` | A turn linked to a shared room; a park whose question was asked privately |
 
-Column-level detail is in [database](../../architecture/database.md) and `schema.sql`.
+Column-level detail is in [database](database.md) and `schema.sql`.
 
 ## Where the code lives
 

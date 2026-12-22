@@ -16,7 +16,7 @@ paths:
 
 Nothing under `src/istota/` may import it. That is convention, not a guard: no test checks it. `pythonpath = ["src", "."]` in `pyproject.toml` is what makes `testbed.stack` importable. Not `["src", "testbed"]`, which would put names as generic as `stack`, `probe` and `services` on the default suite's path. `testpaths = ["tests"]`, so the testbed's own unit tests live under `tests/` (`tests/test_testbed_services.py`, `tests/test_smoke_tier.py`, `tests/test_full_tier.py`).
 
-The developer-facing version is `docs/development/testing.md`: which tier to run when, and how to add a service. This file is the internals and the traps.
+The developer-facing versions are `docs/development/test-tiers.md` (which tier to run when), `docs/development/add-a-deployment-test.md` (how to add a service or a scenario) and `docs/development/internals/testbed.md` (how it works). This file is the internals and the traps.
 
 ## The one shape
 
