@@ -304,22 +304,37 @@
     );
   }
 
-  let sections = $derived.by(() => {
-    if (!view) return [];
+  /** The sections holding a match, and whether it was found in help text.
+   *  A key inside a table (`output_cap` in `[models] overrides`) is named only
+   *  there. Help is searched when no name or value matches, so prose does not
+   *  widen a plain filter or a `?section=` link. */
+  let filtered = $derived.by(() => {
+    if (!view) return { sections: [], inHelp: false };
     const needle = filter.trim().toLowerCase();
     const all = view.sections.map((s) => ({
       ...s,
       secrets: standaloneSecrets.filter((secret) => secret.section === s.key),
     }));
-    if (!needle) return all;
-    return all
+    if (!needle) return { sections: all, inHelp: false };
+    const byName = all
       .map((s) => ({
         ...s,
         fields: s.fields.filter((f) => matches(f, needle)),
         secrets: s.secrets.filter((secret) => secretMatches(secret, needle)),
       }))
       .filter((s) => s.fields.length + s.secrets.length > 0);
+    if (byName.length) return { sections: byName, inHelp: false };
+    const byHelp = all
+      .map((s) => ({
+        ...s,
+        fields: s.fields.filter((f) => f.doc?.toLowerCase().includes(needle)),
+        secrets: [],
+      }))
+      .filter((s) => s.fields.length > 0);
+    return { sections: byHelp, inHelp: byHelp.length > 0 };
   });
+
+  let sections = $derived(filtered.sections);
 
   let matchCount = $derived(sections.reduce((n, s) => n + s.fields.length + s.secrets.length, 0));
 
@@ -671,7 +686,9 @@
           aria-label="Filter settings"
         />
         {#if filter.trim()}
-          <span class="match-count caption num">{matchCount} matching</span>
+          <span class="match-count caption num"
+            >{matchCount} matching{filtered.inHelp ? ' in help text' : ''}</span
+          >
         {/if}
         <Button variant="secondary" class="backup-button" onclick={() => (backingUp = true)}
           >Back up configuration</Button

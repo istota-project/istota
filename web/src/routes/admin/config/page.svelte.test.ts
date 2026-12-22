@@ -478,6 +478,47 @@ const googleFields = [
   }),
 ];
 
+describe('filter', () => {
+  const overrides = configField({
+    path: ['models', 'overrides'],
+    value: {},
+    editor: 'table',
+    toml: '',
+    doc: 'Per-model patches. The fields most often set: output_cap, context_window.',
+  });
+  const imapUser = configField({
+    path: ['email', 'imap_user'],
+    value: 'istota',
+    doc: 'The account that signs in to imap_host.',
+  });
+
+  async function filterBy(text: string) {
+    mount(configView([imapHost, imapUser, overrides]));
+    await fireEvent.input(await screen.findByLabelText('Filter settings'), {
+      target: { value: text },
+    });
+  }
+
+  it('finds a key named only in help text and says where it matched', async () => {
+    await filterBy('output_cap');
+    expect(screen.getByLabelText(/^overrides/, { selector: 'textarea' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('imap_host')).toBeNull();
+    expect(screen.getByText('1 matching in help text')).toBeInTheDocument();
+  });
+
+  it('leaves help text out when a name matches', async () => {
+    await filterBy('imap_host');
+    expect(screen.getByLabelText('imap_host')).toBeInTheDocument();
+    expect(screen.queryByLabelText('imap_user')).toBeNull();
+    expect(screen.getByText('1 matching')).toBeInTheDocument();
+  });
+
+  it('says so when neither names nor help text match', async () => {
+    await filterBy('no_such_setting');
+    expect(screen.getByText(/No settings match/)).toBeInTheDocument();
+  });
+});
+
 describe('section navigation', () => {
   it('opens all Google fields, including defaults absent from the file, and can be cleared', async () => {
     page.url = new URL('http://localhost/istota/admin/config?section=google_workspace');

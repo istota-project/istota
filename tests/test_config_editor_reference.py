@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 from pathlib import Path
 
 from istota.config import Config
@@ -115,6 +116,15 @@ class TestFieldDocs:
         docs = reference.field_docs(CONFIG_DIR)
         assert "name your bot uses" in docs[("bot_name",)]
         assert "Availability failover" in docs[("brain", "fallback")]
+
+    def test_the_model_overrides_prose_names_fields_an_override_may_set(self):
+        # The page edits this table as text, so its help is the only list of keys.
+        from istota.llm.catalog import _OVERRIDABLE_FIELDS
+
+        prose = reference.field_docs(CONFIG_DIR)[("models", "overrides")]
+        named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", prose.split("most often set:")[1]))
+        assert "output_cap" in named
+        assert named - {"max_tokens"} <= _OVERRIDABLE_FIELDS
 
     def test_paragraphs_are_joined_and_separated(self):
         docs = reference.docs_from_text(
