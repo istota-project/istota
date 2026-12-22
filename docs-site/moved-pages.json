@@ -464,5 +464,83 @@
   {
     "from": "/reference/private-push-v2",
     "to": "/reference/protocols/private-push-v2"
+  },
+  {
+    "from": "/features/shared-rooms",
+    "to": "/how-to/chat/share-a-room",
+    "anchors": {
+      "who-is-in-a-room": "/reference/shared-rooms#people-in-a-room",
+      "whose-assistant-answers": "/explanation/shared-rooms#whose-assistant-it-is",
+      "when-the-bot-speaks": "/reference/shared-rooms#when-a-message-is-answered",
+      "turns-that-are-always-answered-and-turns-that-never-are": "/reference/shared-rooms#when-a-message-is-answered",
+      "reply-modes": "/reference/shared-rooms#reply-modes",
+      "disposition": "/reference/shared-rooms#disposition",
+      "how-the-classifier-decides": "/reference/shared-rooms#what-the-small-model-reads",
+      "acknowledgements": "/reference/shared-rooms#acknowledgements",
+      "setting-it-per-room": "/how-to/chat/set-when-istota-answers",
+      "quoting": "/reference/shared-rooms#quoting",
+      "what-is-kept": "/reference/shared-rooms#the-log-of-decisions",
+      "hosts-and-guests": "/reference/shared-rooms#guest-replies",
+      "what-a-task-can-reach": "/reference/shared-rooms#what-a-task-can-reach",
+      "what-the-bot-is-told": "/development/internals/rooms#what-the-model-is-told",
+      "newcomers-and-history": "/reference/shared-rooms#joining-and-leaving",
+      "private-replies": "/reference/shared-rooms#private-replies",
+      "what-to-say": "/how-to/chat/reply-privately-from-a-shared-room",
+      "with-no-private-chat": "/how-to/chat/reply-privately-from-a-shared-room#if-you-have-no-private-chat",
+      "my-notes": "/reference/shared-rooms#my-notes",
+      "where-personal-deliveries-go": "/reference/shared-rooms#deliveries",
+      "who-can-change-what": "/reference/shared-rooms#who-can-change-what",
+      "commands": "/reference/commands#shared-rooms",
+      "location-sharing": "/features/location#sharing-with-a-room"
+    }
+  },
+  {
+    "from": "/features/room-veto",
+    "to": "/how-to/chat/switch-istota-off-in-a-room",
+    "anchors": {
+      "switching-it-off": "/how-to/chat/switch-istota-off-in-a-room#switch-it-off",
+      "switching-it-back-on": "/how-to/chat/switch-istota-off-in-a-room#switch-it-back-on",
+      "the-announcement": "/reference/shared-rooms#the-announcement",
+      "limits": "/reference/shared-rooms#while-the-bot-is-off"
+    }
+  },
+  {
+    "from": "/features/groups",
+    "to": "/how-to/chat/set-up-a-group",
+    "anchors": {
+      "the-charter": "/reference/groups#what-a-group-has",
+      "no-automatic-writer": "/reference/groups#what-a-group-has",
+      "using-groups": "/reference/groups#who-can-do-what",
+      "briefings-and-all-users": "/reference/groups#all-users",
+      "group-files": "/reference/groups#shared-files",
+      "operator-cli": "/reference/cli/istota#groups",
+      "where-a-groups-material-loads": "/reference/groups#where-a-group-is-used",
+      "linking-a-room-to-a-group": "/reference/groups#where-a-group-is-used",
+      "group-rooms": "/reference/groups#group-rooms",
+      "how-the-model-sees-it": "/development/internals/rooms#group-stores",
+      "writes-and-their-trail": "/reference/groups#the-notebook",
+      "security-notes": "/reference/groups#where-a-group-is-used",
+      "not-in-this-version": "/reference/groups#refusals"
+    }
+  },
+  {
+    "from": "/features/relay",
+    "to": "/how-to/chat/ask-someone-a-question",
+    "anchors": {
+      "asking": "/how-to/chat/ask-someone-a-question#ask",
+      "approval": "/reference/relay#approval",
+      "where-the-question-goes": "/reference/relay#destination",
+      "when-an-ask-is-refused": "/reference/relay#refusals",
+      "what-the-recipient-sees": "/reference/relay#what-is-shared",
+      "answering": "/reference/relay#answers",
+      "the-answer-coming-back": "/reference/relay#answers",
+      "limits": "/reference/relay#limits",
+      "blocking": "/reference/relay#blocking-and-cancelling",
+      "following-your-relays": "/how-to/chat/ask-someone-a-question#get-the-answer"
+    }
+  },
+  {
+    "from": "/architecture/rooms",
+    "to": "/development/internals/rooms"
   }
 ]

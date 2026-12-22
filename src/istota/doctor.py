@@ -1316,7 +1316,7 @@ def check_native_brain(config: "Config", probe: bool) -> CheckResult:
     remedy = (
         f"Set {variable} (the stack secret {variable.lower()} for a built-in "
         f"provider), [providers.{spec.id}] api_key, or one per user with "
-        f"`istota secret ensure -s provider_keys -k {spec.id}`."
+        f"`istota secret ensure --user <user> --service provider_keys --key {spec.id} --value-stdin`."
     )
     unresolved = f"provider {spec.id!r} has no API key from config, the environment or the secrets store"
     if spec.extra_headers:

@@ -52,7 +52,7 @@ Tool calling, function dispatch, and the agent loop live in the brain, not the e
 Every interaction follows the same path:
 
 1. **Input** arrives from one of several channels (Talk message, web chat, WhatsApp, SMS, email, TASKS.md edit, CLI/REPL command, cron trigger, briefing, assignment wake)
-2. A turn on a room surface is first **recorded** in the room's transcript. In a room more than one person reads, the speech gate then decides whether the bot answers, and only an answered turn goes on. See [rooms and multi-user chat](rooms.md)
+2. A turn on a room surface is first **recorded** in the room's transcript. In a room more than one person reads, the speech gate then decides whether the bot answers, and only an answered turn goes on. See [rooms and multi-user chat](../development/internals/rooms.md)
 3. A **task** is created in the SQLite `tasks` table with status `pending`
 4. The **scheduler** dispatches a `UserWorker` thread for the task's user
 5. The worker **claims** the task (atomic `UPDATE...RETURNING`, setting status to `locked` then `running`)

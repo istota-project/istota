@@ -1154,6 +1154,18 @@ class TestNativeBrainCredential:
         if named:
             assert named in r.detail
 
+    def test_the_remedys_command_is_one_the_cli_takes(self, make_config):
+        import re
+        import shlex
+
+        from istota.cli import build_parser
+
+        remedy = self._run(self._native(make_config)).remedy
+        [command] = re.findall(r"`istota ([^`]*)`", remedy)
+        args = build_parser().parse_args(shlex.split(command.replace("<user>", "alice")))
+        assert (args.command, args.action, args.user) == ("secret", "ensure", "alice")
+        assert (args.service, args.key, args.value_stdin) == ("provider_keys", "anthropic", True)
+
     def test_the_providers_variable_satisfies_it(self, monkeypatch, tmp_path):
         """`load_config` folds `ISTOTA_PROVIDER_<ID>_API_KEY` into the provider
         native names, which is what the check reads."""

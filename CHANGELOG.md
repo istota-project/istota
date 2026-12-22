@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A restore by hand takes one run.** `db_restore --all` read the list of users before it restored the main database, so on a new machine the first run restored no module databases. It now restores the main database first. It exits 1 when the main database has no snapshot, and a module nobody used no longer fails it.
 - **A new install on Nextcloud backs up its hostname and web address settings.** The first setup ran before the workspace was mounted and silently copied nothing, so a restore left them to be typed in by hand. Every start of the stack now copies them, and `istota doctor` warns when there is no copy.
+- **Tasks in TASKS.md keep their upper and lower case.** The bot got each line in lower case, so a link with capitals, a file name, a code or a person's name was wrong and nothing said so. It now gets the text as you typed it, and lines that already ran do not run again.
+- **The command for storing a user's model key works as printed.** The health check for a native brain with no key, the message about missing Monarch cookies and the example configurations gave `istota secret ensure` options it does not have.
+- **Devboxes can no longer send raw packets.** An earlier change meant to take this away left Docker's default in place, so code with root in a devbox could forge a source address and get a one-way packet past the network rules. It applies when the devbox is next recreated, which `istota-stack update` does.
 
 ## [0.58.0] - 2026-12-22
 
