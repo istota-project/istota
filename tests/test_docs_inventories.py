@@ -51,8 +51,18 @@ from istota.config import (
 )
 from istota.credentials import google_scopes
 from istota.credentials import schema as secret_schema
+from istota.feeds import image_dedupe as feeds_image_dedupe
+from istota.feeds import jobs as feeds_jobs
+from istota.feeds import models as feeds_models
+from istota.feeds import poller as feeds_poller
+from istota.health import db as health_db
+from istota.health import immunizations as health_immunizations
+from istota.health.models import STAT_METRICS
 from istota.llm.catalog import _OVERRIDABLE_FIELDS, LEGACY_FIELD_NAMES
 from istota.llm.providers import COMPAT_TABLE_KEYS
+from istota.location import garmin_import as location_garmin_import
+from istota.location import ingest_tokens as location_ingest_tokens
+from istota.location import jobs as location_jobs
 from istota.money import config_store as money_config_store
 from istota.money import db as money_db
 from istota.money.cli import cli as money_cli
@@ -1625,6 +1635,155 @@ class TestTheMoneyPages:
         years = " and for ".join(str(year) for year in sorted(limits))
         assert f"{limit:,.0f} zł for {years}." in self.doc("money-invoicing.md")
         assert f"From {money_vat.LIMIT_WARN_SHARE:.0%}" in self.doc("money-invoicing.md")
+
+
+
+class TestTheHealthPage:
+    PAGE = ROOT / "docs" / "reference" / "modules" / "health.md"
+
+    @staticmethod
+    def tables() -> dict[tuple[str, str], set[str]]:
+        return {
+            ("Measurements", "| Name |"): set(STAT_METRICS),
+            ("Vaccination coverage", "| Status |"): {
+                value for name, value in vars(health_immunizations).items() if name.startswith("STATUS_")
+            },
+        }
+
+    @classmethod
+    def facts(cls, doc: str) -> dict[str, object]:
+        def names(heading: str, sentence: str) -> tuple[str, ...]:
+            (line,) = re.findall(sentence, TestTheHeartbeatMdPage.section(doc, heading))
+            return tuple(re.findall(r"`(\w+)`", line))
+
+        return {
+            "units": {
+                row[0].strip("`"): row[1]
+                for row in TestTheMoneyPages.rows(doc, "Measurements", "| Name |")
+            },
+            "specimens": names("Lab reports", r"a specimen: ([^.]*)\."),
+            "records": names("Documents", r"of these kinds: ([^.]*)\."),
+        }
+
+    def test_the_tables_are_what_the_code_has(self):
+        tables = self.tables()
+        assert all(len(names) > 4 for names in tables.values())
+        assert table_problems(self.PAGE.read_text(), tables) == []
+
+    def test_a_deleted_and_a_stale_name_are_reported(self):
+        doc = self.PAGE.read_text()
+        for old, new, wanted in [
+            ("| `steps` |", "| `floors` |", [
+                "Measurements / floors: a row for a field nothing reads",
+                "Measurements / steps: not in the table"]),
+            ("| `expired` |", "| Expired |", ["Vaccination coverage / expired: not in the table"]),
+        ]:
+            assert doc.count(old) == 1, old
+            assert table_problems(doc.replace(old, new), self.tables()) == wanted
+
+    def test_the_units_specimens_and_record_kinds_are_the_codes(self):
+        doc = self.PAGE.read_text()
+        wanted = {
+            "units": STAT_METRICS,
+            "specimens": health_db.SPECIMENS,
+            "records": health_db.DOCUMENT_ENTITY_TYPES,
+        }
+        assert all(wanted.values())
+        assert self.facts(doc) == wanted
+        for old, new in [("| `weight` | kg |", "| `weight` | lb |"), ("`saliva` or `other`", "`saliva`"),
+                         ("`immunization`, `medication`.", "`immunization`.")]:
+            assert doc.count(old) == 1, old
+            assert self.facts(doc.replace(old, new)) != wanted
+
+
+class TestTheFeedsPage:
+    PAGE = ROOT / "docs" / "reference" / "modules" / "feeds.md"
+
+    @staticmethod
+    def wanted() -> dict[str, object]:
+        minute, hour, *_ = next(
+            job.cron for job in feeds_jobs.DEFAULT_JOBS if job.name.endswith("prune")
+        ).split()
+        mib = feeds_poller.FETCH_MAX_BYTES // 1024 ** 2
+        words = {5: "five"}
+        return {
+            "defaults": {
+                "default_poll_interval_minutes": feeds_models.DEFAULT_POLL_INTERVAL_MINUTES,
+                "image_dedupe_window_days": feeds_image_dedupe.DEFAULT_WINDOW_DAYS,
+                "entry_retention_days": feeds_models.DEFAULT_ENTRY_RETENTION_DAYS,
+                "max_entries_per_feed": feeds_models.DEFAULT_MAX_ENTRIES_PER_FEED,
+            },
+            "limits": {
+                "Feeds in one run": f"{feeds_models.DEFAULT_SCHEDULED_POLL_LIMIT}.",
+                "Between two requests to one host": f"{feeds_models.DEFAULT_HOST_GAP_SECONDS:g} seconds",
+                "One feed": f"{mib} MiB, {feeds_poller.FETCH_DEADLINE_SECONDS:g} seconds, "
+                            f"{words[feeds_poller.MAX_REDIRECTS]} redirects",
+                "One run": f"after {feeds_models.DEFAULT_MAX_RUN_SECONDS / 60:g} minutes, or after waiting "
+                           f"{feeds_models.DEFAULT_MAX_PACING_SECONDS:g} seconds",
+            },
+            "sentences": [
+                f"Once a day, at {int(hour):02}:{int(minute):02}:",
+                f"the last {feeds_models.MIN_ENTRIES_PER_FEED} of a feed",
+                f"nothing is deleted for {feeds_models.UPGRADE_GRACE_DAYS} days",
+            ],
+        }
+
+    @staticmethod
+    def problems(doc: str, wanted: dict) -> list[str]:
+        rows = TestTheMoneyPages.rows
+        defaults = {r[1].strip("`"): r[2].strip("`") for r in rows(doc, "Settings", "| Setting |")}
+        limits = {r[0]: r[1] for r in rows(doc, "How often it asks", "| Limit |")}
+        return [
+            *(f"{n}: {v}" for n, v in wanted["defaults"].items() if defaults.get(n) != str(v)),
+            *(f"{n}: a row for a field nothing reads" for n in defaults if n not in wanted["defaults"]),
+            *(f"{n}: {v}" for n, v in wanted["limits"].items() if v not in limits.get(n, "")),
+            *(s for s in wanted["sentences"] if s not in doc),
+        ]
+
+    def test_the_defaults_and_limits_are_the_codes(self):
+        wanted, doc = self.wanted(), self.PAGE.read_text()
+        assert all(wanted.values())
+        assert self.problems(doc, wanted) == []
+
+    def test_a_wrong_value_is_reported(self):
+        wanted, doc = self.wanted(), self.PAGE.read_text()
+        for old, new, problem in [
+            ("| `90` |", "| `30` |", "entry_retention_days: 90"),
+            ("| 16 MiB,", "| 8 MiB,", "One feed: 16 MiB, 90 seconds, five redirects"),
+            ("at 03:17:", "at 04:17:", "Once a day, at 03:17:"),
+        ]:
+            assert doc.count(old) == 1, old
+            assert self.problems(doc.replace(old, new), wanted) == [problem]
+
+
+class TestTheLocationPage:
+    PAGE = ROOT / "docs" / "reference" / "modules" / "location.md"
+
+    @staticmethod
+    def sentences() -> list[str]:
+        options = location_garmin_import.ImportOptions()
+        job = location_jobs.GARMIN_TRACK_IMPORT_JOB
+        minute, hour, *_ = job.cron.split()
+        config = Config()
+        assert options.days_back and int(job.skill_args[-1])
+        return [
+            f"| Number | {location_ingest_tokens.MAX_TOKENS_PER_USER} for each account |",
+            f"Nightly at {int(hour):02}:{int(minute):02}, the last {job.skill_args[-1]} days.",
+            f"within {options.guard_band:g} seconds and {options.guard_radius:g} metres",
+            f"`accuracy_threshold_m`, {config.location.accuracy_threshold_m:g} metres by default",
+            f"{config.scheduler.location_ping_retention_days} days after they arrived",
+        ]
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        return [sentence for sentence in cls.sentences() if sentence not in doc]
+
+    def test_the_limits_are_the_codes(self):
+        doc = self.PAGE.read_text()
+        assert self.problems(doc) == []
+        assert self.problems("") == self.sentences()
+        for sentence in self.sentences():
+            assert self.problems(doc.replace(sentence, "")) == [sentence]
 
 
 _US_STATES = (
