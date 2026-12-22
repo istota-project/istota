@@ -76,7 +76,7 @@ Run `options --kind KIND` before `sources add` for any kind that names something
 - **browse**: a front page, by `{"preset": "ap"}` (`options --kind browse` lists the presets) or `{"url": "https://…"}`. Exactly one of the two.
 - **markets** / **calendar**: structured built-ins with no required keys. Use `--render-mode structured` for them.
 - **todos** / **reminders** / **notes**: a file named by `{"path": "…"}`, relative to the user's own folder, so `shared/…` reaches a file shared with the bot. There is no default file. `options --kind notes --q TEXT` suggests matching paths and, in `check`, says whether that path exists.
-- **shared_block**: curated content from the shared store, `{"name": "world-headlines", "max_age_hours": 6}`. The name must be one `options --kind shared_block` lists. Stale or missing content is left out of the briefing rather than failing it.
+- **shared_block**: curated content from the shared store, `{"name": "world-headlines", "max_age_hours": 6}`. The name must be one `options --kind shared_block` lists. Without `max_age_hours`, content of any age is used. Stale or missing content is left out of the briefing rather than failing it.
 
 `kinds` lists every kind, the render modes (`synthesis`, `structured`) and the block templates the web editor starts from.
 

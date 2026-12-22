@@ -40,7 +40,7 @@ The last one shows what is set. `!room model default` and `!room effort default`
 
 In web chat you can use the room's settings instead: Model, with a search field, and Effort.
 
-The setting holds for everyone in the room, for messages sent from now on. It does not apply to mail that is threaded into the room, or to scheduled jobs and briefings that post there. A job takes [`model` in `CRON.md`](../../features/scheduling.md).
+The setting holds for everyone in the room, for messages sent from now on. It does not apply to mail that is threaded into the room, or to scheduled jobs and briefings that post there. A job takes [`model` in `CRON.md`](../../reference/files/cron-md.md#fields).
 
 ## Change the provider (admins)
 

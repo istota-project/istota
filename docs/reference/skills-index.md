@@ -39,7 +39,7 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 | `schedules` | schedule, recurring, cron, daily, weekly | yes -- check (reads CRON.md the way the scheduler does and lists every problem) |
 | `tasks` | subtask, queue, background, later | yes -- status, recent, transcript (admin-only; read your own task state and finished transcripts, queue subtasks) |
 | `bookmarks` | bookmark, bookmarks, karakeep, saved, reading list, favourited, favorite | yes -- search, list, add, tags, etc. |
-| `assignment` | assignment, quest, errand, mission | yes -- create, set, item, frozen, activate, pause, resume, abandon, wake, topup, note, handoff, close, list, show, and the wake verbs next, report, attempt, complete. Admin-only. See [assignments](../features/assignments.md) |
+| `assignment` | assignment, quest, errand, mission | yes -- create, set, item, frozen, activate, pause, resume, abandon, reopen, wake, topup, note, handoff, close, home, list, show, and the wake verbs next, report, attempt, complete. Admin-only. See [assignments](assignments.md) |
 
 ## Information
 
@@ -47,7 +47,7 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 |---|---|---|
 | `briefing` | (auto-selected for briefing source type) | doc-only -- output formatting for a generated briefing. Declares `writing` as a companion, since a personal briefing drops the persona and its writing section with it. Group common editions and shared blocks select no skills; their synthesis call puts the `writing` body in front of its prompt |
 | `briefings` | briefing, block, digest, briefing source | yes -- list (every briefing name this user has, with block counts and the latest archived generation), kinds, options, blocks list/add/save/set/reorder/remove, sources list/add/set/reorder/remove, archive list/show/read/mark-read/delete |
-| `briefings_config` | briefing config, briefing schedule, shared block, group briefing | yes -- schedule list/set/remove, shared-block list/show/set/set-prompt/run/remove (admins), group list/show/save/set/run/runs/edition/audience/delivery/approvals/revoke-approval/delete (from the user's private chat only). See [briefings](../features/briefings.md) |
+| `briefings_config` | briefing config, briefing schedule, shared block, group briefing | yes -- schedule list/set/remove, shared-block list/show/set/set-prompt/run/remove (admins), group list/show/save/set/run/runs/edition/audience/delivery/approvals/revoke-approval/delete (from the user's private chat only). See [briefings](briefings.md) |
 | `markets` | market, stock, ticker, index, futures | yes -- quote, summary, finviz. Auto-selected for briefings |
 | `feeds` | feed, rss, subscribe, unsubscribe, opml | yes -- list, categories, entries, add, remove, refresh, poll, prune, run-scheduled, import-opml, export-opml |
 | `browse` | browse, website, scrape, screenshot, url | yes -- get, render, screenshot, extract, interact, links, challenge, close, state, forget (the last two inspect and clear your persistent browser profile). Gated on `requires_capability: [browser]`. Auto-selected for the research tasks of group briefings and shared blocks |

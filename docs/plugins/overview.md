@@ -54,6 +54,6 @@ The plugin's code is never inside a task's sandbox, and the model never holds th
 ## Limits in this version
 
 - **The Mac app is not supported.** Its VM runs the same stack, but nothing tests a plugin there and the app has no way to add one.
-- **A plugin is always `egress: external`.** A limited scheduled job needs its owner to approve `skill:<name>` before it can run one ([Scheduling](../features/scheduling.md)).
+- **A plugin is always `egress: external`.** A limited scheduled job needs its owner to approve `skill:<name>` before it can run one ([how to approve it](../how-to/automate/give-a-job-network-access.md)).
 - **A plugin is always `shared_room: private`.** A guest's turn in a shared room never reaches it.
 - **No dependencies and no compiled code**, as above.

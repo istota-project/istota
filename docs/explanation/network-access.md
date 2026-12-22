@@ -1,0 +1,74 @@
+---
+sidebar_label: Network access
+---
+
+# About network access
+
+The bot reads your mail and your files, and it reads websites that strangers wrote. Either one alone does little harm. Together they are the way in which data leaves: a page says "open this address with the last invoice in it", and the bot does. This page explains which tasks may have both, what holds the others back, and what that does not cover.
+
+## Why an address is enough
+
+To send something away, a program does not need a mail or an upload. It is enough to fetch an address, since the text can be in the address. So "may only read websites" is no limit at all for a task that knows something. The limit has to be on which hosts it can reach.
+
+Marking a page as untrusted does not solve it either. It helps, and a model can still be talked round. What holds is a rule that is enforced where the model has no say.
+
+## Who gets what
+
+Istota therefore asks of each task whether a person is there, and what it holds.
+
+**When you ask in a chat**, the bot can read any public site while it has your things. A page can then make it send some of them somewhere. Istota accepts this. Open browsing is what you asked for, and you see what comes of it. It is a risk and not a solved problem, so for something that you would not want to see outside, do not have strange websites read in the same task.
+
+**When nobody is there**, a task gets one or the other. A scheduled job starts limited: it has your data, and reaches only what you approved for it. A public job is the reverse. It may read every public site, and has nothing of yours in hand. An assignment is always limited, and so is a line in `TASKS.md`, for which nothing can be approved.
+
+**Both at once** a job gets only as full access. You give it for one exact text, or the operator lets all jobs have it. Jobs that are older than this rule also have it, until their owner chooses Limited. `istota doctor` counts them.
+
+**When somebody else is asking**, a guest in a room or the writer of a mail, the task has nothing of yours to begin with, or only the little that you allowed.
+
+The briefings are a case of their own. Istota fetches the sources itself, and the model that writes the text has no tools. A page can spoil the summary, and it cannot make the model fetch anything.
+
+## Three doors
+
+Bytes leave a task in three ways, and each has its own guard.
+
+**Programs in the sandbox** have no network. Everything they send goes through a proxy with a list of hosts. In a chat the list has the usual registries and the services that your skills use. In a limited task it has the operator's services and what you approved. This list applies even when you ask in a chat, so `curl` to a strange site fails where the bot's page reader succeeds.
+
+**The page reader** fetches for the bot from outside the sandbox, without your cookies or passwords. In a limited task it takes only approved hosts, on every redirect too. It never opens an address in your own network.
+
+**The skills** run outside, and the proxy's list does not hold them. Instead each skill is one of two kinds. Some talk only to your own services or a fixed provider, such as the calendar or the markets. They work in limited tasks, less a few commands that would make Istota fetch from an address the task chose. The others can send wherever they are told, such as the browser, and a limited task has them only if you approve the skill.
+
+Mail is a way out as well. What a limited task writes to other people waits for you.
+
+## What a refusal looks like
+
+The bot tells you that it could not reach a host. In a job or an assignment it also says where you can allow it, and the host is listed on its page, unless it is a bare number address. You get a notice that names the job and not the host. A page may have chosen that name, and the name itself can hold something private.
+
+For the same reason there is no Allow button in the notice. You decide on the page where you can see which hosts the job asked for beforehand, and which it only ran into. **A host of the second kind is what an attack looks like too.** If you do not know why your job wanted it, the answer is no.
+
+In a chat there is nothing for you to approve. If a command needs a host that is missing, the operator can add it for everyone.
+
+## What the proxy sees
+
+The proxy sees which host a program wants to reach, and checks that the address behind the name is a public one. After that, the connection is encrypted from end to end and the proxy cannot look inside.
+
+The exception is a site for which you stored a credential and gave the task access to it. Then the [credential broker](credentials.md#how-the-bot-uses-a-password-it-cannot-see) opens the connection, because it has to put the password in and take it out of the answer. For that site it sees the requests and answers of the task in the clear. This happens on your own machine. It writes down which credential was used where, and no contents.
+
+## What this does not protect against
+
+- **A host is not a person.** If you approve a site that many people use, such as a forge or a file service, the job can also reach a stranger's account there.
+- **The browser and the devbox know no hosts.** Once a job or an assignment has one of them, it can send to anywhere.
+- **An approved host stays approved.** If the job's text changes, its hosts and skills remain. A job that has your data and one approved host can send that host whatever it has. Look at them when you no longer need them.
+- **A public job's text is not read by anyone** on most installs. The job has nothing of yours but what somebody, or the bot, wrote into the text.
+- **Only the job's text is approved.** A file that the job follows, or a script that it runs, can be changed afterwards by anyone who can write there, a limited task of yours included. A job with full access then does what the file says.
+- **What an admin's job publishes needs no approval.** A job of an admin can put its answer where every user's briefings can read it (`publish_shared_kv`), also when it is limited. A task that can write the admin's `CRON.md` can add such a job.
+- **What is written down travels.** A limited task can leave a sentence in a file or a memory, and you ask about it tomorrow in a chat that has the open web.
+- **Search terms go to the search provider**, and stock symbols to the price service. This is so in limited tasks too.
+- **Your own approval.** A draft that you send, or a link in a message that you open, is your decision, even if a page wrote the text.
+- **Without the sandbox** there is no list for programs. Only the page reader and the skills are still held to it.
+
+The limits are about places. They keep a task that nobody watches from sending your data to a place that you did not name, as far as the list above allows. They do not judge what goes to a place that you did.
+
+## Read next
+
+- [How to give a job network access](../how-to/automate/give-a-job-network-access.md)
+- [The task sandbox: network access](../reference/sandbox.md#network-access)
+- [About unattended work](unattended-work.md)

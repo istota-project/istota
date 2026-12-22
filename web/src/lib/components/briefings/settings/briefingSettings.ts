@@ -108,17 +108,27 @@ export function uniqueName(stem: string, taken: string[]): string {
 
 type Contribution = { kind: string; config: Record<string, unknown> };
 
+/** The window's end in words. The number counts the day of the run, so 1 is that day alone. */
+export function daysAheadLabel(ahead: number): string {
+  return ahead > 1 ? `the day of the run and the ${ahead - 1} days after it` : 'the day of the run';
+}
+
+/** The days a contributed calendar is read for, in the words of the server's
+ * approval text (`briefings.models.calendar_window_words`). */
+export function calendarWindow(back: number, ahead: number): string {
+  const end = daysAheadLabel(ahead);
+  if (back === 0) return end;
+  const before = back === 1 ? 'the day before the run' : `the ${back} days before the run`;
+  return ahead > 1 ? `${before}, ${end}` : `${before} and ${end}`;
+}
+
 /** What a calendar contribution discloses, in words: fields and the date window. */
 export function calendarDisclosure(config: Record<string, unknown>): string {
   const fields = (config.fields as string[] | undefined) ?? ['time', 'title'];
-  const back = Number(config.lookback_days ?? 0);
-  const ahead = Number(config.lookahead_days ?? 1);
-  const window =
-    back === 0 && ahead === 0
-      ? 'today'
-      : back === 0
-        ? `today and the next ${ahead === 1 ? 'day' : `${ahead} days`}`
-        : `the last ${back === 1 ? 'day' : `${back} days`} to the next ${ahead === 1 ? 'day' : `${ahead} days`}`;
+  const window = calendarWindow(
+    Number(config.lookback_days ?? 0),
+    Number(config.lookahead_days ?? 1),
+  );
   const privateNote = config.include_private === true ? ', private events included' : '';
   return `${fields.join(', ')} for ${window}${privateNote}`;
 }

@@ -86,5 +86,5 @@ Choose Disable on the job's page. When you enable it again, it starts with mail 
 ## Related
 
 - [Email: watching an account](../../reference/messaging/email.md#watching-an-account)
-- [Scheduled jobs](../../features/scheduling.md)
+- [How to schedule a job](schedule-a-job.md)
 - [How to connect your own mail account](../connect/connect-your-own-mail-account.md)

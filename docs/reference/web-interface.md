@@ -33,7 +33,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/files` | [Files](files/workspace.md#the-files-page) | Everyone with files |
 | `/notes/new` | [New note](files/workspace.md#quick-notes) | Everyone |
 | `/groups` | [Groups](groups.md) | Members and admins |
-| `/briefings` | The latest [briefings](../features/briefings.md) and the archive | Briefings |
+| `/briefings` | The latest [briefings](briefings.md) and the archive | Briefings |
 | `/briefings/settings` | Their content, schedule and delivery | Briefings |
 | `/feeds` | [Feed](../features/feeds.md) reader | Feeds |
 | `/feeds/settings` | Subscriptions, categories, import and export | Feeds |
@@ -183,8 +183,8 @@ On a narrow screen, the sections are behind the button at the top left.
 | Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |
 | Credentials | [What tasks may use](credentials.md), and import and export |
 | Wallet | [Payment cards](../features/wallet.md) |
-| Scheduled jobs | [Your jobs](../features/scheduling.md#managing-jobs), their runs and what each may reach |
-| Assignments | [Your assignments](../features/assignments.md), where the feature is on |
+| Scheduled jobs | [Your jobs](../how-to/automate/schedule-a-job.md), their runs and what each may reach |
+| Assignments | [Your assignments](assignments.md), where the feature is on |
 | Connections | Nextcloud, with its [calendars and address books](../features/nextcloud.md#sharing-calendars-and-address-books-with-istota), [Google](../features/google-workspace.md), Garmin, Karakeep, ntfy and mail accounts. What you type into a field is stored encrypted and never shown again |
 | Plugins | [Installed plugins](../plugins/installing.md#giving-a-plugin-its-credentials) and their credentials |
 | Devices | Add a phone. Phones that can send notes, voice or location, and other trackers, each with a button to take its access away |

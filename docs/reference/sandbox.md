@@ -171,15 +171,42 @@ The developer skill is authorized as soon as a forge token resolves for the user
 
 No Anthropic host is on the list. A task that calls Anthropic's API from Bash needs `api.anthropic.com:443` in `extra_hosts`.
 
-### Unattended tasks
+### What each task may reach
 
-| Task | Its list |
+| Task | Its reach |
 |---|---|
-| A limited one: a scheduled job or an assignment's wake that has no wider access, and every `TASKS.md` line | `extra_hosts`, the Nextcloud host, and the hosts its owner granted it. A `TASKS.md` line cannot be granted any |
-| A job on full access | The table above, and the hosts granted to it |
-| A public job, or one on full access that answers a stranger's mail | The table above alone |
+| Your own turn on the web, in Talk, by mail or in WhatsApp, and a task from the command line | Open |
+| The web research for a briefing or a shared block | Open, and it holds nothing private |
+| A public job | Open, and it holds nothing private |
+| A job on full access | Open |
+| Any other scheduled job, and every assignment's wake | Limited to what its owner approved |
+| A line in `TASKS.md` | Limited, and nothing can be approved for it |
+| A personal briefing | Limited, and its model has no tools. Istota gathers the sources before |
+| A `shell-command` health check | The operator's hosts |
+| A guest's turn, mail that somebody else wrote, a text message | Set by [what the task has at all](#tasks-with-less) |
 
-A job that asks for public access gets it with no approval, under the default `[security] scheduled_job_max_unapproved = "public"`. A public job holds nothing private. [Where a task may send bytes](../architecture/egress.md) has the full rule, and covers WebFetch and the browser too.
+A subtask, and a task run again with `!retry`, has the reach of the one it came from. If Istota cannot read what was approved, the task is limited with nothing approved. How a job becomes public or gets full access is in [`CRON.md`](files/cron-md.md#network-access).
+
+| Way out | Open | Limited |
+|---|---|---|
+| Programs: Bash, git, package managers, a job's `command` | The list above. On a job with full access also what its owner approved | `extra_hosts`, the Nextcloud host, each approved host at port 443, and each approved `host:port` that the operator allows |
+| WebFetch | Any public address | The approved hosts, checked again on every redirect |
+| Web search, where the brain has one | Yes | Yes |
+| The browser | Yes, with the user's profile | Only with `skill:browse`, and then on a profile that is shared by all such tasks |
+| The devbox and other skills marked `external`, and every skill plugin | Yes | Only with `skill:<name>` |
+| Skills marked `local` | Yes | Yes, except for the commands below |
+| Mail | By the user's Sending mail setting | To the user's own addresses. Any other is held, unless the owner approved that the job follows the setting |
+
+A public job, and one on full access that answers a stranger's mail, gets the list above for its programs, without its approved hosts. A public job's browser uses the shared profile.
+
+A limited task is refused these commands with `egress_limited`, and no approval opens them:
+
+- `feeds add` and `feeds import-opml`, `bookmarks add`
+- `ntfy` with another topic
+- `briefings`: `sources add`, `sources set`, `blocks add`, `blocks save`
+- `briefings_config`: `shared-block set`, `set-prompt`, `run` and `remove`, `group save`, `group set`
+
+`security.egress_open_jobs` in `istota doctor` warns while a scheduled job runs with full access.
 
 ### What the proxy checks
 
@@ -195,7 +222,7 @@ TLS stays end to end, except on a connection to a host that is bound to a creden
 | Size of a request's head, and the time it may take | 64 KiB, 30 seconds |
 | Time a tunnel may stay open | No limit while the task runs |
 
-A refused host gets a 403 with the reason in `X-Istota-Refused`: `host_not_allowed`, `address_not_public` or `plain_http_not_brokered`, or one of the broker's own. A host refused to a limited job or assignment is recorded, so that its owner can approve it.
+A refused host gets a 403 with the reason in `X-Istota-Refused`: `host_not_allowed`, `address_not_public` or `plain_http_not_brokered`, or one of the broker's own. A host refused to a limited job or assignment is recorded for its owner, up to 20 names for each. An IP address is not, since there is nothing to approve.
 
 ### When the credential broker ends the connection
 

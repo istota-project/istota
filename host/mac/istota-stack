@@ -1910,6 +1910,9 @@ cmd_update() {
         set -- "${update[@]:1}"
     fi
     vm_stack update "$@" || rc=$?
+    # A refused release leaves the VM as it was, perhaps on a key trust-signer
+    # just set, and that key is recorded here for the day the VM is lost.
+    [ "$rc" -ne "$EX_DATAERR" ] || sync_deployed || true
     [ "$rc" -eq 0 ] || exit "$rc"
     # A later create or restore makes the VM from the release now installed.
     [ -z "$appliance" ] || state_set "APPLIANCE=${appliance}"

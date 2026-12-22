@@ -58,7 +58,7 @@ Use `{BOT_NAME}`, `{BOT_DIR}`, `{user_id}`, `{workspace}` (the user's `/Users/<i
 
 Boolean fields default to `false`. List fields default to `[]`. Only include fields that differ from defaults, except `egress`, which every bundled skill states (`tests/test_egress_grants.py` holds that).
 
-`egress` says whether the skill's program reaches the network itself. A scheduled job limited to approved hosts loses every `external` skill until its owner approves `skill:<name>` on Settings, Scheduled jobs; a `local` skill stays available to it. Mark a skill `local` only when nothing it runs sends bytes off the machine. Any value other than `local` reads as `external`. See [scheduling](../features/scheduling.md).
+`egress` says whether the skill's program reaches the network itself. A scheduled job limited to approved hosts loses every `external` skill until its owner approves `skill:<name>` on Settings, Scheduled jobs; a `local` skill stays available to it. Mark a skill `local` only when nothing it runs sends bytes off the machine. Any value other than `local` reads as `external`. See [network access of a job](../reference/files/cron-md.md#network-access).
 
 `shared_room` decides whether a task that withholds everything can still use the skill. A guest's turn in a [shared room](../reference/shared-rooms.md), and a task nobody asked in a shared room, withhold every `private` skill. Mark a skill `safe` only if it reads nothing belonging to the user it runs as: no workspace, no credential, no personal data. Today that is `room`, `untrusted_input` and `sensitive_actions`. Any value other than exactly `safe` reads as `private`. See [rooms and multi-user chat](internals/rooms.md#what-a-task-may-reach).
 
