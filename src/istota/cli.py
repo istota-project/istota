@@ -5529,56 +5529,7 @@ def add_briefing_arguments(briefing_parser):
     )
 
 
-def main():
-    # `istota migrate import-bare-metal …` belongs to the module, whose own
-    # `--config` names the file it writes rather than the one to load. Peeled
-    # off the raw argv before either parser can take an option from it.
-    argv = sys.argv[1:]
-    if argv[:2] == ["migrate", "import-bare-metal"]:
-        from istota.maintenance import bare_metal_import
-
-        sys.exit(bare_metal_import.main(argv[2:]))
-    if argv[:2] == ["migrate", "workspace-paths"]:
-        from istota.maintenance import workspace_paths
-
-        sys.exit(workspace_paths.main(argv[2:]))
-    if argv[:2] == ["migrate", "import-standalone"]:
-        from istota.maintenance import standalone_import
-
-        sys.exit(standalone_import.main(argv[2:]))
-    if argv[:2] == ["migrate", "restore-workspace"]:
-        from istota.maintenance import workspace_restore
-
-        sys.exit(workspace_restore.main(argv[2:]))
-    if argv[:2] == ["migrate", "role-vars"]:
-        from istota.maintenance import role_vars
-
-        sys.exit(role_vars.main(argv[2:]))
-
-    # `istota money <op> …` forwards operational commands verbatim to the money
-    # Click tree. argparse REMAINDER can't capture a leading option (e.g.
-    # `money list -u U`), so peel those off before the strict parse_args().
-    from istota import cli_money
-    _pre = argparse.ArgumentParser(add_help=False)
-    _pre.add_argument("-c", "--config")
-    _pre.add_argument("-v", "--verbose", action="store_true")
-    _known, _rest = _pre.parse_known_args()
-    if len(_rest) >= 2 and _rest[0] == "money" and cli_money.is_operational(_rest[1]):
-        config = load_config(Path(_known.config) if _known.config else None)
-        setup_logging(config, verbose=_known.verbose)
-        rc = cli_money.dispatch_operational(_rest[1], _rest[2:], config)
-        sys.exit(rc or 0)
-
-    # `istota briefings <group> …` — the unified briefings tree (schedule +
-    # blocks/sources/archive). Peeled here (like `money`) so cli_briefings owns
-    # the whole subtree with its own nested argparse.
-    if len(_rest) >= 1 and _rest[0] == "briefings":
-        from istota import cli_briefings
-        config = load_config(Path(_known.config) if _known.config else None)
-        setup_logging(config, verbose=_known.verbose)
-        rc = cli_briefings.dispatch(_rest[1:], config)
-        sys.exit(rc or 0)
-
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Istota CLI")
     parser.add_argument("-c", "--config", help="Path to config file")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose (DEBUG) logging")
@@ -6626,7 +6577,60 @@ def main():
     exp_parser = subparsers.add_parser("experimental", help="Experimental feature flags")
     exp_subparsers = exp_parser.add_subparsers(dest="experimental_action", required=True)
     exp_subparsers.add_parser("list", help="List known feature flags with on/off status")
+    return parser
 
+
+def main():
+    # `istota migrate import-bare-metal …` belongs to the module, whose own
+    # `--config` names the file it writes rather than the one to load. Peeled
+    # off the raw argv before either parser can take an option from it.
+    argv = sys.argv[1:]
+    if argv[:2] == ["migrate", "import-bare-metal"]:
+        from istota.maintenance import bare_metal_import
+
+        sys.exit(bare_metal_import.main(argv[2:]))
+    if argv[:2] == ["migrate", "workspace-paths"]:
+        from istota.maintenance import workspace_paths
+
+        sys.exit(workspace_paths.main(argv[2:]))
+    if argv[:2] == ["migrate", "import-standalone"]:
+        from istota.maintenance import standalone_import
+
+        sys.exit(standalone_import.main(argv[2:]))
+    if argv[:2] == ["migrate", "restore-workspace"]:
+        from istota.maintenance import workspace_restore
+
+        sys.exit(workspace_restore.main(argv[2:]))
+    if argv[:2] == ["migrate", "role-vars"]:
+        from istota.maintenance import role_vars
+
+        sys.exit(role_vars.main(argv[2:]))
+
+    # `istota money <op> …` forwards operational commands verbatim to the money
+    # Click tree. argparse REMAINDER can't capture a leading option (e.g.
+    # `money list -u U`), so peel those off before the strict parse_args().
+    from istota import cli_money
+    _pre = argparse.ArgumentParser(add_help=False)
+    _pre.add_argument("-c", "--config")
+    _pre.add_argument("-v", "--verbose", action="store_true")
+    _known, _rest = _pre.parse_known_args()
+    if len(_rest) >= 2 and _rest[0] == "money" and cli_money.is_operational(_rest[1]):
+        config = load_config(Path(_known.config) if _known.config else None)
+        setup_logging(config, verbose=_known.verbose)
+        rc = cli_money.dispatch_operational(_rest[1], _rest[2:], config)
+        sys.exit(rc or 0)
+
+    # `istota briefings <group> …` — the unified briefings tree (schedule +
+    # blocks/sources/archive). Peeled here (like `money`) so cli_briefings owns
+    # the whole subtree with its own nested argparse.
+    if len(_rest) >= 1 and _rest[0] == "briefings":
+        from istota import cli_briefings
+        config = load_config(Path(_known.config) if _known.config else None)
+        setup_logging(config, verbose=_known.verbose)
+        rc = cli_briefings.dispatch(_rest[1:], config)
+        sys.exit(rc or 0)
+
+    parser = build_parser()
     args = parser.parse_args()
 
     # argparse cannot express this one: `--whatsapp-number` and
