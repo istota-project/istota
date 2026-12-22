@@ -12,7 +12,7 @@ The top level of `config.toml`, and the tables that belong to no single channel 
 |---|---|---|
 | `bot_name` | `"Istota"` | The name used in chat, email and folder names. In folder names it is reduced to lower-case ASCII letters, digits, `_` and `-`, with spaces turned into `_`, and to `istota` if nothing is left |
 | `emissaries_enabled` | `true` | Include `emissaries.md`, the constitutional principles, in the system prompt |
-| `worldview_enabled` | `true` | Include `worldview.md` in the system prompt, between the emissaries and the persona. See [persona](../../configuration/persona.md#worldview) |
+| `worldview_enabled` | `true` | Include `worldview.md` in the system prompt, between the emissaries and the persona. See [why there is one](../../explanation/persona-and-emissaries.md#the-worldview) |
 | `db_path` | `"data/istota.db"` | The SQLite database. On the stack, `/data/db/istota.db` |
 | `module_data_dir` | unset | Root of the per-user module databases (feeds, health, location, money). Unset means `{db_path.parent}/modules`. It must be on local disk. A path under `workspace_mount_path` is refused when a module opens its database. The files users see, such as health uploads, ledgers and feed exports, stay in the workspace |
 | `workspace_path` | unset | Root of the bot's file tree. Unset means `workspace_mount_path`. One of the two is required when `[nextcloud] url` is set, and the config does not load without it. On the stack it is `/data/workspace` for a local workspace and `/mnt/shared` for a mounted one, written by `istota setup`. [How to move to a local workspace](../../how-to/install/move-to-a-local-workspace.md) changes it |
@@ -222,7 +222,7 @@ A user's calendars are those whose `DAV:owner` is that user's principal: `princi
 
 | Setting | Default | Description |
 |---|---|---|
-| `features` | `[]` | Feature flags to turn on, for the whole install. `istota experimental list` shows what this release has. An unknown name logs a warning at start. See [experimental features](../../EXPERIMENTAL.md) |
+| `features` | `[]` | Feature flags to turn on, for the whole install. `istota experimental list` shows what this release has. An unknown name logs a warning at start. See [experimental features](../experimental-features.md) |
 
 ## Used by
 

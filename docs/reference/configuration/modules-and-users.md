@@ -68,7 +68,7 @@ Rates are fetched for a user whose ledger holds, or imports, a currency other th
 
 ## `[users.<id>]`
 
-A user, by id. `istota setup` writes one for the first admin. The table seeds a user who is not in the database yet. After that the database wins, except for `resources` and `vault_path`, and a change here has no effect. [Per-user configuration](../../configuration/per-user.md) says where each one is changed.
+A user, by id. `istota setup` writes one for the first admin. The table seeds a user who is not in the database yet. After that the database wins, except for `resources` and `vault_path`, and a change here has no effect. [How to manage users](../../how-to/operate/manage-users.md) says how to change them.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -105,5 +105,5 @@ A user, by id. `istota setup` writes one for the first admin. The table seeds a 
 
 ## Used by
 
-- [Per-user configuration](../../configuration/per-user.md)
+- [How to manage users](../../how-to/operate/manage-users.md)
 - [Money](../../features/money.md), [location](../../features/location.md) and [health](../../features/health.md)

@@ -74,7 +74,7 @@ Istota has now made a folder for you in the [workspace](../../reference/files/wo
 
 - Set up a [briefing](../../features/briefings.md) for a morning summary.
 - Add [scheduled jobs](../../features/scheduling.md).
-- [Add more users](../../configuration/per-user.md).
+- [Add more users](../operate/manage-users.md).
 
 ## Related
 

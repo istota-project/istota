@@ -74,7 +74,7 @@ The applications hold your records, the scheduler runs background work, and the 
 - **Work between conversations.** Reminders, recurring prompts, briefings, and heartbeat checks run through the scheduler. Repeatable operations can run as scheduled commands without calling a model.
 - **Memory you can inspect.** Markdown memory, conversation search, a temporal knowledge graph, and reusable playbooks carry context between tasks. Memory is scoped to users, rooms, and groups.
 
-The toolset is extensible. Operators can override a skill's instructions, users can add their own instructions to a skill, contributors can add new skills, and anyone can ship a skill in its own package as a plugin. See the [skills index](docs/reference/skills-index.md), [per-skill overlays](docs/configuration/per-user.md#per-skill-overlays), [adding skills](docs/development/adding-skills.md) and [skill plugins](docs/plugins/overview.md).
+The toolset is extensible. Operators can override a skill's instructions, users can add their own instructions to a skill, contributors can add new skills, and anyone can ship a skill in its own package as a plugin. See the [skills index](docs/reference/skills-index.md), [per-skill overlays](docs/how-to/extend/adjust-a-skill.md), [adding skills](docs/development/adding-skills.md) and [skill plugins](docs/plugins/overview.md).
 
 ## A web UI for the work and its records
 
@@ -117,7 +117,7 @@ The agent's standing instructions include [`emissaries.md`](config/emissaries.md
 - **Obligations to third parties.** The agent does not claim to be human when sincerely asked, does not demean or manipulate the people it deals with, and does not take irreversible actions on ambiguous instructions. The user cannot instruct it out of these.
 - **Access is not license.** Access to private mail, relationships, and finances is used only in the user's interest, and private things stay private.
 
-The principles shape the agent's judgment; the sandbox, credential handling, and confirmation requirements enforce the boundaries a prompt cannot. See [persona and emissaries](docs/configuration/persona.md) and the [Emissaries framework](https://github.com/istota-project/emissaries).
+The principles shape the agent's judgment; the sandbox, credential handling, and confirmation requirements enforce the boundaries a prompt cannot. See [persona and emissaries](docs/explanation/persona-and-emissaries.md) and the [Emissaries framework](https://github.com/istota-project/emissaries).
 
 ## Your data and your model
 

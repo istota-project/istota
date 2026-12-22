@@ -19,7 +19,7 @@ The first of these is used:
 
 Without any of them, every setting has its default.
 
-On the stack the file is `/srv/app/istota/config/config.toml` on the VM. The containers see it, read-only, as `/data/config/config.toml`. `istota setup` writes it once. After that it is changed on the [Configuration page](../../configuration/web-editor.md) of the web app, with `istota-stack apply PLAN`, or by [going through setup again](../../how-to/operate/manage-the-stack.md#go-through-setup-again), which resets every setting that setup does not ask about.
+On the stack the file is `/srv/app/istota/config/config.toml` on the VM. The containers see it, read-only, as `/data/config/config.toml`. `istota setup` writes it once. After that it is changed on the [Configuration page](../../how-to/operate/change-configuration-from-the-web.md) of the web app, with `istota-stack apply PLAN`, or by [going through setup again](../../how-to/operate/manage-the-stack.md#go-through-setup-again), which resets every setting that setup does not ask about.
 
 ## How it is read
 
@@ -62,6 +62,23 @@ Admins are listed in a file of their own, one user id per line. A line that star
 
 When the file is missing or empty, the only user of an install is an admin. With two or more users nobody is, and `istota doctor` fails `security.admins`. The admin pages of the web app are closed to everyone until the file names someone.
 
+The file is read when Istota starts. On the stack it is changed on the [Configuration page](../config-editor.md) or [on the machine](../../how-to/operate/manage-users.md#from-the-machine).
+
+### What an admin can do
+
+| | An admin | Another user |
+|---|---|---|
+| Web app | The Admin pages too | Their own pages |
+| Skills | `tasks`, `code_review` and `assignment` too | Not these |
+| Subtasks | A task can start others | Dropped |
+| `CRON.md` and `HEARTBEAT.md` | Shell commands, and checks of a web address too | [Refused](../sandbox.md#checks-only-admins-may-schedule) |
+| Brain and provider of a room or job | Can choose from what the operator allows | Cannot |
+| Tasks of others | Can look at, stop and retry them by number | Only their own |
+| Files in Nextcloud, through the skill | Any path of the bot's account, and its trash | Their own folder |
+| Repositories and forge tokens, where the developer skill is on | Their own repositories, and the tokens | Neither |
+
+No task of either kind can open a database, and an admin's task does not see another user's folder in its sandbox.
+
 ## Tables
 
 | Page | Tables |
@@ -78,5 +95,5 @@ When the file is missing or empty, the only user of an install is an admin. With
 ## Used by
 
 - [How to manage the stack](../../how-to/operate/manage-the-stack.md)
-- [Changing configuration from the web](../../configuration/web-editor.md)
-- [Declarative settings](../../configuration/declarative-settings.md)
+- [How to change the configuration from the web](../../how-to/operate/change-configuration-from-the-web.md)
+- [How to keep the settings in a file](../../how-to/operate/apply-and-snapshot-settings.md)

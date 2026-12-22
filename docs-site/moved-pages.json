@@ -243,5 +243,67 @@
     "anchors": {
       "decisions": "/explanation/security#choices-about-encryption"
     }
+  },
+  {
+    "from": "/configuration/web-editor",
+    "to": "/how-to/operate/change-configuration-from-the-web",
+    "anchors": {
+      "how-a-change-is-applied": "/reference/config-editor#what-a-change-goes-through",
+      "what-it-guards": "/reference/config-editor#what-is-refused",
+      "what-stays-a-host-action": "/reference/config-editor#read-only-settings",
+      "managed-resources": "/reference/config-editor#managed-resources",
+      "tables-the-whole-file-and-ignored-keys": "/how-to/operate/change-configuration-from-the-web#edit-a-table-or-the-whole-file",
+      "history-and-restore": "/how-to/operate/change-configuration-from-the-web#go-back-to-an-earlier-change",
+      "backing-up-and-restoring-the-configuration": "/how-to/operate/back-up-and-restore-the-configuration",
+      "comments-in-configtoml": "/reference/config-editor#warnings-about-configtoml",
+      "when-something-goes-wrong": "/how-to/operate/change-configuration-from-the-web#if-the-change-keeps-waiting"
+    }
+  },
+  {
+    "from": "/configuration/declarative-settings",
+    "to": "/how-to/operate/apply-and-snapshot-settings",
+    "anchors": {
+      "what-a-snapshot-contains": "/reference/settings-plan#what-a-snapshot-leaves-out",
+      "output-and-scope": "/reference/settings-plan#commands",
+      "missing-fields-and-pruning": "/reference/settings-plan#how-a-plan-is-merged",
+      "credentials": "/reference/settings-plan#credentials",
+      "moving-selected-paths": "/reference/settings-plan#path-patches",
+      "validation-and-failures": "/reference/settings-plan#errors",
+      "on-the-stack": "/reference/settings-plan#commands",
+      "with-ansible": "/how-to/operate/apply-and-snapshot-settings#keep-the-settings-in-ansible",
+      "group-briefing-definitions": "/reference/settings-plan#group-briefings"
+    }
+  },
+  {
+    "from": "/configuration/per-user",
+    "to": "/how-to/operate/manage-users",
+    "anchors": {
+      "per-user-toml-settings": "/reference/configuration/modules-and-users#usersid",
+      "user-workspace-files": "/reference/files/workspace#layout",
+      "admin-vs-non-admin": "/reference/configuration#what-an-admin-can-do"
+    }
+  },
+  {
+    "from": "/configuration/persona",
+    "to": "/how-to/extend/change-the-persona",
+    "anchors": {
+      "emissaries": "/explanation/persona-and-emissaries#the-emissaries",
+      "worldview": "/explanation/persona-and-emissaries#the-worldview",
+      "persona": "/reference/files/prompt-files#personamd",
+      "guidelines": "/reference/files/prompt-files#guidelines",
+      "custom-system-prompt": "/reference/files/prompt-files#system-promptmd",
+      "technical-vs-user-facing-identity": "/explanation/persona-and-emissaries#the-name"
+    }
+  },
+  {
+    "from": "/EXPERIMENTAL",
+    "to": "/reference/experimental-features",
+    "anchors": {
+      "naming-convention": "/development/experimental-features#naming-convention",
+      "registered-flags": "/reference/experimental-features#flags",
+      "adding-a-new-flag": "/development/experimental-features#adding-a-new-flag",
+      "graduation": "/development/experimental-features#graduation",
+      "removal": "/development/experimental-features#removal"
+    }
   }
 ]

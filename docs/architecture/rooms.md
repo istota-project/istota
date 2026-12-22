@@ -113,7 +113,7 @@ A shared room is not bound to its host's bot. Every per-user input to a task is 
 | Model, effort, brain | the room's own settings (host-only to change), else the deployment's | no |
 | Transcript and `CHANNEL.md` | the room's, bounded by the latest audience epoch | no |
 
-The persona is the one thing in the system half that used to follow the principal, and it no longer does. With a persona per user, a room with two members changed character from one message to the next under the same bot name. There is now one persona per installation, the operator's, and only reach follows the principal. The operator's file sits at the file root, which is bound into no sandbox, so no user's task can write it; the old per-user copies were writable from their owner's sandbox, which is why loading one user's persona into another's turn was never allowed. See [Persona](../configuration/persona.md).
+The persona is the one thing in the system half that used to follow the principal, and it no longer does. With a persona per user, a room with two members changed character from one message to the next under the same bot name. There is now one persona per installation, the operator's, and only reach follows the principal. The operator's file sits at the file root, which is bound into no sandbox, so no user's task can write it; the old per-user copies were writable from their owner's sandbox, which is why loading one user's persona into another's turn was never allowed. See [why there is one persona](../explanation/persona-and-emissaries.md#one-persona-for-everyone).
 
 ## Audience
 

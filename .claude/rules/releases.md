@@ -56,7 +56,7 @@ The prose is two paragraphs whatever the release: 755 commits earned about 230 w
 
 Bullets are written per merge, so by release time the section holds many entries about one feature, each long and correct on its own: 0.44.0 arrived at 116 KB with ten separate `istota apply` bullets. Before writing the announcement, rewrite the section as release notes for someone skimming what's new:
 
-- **One bullet per feature.** Merge every entry about the same thing into one, across merges and across `Added`, `Changed` and `Fixed` (put it where most of it belongs). Ten `istota apply` bullets become one line ending in `See docs/configuration/declarative-settings.md`.
+- **One bullet per feature.** Merge every entry about the same thing into one, across merges and across `Added`, `Changed` and `Fixed` (put it where most of it belongs). Ten `istota apply` bullets become one line ending in `See docs/reference/settings-plan.md`.
 - **A sentence or two each, at most 50 words.** Bold lead-in for features in `Added` and `Changed`, plain for the rest. What a user can now do or what changed for them; no flags lists, env vars, columns, thresholds, issue numbers or implementation history. The detail lives in `docs/` and in the commits, so name the docs page instead.
 - **Group the small things.** Related fixes go in one bullet ("WhatsApp messages survive a restart, mentions show as names, …"), and minor UI additions in one "Smaller additions" line.
 - **`**Upgrade note:**` lines come out of the bullets.** The ones that matter go to the "Before you upgrade" list; the rest are dropped, since the docs page carries them.

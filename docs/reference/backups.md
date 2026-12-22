@@ -55,6 +55,40 @@ The `.kdbx` password opens that file only. It is not the master key.
 
 The master key (`ISTOTA_SECRET_KEY`, kept at `/data/.secret_key`) opens the encrypted backups, and decrypts the credentials stored in the database: users' Settings > Credentials, connected services and Google tokens. The installation credentials in a `.kdbx` cannot rebuild those.
 
+## The configuration backup
+
+Made by an admin at Admin > Configuration.
+
+| | Without installation secrets | With them |
+|---|---|---|
+| File | `istota-config-<UTC time>.toml` | `istota-config-<UTC time>.kdbx`, a KeePass file |
+| `config.toml` | The text, with `"<unchanged>"` for each credential | The same, as an attachment of the entry `Configuration` |
+| Credentials | None | `Deployment credentials`: the credential files. `Inline credentials`: those written in `config.toml` |
+| Push signing key | No | `Push signing key`, as PEM text in the password of the entry |
+| Opened with | Nothing | The password that Istota made, and the key file if one was asked for |
+| Asks for confirmation | No | Yes. It counts toward the daily limit for credential exports, and every admin is told |
+
+The `.kdbx` opens in KeePassXC without Istota. Everything is in the group `Istota installation backup`, and `Backup manifest` lists what is in the file and what is missing. `keepassxc-cli` prints a "Maximum depth of replacement" warning for the manifest, and the values are right. A `config.toml` copied out of it by hand needs its credentials filled in from `Inline credentials`. Settings > Credentials does not import this file.
+
+It leaves out the master key, the keys for web sessions and web tokens, the browser API token, the key for Anthropic's model list, users' own credentials, everything in the databases, the admins file, `host.env`, `.env`, TLS certificates and the workspace. A credential that comes only from an environment variable outside the stack is listed as missing. A configuration or a set of credentials over 256 KiB is refused.
+
+A backup with a push signing key has format version 2. A release from before that version refuses it.
+
+On a restore:
+
+| Item | Rule |
+|---|---|
+| The configuration | Replaces the whole document. A setting that the backup lacks goes back to its default |
+| A credential | Restored only when selected. New and changed ones can be |
+| Marked host only, such as the Nextcloud app password | Shown and not restored |
+| A credential in a list | Without the configuration, only where the list has the same entry at that place now |
+| The push signing key | Only where `[push] signing_key_path` is `push/signing.pem` in the config directory. Any other path is restored with `istota-stack push-key import`. Refused when the key on the machine changed since the review |
+| A `.toml` that holds a real credential | Refused |
+| Opening the file | In a process of its own, for up to 30 seconds and 1 GiB of memory, one at a time in the install |
+| Tries | Ten previews and submissions in ten minutes for each admin |
+
+The file and its password stay in the browser, and nothing decrypted is kept on the server.
+
 ## What no backup holds
 
 | Item | After a loss |
@@ -134,5 +168,6 @@ It exits 1 when a database was refused or failed. `--all` over a new, empty stat
 ## Used by
 
 - [How to back up the stack](../how-to/operate/back-up-the-stack.md)
+- [How to back up and restore the configuration](../how-to/operate/back-up-and-restore-the-configuration.md)
 - [How to recover a lost installation](../how-to/operate/recover-a-lost-installation.md)
 - [How to back up and restore a Mac install](../how-to/operate/back-up-and-restore-a-mac-install.md)

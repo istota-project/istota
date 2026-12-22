@@ -47,7 +47,7 @@ State is tracked in the `heartbeat_state` table: last check time, last alert tim
 
 ## Alerts
 
-When a check fails, the alert is routed through `surface_for_purpose(config, user_id, "alert")` — the user's purpose-keyed routing table, or the check's own `channel` when it sets one. See [per-user delivery routing](../configuration/per-user.md#delivery-routing).
+When a check fails, the alert is routed through `surface_for_purpose(config, user_id, "alert")` — the user's purpose-keyed routing table, or the check's own `channel` when it sets one. See [per-user delivery routing](../reference/delivery-routing.md).
 
 If the resolved channel isn't configured, the alert is skipped with a warning and the consecutive-error count is *not* incremented — an undeliverable alert is a deployment gap, not a failing check.
 

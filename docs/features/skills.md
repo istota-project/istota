@@ -168,7 +168,7 @@ Operator overrides can replace or extend bundled skills and plugins.
 
 A user can append their own instructions to one skill without forking it, by putting a markdown file at `/Users/{user_id}/{bot_dir}/config/skills/<skill-name>.md`. The text is added after that skill's body in the prompt, under a `#### ` label of its own naming the user, followed by a line stating that it takes precedence over the skill's own instructions wherever the two conflict. Both the eager path and the on-demand pull.
 
-This is additive, and that is the difference from an operator override — an override replaces the whole document, an overlay adds to whatever the layers above resolved. Bundled skill edits keep flowing under an overlay. Layout, the size caps, the two skills that accept no overlay, and the test for whether a rule belongs in an overlay or in `USER.md` are in [per-user configuration](../configuration/per-user.md#per-skill-overlays).
+This is additive, and that is the difference from an operator override — an override replaces the whole document, an overlay adds to whatever the layers above resolved. Bundled skill edits keep flowing under an overlay. The layout, the size caps and the two skills that accept no overlay are in [skill overlays](../reference/files/skill-overlays.md). The test for whether a rule belongs in an overlay or in `USER.md` is in [how to adjust a skill](../how-to/extend/adjust-a-skill.md#decide-where-the-rule-goes).
 
 ## Fingerprinting
 
