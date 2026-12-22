@@ -17,7 +17,7 @@ The daemon writes these every 24 hours (`[scheduler] db_backup_interval`) and ke
 | Row counts, and the framework database's creation id | `Backups/db/snapshots/<date>/manifest.json` | always |
 | `config.toml` and the admins file | `Backups/config/<date>/config.toml.age`, `admins.age` | where the workspace is a mount |
 
-`istota-stack update`, `setup`, `apply` and `import-standalone` copy `.env` and `host.env` to `Backups/config/<date>/` as `stack.env` and `host.env`, also only where the workspace is a mount. They hold no credential and are not encrypted. The newest set is kept past the retention. The first `setup` of an install with a Nextcloud workspace runs before the mount is up and copies nothing; the next `update`, `setup` or `apply` does.
+`istota-stack up`, `update`, `setup`, `apply` and `import-standalone` copy `.env` and `host.env` to `Backups/config/<date>/` as `stack.env` and `host.env`, also only where the workspace is a mount. They hold no credential and are not encrypted. The newest set is kept past the retention. The first `setup` of an install with a Nextcloud workspace runs before the mount is up and copies nothing; the start that follows does. `istota doctor` warns under `backups.stack_files` when there are no copies.
 
 A credential that has its own file is taken out of the `config.toml` copy. One that is written only in `config.toml` stays in it.
 
@@ -158,12 +158,12 @@ Exit 2 means a partial restore: the config is in place, and the output names eac
 | `--list` | Prints the dates there are snapshots for |
 | `--framework` | The framework database |
 | `--user USER --module MODULE` | One module database |
-| `--all` | The framework database, and the module databases of every user the configuration names when it starts: those in `config.toml` and in the framework database that is there now |
+| `--all` | The framework database, and then the module databases of every user in `config.toml` or in the restored framework database. A module snapshot that holds no data is restored when there is no data there to lose |
 | `--date YYYY-MM-DD` | That day's snapshot. Without it, the newest that opens |
-| `--dry-run` | Says what it would restore |
+| `--dry-run` | Says what it would restore. With `--all`, it lists the modules of the users known before the restore only |
 | `--force` | Restores a snapshot that holds no data, refused otherwise as `refused_empty` |
 
-It exits 1 when a database was refused or failed. `--all` over a new, empty state directory therefore brings back the users only `config.toml` names; a second run has the restored database's users.
+It exits 1 when a database was refused or failed, or when the framework database had no snapshot. With `--all`, a module with no snapshot is listed as `no_snapshot` and does not change the exit status.
 
 ## Used by
 
