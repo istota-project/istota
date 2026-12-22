@@ -347,6 +347,13 @@
     "threads-and-notes",
     "connected-accounts-and-watching"
   ],
+  "/development/internals/jobs/": [
+    "from-the-file-to-the-table",
+    "two-kinds-of-off",
+    "firing",
+    "commands",
+    "writing-the-file-back"
+  ],
   "/development/internals/messaging/": [
     "talk",
     "phone-rooms",
@@ -535,6 +542,15 @@
     "people-who-go",
     "groups",
     "who-else-can-read-it",
+    "read-next"
+  ],
+  "/explanation/unattended-work/": [
+    "a-job-is-a-request-asked-in-advance",
+    "nobody-is-there-to-notice",
+    "why-the-text-is-approved-and-not-the-job",
+    "why-it-gives-up",
+    "time",
+    "checks-are-not-jobs",
     "read-next"
   ],
   "/explanation/whatsapp-adapters/": [
@@ -954,6 +970,52 @@
   ],
   "/how-to/": [],
   "/how-to/automate/": [],
+  "/how-to/automate/fix-a-job-that-stopped/": [
+    "suspended",
+    "the-file-has-a-problem",
+    "it-waits-for-you",
+    "running-but-nothing-happens",
+    "it-runs-and-you-see-nothing",
+    "it-is-not-in-the-list",
+    "check-that-it-works",
+    "related"
+  ],
+  "/how-to/automate/give-a-job-network-access/": [
+    "choose-how-much-it-needs",
+    "approve-single-hosts-or-a-skill",
+    "let-it-read-the-open-web",
+    "give-it-full-access",
+    "let-it-send-mail",
+    "when-an-approval-ends",
+    "take-access-back",
+    "check-that-it-works",
+    "related"
+  ],
+  "/how-to/automate/schedule-a-job/": [
+    "ask-the-bot",
+    "or-fill-in-the-form",
+    "make-it-quiet",
+    "run-a-command-instead",
+    "check-that-it-works",
+    "change-stop-or-delete-it",
+    "related"
+  ],
+  "/how-to/automate/set-a-reminder/": [
+    "ask-for-it",
+    "where-it-arrives",
+    "what-happens-then",
+    "see-move-or-cancel-one",
+    "check-that-it-is-set",
+    "related"
+  ],
+  "/how-to/automate/set-up-health-checks/": [
+    "choose-where-alerts-go",
+    "add-a-check",
+    "more-checks",
+    "check-that-it-works",
+    "get-fewer-alerts",
+    "related"
+  ],
   "/how-to/automate/watch-a-mailbox/": [
     "make-the-job",
     "approve-what-it-needs",
@@ -1837,6 +1899,31 @@
     "flags",
     "setting",
     "checking",
+    "used-by"
+  ],
+  "/reference/files/cron-md/": [
+    "when-it-is-read",
+    "fields",
+    "who-may-set-what",
+    "time-zone",
+    "missed-and-overlapping-runs",
+    "runs-that-fail",
+    "one-time-jobs",
+    "command-jobs",
+    "prechecks",
+    "rooms-and-delivery",
+    "network-access",
+    "mail",
+    "publishing-a-result",
+    "brain-provider-and-model",
+    "when-istota-writes-the-file",
+    "used-by"
+  ],
+  "/reference/files/heartbeat-md/": [
+    "settings",
+    "fields-of-every-check",
+    "check-types",
+    "alerts",
     "used-by"
   ],
   "/reference/files/prompt-files/": [

@@ -742,6 +742,38 @@
     }
   },
   {
+    "from": "/features/scheduling",
+    "to": "/how-to/automate/schedule-a-job",
+    "anchors": {
+      "cronmd": "/reference/files/cron-md#when-it-is-read",
+      "job-types": "/reference/files/cron-md#fields",
+      "configuration-options": "/reference/files/cron-md#fields",
+      "which-clock-a-job-follows": "/reference/files/cron-md#time-zone",
+      "delivering-into-a-room": "/reference/files/cron-md#rooms-and-delivery",
+      "choosing-a-brain-per-job": "/reference/files/cron-md#brain-provider-and-model",
+      "publishing-to-shared-content": "/reference/files/cron-md#publishing-a-result",
+      "prechecks": "/reference/files/cron-md#prechecks",
+      "answering-mail-in-a-connected-account": "/reference/files/cron-md#mail",
+      "network-access": "/how-to/automate/give-a-job-network-access",
+      "failure-handling": "/reference/files/cron-md#runs-that-fail",
+      "catch-up-suppression-after-outages": "/reference/files/cron-md#missed-and-overlapping-runs",
+      "context-isolation": "/reference/files/cron-md#rooms-and-delivery",
+      "reminders": "/how-to/automate/set-a-reminder",
+      "managing-jobs": "/how-to/automate/schedule-a-job#change-stop-or-delete-it"
+    }
+  },
+  {
+    "from": "/features/heartbeat",
+    "to": "/how-to/automate/set-up-health-checks",
+    "anchors": {
+      "check-types": "/reference/files/heartbeat-md#check-types",
+      "per-check-controls": "/reference/files/heartbeat-md#fields-of-every-check",
+      "global-settings": "/reference/files/heartbeat-md#settings",
+      "alerts": "/reference/files/heartbeat-md#alerts",
+      "configuration": "/reference/files/heartbeat-md"
+    }
+  },
+  {
     "from": "/messaging",
     "to": "/how-to/connect"
   }

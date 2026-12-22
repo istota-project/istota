@@ -43,7 +43,7 @@ A new conversation is noticed within a minute or so. Who is in a conversation is
 
 A question that waits for approval is answered with yes or no, or in other words and any language while it is the last thing in the conversation. A reply to the question itself works too. A question from another room is answered there, with `!confirm <id>`, or under the bell. `yes trust` has to be written like that.
 
-In a private conversation there are also notices with a one-use link, for [held mail](email.md#held-drafts) and for a [job that asks for network access](../../features/scheduling.md#network-access). The first reply to a notice about one mail can send or discard it. A job's request is decided through the link only.
+In a private conversation there are also notices with a one-use link, for [held mail](email.md#held-drafts) and for a [job that asks for network access](../../how-to/automate/give-a-job-network-access.md). The first reply to a notice about one mail can send or discard it. A job's request is decided through the link only.
 
 ## Files
 

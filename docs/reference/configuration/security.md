@@ -49,7 +49,7 @@ The `[security]` tables: the task sandbox, the proxies around it, credentials an
 
 | Setting | Default | Description |
 |---|---|---|
-| `scheduled_job_max_unapproved` | `"public"` | The most network access a new scheduled job gets without approval: `limited`, `public` or `full`. A job that asks for more runs as `limited` and asks its owner. An unknown value is read as `limited`. See [scheduling](../../features/scheduling.md) |
+| `scheduled_job_max_unapproved` | `"public"` | The most network access a new scheduled job gets without approval: `limited`, `public` or `full`. A job that asks for more runs as `limited` and asks its owner. An unknown value is read as `limited`. See [network access of a job](../files/cron-md.md#network-access) |
 | `wallet_requests_per_task` | `3` | [Purchase](../../features/wallet.md) requests one task may make, retries included. `0` allows none |
 | `wallet_fills_per_purchase` | `3` | Checkout fills one approved purchase may use. `0` allows none |
 | `wallet_authorization_minutes` | `30` | Minutes an approved purchase stays usable, 5 to 240 |

@@ -174,7 +174,7 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 | `sharing` | A user who adds a calendar feed, or the server a share names | The daemon [fetches from the host](../../features/sharing.md), over plain HTTP too. A redirect may reach a private address only on the same listed host |
 | `servarr` | The operator, in `[servarr.apps.*]` | The [`servarr` skill](../../features/servarr.md) sends the app's API key to the host, over plain HTTP too |
 | `feeds` | A user, or a task through `feeds add` | The poller [fetches from the host](../../features/feeds.md) on a timer. Plain HTTP is allowed to any feed, listed or not. Each redirect is checked again |
-| `heartbeat` | The author of `HEARTBEAT.md`, which a task can write | A [`url-health` check](../../features/heartbeat.md) fetches from the host, from the daemon's network. Here a public host needs a grant too, and so does every redirect |
+| `heartbeat` | The author of `HEARTBEAT.md`, which a task can write | A [`url-health` check](../files/heartbeat-md.md#url-health) fetches from the host, from the daemon's network. Here a public host needs a grant too, and so does every redirect |
 | `egress` | A job's owner, on the job's page | The owner may grant that job `<host>:<port>`, at any port, and a [limited job](../../architecture/egress.md) may then reach it from its shell. Nothing opens until a job is granted it, and only for that job |
 
 - A key is an exact host name or IP address. Case and a trailing dot are ignored. A key with a scheme, port, path or wildcard matches nothing, and the load warns about it.

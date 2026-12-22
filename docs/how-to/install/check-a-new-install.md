@@ -73,7 +73,7 @@ If setup wrote a config for an API key or another provider, change the model set
 Istota has now made a folder for you in the [workspace](../../reference/files/workspace.md). From here you can:
 
 - Set up a [briefing](../../features/briefings.md) for a morning summary.
-- Add [scheduled jobs](../../features/scheduling.md).
+- [Schedule a job](../automate/schedule-a-job.md).
 - [Add more users](../operate/manage-users.md).
 
 ## Related

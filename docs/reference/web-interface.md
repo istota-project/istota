@@ -183,7 +183,7 @@ On a narrow screen, the sections are behind the button at the top left.
 | Delivery | [Where results, questions, alerts and logs go](delivery-routing.md) |
 | Credentials | [What tasks may use](credentials.md), and import and export |
 | Wallet | [Payment cards](../features/wallet.md) |
-| Scheduled jobs | [Your jobs](../features/scheduling.md#managing-jobs), their runs and what each may reach |
+| Scheduled jobs | [Your jobs](../how-to/automate/schedule-a-job.md), their runs and what each may reach |
 | Assignments | [Your assignments](../features/assignments.md), where the feature is on |
 | Connections | Nextcloud, with its [calendars and address books](../features/nextcloud.md#sharing-calendars-and-address-books-with-istota), [Google](../features/google-workspace.md), Garmin, Karakeep, ntfy and mail accounts. What you type into a field is stored encrypted and never shown again |
 | Plugins | [Installed plugins](../plugins/installing.md#giving-a-plugin-its-credentials) and their credentials |

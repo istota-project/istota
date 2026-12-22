@@ -212,4 +212,4 @@ Deprecated. Entries with the old personal shape (`name`, `cron`, `output`, `bloc
 ## Used by
 
 - [How to manage the stack](../../how-to/operate/manage-the-stack.md)
-- [Briefings](../../features/briefings.md), [scheduling](../../features/scheduling.md) and [assignments](../../features/assignments.md)
+- [Briefings](../../features/briefings.md), [scheduled jobs](../files/cron-md.md) and [assignments](../../features/assignments.md)

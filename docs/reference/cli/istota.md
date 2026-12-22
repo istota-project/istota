@@ -143,7 +143,7 @@ This is the one place where another user's approvals can be changed. A user has 
 
 An approval of `open`, `public` or `mail` ends when the job's text changes. `revoke` takes an entry as `list --json` prints it, with its digest. The job does not ask again for what you revoked. An unknown subject and a refused entry exit 1.
 
-See [Network access](../../features/scheduling.md#network-access) and [Where a task may send bytes](../../architecture/egress.md).
+See [Network access of a job](../files/cron-md.md#network-access) and [Where a task may send bytes](../../architecture/egress.md).
 
 ## Usage and cost
 

@@ -1,6 +1,6 @@
 # Where a task may send bytes
 
-This page covers the egress decision: which tasks are limited to hosts their owner approved, what enforces it, and what stays open on purpose. The rules for owners are in [Scheduling](../features/scheduling.md).
+This page covers the egress decision: which tasks are limited to hosts their owner approved, what enforces it, and what stays open on purpose. What an owner does is in [How to give a job network access](../how-to/automate/give-a-job-network-access.md), and the fields are in [`CRON.md`](../reference/files/cron-md.md#network-access).
 
 ## What it does and does not close
 
@@ -120,7 +120,7 @@ A public job is the research posture applied to one job, approved or allowed by 
 
 ## Jobs that answer connected-account mail
 
-A job whose precheck is `email watch` on a connected account reads mail strangers wrote. Its prechecks run as the job's own limited task. Its prompt, in the correspondent posture (`mail_posture`, [scheduling](../features/scheduling.md#answering-mail-in-a-connected-account)), keeps the job's egress decision unchanged and narrows what it holds instead: the withheld set is everything but the bot mailbox's correspondent allowance, plus `google_workspace` and the room's notes, and the email skill is bound to the message the precheck found. `Reach.mail_trigger` carries that message, `ISTOTA_MAIL_TRIGGER` puts it in the skill proxy's base env, and both the CLI and the `mail_account` and `gmail_token` channels refuse anything else with `posture_refused`. With `google_workspace` withheld, whether the job may read Gmail comes from a separate marker, `ISTOTA_MAIL_TRIGGER_GMAIL` (open egress or a `skill:google_workspace` grant), and the token it gets is narrowed to Gmail and never stored. Its mail follows the same `mail:` rule as any limited job. A job's own sends never write a thread grant. The user's own words are the only source of `own_send`, and a job has none.
+A job whose precheck is `email watch` on a connected account reads mail strangers wrote. Its prechecks run as the job's own limited task. Its prompt, in the correspondent posture (`mail_posture`, [`CRON.md`](../reference/files/cron-md.md#mail)), keeps the job's egress decision unchanged and narrows what it holds instead: the withheld set is everything but the bot mailbox's correspondent allowance, plus `google_workspace` and the room's notes, and the email skill is bound to the message the precheck found. `Reach.mail_trigger` carries that message, `ISTOTA_MAIL_TRIGGER` puts it in the skill proxy's base env, and both the CLI and the `mail_account` and `gmail_token` channels refuse anything else with `posture_refused`. With `google_workspace` withheld, whether the job may read Gmail comes from a separate marker, `ISTOTA_MAIL_TRIGGER_GMAIL` (open egress or a `skill:google_workspace` grant), and the token it gets is narrowed to Gmail and never stored. Its mail follows the same `mail:` rule as any limited job. A job's own sends never write a thread grant. The user's own words are the only source of `own_send`, and a job has none.
 
 ## Deliberate open paths
 
