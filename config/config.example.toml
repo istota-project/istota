@@ -1166,6 +1166,13 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # Per-model patches over the catalogue, keyed by provider/id, such as a context
 # window a provider reports wrongly. One naming a model no catalogue layer has
 # is ignored. Usually written as [models.overrides."<provider/id>"] tables.
+#
+# The fields most often set: output_cap (the output tokens the native brain asks
+# for on this model, in place of [brain.native] max_tokens), context_window,
+# max_output_tokens (what the model can produce; 0 means not known),
+# input_price_per_mtok, output_price_per_mtok, cache_read_price_per_mtok,
+# cache_write_price_per_mtok, input (such as ["text", "image"]), reasoning,
+# effort_map, supports_tools and supports_structured_outputs.
 # overrides = {}
 
 # ============================================================================
