@@ -137,8 +137,9 @@ class NotificationView:
     status_note: str | None = None
     # Dismiss beside the actions. The bell offers it only on a row with none,
     # since an answering action is what closes a row; a source whose actions
-    # are all links, and so answer nothing, sets this (ISSUE-1297).
-    dismissible: bool = False
+    # are all links, and so answer nothing, sets this (ISSUE-1297). False
+    # withholds it from a row with no actions (#1379).
+    dismissible: bool | None = None
 
 
 @dataclass(frozen=True)

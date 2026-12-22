@@ -207,6 +207,19 @@ describe('actions', () => {
     expect(seen).toEqual(['dismiss']);
   });
 
+  it('offers no Dismiss where the server withholds it from a row with no actions', () => {
+    // #1379: a held mail that is being sent. Cleared now, the question would be
+    // lost if the send fails.
+    open({ actions: [], dismissible: false, status_note: 'This message is being sent.' });
+    expect(screen.getByText('Close')).toBeInTheDocument();
+    expect(screen.queryByText('Dismiss')).not.toBeInTheDocument();
+  });
+
+  it('offers Dismiss on a row with no actions when the server says nothing', () => {
+    open({ actions: [], dismissible: null });
+    expect(screen.getByText('Dismiss')).toBeInTheDocument();
+  });
+
   it('does not offer an action whose path fails the allowlist', () => {
     // The modal renders every action, so nothing is being truncated here — an
     // action that cannot be issued is simply not offered, rather than rendered

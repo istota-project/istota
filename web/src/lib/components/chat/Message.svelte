@@ -162,6 +162,7 @@
     draftActions?: {
       approve: (id: number) => Promise<boolean> | boolean;
       discard: (id: number) => Promise<boolean> | boolean;
+      dismiss?: (id: number) => Promise<boolean> | boolean;
       edit: (id: number, body: string) => Promise<boolean> | boolean;
       refresh?: () => void;
     };
@@ -887,6 +888,7 @@
             {draft}
             onApprove={draftActions.approve}
             onDiscard={draftActions.discard}
+            onDismiss={draftActions.dismiss}
             onEdit={draftActions.edit}
             onNeedsFullRow={draftActions.refresh}
           />
@@ -1278,6 +1280,7 @@
             {draft}
             onApprove={draftActions.approve}
             onDiscard={draftActions.discard}
+            onDismiss={draftActions.dismiss}
             onEdit={draftActions.edit}
             onNeedsFullRow={draftActions.refresh}
           />

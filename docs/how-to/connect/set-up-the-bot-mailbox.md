@@ -68,7 +68,7 @@ An error from either says what went wrong:
 | Error | What to do |
 |---|---|
 | The sign-in is refused | Check the user name and password. Many providers want an app password here |
-| `CERTIFICATE_VERIFY_FAILED` | If the certificate is for another name, enter that name. If it has expired, renew it on the mail server. If a private authority made it, the mail server needs one from a public authority |
+| `CERTIFICATE_VERIFY_FAILED` | If the certificate is for another name, enter that name. If it has expired, renew it on the mail server. If a private authority made it, put that authority's certificate and the system's (`/etc/ssl/certs/ca-certificates.crt`) in one file, such as `/srv/app/istota/config/ca-bundle.pem`, readable by everyone. Then run `sudo istota-stack host-env SSL_CERT_FILE=/data/config/ca-bundle.pem` and `sudo istota-stack up` |
 | "Connection refused", or a timeout | Check the server's name and port, and that the machine may connect to it |
 | "Name or service not known" | The server's name is misspelt |
 | `WRONG_VERSION_NUMBER` | The port and the kind of encryption do not go together. See step 3 above |
