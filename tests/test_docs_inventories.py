@@ -33,7 +33,7 @@ from unittest import mock
 import click
 import pytest
 
-from istota import cli, cli_briefings, commands, doctor
+from istota import cli, cli_briefings, commands, cron_loader, doctor, heartbeat
 from istota import config as config_module
 from istota.config import (
     DEFAULT_ACK_REACTIONS,
@@ -1068,3 +1068,117 @@ class TestTheWebAppPage:
             "/nothing: a row for no page",
         ]
         assert self.problems(doc.replace(row, f"{row} | |\n{row}", 1)) == ["/chat: twice"]
+
+
+def first_column(rows: str) -> list[str]:
+    """The names in backticks that open the rows of a table, in order."""
+    return re.findall(r"^\| `([^`]+)` \|", rows, re.M)
+
+
+def name_problems(documented: list[str], read: set[str]) -> list[str]:
+    return sorted(
+        [f"{n}: not in the table" for n in read - set(documented)]
+        + [f"{n}: a row for a field nothing reads" for n in set(documented) - read]
+        + [f"{n}: twice" for n in set(documented) if documented.count(n) > 1]
+    )
+
+
+class TestTheCronMdPage:
+    PAGE = ROOT / "docs" / "reference" / "files" / "cron-md.md"
+
+    @staticmethod
+    def fields() -> set[str]:
+        """The keys `_parse_jobs` reads off a `[[jobs]]` table."""
+        return set(re.findall(r"\bj\.get\(\s*\"(\w+)\"", source_of(cron_loader._parse_jobs)))
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        return name_problems(first_column(section_of(doc, "Fields")), cls.fields())
+
+    def test_the_table_is_what_the_loader_reads(self):
+        fields = self.fields()
+        assert {"name", "cron", "timezone", "egress", "mail_posture"} <= fields
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_every_job_attribute_the_file_sets_was_found(self):
+        """A key read some other way than `j.get(...)` would escape the pattern."""
+        daemon_only = {"egress_kept", "model_refused", "model_split"}
+        assert {f.name for f in dataclasses.fields(cron_loader.CronJob)} - self.fields() == daemon_only
+
+    def test_a_deleted_a_stale_and_a_doubled_row_are_reported(self):
+        doc = self.PAGE.read_text()
+        for field in sorted(self.fields()):
+            gone = re.sub(rf"^\| `{field}` \|.*\n", "", doc, count=1, flags=re.M)
+            assert self.problems(gone + f"\nSee `{field}`.\n") == [f"{field}: not in the table"]
+        row = "| `once` |"
+        assert self.problems(doc.replace(row, f"| `twice` | | |\n{row}", 1)) == [
+            "twice: a row for a field nothing reads",
+        ]
+        assert self.problems(doc.replace(row, f"{row} | |\n{row}", 1)) == ["once: twice"]
+
+
+class TestTheHeartbeatMdPage:
+    PAGE = ROOT / "docs" / "reference" / "files" / "heartbeat-md.md"
+
+    @staticmethod
+    def tables() -> dict[str, set[str]]:
+        """What the parser and each check's handler read, by the page's heading."""
+        parser = source_of(heartbeat.parse_heartbeat_text)
+        return {
+            "Settings": set(re.findall(r"\bsettings_data\.get\(\"(\w+)\"", parser)),
+            "Fields of every check": set(re.findall(r"\bcheck_data\.get\(\"(\w+)\"", parser)),
+            "Check types": set(heartbeat._CHECK_HANDLERS),
+            **{
+                f"`{kind}`": set(re.findall(
+                    r"\bcheck\.config\.get\(\"(\w+)\"", source_of(handler),
+                ))
+                for kind, handler in heartbeat._CHECK_HANDLERS.items()
+            },
+        }
+
+    @staticmethod
+    def section(doc: str, heading: str) -> str:
+        """The text under a `##` or `###` heading, up to the next one of either."""
+        found = re.search(
+            rf"^##+ {re.escape(heading)}\n(.*?)(?=^##+ |\Z)", doc, re.M | re.S,
+        )
+        return found.group(1) if found else ""
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        problems = [
+            f"{heading} / {problem}"
+            for heading, read in cls.tables().items()
+            for problem in name_problems(first_column(cls.section(doc, heading)), read)
+        ]
+        for kind, defaults in heartbeat.CHECK_CONFIG_DEFAULTS.items():
+            section = cls.section(doc, f"`{kind}`")
+            for field, value in defaults.items():
+                cell = re.search(rf"^\| `{field}` \| ([^|]*) \|", section, re.M)
+                wanted = "None" if value in ("", None) else f"`{str(value).lower() if isinstance(value, bool) else value}`"
+                if cell and cell.group(1) != wanted:
+                    problems.append(f"`{kind}` / {field}: the default is {wanted}")
+        return sorted(problems)
+
+    def test_the_tables_are_what_the_code_reads(self):
+        tables = self.tables()
+        assert all(tables.values())
+        assert "quiet_hours" in tables["Settings"] and "command" in tables["`shell-command`"]
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_a_deleted_a_stale_and_a_wrong_row_are_reported(self):
+        doc = self.PAGE.read_text()
+        for heading, read in self.tables().items():
+            for name in sorted(read):
+                gone = re.sub(
+                    rf"(^##+ {re.escape(heading)}\n(?:(?!^##+ ).*\n)*?)\| `{name}` \|.*\n",
+                    r"\1", doc, count=1, flags=re.M,
+                )
+                assert f"{heading} / {name}: not in the table" in self.problems(gone)
+        assert self.problems(doc.replace("| `timeout` | `10` |", "| `timeout` | `11` |")) == [
+            "`url-health` / timeout: the default is `10`",
+        ]
+        assert self.problems(doc.replace("| `url` |", "| `uri` |")) == [
+            "`url-health` / uri: a row for a field nothing reads",
+            "`url-health` / url: not in the table",
+        ]
