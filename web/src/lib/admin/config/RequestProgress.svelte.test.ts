@@ -90,6 +90,13 @@ describe('following a request', () => {
     await advance(RESTART_DEADLINE_MS + 20_000);
     expect(screen.getByText(/has not come back three minutes after/)).toBeInTheDocument();
     expect(screen.getByText(/config\.toml\.bak/)).toBeInTheDocument();
+    // `up` alone leaves a running container alone, so it would keep the config
+    // it loaded (#1353).
+    const commands = Array.from(document.querySelectorAll('code'), (c) => c.textContent);
+    expect(commands).toContain('istota-stack down');
+    expect(commands.indexOf('istota-stack up')).toBeGreaterThan(
+      commands.indexOf('istota-stack down'),
+    );
   });
 
   it('keeps polling through a failed status read', async () => {

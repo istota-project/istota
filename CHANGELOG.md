@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The Anthropic and OpenRouter keys can be set on Admin › Configuration.** The page refused a key typed into the `providers` table and told you to set it as a credential, but had no field for one. The key and extra headers of both providers now have fields in the `[providers]` section.
+- **The recovery steps after a failed configuration change work.** When Istota did not come back after a change, the page told you to run `istota-stack up`, which leaves running services on the settings they loaded. It now says to run `istota-stack down` first.
 
 ## [0.58.0] - 2026-12-22
 
