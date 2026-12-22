@@ -4082,8 +4082,9 @@ _WEAK_TABLE = {
     "untrust": "allowed",
     "stop": "checked", "confirm": "checked", "brain": "checked",
     "room": "checked", "cron": "checked", "relay": "checked",
-    "drafts": "checked", "more": "checked", "retry": "checked",
-    "resume": "checked",
+    "drafts": "checked", "more": "checked",
+    # No task of an SMS chat can be re-run from anywhere (#1383).
+    "retry": "refused", "resume": "refused",
     "memory": "refused", "search": "refused", "export": "refused",
     "trust": "refused", "flagged": "refused", "unflag": "refused",
     "arr": "refused",
@@ -4110,6 +4111,14 @@ class TestEveryCommandDeclaresWeak:
         from istota.commands import COMMAND_WEAK
 
         assert COMMAND_WEAK == _WEAK_TABLE
+
+    def test_no_weak_surfaces_task_can_be_re_run(self):
+        """Why `!retry` and `!resume` are refused rather than checked (#1383).
+        A weak source type added here needs a per-task check in the handler."""
+        from istota.commands import _RETRYABLE_SOURCE_TYPES
+        from istota.rooms.surfaces import is_weak_surface
+
+        assert not [s for s in _RETRYABLE_SOURCE_TYPES if is_weak_surface(s)]
 
     def test_a_command_without_a_declaration_cannot_register(self):
         from istota.commands import COMMAND_WEAK, command
@@ -4222,6 +4231,7 @@ _WEAK_CHECKED_REFUSED = [
 _WEAK_REFUSED = [
     "!memory user", "!search hello", "!export", "!trust a@example.com",
     "!flagged", "!unflag a@example.com", "!arr search film Heat",
+    "!retry", "!retry #{here_done}", "!resume", "!resume #{here_done}",
 ]
 
 

@@ -482,6 +482,22 @@ class TestTheUnlinkAlert:
         assert "Linked Devices" in body
         assert "device link ended" in baileys_runtime._alert_body("logged_out")
 
+    @pytest.mark.parametrize("reason", ["logged_out", "credential_unreadable"])
+    def test_the_re_pair_steps_need_the_daemon_running(self, reason):
+        """#1383. The body said to stop the daemon first. On the stack `istota`
+        runs inside the daemon's container and the daemon does the pairing, so
+        that left nothing to run the command or answer it."""
+        body = baileys_runtime._alert_body(reason)
+
+        assert baileys_runtime.RE_PAIR_STEPS in body
+        assert "stop" not in body.lower()
+
+    def test_the_steps_name_both_routes(self):
+        steps = baileys_runtime.RE_PAIR_STEPS
+
+        assert "Admin, Connections" in steps
+        assert "sudo istota whatsapp pair --reset" in steps
+
     def test_a_transient_fatal_announces_nothing(self, tmp_path):
         """`_send`'s gate is `fatal_is_permanent` alone, so a transient fatal
         refuses no send — alerting on one would put an operator's real outage

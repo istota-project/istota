@@ -751,7 +751,7 @@ def _write_send_id_alert(conn, user_id: str, bsuid: str) -> object | None:
             "This user's WhatsApp destination is recorded against another "
             "user's binding, so it was left alone and replies will fall back "
             "to the bootstrap number. Clear the stale binding with `istota "
-            "user ensure <user> --reset-whatsapp-identity`."
+            "user ensure --name USER --reset-whatsapp-identity`."
         ),
         params={"identity_fingerprint": fingerprint},
     )
@@ -1017,6 +1017,7 @@ def _handle_inbound(
         _report_stranded_media(event, "duplicate")
         return WhatsAppEventResult("duplicate", user_id=user_id)
 
+    account_alerts = identity_rules.note_account(conn, event.from_user)
     binding = db.get_whatsapp_binding(conn, user_id)
     # Both values come off the resolution rather than off the event, because
     # both are per-adapter answers. `send_id` is Meta's opaque destination and
@@ -1038,12 +1039,12 @@ def _handle_inbound(
         conn, config, _media_for_user(event, user_id), user_id, binding,
         offer_reply=offer_reply,
     )
-    # An alert the *resolution* raised on its way to succeeding — today the
+    # An alert the *resolution* raised on its way to succeeding — the
     # cross-adapter one, where a principal was re-established from the phone
     # number alone after an adapter switch. The refusal path returns above
     # with its own alert; this is the accepted-anyway case, and dropping it
     # here would leave the row in the inbox with nothing pushing it.
-    carried = _alerts(resolution.pending_alert)
+    carried = _alerts(resolution.pending_alert) + account_alerts
     if not send_id_applied:
         # Another user's row already holds this destination. The message still
         # goes through — the sender is authenticated and legitimate, and

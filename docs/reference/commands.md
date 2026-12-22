@@ -65,12 +65,12 @@ A phone number is weak proof of who writes, so a text can show and stop things b
 
 | Command | By SMS |
 |---|---|
-| `!memory`, `!search`, `!export`, `!trust`, `!flagged`, `!unflag`, `!arr` | Refused |
+| `!memory`, `!search`, `!export`, `!trust`, `!flagged`, `!unflag`, `!arr`, `!retry`, `!resume` | Refused |
 | `!room`, `!brain` | Show only |
 | `!cron` | `disable` only |
 | `!drafts` | `discard` only |
 | `!relay` | All but `show` and `unblock` |
-| `!stop`, `!retry`, `!resume`, `!more` | For tasks of this chat |
+| `!stop`, `!more` | For tasks of this chat |
 | `!steer` | For a task that a text in this chat started, and not for a scheduled job |
 | `!confirm` | For questions that were asked in this chat. Some can only be declined there, and `trust` is refused |
 | `!status` | Shows this chat's tasks only |
