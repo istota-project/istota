@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The speech gate reads recent messages nearly whole.** The classifier that decides whether an unaddressed message in a shared room is for the bot saw at most 400 characters of each message. The newest message, the one before it and the bot's last message now get up to 8,000, set by `[speech_gate] recent_message_chars`. Older messages keep the 400 limit.
 - **WhatsApp runs on Baileys 7.3.0.** It was on 7.0.0. The update brings the library's security fixes from 7.0.2 and 7.2.2, among them forged server certificates and crashes from malformed messages. Your pairing carries over.
 
+### Fixed
+
+- **`istota user remove` refuses an ID nobody has.** A mistyped ID exited 0 and left an empty archive, as if the user had been removed. It now exits 1 and writes nothing, also for an ID that differs from a user's only in upper and lower case. A removal that was interrupted still continues when you run it again.
+
 ## [0.58.0] - 2026-12-22
 
 Money works in more than one currency. A statement in złoty, euros or any other currency imports and books as the bank stated it, exchange rates are fetched daily, and the income statement and balance sheet show totals in your ledger's own currency. A business under Polish law can issue its invoices from Istota, with the tax IDs, VAT treatment and exchange rate they need, and keep its revenue register there. A transaction can also be split, so the business ledger takes only its half of a phone bill.

@@ -177,7 +177,7 @@ Rooms in the web app stay in the database with their messages, also a room that 
 
 If it ends with "Not finished" and exits 2, something could not be archived, for example a workspace that was not mounted or a task that was still running. The lines above say what. Correct it, and run the same command again until it exits 0. Do the same if the command was interrupted. It continues with the same archive, and its first line may then be "No profile row for 'alice'", because the first run got that far.
 
-On a first run, "No profile row for 'alice'" means that there was no such user in the database. If you misspelled the ID, the user you meant is still there, and the archive it names holds only a `manifest.json`.
+If the ID belongs to no one, the command prints "Error: no user 'alise'", exits 1 and changes nothing. Check the spelling in `sudo istota user list`. You see the same error when you run the command once more after it exited 0.
 
 Backups still hold the user's data until they are replaced, for a week unless you changed that.
 

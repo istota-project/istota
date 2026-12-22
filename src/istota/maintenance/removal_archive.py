@@ -81,6 +81,9 @@ class RemovalReport:
     archive: Path
     profile_removed: bool
     complete: bool
+    #: False when there was nothing under the id and no archive to continue:
+    #: no such user, and nothing was written (#1372).
+    found: bool = True
     done: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -160,7 +163,8 @@ def _write_manifest(archive: Archive, manifest: dict) -> None:
     )
 
 
-def _ensure(archive: Archive) -> None:
+def ensure(archive: Archive) -> None:
+    """Make the archive's directory and manifest if they are not there yet."""
     root = archive.path.parent
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(root, 0o700)
@@ -179,7 +183,7 @@ def _ensure(archive: Archive) -> None:
 
 def note(archive: Archive, step: str, value: object) -> None:
     """Record what ``step`` did in the manifest."""
-    _ensure(archive)
+    ensure(archive)
     manifest = _read_manifest(archive.path) or {}
     manifest.setdefault("steps", {})[step] = value
     _write_manifest(archive, manifest)
@@ -203,7 +207,7 @@ def note_counts(archive: Archive, step: str, counts: dict) -> None:
 
 
 def mark_complete(archive: Archive) -> None:
-    _ensure(archive)
+    ensure(archive)
     manifest = _read_manifest(archive.path) or {}
     manifest["completed_at"] = _now()
     _write_manifest(archive, manifest)
@@ -236,7 +240,7 @@ def archive_rows(
     rows = [tuple(row) for row in cursor.fetchall()]
     if not rows:
         return 0
-    _ensure(archive)
+    ensure(archive)
     target = archive.path / ROWS_FILE
     aconn = sqlite3.connect(target, isolation_level=None)
     try:
@@ -534,7 +538,7 @@ def archive_tree(archive: Archive, source: Path, dest: str) -> str | None:
 
     if not os.path.lexists(source):
         return None
-    _ensure(archive)
+    ensure(archive)
     target = archive.path / dest
     if target.name != source.name:
         raise ValueError("an archived tree keeps its own name")
@@ -591,7 +595,7 @@ def archive_databases(archive: Archive, source: Path, dest: str) -> str | None:
     """
     if not os.path.lexists(source):
         return None
-    _ensure(archive)
+    ensure(archive)
     target = archive.path / dest
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if os.path.islink(source) or not os.path.isdir(source):
@@ -751,17 +755,36 @@ def _archive_browser_profile(config: "Config", archive: Archive, user_id: str,
         report.done.append(f"browser profile: {where}")
 
 
+def _reject_case_variant(db_path: Path | str, user_id: str) -> None:
+    """Refuse an id with no profile that differs only in case from a user's.
+
+    On a case-insensitive workspace `Users/Alice` is alice's folder, so a
+    mistyped id would move the files of the person who stays.
+    """
+    with closing(connect_read_only(db_path)) as conn:
+        ids = [row[0] for row in conn.execute("SELECT user_id FROM user_profiles")]
+    if user_id in ids:
+        return
+    for other in ids:
+        if other.casefold() == user_id.casefold():
+            raise ValueError(f"no user {user_id!r}; did you mean {other!r}?")
+
+
 def remove_user(config: "Config", user_id: str) -> RemovalReport:
     """Remove ``user_id`` and archive what was theirs. Safe to run again.
 
     The database half first (`user_profiles.delete_profile`), then the trees.
     The archive is marked complete only when every step finished; anything
-    left is in ``problems``, and the next run resumes the same archive.
+    left is in ``problems``, and the next run resumes the same archive. An id
+    with nothing under it and no archive to continue is reported as not
+    ``found`` and leaves no archive (#1372): whether there was anything shows
+    in the archive's directory, which `delete_profile` makes when it changed a
+    row and each later step when it has something to move.
     """
     from istota import user_profiles
 
     archive = open_archive(config.db_path, user_id)
-    _ensure(archive)
+    _reject_case_variant(config.db_path, user_id)
     removed = user_profiles.delete_profile(config.db_path, user_id, archive=archive)
     report = RemovalReport(user_id, archive.path, removed, complete=False)
     steps = recorded(archive)
@@ -782,6 +805,9 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     _archive_room_folders(config, archive, list(steps.get("private_room_refs") or []), report)
     _archive_module_databases(config, archive, user_id, report)
     _archive_browser_profile(config, archive, user_id, report)
+    if not archive.path.exists():
+        report.found = False
+        return report
     if not report.problems:
         mark_complete(archive)
         report.complete = True

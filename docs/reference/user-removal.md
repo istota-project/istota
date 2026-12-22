@@ -52,8 +52,8 @@ An account made later with the same ID starts empty.
 
 | Code | Output | Meaning |
 |---|---|---|
-| 0 | `Removed profile row for …` or `No profile row for …` | Complete. The second means that the database had no such user, or no longer: a run that continues an earlier one prints it too. Anything else under the ID was removed |
-| 1 | `Error: …` | The ID is not a valid one |
+| 0 | `Removed profile row for …` or `No profile row for …` | Complete. The second is what a run prints that continues an earlier one, or that found only other data left under the ID |
+| 1 | `Error: …`, on stderr | Nothing was removed and no archive was made. There is no such user and nothing is stored under the ID, or the ID is not a valid one, or it differs from a user's only in upper and lower case. `Not checked: …` names a place that could not be looked at |
 | 2 | `Not finished: …`, on stderr | Part of it could not be archived. The same command continues with the same archive |
 
 `Not finished` names the workspace when it is not mounted, the browser when it did not answer, or a task that was still running. If the browser is switched off, its profile is not looked at, and the output says so without failing.
