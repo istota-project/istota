@@ -28,6 +28,8 @@ Three things stay as they are:
 
 The bot confirms in the room on Talk, web chat and WhatsApp. By email it confirms nothing, because the reply would go to everyone on the thread.
 
+On an email thread, the bot does not read, search, answer or forward the thread's mail for you either, from any chat, and briefings leave it out. Mail in an account you connected yourself is not affected: there the bot can still read your own copy of the thread.
+
 ## Switch it back on
 
 A member of the room sends:
