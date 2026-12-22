@@ -525,12 +525,14 @@ def _check_owner(header: str, document: dict, workspace: str, owner: dict) -> st
     )
     if owner.get("managed") is True or source == "ansible":
         raise LocalizeRefused(f"managed.json says a plan manages config.toml; the plan owns it. {move}")
-    if APPLY_HEADER_MARK not in header:
-        return header
-    if source in (None, apply.WEB_SOURCE) and _web_wrote(document):
+    plan_wrote = APPLY_HEADER_MARK in header
+    if source in (None, apply.WEB_SOURCE) and plan_wrote and _web_wrote(document):
         return apply.WEB_CONFIG_HEADER
+    # No header is the operator's own statement that no plan is kept, below.
+    if not header or (not plan_wrote and source in (None, apply.WEB_SOURCE, "setup")):
+        return header
     raise LocalizeRefused(
-        f"config.toml was written by `istota apply`; the plan owns it. {move}. If no plan is kept for "
+        f"config.toml was last applied by `istota apply`; the plan owns it. {move}. If no plan is kept for "
         "this install, delete the comment lines at the top of config.toml and run this again"
     )
 

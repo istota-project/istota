@@ -425,13 +425,19 @@ class TestLocalizeConfig:
         with pytest.raises(wl.LocalizeRefused, match="the plan owns it"):
             wl.localize_config(path, "/data/workspace")
 
-    @pytest.mark.parametrize("managed,source", [(True, "plan"), (False, "ansible")])
+    @pytest.mark.parametrize("managed,source", [(True, "plan"), (False, "ansible"), (False, "plan")])
     def test_a_plan_that_changed_nothing_still_owns_the_file(self, tmp_path, managed, source):
         """Such an apply leaves the header alone and writes only the marker."""
         path = self._changed_from_the_web(tmp_path, header=apply.WEB_CONFIG_HEADER)
         self._marker(path, managed, source)
         with pytest.raises(wl.LocalizeRefused, match="the plan owns it"):
             wl.localize_config(path, "/data/workspace")
+
+    def test_deleting_the_comment_lines_is_the_way_out_without_a_plan(self, tmp_path):
+        path = tmp_path / "config.toml"
+        path.write_text(WIZARD_CONFIG.split("\n\n", 1)[1])
+        self._marker(path, False, "plan")
+        assert wl.localize_config(path, "/data/workspace") is True
 
     def test_a_config_without_nextcloud_is_refused(self, tmp_path):
         path = tmp_path / "config.toml"

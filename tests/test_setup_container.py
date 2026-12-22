@@ -2248,6 +2248,13 @@ class TestAnInstallMovedIntoTheApp:
         assert loaded.briefings.newsletter_max_links_per_source == 7
         assert loaded.web.auth == ["local_code", "email"]
 
+    def test_it_does_not_make_the_config_a_plans(self, stack):
+        """The edit leaves the line saying who wrote the file (#1371)."""
+        first = self._config(stack).read_text().splitlines()[0]
+        assert "written once by `istota setup`" in first
+        assert self._run(stack) == 0
+        assert self._config(stack).read_text().splitlines()[0] == first
+
     def test_a_second_run_changes_nothing(self, stack):
         assert self._run(stack) == 0
         files = [self._config(stack), stack / "vm" / ".env", stack / "vm" / "host.env"]

@@ -346,7 +346,7 @@ def validate_config(document: dict) -> list[str]:
     return [problem["message"] for problem in result.problems]
 
 
-def render_config(document: dict, *, header: str = CONFIG_HEADER) -> str:
+def render_config(document: dict, *, header: str) -> str:
     return header + toml_write.dumps(document)
 
 
@@ -579,14 +579,21 @@ def write_config_with_backup(
 
 
 def plan_config(
-    document: object, config_path: Path, *, backup: int | None = None, header: str = CONFIG_HEADER,
+    document: object, config_path: Path, *, backup: int | None = None, header: str | None = None,
 ) -> SectionPlan:
+    """Plan replacing `config_path` with `document`.
+
+    Without a `header` the file keeps the first line of its own: setup edits a
+    key or two in a file somebody else wrote, which does not make it a plan's.
+    """
     if not isinstance(document, dict):
         raise PlanError.authored("[config] must be a table holding config.toml")
     warnings = validate_config(document)
     current = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     if _same_document(current, document):
         return SectionPlan("config", changed=False, warnings=warnings)
+    if header is None:
+        header = _first_header_line(current)
     new_text = render_config(document, header=header)
     diff = diff_documents(
         _parsed_or_empty(current), document,
