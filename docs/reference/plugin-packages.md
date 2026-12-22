@@ -4,7 +4,7 @@ sidebar_label: Plugin packages
 
 # Plugin packages
 
-What a [skill plugin](../explanation/plugins.md) has to look like, what it may ask for, and what `istota-stack plugins sync` does with it. A plugin that breaks one of these rules is not loaded. `istota doctor --only skills.plugins` says [which one](../how-to/extend/fix-a-plugin-that-does-not-load.md#doctor-gives-a-reason).
+What a [skill plugin](../explanation/plugins.md) has to look like, what it may ask for, and what `istota-stack plugins sync` does with it. Most of these rules are checked, and a plugin that breaks one is not loaded. Not checked: a missing `__main__.py`, which gives only a warning, compiled files in the package, and whether the program checks the paths it is given. `istota doctor --only skills.plugins` says [which one](../how-to/extend/fix-a-plugin-that-does-not-load.md#doctor-gives-a-reason).
 
 Istota checks names, layout and manifest. It does not check the code.
 
@@ -49,7 +49,7 @@ Not allowed:
 
 | Field | Why |
 |---|---|
-| `always_include: true` | A plugin does not put itself into every task |
+| `always_include: true` | It would load the plugin with every task. `source_types` can still name every kind |
 | `exclude_skills` | It could take the rules for confirming actions away |
 | `dependencies` | Istota would import what it names |
 | `egress: local` | Every plugin counts as sending data out. A job with limited network access needs an approval for `skill:<name>` |

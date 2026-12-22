@@ -82,7 +82,7 @@ sudo istota doctor --only skills.plugins
 sudo istota doctor --deep --only skills.plugin_imports
 ```
 
-The first names each plugin that loaded, and fails for one that did not. The second starts each one and finds a missing library. For any failure, see [how to fix a plugin that does not load](fix-a-plugin-that-does-not-load.md).
+The first names each plugin that loaded, and fails for one that did not. The second imports each one, and finds a library that is missing at the top of the package. One that is used only inside a function shows when a command runs, so ask the bot to use the plugin once. For any failure, see [how to fix a plugin that does not load](fix-a-plugin-that-does-not-load.md).
 
 Then send `!skills example` in a chat, with the plugin's name. It shows `Plugin:` with the package and version, and `Status: available`.
 

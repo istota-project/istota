@@ -38,7 +38,7 @@ Not covered here: conversations themselves, your files, the bot's stored values 
 | Your message in a shared room or a group's room | None | The room's notes, your My notes, and the notebooks of groups that everyone there is in |
 | A guest's message | None | The room's notes, and the host's My notes unless guest replies are `direct` |
 | Mail from you on an email thread | All of it | The thread's notes |
-| Mail from somebody else | `USER.md` and overlays, unless [you leave them out](messaging/email.md#what-somebody-elses-mail-can-reach) | The thread's notes |
+| Mail from somebody else | `USER.md` and overlays, unless [you leave them out](messaging/email.md#what-somebody-elses-mail-can-reach). If you let the bot answer unknown senders, they are left out until you choose to include them | The thread's notes |
 | Your scheduled job in a private room or without one | As your message, but no playbooks | The same |
 | A wake of an [assignment](assignments.md) in a private room | As your message | The same |
 | A job with [`reach = "public"`](files/cron-md.md#network-access) | None | None |
@@ -48,7 +48,7 @@ Not covered here: conversations themselves, your files, the bot's stored values 
 | Any other task in a shared room, also your own job | None | The room's notes |
 | An [incognito room](web-chat.md#incognito-rooms) | None | The room's notes |
 
-What is not loaded can still be asked for. In a shared room, "what do you remember about my trip?" makes the bot look in your memory, and the answer is read by everyone in the room. A guest's message cannot do that.
+What is not loaded in a shared room can still be asked for. There, "what do you remember about my trip?" makes the bot look in your memory, and the answer is read by everyone in the room. A guest's message cannot do that. Neither can your own SMS, unless you allowed it, mail from somebody else, a public job, or an incognito room.
 
 The notes of a room that was ever shared, group notebooks, and passages recalled from such notes are marked as other people's text.
 
@@ -57,7 +57,7 @@ The notes of a room that was ever shared, group notebooks, and passages recalled
 | Kind | What is loaded |
 |---|---|
 | `USER.md`, room notes, group notebooks | The whole file |
-| Facts | Those about you, and those whose person or thing is named in the request. At most [`max_knowledge_facts`](configuration/core.md#top-level-settings), 50. Decisions, interests, purchases and other events only when they are named |
+| Facts | Those about you, and those whose person or thing is named in the request. Up to [`max_knowledge_facts`](configuration/core.md#top-level-settings), 50. Facts about you are never cut, so there can be more, and then none about others. Decisions, interests, purchases and other events only when they are named |
 | Dated memories | Yours, of the last [`auto_load_dated_days`](configuration/memory-and-skills.md#sleep_cycle), 3. Older ones, and all those of rooms, only when the bot searches |
 | Recalled passages | None, unless the operator turned on [`auto_recall`](configuration/memory-and-skills.md#memory_search) |
 | Playbooks | The three that fit best, if they are on |
@@ -143,9 +143,10 @@ Meaning is compared with a small model that runs on the server. Without it, sear
 | A fact | From the next task on | No | From a conversation or a stored text that says it again | The record of changes, for [365 days](configuration/memory-and-skills.md#sleep_cycle). The bot can read it |
 | A dated memory of yours | From the next task on | Yes, until the emptied file is [indexed again](../how-to/records/correct-what-istota-remembers.md#correct-a-dated-memory) or the entry gets too old | No. A pass does not read a turn twice | Facts from the same day |
 | A line in room notes | From the next task in the room | For up to a day | No | |
-| A dated memory of a room | It never was | Yes, in that room, until the entry gets too old. No command removes it | No | |
+| A dated memory of a room | It never was | Yes, in that room, until the changed file is [indexed again](../how-to/records/correct-what-istota-remembers.md#correct-what-is-kept-for-others-too) or the entry gets too old. **An emptied or deleted file is passed over, and its entry stays** | No | |
 | A group notebook's line | From the next task on | It never was | No | The group's record of changes |
 | A playbook | Within a day | Within a day | When a similar task succeeds again | |
+| An addition to a skill | From the next task on | Up to six hours | No | |
 | A message, in web chat | At once | No | No | [What deleting removes](web-chat.md#what-deleting-removes) |
 | A room | At once | Yes: your turns there, and the room's memories that were indexed. Not after an incognito room | No | [The same](web-chat.md#what-deleting-removes) |
 
@@ -164,6 +165,7 @@ Also left, whatever you delete:
 |---|---|
 | You | All of yours |
 | Other users | Nothing of yours, except what the bot says in a shared room |
+| The bot of an admin, where the files are in Nextcloud | [Can list and share the files of every user](nextcloud.md), `USER.md` and dated memories included |
 | Everyone in a room | Its notes. In a private room that is you |
 | Members of a group | Its notebook, future members too |
 | Admins, in the web UI | The logs of all tasks, which can quote memory |

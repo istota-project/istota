@@ -30,11 +30,11 @@ Reading the conversations costs a model call, and it sends them to the model pro
 
 ## Private memory and shared rooms
 
-In a private room the bot has all of it. In a room with others it has none of it at hand, even when you are the one who asks. Memory is loaded without a request, and the answer is read by everyone. A question about lunch could come back with a remark about your diet.
+In a private room the bot has all of it. By SMS it has only `USER.md`, since a text message can be forged. In a room with others it has none of it at hand, even when you are the one who asks. Memory is loaded without a request, and the answer is read by everyone. A question about lunch could come back with a remark about your diet.
 
 You can still ask for something there, and then the bot looks it up. The difference is that you asked, in front of these people. A guest cannot do this with your memory.
 
-A stranger's mail is the difficult case. The bot answers it for you, so it should know how you want to be represented, and it reads `USER.md`. It does not look into the rest. Otherwise the stranger's words would decide what is searched, and the reply would carry it out of the house. If your `USER.md` has private things in it, [leave it out for such mail](../reference/messaging/email.md#what-somebody-elses-mail-can-reach).
+A stranger's mail is the difficult case. The bot answers it for you, so it should know how you want to be represented, and it reads `USER.md`. If you let it answer unknown senders, it does not, until you choose that. It does not look into the rest. Otherwise the stranger's words would decide what is searched, and the reply would carry it out of the house. If your `USER.md` has private things in it, [leave it out for such mail](../reference/messaging/email.md#what-somebody-elses-mail-can-reach).
 
 Rooms and groups have memories of their own, and what is in them belongs to everyone there. Any member can write into them. So the bot treats their text as something somebody said, and not as an instruction from you.
 
@@ -44,7 +44,7 @@ Memory is made of copies. A sentence you wrote is in the conversation, in the se
 
 There is also a trap in it. The request to forget is itself a conversation, and the next night it is read like any other.
 
-Istota could promise more than it does here. Instead, the reference has [a table of what each deletion leaves](../reference/memory.md#after-something-is-deleted), and the guide has the order that works. If you know beforehand that something should not be kept, an [incognito room](../reference/web-chat.md#incognito-rooms) is better than any deletion. It is written into no memory at all.
+Istota could promise more than it does here. Instead, the reference has [a table of what each deletion leaves](../reference/memory.md#after-something-is-deleted), and the guide has the order that works. If you know beforehand that something should not be kept, an [incognito room](../reference/web-chat.md#incognito-rooms) is better than any deletion. Istota keeps it out of the search index and the nightly pass, and tells the bot to write nothing into your memory from there. That last part is an instruction and not a lock.
 
 ## Who can read it
 

@@ -87,7 +87,8 @@ Doctor found a wheel in `plugins/src/` and no plugin from it.
 3. If it says `Access: admin only`, others are not offered it.
 4. If it says that a credential is missing, look in Settings > Plugins. Each user has their own values.
 5. If only a scheduled job fails, with `egress_not_approved`, its owner has to [approve the plugin](install-a-plugin.md#let-a-job-use-it).
-6. If its own setup fails, the log of the daemon has one ERROR line with the plugin's name after each start: `sudo istota-stack logs --since 24h | grep "skill plugin"`. It is not tried again until the next restart.
+6. If its package cannot be imported, the log of the daemon has one ERROR line with the plugin's name after each start: `sudo istota-stack logs --since 24h | grep "skill plugin"`. It is not tried again until the next restart.
+7. If its `setup_env` fails, there is a WARNING at each task instead: `sudo istota-stack logs --since 24h | grep "setup_env() failed"`. The skill then runs without the values that this function gives it.
 
 ## Check that it worked
 

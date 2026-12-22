@@ -12,7 +12,7 @@ An install can have more: [plugins](plugin-packages.md), and skills of the opera
 
 - **Who**: "Admins" are skills that others are not offered.
 - **Loaded at once**: "Always" is with every task. A name in code is a [type of task](files/cron-md.md), or an ending of an attached file. For all others, the bot loads the skill when it needs it.
-- **Needs**: without it, the skill is not offered to anyone.
+- **Needs**: without it, the skill is not offered to anyone. For `contacts`, this is decided for each user.
 
 | Skill | For | Who | Loaded at once | Needs |
 |---|---|---|---|---|
@@ -25,7 +25,7 @@ An install can have more: [plugins](plugin-packages.md), and skills of the opera
 | `calendar` | Your calendars | Everyone | `briefing` | |
 | `code_review` | A review of a change to code, by a second model | Admins | | |
 | `commit` | How a commit message is written, and what must not be in one | Everyone | | |
-| `contacts` | [Contacts](contacts.md) in Nextcloud and Google | Everyone | | |
+| `contacts` | [Contacts](contacts.md) in Nextcloud and Google | Everyone | | Nextcloud contacts, or Google with contacts allowed |
 | `devbox` | A Linux container of your own, for programs the sandbox does not have | Everyone | | Devboxes |
 | `developer` | [Work on repositories](#repositories). The repositories are for admins | Everyone | | |
 | `email` | Reading and sending [mail](messaging/email.md), from the bot's mailbox and your own accounts | Everyone | `email`, `signup` | |
@@ -43,14 +43,14 @@ An install can have more: [plugins](plugin-packages.md), and skills of the opera
 | `nextcloud` | Users, groups and shares in [Nextcloud](nextcloud.md) | Everyone | | A Nextcloud |
 | `notes` | How notes are named and where they go | Everyone | | |
 | `ntfy` | A push message to your [ntfy](configuration/messaging.md#ntfy-push-notifications) | Everyone | | |
-| `relay` | [Asking another user](relay.md) something, once you approve it | Everyone | | |
+| `relay` | [Asking another user](relay.md) something, usually after you approve it | Everyone | | |
 | `reminders` | Reminders, by way of [`CRON.md`](files/cron-md.md) | Everyone | | |
 | `room` | In a [shared room](shared-rooms.md): sharing where you are, and writing to you privately | Everyone | | |
 | `rooms` | Which rooms you are in, and how to deliver to one | Everyone | | |
 | `schedules` | [Scheduled jobs](files/cron-md.md) | Everyone | | |
 | `scripts` | Making scripts and using them again | Everyone | Always | |
 | `sensitive_actions` | What the bot must ask you about first | Everyone | Always | |
-| `servarr` | [Films, shows and music](servarr.md): requests and downloads | Everyone | | A media app |
+| `servarr` | [Films, shows and music](servarr.md): requests and downloads. Everything for admins, requests for those the operator listed | Everyone | | A media app |
 | `shares` | Folders that [other servers share](sharing.md) with Istota | Everyone | | |
 | `skills` | Loading the other skills, and reading your additions to them | Everyone | Always | |
 | `spec` | Writing plans for software, and keeping track of them | Everyone | | |
@@ -59,7 +59,7 @@ An install can have more: [plugins](plugin-packages.md), and skills of the opera
 | `transcribe` | Text in pictures | Everyone | `png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `tiff`, `tif`, `heic`, `heif` | |
 | `untrusted_input` | How the bot reads what somebody else wrote | Everyone | | |
 | `usage` | [Tokens and cost](usage.md) | Everyone | | |
-| `wallet` | [Buying something](wallet.md) with a card, once you approve it | Everyone | | |
+| `wallet` | [Buying something](wallet.md) with a card, after you approve it or within limits you set | Everyone | | |
 | `webui` | Links to the pages of the web app | Everyone | | The web app |
 | `whatsapp` | An extra message to your own [WhatsApp](messaging/whatsapp.md) | Everyone | | WhatsApp |
 | `whisper` | Text of recordings | Everyone | `mp3`, `wav`, `ogg`, `flac`, `m4a`, `opus`, `webm`, `weba`, `mp4`, `aac`, `wma` | |

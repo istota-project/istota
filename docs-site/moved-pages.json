@@ -1011,7 +1011,7 @@
       "sleep-cycle": "/reference/memory#the-nightly-pass",
       "op-based-usermd-curation": "/architecture/memory#usermd-curation",
       "pinned-sections": "/reference/memory#usermd",
-      "unified-retention": "/reference/memory#what-is-kept",
+      "unified-retention": "/reference/memory#after-something-is-deleted",
       "memory-size-cap": "/reference/memory#what-a-task-gets",
       "prompt-order": "/reference/memory#what-a-task-gets",
       "configuration": "/reference/configuration/memory-and-skills",

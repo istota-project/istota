@@ -33,7 +33,7 @@ Only somebody with root on the machine can install one. Whoever has that could a
 
 Istota checks a plugin when it is installed and each time it starts. The checks look at names, at the shape of the package, and at what the manifest asks for. They do not look at the code.
 
-They are there for accidents and for order. A plugin cannot take the place of a bundled skill or of another plugin, so the skill you read about is the one that runs. It cannot ask by name for another skill's credential. It cannot declare itself harmless: Istota assumes that every plugin sends data out, so a job with limited network access needs an approval for it, and a guest in a shared room never gets it. It cannot put itself into every task.
+They are there for accidents and for order. A plugin cannot take the place of a bundled skill or of another plugin, so the skill you read about is the one that runs. It cannot ask by name for another skill's credential. It cannot declare itself harmless: Istota assumes that every plugin sends data out, so a job with limited network access needs an approval for it, and a guest in a shared room never gets it. It cannot declare that it belongs in every task. It can list the kinds of task it wants to be loaded for, though, and that list can have all of them. There it can also leave out your memory or the persona. So read the manifest before you install one.
 
 **None of that holds a plugin that means harm.** It could read what it wants without asking. The rules keep an honest plugin from getting too much by mistake, and keep its credentials away from the model.
 
@@ -41,7 +41,7 @@ They are there for accidents and for order. A plugin cannot take the place of a 
 
 A plugin declares the secrets it needs, and each user enters theirs. In a task the model never holds a value that the plugin has marked as sensitive. It goes to the plugin's program alone, as with other skills.
 
-There is one exception. A scheduled job that calls a skill directly, without the model, gets the credentials of all skills of that user. That holds for the bundled skills as well, and it means that a plugin that is run this way is given the others' too.
+There are two exceptions. Where the operator turned the skill proxy off, all these values are in the bot's own environment. And a scheduled job that calls a skill directly, without the model, gets the credentials of all skills of that user. That holds for the bundled skills as well, and it means that a plugin that is run this way is given the others' too.
 
 A value that is not marked as sensitive is treated as a setting. The model can see it, and the user sees it on the page. So it is up to the plugin's author to mark what is secret.
 

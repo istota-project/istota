@@ -14,7 +14,8 @@ Do this in a private room. A shared room does not show your memory with these co
 
 1. Send `!memory user`. It shows `USER.md`, which tells the bot how to act for you.
 2. Send `!memory facts`. With more than 20 facts it lists only names. Send `!memory facts` with a name from the list, such as `!memory facts alice`.
-3. Open Search in the web app and enter a word you want to be rid of. Look under Memory, Facts and Chats. This finds it in dated memories, notes and messages.
+3. **Facts that ended or were replaced are in neither list, and the bot can still find them.** Ask: "Show me the history of the facts about …, ended ones included."
+4. Open Search in the web app and enter a word you want to be rid of. Look under Memory, Facts and Chats. This finds it in dated memories, notes and messages.
 
 You can also ask: "What do you remember about …, and where is it stored?"
 
@@ -32,9 +33,9 @@ It counts from the next message on. To keep a section as you wrote it, end its h
 Facts have no page. Tell the bot what to do, and whether to end or to delete it:
 
 - "I no longer work at Acme. End that fact." The bot stops using it and keeps it as history.
-- "Delete the fact that I like olives, do not only end it." It is removed. For a year, a record of the change still has it.
+- "Delete the fact that I like olives, do not only end it, and delete older versions of it too." They are removed. For a year, a record of the change still has it.
 
-The change is made after the bot has answered. Check it with `!memory facts` and the name.
+The change is made after the bot has answered. Check it with `!memory facts` and the name, and ask for the history once more.
 
 ## Correct a dated memory
 
@@ -56,7 +57,11 @@ If you have already deleted it, upload a text file with the same name to the sam
 | Your notes about a shared room | My notes, in the room's menu | Nobody |
 | A group's notebook | The group's page, under Groups | Every member |
 
-Every room also has dated memories of its own. They are used only when the bot searches in that room. Files shows them under Rooms but cannot change them. In the room, ask the bot to correct the file. The old text can still be found by search there. If that must not be, ask your operator, or use an [incognito room](../chat/start-an-incognito-room.md) for such talks.
+Every room also has dated memories of its own. They are used only when the bot searches in that room. Files shows them under Rooms but cannot change them. To correct one, ask the bot in that room:
+
+1. "Correct the file of 1 December in this room's `memories` folder." To remove everything, have it replace the text with one harmless word. **Do not have it emptied or deleted yet**, or the old text stays in search.
+2. "Run `istota-skill memory_search reindex`." This replaces the old text in the search index.
+3. If you want the file gone, have it deleted now.
 
 If your operator turned playbooks on, they are in the folder `playbooks` in the bot's folder in My files. Edit or delete them there. Add `pinned: true` at the top, between the `---` lines, to keep your version. The bot follows within a day.
 
@@ -65,19 +70,21 @@ If your operator turned playbooks on, they are in the folder `playbooks` in the 
 At night, Istota reads the day's conversations and writes down what looks lasting. That includes the message in which you asked it to forget.
 
 1. In web chat, find the messages that say it, and choose Delete under each. That also works in your Talk, WhatsApp, SMS and email rooms. In a shared room you can delete only what you wrote, and the answers to it. It takes them out of the search index as well.
-2. Delete the messages of today's clean-up too, before the night.
+2. Delete the messages of today's clean-up too, right away. Your own conversations are read at 2:00 in your time zone, and rooms at 3:00 UTC, which can be your afternoon or evening.
+
+**If you also want to delete the room, delete the messages first.** Deleting an ordinary room leaves its conversations in the search index, and then there is no message left to delete.
 
 A copy in WhatsApp, in an SMS or in your mailbox is not deleted by this. You cannot get a deleted message back.
 
 A message the bot has already read at night is not read again. But as long as the message is there, the bot can find it when it looks for an earlier conversation.
 
-For something you will want to be forgotten, start with an [incognito room](../chat/start-an-incognito-room.md). Nothing from it goes into memory.
+For something you will want to be forgotten, start with an [incognito room](../chat/start-an-incognito-room.md). It is left out of the search index and of the nightly pass. The room's own notes can still hold something, if you ask for it, and they go with the room. The bot is told not to write anything into your memory from there.
 
 ## Check that it worked
 
-Repeat the first section with the same word. `USER.md` and room notes can still show up in search for a day. Look once more the next morning: if the nightly pass wrote it again, it is in a new dated memory or a new fact.
+Repeat the first section with the same word, the history of facts included. `USER.md` and room notes can still show up in search for a day. Look once more the next morning: if the nightly pass wrote it again, it is in a new dated memory or a new fact.
 
-What is then left: the tasks and their logs for about a week, the record of changes, and backups. Whoever runs the server can read these. [What is left after something is deleted](../../reference/memory.md#after-something-is-deleted) has the list.
+What is then left: the tasks and their logs for about a week, transcripts of whole requests for two weeks on installs that use the native brain, the record of changes, and backups. If you added instructions to a skill, look there too, under Skill instructions in Files. Whoever runs the server can read these. [What is left after something is deleted](../../reference/memory.md#after-something-is-deleted) has the list.
 
 ## Related
 

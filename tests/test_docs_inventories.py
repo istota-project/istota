@@ -390,6 +390,8 @@ class TestTheSkillsPage:
         "browser": "The browser", "devbox": "Devboxes", "nextcloud": "A Nextcloud",
         "servarr": "A media app", "web": "The web app", "whatsapp": "WhatsApp",
     }
+    #: Decided for each user in `effective_disabled_skills`, so in no metadata.
+    USER_NEEDS = {"contacts": "Nextcloud contacts, or Google with contacts allowed"}
 
     @staticmethod
     def index() -> dict:
@@ -419,7 +421,7 @@ class TestTheSkillsPage:
             read = {
                 "who": "Admins" if meta.admin_only else "Everyone",
                 "loaded at once": {"Always"} if meta.always_include else {*meta.source_types, *meta.file_types},
-                "needs": ", ".join(cls.NEEDS[c] for c in meta.requires_capability),
+                "needs": cls.USER_NEEDS.get(name) or ", ".join(cls.NEEDS[c] for c in meta.requires_capability),
             }
             said = {
                 "who": who,
