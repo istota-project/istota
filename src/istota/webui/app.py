@@ -8494,8 +8494,8 @@ async def admin_whatsapp_pairing_start(
             detail=(
                 "the pairing relay would be written inside a directory the "
                 f"task sandbox binds ({blocked}); set [whatsapp.baileys] "
-                "pairing_relay_path to a directory outside it, or pair from a "
-                "terminal with `istota whatsapp pair`"
+                "pairing_relay_path to a directory outside it and restart "
+                "istota"
             ),
         )
     try:

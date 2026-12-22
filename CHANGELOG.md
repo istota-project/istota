@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The advice for a WhatsApp session that ended works.** The alert and `istota doctor` said to stop Istota before `istota whatsapp pair --reset`, which on the stack leaves nothing to do the pairing. They now say to leave it running and re-pair from Admin › Connections or with that command.
+- **`!retry` and `!resume` are refused by SMS.** `!help` listed them there, but no task asked for by text can be run again.
 - **Changing the web port on a Mac keeps your settings.** `istota-stack set-port`, and the port setting in the Mac app, put every setting that setup does not ask about back to its default. Now only the port changes. A VM on an older release has to be updated first, and says so.
 - **`istota-stack destroy --purge` on a Mac no longer deletes the only copy of a key your backups need.** When it keeps the workspace folder, it now checks that your Keychain has the VM's master key, as `destroy` does, and refuses with nothing deleted if it does not. `--force` skips the check.
 - **The Anthropic and OpenRouter keys can be set on Admin › Configuration.** The page refused a key typed into the `providers` table and told you to set it as a credential, but had no field for one. The key and extra headers of both providers now have fields in the `[providers]` section.

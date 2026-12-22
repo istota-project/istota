@@ -112,7 +112,7 @@
    * and the relay reaches `paired` / `expired` / `failed` a poll before the
    * row mirrors it. The server's start guard reads the row, so gating on the
    * rendered state renders both start controls — the destructive one included
-   * — beside "Paired. The session is linked again.", against a route that
+   * — beside "Paired. The session is linked.", against a route that
    * would answer 409. So `terminal` is read off the payload, computed from
    * the same column the guard reads.
    *
@@ -310,7 +310,7 @@
       case 'awaiting_scan':
         return 'Scan this from your phone: WhatsApp, Settings, Linked devices, Link a device.';
       case 'paired':
-        return 'Paired. The session is linked again.';
+        return 'Paired. The session is linked.';
       default:
         return '';
     }
@@ -730,7 +730,7 @@
               <Alert appearance="inline" variant="warn">
                 A pairing code cannot be written on this deployment: the relay would land inside a
                 directory the task sandbox binds ({whatsapp.pairing_blocked_reason}). Point
-                <code>[whatsapp.baileys] pairing_relay_path</code> outside it, or pair from a terminal.
+                <code>[whatsapp.baileys] pairing_relay_path</code> outside it and restart Istota.
               </Alert>
             </div>
           {/if}
@@ -766,7 +766,7 @@
                 Re-pairing from the browser is switched off here (<code
                   >[whatsapp.baileys] pairing_enabled</code
                 >). Pair from a terminal with
-                <code>istota whatsapp pair</code>.
+                <code>istota whatsapp pair --reset</code>.
               </p>
             {/if}
 

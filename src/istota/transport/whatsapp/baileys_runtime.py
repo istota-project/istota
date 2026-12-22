@@ -70,6 +70,17 @@ _ALERT_DEDUP_KEY = "whatsapp:baileys-unlinked"
 _UNREADABLE_ALERT_TITLE = "The saved WhatsApp credential cannot be read"
 _UNREADABLE_DEDUP_KEY = "whatsapp:baileys-credential-unreadable"
 
+#: How to pair a dead session again, shared by both alerts and doctor (#1383).
+#: The daemon stays up: while it runs, `pair` hands the work to it on every
+#: shape, and on the stack `istota` runs inside its container.
+RE_PAIR_STEPS = (
+    "Leave Istota running and re-pair from Admin, Connections, or with "
+    "`istota whatsapp pair --reset` in a terminal (on the stack, `sudo istota "
+    "whatsapp pair --reset` on its machine). Scan the code from WhatsApp's "
+    "Linked Devices screen. The old session is kept as a timestamped sibling "
+    "directory, not deleted."
+)
+
 #: What an operator does about an unreadable credential, shared by the alert
 #: and doctor so the two cannot give different instructions. Fix and restart
 #: first; a re-pair archives the directory and is only for a damaged file.
@@ -77,12 +88,9 @@ CREDENTIAL_UNREADABLE_REMEDY = (
     "Check `sidecar.log` in the session directory for the error. If the "
     "owner or mode of `creds.json` is wrong, fix it and restart the sidecar. "
     "Re-pair only if the file itself is empty or corrupt and "
-    "`creds.json.bak` is not usable: from Admin, Connections, or by stopping "
-    "the istota daemon and any sidecar running as a unit of its own, running "
-    "`istota whatsapp pair --reset`, scanning the code and starting them "
-    "again, then removing the old entry from WhatsApp's Linked Devices "
-    "screen. The unreadable session is kept as a timestamped sibling "
-    "directory, not deleted."
+    "`creds.json.bak` is not usable. "
+    + RE_PAIR_STEPS
+    + " Then remove the old entry from the Linked Devices screen."
 )
 
 #: The replaced-connection alerts (ISSUE-553). Keys and titles of their own,
@@ -399,11 +407,8 @@ def _alert_body(reason: str) -> str:
         )
     return (
         f"The WhatsApp device link ended ({_slug(reason, fallback='unknown')}), so every "
-        "WhatsApp send is refused until the session is paired again. Stop the "
-        "istota daemon and any sidecar running as a unit of its own, run "
-        "`istota whatsapp pair --reset`, scan the code from WhatsApp's Linked "
-        "Devices screen, then start them again. The old session is kept as a "
-        "timestamped sibling directory, not deleted."
+        "WhatsApp send is refused until the session is paired again. "
+        + RE_PAIR_STEPS
     )
 
 
@@ -1425,9 +1430,10 @@ def _orphan_message(row: dict) -> str:
         "nothing could take over the WhatsApp pairing window this deployment "
         "had open, so it closed with no code scanned and the session directory "
         "is empty. Re-pair from the admin Connections pane, confirming the "
-        "unlink, or stop the istota daemon and any sidecar unit and run "
-        "`istota whatsapp pair`. To put the previous session back instead, "
-        "stop both and run `istota whatsapp restore-session`."
+        "unlink, or run `istota whatsapp pair --reset` while Istota runs. To "
+        "put the previous session back instead, on an install without "
+        "containers, stop the istota daemon and any sidecar unit and run "
+        "`istota whatsapp restore-session`."
     )
     return _with_archive(base, row)
 
