@@ -73,7 +73,7 @@ The first message makes a room named WhatsApp. It has all messages, answers, com
 
 | | |
 |---|---|
-| Writing | On the phone only. Nothing in the web app sends a message to WhatsApp |
+| Writing | On the phone only. What you write in the web app is not sent to WhatsApp. The one thing that is: the answer to a WhatsApp task that you run again with [`!retry`](../commands.md) from another room, within the [service window](#the-service-window) on Cloud |
 | Name | Can be changed |
 | Readers | The user alone. Nobody can be added |
 | Default room | Never chosen by itself |
@@ -100,7 +100,7 @@ What is particular to WhatsApp:
 | | |
 |---|---|
 | Members | Those whose number belongs to a user. Others are guests. Someone whose number is added later is a member from their next message |
-| Commands | The reply goes to the member's private chat |
+| Commands | The reply goes to the member's private chat. A task run again with `!retry` or `!resume` answers in the group |
 | `STOP`, `HELP`, unsupported files | No reply in the group. An opt-out in the private chat does not stop answers in groups |
 | Sending there | Only the group's own answers, and [posts](../shared-rooms.md#private-replies) approved by a member. No jobs, alerts or messages from other rooms |
 | Web chat | Members read it. Writing is on WhatsApp only, and nobody can be added from web chat. A waiting question can be answered in web chat too |

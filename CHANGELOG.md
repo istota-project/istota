@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The advice for a WhatsApp session that ended works.** The alert and `istota doctor` said to stop Istota before `istota whatsapp pair --reset`, which on the stack leaves nothing to do the pairing. They now say to leave it running and re-pair from Admin › Connections or with that command.
+- **`!retry` and `!resume` work for tasks asked for on WhatsApp.** Both were listed there and refused every such task. The answer goes to the chat or group the task was asked in, and a guest's request that the host runs again keeps the guest's reach.
+- **A task is not run again into a room its author left.** `!retry` with an id could still answer there from another room, on Talk too. A room where the bot is switched off, and an archived WhatsApp group, now say so instead of dropping the answer.
 - **`!retry` and `!resume` are refused by SMS.** `!help` listed them there, but no task asked for by text can be run again.
 - **A job answering your Gmail is no longer shown forged follow-ups.** After its first reply on a thread, anyone could write there under your correspondent's address and be read as them. The job now sees a later message only when Gmail confirmed that it came from that address's domain, and is told when one was left out. Follow-ups from a domain without a DMARC policy are left out too, though each still starts its own run.
 - **Verified mail that came through Microsoft 365 or a forwarder no longer reads as unverified.** Such mail can carry an ARC result with a DMARC entry of its own, which made Istota treat your mail server's own result as unreadable. With sender checking on, your own mail could be held and answers by email refused.
