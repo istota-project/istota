@@ -137,8 +137,9 @@ def baseline_auto_grants(conn, user_id, stored_owners):
                      (user_id, NAMESPACE, AUTO_GRANT_PREFIX + owner, AUTO_GRANT_PREEXISTING))
 
 
-def import_grants(conn, user_id, owner, *, new, declined, scoped, hosts):
-    """Whether importing ``owner`` gives it access. The preview shows this answer.
+def import_grants(conn, user_id, owner, *, new, declined, scoped, bound):
+    """Whether importing ``owner`` gives it access. The preview shows this answer
+    and ``auto_grant_vault_entries`` is handed it.
 
     An entry that is stored and has no marker was made in Istota, and having no
     grant is what the user chose for it (ISSUE-1359). Only an entry the import
@@ -147,16 +148,16 @@ def import_grants(conn, user_id, owner, *, new, declined, scoped, hosts):
     marker = auto_grant_marker(conn, user_id, owner)
     if marker in (AUTO_GRANT_DONE, AUTO_GRANT_PREEXISTING) or (marker is None and not new):
         return False
-    return bool(scoped and hosts and not declined) and get_grant(conn, user_id, owner) is None
+    return bool(scoped and bound and not declined) and get_grant(conn, user_id, owner) is None
 
 
-def auto_grant_vault_entries(conn, user_id, owners, *, new, declined, scoped):
+def auto_grant_vault_entries(conn, user_id, owners, *, new, declined, granting):
     """Grant vault entries the import sees for the first time (ISSUE-590).
 
     ``owners`` are the entry names the file produced this pass, ``new`` the
-    ones that were not stored before it, ``declined``
-    the ones tagged ``istota:nogrant`` or created by a task under
-    ``generated/``. The marker is the whole record of "first time" and is
+    ones that were not stored before it, ``declined`` the ones tagged
+    ``istota:nogrant`` or created by a task under ``generated/``, and
+    ``granting`` the ones ``import_grants`` said yes to. The marker is the whole record of "first time" and is
     never cleared, like the ``revision:`` tombstone: deleting an entry and
     restoring it, which a task can do to the file, must not turn a grant the
     user narrowed or revoked back into a wide one. ``granted`` and
@@ -174,18 +175,16 @@ def auto_grant_vault_entries(conn, user_id, owners, *, new, declined, scoped):
         marker = auto_grant_marker(conn, user_id, owner)
         if marker in (AUTO_GRANT_DONE, AUTO_GRANT_PREEXISTING):
             continue
+        ungranted = get_grant(conn, user_id, owner) is None
+        if ungranted and marker is None and owner not in new:
+            continue
         key = AUTO_GRANT_PREFIX + owner
         if owner in declined:
             if marker != AUTO_GRANT_DECLINED:
                 db.kv_set(conn, user_id, NAMESPACE, key, AUTO_GRANT_DECLINED)
             continue
-        if get_grant(conn, user_id, owner) is None:
-            if marker is None and owner not in new:
-                continue
-            binding = get_entry_binding(conn, user_id, owner)
-            hosts = binding["hosts"] if binding and binding["source"] in ("vault", "local") else []
-            if not import_grants(conn, user_id, owner, new=owner in new, declined=False,
-                                 scoped=scoped, hosts=hosts):
+        if ungranted:
+            if owner not in granting:
                 if marker != AUTO_GRANT_PENDING:
                     db.kv_set(conn, user_id, NAMESPACE, key, AUTO_GRANT_PENDING)
                 continue

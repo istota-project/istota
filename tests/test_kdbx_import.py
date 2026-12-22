@@ -35,7 +35,7 @@ def kdbx(entries, *, scoped=True, keyfile=None):
         otp, recovery, tags = spec.pop("otp", None), spec.pop("recovery", None), spec.pop("tags", None)
         entry = kp.add_entry(target, username=spec.pop("username", ""),
                              password=spec.pop("password", "fixture-value"), **spec)
-        if otp:
+        if otp is not None:
             entry.otp = otp
         if recovery:
             entry.set_custom_property(generated.RECOVERY_FIELD, recovery, protect=True)
@@ -286,14 +286,15 @@ def test_an_oversize_username_keeps_the_stored_one(database):
     assert _stored(database, "shop_username") == "old-user"
 
 
+@pytest.mark.parametrize("otp", ["", "otpauth://hotp/x?secret=JBSWY3DP"])
 @pytest.mark.parametrize("generated_entry", [False, True])
-def test_an_unreadable_two_factor_secret_keeps_the_stored_one(database, generated_entry):
+def test_an_unreadable_two_factor_secret_keeps_the_stored_one(database, generated_entry, otp):
     entry = {"title": "portal", "url": "https://portal.example", "generated": generated_entry}
     _import_all(database, kdbx([{**entry, "otp": OTP}]))
     name = "generated_portal" if generated_entry else "portal"
     before = _stored(database, name + "_totp")
     assert before
-    item = _import_all(database, kdbx([{**entry, "password": "new", "otp": "otpauth://hotp/x?secret=JBSWY3DP"}]))[name]
+    item = _import_all(database, kdbx([{**entry, "password": "new", "otp": otp}]))[name]
     assert item.kept_fields == ("otp",)
     assert _stored(database, name) == "new"
     assert _stored(database, name + "_totp") == before
@@ -341,7 +342,18 @@ def test_two_entries_making_one_name_leave_a_kept_field_on_its_old_site(database
     seed(database, "shop", "live-password", url="https://shop.example")
     data = kdbx([{"title": "shop", "password": "", "url": "https://other.example", "otp": OTP},
                  {"title": "Shop", "password": "one-value", "username": "alice"}])
-    _import_all(database, data)
+    item = _import_all(database, data)["shop"]
     assert _stored(database, "shop") == "live-password"
     with db.get_db(database) as conn:
         assert bindings.get_binding(conn, "alice", "shop")["hosts"] == ["shop.example"]
+    # The first entry's two-factor secret goes to that entry's site, and the preview lists both.
+    assert item.hosts == ("other.example", "shop.example")
+
+
+def test_a_kept_password_does_not_become_readable_by_tasks(database):
+    seed(database, "shop", "live-password", url="https://shop.example")
+    _import_all(database, kdbx([{"title": "shop", "username": "alice", "password": "",
+                                 "url": "https://shop.example", "tags": ["istota:reveal"]}]))
+    with db.get_db(database) as conn:
+        assert bindings.get_binding(conn, "alice", "shop_username")["revealable"]
+        assert not bindings.get_binding(conn, "alice", "shop")["revealable"]

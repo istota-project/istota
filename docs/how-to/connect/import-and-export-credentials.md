@@ -18,7 +18,7 @@ Importing copies the entries. Istota never changes your file, and does not follo
 6. Choose Import selected.
 7. Look at which entries got access, and take away what you do not want. The preview marks them before the import, and the result names them.
 
-**A changed entry replaces the stored one.** The value, sites, headers and "Tasks may read the secret" are taken from the file, and a two-factor secret or custom field that the file does not have is removed. A field that is empty in the file, too large or unreadable stays as it was stored, so an empty password does not remove the stored one. With an empty address, the stored site stays too. The old versions go to the history, where you can restore them.
+**A changed entry replaces the stored one.** The value, sites, headers and "Tasks may read the secret" are taken from the file, and a two-factor secret or custom field that the file does not have is removed. A field that is empty in the file, too large or unreadable stays as it was stored, so an empty password does not remove the stored one. With an empty address, the stored site stays too. A field that stays does not become readable by tasks through the import. The old versions go to the history, where you can restore them.
 
 Access that you gave, narrowed or revoked stays as you set it. So does a credential you added in Istota without access. Importing a changed version can give access only to an entry that got none from an earlier import: it had no site then, was not in the `istota` group, or had the tag `istota:nogrant`.
 

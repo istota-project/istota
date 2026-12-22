@@ -362,3 +362,36 @@ def test_a_grant_the_user_revoked_is_not_named_as_new_access(tmp_path, database)
     kp.save()
     assert _preview(database, path)["nebula"].gets_access is False
     assert _sync(database, path).granted == []
+
+
+def test_a_tag_on_a_changed_entry_leaves_no_marker_that_its_removal_acts_on(tmp_path, database):
+    kp, path, group = _shop_left_without_access(tmp_path, database)
+    shop = kp.add_entry(group, "shop", "", "new-password", url="https://shop.example")
+    shop.tags = ["istota:nogrant"]
+    kp.save()
+    _sync(database, path)
+    shop.tags = []
+    shop.password = "newer-password"
+    kp.save()
+    assert _preview(database, path)["shop"].gets_access is False
+    assert _sync(database, path).granted == []
+    assert _grant(database, "shop") is None
+
+
+def test_the_preview_and_the_import_agree_where_two_entries_make_one_name(tmp_path, database):
+    kp, path, group = _vault(tmp_path)
+    first = kp.add_entry(group, "shop", "", "fixture-password", url="https://old.example")
+    first.set_custom_property("pin", "1234")
+    first.tags = ["istota:nogrant"]
+    kp.save()
+    _sync(database, path)
+    first.password, first.url, first.tags = "one", "", []
+    first.set_custom_property("pin", "")
+    twin = kp.add_entry(group, "Shop", "", "two")
+    twin.set_custom_property("pin", "")
+    twin.set_custom_property("zone", "eu")
+    kp.save()
+    item = _preview(database, path)["shop"]
+    assert item.status == "changed"
+    assert _sync(database, path).granted == (["shop"] if item.gets_access else [])
+    assert (_grant(database, "shop") is not None) == item.gets_access

@@ -1506,8 +1506,8 @@ def _cmd_secret_file(config, args) -> None:
                 labels = ", ".join(names.label_for_display(name) for name in result.granted)
                 print(f"New access in all rooms and in scheduled tasks: {labels}")
     except store.SecretKeyMissingError:
-        print(f"Error: credential {args.action} failed: the credential store has no master key",
-              file=sys.stderr)
+        print(f"Error: credential {args.action} failed: the credential store has no usable "
+              "master key (missing, or shorter than 32 characters)", file=sys.stderr)
         sys.exit(1)
     except (OSError, ValueError, names.VaultError) as exc:
         # Exceptions from parsers and paths can contain caller-supplied data.

@@ -305,7 +305,8 @@ def test_import_names_the_fields_it_keeps_and_removes(tmp_path, monkeypatch, cap
 @pytest.mark.parametrize("case, sentence", [
     ("empty", "this user has no credentials to export"),
     ("wrong_key", "a stored credential cannot be decrypted"),
-    ("no_key", "the credential store has no master key"),
+    ("no_key", "the credential store has no usable master key"),
+    ("short_key", "the credential store has no usable master key"),
     ("no_out", "--out is required"),
     ("file_exists", "FileExistsError"),
 ])
@@ -325,6 +326,8 @@ def test_export_says_why_it_failed(tmp_path, monkeypatch, capsys, case, sentence
         monkeypatch.setenv("ISTOTA_SECRET_KEY", "b" * 64)
     if case == "no_key":
         monkeypatch.delenv("ISTOTA_SECRET_KEY")
+    if case == "short_key":
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 31)
     out = tmp_path / "export.kdbx"
     if case == "file_exists":
         out.write_bytes(b"")
