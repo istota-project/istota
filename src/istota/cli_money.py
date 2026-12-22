@@ -2397,6 +2397,18 @@ def _add_ledgers(sub) -> None:
     which.add_argument("--name", help="The ledger; it moves from any other")
     which.add_argument("--clear", action="store_true", help="No ledger is the tax ledger")
 
+    transfers = s.add_parser(
+        "transfers", help="Set whether a ledger's Transactions page lists transfers",
+    )
+    transfers.add_argument("--user", "-u", required=True)
+    transfers.add_argument("--name", required=True)
+    shown = transfers.add_mutually_exclusive_group(required=True)
+    shown.add_argument(
+        "--show", action="store_true",
+        help="List entries that move money between accounts, with income and expenses",
+    )
+    shown.add_argument("--hide", action="store_true", help="List income and expenses only")
+
 
 def _ledgers_dispatch(args, istota_config) -> int:
     from istota.money import ledger_files
@@ -2451,6 +2463,17 @@ def _ledgers_dispatch(args, istota_config) -> int:
         except ValueError as exc:
             return _print_error(str(exc))
         _print_state("updated", f"tax_ledger={current or '(none)'}")
+        return 0
+
+    if a == "transfers":
+        try:
+            shown = config_store.set_show_transfers(
+                ctx.db_path, args.name, args.show, known_ledgers=known,
+            )
+        except config_store.UnknownLedgerError as exc:
+            return _print_error(str(exc))
+        state = "on" if shown else "off"
+        _print_state("updated", f"ledger name={args.name.strip().lower()} show_transfers={state}")
         return 0
 
     return _print_error(f"unknown ledgers action: {a}")

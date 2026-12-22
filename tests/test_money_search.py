@@ -55,7 +55,7 @@ def test_extracted_query_preserves_route_rows(ledger, params, ids):
         rows = search_transactions(ledger, params.get("filter"), account=params.get("account"), year=params.get("year"))
         assert rows == before["transactions"]
         after = client.get("/transactions", params={**params, "page": 2, "per_page": 1}).json()
-        assert after == {"status": "ok", "transactions": rows[1:2], "total": len(rows), "page": 2, "per_page": 1}
+        assert after == {"status": "ok", "transactions": rows[1:2], "total": len(rows), "page": 2, "per_page": 1, "transfers_hidden": not params.get("account")}
         assert search_transactions(ledger, params.get("filter"), account=params.get("account"), year=params.get("year"), limit=1, offset=1) == rows[1:2]
         assert client.get("/transactions?ledger=missing").status_code == 404
         assert client.get("/transactions?filter=[").status_code == 500

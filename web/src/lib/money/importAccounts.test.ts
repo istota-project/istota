@@ -20,6 +20,7 @@ function ledger(over: Partial<LedgerSettingsRow>): LedgerSettingsRow {
     default_contra: '',
     hold_model_routing: true,
     tax_ledger: false,
+    show_transfers: false,
     counts: {
       monarch_profiles: 0,
       import_accounts: 0,

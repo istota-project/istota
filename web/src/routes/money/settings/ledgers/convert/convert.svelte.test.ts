@@ -44,6 +44,7 @@ function ledger(name: string, takes: LedgerSettingsRow['takes']): LedgerSettings
     default_contra: '',
     hold_model_routing: true,
     tax_ledger: false,
+    show_transfers: false,
     counts: COUNTS,
   };
 }

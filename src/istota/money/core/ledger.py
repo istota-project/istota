@@ -567,21 +567,31 @@ def search_transactions(
     ledger_path: Path, text: str | None = None, *, account: str | None = None,
     exact_account: str | None = None,
     year: int | None = None, limit: int | None = None, offset: int = 0,
-    timeout: float | None = None,
+    timeout: float | None = None, show_transfers: bool = False,
 ) -> list[dict]:
     """Read the same posting rows for the transactions page and global search.
 
     ``account`` is a regular expression; ``exact_account`` is an account name
     and matches that account and its subtree only. ``tags`` is a list of tag
     names, empty for an untagged entry.
+
+    With no account the rows are the Income and Expenses postings.
+    ``show_transfers`` adds each entry that has neither, as one row holding
+    one of its postings (`_transfer_posting`) and ``transfer: True``. With an
+    account it changes nothing.
     """
     conditions = []
+    transfers = show_transfers and not account and not exact_account
     if account:
         conditions.append(f"account ~ {bql_regex(account)}")
     if exact_account:
         conditions.append(f"account ~ {bql_regex(exact_account_pattern(exact_account))}")
-    if not account and not exact_account:
-        conditions.append("account ~ '^(Income|Expenses):'")
+    if transfers:
+        conditions.append(
+            f"({_INCOME_EXPENSES} OR joinstr(other_accounts) !~ '(^|,)(Income|Expenses):')",
+        )
+    elif not account and not exact_account:
+        conditions.append(_INCOME_EXPENSES)
     if year:
         conditions.append(f"year = {int(year)}")
     if text:
@@ -598,14 +608,52 @@ def search_transactions(
     bql = (
         "SELECT date, flag, payee, narration, account, position, tags,"
         " entry_meta('id') as id"
+        f"{', id as entry, number' if transfers else ''}"
         f"{where} ORDER BY date DESC"
     )
     with read_ledger(ledger_path, timeout=timeout) as reader:
         rows = reader.query(bql)
+    if transfers:
+        rows = _one_row_per_transfer(rows)
     for row in rows:
         # The CSV joins the set with commas, which no tag name can contain.
         row["tags"] = [tag for tag in (row.get("tags") or "").split(",") if tag]
     return rows[offset:offset + limit] if limit is not None else rows[offset:]
+
+
+def _one_row_per_transfer(rows: list[dict]) -> list[dict]:
+    """The rows with each transfer's postings reduced to one, in the same order.
+
+    ``entry`` is beancount's id for the directive, since a hand-typed entry
+    may carry no ``id:`` of its own. It and ``number`` are dropped.
+    """
+    out: list[dict] = []
+    transfers: dict[str, list[dict]] = {}
+    for row in rows:
+        entry = row.pop("entry")
+        if re.match("(Income|Expenses):", row["account"]):
+            del row["number"]
+            out.append(row)
+            continue
+        postings = transfers.get(entry)
+        if postings is None:
+            postings = transfers[entry] = []
+            out.append({"entry": entry})
+        postings.append(row)
+    return [
+        _transfer_posting(transfers[row["entry"]]) if "entry" in row else row
+        for row in out
+    ]
+
+
+def _transfer_posting(postings: list[dict]) -> dict:
+    """The posting a transfer is listed by: an Assets or Liabilities one, and
+    of those the first the money leaves."""
+    own = [p for p in postings if re.match("(Assets|Liabilities):", p["account"])] or postings
+    leaving = [p for p in own if Decimal(p["number"].strip() or 0) < 0]
+    row = {key: value for key, value in (leaving or own)[0].items() if key != "number"}
+    row["transfer"] = True
+    return row
 
 
 def balances(ledger_path: Path, account: str | None = None) -> dict:

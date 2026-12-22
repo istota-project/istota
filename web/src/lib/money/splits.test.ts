@@ -99,6 +99,7 @@ describe('taxLedgerTag', () => {
         takes: 'tagged',
         tag: 'studio',
         tax_ledger: true,
+        show_transfers: false,
         archived_at: null,
       }),
     ];

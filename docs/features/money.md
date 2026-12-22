@@ -21,6 +21,14 @@ istota-skill money import-csv …
 
 The same operations are reachable operator-side as `istota money <op> -u USER`. See the [CLI reference](../reference/cli.md#money).
 
+### Transfers on the Transactions page
+
+With no account selected, the Transactions page lists income and expenses. An entry that only moves money between your own accounts, such as a transfer, a card payment or an owner's draw, is left out until you turn on **Show transfers in Transactions** on Settings → Ledgers → the ledger's page (or `istota money ledgers transfers --name NAME --show`; `--hide` turns it off). The setting is per ledger and off by default.
+
+With it on, each such entry is one row, whatever the number of accounts it touches. The row shows the asset or liability account the money leaves, or the one it arrives in when the other side is neither, and the amount as the ledger has it, uncoloured. Opening balances and `pad` entries are included. An ordinary expense still has only its expense row.
+
+Selecting an account lists everything posted to it, whatever the setting. Searching transactions from the search dialog follows the setting of the ledger it reads. Reports and the tax estimate do not use it.
+
 ### Renaming an account
 
 An account's name is in the ledger and in money's settings and import records: import accounts, ledger routes, categories, rules, Monarch profiles and the rows they synced, the transaction store's bookings, and invoicing. Renaming it in the ledger file alone leaves those on the old name, and the next import either fails the ledger check or books a transaction again. Rename it with `rename-account` instead, from the operator CLI or by asking the assistant, which runs the same command as `istota-skill money rename-account` (dry run first):

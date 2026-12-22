@@ -57,6 +57,7 @@ beforeEach(() => {
     total: 0,
     page: 1,
     per_page: 100,
+    transfers_hidden: false,
   });
 });
 afterEach(cleanup);
@@ -76,6 +77,7 @@ it('starts another account at the top of the list', async () => {
     total: 1,
     page: 1,
     per_page: 100,
+    transfers_hidden: false,
   } as never);
   mount();
   await waitFor(() => expect(document.querySelector('.txn-scroll')).toBeTruthy());
@@ -176,6 +178,7 @@ describe('transaction selection history', () => {
         total: 1,
         page: 1,
         per_page: 100,
+        transfers_hidden: false,
       });
       vi.mocked(getPostings).mockResolvedValue({
         status: 'ok',

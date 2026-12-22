@@ -6,6 +6,7 @@ import time
 from collections import Counter
 
 from istota.lib.text_match import make_snippet, terms_to_plain
+from istota.money import config_store
 from istota.money._loader import UserNotFoundError, resolve_for_user
 from istota.money.core.ledger import search_transactions
 from istota.search.core import Provider, ProviderResult, SearchHit, resolve_module_user
@@ -27,6 +28,7 @@ def search(ctx, terms, mode, limit, offset):
     rows = search_transactions(
         user.ledgers[0]["path"], terms_to_plain(terms),
         limit=offset + limit + 1, timeout=remaining,
+        show_transfers=config_store.shows_transfers(user.db_path, user.ledgers[0]["name"]),
     )
     if time.monotonic() >= ctx.deadline:
         raise TimeoutError

@@ -48,6 +48,7 @@ import {
   linkInvoicePayment,
   previewImportedTransaction,
   reclassifyImportedTransaction,
+  type TransactionRow,
   type TransactionRule,
 } from '$lib/money/api';
 import { selectedAccount, selectedYear, filterText } from '$lib/money/stores/transactions';
@@ -122,6 +123,7 @@ beforeEach(() => {
     total: 2,
     page: 1,
     per_page: 100,
+    transfers_hidden: false,
   });
   vi.mocked(getImportedSummary).mockResolvedValue(summary(3) as never);
   vi.mocked(getImportedTransaction).mockResolvedValue({
@@ -323,6 +325,7 @@ describe('invoice payments', () => {
       total: 2,
       page: 1,
       per_page: 100,
+      transfers_hidden: false,
     });
     vi.mocked(getInvoiceCandidates).mockResolvedValue({
       status: 'ok',
@@ -364,5 +367,55 @@ describe('invoice payments', () => {
     await openRowMenu('Globex');
     expect(await screen.findByRole('menuitem', { name: 'Edit transaction' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'Mark as payment for…' })).toBeNull();
+  });
+});
+
+describe('transfers in the list', () => {
+  const answer = (transactions: TransactionRow[], transfers_hidden: boolean) => ({
+    status: 'ok',
+    transactions,
+    total: transactions.length,
+    page: 1,
+    per_page: 100,
+    transfers_hidden,
+  });
+
+  it('shows a transfer with the sign of the account it names and no colour', async () => {
+    const row = {
+      id: 'move-1',
+      date: '2026-12-17',
+      flag: '*',
+      payee: 'Example Bank',
+      narration: '',
+      account: 'Liabilities:Card',
+      position: '-250.00 USD',
+      transfer: true,
+    };
+    vi.mocked(getTransactions).mockResolvedValue(answer([row], false));
+    mount();
+    const listed = (await screen.findByText('Example Bank')).closest('.record-row') as HTMLElement;
+    // An ordinary Liabilities row reads inverted; money leaving stays negative here.
+    const amount = within(listed).getByText('-250.00 USD');
+    expect(amount.style.color).toBe('');
+    expect(amount.dataset.direction).toBeUndefined();
+  });
+
+  it('says an empty list hides transfers, linking to the ledger settings', async () => {
+    selectedLedger.set('house hold');
+    vi.mocked(getLedgers).mockResolvedValue(['house hold']);
+    vi.mocked(getTransactions).mockResolvedValue(answer([], true));
+    mount();
+    const link = await screen.findByRole('link', { name: "house hold's settings" });
+    expect(link.getAttribute('href')).toBe(
+      '/istota/money/settings/ledgers/ledger?name=house%20hold',
+    );
+  });
+
+  it('says nothing about transfers when the list includes them', async () => {
+    selectedLedger.set('main');
+    vi.mocked(getTransactions).mockResolvedValue(answer([], false));
+    mount();
+    expect(await screen.findByText('No transactions found.')).toBeTruthy();
+    expect(screen.queryByText(/Transfers/)).toBeNull();
   });
 });

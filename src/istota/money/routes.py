@@ -403,6 +403,13 @@ async def api_transactions(
     per_page: int = 100,
     user_ctx: UserContext = Depends(get_user_config),
 ):
+    """Income and Expenses postings, or one account's.
+
+    With no account, a ledger set to show transfers also lists each entry that
+    has neither, as one row marked ``transfer``. ``transfers_hidden`` says the
+    ledger's setting left them out.
+    """
+    from istota.money import config_store
     from istota.money.core.ledger import search_transactions
 
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
@@ -410,8 +417,12 @@ async def api_transactions(
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
     def read():
+        show_transfers = config_store.shows_transfers(
+            user_ctx.db_path, ledger or user_ctx.ledgers[0]["name"],
+        )
         rows = search_transactions(
             ledger_path, filter, account=account, exact_account=exact_account, year=year,
+            show_transfers=show_transfers,
         )
         total = len(rows)
         start = (page - 1) * per_page
@@ -425,6 +436,7 @@ async def api_transactions(
             "total": total,
             "page": page,
             "per_page": per_page,
+            "transfers_hidden": not (show_transfers or account or exact_account),
         }
 
     try:
@@ -4392,6 +4404,35 @@ async def api_config_ledgers_tax(
         return _error(str(exc), 404)
     except ValueError as exc:
         return _validation_error(exc)
+    return _ledgers_view(user_ctx)
+
+
+@router.put("/config/ledgers/{name}/transfers")
+async def api_config_ledgers_transfers(
+    name: str,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """``{"enabled": bool}``: whether the ledger's transaction list includes
+    entries with no Income or Expenses posting."""
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("enabled",))
+    if refused is not None:
+        return refused
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        return _error("enabled is true or false", 400, field="enabled")
+    try:
+        config_store.set_show_transfers(
+            user_ctx.db_path, name, enabled, known_ledgers=_ledger_keys(user_ctx),
+        )
+    except config_store.UnknownLedgerError as exc:
+        return _error(str(exc), 404)
     return _ledgers_view(user_ctx)
 
 

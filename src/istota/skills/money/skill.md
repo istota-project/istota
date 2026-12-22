@@ -150,6 +150,7 @@ Never manually type amounts into ledger files. Use CLI commands:
 - **Import a Fidelity Full View export, or any other bank or card statement**: use `import-file` (see Transaction import below); a statement in another format is first written as a standard CSV
 - **Import from a Monarch export**: use `import-csv` or `sync-monarch` (syncs all profiles when no `--ledger` specified)
 - **Check balances/transactions**: use `query` or `balances`
+- **A booked transfer missing from the web Transactions page**: with no account selected the page lists only income and expenses, so an entry between the user's own accounts (a transfer, a card payment) is not there unless the ledger shows transfers (`show_transfers` in `list`). Check the ledger with `query` before calling a booking failed. The user turns it on with "Show transfers in Transactions" on the ledger's settings page
 
 ## Monarch category mapping
 
