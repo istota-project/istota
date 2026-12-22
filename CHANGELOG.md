@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Importing a changed KeePass entry no longer gives access you did not give.** A credential you had added in Settings without access became usable in every room and in scheduled tasks once a newer version of it was imported, and nothing said so. It now keeps its access as it was. The preview marks every entry that will get access, and the result names them.
+- **An empty field in a KeePass file no longer deletes the stored one.** Importing a changed entry whose password was empty, whose username was too large or whose two-factor secret could not be read deleted the stored value. Such a field now stays as it was, and so does the site when the address is empty. A kept value does not become readable by tasks through the import. The preview lists the stored fields it keeps and the ones it removes.
+- **`istota secret export` says why it failed.** It printed the same error for a user with nothing to export and for a master key that does not match the database. Each now has its own sentence, which is what the check after a recovery needs.
 - **A dry run changes nothing.** `istota run --dry-run` and `istota-scheduler --dry-run` ran command and skill jobs, posted each task's whole prompt to the room, and marked the task as answered. They now print what each pending task would run and leave it pending. `istota run --briefings` no longer fails with an error.
 - **A credential backup interval of 0 turns the backups off.** It did the opposite, and wrote the day's backup again as soon as the last one had finished. The interval of the database check had the same fault.
 - **A credential retention of 0 no longer stops the daily clean-up.** With `credential_history_days` or `credential_audit_days` at 0, old sign-in codes, secret links and configuration requests were never removed either. A value under 1 is now refused with a warning and the default is used.

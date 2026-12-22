@@ -1434,11 +1434,22 @@ def cmd_mail_account_test(args):
         sys.exit(1)
 
 
+# Refusals with fixed text, safe to print. Any other error is named by type alone.
+_SECRET_FILE_REFUSALS = {
+    "export_empty": "this user has no credentials to export",
+    "export_value_unavailable": "a stored credential cannot be decrypted. "
+                                "The master key is not the one it was saved with",
+    **{text: text for text in (
+        "--out is required", "a source file is required", "source file exceeds the import limit",
+        "source key file exceeds the import limit")},
+}
+
+
 def _cmd_secret_file(config, args) -> None:
     """Import or export credentials at the operator's terminal."""
     import getpass
     import os
-    from istota.credentials import audit, kdbx_export, kdbx_import, names
+    from istota.credentials import audit, kdbx_export, kdbx_import, names, store
 
     if not args.user or args.user not in config.users:
         print("Error: a configured --user is required", file=sys.stderr)
@@ -1482,6 +1493,13 @@ def _cmd_secret_file(config, args) -> None:
             preview = kdbx_import.preview(config.db_path, args.user, data, passphrase, keyfile=keyfile)
             for item in preview.items:
                 print(f"{item.status}: {names.label_for_display(item.name)}")
+                for verb, fields in (("keeps the stored", item.kept_fields),
+                                     ("removes the stored", item.removed_fields)):
+                    if fields:
+                        labels = ", ".join(names.label_for_display(field) for field in fields)
+                        print(f"  {verb} {labels}")
+                if item.gets_access:
+                    print("  gets access in all rooms and in scheduled tasks when imported")
             selected = [item.name for item in preview.items if item.status == "new"
                         or (args.include_changed and item.status == "changed")]
             if not selected:
@@ -1490,9 +1508,18 @@ def _cmd_secret_file(config, args) -> None:
             result = kdbx_import.apply(config.db_path, args.user, data, passphrase,
                 selected=selected, expected_digest=preview.digest, actor="import", keyfile=keyfile)
             print(f"Imported {len(result.imported)} credentials.")
+            if result.granted:
+                labels = ", ".join(names.label_for_display(name) for name in result.granted)
+                print(f"New access in all rooms and in scheduled tasks: {labels}")
+    except store.SecretKeyMissingError:
+        print(f"Error: credential {args.action} failed: the credential store has no usable "
+              "master key (missing, or shorter than 32 characters)", file=sys.stderr)
+        sys.exit(1)
     except (OSError, ValueError, names.VaultError) as exc:
         # Exceptions from parsers and paths can contain caller-supplied data.
-        print(f"Error: credential {args.action} failed ({type(exc).__name__})", file=sys.stderr)
+        refusal = _SECRET_FILE_REFUSALS.get(str(exc))
+        reason = f": {refusal}" if refusal else f" ({type(exc).__name__})"
+        print(f"Error: credential {args.action} failed{reason}", file=sys.stderr)
         sys.exit(1)
 
 
