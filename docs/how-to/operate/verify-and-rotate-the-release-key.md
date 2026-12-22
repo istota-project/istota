@@ -53,7 +53,7 @@ sudo istota-stack update v0.55.0
 sudo istota-stack update
 ```
 
-**If an update is refused** because the tag's signature does not match, nothing was changed. Read the line before the refusal, which says where following the records stopped. Do not use `--unsigned` to get past it.
+**If an update is refused** because the tag's signature does not match, nothing was changed. Read the line before the refusal, which says where following the records stopped. Do not use `--unsigned` to get past it. If the refusal says that a key is retired on this machine, see [If no key is trusted after a restore](#if-no-key-is-trusted-after-a-restore).
 
 ## Replace the key by hand
 
@@ -117,7 +117,7 @@ You can also change `RELEASE_SIGNING_KEY` in `host.env` and run `provision.sh`. 
 
 ## If no key is trusted after a restore
 
-When both `host.env` and `allowed_signers` name retired keys, `provision.sh` warns and writes neither. Do not run `update` in this state. Give the machine the current key with `trust-signer` first, as above.
+When both `host.env` and `allowed_signers` name retired keys, `provision.sh` warns and writes neither, and `update` refuses releases with exit 65 and names `trust-signer`. Give the machine the current key with `trust-signer`, as above, then update.
 
 ## Check that it worked
 

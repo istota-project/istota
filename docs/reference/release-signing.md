@@ -46,6 +46,7 @@ A machine that trusts one of these has not followed a rotation yet, and an updat
 - a lightweight tag
 - an unsigned tag
 - a tag signed by another key
+- a tag signed by a [key retired on that machine](#retired-keys). A key that the machine's history retired is refused even when `allowed_signers` holds it
 - a tag ref that points at another release's tag object
 
 With no tag named, both take the newest `vX.Y.Z` tag and check it the same way. When it fails, they stop, and never fall back to an older tag.
@@ -72,8 +73,8 @@ Both signatures are made with `ssh-keygen -Y sign` in the `istota-key-rotation` 
 
 1. It starts from the key in `allowed_signers`.
 2. It takes the records in sequence order. A record whose `from` is the current key and whose two signatures verify makes its `to` the current key. Several rotations are followed in one update.
-3. It skips records it has followed before, and records for another key, such as a fork's.
-4. It checks the tag against the key it reached.
+3. It skips records it has followed before, and records for another key, such as a fork's. When the machine's history retired the current key, a record is followed only to the key that replaced it there. Any other is refused.
+4. It checks the tag against the key it reached, which must not be a retired one.
 5. Only if the tag passes does it write the new key to `host.env`, then one line per record to `release-key-history`, then the key to `allowed_signers`. Each step is logged as `release key rotated: <old fingerprint> -> <new fingerprint> (record N)`.
 
 The walk stops at the first record that:
@@ -116,7 +117,8 @@ A key is retired when either is true:
 
 | Who | With a retired key |
 |---|---|
-| `provision.sh` | Never writes one to `allowed_signers`. When `host.env` names a retired key and `allowed_signers` a current one, as after a restore from an older backup, it keeps `allowed_signers` and writes that key back to `host.env`. When both are retired it writes nothing and warns. The current key has to be set with `istota-stack trust-signer` before the next `update` |
+| `provision.sh` | Never writes one to `allowed_signers`. When `host.env` names a retired key and `allowed_signers` a current one, as after a restore from an older backup, it keeps `allowed_signers` and writes that key back to `host.env`. When both are retired it writes nothing and warns |
+| `istota-stack update` | Refuses with exit 65 a tag or an images manifest that a retired key signed, and names `trust-signer`. So does `rollback`, when it has to check the signature. When `allowed_signers` holds a retired key, every signed release is refused until `trust-signer` sets the current one, unless a rotation record leads from it to the key that replaced it |
 | `istota-stack trust-signer` | Refuses it, and names the record or change that retired it. `trust-signer --force KEY` writes it anyway, and the key is current again |
 | `install.sh --server`, run again | Keeps the machine's key, with a warning, when `--signing-key` names a key this machine retired. A key the machine never trusted is refused |
 | The [management role](../how-to/operate/manage-a-vm-with-ansible.md) | Writes its key to `host.env` only until the machine can answer `istota-stack release-key`. After that, its key changes nothing when it is the machine's key or a retired one, and is trusted with `trust-signer` otherwise |

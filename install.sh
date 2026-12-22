@@ -189,9 +189,22 @@ check_tag_name() {
     esac
 }
 
+# Refuse because of a key retired on this machine. The word on stdout, where a
+# good tag's object goes, tells the caller not to suggest --unsigned.
+refuse_retired_key() {
+    echo retired-key
+    refuse_tag "$1 Give the machine the current release key with \`istota-stack trust-signer KEY\`."
+}
+
+# The fingerprint of the key a good SSH signature in namespace $1 was made by,
+# from the line ssh-keygen prints for it ($2).
+signature_fingerprint() {
+    awk -v start="Good \"$1\" signature " 'index($0, start) == 1 && $NF ~ /^SHA256:/ { fp = $NF } END { print fp }' <<<"$2"
+}
+
 # Print the object id of a release tag that passes every check, or refuse.
 verify_release_tag() {
-    local tag="$1" object kind named body
+    local tag="$1" object kind named body checked signer key
     check_tag_name "$tag"
     if ! object="$(verified_git rev-parse -q --verify "refs/tags/${tag}" 2>/dev/null)"; then
         refuse_tag "${tag} is not a tag in the checkout. Only a signed release tag is deployed, never a branch or a commit."
@@ -213,8 +226,17 @@ verify_release_tag() {
     if [ ! -s "${RELEASE_TAG_SIGNERS:-$ALLOWED_SIGNERS}" ]; then
         refuse_tag "${ALLOWED_SIGNERS} is missing or empty; provision.sh writes it from RELEASE_SIGNING_KEY."
     fi
-    if ! verified_git verify-tag "$object" >/dev/null 2>&1; then
+    if ! checked="$(verified_git verify-tag "$object" 2>&1)"; then
+        key="$(allowed_signers_key)"
+        if [ -n "$key" ] && fingerprint_retired "$(key_fingerprint "$key")"; then
+            refuse_retired_key "${tag} is not signed by the key in ${ALLOWED_SIGNERS}, and that key is retired on this machine."
+        fi
         refuse_tag "${tag} is not signed by the key in ${ALLOWED_SIGNERS}."
+    fi
+    signer="$(signature_fingerprint git "$checked")"
+    [ -n "$signer" ] || refuse_tag "could not read which key signed ${tag}."
+    if fingerprint_retired "$signer"; then
+        refuse_retired_key "${tag} is signed by ${signer}, a key retired on this machine."
     fi
     echo "$object"
 }
@@ -308,8 +330,24 @@ recorded_from_fingerprints() {
 }
 
 # Fingerprints that some history line moved away from and no later line moved
-# back to, in history order, then the `from` of each record in the deployed
-# checkout, one per line. A record never retires the current key:
+# back to, in history order, one per line.
+history_retired_fingerprints() {
+    release_key_history_lines | awk '
+        { from[NR] = $2; to[NR] = $3; n = NR }
+        END {
+            for (i = 1; i <= n; i++) {
+                if (from[i] in done) continue
+                back = 0
+                for (j = i + 1; j <= n; j++) if (to[j] == from[i]) back = 1
+                last = 1
+                for (j = i + 1; j <= n; j++) if (from[j] == from[i]) last = 0
+                if (!back && last) { print from[i]; done[from[i]] = 1 }
+            }
+        }'
+}
+
+# The history's retired fingerprints, then the `from` of each record in the
+# deployed checkout, one per line. A record never retires the current key:
 # allowed_signers', or the fingerprint $1 when given. The records' signatures
 # go unchecked, since marking a key retired can only take trust away.
 # shellcheck disable=SC2120 # the Lima template passes host.env's key's
@@ -322,26 +360,38 @@ retired_fingerprints() {
         fi
     fi
     {
-        release_key_history_lines | awk '
-            { from[NR] = $2; to[NR] = $3; n = NR }
-            END {
-                for (i = 1; i <= n; i++) {
-                    if (from[i] in done) continue
-                    back = 0
-                    for (j = i + 1; j <= n; j++) if (to[j] == from[i]) back = 1
-                    last = 1
-                    for (j = i + 1; j <= n; j++) if (from[j] == from[i]) last = 0
-                    if (!back && last) { print from[i]; done[from[i]] = 1 }
-                }
-            }'
+        history_retired_fingerprints
         recorded_from_fingerprints | awk -v current="$current_fp" '$0 != current'
     } | awk '!seen[$0]++'
+}
+
+# Whether fingerprint $1 is retired on this machine. A clone with nothing
+# checked out yet, as on a first boot, has no deployed release: its HEAD is the
+# branch's tip, whose records retire nothing here. The history's warnings are
+# the caller's to print.
+fingerprint_retired() {
+    local retired
+    [ -n "$1" ] || return 1
+    if [ -e "${SRC}/.git/index" ]; then
+        retired="$(retired_fingerprints 2>/dev/null)"
+    else
+        retired="$(history_retired_fingerprints 2>/dev/null)"
+    fi
+    grep -qxF -- "$1" <<<"$retired"
 }
 
 # The fingerprint a retired fingerprint was replaced by, on the last line that
 # moved away from it.
 successor_fingerprint() {
     release_key_history_lines | awk -v fp="$1" '$2 == fp { next_fp = $3 } END { if (next_fp != "") print next_fp }'
+}
+
+# The fingerprint the history ends on, followed from the last line that moved
+# away from fingerprint $1.
+latest_successor_fingerprint() {
+    release_key_history_lines | awk -v fp="$1" '
+        $2 == fp || (at != "" && $2 == at) { at = $3 }
+        END { if (at != "") print at }'
 }
 
 # walk_release_key OBJECT KEY LAST_SEQ: follow the rotation records in
@@ -501,10 +551,13 @@ adopt_release_key() {
 # verify_release_tag after following the rotation records the tag carries:
 # prints the tag object, or refuses with nothing written. The walk starts from
 # allowed_signers' key, or from host.env's when allowed_signers holds a key the
-# history retired in favour of it (a stop after the history line). A subshell,
-# so a refusal or a failed write ends only this call.
+# history retired in favour of it (a stop after the history lines). A record
+# signed by a key the history retired is followed only to the key the history
+# replaced it by: the holder of a compromised key can sign any other. A
+# subshell, so a refusal or a failed write ends only this call.
 verify_and_rotate_release_tag() (
     local tag="$1" object start allowed host_key allowed_fp walk head followed stopped scratch rc=0
+    local retired from to
     check_tag_name "$tag"
     allowed="$(allowed_signers_key)"
     object="$(verified_git rev-parse -q --verify "refs/tags/${tag}" 2>/dev/null)" || object=""
@@ -517,7 +570,7 @@ verify_and_rotate_release_tag() (
     host_key="$(host_env_release_key)"
     if [ -n "$allowed_fp" ] && [ -n "$host_key" ] && [ "$host_key" != "$allowed" ] \
             && grep -qxF -- "$allowed_fp" <<<"$(retired_fingerprints)" \
-            && [ "$(successor_fingerprint "$allowed_fp")" = "$(key_fingerprint "$host_key")" ]; then
+            && [ "$(latest_successor_fingerprint "$allowed_fp")" = "$(key_fingerprint "$host_key")" ]; then
         start="$host_key"
     fi
     walk="$(walk_release_key "$object" "$start" "$(last_rotation_sequence)")"
@@ -530,12 +583,19 @@ verify_and_rotate_release_tag() (
         verify_release_tag "$tag"
         exit $?
     fi
+    retired="$(history_retired_fingerprints 2>/dev/null)"
+    while read -r _ _ from to; do
+        if [ -n "$from" ] && grep -qxF -- "$from" <<<"$retired" && [ "$(successor_fingerprint "$from" 2>/dev/null)" != "$to" ]; then
+            refuse_retired_key "${tag} reaches its key through a rotation signed by ${from}, a key retired on this machine."
+        fi
+    done <<<"$followed"
     scratch="$(mktemp -d)" || { rotation_log "no scratch directory to verify ${tag}"; exit 1; }
     trap 'rm -rf "$scratch"' EXIT
     printf 'releases namespaces="git,istota-images" %s\n' "$head" > "${scratch}/allowed_signers"
     object="$(RELEASE_TAG_SIGNERS="${scratch}/allowed_signers" verify_release_tag "$tag")" || rc=$?
     if [ "$rc" -ne 0 ]; then
         [ -z "$stopped" ] || rotation_log "the release key did not move: ${stopped}"
+        [ -z "$object" ] || echo "$object"
         exit "$rc"
     fi
     adopt_release_key "$head" "$followed"

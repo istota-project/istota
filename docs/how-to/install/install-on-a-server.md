@@ -69,7 +69,7 @@ awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
 
 **Answer the questions in the terminal.** Add `--terminal-setup`. The terminal asks every question, operator settings included. Without a terminal, this path stops after the build and prints the commands that are left.
 
-**A cloud machine from user data.** Give `host/cloud-init.yaml` from the repository to the provider as user data. It installs the newest release as it is; set `TAG` in it for a specific release, or the repository and key for a fork. The setup address, code and fingerprint are printed on the machine's console. The file is about 25 KB. If the provider caps user data at 16 KB, as EC2 does, give it the output of `gzip -9 cloud-init.yaml`, about 8 KB.
+**A cloud machine from user data.** Give `host/cloud-init.yaml` from the repository to the provider as user data. It installs the newest release as it is; set `TAG` in it for a specific release, or the repository and key for a fork. The setup address, code and fingerprint are printed on the machine's console. The file is about 29 KB. If the provider caps user data at 16 KB, as EC2 does, give it the output of `gzip -9 cloud-init.yaml`, about 9 KB.
 
 **Many machines in an Ansible inventory.** Install as above, then add the optional [management role](../operate/manage-a-vm-with-ansible.md).
 

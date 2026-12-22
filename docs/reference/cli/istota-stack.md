@@ -93,6 +93,7 @@ With no tag, `update` picks the newest `vX.Y.Z` by version number, so `v0.10.0` 
 | The newest tag fails its check | Exit 65. An older release is never installed instead |
 | A tag is named | It is built again, even when it is the one running |
 | A branch, a commit, or a tag that is not signed with the release key | Refused with 65. `--unsigned` drops the checks of the signature, not the need for a tag |
+| A tag signed by a [retired key](../release-signing.md#retired-keys) | Refused with 65. A key the machine's history retired is refused even when `allowed_signers` holds it. `trust-signer` sets the current one |
 | `--unsigned latest` | The tip of `main`, recorded as `main-<first 12 hex of the commit>`. A rollback to it is not verified |
 | `--bundle FILE` | Takes the tag from the file, and never replaces a tag that is there |
 | `--images DIR` | Loads `images-TAG.tar` after checking the signed `images-TAG.json`: the tag, the archive's SHA-256 and the id of each image. A refused archive changes nothing. Then builds the [local layers](#local-layers) |

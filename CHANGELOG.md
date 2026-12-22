@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An update no longer accepts a release signed by a retired key.** When old files put a replaced release key back into `allowed_signers`, `istota-stack update` still trusted it. It now refuses with exit 65, for tags and image archives, and names `istota-stack trust-signer`. A rotation signed by a retired key is followed only to the key that replaced it.
 - **A restore by hand takes one run.** `db_restore --all` read the list of users before it restored the main database, so on a new machine the first run restored no module databases. It now restores the main database first. It exits 1 when the main database has no snapshot, and a module nobody used no longer fails it.
 - **A new install on Nextcloud backs up its hostname and web address settings.** The first setup ran before the workspace was mounted and silently copied nothing, so a restore left them to be typed in by hand. Every start of the stack now copies them, and `istota doctor` warns when there is no copy.
 - **Tasks in TASKS.md keep their upper and lower case.** The bot got each line in lower case, so a link with capitals, a file name, a code or a person's name was wrong and nothing said so. It now gets the text as you typed it, and lines that already ran do not run again.

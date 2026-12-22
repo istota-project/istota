@@ -379,3 +379,183 @@ class TestAnInterruptedAdoptionIsFinished:
         _assert_rotated_to(fx, b)
         assert len(_history(fx)) == 1, "the record was adopted twice"
         assert "ISTOTA_TAG=v1\n" in fx.env_text()
+
+    def test_a_stop_after_the_history_lines_of_two_rotations(self, fx, rsa_key):
+        """allowed_signers holds A, the history A -> B -> C and host.env C: the
+        walk starts from the key the history ends on, not only from A's
+        immediate successor."""
+        a, b, c = fx.release_key, rsa_key, fx.other_key
+        _record(fx, 1, a, b)
+        _record(fx, 2, b, c)
+        _release(fx, "v1", c)
+        _write_history(fx, ("1", a, b, "rotation"), ("2", b, c, "rotation"))
+        _host_env_key(fx, c)
+        result = fx.run("update", "v1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        _assert_rotated_to(fx, c)
+        assert len(_history(fx)) == 2
+
+
+def _write_history(fx: Fixture, *lines: tuple[str, Path, Path, str]) -> None:
+    (fx.stack / "release-key-history").write_text("".join(
+        f"{seq} {_fp(old)} {_fp(new)} 2027-01-01T00:00:00Z {source}\n" for seq, old, new, source in lines))
+
+
+def _host_env_key(fx: Fixture, key: Path) -> None:
+    path = fx.stack / "host.env"
+    kept = [line for line in path.read_text().splitlines() if not line.startswith("RELEASE_SIGNING_KEY=")]
+    path.write_text("\n".join([*kept, f"RELEASE_SIGNING_KEY={_pub(key)}"]) + "\n")
+
+
+def _assert_names_trust_signer(result) -> None:
+    assert "istota-stack trust-signer" in result.stderr, result.stderr
+    assert "--unsigned" not in result.stderr, "a retired key's refusal must not suggest skipping the check"
+
+
+class TestARetiredKeyIsNotTrusted:
+    """A key this machine moved away from verifies nothing here, whatever
+    allowed_signers holds: old files put back, or a chain that ends on one."""
+
+    @pytest.fixture
+    def put_back(self, fx):
+        """host.env and allowed_signers both name a key trust-signer replaced."""
+        _write_history(fx, ("-", fx.release_key, fx.other_key, "trust-signer"))
+        _host_env_key(fx, fx.release_key)
+        return _state(fx), fx.env_text(), fx.head()
+
+    @pytest.mark.parametrize("args", [("update", "v0.1.0"), ("update",)], ids=["named", "newest"])
+    def test_its_release_is_refused(self, fx, put_back, args):
+        _release(fx, "v0.1.0", fx.release_key)
+        result = fx.run(*args)
+        _assert_refused(fx, result, *put_back)
+        assert _fp(fx.release_key) in result.stderr
+        _assert_names_trust_signer(result)
+
+    @pytest.mark.parametrize("source", ["rotation", "provision"])
+    def test_whatever_retired_it(self, fx, put_back, source):
+        _write_history(fx, ("1" if source == "rotation" else "-", fx.release_key, fx.other_key, source))
+        _release(fx, "v1", fx.release_key)
+        before = (_state(fx), *put_back[1:])
+        result = fx.run("update", "v1")
+        _assert_refused(fx, result, *before)
+        _assert_names_trust_signer(result)
+
+    def test_its_bundle_and_its_images_are_refused(self, fx, put_back):
+        _release(fx, "v1", fx.release_key)
+        bundle = fx.root / "istota-v1.bundle"
+        _git(fx.origin, "bundle", "create", str(bundle), "refs/tags/v1", env=fx.env)
+        release = images_tests._release_images(fx, "v1", key=fx.release_key)
+        result = fx.run("update", "v1", "--bundle", str(bundle), "--images", str(release),
+                        STUB_LOAD_IDS=images_tests._load_ids(images_tests._images("v1")))
+        _assert_refused(fx, result, *put_back)
+        _assert_names_trust_signer(result)
+        assert images_tests._loads(fx) == []
+
+    def test_the_current_keys_release_waits_for_trust_signer(self, fx, put_back):
+        _release(fx, "v1", fx.other_key)
+        result = fx.run("update", "v1")
+        _assert_refused(fx, result, *put_back)
+        _assert_names_trust_signer(result)
+        assert fx.run("trust-signer", _pub(fx.other_key)).returncode == 0
+        result = fx.run("update", "v1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_TAG=v1\n" in fx.env_text()
+
+    def test_unsigned_still_installs(self, fx, put_back):
+        _release(fx, "v1", fx.release_key)
+        result = fx.run("update", "--unsigned", "v1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_TAG=v1\n" in fx.env_text()
+
+    def test_a_key_put_back_with_force_is_trusted_again(self, fx, put_back):
+        assert fx.run("trust-signer", _pub(fx.other_key)).returncode == 0
+        assert fx.run("trust-signer", "--force", _pub(fx.release_key)).returncode == 0
+        _release(fx, "v1", fx.release_key)
+        result = fx.run("update", "v1")
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    @pytest.mark.parametrize("signers", ["holds-it", "missing"])
+    def test_force_brings_it_back_from_old_files(self, fx, put_back, signers):
+        """allowed_signers already holds the key, or nothing, so there is no
+        change of key to record; the history still has to say it is current."""
+        if signers == "missing":
+            (fx.stack / "allowed_signers").unlink()
+        result = fx.run("trust-signer", "--force", _pub(fx.release_key))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"retired={_fp(fx.release_key)}" not in fx.run("release-key").stdout.splitlines()
+        assert _history(fx)[-1].startswith(f"- {_fp(fx.other_key)} {_fp(fx.release_key)} ")
+        _release(fx, "v1", fx.release_key)
+        result = fx.run("update", "v1")
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_a_second_line_in_allowed_signers_does_not_bring_it_back(self, fx, put_back):
+        signers = fx.stack / "allowed_signers"
+        signers.write_text(_signers_line(fx.other_key) + _signers_line(fx.release_key))
+        _release(fx, "v1", fx.release_key)
+        before = (_state(fx), *put_back[1:])
+        result = fx.run("update", "v1")
+        _assert_refused(fx, result, *before)
+        _assert_names_trust_signer(result)
+        # Its images neither, under a tag the current key signed.
+        _release(fx, "v2", fx.other_key)
+        release = images_tests._release_images(fx, "v2", key=fx.release_key)
+        result = fx.run("update", "v2", "--images", str(release),
+                        STUB_LOAD_IDS=images_tests._load_ids(images_tests._images("v2")))
+        _assert_refused(fx, result, *before)
+        _assert_names_trust_signer(result)
+        assert images_tests._loads(fx) == []
+
+    def test_a_rotation_to_the_key_that_replaced_it_is_followed(self, fx, put_back):
+        """The project rotated A -> B after the operator had trusted B by hand
+        and a restore put A back."""
+        _record(fx, 1, fx.release_key, fx.other_key)
+        _release(fx, "v1", fx.other_key)
+        result = fx.run("update", "v1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        _assert_rotated_to(fx, fx.other_key)
+
+    def test_a_rotation_it_signed_to_any_other_key_is_refused(self, fx, put_back, rsa_key):
+        _record(fx, 1, fx.release_key, rsa_key)
+        _release(fx, "v1", rsa_key)
+        result = fx.run("update", "v1")
+        _assert_refused(fx, result, *put_back)
+        _assert_names_trust_signer(result)
+
+    def test_a_rotation_that_ends_on_it_is_refused(self, fx, rsa_key):
+        _write_history(fx, ("-", rsa_key, fx.release_key, "trust-signer"))
+        _record(fx, 1, fx.release_key, rsa_key)
+        _release(fx, "v1", rsa_key)
+        before = _state(fx), fx.env_text(), fx.head()
+        result = fx.run("update", "v1")
+        _assert_refused(fx, result, *before)
+        _assert_names_trust_signer(result)
+
+    def test_a_key_the_deployed_release_rotated_away_from_is_refused(self, fx, rsa_key):
+        """Installed unsigned, so no history: the checkout's records retire B."""
+        a, b, c = fx.release_key, rsa_key, fx.other_key
+        _record(fx, 1, a, b)
+        _release(fx, "v1", b)
+        _record(fx, 2, b, c)
+        _release(fx, "v2", c)
+        assert fx.run("update", "--unsigned", "v2").returncode == 0
+        fx.calls.unlink()
+        before = _state(fx), fx.env_text(), fx.head()
+        result = fx.run("update", "v1")
+        _assert_refused(fx, result, *before)
+        _assert_names_trust_signer(result)
+        # The records lead on from A to C as before.
+        result = fx.run("update", "v2")
+        assert result.returncode == 0, result.stdout + result.stderr
+        _assert_rotated_to(fx, c)
+
+    def test_a_rollback_with_no_recorded_object_is_refused(self, fx):
+        _release(fx, "v1", fx.release_key)
+        assert fx.run("update", "v1").returncode == 0
+        env = fx.stack / ".env"
+        env.write_text(re.sub(r"(?m)^ISTOTA_PREVIOUS_TAG_OBJECT=.*$", "ISTOTA_PREVIOUS_TAG_OBJECT=", env.read_text()))
+        _write_history(fx, ("-", fx.release_key, fx.other_key, "trust-signer"))
+        fx.calls.unlink()
+        before = _state(fx), fx.env_text(), fx.head()
+        result = fx.run("rollback")
+        _assert_refused(fx, result, *before)
+        _assert_names_trust_signer(result)
