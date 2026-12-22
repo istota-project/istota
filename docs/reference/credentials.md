@@ -117,7 +117,8 @@ A credential needs a site and access before a task can use it.
 | Saved from a link | The conversation where you asked. The task that asked for the link, and tasks it started, cannot use it |
 | Made by the bot | The conversation of that task. No scheduled tasks |
 | First import from an `istota` group in a KeePass file, with a site | All rooms and scheduled tasks, unless it is tagged `istota:nogrant` |
-| Any other import | None |
+| Import of a changed entry | What you set stays. One that never had access can get it as on a first import |
+| Import from a file without an `istota` group, or of an entry under `generated` | None |
 | Restored from history after it was deleted | None |
 | Already there when the broker was first turned on | All rooms and scheduled tasks, once, for each credential with a site that was not declined. "Allow all existing" is the same action |
 
@@ -160,7 +161,7 @@ These commands run inside a task. The bot uses them itself:
 |---|---|
 | `istota-credential list` | Names, sites and access. Never values |
 | `istota-credential placeholder NAME` | Prints the placeholder |
-| `istota-credential get NAME`, `run VAR=NAME -- COMMAND` | Reads a value. Refused unless "Tasks may read the secret" is on |
+| `istota-credential get NAME`, `run VAR=NAME -- COMMAND` | Reads a value. Refused unless "Tasks may read the secret" is on, while [`enforce_reveal`](configuration/security.md) is |
 | `istota-credential env VAR` | A credential of a skill, by the name of its variable. [Refused by default](sandbox.md#asking-for-a-value-by-name) |
 | `istota-credential new NAME --url URL` | Makes a password and stores it as `generated_NAME`. Prints names only |
 | `istota-credential otp-set NAME` | Stores the secret of a two-factor sign-in, once, from stdin |
@@ -257,7 +258,7 @@ A reply that quotes the link's message shows the bot "the secret link message" i
 | Names | The groups and the title, in lower case with underscores |
 | Fields | Password, username, address, two-factor secret and custom fields |
 | `istota_hosts`, `istota_headers` | Custom fields for "Also used on" and "Headers" |
-| Tags `istota:reveal`, `istota:nogrant` | "Tasks may read the secret" on; no access on the first import |
+| Tags `istota:reveal`, `istota:nogrant` | "Tasks may read the secret" on; no access from an import, as long as the entry has the tag |
 | Group `generated` | Stays generated |
 
 | In the preview | Meaning | Selected |
@@ -266,7 +267,7 @@ A reply that quotes the link's message shows the bot "the secret link message" i
 | Changed | The name is there, and a value, a site, a header or a tag differs | No |
 | Unchanged | The same | Cannot be |
 | Conflicts | The name belongs to a generated, deployment or other credential | Cannot be |
-| Skipped | The name cannot be used, two entries make the same name, a field is empty or over 8 KiB, or the two-factor secret cannot be read | Cannot be |
+| Skipped | The name cannot be used, two entries make the same name, a field is empty or over 8 KiB, or the two-factor secret cannot be read. A skipped field of a changed entry is removed when you import that entry | Cannot be |
 
 An entry without a title is left out and not listed. A file protected by a hardware key cannot be opened, and a backup of the installation is refused.
 

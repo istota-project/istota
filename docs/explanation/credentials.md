@@ -26,13 +26,15 @@ To put a value into an encrypted request, the proxy has to open the connection. 
 
 The bot sees the names of your credentials, their sites, and whether it may use them. It does not get the values, the two-factor secrets or the recovery codes. The username is kept back too, except for an account the bot has just made. There is one exception to this: an entry you marked "Tasks may read the secret". The mark gives up the protection of that entry's password and username, which is sometimes the only way to use it.
 
+All of this depends on the broker and on [`enforce_reveal`](../reference/configuration/security.md). Both are on in a normal installation. Where an operator has turned one off, or Istota runs without a sandbox, a task can read the values.
+
 The operator is another matter. Whoever runs the machine has the master key and could decrypt what is stored. Use an install whose operator you trust with these accounts.
 
 ## Who decides about access
 
 You do, for your credentials. A credential without access is stored and nothing more. The bot can ask you for one, and can make a new password for the conversation you are in, but it cannot widen its own access.
 
-The default leaves out scheduled tasks, because nobody is watching when they run. Guests, tasks that nobody asked for, and tasks that answer somebody else's mail get no credential at all, whatever you set.
+A credential you add in Settings leaves out scheduled tasks unless you allow them, because nobody is watching when they run. An [import from KeePass](../how-to/connect/import-and-export-credentials.md) is wider: it allows them. Guests, tasks that nobody asked for, and tasks that answer somebody else's mail get no credential at all, whatever you set.
 
 ## What it does not protect against
 

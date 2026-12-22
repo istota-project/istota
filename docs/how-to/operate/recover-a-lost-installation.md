@@ -252,7 +252,7 @@ Use this when `istota-stack restore` has no copy of the settings to work from.
        python -m istota.maintenance.db_restore --all
    ```
 
-   Read the output, not the exit status. Both runs must print `framework: restored` with a date. `framework: no_snapshot` means that nothing was restored, although the command exits 0. `no_snapshot` or `refused_empty` beside a module is a module that user never used. The command exits 1 after a `refused_empty`, and that is not a problem. The next backup may list the same modules once as `vanished`. For any other failure, stop and read the message.
+   Read the output, not the exit status. Both runs must print `framework: restored` with a date. `framework: no_snapshot` means that nothing was restored, although the command exits 0. `refused_empty` beside a module is a module that user never used. `no_snapshot` is one with no snapshot in the folders: the user never used it, or the file was not copied. If the user had data there, find `<user>/<module>.db.age` (or `.db`) in your backup's dated folders, copy it and run the restore again, before you start the stack. The command exits 1 after a `refused_empty`, and that is not a problem. The next backup may list the same modules once as `vanished`. For any other failure, stop and read the message.
 
 8. Set the machine up:
 

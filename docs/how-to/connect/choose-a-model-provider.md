@@ -14,7 +14,7 @@ Each change to the settings restarts Istota, which interrupts running tasks.
 
 ## Store a key or token
 
-You need this step in each of the first three sections below. Each key is a file on the machine, and the web page has no field for it.
+You need this step in each of the first three sections below. Each key is a file on the machine. Admin > Configuration has no field for the keys of Anthropic and OpenRouter; the subscription token can also be entered there.
 
 1. Write a private file `key.json` with the name that the section gives:
 

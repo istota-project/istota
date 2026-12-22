@@ -30,6 +30,8 @@ Keep it apart from the database backups. Whoever has both can read every credent
    sudo istota-stack update vX.Y.Z
    ```
 
+   Add `--unsigned` if it is a `main-…` name.
+
 3. Make sure that your backup of the Nextcloud covers the bot's files. The snapshots and everyone's files are there.
 
 ## If the files are on the server

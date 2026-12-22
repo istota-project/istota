@@ -14,10 +14,13 @@ Importing copies the entries. Istota never changes your file, and does not follo
 2. Give each entry an address. Without one, the bot cannot use it.
 3. Tag an entry `istota:nogrant` if it should have no access at first. **Without the tag, an entry from the `istota` group gets access in all rooms and in scheduled tasks when it is first imported.**
 4. In Settings > Credentials, under Import from KeePass, choose the file. Add the key file if there is one, enter the passphrase, and choose Preview.
-5. Look at the groups. New entries are selected. Changed ones are not: select one only if the file has the newer version.
+5. Look at the groups. New entries are selected. Changed ones are not: select one only if the file has the newer version, and every field of it is filled in.
 6. Choose Import selected.
+7. Look at the access of each changed entry you imported, and take away what you do not want.
 
-**A changed entry replaces the stored one completely.** The value, sites, headers and "Tasks may read the secret" are taken from the file, and a field that the file does not have is removed. The old versions go to the history. The access stays as it was, even if you had narrowed or revoked it.
+**A changed entry replaces the stored one completely.** The value, sites, headers and "Tasks may read the secret" are taken from the file, and a field that the file does not have is removed. So is one that is empty in the file, or that the preview lists as skipped: an empty password removes the stored one. The old versions go to the history, where you can restore them.
+
+Access that you gave, narrowed or revoked stays as you set it. **An entry that never had access can get it, in all rooms and in scheduled tasks**, when you import a changed version from the `istota` group. To keep it without, tag it `istota:nogrant` in the file.
 
 Entries you did not select, and credentials that are not in the file, stay as they are. A conflict is a name that belongs to another kind of credential; rename the entry in the file. For the skipped ones, the preview says why.
 

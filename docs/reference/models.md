@@ -133,7 +133,7 @@ First the brain, then the provider, then the model. For each, the first line tha
 | **Brain** | 1. The room's or the job's pin. 2. `[brain.source_type_overrides]` for the kind of task. 3. `[brain] kind` |
 | **Provider**, native only | 1. The room's or the job's. 2. `[brain.native] provider` |
 | **Model** | 1. `!model` at the start of a Talk or web message. 2. The room's, or the job's `model`. 3. The default: `[brain.claude_code] model`, `[brain.native] model`, or `default_model` of another provider |
-| **Effort** | 1. The one typed or stored with the model. 2. The room's, when the model came from the room. 3. The brain's default `effort`, when nothing named a model |
+| **Effort** | 1. The one typed with `!model`. 2. The room's or the job's own, unless the message began with `!model`. 3. The one stored with the model's alias. 4. The brain's default `effort`, when nothing named a model |
 
 - A room's settings apply to turns on Talk, web chat, SMS and WhatsApp. They do not apply to mail, or to jobs and briefings that post in the room.
 - The choice is fixed when a task is created. A later change does not touch a running task, and a retry or a subtask keeps the task's brain and provider.
