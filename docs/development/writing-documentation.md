@@ -139,10 +139,9 @@ Installed releases link to the site, so an old address has to keep working for g
 4. If the page stays where it is but loses a section, add an entry with `from` equal to `to`. It adds no page redirect and only carries `anchors`.
 5. If the `to` of an existing entry, or the target of one of its `anchors`, has moved, change it to the new address.
 
-    Two old pages can share a `to`. If both had a section of the same name, the browser cannot tell which one a reader came from, so give both entries the same `anchors` target for it. If the sections went to different places, give the two pages different `to` pages.
+    Two old pages can share a `to`. If both had a section of the same name, the browser cannot tell which one a reader came from, so give both entries the same `anchors` target for it. That target can be the section of that name on the new page, if it holds what both had. If the sections went to different places, give the two pages different `to` pages.
 6. Update `docs-site/sidebars.ts`, add the old page to `SORTED` in `tests/test_docs_structure.py` (also when it keeps its path), and change every mention of the old path in the tree. The structure test lists each mention of a full `docs/….md` path. Search by hand for mentions of a directory, such as `docs/deployment/`, and for site addresses in `web/`.
 7. Run `scripts/docs-lost-tokens.py <commit>` with the commit you started from. It lists every setting, flag, path and command that was in the docs then and is not now. Restore each one or be able to say why it went.
-
 8. [Record the new addresses](#record-new-addresses). They are kept alive from then on, as the old ones are.
 
 If your branch changed a page that has since been split, git reports a conflict or a deleted file. Look the old page up in `moved-pages.json` to see where its sections went, then put your new text in the page of its type. Do not bring the old file back.

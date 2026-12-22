@@ -116,7 +116,10 @@ function check(pages, published, moved) {
       sentTo.set(landing, target);
       // movedAnchors.ts leaves a hash alone when the page has it, so this
       // entry would never apply and the reader would land on the other section.
-      if (pages.get(withSlash(to))?.ids.has(anchor)) {
+      // An entry naming that very section says the two are the same one.
+      const [targetPage, targetHash] = target.split('#');
+      const isLanding = withSlash(targetPage) === withSlash(to) && targetHash === anchor;
+      if (!isLanding && pages.get(withSlash(to))?.ids.has(anchor)) {
         problems.push(`${from}#${anchor} has an entry, but ${to} has a section with that id, so the entry is never used`);
       }
     }

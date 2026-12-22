@@ -24,11 +24,13 @@ The backups do not hold the credentials the stack keeps as files: the model key 
 
 A restore deletes the existing VM and makes a new one from the folder and the Keychain. Everything in the databases that is newer than the backup you restore is lost. Files in the folder are not touched.
 
-If the old VM still works and you want its newest state, take a backup first, and check that a new dated folder appeared under `Backups/db/snapshots/`:
+If the old VM still works and you want its newest state, take a backup first:
 
 ```bash
 istota-stack exec python -m istota.maintenance.db_backup
 ```
+
+Read its last line, which looks like `done: 9 snapshotted, 0 suspect, 0 error, 0 vanished`. Go on only if `suspect` and `error` are both 0. A dated folder under `Backups/db/snapshots/` does not prove that the backup is good.
 
 1. Restore the newest backup, or a given day's:
 
@@ -70,7 +72,7 @@ A restored bot answers messages and runs jobs as soon as it starts. If another c
 ## If the restore refuses
 
 - **The Keychain has no key.** Create the item again from your copy: in Keychain Access, add a password item named `istota.local`, account `secret-key-istota`, with the key as the password.
-- **The key is not the running VM's.** The key in the Keychain cannot open that VM's backups. Find the right key before you delete the VM.
+- **The key is not the running VM's.** The key in the Keychain cannot open that VM's backups. The VM still has the right one, so do not delete it yet. Rename the `istota.local` item in Keychain Access, then run `istota-stack create`, which copies the VM's key into the Keychain.
 - **The snapshot looks empty.** Choose an earlier day with `--date`. Add `--force` only when you know the database was empty.
 - **The marker is missing.** The folder is not the one Istota used, or its disk is not mounted. Find the folder that has `.istota-workspace` in it.
 

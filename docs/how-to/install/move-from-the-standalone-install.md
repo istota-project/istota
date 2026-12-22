@@ -12,7 +12,7 @@ In the [Mac app](install-the-mac-app.md), choose Import Your Standalone Istota o
 
 You need:
 
-- The Mac-side `istota-stack`. If you do not have it, install [Lima](https://lima-vm.io/) with `brew install lima`, then run the [installer](install-on-a-mac-from-the-command-line.md#install) with `--no-setup` added. That makes a VM without a setup of its own.
+- The Mac-side `istota-stack`. If you do not have it, install [Lima](https://lima-vm.io/) with `brew install lima`, then run the [installer](install-on-a-mac-from-the-command-line.md#install) with `--no-setup` added. That makes a VM without a setup of its own. Give it the `--workspace` and `--port` you want now, because the import refuses to change them on a VM that exists.
 - `sqlite3` on the Mac.
 - `istota.env` beside the standalone config, normally `~/.config/istota/istota.env`. It holds the master key and the credentials.
 
@@ -41,10 +41,11 @@ The import starts the stack, copies the master key into your login Keychain, pri
 
 ## If it stops
 
-- **Exit 78 or 1** is a refusal, with nothing written. Correct what it names and run it again.
+- **The last line says that `doctor` reported a failure.** The import itself is done, and Istota runs in the VM. Do not start `istota serve` again, or two copies answer and run the same jobs. Fix what `doctor` names, then run `istota doctor`.
+- **Exit 78, or exit 1 with any other message,** is a refusal or a step that failed. Correct what it names and run it again.
 - **Exit 2** is a partial import. Run the same command again and it continues.
 - **It names credentials with no master key.** The database holds credentials encrypted under a key that `istota.env` does not have. Put that `ISTOTA_SECRET_KEY` line back and run the import again.
-- **It names two user ids that differ only in case**, such as `alice` and `Alice`. A folder on a Mac cannot hold both. Remove one before you import.
+- **It names two user ids that differ only in case**, such as `alice` and `Alice`. A folder on a Mac cannot hold both. Rename one in the standalone install before you import. Do not delete either, since each has its own history and files.
 - **It names a file that differs** from one already in the workspace folder. The import never replaces a file. Compare the two and copy the one you want by hand.
 
 ## Check that it worked

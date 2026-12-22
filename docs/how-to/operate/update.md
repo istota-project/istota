@@ -56,7 +56,16 @@ sudo istota-stack rollback     # on a server; without sudo on a Mac
 
 In the Mac app, choose Roll Back to … in Settings.
 
-It goes back one release, and refuses when the older release cannot read the database the newer one has changed. Then the way back is a restore from a backup made before the update, which loses what happened since. See [Recovering a lost installation](../../deployment/running-the-stack.md#recovering-a-lost-installation).
+It goes back one release, and refuses when the older release cannot read the database the newer one has changed. Then the way back is to restore a backup made before the update onto the old release. Everything the databases recorded since that backup is lost.
+
+- **On a Mac from the command line**, name both the day and the release. Without them, the restore uses the newest backup and the release you are trying to leave. Read [how to restore a Mac install](back-up-and-restore-a-mac-install.md#restore) first, since this deletes the VM:
+
+  ```bash
+  istota-stack restore --date 2026-10-01 --tag vX.Y.Z
+  ```
+
+- **On a server**, follow [With the databases and the master key](../../deployment/running-the-stack.md#with-the-databases-and-the-master-key) on a new machine. Give `istota-stack update` the old release's tag, and `istota-stack restore` the `--date` of a backup from before the update.
+- **In the Mac app**, this is not possible: it restores only onto the release it carries.
 
 ## Follow `main` instead of releases
 

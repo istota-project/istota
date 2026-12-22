@@ -132,7 +132,8 @@ SORTED = frozenset({
 })
 
 #: A page here may sit outside the layout and is not held to the title and
-#: issue-number rules. All three constants go when it is empty.
+#: issue-number rules. When it is empty, it and `SORTED` go; `address_problems`
+#: needs the list of old pages for good.
 NOT_YET_MOVED = PAGES_BEFORE_THE_RESTRUCTURE - SORTED
 
 #: Tracked files whose `docs/….md` paths are not pages of this tree.
@@ -297,8 +298,9 @@ def address_problems(root: Path) -> list[str]:
     # tell which of two old pages a reader came from. That is harmless only when
     # both entries send the section to one place.
     anchors = {without_slash(entry["from"]): entry.get("anchors", {}) for entry in moved}
-    # A page made since the restructure began is no old page: the sections it keeps
-    # from the page that moved to it are the same sections, not rivals.
+    # A page made since the restructure began does not count while it stays put: it
+    # usually got its headings from the page that moved to it. So nothing reports an
+    # old page sent to a newer one that has a different section of the same name.
     old_urls = {page_url(page) for page in PAGES_BEFORE_THE_RESTRUCTURE}
     arrivals: dict[tuple[str, str], list[str]] = {}
     for old, new in destination.items():
@@ -711,6 +713,24 @@ def test_check_moved_reports_one_section_sent_to_two_places(tmp_path):
     assert result.stderr.splitlines() == [
         "check-moved: /new/#split is sent to both /other#arrived and /other, and only the last would apply",
     ]
+
+
+def test_a_page_that_moves_twice_and_keeps_a_heading_passes_both_checks(tmp_path):
+    moved = [
+        {"from": "/deployment/ansible", "to": "/how-to/b", "anchors": {"start": "/how-to/b#start"}},
+        {"from": "/how-to/a", "to": "/how-to/b", "anchors": {"start": "/how-to/b#start"}},
+    ]
+    published = {"/deployment/ansible/": ["start"], "/how-to/a/": ["start"], "/how-to/b/": ["start"]}
+    root = tree(tmp_path / "sources", docs={"how-to/b": ""}, moved=moved, published=published)
+    assert address_problems(root) == []
+
+    site = built_site(
+        tmp_path / "site",
+        {"deployment/ansible": STUB, "how-to/a": STUB, "how-to/b": '<h2 id="start">Start</h2>'},
+        moved=moved, published=published,
+    )
+    result = check_moved(site)
+    assert (result.returncode, result.stderr) == (0, "")
 
 
 def test_check_moved_wants_every_built_page_and_section_recorded(tmp_path):

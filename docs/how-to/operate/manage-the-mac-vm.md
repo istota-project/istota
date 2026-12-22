@@ -25,6 +25,14 @@ Use `istota-stack stop` rather than stopping the VM with `limactl`, so that the 
 
 If `start` says that another program listens on the port, quit that program or [move Istota to another port](#change-the-web-port).
 
+## Sign in and out in the app
+
+The app signs you in with a one-use code from the VM, so it asks for no password. Email sign-in stays on for a phone or another browser.
+
+After you sign out, the app stays at the login page. To sign in again, choose Sign In on This Mac in the menu. To end every session, on this Mac and elsewhere, choose Sign Out Everywhere.
+
+Only one Istota runs on a Mac at a time. If the command-line install or another program holds the app's port, the app says so and starts nothing.
+
 ## Start it when you log in
 
 ```bash
@@ -108,7 +116,7 @@ To remove the VM and keep the folder, its backups and the master key, so that yo
    istota-stack destroy
    ```
 
-   `destroy` asks you to type the VM's name. If it refuses because the Keychain has no copy of the master key, or a different one, do not add `--force` unless you are ready to lose the backups: without that key nothing can open them.
+   `destroy` asks you to type the VM's name. If it refuses because the Keychain has no copy of the master key, run `istota-stack create`, which copies it. If the Keychain has a different key, rename the `istota.local` item in Keychain Access first. Do not add `--force` unless you are ready to lose the backups: without that key nothing can open them.
 2. Remove the commands:
 
    ```bash
