@@ -75,7 +75,7 @@ A purchase goes through without approval only when all of this holds:
 - the room has never been shared with others
 - the card's fields are on the shop's own address, or in a payment frame of Stripe, Braintree or Adyen
 
-The budget counts a purchase once, at the declared amount and however often the card was filled in, from the day it was asked for, while it is `authorized`, `filled`, `completed` or `unreported`. There is no conversion between currencies, and changing the policy's currency does not start the budget again.
+The budget counts a purchase once, at the declared amount and however often the card was filled in, from the day it was asked for. **Once the card was filled in, the purchase counts for its 30 days, whatever is reported about it**, also after it was cancelled or the card was removed. One that failed, was cancelled or lapsed before that does not count. There is no conversion between currencies, and changing the policy's currency does not start the budget again.
 
 The owner of the task approves. A member's request in a [shared room](shared-rooms.md) is put to that member in a private room of their own. If there is none, it is in the bell.
 
@@ -106,6 +106,7 @@ A card is filled only into a field whose page or frame is on one of the approved
 | `purchase_not_authorized` | A fill without an open approval, or with a card that was paused, removed or has expired since |
 | `purchase_expired`, `purchase_fill_limit` | A fill too late, or once too often |
 | `purchase_not_found` | A purchase of another task or user |
+| `purchase_not_releasable` | Release on the page, for a purchase that does not count toward the budget or has no final state yet |
 | `wallet_unavailable` | Asked by a guest, by mail from somebody else, or by a task nobody asked for in a shared room. Or the install has several users and no working sandbox. Or the card's secrets cannot be read |
 
 ## States of a purchase
@@ -125,7 +126,9 @@ A card is filled only into a field whose page or frame is on one of the approved
 
 `completed` and `failed` are reports. Neither failing, cancelling nor removing a card reverses a charge. A purchase can be cancelled while it is `held`, `authorized` or `filled`.
 
-The page lists the last 50. The records outlive the task. Nothing is written to [Money](../features/money.md).
+Release, on Settings > Wallet, takes a purchase out of the 30-day budget. It is offered for an automatic one that is `failed`, `cancelled` or `unreported` and still counts. Only the user can choose it, on that page. The bot cannot.
+
+The page lists the last 50, and older ones that can be released. The records outlive the task. Nothing is written to [Money](../features/money.md).
 
 ## The skill
 
