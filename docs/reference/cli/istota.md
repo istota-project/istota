@@ -730,7 +730,7 @@ istota money service update --key KEY [the options of add]
 istota money service remove --key KEY
 ```
 
-An `--item` is a text in quotes and an amount. For a Polish entity it can go on with the unit, codes and rates: `--item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5 vat_rate=8'`. `invoice create` issues the invoice at once. `invoice void` cannot be undone. `invoice paid` books the payment in the ledger, and `invoice unpaid` leaves that entry there. What each does is in [Invoicing](../modules/money-invoicing.md), and [Polish invoices](../modules/money-invoicing.md#polish-invoices) has the fields of `company`, `client` and `service`.
+An `--item` is a text in quotes and an amount. For a Polish entity it can go on with the unit, codes and rates: `--item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5 vat_rate=8'`. `invoice create` issues the invoice at once. `invoice void` cannot be undone. `invoice paid` books the payment in the ledger, and `invoice unpaid` and a forced `invoice void` take that entry out again. What each does is in [Invoicing](../modules/money-invoicing.md), and [Polish invoices](../modules/money-invoicing.md#polish-invoices) has the fields of `company`, `client` and `service`.
 
 ### Tax
 

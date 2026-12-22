@@ -105,6 +105,12 @@ class FxRateUnavailable(LookupError):
         self.source = source
         self.base = base
         self.day = day
+        if detail:
+            super().__init__(
+                f"The {source} rate for {base} could not be fetched: {detail}. "
+                "Try again in a moment"
+            )
+            return
         if source == "NBP":
             message = (
                 f"NBP table A has no {base} rate in the {BACKFILL_DAYS} days before "
@@ -115,8 +121,6 @@ class FxRateUnavailable(LookupError):
                 f"No {source} rate for {base} in the {BACKFILL_DAYS} days before "
                 f"{day.isoformat()}."
             )
-        if detail:
-            message += f" ({detail})"
         super().__init__(message)
 
 
@@ -361,14 +365,32 @@ def rate_on_or_before(conn, source: str, base: str, quote: str, day: date) -> Fx
     return _lookup(conn, source, base, quote, day, "<=")
 
 
+def stored_rate_before(conn, source: str, base: str, quote: str, day: date) -> FxRate | None:
+    """The stored rate dated before ``day``, when no newer table can exist.
+
+    None with nothing stored in the ``BACKFILL_DAYS`` before ``day``, or when
+    a weekday lies between the rate and ``day`` that no sync has asked for.
+    Reads the store only.
+    """
+    stored = _lookup(conn, source, base, quote, day, "<")
+    if stored is None or stored.rate_date < day - timedelta(days=BACKFILL_DAYS):
+        return None
+    if not _weekday_between(stored.rate_date, day):
+        return stored
+    covered = _coverage(conn, source, base, quote)
+    if (covered is not None and covered[0] <= stored.rate_date + timedelta(days=1)
+            and covered[1] >= day - timedelta(days=1)):
+        return stored
+    return None
+
+
 def rate_before(
     conn, source: str, base: str, quote: str, day: date, *, fetch: bool = True, client=None,
 ) -> FxRate | None:
     """The latest rate dated before ``day``: the last working day before it.
 
-    With ``fetch``, a stored rate in the ``BACKFILL_DAYS`` before ``day`` is
-    answered only when no newer table can exist: it is dated the day before,
-    or no weekday lies between it and ``day``. Otherwise the days after it
+    With ``fetch``, a stored rate is answered only when no newer table can
+    exist (:func:`stored_rate_before`). Otherwise the days after it
     (or the whole window, with none stored) are fetched and stored first. A
     source with nothing newer (a 404 or an empty answer) leaves the stored
     rate; a failed fetch, or a window still empty, raises `FxRateUnavailable`.
@@ -380,8 +402,9 @@ def rate_before(
     recent = stored is not None and stored.rate_date >= floor
     if not fetch:
         return stored
-    if recent and not _weekday_between(stored.rate_date, day):
-        return stored
+    known = stored_rate_before(conn, source, base, quote, day)
+    if known is not None:
+        return known
     start = stored.rate_date + timedelta(days=1) if recent else floor
     foreign = base if source == "NBP" else quote
     try:

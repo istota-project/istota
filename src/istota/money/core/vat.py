@@ -308,6 +308,7 @@ def build_tax_snapshot(
     line_overrides: dict[str, dict] | None = None,
     exempt_pending: dict[int, Decimal] | None = None,
     fetch: bool = True,
+    nbp: bool = True,
 ) -> dict:
     """The tax content of an invoice, frozen at issue into ``invoices.tax_json``.
 
@@ -318,8 +319,12 @@ def build_tax_snapshot(
     entered on a manual line (``unit``, ``pkwiu``, ``ryczalt_rate``), by
     entry uid. ``conn`` is the store's connection, for the NBP rate and the
     invoices already issued. ``exempt_pending`` is the PLN of ``zw`` sales the
-    same run issues before this invoice, by tax year. ``fetch=False`` reads
-    stored NBP rates only, for the generate preview, which writes nothing.
+    same run issues before this invoice, by tax year. ``fetch=False`` is the
+    generate preview, which reads stored NBP rates only and writes nothing: a
+    rate issuing will still have to fetch is ``rate_pending`` in its snapshot,
+    not a refusal. ``nbp=False`` is an install whose ``[money] fx_sources``
+    leaves NBP out: nothing is requested, and a rate the store cannot vouch
+    for is refused in the preview too.
 
     Raises :class:`InvoiceTaxError` for an invoice that cannot be issued:
     the treatment's refusals, a missing NIP, work dated after the issue (an
@@ -394,20 +399,32 @@ def build_tax_snapshot(
 
     fx_block = None
     fx_rate = None
+    rate_pending = False
     if currency != "PLN":
         basis = min(issue_date, sale_end)
-        try:
-            rate = fx.rate_before(conn, "NBP", currency, "PLN", basis, fetch=fetch)
-        except fx.FxRateUnavailable as exc:
-            raise InvoiceTaxError("fx_rate_unavailable", str(exc)) from exc
-        if rate is None:
+        rate = fx.stored_rate_before(conn, "NBP", currency, "PLN", basis)
+        if rate is None and not nbp:
+            days = min((issue_date - basis).days + fx.BACKFILL_DAYS, 366)
             raise InvoiceTaxError(
                 "fx_rate_unavailable",
-                f"No NBP {currency} rate before {basis.isoformat()} is stored yet; issuing "
-                "fetches it, or run fx sync first",
+                f"The NBP {currency} rate this invoice needs, the last one before "
+                f"{basis.isoformat()}, is not stored, and this installation does not fetch "
+                "NBP rates. An administrator can add \"NBP\" to fx_sources under [money] in "
+                "the configuration; issuing then fetches the rate, and 'istota money fx sync "
+                f"--backfill-days {days}' stores it beforehand",
             )
-        fx_rate = rate.rate
-        fx_block = {**rate.as_dict(), "basis_date": basis.isoformat()}
+        if rate is None:
+            rate_pending = not fetch
+            try:
+                rate = fx.rate_before(conn, "NBP", currency, "PLN", basis, fetch=fetch)
+            except fx.FxRateUnavailable as exc:
+                raise InvoiceTaxError("fx_rate_unavailable", str(exc)) from exc
+        if rate is not None:
+            fx_rate = rate.rate
+            fx_block = {**rate.as_dict(), "basis_date": basis.isoformat()}
+        else:
+            # A preview shows no PLN amount, so nothing reads the VAT this gives.
+            fx_rate = Decimal("0")
 
     groups = vat_totals(
         [(line["rate_code"], Decimal(line["net"])) for line in lines],
@@ -462,6 +479,8 @@ def build_tax_snapshot(
         },
         "fx": fx_block,
     }
+    if rate_pending:
+        snapshot["rate_pending"] = True
     check_exempt_limit(conn, entity, snapshot, pending=exempt_pending)
     return snapshot
 
@@ -545,7 +564,11 @@ def snapshot_tax_year(snapshot: dict) -> int:
 
 
 def exempt_net_pln(snapshot: dict) -> Decimal:
-    """The PLN net of a snapshot's ``zw`` lines, at the snapshot's own NBP rate."""
+    """The PLN net of a snapshot's ``zw`` lines, at the snapshot's own NBP rate.
+
+    Zero for a preview's snapshot whose rate is not stored yet: issuing checks
+    the limit with the rate it fetches.
+    """
     net = sum(
         (Decimal(group["net"]) for group in snapshot.get("totals", [])
          if group.get("rate_code") == "zw"),
@@ -554,6 +577,8 @@ def exempt_net_pln(snapshot: dict) -> Decimal:
     if not net or snapshot.get("currency") == "PLN":
         return net.quantize(_CENT)
     fx_block = snapshot.get("fx")
+    if not fx_block and snapshot.get("rate_pending"):
+        return Decimal("0.00")
     if not fx_block:
         raise ValueError("a snapshot in a foreign currency carries no NBP rate")
     return (net * Decimal(fx_block["rate"])).quantize(_CENT, ROUND_HALF_UP)

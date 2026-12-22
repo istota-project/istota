@@ -8,7 +8,7 @@ import logging
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import click
@@ -1259,6 +1259,7 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
             invoice_output_dir=invoice_output_dir,
             db_path=ctx.db_path, record_schedule=True,
             entry_uids=list(entry_uids) or None, user_root=ctx.user_root,
+            nbp="NBP" in ctx.fx_sources,
         )
     except InvoicesRefused as e:
         if not dry_run:
@@ -1356,15 +1357,18 @@ def invoice_list(ctx, client, show_all, active):
 @click.option("--ledger", "-l", help="Ledger name")
 @pass_ctx
 def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
-    """Record payment for an invoice."""
+    """Record payment for an invoice.
+
+    Books its income in the ledger once: an entry an earlier 'invoice paid'
+    booked and that still stands is linked to, not booked again.
+    """
+    from istota.money.core.ids import new_txn_id
     from istota.money.core.invoicing import (
-        client_config_for, create_income_posting, invoice_currency, invoice_income_lines,
-        resolve_bank_account, resolve_invoice_entity,
+        InvoiceIssueBusy, client_config_for, create_income_posting, invoice_currency,
+        invoice_income_lines, resolve_bank_account, resolve_invoice_entity,
     )
-    from istota.money.core.transactions import append_to_ledger_checked
-    from istota.money.work import (
-        get_entries_for_invoice, get_invoice, mark_paid, mark_unpaid,
-    )
+    from istota.money.invoice_payment import EarlierBooking, new_booking, record_booked_payment
+    from istota.money.work import get_entries_for_invoice, get_invoice
 
     try:
         parsed_date = datetime.strptime(payment_date, "%Y-%m-%d").date()
@@ -1416,41 +1420,42 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
         return
 
     total = sum(income_lines.values())
-    ledger_path = None
-
     should_post = not no_post and client_config.ledger_posting
     posting = None
     if should_post:
-        posting = create_income_posting(
+        txn_id = new_txn_id()
+        text = create_income_posting(
             invoice_number=invoice_number, client_name=client_config.name,
             income_lines=income_lines, payment_date=parsed_date,
-            bank_account=bank_account, currency=currency,
+            bank_account=bank_account, currency=currency, txn_id=txn_id,
         )
-        ledger_path = resolve_ledger(ledger, ctx.ledgers)
+        posting = (
+            resolve_ledger(ledger, ctx.ledgers),
+            new_booking(txn_id, _ledger_scope_name(ledger, ctx.ledgers), text,
+                        booked_on=date.today()),
+        )
 
-    # Marked paid before anything is booked, and reopened when the booking
-    # fails: a posting left behind an open invoice let a retry book the payment
-    # twice (ISSUE-1025), and a second run that finds the invoice paid books
-    # nothing.
-    if not mark_paid(data_dir, invoice_number, parsed_date.isoformat()):
+    try:
+        count, booking, (checked, errors) = record_booked_payment(
+            data_dir, record, parsed_date, posting=posting, ledgers=ctx.ledgers,
+        )
+    except EarlierBooking as e:
+        _output({"status": "error", "error": str(e), "bookings": e.bookings})
+        return
+    except InvoiceIssueBusy as e:
+        _output({"status": "error", "error": str(e)})
+        return
+    if not count:
         _output({"status": "error", "error": f"Invoice {invoice_number} is not open"})
         return
-
-    if posting is not None:
-        try:
-            success, errors = append_to_ledger_checked(ledger_path, [posting])
-        except BaseException:
-            mark_unpaid(data_dir, invoice_number)
-            raise
-        if not success:
-            mark_unpaid(data_dir, invoice_number)
-            _output({
-                "status": "error",
-                "error": "Ledger validation failed; payment not recorded",
-                "validation_errors": errors[:5],
-                "file": str(ledger_path),
-            })
-            return
+    if not checked:
+        _output({
+            "status": "error",
+            "error": "Ledger validation failed; payment not recorded",
+            "validation_errors": errors[:5],
+            "file": str(posting[0]),
+        })
+        return
 
     result = {
         "status": "ok",
@@ -1459,9 +1464,10 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
         "amount": round(total, 2),
         "payment_date": parsed_date.isoformat(),
         "bank_account": bank_account,
+        "booking": booking,
     }
-    if ledger_path:
-        result["file"] = str(ledger_path)
+    if booking["status"] == "posted":
+        result["file"] = str(posting[0])
     if not should_post:
         result["no_post"] = True
     _output(result)
@@ -1509,7 +1515,7 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
             accounting_path=accounting_path, invoice_output_dir=invoice_output_dir,
             client_key=client_key, lines=lines, entity=entity,
             db_path=ctx.db_path, config_path=ctx.invoicing_config_path,
-            user_root=ctx.user_root,
+            user_root=ctx.user_root, nbp="NBP" in ctx.fx_sources,
         )
     except InvoiceTaxError as e:
         _output({"status": "error", "error": e.message, "code": e.code})
@@ -1720,9 +1726,14 @@ def invoice_unpaid(ctx, invoice_number):
     sync got wrong. ``invoice void`` is not that inverse — it clears the
     invoice number too, un-invoicing the work itself.
 
-    Any ledger posting made when the payment was recorded is left alone;
-    reverse it with ``edit-transaction`` if there was one.
+    The income ``invoice paid`` booked is removed from the ledger. An entry
+    that was edited since, or cannot be told for certain to be that booking,
+    is left there and named in ``booking``. Run on an invoice already open, it
+    tries again to remove a booking an earlier run left.
     """
+    from istota.money.core.edit import LedgerLocked
+    from istota.money.core.invoicing import InvoiceIssueBusy
+    from istota.money.invoice_payment import remembered, reopen_invoice
     from istota.money.work import get_entries_for_invoice
 
     data_dir = _require_data_dir(ctx)
@@ -1730,23 +1741,25 @@ def invoice_unpaid(ctx, invoice_number):
     if not entries:
         _output({"status": "error", "error": f"Invoice {invoice_number} not found"})
         return
-    if all(e.paid_date is None for e in entries):
-        _output({
-            "status": "error",
-            "error": f"Invoice {invoice_number} is not marked paid",
-        })
-        return
-
-    from istota.money.invoice_review import revert_invoice_payment
     conn = _require_db(ctx)
     try:
-        count = revert_invoice_payment(conn, data_dir, invoice_number)
+        if all(e.paid_date is None for e in entries) and remembered(conn, invoice_number) is None:
+            _output({
+                "status": "error",
+                "error": f"Invoice {invoice_number} is not marked paid",
+            })
+            return
+        count, booking = reopen_invoice(conn, data_dir, invoice_number, ctx.ledgers)
+    except (InvoiceIssueBusy, LedgerLocked) as e:
+        _output({"status": "error", "error": str(e)})
+        return
     finally:
         conn.close()
     _output({
         "status": "ok",
         "invoice_number": invoice_number,
         "entries_cleared": count,
+        "booking": booking,
     })
 
 
@@ -1763,7 +1776,8 @@ def invoice_void(ctx, invoice_number, reason, replaced_by, force, delete_pdf):
 
     The invoice keeps its record, with the reason and its replacements, and
     stays in 'invoice list' as voided. Its entries can be invoiced again. The
-    PDF is renamed to ...-VOID.pdf, or deleted with --delete-pdf.
+    PDF is renamed to ...-VOID.pdf, or deleted with --delete-pdf. The income a
+    recorded payment booked is undone as 'invoice unpaid' undoes it.
     """
     from istota.money.core.invoicing import void_invoice_with_cleanup
 
@@ -1778,7 +1792,7 @@ def invoice_void(ctx, invoice_number, reason, replaced_by, force, delete_pdf):
             voided = void_invoice_with_cleanup(
                 data_dir, invoice_number, invoice_output_dir=invoice_output_dir,
                 reason=reason, replaced_by=replaced_by.split(","), force=force,
-                delete_pdf=delete_pdf, output_tree=tree,
+                delete_pdf=delete_pdf, output_tree=tree, ledgers=ctx.ledgers,
             )
     except Exception as e:
         _output({"status": "error", "error": str(e)})
@@ -2016,12 +2030,13 @@ def revenue_register(ctx, entity, year, fmt):
     except ValueError as e:
         _output({"status": "error", "error": str(e)})
         return
+    nbp = "NBP" in ctx.fx_sources
     with db.get_db(ensure_store(data_dir)) as conn:
         if fmt == "csv":
-            click.echo(register.register_csv(register.register_for(conn, config, entity, year)),
-                       nl=False)
+            rows = register.register_for(conn, config, entity, year, nbp=nbp)
+            click.echo(register.register_csv(rows), nl=False)
             return
-        view = register.register_view(conn, config, entity, year)
+        view = register.register_view(conn, config, entity, year, nbp=nbp)
     if fmt == "table":
         click.echo(_register_table(view))
         return
@@ -2219,6 +2234,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, skip_fx, match_invoices, tolerance
                     client_filter=client_key, dry_run=dry_run,
                     invoice_output_dir=invoice_output_dir,
                     db_path=ctx.db_path, record_schedule=True, user_root=ctx.user_root,
+                    nbp="NBP" in ctx.fx_sources,
                 )
             except Exception as exc:
                 logging.getLogger("istota.money.cli").warning(

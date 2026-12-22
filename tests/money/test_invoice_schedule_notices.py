@@ -464,3 +464,115 @@ def test_no_money_write_lock_is_held_while_notices_are_delivered(setup):
         result = _run(ctx, "run-scheduled", "--skip-monarch")
     assert result.exit_code == 0, result.output
     assert locked == [False]
+
+
+class TestAVoidedInvoiceStillCountsItsMonth:
+    """ISSUE-1405: a hand-made invoice counted only through its work entries, so
+    voiding it had the next scheduled run bill the work it released."""
+
+    JAN_20 = date(2026, 1, 20)
+
+    def _issue(self, ctx, *args):
+        with patch("istota.money.core.invoicing.generate_invoice_pdf"):
+            result = _run(ctx, "invoice", *args)
+        assert result.exit_code == 0, result.output
+        from istota.money import work
+
+        return work.list_invoices(ctx.data_dir)[-1].number
+
+    def _void(self, ctx, number, *args):
+        result = _run(ctx, "invoice", "void", number, *args)
+        assert result.exit_code == 0, result.output
+
+    def _scheduled(self, ctx):
+        """The daily run's new invoices."""
+        import json
+
+        with patch("istota.money.core.invoicing.generate_invoice_pdf"), \
+             patch("istota.notifications.delivery.send_notification", return_value=True):
+            result = _run(ctx, "run-scheduled")
+        assert result.exit_code == 0, result.output
+        return [i["invoice_number"] for i in json.loads(result.output).get("invoices", [])]
+
+    def _date(self, ctx, number, day):
+        with db.get_db(ctx.db_path) as conn:
+            conn.execute("UPDATE invoices SET issue_date = ? WHERE number = ?",
+                         (day.isoformat(), number))
+
+    def _due(self, ctx, today):
+        from istota.money.core.invoicing import check_scheduled_invoices
+
+        with db.get_db(ctx.db_path) as conn:
+            return check_scheduled_invoices(
+                config_store.load_invoicing(ctx.db_path), conn, today=today, data_dir=ctx.data_dir)
+
+    def test_the_next_run_leaves_the_released_work_for_a_replacement(self, setup):
+        _config, ctx = setup
+        _set_day(ctx, 1, reminder_days=0)
+        number = self._issue(ctx, "create", "acme", "-s", "dev", "-q", "8")
+        _add_work(ctx, date.today())
+        self._void(ctx, number)
+
+        assert self._scheduled(ctx) == []
+        assert self._issue(ctx, "generate") != number
+
+    def test_the_schedule_goes_on_with_the_next_month(self, setup):
+        _config, ctx = setup
+        _set_day(ctx, 1)
+        _add_work(ctx, self.JAN_20)
+        # Issued while the client had no schedule, so no state is stored.
+        _set_day(ctx, 1, schedule="on-demand")
+        number = self._issue(ctx, "generate")
+        self._date(ctx, number, self.JAN_20)
+        _set_day(ctx, 1, schedule="monthly")
+
+        for void in (False, True):
+            if void:
+                self._void(ctx, number)
+            assert self._due(ctx, date(2026, 1, 21)) == []
+            assert self._due(ctx, date(2026, 2, 1)) == ["acme"]
+            assert self._due(ctx, date(2027, 1, 21)) == ["acme"]
+
+    @pytest.mark.parametrize("voided", [0, 1])
+    def test_one_of_two_invoices_of_the_month_voided(self, setup, voided):
+        _config, ctx = setup
+        _set_day(ctx, 1, reminder_days=0)
+        numbers = [self._issue(ctx, "create", "acme", "-s", "dev", "-q", qty) for qty in "12"]
+        self._void(ctx, numbers[voided])
+
+        assert self._scheduled(ctx) == []
+
+    def test_a_paid_invoice_voided_by_force(self, setup):
+        _config, ctx = setup
+        _set_day(ctx, 1, reminder_days=0)
+        ledger = ctx.data_dir / "main.beancount"
+        ledger.write_text(
+            'option "operating_currency" "USD"\n2020-01-01 open Assets:Bank\n'
+            "2020-01-01 open Income:Dev\n2020-01-01 open Income:Services\n"
+        )
+        ctx.users["alice"].ledgers = [{"name": "main", "path": ledger}]
+        ctx.activate_user("alice")
+        _set_day(ctx, 1, ledger_posting=True)
+        number = self._issue(ctx, "create", "acme", "--item", "Licence 300")
+        paid = _run(ctx, "invoice", "paid", number, "-d", date.today().isoformat(),
+                    "-b", "Assets:Bank")
+        assert paid.exit_code == 0, paid.output
+        assert "Payment for" in ledger.read_text()
+        _add_work(ctx, date.today())
+        self._void(ctx, number, "--force")
+
+        assert "Payment for" not in ledger.read_text()
+        assert self._scheduled(ctx) == []
+
+    def test_another_clients_void_counts_for_that_client_only(self, setup):
+        from dataclasses import replace
+
+        _config, ctx = setup
+        cfg = config_store.load_invoicing(ctx.db_path)
+        cfg.clients["beta"] = replace(cfg.clients["acme"], key="beta", name="Beta")
+        config_store.save_invoicing(ctx.db_path, cfg)
+        _set_day(ctx, 1, reminder_days=0)
+        _add_work(ctx, date.today())
+        self._void(ctx, self._issue(ctx, "create", "beta", "-s", "dev", "-q", "1"))
+
+        assert len(self._scheduled(ctx)) == 1

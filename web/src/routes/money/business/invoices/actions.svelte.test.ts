@@ -6,6 +6,13 @@ import FileViewerHost from '$lib/fileViewer/FileViewerHost.svelte';
 import { viewer } from '$lib/fileViewer/store.svelte';
 import { selectName } from '$lib/test/select';
 
+const notices = vi.hoisted(() => ({
+  notify: vi.fn(),
+  notifyError: vi.fn(),
+  notifySuccess: vi.fn(),
+  notifyWarning: vi.fn(),
+}));
+vi.mock('@minot/ui/stores/notices', () => notices);
 vi.mock('$app/paths', () => ({ base: '/istota', assets: '' }));
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: {},
@@ -386,6 +393,41 @@ describe('PDF preview', () => {
   });
 });
 
+describe('the booking a payment left', () => {
+  const kept = {
+    status: 'kept',
+    message: 'Left in the ledger, because it was changed after it was booked',
+  };
+
+  it('says so when mark pending could not take it back', async () => {
+    handlers['/invoices/INV-000011/mark-pending'] = () =>
+      Response.json({ status: 'ok', invoice_number: 'INV-000011', count: 1, booking: kept });
+    render(Page);
+    await choose('INV-000011', 'Mark pending');
+    await waitFor(() =>
+      expect(notices.notifyWarning).toHaveBeenCalledWith(kept.message, expect.anything()),
+    );
+  });
+
+  it('says so when a void removed it', async () => {
+    handlers['/invoices/INV-000011/void'] = () =>
+      Response.json({
+        status: 'ok',
+        invoice: VOIDED,
+        entries_released: 1,
+        booking: { status: 'removed', message: 'Removed the booking' },
+      });
+    render(Page);
+    await choose('INV-000011', 'Void invoice…');
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByLabelText('This invoice was paid. Void anyway'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Void invoice' }));
+    await waitFor(() =>
+      expect(notices.notifySuccess).toHaveBeenCalledWith('Removed the booking', expect.anything()),
+    );
+  });
+});
+
 describe('the void dialog', () => {
   it('lists the released work and sends the reason and replacements', async () => {
     handlers['/invoices/INV-000010/void'] = () =>
@@ -539,6 +581,33 @@ describe('the generate dialog', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Issue 1 invoice' }));
     await waitFor(() => expect(posts).toHaveLength(2));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('leaves Issue on for an invoice whose rate issuing fetches, and reports a failed fetch', async () => {
+    const refusal = {
+      ...REFUSAL,
+      error: 'fx_rate_unavailable',
+      detail: 'The NBP rate for USD could not be fetched: HTTP 503. Try again in a moment',
+    };
+    handlers['/invoices/generate'] = (body) =>
+      body.dry_run
+        ? generated(true, [preview({ rate_pending: true })], [])
+        : Response.json(
+            { status: 'error', error: refusal.error, refused: [refusal], invoices: [] },
+            { status: 422 },
+          );
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Generate invoices' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }));
+
+    expect(await within(dialog).findByText(/One invoice needs an NBP exchange rate/)).toBeTruthy();
+    const issue = within(dialog).getByRole('button', { name: 'Issue 1 invoice' });
+    expect(issue).toBeEnabled();
+    await fireEvent.click(issue);
+
+    expect(await within(dialog).findByText(/could not be fetched: HTTP 503/)).toBeTruthy();
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('No invoice was issued');
   });
 
   it('offers no issue when every client is refused, and says why', async () => {

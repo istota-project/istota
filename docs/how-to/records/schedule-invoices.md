@@ -25,7 +25,7 @@ If the schedule day of this month has passed and the client got no invoice this 
 1. When the reminder comes, open Business > Work and complete the entries. This is the last chance to correct them.
 2. After the day, the bell lists each invoice that was made. Open it, look at the PDF, and [send it](send-an-invoice.md#send-it).
 
-An invoice that you made by hand for this client in the same month counts as this month's. The schedule then does nothing until the next, as long as that invoice is not voided.
+An invoice that you made by hand for this client in the same month counts as this month's. The schedule then does nothing until the next, also when you void that invoice.
 
 ## If none was made
 
@@ -35,9 +35,7 @@ An invoice that you made by hand for this client in the same month counts as thi
 | No notice at all | There was no unbilled work, and the next work you log is billed the morning after. Or the client had an invoice this month already |
 | The day passed and nothing runs any month | Ask your operator to look at the jobs of the money module |
 
-A wrong one is [voided](send-an-invoice.md#cancel-or-correct-an-invoice). **When you void one that the schedule made, it does not make another in that month.** Make it by hand.
-
-**When you void one that you made by hand, the next morning's run bills all released work, corrected or not.** Correct it and issue the new invoice on the same day, or set Schedule to on demand first.
+A wrong one is [voided](send-an-invoice.md#cancel-or-correct-an-invoice). **The schedule does not make another in the month of the voided one**, whether it made that one or you did. Correct the work and issue the new invoice by hand. If you do not, the next month's invoice bills it.
 
 ## Turn it off
 
