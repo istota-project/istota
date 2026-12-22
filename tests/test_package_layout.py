@@ -12,6 +12,9 @@ are what make adding to it a visible decision (spec: src-package-layout):
   every importer of every module in the package.
 - **`lib/` imports nothing from `istota`**, at any depth, function-scope
   imports included. That is what the package is: dependency-free leaves.
+- **No name is defined twice in one scope.** The second definition replaces the
+  first for every caller, and ruff reports it only when nothing used the first
+  in between.
 - **Every module imports.** One subprocess imports each module of the package
   in turn, dropping the `istota` modules it loaded before the next one, so a
   module that only imports because something else loaded first, or a cycle a
@@ -266,3 +269,29 @@ class TestImportSweep:
         report = json.loads(result.stdout.strip().splitlines()[-1])
         assert report["count"] == len(names)
         assert report["failures"] == [], report["failures"]
+
+
+def _defined_twice(body: list[ast.stmt], scope: str = "") -> list[str]:
+    """Functions and classes a later one of the same name replaces. A decorated
+    one is left out: property setters and overloads repeat a name on purpose."""
+    seen: set[str] = set()
+    twice = []
+    for node in body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if node.name in seen and not node.decorator_list:
+            twice.append(f"{scope}{node.name}, line {node.lineno}")
+        seen.add(node.name)
+        if isinstance(node, ast.ClassDef):
+            twice += _defined_twice(node.body, f"{scope}{node.name}.")
+    return twice
+
+
+def test_no_name_is_defined_twice_in_one_scope():
+    assert _defined_twice(ast.parse("def a(): ...\nx = a\ndef a(b): ...").body) == ["a, line 3"]
+    found = {
+        str(path.relative_to(SRC)): twice
+        for path in sorted(PACKAGE.rglob("*.py"))
+        if (twice := _defined_twice(ast.parse(path.read_text(encoding="utf-8")).body))
+    }
+    assert found == {}

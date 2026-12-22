@@ -12828,12 +12828,17 @@ def _log_bg_task_failure(task) -> None:
         )
 
 
-def _room_talk_ref(room_token: str) -> str | None:
+def _room_talk_ref(conn, token: str) -> str | None:
     """The Talk surface_ref bound to a room, or None (web-only room)."""
     from istota import db
-    with db.get_db(_config.db_path) as conn:
-        bindings = db.list_room_bindings(conn, room_token)
+    bindings = db.list_room_bindings(conn, token)
     return next((b.surface_ref for b in bindings if b.surface == "talk"), None)
+
+
+def _read_room_talk_ref(token: str) -> str | None:
+    from istota import db
+    with db.get_db(_config.db_path) as conn:
+        return _room_talk_ref(conn, token)
 
 
 async def _push_read_to_talk(username: str, room_token: str) -> bool:
@@ -12856,7 +12861,7 @@ async def _push_read_to_talk(username: str, room_token: str) -> bool:
 
         if not _config or not web_tokens.feature_enabled(_config):
             return False
-        talk_ref = await asyncio.to_thread(_room_talk_ref, room_token)
+        talk_ref = await asyncio.to_thread(_read_room_talk_ref, room_token)
         if not talk_ref:
             return False
         access = await asyncio.to_thread(
@@ -14355,15 +14360,6 @@ def _undeletable_message_ids(conn, username: str, rows) -> set[int]:
             if owner != username:
                 out.add(msg_id)
     return out
-
-
-def _room_talk_ref(conn, token: str) -> str | None:
-    from istota import db
-    return next(
-        (b.surface_ref for b in db.list_room_bindings(conn, token)
-         if b.surface == "talk"),
-        None,
-    )
 
 
 def _forget_deleted_half(

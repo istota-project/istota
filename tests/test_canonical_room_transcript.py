@@ -340,6 +340,7 @@ class TestLLMContextIsolation:
             id=999, conversation_token="R", reply_to_talk_id=None,
             reply_to_message_id=None,
             user_id="u", source_type="email", prompt="new email", brain=None,
+            guest_participant_id=None, is_group_chat=False, audience=None,
         )
         with db.get_db(db_path) as conn:
             ctx, ids = executor._build_db_context(task, cfg, conn)

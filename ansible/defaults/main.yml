@@ -74,6 +74,12 @@ istota_claude_code_version: ""
 # A Debian mirror (http(s)://host/.../debian) for the host's apt and the
 # image builds, in place of deb.debian.org. Empty keeps deb.debian.org.
 istota_apt_mirror: ""
+# Certificates for a server under a private certificate authority, such as your
+# mail server: a file, or a directory, by its path in the container
+# (/srv/app/istota/config is /data/config there). They replace the system's
+# certificates, so they have to hold those too. Empty keeps the system's.
+istota_ssl_cert_file: ""
+istota_ssl_cert_dir: ""
 # direct with acme only. An empty ACME server is Let's Encrypt.
 istota_acme_email: ""
 istota_acme_server: ""
@@ -108,6 +114,8 @@ istota_host_env:
   CLAUDE_CODE_VERSION: "{{ istota_claude_code_version }}"
   APT_MIRROR: "{{ istota_apt_mirror }}"
   APT_SNAPSHOT: ""
+  SSL_CERT_FILE: "{{ istota_ssl_cert_file }}"
+  SSL_CERT_DIR: "{{ istota_ssl_cert_dir }}"
   ACME_EMAIL: "{{ istota_acme_email }}"
   ACME_SERVER: "{{ istota_acme_server }}"
   RCLONE_REMOTE: "{{ istota_rclone_remote }}"
