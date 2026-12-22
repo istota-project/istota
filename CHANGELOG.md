@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Importing a changed KeePass entry no longer gives access you did not give.** A credential you had added in Settings without access became usable in every room and in scheduled tasks once a newer version of it was imported, and nothing said so. It now keeps its access as it was. The preview marks every entry that will get access, and the result names them.
 - **An empty field in a KeePass file no longer deletes the stored one.** Importing a changed entry whose password was empty, whose username was too large or whose two-factor secret could not be read deleted the stored value. Such a field now stays as it was, and so does the site when the address is empty. The preview lists the stored fields an import keeps and the ones it removes.
+- **`istota secret export` says why it failed.** It printed the same error for a user with nothing to export and for a master key that does not match the database. Each now has its own sentence, which is what the check after a recovery needs.
 
 ## [0.58.0] - 2026-12-22
 

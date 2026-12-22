@@ -300,3 +300,40 @@ def test_import_names_the_fields_it_keeps_and_removes(tmp_path, monkeypatch, cap
         action="import", user="alice", path=str(source), keyfile=None, include_changed=True))
     assert "changed: shop\n  keeps the stored value\n  removes the stored pin\n" in capsys.readouterr().out
     assert secrets_store.get_secret(path, "alice", "vault_entries", "shop") == "live-password"
+
+
+@pytest.mark.parametrize("case, sentence", [
+    ("empty", "this user has no credentials to export"),
+    ("wrong_key", "a stored credential cannot be decrypted"),
+    ("no_key", "the credential store has no master key"),
+    ("no_out", "--out is required"),
+    ("file_exists", "FileExistsError"),
+])
+def test_export_says_why_it_failed(tmp_path, monkeypatch, capsys, case, sentence):
+    import sys
+    from types import SimpleNamespace
+    from istota.cli import _cmd_secret_file
+    from istota.config import Config, UserConfig
+    from istota.credentials import kdbx_export
+    from tests.test_kdbx_import import seed
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    path = tmp_path / "test.db"
+    db.init_db(path)
+    if case != "empty":
+        seed(path, "example", "first-value")
+    if case == "wrong_key":
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "b" * 64)
+    if case == "no_key":
+        monkeypatch.delenv("ISTOTA_SECRET_KEY")
+    out = tmp_path / "export.kdbx"
+    if case == "file_exists":
+        out.write_bytes(b"")
+    monkeypatch.setattr(kdbx_export, "INTERACTIVE", kdbx_export.ExportOptions(1024, 1, 1))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    with pytest.raises(SystemExit) as exc:
+        _cmd_secret_file(Config(db_path=path, users={"alice": UserConfig()}), SimpleNamespace(
+            action="export", user="alice", out=None if case == "no_out" else str(out)))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: credential export failed") and sentence in err
+    assert str(tmp_path) not in err
