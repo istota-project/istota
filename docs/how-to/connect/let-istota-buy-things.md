@@ -26,9 +26,11 @@ The number and the security code are stored encrypted, and the page never shows 
 
 ## Leave every purchase to your approval
 
-You are done here if you want to approve each purchase. Nothing is bought without your yes until you change the spending policy.
+You are done here if you want to approve each purchase. The bot fills in none of these cards without your yes until you change the spending policy.
 
-You may still want a ceiling. Under Spending policy, enter a "Ceiling per purchase" and choose Save at the top of the page. The bot is then refused a purchase above it **in the policy's currency**. A purchase in another currency is not measured against the ceiling, and always waits for you.
+**This holds for the cards you add here, and not for a shop where the bot is signed in and that has a card, credit or an invoice address of yours.** There it can order without filling in a card, and then no approval, limit or budget applies. Before you let it sign in at a shop, remove saved cards there.
+
+You may still want a ceiling. Under Spending policy, choose the currency you pay in, since it is USD to begin with. Then enter a "Ceiling per purchase" and choose Save at the top of the page. The bot is then refused a purchase above it **in the policy's currency**. A purchase in another currency is not measured against the ceiling, and always waits for you.
 
 ## Let small purchases through
 
@@ -40,7 +42,7 @@ You may still want a ceiling. Under Spending policy, enter a "Ceiling per purcha
 
 The bell tells you about each purchase that went through this way. Some purchases wait for you even below the limit, [among them](../../reference/wallet.md#what-needs-your-approval) every one from a room with other people.
 
-The budget counts the amounts that the bot declared. A purchase that ends as failed or cancelled no longer counts, even if the shop did charge you.
+The budget counts each purchase once, at the amount that the bot declared. The bot may fill in the card up to 3 times for one purchase, and **each time can lead to a charge**. A purchase that ends as failed or cancelled no longer counts, even if the shop did charge you.
 
 ## Buy something
 
@@ -59,7 +61,7 @@ A purchase that waits shows the shop's address, the amount with its currency, th
 1. **Compare the shop's address and the amount.** The description is the bot's own words. The address and the amount are what you approve.
 2. Press Confirm to approve, or Cancel to decline. In a chat without buttons, answer `!confirm` or `!confirm no`. In the bell, Open takes you to the question, and Discard declines it. If you have no private chat with the bot, the bell shows the whole question with Confirm.
 
-Your yes counts for this purchase only: this shop, this amount and this card, for the task that asked. It is good for 30 minutes and 3 attempts to fill in the card, unless your operator set other numbers, and the question names both. If you do not answer, it lapses.
+Your yes counts for this purchase only: this shop, this amount and this card, for the task that asked. It is good for 30 minutes and 3 attempts to fill in the card, unless your operator set other numbers, and the question names both. Each attempt can lead to a charge. If you do not answer, it lapses.
 
 **The bot is told to compare the total at the checkout with the amount you approved, and to stop if they differ. That is an instruction to the bot, not a lock.** Check what you were charged.
 

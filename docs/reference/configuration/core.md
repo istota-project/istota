@@ -178,6 +178,7 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 | `egress` | A job's owner, on the job's page | The owner may grant that job `<host>:<port>`, at any port, and a [limited job](../sandbox.md#what-each-task-may-reach) may then reach it from its shell. Nothing opens until a job is granted it, and only for that job |
 
 - A key is an exact host name or IP address. Case and a trailing dot are ignored. A key with a scheme, port, path or wildcard matches nothing, and the load warns about it.
+- A name with letters outside ASCII is written in its punycode form (`xn--…`), here and in the address of the site.
 - A host name with a dot must be quoted. TOML reads `wiki.internal = ["browser"]` as a nested table, which is discarded and grants nothing.
 - Each host has one line. A second line for the same host is a TOML error.
 - A host with `[]` grants nothing. An unknown consumer is discarded and the others on the line still apply. `istota apply` and Admin > Configuration refuse the change.

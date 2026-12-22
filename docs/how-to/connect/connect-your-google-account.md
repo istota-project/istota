@@ -19,7 +19,7 @@ This guide shows you how to let the bot use your Google Drive, Gmail, Calendar, 
 
 **With read and write, Istota does not hold a change back until you confirm it.** The bot is told to ask before it deletes or shares something, but it can make mistakes, and it reads text from other people. Start with read-only, and give more only where you need it.
 
-Gmail is different in one way: mail to people you have not trusted [waits for your approval](../chat/approve-or-discard-held-mail.md). With Gmail at read and write, the bot can also label mail and move it to the trash. It cannot delete mail for good.
+Gmail is different in one way: mail to people you have not trusted [waits for your approval](../chat/approve-or-discard-held-mail.md), unless your rule for sending mail says otherwise. With Gmail at read and write, the bot can also label mail and move it to the trash. It cannot delete mail for good.
 
 ## Connect
 
@@ -42,7 +42,7 @@ Ask in a private chat: "What is in my Google calendar this week?"
 
 | What you see | What to do |
 |---|---|
-| "Reconnect needed" | Google has ended the connection, or you chose other levels since. Choose Reconnect |
+| "Reconnect needed" | Google has ended the connection, or you chose more since. Choose Reconnect |
 | "partial" at a service | You left a box empty at Google. Choose Reconnect and tick it |
 | The bot says it may not write | The service is at Read-only. Change it, save, and choose Reconnect |
 | It asks you to reconnect every week | Your operator [has to publish the app](connect-google-workspace.md#make-the-oauth-client-at-google) at Google |
@@ -52,7 +52,7 @@ In a room with other people, the bot can use your Google account when you ask it
 ## Give it less
 
 1. Choose a lower level for the service, and Save.
-2. **Choose Reconnect**, and allow it at Google. Until then the bot has the old access.
+2. **Choose Reconnect**, and allow it at Google. Until then the bot has the old access, and the card still says Connected, with a note that your grant is wider than your choice.
 
 ## Take it all back
 

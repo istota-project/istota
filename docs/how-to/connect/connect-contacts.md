@@ -40,7 +40,7 @@ Ask: "What is Alice's phone number?"
 
 The bot is told to ask before it deletes a contact or changes one that you made. Istota does not enforce that. Adding a contact needs no question. A change is made in the address book itself, so it reaches your phone too. Nextcloud and Google each have a way of their own to bring back a deleted contact for some time.
 
-What stands in your contacts does not make anybody trusted. Mail to a person in them [waits for approval](../chat/approve-or-discard-held-mail.md) like mail to anybody else.
+What stands in your contacts does not make anybody trusted. Mail to a person in them goes by [your rule for sending mail](../chat/approve-or-discard-held-mail.md), and waits for approval unless you trust that person or changed the rule.
 
 ## Take it back
 

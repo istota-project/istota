@@ -50,7 +50,6 @@ from istota.config import (
     UserConfig,
 )
 from istota.credentials import google_scopes
-from istota.credentials import names as credential_names
 from istota.credentials import schema as secret_schema
 from istota.llm.catalog import _OVERRIDABLE_FIELDS, LEGACY_FIELD_NAMES
 from istota.llm.providers import COMPAT_TABLE_KEYS
@@ -61,7 +60,6 @@ from istota.skills import servarr as servarr_skill
 from istota.skills.servarr import access as servarr_access
 from istota.skills import wordpress as wordpress_skill
 from istota.transport import registry as registry_module
-from istota.wallet import policy as wallet_policy
 from istota.wallet import purchases as wallet_purchases
 from istota.wallet.hosts import PAYMENT_FRAME_HOSTS
 from tests.support.drift import source_of
@@ -1370,7 +1368,7 @@ class TestTheServarrPage:
         read = {path[1] for path, _ in argparse_commands(servarr_skill.build_parser(), ("servarr",))}
         return name_problems([name for name, _ in rows], read) + sorted(
             f"{name}: for {tier}" for name, tier in documented.items()
-            if servarr_access.VERB_TIERS.get(name, tier) != tier
+            if name in read and servarr_access.VERB_TIERS.get(name) != tier
         )
 
     def test_the_commands_and_who_may_use_them_are_the_codes(self):
@@ -1439,18 +1437,16 @@ class TestTheWalletPage:
 
     @staticmethod
     def tables() -> dict[tuple[str, str], set[str]]:
-        policy, purchases = source_of(wallet_policy), source_of(wallet_purchases)
+        purchases = source_of(wallet_purchases)
+        # `_result` answers `wallet_unavailable` for every other refusal of a request.
         reasons = {
-            *re.findall(r'Decision\("refused", reason="(\w+)"\)', policy),
+            *wallet_purchases._PUBLIC_REASONS,
             *re.findall(r'WalletRefusal\("(\w+)"\)', purchases),
             *re.findall(r'PurchaseResult\("refused", old\["id"\], reason="(\w+)"\)', purchases),
-            *re.findall(r'return "(\w+)"', source_of(wallet_policy.unavailable_reason)),
         }
         return {
             ("States of a purchase", "| State |"): column_values("wallet_purchases", "state"),
-            # `task_not_found` is a task that is not the caller's, which the CLI cannot send.
-            ("What is refused", "| Reason |"): reasons - {"task_not_found"}
-            | {"vaults are disabled on a multi-user deployment"},
+            ("What is refused", "| Reason |"): reasons,
         }
 
     @classmethod
@@ -1459,7 +1455,6 @@ class TestTheWalletPage:
 
     def test_the_tables_are_what_the_code_has(self):
         assert all(len(names) > 5 for names in self.tables().values())
-        assert credential_names.VAULT_ISOLATION_REASON.startswith("vaults are disabled on a multi-user deployment")
         assert self.problems(self.PAGE.read_text()) == []
 
     def test_the_payment_frames_and_limits_are_the_codes(self):

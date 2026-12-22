@@ -20,13 +20,12 @@ The bot signs in to Nextcloud as a user of its own in both cases, and Talk and c
 
 ## Make an account for the bot
 
-1. In Nextcloud, add an ordinary user for the bot, such as `istota`. It needs no admin rights. **Do not use a person's account**, because of what the next section says.
-2. Sign in as that user, open Settings > Security, and create an app password under Devices & sessions.
+Follow [the steps in the Talk guide](connect-nextcloud-talk.md#make-an-account-for-the-bot), also if you do not want Talk. **Do not use a person's account**, because of what the next section says.
 
 ## Know what the bot can reach
 
 - **Everything that is shared with the bot's account**, by anyone on that Nextcloud, and every Talk conversation it is in. Share with it only what the bot may use.
-- For each user, Istota filters: a task gets the address books of its own user, and reads only Talk conversations that its user is in. The account itself has no such limit, and neither has anybody who holds its app password.
+- For each user, Istota filters: a task gets the address books of its own user, and reads only Talk conversations that its user is in. An admin's task is not held to its own user's files: it can reach the files of all users and everything shared with the account. The account itself has no such limit, and neither has anybody who holds its app password.
 - With files in Nextcloud, **the files of all users belong to the bot's account**. Its password opens all of them.
 
 ## Connect it
@@ -43,11 +42,16 @@ The bot signs in to Nextcloud as a user of its own in both cases, and Talk and c
 sudo istota doctor --only nextcloud
 ```
 
+Each line names its cause.
+
 | It says | What to do |
 |---|---|
 | OK for `nextcloud.connection` | The bot can sign in, and Talk is there if it is used |
-| A warning for `nextcloud.connection` | The Nextcloud could not be reached. Check the address, and that the machine can open it |
-| A failure for `nextcloud.connection` | The user name or the app password is wrong, or the account is disabled |
+| A warning that the Nextcloud could not be reached or did not answer properly | Check the address, and that the machine can open it. If it was busy, try again later |
+| A warning that Talk is not there | Install Talk in Nextcloud, or turn `[talk]` off |
+| A failure to sign in | Correct the user name or the app password, or enable the account |
+| A failure with "signed in as" and another `bot_username` | Set `bot_username` under `[talk]` to the account that it names |
+| A failure that names the address or an empty user name | Correct it under `[nextcloud]` |
 | `nextcloud.rclone_rc` | Only for files in Nextcloud: the control of the mount. It is skipped otherwise |
 
 Admin > Connections has the same result on the Nextcloud card.

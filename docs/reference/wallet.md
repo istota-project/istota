@@ -75,7 +75,7 @@ A purchase goes through without approval only when all of this holds:
 - the room has never been shared with others
 - the card's fields are on the shop's own address, or in a payment frame of Stripe, Braintree or Adyen
 
-The budget counts a purchase from the day it was asked for, while it is `authorized`, `filled`, `completed` or `unreported`. There is no conversion between currencies, and changing the policy's currency does not start the budget again.
+The budget counts a purchase once, at the declared amount and however often the card was filled in, from the day it was asked for, while it is `authorized`, `filled`, `completed` or `unreported`. There is no conversion between currencies, and changing the policy's currency does not start the budget again.
 
 The owner of the task approves. A member's request in a [shared room](shared-rooms.md) is put to that member in a private room of their own. If there is none, it is in the bell.
 
@@ -88,7 +88,7 @@ The owner of the task approves. A member's request in a [shared room](shared-roo
 | Card | One |
 | Task and user | The task that asked. No other task can use it |
 | Time | From the approval, `wallet_authorization_minutes` (30) |
-| Fills | `wallet_fills_per_purchase` (3). An attempt counts even when the browser then refuses it |
+| Fills | `wallet_fills_per_purchase` (3). An attempt counts even when the browser then refuses it. **Each one can lead to a charge** |
 
 The question shows the time and the number. A later change of the settings can shorten them for a question that is out, never extend them. A question nobody answers lapses after [`confirmation_timeout_minutes`](configuration/scheduler.md) (120).
 
@@ -99,15 +99,14 @@ A card is filled only into a field whose page or frame is on one of the approved
 | Reason | Meaning |
 |---|---|
 | `weak_surface` | Asked by SMS |
-| `scopes_withheld` | Asked by a guest, by mail from somebody else, or by a task nobody asked for in a shared room |
-| `vaults are disabled on a multi-user deployment` and more text | An install with several users and no working sandbox |
 | `card_not_found`, `card_paused`, `card_expired` | The card |
 | `wallet_request_limit` | The task has asked `wallet_requests_per_task` times (3), refused requests included |
 | `over_ceiling` | More than the ceiling, in the policy's currency |
 | `request_key_conflict` | The same request again with other details |
-| `purchase_not_authorized`, `purchase_expired`, `purchase_fill_limit` | A fill without an open approval, too late, or once too often |
+| `purchase_not_authorized` | A fill without an open approval, or with a card that was paused, removed or has expired since |
+| `purchase_expired`, `purchase_fill_limit` | A fill too late, or once too often |
 | `purchase_not_found` | A purchase of another task or user |
-| `wallet_unavailable` | The wallet became unavailable after the approval, or the card's secrets cannot be read |
+| `wallet_unavailable` | Asked by a guest, by mail from somebody else, or by a task nobody asked for in a shared room. Or the install has several users and no working sandbox. Or the card's secrets cannot be read |
 
 ## States of a purchase
 

@@ -46,7 +46,7 @@ The user's answer to an invitation is recorded when it comes from that address, 
 
 ### The feed
 
-`https://<hostname>/istota/calendar/<token>.ics`. **There is no sign-in. The address is the key**, and whoever has it reads all current events, also those sent as invitations. It is shown once. nginx keeps it out of its log. Reset address and Remove address end the old one at once. One address answers 120 requests an hour.
+`https://<hostname>/istota/calendar/<token>.ics`. **There is no sign-in. The address is the key**, and whoever has it reads all events that were not cancelled, past ones too, also those sent as invitations. It is shown once. nginx keeps it out of its log. Reset address and Remove address end the old one at once. One address answers 120 requests an hour.
 
 ## Invitations to the bot
 

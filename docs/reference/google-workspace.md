@@ -47,6 +47,7 @@ Settings > Connections > Google Workspace:
 | Connected, Not connected | Whether Istota has a connection |
 | Reconnect needed, "Google refused the stored connection" | The access was removed at Google, or its seven days in Testing ran out. The bell says it once. Network faults do not cause this |
 | Reconnect needed, with the services | Your choice or the operator's limit has grown past what was given. Some requests fail until you reconnect |
+| Connected, and "Your grant is wider than the current selection" | You chose less, and have not reconnected. **The bot still has the old access** |
 | partial | Some boxes were cleared at Google |
 | This instance no longer allows some of the access you granted | The operator lowered the limit. Tasks work with the rest |
 | Also granted, not recognised as a service | A scope outside the table |

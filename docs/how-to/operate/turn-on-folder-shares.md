@@ -80,5 +80,5 @@ Set `enabled = false` and restart. New offers are refused. **Folders that were a
 
 ## Related
 
+- [Shared with Istota](../../reference/sharing.md), with calendars, the feed and the settings
 - [How to share a folder from your own cloud](../connect/share-a-folder-with-istota.md)
-- [Sharing over open protocols](../../reference/sharing.md)
