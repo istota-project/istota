@@ -66,6 +66,10 @@ class WhatsAppUserIdentity:
     subscriber number is inside the JID, and `identity.jid_number` is what
     takes it out.
 
+    `lid` is WhatsApp's id for the account behind that number, `""` when the
+    message carried none. It resolves nobody: `identity.note_account` compares
+    it with the one the binding knows (#1384).
+
     `jid` defaults to `None` so every Cloud construction — the webhook
     normalizer's, and a dozen in the suite — is unchanged by the field's
     arrival.
@@ -74,6 +78,7 @@ class WhatsAppUserIdentity:
     wa_id: str | None
     username: str | None
     jid: str | None = None
+    lid: str = ""
 
 
 @dataclass(frozen=True)

@@ -431,11 +431,14 @@ class TestTheSidecarsPayloadsAreReadable:
 
     def test_an_inbound_payload_normalizes(self):
         keys = _js_send_keys("MSG_INBOUND")
-        payload = self._filled(keys, dict(self._INBOUND_TEXT))
+        payload = self._filled(keys, dict(
+            self._INBOUND_TEXT, sender_lid="100000000000042@lid",
+        ))
 
         event = proto.inbound_event(payload)
 
         assert event.from_user.jid == "15551234567@s.whatsapp.net"
+        assert event.from_user.lid == "100000000000042@lid"
         assert event.text == "check the backup"
         assert event.media is None
 
@@ -3591,6 +3594,31 @@ class TestTheChatAddressUnderLid:
                 remoteJid="100000000000042@lid", remoteJidAlt=pn, senderPn=pn,
             )
             assert self._call(f"m.chatAddress({key})") == "", pn
+
+    def test_the_accounts_lid_is_read_from_either_side_of_the_key(self):
+        """#1384: a LID-addressed chat carries it as the chat's own address, a
+        phone-addressed one as the alternate."""
+        for fields in (
+            {"remoteJid": "100000000000042@lid",
+             "remoteJidAlt": "13105551234@s.whatsapp.net"},
+            {"remoteJid": "13105551234@s.whatsapp.net",
+             "remoteJidAlt": "100000000000042@lid"},
+        ):
+            key = self._key(**fields)
+            assert self._call(f"m.chatLid({key})") == "100000000000042@lid"
+        for expression in (
+            'm.chatLid({remoteJid: "13105551234@s.whatsapp.net"})',
+            "m.chatLid(null)", "m.chatLid({remoteJid: 42, remoteJidAlt: 7})",
+        ):
+            assert self._call(expression) == "", expression
+        phone_group = self._key(
+            participant="13105551234@s.whatsapp.net",
+            participantAlt="100000000000042@lid",
+        )
+        assert self._call(f"m.groupSender({phone_group}, new Map())") == {
+            "jid": "13105551234@s.whatsapp.net", "lid": "100000000000042@lid",
+        }
+        assert "chatLid(message.key)" in _js_body("async handleMessages(event)")
 
     def test_a_missing_or_malformed_key_yields_nothing(self):
         for expression in ("m.chatAddress(null)", "m.chatAddress({})",

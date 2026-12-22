@@ -757,6 +757,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "whatsapp_user_bindings", {
         "jid": "TEXT",
         "provider": "TEXT",
+        # #1384. Not backfilled: only a message says which account holds a
+        # number, so a NULL waits for the next one that carries a LID.
+        "lid": "TEXT",
     })
 
     # WhatsApp pairing: the durable request channel behind the re-pair flow.
@@ -16108,6 +16111,9 @@ class WhatsAppBinding:
     # compare unequal to both and read as some third adapter's row.
     jid: str = ""
     provider: str = WHATSAPP_LEGACY_PROVIDER
+    # The first account seen behind `jid` (#1384), which is only a number. A
+    # later one is alerted, never stored; nothing is looked up by it.
+    lid: str = ""
 
 
 @dataclass(frozen=True)
@@ -16152,6 +16158,7 @@ def _whatsapp_binding_from_row(row: Any) -> WhatsAppBinding:
         bootstrap_phone_number=row["bootstrap_phone_number"] or "",
         bsuid=row["bsuid"] or "",
         jid=row["jid"] or "",
+        lid=row["lid"] or "",
         provider=row["provider"] or WHATSAPP_LEGACY_PROVIDER,
         send_id=row["send_id"] or "",
         username=row["username"] or "",
@@ -16347,6 +16354,7 @@ def set_whatsapp_binding(
                 -- every operator-made row on a Baileys deployment. And it
                 -- keeps a re-assert from churning NULL to '' on `jid`.
                 jid = CASE WHEN ?11 THEN '' ELSE whatsapp_user_bindings.jid END,
+                lid = CASE WHEN ?11 THEN NULL ELSE whatsapp_user_bindings.lid END,
                 provider = CASE
                     WHEN ?11 THEN NULL ELSE whatsapp_user_bindings.provider
                 END,
@@ -16413,7 +16421,7 @@ def reset_whatsapp_identity(
     conn.execute(
         """
         UPDATE whatsapp_user_bindings
-           SET bsuid = '', jid = '', provider = NULL,
+           SET bsuid = '', jid = '', lid = NULL, provider = NULL,
                send_id = '', username = '',
                enrolled_at = NULL, last_user_message_at = NULL,
                last_seen_at = NULL, opted_out_at = NULL,
@@ -16466,8 +16474,9 @@ def get_whatsapp_binding_by_jid(
     truthiness slip here would resolve an unknown sender to whichever of them
     sorted first. The caller is expected to have normalized the JID through
     `identity.normalize_jid` first — comparing a device-suffixed form against
-    the bare stored one is how a legitimate user trips the recycled-number
-    refusal.
+    the bare stored one is how a legitimate user trips the mismatch
+    refusal. The JID is the number, so a match says who holds the number and
+    not that it is still the same person (`identity.note_account`).
     """
     if not jid:
         return None
@@ -16578,6 +16587,7 @@ def latch_whatsapp_jid(
     *,
     jid: str,
     username: str = "",
+    lid: str = "",
 ) -> bool:
     """`latch_whatsapp_bsuid` one adapter over. True when this call latched.
 
@@ -16586,7 +16596,7 @@ def latch_whatsapp_jid(
     rather than on a value read a moment earlier, so two workers latching one
     row produce a winner and a `False`; a `False` for a row that already
     carries a JID is the *only* safe answer, because reaching that state means
-    the number was recycled or the identity changed under us — a decision for
+    another number was latched here first — a decision for
     the caller and an operator, never a rebind; and an `IntegrityError` still
     escapes, because it means another user already holds this JID and the
     partial unique index is what the enrollment rests on.
@@ -16614,7 +16624,7 @@ def latch_whatsapp_jid(
     cur = conn.execute(
         """
         UPDATE whatsapp_user_bindings
-           SET jid = ?1, username = ?2,
+           SET jid = ?1, lid = NULLIF(?9, ''), username = ?2,
                provider = ?6,
                last_user_message_at = CASE
                    WHEN COALESCE(NULLIF(provider, ''), ?7) = ?6
@@ -16630,8 +16640,26 @@ def latch_whatsapp_jid(
         (
             jid, username,
             sql_datetime_now(), sql_datetime_now(), sql_datetime_now(),
-            WHATSAPP_BAILEYS_PROVIDER, WHATSAPP_LEGACY_PROVIDER, user_id,
+            WHATSAPP_BAILEYS_PROVIDER, WHATSAPP_LEGACY_PROVIDER, user_id, lid,
         ),
+    )
+    return cur.rowcount > 0
+
+
+def learn_whatsapp_lid(
+    conn: sqlite3.Connection, user_id: str, *, jid: str, lid: str,
+) -> bool:
+    """Record the account behind a latched JID, once. True when this did.
+
+    Conditional in the SQL like the latches: a row that already names an
+    account is never moved to another one here (#1384).
+    """
+    if not jid or not lid:
+        return False
+    cur = conn.execute(
+        "UPDATE whatsapp_user_bindings SET lid = ?, updated_at = ? "
+        "WHERE user_id = ? AND jid = ? AND (lid IS NULL OR lid = '')",
+        (lid, sql_datetime_now(), user_id, jid),
     )
     return cur.rowcount > 0
 

@@ -386,6 +386,22 @@ def admin_readers(config: "Config") -> list[str]:
     return sorted(config.users)
 
 
+def user_and_admins(user_id: str) -> list[str]:
+    """Who an alert about one user goes to when only an admin can act on it.
+
+    The user first, then each admin by name. An empty admins file adds nobody:
+    it means a single-user config, where the user's own row is the operator's.
+    """
+    from istota.config import load_admin_users  # noqa: PLC0415
+
+    try:
+        return [user_id, *sorted(load_admin_users() - {user_id})]
+    except Exception:
+        # An unreadable admins file must not cost the user their own alert.
+        logger.warning("task_alert.admins_unreadable", exc_info=True)
+        return [user_id]
+
+
 def group_needs_owner_key(group_id: str) -> str:
     """One per group: it was left with no enabled owner (`groups.service`)."""
     return f"group-needs-owner:{_slug(group_id, limit=64, fallback='0')}"
