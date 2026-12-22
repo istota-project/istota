@@ -2,7 +2,7 @@
  * The places sidebar: the Nearby and Not visited chips, the counts they
  * change, the empty states they can leave, and the search that suspends them.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet } from 'svelte';
 import { get } from 'svelte/store';
@@ -13,13 +13,15 @@ const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 
-import { getLocationPlaces, getPlaceStats } from '$lib/api';
+import { deletePlace, getLocationPlaces, getPlaceStats, updatePlace } from '$lib/api';
+import { clearNotices, currentNotice } from '@minot/ui/stores/notices';
 import {
   locationPlaces,
   locationPlacesNearby,
   mapFlyTo,
   locationPlacesUnvisited,
   onPlaceDeselect,
+  onPlaceMove,
   onPlaceSelect,
   placesAnchor,
   placesQuery,
@@ -102,6 +104,47 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+// ISSUE-1402: both failures were swallowed, so the place stayed or the pin went
+// back with nothing said.
+describe('a place that cannot be changed', () => {
+  beforeEach(() => clearNotices());
+  afterEach(() => clearNotices());
+
+  async function deleteCafe() {
+    await open();
+    get(onPlaceSelect)?.(PLACES[0]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit place' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete place' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  }
+
+  it('says that a delete failed and keeps the place', async () => {
+    vi.mocked(deletePlace).mockRejectedValue(new Error('offline'));
+    await deleteCafe();
+    await waitFor(() => expect(get(currentNotice)?.message).toBe("Couldn't delete Corner Cafe."));
+    expect(get(locationPlaces)).toHaveLength(PLACES.length);
+  });
+
+  it('drops a deleted place even when the list cannot be read again', async () => {
+    vi.mocked(deletePlace).mockImplementation(async () => {
+      vi.mocked(getLocationPlaces).mockRejectedValue(new Error('offline'));
+      return { status: 'ok' } as never;
+    });
+    await deleteCafe();
+    await waitFor(() => expect(get(locationPlaces).map((p) => p.id)).toEqual([2, 3, 4]));
+    expect(get(currentNotice)).toBeNull();
+  });
+
+  it('says that a move failed', async () => {
+    vi.mocked(updatePlace).mockRejectedValue(new Error('offline'));
+    await open();
+    await get(onPlaceMove)?.(1, 5, 5);
+    await waitFor(() => expect(get(currentNotice)?.message).toBe("Couldn't move the place."));
+  });
 });
 
 describe('places filters', () => {

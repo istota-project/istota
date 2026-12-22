@@ -33,7 +33,7 @@ When Garmin no longer accepts the sign-in, you get a notification. The stored ac
 
 ## Disconnect
 
-Choose Disconnect on the card. **It does not ask again.** The bot can do it too when you ask it.
+Choose Disconnect on the card. It asks first, since connecting again needs your password, and the second factor if your account uses one. The bot can do it too when you ask it.
 
 - The stored access is deleted, and fetching ends within ten minutes.
 - Your Garmin email address stays stored.
