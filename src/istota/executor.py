@@ -13,7 +13,7 @@ import tempfile
 import threading  # noqa: F401  — kept for `mock.patch("istota.executor.threading.Timer")` compat
 import time  # noqa: F401  — kept for `mock.patch("istota.executor.time.sleep")` compat
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -9472,7 +9472,11 @@ def execute_task(
     # and anonymously is not. Returning the failure keeps the normal
     # accounting and puts the path and the reason in front of whoever asked.
     try:
-        control_dir = ensure_task_control_dir(config, task.user_id, task.id)
+        # A dry run holds no claim, so the daemon may be running this very task:
+        # it takes the directory of a task with no row.
+        control_dir = ensure_task_control_dir(
+            config, task.user_id, 0 if dry_run else task.id,
+        )
     except RuntimeError as exc:
         logger.error("Task %s: %s", task.id, exc)
         return False, str(exc), None, None
@@ -9909,12 +9913,20 @@ def execute_task(
         # Resolve user TZ once for context formatting (mirrors prompt header).
         _ctx_user_tz, _ = _resolve_user_tz(config, task.user_id, conn=conn, task=task)
 
+        # Picking the older turns that matter is a model call, booked as usage.
+        # A dry run shows them all, as a run whose pick failed does.
+        _ctx_config = config
+        if dry_run:
+            _ctx_config = replace(
+                config, conversation=replace(config.conversation, use_selection=False),
+            )
+
         # Try Talk API-based context for Talk tasks, fall back to DB on failure
         _used_talk_api = False
         if task.source_type == "talk":
             try:
                 conversation_context, context_task_ids = _build_talk_api_context(
-                    task, config, conn, user_tz=_ctx_user_tz,
+                    task, _ctx_config, conn, user_tz=_ctx_user_tz,
                 )
                 _used_talk_api = conversation_context is not None
             except Exception as e:
@@ -9926,7 +9938,7 @@ def execute_task(
         # DB-based context fallback (always used for email, fallback for Talk)
         if not _used_talk_api:
             conversation_context, context_task_ids = _build_db_context(
-                task, config, conn, user_tz=_ctx_user_tz,
+                task, _ctx_config, conn, user_tz=_ctx_user_tz,
             )
 
     # Load user memory (auto-create directories if missing)

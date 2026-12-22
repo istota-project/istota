@@ -4232,7 +4232,8 @@ def _render_task(config: Config, task: db.Task) -> tuple[bool, str]:
     """``(ok, text)``: what running ``task`` would do, with nothing written for it.
 
     A Talk attachment that would have to be fetched from Nextcloud, and a held
-    mail's attachments, keep the name the row has.
+    mail's attachments, keep the name the row has. The others are transcribed
+    and read as for a run, with temporary files.
     """
     from .groups.rooms import task_delivery_refused
     with db.get_db(config.db_path) as conn:
@@ -4242,6 +4243,10 @@ def _render_task(config: Config, task: db.Task) -> tuple[bool, str]:
 
     if task.source_type in ("group_briefing_generation", "group_briefing_delivery"):
         return True, "A group briefing step, which has no single prompt."
+    if task.source_type == "briefing" and task.briefing_name:
+        # Not built: gathering its sources takes the next reminder off the queue
+        # and sets up the briefings module.
+        return True, f"Briefing: {task.briefing_name}"
     if task.skill:
         return True, f"Skill job: {task.skill} {task.skill_args or '[]'}"
     if task.command:
@@ -12800,7 +12805,7 @@ def run_scheduler(config: Config, max_tasks: int | None = None, dry_run: bool = 
     resolve_process_auth(config)
 
     if dry_run:
-        return dry_run_tasks(config, limit=max_tasks)
+        return dry_run_tasks(config, limit=max_tasks or None)
 
     # Hydrate user configs from Nextcloud API
     try:

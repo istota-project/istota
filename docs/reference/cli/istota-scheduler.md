@@ -16,7 +16,7 @@ istota-scheduler [-c PATH] [--max-tasks N] [--dry-run] [-v]   # one pass, then e
 | `-d`, `--daemon` | Keeps running |
 | `-c PATH`, `--config PATH` | The configuration file |
 | `--max-tasks N` | Stops the single pass after N tasks |
-| `--dry-run` | Prints what the single pass would run: the prompt of each pending task, or the command or skill of a job. Changes nothing: the tasks stay pending, nothing is sent, and there is no polling. With `-d` it is ignored, with a warning |
+| `--dry-run` | Prints what the single pass would run: the prompt of each pending task, the name of a briefing, or the command or skill of a job. Changes nothing: the tasks stay pending, nothing is sent, and there is no polling. With `-d` it is ignored, with a warning |
 | `-v`, `--verbose` | Debug messages in the log |
 
 The daemon exits 1 when another one runs already, and on Linux when it cannot build the [sandbox](../sandbox.md). What it polls and how often is under [Scheduler](../configuration/scheduler.md).

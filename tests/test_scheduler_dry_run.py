@@ -18,7 +18,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from istota import cli, db, scheduler
-from istota.config import NextcloudConfig, TalkConfig, UserConfig
+from istota.config import BriefingConfig, NextcloudConfig, TalkConfig, UserConfig
+from istota.user_briefings import ensure_briefing
 
 
 def _rows(db_path: Path) -> dict:
@@ -116,6 +117,63 @@ class TestADryRunChangesNothing:
         assert 'feeds ["poll"]' in out
         for task_id in ids.values():
             assert f"Task {task_id}" in out
+
+    def test_a_long_room_calls_no_model_and_books_no_usage(self, config, capsys):
+        """Context triage runs a model once the room has more than a few turns."""
+        with db.get_db(config.db_path) as conn:
+            for i in range(12):
+                done = db.create_task(
+                    conn, prompt=f"question {i}", user_id="alice",
+                    source_type="talk", conversation_token="room1",
+                )
+                conn.execute(
+                    "UPDATE tasks SET status = 'completed', result = 'answer' WHERE id = ?", (done,),
+                )
+            db.create_task(
+                conn, prompt="and now?", user_id="alice",
+                source_type="talk", conversation_token="room1",
+            )
+        rows = _rows(config.db_path)
+        with patch("istota.brain.claude_code.ClaudeCodeBrain.execute") as model:
+            assert scheduler.run_scheduler(config, dry_run=True) == 1
+        model.assert_not_called()
+        assert _rows(config.db_path) == rows
+        assert "question 0" in capsys.readouterr().out
+
+    def test_a_briefing_is_named_and_not_built(self, config, tmp_path, capsys):
+        """Building one takes the user's next reminder off the queue."""
+        reminders = config.workspace_path / "Users" / "alice" / "REMINDERS.md"
+        reminders.parent.mkdir(parents=True)
+        reminders.write_text("- one\n- two\n- three\n")
+        block = {"title": "Reminders", "sources": [
+            {"kind": "reminders", "config": {"path": "REMINDERS.md"}},
+        ]}
+        config.users["alice"].briefings = [
+            BriefingConfig(name="morning", cron="0 7 * * *", blocks=[block]),
+        ]
+        ensure_briefing(config.db_path, user_id="alice", name="morning", cron="0 7 * * *")
+        with db.get_db(config.db_path) as conn:
+            db.create_task(
+                conn, prompt="placeholder", user_id="alice", source_type="briefing",
+                briefing_name="morning", queue="background",
+            )
+        rows, files = _rows(config.db_path), _tree(config.workspace_path)
+        assert scheduler.run_scheduler(config, dry_run=True) == 1
+        assert _rows(config.db_path) == rows
+        assert _tree(config.workspace_path) == files
+        assert not (config.db_path.parent / "modules").exists()
+        assert "Briefing: morning" in capsys.readouterr().out
+
+    def test_it_stays_out_of_the_tasks_own_control_directory(self, config, queued):
+        """The daemon may claim the task while it is being rendered."""
+        from istota.executor import get_task_control_dir
+
+        ids, _marker = queued
+        scheduler.run_scheduler(config, dry_run=True)
+        assert not get_task_control_dir(config, "alice", ids["talk"]).exists()
+
+    def test_max_tasks_zero_is_no_limit_as_on_a_real_pass(self, config, queued):
+        assert scheduler.run_scheduler(config, max_tasks=0, dry_run=True) == 3
 
     def test_a_limit_stops_after_that_many(self, config, queued, capsys):
         assert scheduler.run_scheduler(config, max_tasks=1, dry_run=True) == 1
