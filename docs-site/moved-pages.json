@@ -464,5 +464,177 @@
   {
     "from": "/reference/private-push-v2",
     "to": "/reference/protocols/private-push-v2"
+  },
+  {
+    "from": "/features/shared-rooms",
+    "to": "/how-to/chat/share-a-room",
+    "anchors": {
+      "who-is-in-a-room": "/reference/shared-rooms#people-in-a-room",
+      "whose-assistant-answers": "/explanation/shared-rooms#whose-assistant-it-is",
+      "when-the-bot-speaks": "/reference/shared-rooms#when-a-message-is-answered",
+      "turns-that-are-always-answered-and-turns-that-never-are": "/reference/shared-rooms#when-a-message-is-answered",
+      "reply-modes": "/reference/shared-rooms#reply-modes",
+      "disposition": "/reference/shared-rooms#disposition",
+      "how-the-classifier-decides": "/reference/shared-rooms#what-the-small-model-reads",
+      "acknowledgements": "/reference/shared-rooms#acknowledgements",
+      "setting-it-per-room": "/how-to/chat/set-when-istota-answers",
+      "quoting": "/reference/shared-rooms#quoting",
+      "what-is-kept": "/reference/shared-rooms#the-log-of-decisions",
+      "hosts-and-guests": "/reference/shared-rooms#guest-replies",
+      "what-a-task-can-reach": "/reference/shared-rooms#what-a-task-can-reach",
+      "what-the-bot-is-told": "/development/internals/rooms#what-the-model-is-told",
+      "newcomers-and-history": "/reference/shared-rooms#joining-and-leaving",
+      "private-replies": "/reference/shared-rooms#private-replies",
+      "what-to-say": "/how-to/chat/reply-privately-from-a-shared-room",
+      "with-no-private-chat": "/how-to/chat/reply-privately-from-a-shared-room#if-you-have-no-private-chat",
+      "my-notes": "/reference/shared-rooms#my-notes",
+      "where-personal-deliveries-go": "/reference/shared-rooms#deliveries",
+      "who-can-change-what": "/reference/shared-rooms#who-can-change-what",
+      "commands": "/reference/commands#shared-rooms",
+      "location-sharing": "/features/location#sharing-with-a-room"
+    }
+  },
+  {
+    "from": "/features/room-veto",
+    "to": "/how-to/chat/switch-istota-off-in-a-room",
+    "anchors": {
+      "switching-it-off": "/how-to/chat/switch-istota-off-in-a-room#switch-it-off",
+      "switching-it-back-on": "/how-to/chat/switch-istota-off-in-a-room#switch-it-back-on",
+      "the-announcement": "/reference/shared-rooms#the-announcement",
+      "limits": "/reference/shared-rooms#while-the-bot-is-off"
+    }
+  },
+  {
+    "from": "/features/groups",
+    "to": "/how-to/chat/set-up-a-group",
+    "anchors": {
+      "the-charter": "/reference/groups#what-a-group-has",
+      "no-automatic-writer": "/reference/groups#what-a-group-has",
+      "using-groups": "/reference/groups#who-can-do-what",
+      "briefings-and-all-users": "/reference/groups#all-users",
+      "group-files": "/reference/groups#shared-files",
+      "operator-cli": "/reference/cli/istota#groups",
+      "where-a-groups-material-loads": "/reference/groups#where-a-group-is-used",
+      "linking-a-room-to-a-group": "/reference/groups#where-a-group-is-used",
+      "group-rooms": "/reference/groups#group-rooms",
+      "how-the-model-sees-it": "/development/internals/rooms#group-stores",
+      "writes-and-their-trail": "/reference/groups#the-notebook",
+      "security-notes": "/reference/groups#where-a-group-is-used",
+      "not-in-this-version": "/reference/groups#refusals"
+    }
+  },
+  {
+    "from": "/features/relay",
+    "to": "/how-to/chat/ask-someone-a-question",
+    "anchors": {
+      "asking": "/how-to/chat/ask-someone-a-question#ask",
+      "approval": "/reference/relay#approval",
+      "where-the-question-goes": "/reference/relay#destination",
+      "when-an-ask-is-refused": "/reference/relay#refusals",
+      "what-the-recipient-sees": "/reference/relay#what-is-shared",
+      "answering": "/reference/relay#answers",
+      "the-answer-coming-back": "/reference/relay#answers",
+      "limits": "/reference/relay#limits",
+      "blocking": "/reference/relay#blocking-and-cancelling",
+      "following-your-relays": "/how-to/chat/ask-someone-a-question#get-the-answer"
+    }
+  },
+  {
+    "from": "/architecture/rooms",
+    "to": "/development/internals/rooms"
+  },
+  {
+    "from": "/features/files",
+    "to": "/how-to/records/work-with-files",
+    "anchors": {
+      "places-and-access": "/reference/files/workspace#the-files-page",
+      "browsing": "/reference/files/workspace#viewing",
+      "adding-files": "/how-to/records/work-with-files#add-files",
+      "editing-text-files": "/how-to/records/work-with-files#edit-a-text-file",
+      "quick-notes": "/reference/files/workspace#quick-notes",
+      "configuration-files": "/how-to/records/work-with-files#edit-what-istota-reads",
+      "scripts": "/reference/files/workspace#scripts",
+      "nextcloud-and-drive": "/reference/files/workspace#the-files-page",
+      "pins": "/reference/files/workspace#pins"
+    }
+  },
+  {
+    "from": "/features/languages",
+    "to": "/how-to/chat/change-your-language",
+    "anchors": {
+      "choosing-a-language": "/how-to/chat/change-your-language",
+      "what-is-translated": "/reference/languages#what-is-translated",
+      "how-translation-works": "/reference/languages#how-a-translation-is-made",
+      "the-language-in-a-link": "/reference/languages#the-language-in-a-link",
+      "reviewing-translations": "/how-to/operate/review-translations",
+      "configuration": "/reference/configuration/core#i18n",
+      "checking": "/how-to/operate/review-translations#check-that-it-worked"
+    }
+  },
+  {
+    "from": "/features/notifications",
+    "to": "/how-to/connect/get-notifications-on-your-phone",
+    "anchors": {
+      "two-things-with-similar-names": "/development/internals/web#notifications",
+      "the-bell-and-the-panel": "/reference/notifications#the-bell",
+      "what-raises-a-row": "/reference/notifications#sources",
+      "how-an-item-closes": "/reference/notifications#closing-and-keeping",
+      "repeats-collapse": "/reference/notifications#closing-and-keeping",
+      "retention": "/reference/notifications#closing-and-keeping",
+      "delivery-and-the-three-postures": "/reference/notifications#which-items-are-sent-as-alerts",
+      "configuration": "/reference/notifications#push-settings",
+      "push-notifications": "/reference/notifications#push-delivery",
+      "safety-notes": "/development/internals/web#rendering",
+      "upgrading": "/reference/notifications"
+    }
+  },
+  {
+    "from": "/features/search",
+    "to": "/how-to/chat/search",
+    "anchors": {
+      "what-you-can-find": "/reference/search#sources",
+      "matching": "/reference/search#matching",
+      "opening-results": "/reference/search#limits",
+      "operation": "/development/internals/web#search"
+    }
+  },
+  {
+    "from": "/features/web-chat",
+    "to": "/how-to/chat/use-web-chat",
+    "anchors": {
+      "rooms": "/reference/web-chat#kinds-of-room",
+      "incognito-rooms": "/reference/web-chat#incognito-rooms",
+      "sharing-a-room": "/how-to/chat/share-a-room",
+      "sending-a-message": "/how-to/chat/use-web-chat#send-a-message",
+      "sending-while-the-bot-is-working": "/reference/web-chat#sending-while-a-turn-runs",
+      "with-no-connection": "/reference/web-chat#without-a-connection",
+      "message-actions": "/reference/web-chat#message-actions",
+      "replying-to-a-message": "/reference/web-chat#message-actions",
+      "commands-and-model-override": "/reference/commands",
+      "confirmations-and-attachments": "/reference/web-chat#questions-and-held-mail",
+      "held-outbound-mail": "/reference/web-chat#questions-and-held-mail",
+      "turns-from-outside-the-room": "/reference/web-chat#mail-and-messages-from-outside",
+      "web-chat-as-a-delivery-surface": "/reference/web-chat#deliveries-to-web-chat",
+      "the-live-room-stream": "/development/internals/web#the-live-room-stream",
+      "configuration": "/reference/configuration/core#webchat"
+    }
+  },
+  {
+    "from": "/features/web-interface",
+    "to": "/reference/web-interface",
+    "anchors": {
+      "prerequisites": "/how-to/operate/set-up-sign-in#before-you-start",
+      "ios-server-discovery": "/development/internals/web#ios-server-discovery",
+      "ios-browser-sign-in": "/development/internals/web#ios-browser-sign-in",
+      "ios-sign-in-by-qr-code": "/development/internals/web#ios-sign-in-by-qr-code",
+      "email-login": "/how-to/operate/set-up-sign-in#let-people-sign-in-with-email",
+      "user-settings-editor": "/reference/web-interface#a-users-settings",
+      "nextcloud-oauth2-setup": "/how-to/operate/set-up-sign-in#let-people-sign-in-with-nextcloud",
+      "how-nextcloud-authentication-works": "/development/internals/web#how-nextcloud-authentication-works",
+      "installing-to-a-home-screen": "/reference/web-interface#on-a-home-screen",
+      "pages": "/reference/web-interface#addresses",
+      "api-routes": "/development/internals/web#api-routes",
+      "deployment": "/reference/stack#services"
+    }
   }
 ]

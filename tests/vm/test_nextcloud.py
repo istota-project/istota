@@ -81,6 +81,11 @@ class TestTheWorkspaceIsTheMount:
         assert " - fuse.rclone " in mountinfo, mountinfo
         assert lima.doctor(stack, "runtime.mount_liveness")["status"] == "ok"
 
+    def test_the_stacks_settings_are_in_the_backups(self, stack):
+        """The start after setup copies them, setup itself running before the mount (#1354)."""
+        result = lima.doctor(stack, "backups.stack_files")
+        assert result["status"] == "ok", result
+
     def test_the_bots_shared_files_are_the_workspace(self, stack):
         listing = lima.stack_exec(stack, "ls -A /mnt/shared").stdout.split()
         assert ".istota-provisioned" in listing and "Users" in listing, listing

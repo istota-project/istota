@@ -8,7 +8,7 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 
 | Table | Purpose |
 |---|---|
-| `tasks` | Task queue with full lifecycle: id, status, source_type, user_id, prompt, conversation_token, talk_delivery_token, priority, attempts, `last_heartbeat` (worker-liveness ping for stuck-task reclaim, ISSUE-112), execution trace, model/effort overrides, plus `skill` / `skill_args` for skill-task dispatch. For a room turn, `audience` records who read the room (`private` \| `principals` \| `mixed`), `guest_participant_id` is set when the task answers a guest, and `is_group_chat` when the surface reported a group. `about_room_token` names the shared room a turn in a private room is linked to, and `private_park` marks a park whose question was asked privately ([private replies](rooms.md#private-replies)). For a scheduled job, `job_phase` is `precheck` on the run of its CRON.md `precheck` and empty on its prompt; a prompt task a precheck queued carries the precheck's capped stdout in `precheck_output`, and from `email watch` the trigger it printed (`trigger_key`) and the watch cursor to commit once the task succeeds (`trigger_cursor`), all written by the scheduler |
+| `tasks` | Task queue with full lifecycle: id, status, source_type, user_id, prompt, conversation_token, talk_delivery_token, priority, attempts, `last_heartbeat` (worker-liveness ping for stuck-task reclaim, ISSUE-112), execution trace, model/effort overrides, plus `skill` / `skill_args` for skill-task dispatch. For a room turn, `audience` records who read the room (`private` \| `principals` \| `mixed`), `guest_participant_id` is set when the task answers a guest, and `is_group_chat` when the surface reported a group. `about_room_token` names the shared room a turn in a private room is linked to, and `private_park` marks a park whose question was asked privately ([private replies](../development/internals/rooms.md#private-replies)). For a scheduled job, `job_phase` is `precheck` on the run of its CRON.md `precheck` and empty on its prompt; a prompt task a precheck queued carries the precheck's capped stdout in `precheck_output`, and from `email watch` the trigger it printed (`trigger_key`) and the watch cursor to commit once the task succeeds (`trigger_cursor`), all written by the scheduler |
 | `user_resources` | Per-user folder mounts (`folder`) + internal `shared_file` organizer state |
 | `user_profiles` | Per-user profile fields (display_name, timezone, channels, worker overrides, disabled_skills, disabled_modules, email_addresses, trusted_email_senders, correspondent_scopes, weak_turn_scopes, the purpose `routing` table, default room and destination, outbound approval, answer_unknown_senders and correspondent_user_md, relay and calendar delivery, push and chat-display preferences, google_scopes, quick_notes_folder) |
 | `profile_generation` | One counter, bumped by triggers on every write to `user_profiles` and `briefing_configs`. Each process re-applies the profile and briefing overlays only when it moved (`config.refresh_user_profiles_if_changed`), so a saved profile or briefing schedule reaches the scheduler, web app and webhook receiver without a restart |
@@ -66,11 +66,11 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 
 ### Rooms
 
-The room model (defined in `schema.sql`) supersedes the de-facto tasks-as-history store with a surface-neutral room + message model. How the tables fit together for a room more than one person reads is in [rooms and multi-user chat](rooms.md).
+The room model (defined in `schema.sql`) supersedes the de-facto tasks-as-history store with a surface-neutral room + message model. How the tables fit together for a room more than one person reads is in [rooms and multi-user chat](../development/internals/rooms.md).
 
 | Table | Purpose |
 |---|---|
-| `rooms` | Canonical room registry keyed on `conversation_token`; `origin` (the surface it was created on: talk, web, email, sms or whatsapp), display name, `archived` flag, the standing per-room `model` / `effort` / `brain` / `provider` defaults applied by `record_inbound` (with the `model_namespace` the model belongs to), `group_id` for a [group](../features/groups.md) link, `membership_source` (`room` for its own roster, `group` for the linked group's current members), `incognito` (set at creation, web rooms with one member only; `tasks.incognito` is what the memory writers read), and `answered_unknown` (an email thread a stranger's first mail started and that was answered without asking; never cleared, and a correspondent's turn there loads `USER.md` only on an explicit `correspondent_user_md = on`) |
+| `rooms` | Canonical room registry keyed on `conversation_token`; `origin` (the surface it was created on: talk, web, email, sms or whatsapp), display name, `archived` flag, the standing per-room `model` / `effort` / `brain` / `provider` defaults applied by `record_inbound` (with the `model_namespace` the model belongs to), `group_id` for a [group](../reference/groups.md) link, `membership_source` (`room` for its own roster, `group` for the linked group's current members), `incognito` (set at creation, web rooms with one member only; `tasks.incognito` is what the memory writers read), and `answered_unknown` (an email thread a stranger's first mail started and that was answered without asking; never cleared, and a correspondent's turn there loads `USER.md` only on an explicit `correspondent_user_md = on`) |
 | `room_bindings` | One row per (room, surface) exposing a room; maps canonical token to each surface's ref. A ref is unique per surface |
 | `room_token_migration` | Permanent forwarding from an old token (a pre-migration token, a phone room's pre-mint hash) to its room. Survives room deletion as a tombstone |
 | `messages` | Canonical transcript (role user\|assistant\|system, `task_id`, `origin_surface`, `external_ids` mirror ledger). Who wrote a row is `author_user_id` for an Istota user, `author_label` for a sanitized outside sender, and `author_participant_id` for the `room_participants` row. `about_room_token` tags a private reply with the shared room it is about |
@@ -97,7 +97,7 @@ The room model (defined in `schema.sql`) supersedes the de-facto tasks-as-histor
 | `group_events` | Group audit log: actor, event type, subject user and details |
 | `group_room_requests` | One row per group-room creation request, so a retried request returns the room the first one made; the same request id with different parameters is a conflict |
 
-See [groups](../features/groups.md).
+See [groups](../reference/groups.md).
 
 ### Notifications
 
@@ -113,7 +113,7 @@ Ordering is `updated_at DESC`, not `created_at DESC` — hence `idx_notification
 
 `idx_notifications_object` leads with `user_id`, and so does `resolve_by_object`. Panel ids come from the per-user health module DB, where every user has a panel `12`, so a close path keyed on `(source, object_type, object_id)` alone would resolve every other user's row when one user confirms theirs.
 
-See [notifications and the inbox](../features/notifications.md).
+See [notifications and the inbox](../development/internals/web.md#notifications).
 
 ### Web sign-in and devices
 

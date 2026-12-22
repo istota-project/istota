@@ -642,8 +642,8 @@ def copy_config_files(config, date_str: str) -> Path | None:
     keep = getattr(config.scheduler, "db_backup_retention", 7)
     if keep > 0:
         dated_dirs = _dated_dirs(root)
-        # istota-stack copies the stack's .env and host.env in only when it
-        # changes them, so the newest set can be older than every day kept.
+        # istota-stack copies the stack's .env and host.env in only on up,
+        # update, setup and apply, so the newest set can be older than every day kept.
         newest_stack_files = next(
             (d for d in dated_dirs if (d / STACK_ENV_COPY).is_file()), None)
         for old in dated_dirs[keep:]:

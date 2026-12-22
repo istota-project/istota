@@ -2668,8 +2668,8 @@ class TestTheEgressHold:
 class TestTheStackFilesAreCopiedOut:
     """`.env` and `host.env` are the VM's, outside anything db_backup reads, so
     istota-stack copies them into the workspace's `Backups/config/<date>/` on
-    every verb that changes them: update, setup, apply. Only where the
-    workspace is a mount, as db_backup's own copy."""
+    every verb that changes them, update, setup and apply, and on every `up`.
+    Only where the workspace is a mount, as db_backup's own copy."""
 
     def _copied(self, fx: Fixture) -> Path:
         return Path(fx.env["ISTOTA_MOUNT_DIR"]) / "Backups" / "config" / _utc_today()
@@ -2760,6 +2760,46 @@ class TestTheStackFilesAreCopiedOut:
         day = mount / "Backups" / "config" / _utc_today()
         assert (day / "host.env").read_text() == "STORAGE=host-folder\nINGRESS=local\n"
         assert (day / "stack.env").read_text() == web.env_text()
+
+    def _on_nextcloud(self, fx: Fixture) -> Path:
+        """The rclone mount, which has no marker file."""
+        host_env = "STORAGE=nextcloud\nRCLONE_REMOTE=nextcloud\nINGRESS=direct\nDOMAIN=istota.example.com\n"
+        (fx.stack / "host.env").write_text(host_env)
+        (Path(fx.env["ISTOTA_MOUNT_DIR"]) / ".istota-workspace").unlink()
+        return self._copied(fx)
+
+    def test_the_start_after_a_first_nextcloud_setup_copies_them(self, mounted):
+        """#1354: setup's own copy runs before provision.sh has mounted the
+        workspace, so the `up` that follows has to be the one that copies."""
+        day = self._on_nextcloud(mounted)
+        early = _source(mounted, "copy_stack_env_out", STUB_NOT_MOUNTED="1")
+        assert early.returncode == 0, early.stderr
+        assert "is not mounted" in early.stdout + early.stderr
+        assert not day.exists()
+
+        result = mounted.run("up", ISTOTA_STACK_UNIT="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (day / "host.env").read_text() == (mounted.stack / "host.env").read_text()
+        assert (day / "stack.env").read_text() == mounted.env_text()
+
+    def test_a_start_whose_copy_fails_still_starts(self, mounted, tmp_path):
+        self._on_nextcloud(mounted)
+        (Path(mounted.env["ISTOTA_MOUNT_DIR"]) / "Backups").write_text("not a directory")
+        result = mounted.run("up", ISTOTA_STACK_UNIT="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING: could not copy" in result.stdout + result.stderr
+        assert any("up -d" in call for call in mounted.docker_calls())
+
+    def test_a_copy_that_blocks_ends_at_its_timeout(self, mounted, tmp_path):
+        """Blocked on its source here; a FUSE mount may not let go this readily."""
+        self._on_nextcloud(mounted)
+        fifo = tmp_path / "never-written"
+        os.mkfifo(fifo)
+        result = _source(
+            mounted,
+            f'COPY_STACK_ENV_TIMEOUT=1; ENV_FILE="{fifo}"; copy_stack_env_out')
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING: could not copy" in result.stdout + result.stderr
 
 
 class TestReclaim:

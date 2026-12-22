@@ -86,7 +86,7 @@ The old services used five named volumes, prefixed with the old compose project 
 
    Removing `/data/.ownership-10001` makes the next boot hand the copied files to the daemon's uid, which it does once.
 
-2. Edit `/srv/app/istota/config/config.toml` (`/data/config/config.toml` inside the containers): remove the `[nextcloud]` table and any `workspace_mount_path` (or its old name, `nextcloud_mount_path`), set `workspace_path = "/data/workspace"`, set `[talk] enabled = false`, and if users logged in through Nextcloud, switch `[web] auth` to `["email"]` and give each user an email identity first (see [email login](../../features/web-interface.md#email-login)).
+2. Edit `/srv/app/istota/config/config.toml` (`/data/config/config.toml` inside the containers): remove the `[nextcloud]` table and any `workspace_mount_path` (or its old name, `nextcloud_mount_path`), set `workspace_path = "/data/workspace"`, set `[talk] enabled = false`, and if users logged in through Nextcloud, switch `[web] auth` to `["email"]` and give each user an email identity first (see [email login](../operate/set-up-sign-in.md#let-people-sign-in-with-email)).
 
 3. Check that `STORAGE` in `/srv/app/istota/host.env` is `local`, then start the stack with `istota-stack up`. The Nextcloud volumes are now unused; keep them until you are sure, then remove them by hand.
 

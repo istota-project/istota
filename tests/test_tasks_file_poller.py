@@ -284,6 +284,70 @@ class TestPollUserTasksFile:
         assert "- [ ]" not in written_content
 
 
+class TestTheTextKeepsItsCase:
+    """The hash ignores case and extra spaces; the task the bot gets does not (#1352)."""
+
+    PATH = "/Users/alice/istota/config/TASKS.md"
+    LINE = '- [ ] Read https://example.com/Docs/AbC123 and save "Q3  Report.PDF"'
+    TEXT = 'Read https://example.com/Docs/AbC123 and save "Q3  Report.PDF"'
+
+    @pytest.fixture
+    def polled(self, tmp_path, make_config, db_path):
+        from istota import db
+
+        f = tmp_path / "mount/Users/alice/istota/config/TASKS.md"
+        f.parent.mkdir(parents=True)
+        f.write_text(self.LINE + "\n")
+        config = make_config()
+        [task_id] = poll_user_tasks_file(config, "alice", self.PATH)
+        with db.get_db(db_path) as conn:
+            return config, db.get_task(conn, task_id)
+
+    def test_the_prompt_is_the_line_as_typed(self, polled):
+        assert polled[1].prompt == self.TEXT
+
+    def test_the_hash_of_a_recorded_line_does_not_change(self):
+        # Another value here would run every line already recorded again.
+        [task] = parse_tasks_file(self.LINE)
+        assert task.content_hash == "e7410265569f"
+        assert parse_tasks_file(self.LINE.lower())[0].content_hash == task.content_hash
+
+    def test_a_line_separator_in_the_text_does_not_cost_the_mail(self, tmp_path, make_config):
+        # Pasted text can hold one; as typed it is refused in a header.
+        from istota import db
+        from istota.skills.email import build_message
+
+        f = tmp_path / "mount/Users/alice/istota/config/TASKS.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("- [ ] Read\u2028This\n", encoding="utf-8")
+        config = make_config()
+        [task_id] = poll_user_tasks_file(config, "alice", self.PATH)
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, task_id)
+        config.email = EmailConfig(enabled=True, bot_email="istota@example.com")
+        with capture_sends() as sends:
+            handle_tasks_file_completion(config, task, success=True, result="Done")
+        build_message(sends.mail, from_addr="istota@example.com", domain="example.com")
+        assert sends.mail.subject.endswith(": Read This")
+
+    def test_the_mail_subject_and_the_cli_list_show_it_as_typed(
+        self, polled, capsys, monkeypatch,
+    ):
+        from argparse import Namespace
+
+        from istota import cli
+
+        config, task = polled
+        config.email = EmailConfig(enabled=True, bot_email="istota@example.com")
+        with capture_sends() as sends:
+            handle_tasks_file_completion(config, task, success=True, result="Done")
+        assert self.TEXT[:50] in sends.mail.subject
+
+        monkeypatch.setattr(cli, "load_config", lambda *_a, **_k: config)
+        cli.cmd_tasks_file_status(Namespace(config=None, user=None, limit=5))
+        assert self.TEXT[:40] in capsys.readouterr().out
+
+
 class TestATaskIsOneLine:
     """An empty checkbox, which an editor leaves after Enter at the end of a
     checklist item, matches nothing and takes nothing from the next line (#1173)."""
@@ -313,14 +377,14 @@ class TestATaskIsOneLine:
         config, f = tasks_file
         f.write_text("- [ ] \n- [ ] Email bob the invoice\n")
         poll_user_tasks_file(config, "alice", self.PATH)
-        assert self._prompts(db_path) == ["email bob the invoice"]
+        assert self._prompts(db_path) == ["Email bob the invoice"]
         assert f.read_text() == "- [ ] \n- [~] Email bob the invoice...\n"
 
     def test_an_empty_checkbox_at_the_end_is_no_task(self, tasks_file, db_path):
         config, f = tasks_file
         f.write_text("- [ ] Email bob the invoice\n- [ ] ")
         poll_user_tasks_file(config, "alice", self.PATH)
-        assert self._prompts(db_path) == ["email bob the invoice"]
+        assert self._prompts(db_path) == ["Email bob the invoice"]
 
     def test_a_match_never_spans_lines(self):
         content = "intro\n\n  - [ ] indented\n-\n[ ] split\n- [\n] split too\n"

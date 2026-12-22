@@ -75,7 +75,7 @@ A completed assignment can be reopened with `reopen`, or Reopen on its page. It 
 
 ## Notices
 
-What needs you reaches the [notifications](notifications.md) bell, under the push category "Assignments". Routine wakes post nothing.
+What needs you reaches the [notifications](../reference/notifications.md) bell, under the push category "Assignments". Routine wakes post nothing.
 
 | Notice | When | Clears when |
 |---|---|---|

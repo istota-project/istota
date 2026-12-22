@@ -813,7 +813,9 @@ class TestWhatTheBrainIsHanded:
         # above the return and creates `attachments/` on its first write, so a
         # dry run of a task carrying an image would fail an emptiness check for
         # a reason that has nothing to do with the property named here.
-        control = executor.get_task_control_dir(config, task.user_id, task.id)
+        # Task 0's, not this task's, which the daemon may be running (#1361).
+        assert not executor.get_task_control_dir(config, task.user_id, task.id).exists()
+        control = executor.get_task_control_dir(config, task.user_id, 0)
         assert control.is_dir()
         assert not (control / "prompt.txt").exists()
         assert not (control / "system_prompt.txt").exists()
