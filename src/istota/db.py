@@ -321,6 +321,9 @@ class ScheduledJob:
     #: Records the *author* of an ``enabled = 0``, which that column cannot
     #: carry on its own. Only meaningful while ``enabled`` is False.
     disabled_at: str | None = None
+    #: Why the job's CRON.md entry does not load; None = it does. The daemon's
+    #: column. The job is kept as it was and does not run meanwhile.
+    file_error: str | None = None
     once: bool = False
     model: str | None = None  # Per-job model override; empty/None = use config default
     effort: str | None = None  # Per-job effort override; empty/None = use config default
@@ -651,6 +654,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         # exists to resolve, and backfilling either strands the rows it was
         # written for or claims a user disabled something they did not.
         "disabled_at": "TEXT",
+        # ISSUE-1387: why the job's CRON.md entry does not load. NULL is loaded.
+        "file_error": "TEXT",
         "once": "INTEGER DEFAULT 0",
         "skip_log_channel": "INTEGER DEFAULT 0",
         "model": "TEXT",
@@ -13994,7 +13999,8 @@ def get_enabled_scheduled_jobs(conn: sqlite3.Connection) -> list[ScheduledJob]:
 
     The conjunction of the two authors' columns: the user has not switched it
     off in CRON.md, and the scheduler has not suspended it after N consecutive
-    failures. Nothing arbitrates between them because nothing is stored twice.
+    failures. A job whose entry in the file does not load does not fire either.
+    Nothing arbitrates between them because nothing is stored twice.
     """
     cursor = conn.execute(
         """
@@ -14002,12 +14008,12 @@ def get_enabled_scheduled_jobs(conn: sqlite3.Connection) -> list[ScheduledJob]:
                conversation_token, output_target, enabled, last_run_at, created_at,
                silent_unless_action, skip_log_channel,
                consecutive_failures, last_error, last_success_at,
-               auto_disabled_at, disabled_at,
+               auto_disabled_at, disabled_at, file_error,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
                send_mail, precheck, mail_posture, timezone
         FROM scheduled_jobs
-        WHERE enabled = 1 AND auto_disabled_at IS NULL
+        WHERE enabled = 1 AND auto_disabled_at IS NULL AND file_error IS NULL
         """
     )
     return [_row_to_scheduled_job(row) for row in cursor.fetchall()]
@@ -14021,7 +14027,7 @@ def get_user_scheduled_jobs(conn: sqlite3.Connection, user_id: str) -> list[Sche
                conversation_token, output_target, enabled, last_run_at, created_at,
                silent_unless_action, skip_log_channel,
                consecutive_failures, last_error, last_success_at,
-               auto_disabled_at, disabled_at,
+               auto_disabled_at, disabled_at, file_error,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
                send_mail, precheck, mail_posture, timezone
@@ -14055,6 +14061,7 @@ def _row_to_scheduled_job(row: sqlite3.Row) -> ScheduledJob:
         last_success_at=row["last_success_at"] if "last_success_at" in row.keys() else None,
         auto_disabled_at=row["auto_disabled_at"] if "auto_disabled_at" in row.keys() else None,
         disabled_at=row["disabled_at"] if "disabled_at" in row.keys() else None,
+        file_error=row["file_error"] if "file_error" in row.keys() else None,
         once=bool(row["once"]) if "once" in row.keys() else False,
         model=row["model"] if "model" in row.keys() else None,
         effort=row["effort"] if "effort" in row.keys() else None,
@@ -14190,7 +14197,7 @@ def get_scheduled_job(conn: sqlite3.Connection, job_id: int) -> ScheduledJob | N
                conversation_token, output_target, enabled, last_run_at, created_at,
                silent_unless_action, skip_log_channel,
                consecutive_failures, last_error, last_success_at,
-               auto_disabled_at, disabled_at,
+               auto_disabled_at, disabled_at, file_error,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
                send_mail, precheck, mail_posture, timezone
@@ -14267,7 +14274,7 @@ def get_scheduled_job_by_name(
                conversation_token, output_target, enabled, last_run_at, created_at,
                silent_unless_action, skip_log_channel,
                consecutive_failures, last_error, last_success_at,
-               auto_disabled_at, disabled_at,
+               auto_disabled_at, disabled_at, file_error,
                once, model, effort, brain, provider, skill, skill_args,
                publish_shared_kv, publish_shared_kv_trusted, reach, egress_request,
                send_mail, precheck, mail_posture, timezone

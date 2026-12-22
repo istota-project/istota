@@ -552,23 +552,23 @@ class TestWhatAnOccurrenceRunsAs:
 
 
 class TestAnApprovalBeatsTheSetting:
-    def test_an_approved_full_job_asking_for_public_runs_as_the_page_says(
+    def test_an_approved_full_job_now_asking_for_public_runs_as_the_page_says(
         self, conn, path, tmp_path,
     ):
         cfg = _config_at(path, tmp_path, "public")
-        _sync(conn, _job(reach="public"), ceiling="public")
+        _sync(conn, _job(reach="full"), ceiling="public")
         row = egress.job_row_by_subject(conn, USER, SUBJECT)
         egress.approve_job(conn, USER, SUBJECT, "open", egress.job_digest(row), decided_via="web")
         conn.commit()
         task = _occurrence(conn, cfg, reach="public")
         view = egress.describe_subject(conn, USER, SUBJECT, ceiling="public")
         reach = reach_for_task(conn, task, skill_index=INDEX)
-        assert view["state"] == "open" and view["by_default"] is None
-        assert not reach.public and reach.egress_hosts is None
+        assert view["by_default"] == "public"
+        assert reach.public
 
     def test_a_stale_approval_does_not_count(self, conn, path, tmp_path):
         cfg = _config_at(path, tmp_path, "public")
-        _sync(conn, _job(reach="public"), ceiling="public")
+        _sync(conn, _job(reach="full"), ceiling="public")
         row = egress.job_row_by_subject(conn, USER, SUBJECT)
         egress.approve_job(conn, USER, SUBJECT, "open", egress.job_digest(row), decided_via="web")
         conn.commit()

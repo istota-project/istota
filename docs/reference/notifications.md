@@ -33,6 +33,7 @@ The category is its name in Settings > Notifications.
 | Relayed messages | `message_relay` | News of a question that you asked | | You see it, or the answer reaches you |
 | Paused scheduled jobs | `cron_job` | A job that was switched off after five failures. `!cron enable <name>` switches it on again | | The job is no longer paused, or is deleted. For a module's own job, after a run that worked |
 | Failed jobs | `job_failure` | A job or briefing that failed for good | Run now | A newer run exists, or the job is gone |
+| Problems in CRON.md | `cron_entry` | An entry or a setting in your `CRON.md` that Istota cannot use. One item for each mistake, five at a time | Open scheduled jobs | The mistake is no longer in the file |
 | Egress refused | `egress_refused` | A job or assignment was refused a host or skill that is not approved for it. One item for each | Review | Nothing refused is left to decide, or the job is gone |
 | Connected services | `connected_service` | Garmin, Nextcloud or Google no longer accepts the stored sign-in | Reconnect | It is connected again, or disconnected |
 | Shared source | `shared_source` | A folder that somebody [offered from another server](sharing.md) | Review. Accept too, when there is one | No offer waits |

@@ -313,6 +313,7 @@ def _register_all() -> None:
             "shared_source",
             "assignment",
             "egress_refused",
+            "cron_entry",
         ):
             try:
                 module = importlib.import_module(

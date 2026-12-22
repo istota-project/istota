@@ -22,6 +22,7 @@ const job = (over: Record<string, unknown>) => ({
   timezone: '',
   enabled: true,
   auto_disabled_at: null,
+  file_error: null,
   last_run_at: null,
   last_success_at: null,
   consecutive_failures: 0,
@@ -229,4 +230,16 @@ it('shows progress in the disable dialog until the change lands', async () => {
   expect(await within(dialog).findByRole('button', { name: 'Disabling…' })).toBeDisabled();
   finish();
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('says that a job whose entry does not load is not running, and why', async () => {
+  api.getAdminScheduledJobs.mockImplementation(async () => ({
+    jobs_total: 1,
+    jobs_active: 0,
+    jobs_paused: 1,
+    jobs: [job({ file_error: "Job 'digest': cron '61' is not a cron schedule" })],
+  }));
+  render(Page);
+  expect(await screen.findByText('Not running')).toBeInTheDocument();
+  expect(screen.getByText(/is not a cron schedule/)).toBeInTheDocument();
 });

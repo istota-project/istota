@@ -291,12 +291,13 @@ class TestApprovedJobs:
         task = _task(conn, "scheduled", scheduled_job_id=second)
         assert _reach(conn, task).egress_hosts == frozenset()
 
-    def test_a_public_request_with_an_approved_open_keeps_running_open(self, conn):
+    @pytest.mark.parametrize("reach", ["public", "limited"])
+    def test_an_approved_open_is_not_wider_than_the_file(self, conn, reach):
         job_id = _job(conn)
-        conn.execute("UPDATE scheduled_jobs SET reach = 'public' WHERE id = ?", (job_id,))
+        conn.execute("UPDATE scheduled_jobs SET reach = ? WHERE id = ?", (reach, job_id))
         _grant(conn, "cron:digest", f"open:{_digest(conn, job_id)}")
         task = _task(conn, "scheduled", scheduled_job_id=job_id)
-        assert _reach(conn, task).egress_hosts is None
+        assert _reach(conn, task).egress_hosts == frozenset()
 
     def test_a_planted_public_request_runs_limited(self, conn):
         job_id = _job(conn)
@@ -332,8 +333,7 @@ class TestApprovedJobs:
         assert reach.egress_hosts == frozenset()
 
     def test_an_owner_who_approved_both_gets_the_narrower_posture(self, conn):
-        """`open` alongside a bare request keeps running open. Once `public` is
-        approved the owner has decided, and open web with private data must not win."""
+        """The file asks for public, so open web with private data must not win."""
         job_id = _public_job(conn)
         _grant(conn, "cron:digest", f"open:{_digest(conn, job_id)}")
         reach = _reach(conn, _task(conn, "scheduled", scheduled_job_id=job_id))

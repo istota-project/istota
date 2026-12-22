@@ -80,8 +80,8 @@ A job that you rename or delete loses all of them.
 
 ## Take access back
 
-1. Open the job. Under Access, choose Limited. **Do this on the page.** To change `reach` in `CRON.md` does not end an approval. If the page says that it could not write the file, the approval is gone all the same.
-2. Hosts and skills stay. Choose Remove beside each one under Approved that the job should lose.
+1. Open the job. Under Access, choose Limited. If the page says that it could not write the file, the approval is gone all the same. To write `reach = "limited"` in `CRON.md` does the same, within about a minute.
+2. Hosts and skills stay. Choose Remove beside each one under Approved that the job should lose, or take it out of `egress` in the file.
 3. For mail, choose "Hold its mail again".
 
 This counts for the next run. To end one that is under way, [stop it](../chat/steer-stop-or-retry-a-task.md#stop-a-task).
