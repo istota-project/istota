@@ -891,7 +891,8 @@ class TestUnmeasuredTaskStatus:
         without starting them."""
         tid = db.create_task(db_conn, prompt="p", user_id="alice")
         db_conn.execute(
-            "UPDATE tasks SET created_at = datetime('now', '-3 hours') WHERE id = ?",
+            "UPDATE tasks SET created_at = datetime('now', '-3 hours'), "
+            "updated_at = datetime('now', '-3 hours') WHERE id = ?",
             (tid,))
         db.fail_ancient_pending_tasks(db_conn, 2)
         assert db_conn.execute(
