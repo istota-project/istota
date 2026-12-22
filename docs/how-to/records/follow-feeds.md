@@ -19,7 +19,7 @@ Or tell the bot "Subscribe to https://example.com/feed.xml".
 
 The first posts come within some minutes. A new account starts with five feeds as examples. Delete them if you do not want them.
 
-**Saving writes the whole list as the page shows it.** If the bot or another window added a feed since you opened the page, that feed is removed. Reload the page before you edit.
+**Saving writes the whole list as the page shows it.** If the bot or another window changed the list since you opened the page, nothing is saved and the page says so. Your edits stay on it. Choose "Discard mine and reload" for the current list, then make them again.
 
 ### Follow a Tumblr blog
 
@@ -48,7 +48,7 @@ Choose a feed, a category, Unread or Starred in the sidebar. On a phone, open it
 
 ## Move your subscriptions in or out
 
-At the bottom of the feed settings, "Import OPML…" adds the feeds of a file from another reader. It removes none, and a feed that you have already is updated. "Download OPML" gives you the list. It has the feeds and categories, and not the posts, stars or what you read. An address with a password in it is in the file as it is.
+At the bottom of the feed settings, "Import OPML…" adds the feeds of a file from another reader. It removes none, and a feed that you have already is updated. If the page has unsaved changes, it asks first, since the import drops them. "Download OPML" gives you the list. It has the feeds and categories, and not the posts, stars or what you read. An address with a password in it is in the file as it is.
 
 ## Unsubscribe
 

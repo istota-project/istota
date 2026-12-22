@@ -17,7 +17,6 @@
   } from 'chart.js';
   import {
     createHealthStat,
-    deleteHealthStat,
     getHealthSettings,
     healthStatsSeries,
     listHealthStats,
@@ -44,6 +43,8 @@
     LoadState,
   } from '@minot/ui';
   import { formatDate } from '@minot/ui/dateFormat';
+  import { notifyError } from '@minot/ui/stores/notices';
+  import MeasurementList from '$lib/components/health/MeasurementList.svelte';
 
   Chart.register(
     LineController,
@@ -104,6 +105,9 @@
   // metric -> latest HealthStat (used for the headline value)
   let latestByMetric: Record<string, HealthStat> = $state({});
 
+  // The range the measurement list shows: that of the charts above it.
+  let listSince = $state<string | undefined>();
+
   // Per-card chart instances + canvas refs so we can rebuild on resize.
   const charts: Record<string, Chart | undefined> = {};
   const canvases: Record<string, HTMLCanvasElement | undefined> = $state({});
@@ -144,9 +148,11 @@
   const loads = latest();
   onDestroy(() => loads.dispose());
 
-  async function load() {
+  // `quiet` refreshes the cards under what is on screen, so the measurement list
+  // keeps its filter, its pages and its place.
+  async function load({ quiet = false } = {}) {
     const current = loads.next();
-    loading = true;
+    if (!quiet) loading = true;
     error = '';
     try {
       const since = rangeSince(range);
@@ -177,9 +183,12 @@
         series[m] = points;
       }
       seriesByMetric = series;
+      if (!quiet) listSince = since;
     } catch (e) {
       if (!current()) return;
-      error = e instanceof Error ? e.message : 'Failed to load stats';
+      const message = e instanceof Error ? e.message : 'Failed to load stats';
+      if (quiet && !loading) notifyError(message);
+      else error = message;
     } finally {
       if (current()) loading = false;
     }
@@ -310,7 +319,7 @@
 
   $effect(() => {
     range;
-    if (selectionReady) untrack(load);
+    if (selectionReady) untrack(() => load());
   });
 
   $effect(() => {
@@ -485,6 +494,14 @@
       </Card>
     {/if}
   </div>
+  {#if settings}
+    <MeasurementList
+      metrics={Object.keys(seriesByMetric)}
+      since={listSince}
+      displayUnits={settings.display_units}
+      onDeleted={() => load({ quiet: true })}
+    />
+  {/if}
 </LoadState>
 
 <!-- The unit picker inside the value's box, for a metric logged in more than

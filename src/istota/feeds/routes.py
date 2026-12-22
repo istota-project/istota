@@ -12,6 +12,8 @@ host overrides ``require_auth`` and ``verify_origin`` via
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import sqlite3
 
@@ -474,6 +476,10 @@ async def api_get_config(ctx: FeedsContext = Depends(get_user_context)):
 
     def _read():
         with feeds_db.connect(ctx.db_path) as conn:
+            # One snapshot: a revision newer than the rows beside it would let
+            # the save delete a feed the page never showed.
+            conn.execute("BEGIN")
+            revision = _config_revision(conn)
             cats = feeds_db.list_categories(conn)
             feeds = feeds_db.list_feeds(conn)
             default_interval = feeds_db.get_default_poll_interval(conn)
@@ -514,11 +520,12 @@ async def api_get_config(ctx: FeedsContext = Depends(get_user_context)):
             }
             for f in feeds
         ]
-        return cfg, diagnostics, feed_state
+        return cfg, revision, diagnostics, feed_state
 
-    cfg, diagnostics, feed_state = await asyncio.to_thread(_read)
+    cfg, revision, diagnostics, feed_state = await asyncio.to_thread(_read)
     return {
         "config": cfg,
+        "revision": revision,
         "diagnostics": diagnostics,
         "feed_state": feed_state,
     }
@@ -532,6 +539,10 @@ async def api_put_config(
 ):
     """Replace the user's subscriptions with the request body. Wholesale-
     replace semantics: feeds and categories not in the payload are removed.
+
+    ``revision`` is what the page's GET returned. A save without one, or with
+    one the stored list has moved past, is refused before anything is written:
+    the feeds it does not name may be ones it never saw (ISSUE-1401).
     """
     body = await request.json()
     config_payload = body.get("config")
@@ -544,8 +555,31 @@ async def api_put_config(
     if err:
         return JSONResponse({"error": err}, status_code=400)
 
-    summary = await asyncio.to_thread(_apply_config_to_db, ctx, config_payload)
-    return {"status": "ok", "sync": summary}
+    revision = body.get("revision")
+    if not isinstance(revision, str):
+        return JSONResponse(
+            {
+                "error": "This page is out of date, so nothing was saved. "
+                "Reload it before saving.",
+                "code": "missing_revision",
+            },
+            status_code=400,
+        )
+
+    try:
+        summary, new_revision = await asyncio.to_thread(
+            _apply_config_to_db, ctx, config_payload, revision,
+        )
+    except ConfigChangedError:
+        return JSONResponse(
+            {
+                "error": "Your subscriptions changed since this page read them, "
+                "so nothing was saved.",
+                "code": "conflict",
+            },
+            status_code=409,
+        )
+    return {"status": "ok", "sync": summary, "revision": new_revision}
 
 
 @router.get("/export-opml", response_class=PlainTextResponse)
@@ -772,8 +806,48 @@ def _config_payload_from_db(
     }
 
 
-def _apply_config_to_db(ctx: FeedsContext, payload: dict) -> dict:
+class ConfigChangedError(Exception):
+    """The stored list is not the one the page read."""
+
+
+def _config_revision(conn: sqlite3.Connection) -> str:
+    """What the settings page read, for its save to be compared with.
+
+    Covers every value the save replaces, but not an RSS feed's title or site:
+    each poll writes the feed's own over the stored ones, so counting them
+    would refuse a save because a poll ran.
+    """
+    feeds = conn.execute(
+        """
+        SELECT f.url, c.slug, f.poll_interval_minutes,
+               CASE WHEN f.source_type = 'rss' THEN NULL ELSE f.title END,
+               CASE WHEN f.source_type = 'rss' THEN NULL ELSE f.site_url END
+        FROM feeds f LEFT JOIN feed_categories c ON c.id = f.category_id
+        ORDER BY f.url
+        """
+    ).fetchall()
+    categories = conn.execute(
+        "SELECT slug, title FROM feed_categories ORDER BY slug"
+    ).fetchall()
+    state = [
+        [tuple(row) for row in feeds],
+        [tuple(row) for row in categories],
+        feeds_db.get_default_poll_interval(conn),
+        feeds_db.get_image_dedupe_window_days(conn),
+        feeds_db.get_entry_retention_days(conn),
+        feeds_db.get_max_entries_per_feed(conn),
+    ]
+    return hashlib.sha256(json.dumps(state).encode("utf-8")).hexdigest()
+
+
+def _apply_config_to_db(
+    ctx: FeedsContext, payload: dict, expected_revision: str,
+) -> tuple[dict, str]:
     """Replace the user's feeds + categories with ``payload``.
+
+    Returns the summary and the revision of what was stored. Raises
+    :class:`ConfigChangedError`, with nothing written, when the stored list is
+    not the one ``expected_revision`` names.
 
     Wholesale-replace semantics: feeds and categories that disappeared
     from the payload are removed from the DB. Without this, a feed
@@ -787,6 +861,12 @@ def _apply_config_to_db(ctx: FeedsContext, payload: dict) -> dict:
     categories_removed = 0
 
     with feeds_db.connect(ctx.db_path) as conn:
+        # The lock before the check, so no other writer can add a feed between
+        # the comparison and the delete sweep below.
+        conn.execute("BEGIN IMMEDIATE")
+        if _config_revision(conn) != expected_revision:
+            raise ConfigChangedError
+
         settings_payload = payload.get("settings") or {}
         # Read before anything is written: the comparison below is between the
         # maximum the feeds were last polled under and the one they will be
@@ -941,12 +1021,14 @@ def _apply_config_to_db(ctx: FeedsContext, payload: dict) -> dict:
                 "WHERE last_throttled_at IS NULL AND error_count = 0"
             )
 
+        new_revision = _config_revision(conn)
         conn.commit()
 
-    return {
+    summary = {
         "categories_added": cats_added,
         "categories_removed": categories_removed,
         "feeds_added": feeds_added,
         "feeds_updated": feeds_updated,
         "feeds_removed": feeds_removed,
     }
+    return summary, new_revision

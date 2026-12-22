@@ -1606,6 +1606,9 @@ def _process_deferred_health_ops(
                         notes=entry.get("notes"),
                     )
                     count += 1
+                elif op == "delete_stat":
+                    health_db.delete_stat(conn, int(entry["stat_id"]))
+                    count += 1
                 elif op == "insert_panel":
                     enc_id = entry.get("encounter_id")
                     pid = health_db.insert_panel(

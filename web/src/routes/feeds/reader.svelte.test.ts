@@ -220,10 +220,54 @@ it.each([false, true])(
     await screen.findByText('Gallery body');
     invalidateNavUnreadCounts.mockClear();
     await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
-    expect(api.markAsRead).toHaveBeenCalledWith('all', { before_id: 1 });
+    await confirmMarkRead('every feed');
+    await waitFor(() => expect(api.markAsRead).toHaveBeenCalledWith('all', { before_id: 1 }));
+    if (fails)
+      await waitFor(() => expect(get(currentNotice)?.message).toBe("Couldn't mark these as read."));
     expect(invalidateNavUnreadCounts).toHaveBeenCalledTimes(fails ? 0 : 1);
   },
 );
+
+async function confirmMarkRead(names: string) {
+  const dialog = await screen.findByRole('dialog', { name: 'Mark all as read' });
+  expect(dialog).toHaveTextContent(`entries in ${names} as read`);
+  expect(api.markAsRead).not.toHaveBeenCalled();
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Mark all read' }));
+}
+
+it('Shift+A asks first, and Cancel marks nothing', async () => {
+  render(Page);
+  await screen.findByText('Gallery body');
+  api.updateEntriesStatus.mockClear();
+  await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+  const dialog = await screen.findByRole('dialog', { name: 'Mark all as read' });
+  expect(dialog).toHaveTextContent('every feed');
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(api.markAsRead).not.toHaveBeenCalled();
+  expect(api.updateEntriesStatus).not.toHaveBeenCalled();
+});
+
+it('Shift+A asks nothing while the cards on screen are of the view before', async () => {
+  render(Page);
+  await screen.findByText('Gallery body');
+  api.updateEntriesStatus.mockClear();
+  api.getFeeds.mockRejectedValueOnce(new Error('Offline'));
+  showStarred.set(true);
+  await screen.findByText('Failed to load feeds');
+  await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+  await tick();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(api.updateEntriesStatus).not.toHaveBeenCalled();
+});
+
+it('Shift+A in the open reader asks nothing, since the question would be under it', async () => {
+  const { reader } = await open();
+  await fireEvent.keyDown(reader, { key: 'A', shiftKey: true });
+  await tick();
+  expect(screen.queryByRole('dialog', { name: 'Mark all as read' })).toBeNull();
+  expect(api.markAsRead).not.toHaveBeenCalled();
+});
 
 it('Shift+A in a category view marks only that category', async () => {
   api.markAsRead.mockResolvedValue({ status: 'ok', updated: 1 } as never);
@@ -231,6 +275,7 @@ it('Shift+A in a category view marks only that category', async () => {
   render(Page);
   await screen.findByText('Gallery body');
   await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+  await confirmMarkRead('this category');
   expect(api.markAsRead).toHaveBeenCalledWith('category', { id: 7, before_id: 1 });
 });
 
@@ -250,6 +295,7 @@ it('Shift+A in the Starred view marks only the unread entries on screen', async 
   await screen.findByText('Older body');
   invalidateNavUnreadCounts.mockClear();
   await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+  await confirmMarkRead('the starred posts on this page');
   expect(api.markAsRead).not.toHaveBeenCalled();
   expect(api.updateEntriesStatus).toHaveBeenCalledWith([40, 9], 'read');
   await waitFor(() => expect(invalidateNavUnreadCounts).toHaveBeenCalledTimes(1));
