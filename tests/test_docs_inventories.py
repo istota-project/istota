@@ -22,13 +22,18 @@ a commit is what catches that direction.
 
 from __future__ import annotations
 
+import dataclasses
 import re
+import tomllib
 from pathlib import Path
 
 from istota import config as config_module
+from istota.config import BriefingSharedBlock, Config, ProviderConfig, UserConfig
 from istota.credentials import schema as secret_schema
 from istota.transport import registry as registry_module
 from tests.support.drift import source_of
+from tests.test_config_field_coverage import walk_fields
+from tests.test_config_section_coverage import walk_sections
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -311,3 +316,232 @@ class TestTheBundledSkillsTable:
         assert len(dirs) >= 40, f"only {len(dirs)} skill directories found"
         assert not dirs - rows, f"skills missing from the table: {sorted(dirs - rows)}"
         assert not rows - dirs, f"rows naming no skill directory: {sorted(rows - dirs)}"
+
+
+#: Tables whose header names one item of a dict or list of dataclasses.
+CONFIG_ITEMS = {
+    "users.<id>": UserConfig,
+    "providers.<id>": ProviderConfig,
+    "briefings.shared_blocks": BriefingSharedBlock,
+}
+
+#: Item fields that are not keys of the file: the loader fills them from the
+#: retired spellings the page describes in prose.
+CONFIG_ITEM_NOT_SETTINGS = {
+    "users.<id>.briefings",
+    "users.<id>.legacy_briefing_seeds",
+    "users.<id>.default_briefings",
+}
+
+#: Documented defaults that are not the dataclass's, each with the reason.
+CONFIG_COMPUTED_DEFAULTS = {
+    "security.credential_broker.enforce_reveal": "follows `enabled`",
+    "users.<id>.display_name": "the loader falls back to the user id",
+}
+
+#: Tables whose keys the operator names, or which hold one app's or model's
+#: values, so no dataclass field answers to a row.
+CONFIG_FREE_TABLES = {
+    "models.overrides", "providers.<id>.compat",
+    "servarr.apps.<app>", "servarr.defaults.<app>",
+}
+
+UNSET = object()
+
+
+def config_doc() -> str:
+    """The configuration pages, joined. Every row is scoped by its heading."""
+    folder = ROOT / "docs" / "reference" / "configuration"
+    return "\n".join(path.read_text() for path in sorted(folder.glob("*.md")))
+
+
+def documented_settings(text: str) -> dict[str, str | None]:
+    """`table.key` -> the default cell, for every row of a settings table.
+
+    A heading that names a table in backticks opens it, and deeper headings
+    without a name stay in it. Only a table whose header row starts with
+    "Setting" or "Old setting" holds keys, and only one with a "Default"
+    column says a default; the rest map to `None`.
+    """
+    found: dict[str, str | None] = {}
+    table, level, columns, fenced = None, 0, None, False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        if fenced:
+            continue
+        heading = re.match(r"(#+) (.*)", line)
+        if heading:
+            columns = None
+            depth = len(heading[1])
+            named = re.fullmatch(r"`\[{1,2}([^\]`]+)\]{1,2}`", heading[2].strip())
+            if named:
+                table, level = named[1], depth
+            elif heading[2].strip() == "Top-level settings":
+                table, level = "", depth
+            elif depth <= level:
+                table = None
+            continue
+        if not line.startswith("|"):
+            columns = None
+            continue
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
+        if columns is None:
+            columns = cells
+            continue
+        if table is None or columns[0] not in {"Setting", "Old setting"}:
+            continue
+        for key in re.findall(r"`([a-z_0-9]+)`", cells[0]):
+            default = cells[columns.index("Default")] if "Default" in columns else None
+            path = f"{table}.{key}" if table else key
+            assert path not in found, f"{path} has two rows"
+            found[path] = default
+    return found
+
+
+def documented_tables(text: str) -> set[str]:
+    return set(re.findall(r"^#+ `\[{1,2}([^\]`]+)\]{1,2}`$", text, re.M))
+
+
+def config_settings() -> dict[str, object]:
+    """`table.key` -> the dataclass default, for every key the file may hold."""
+    settings: dict[str, object] = {}
+    config = Config()
+    not_settings = config_module._NOT_CONFIGURATION
+    for path in walk_fields(config):
+        if path in not_settings or any(part.startswith("_") for part in path.split(".")):
+            continue
+        value = config
+        for part in path.split("."):
+            value = getattr(value, part)
+        settings[path] = value
+    for table, item in CONFIG_ITEMS.items():
+        for field in dataclasses.fields(item):
+            path = f"{table}.{field.name}"
+            if path in CONFIG_ITEM_NOT_SETTINGS or field.name.startswith("_"):
+                continue
+            if field.default is not dataclasses.MISSING:
+                settings[path] = field.default
+            elif field.default_factory is not dataclasses.MISSING:
+                settings[path] = field.default_factory()
+            else:
+                settings[path] = UNSET
+    return settings
+
+
+def config_dicts(instance: object, prefix: str = "") -> set[str]:
+    """Every dict or collection field, which is a table or a row of its parent."""
+    found = set()
+    for field in dataclasses.fields(instance):
+        value = getattr(instance, field.name)
+        path = f"{prefix}.{field.name}" if prefix else field.name
+        if dataclasses.is_dataclass(value):
+            found |= config_dicts(value, path)
+        elif isinstance(value, dict):
+            found.add(path)
+    return found
+
+
+def undocumented_settings(text: str) -> list[str]:
+    rows, tables = documented_settings(text), documented_tables(text)
+    missing = [path for path in config_settings() if path not in rows]
+    for path in config_dicts(Config()):
+        named = {path, f"{path}.<id>", f"{path}.<app>"}
+        if path not in rows and not named & tables:
+            missing.append(path)
+    return sorted(missing)
+
+
+def rows_naming_no_setting(text: str) -> list[str]:
+    known = set(config_settings()) | config_dicts(Config())
+    known |= {section.path for section in walk_sections(Config())}
+    free = CONFIG_FREE_TABLES | config_dicts(Config())
+    return sorted(
+        path for path in documented_settings(text)
+        if path not in known and path.rpartition(".")[0] not in free
+    )
+
+
+def documented_default(cell: str) -> object:
+    """The value a default cell states: its first code span as TOML, or no value."""
+    if cell.startswith(("unset", "required")):
+        return None if cell.startswith("unset") else UNSET
+    span = re.match(r"`([^`]+)`", cell)
+    if not span:
+        return cell
+    try:
+        return tomllib.loads(f"value = {span[1]}")["value"]
+    except tomllib.TOMLDecodeError:
+        return cell
+
+
+def wrong_defaults(text: str) -> tuple[list[str], int]:
+    """The documented defaults that differ from the dataclass, and how many were compared."""
+    wrong, compared = [], 0
+    actual = config_settings()
+    for path in config_dicts(Config()):
+        value = Config()
+        for part in path.split("."):
+            value = getattr(value, part)
+        actual.setdefault(path, value)
+    for path, cell in documented_settings(text).items():
+        if cell is None or path not in actual or path in CONFIG_COMPUTED_DEFAULTS:
+            continue
+        compared += 1
+        said, value = documented_default(cell), actual[path]
+        value = str(value) if isinstance(value, Path) else value
+        value = list(value) if isinstance(value, (tuple, set, frozenset)) else value
+        if said != value or isinstance(said, bool) != isinstance(value, bool):
+            wrong.append(f"{path}: the page says {cell}, the code {value!r}")
+    return sorted(wrong), compared
+
+
+class TestTheConfigurationReference:
+    """`docs/reference/configuration/` against the `Config` tree.
+
+    Scoped by table: `enabled` and `model` are keys of a dozen tables, so a
+    search for the bare name finds almost any deleted row somewhere else.
+    """
+
+    def test_every_setting_has_a_row_under_its_table(self):
+        missing = undocumented_settings(config_doc())
+        assert not missing, "no row in docs/reference/configuration/: " + ", ".join(missing)
+
+    def test_no_row_names_a_setting_that_does_not_exist(self):
+        stale = rows_naming_no_setting(config_doc())
+        assert not stale, "documented, but not a setting: " + ", ".join(stale)
+
+    def test_every_documented_default_is_the_code_s(self):
+        wrong, compared = wrong_defaults(config_doc())
+        assert compared > 400, f"only {compared} defaults compared"
+        assert not wrong, "\n".join(wrong)
+
+    def test_the_exceptions_are_still_needed(self):
+        assert CONFIG_COMPUTED_DEFAULTS.keys() <= documented_settings(config_doc()).keys()
+
+    def test_the_index_links_every_table(self):
+        index = (ROOT / "docs" / "reference" / "configuration" / "index.md").read_text()
+        linked = set(re.findall(r"\[`\[{1,2}([^\]`]+)\]{1,2}`\]\(", index))
+        settings = config_settings()
+        tables = {
+            section.path for section in walk_sections(Config())
+            if any(path.rpartition(".")[0] == section.path for path in settings)
+        }
+        tables |= CONFIG_ITEMS.keys() | {"models.aliases", "private_hosts", "servarr.apps.<app>"}
+        assert not tables - linked, f"not in the index: {sorted(tables - linked)}"
+
+    def test_the_guards_report_a_deleted_row_a_stale_one_and_a_changed_default(self):
+        text = config_doc()
+        row = "| `accuracy_threshold_m` | `100.0` |"
+        enabled = "| `enabled` | `false` | Learn and use playbooks |\n"
+        assert text.count(row) == text.count(enabled) == 1
+
+        assert undocumented_settings(text.replace(enabled, "")) == ["playbooks.enabled"]
+        assert undocumented_settings(text.replace("## `[models.aliases]`", "## Aliases")) == [
+            "models.aliases",
+        ]
+        renamed = text.replace(row, "| `accuracy_m` | `100.0` |")
+        assert undocumented_settings(renamed) == ["location.accuracy_threshold_m"]
+        assert rows_naming_no_setting(renamed) == ["location.accuracy_m"]
+        changed, _ = wrong_defaults(text.replace(row, "| `accuracy_threshold_m` | `50.0` |"))
+        assert len(changed) == 1 and changed[0].startswith("location.accuracy_threshold_m:")
