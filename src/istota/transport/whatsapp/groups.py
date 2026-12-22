@@ -46,6 +46,7 @@ everyone in the group would read them.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -997,6 +998,9 @@ def handle_group_message(
         # move a roster makes, so `record_inbound` finds them present.
         _relabel(conn, room.token, identity_rules.normalize_lid(event.group.sender_lid),
                  sender_jid, user_id)
+    # A member's turn runs at that user's reach, so a number that now belongs
+    # to another account is reported here as in the direct chat (#1384).
+    account_alerts = identity_rules.note_account(conn, event.from_user)
     attached = False
     # A turn from an outage's backlog (#1009): joins one catch-up task, and
     # never answers a parked question.
@@ -1015,6 +1019,10 @@ def handle_group_message(
         if not attached:
             _report_stranded_media(event, result.disposition)
         _set_disposition(conn, event, result.disposition, result.task_id)
+        if account_alerts:
+            result = dataclasses.replace(
+                result, pending_alerts=result.pending_alerts + account_alerts,
+            )
         return result
 
     text = render_mentions(

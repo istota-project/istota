@@ -1575,6 +1575,7 @@ def whatsapp_binding_state(binding) -> tuple | None:
         binding.bootstrap_phone_number,
         binding.bsuid,
         binding.jid,
+        binding.lid,
         binding.provider,
         binding.send_id,
         binding.username,

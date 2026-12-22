@@ -595,8 +595,8 @@ async function loadBaileys() {
 const USER_JID_DOMAIN = '@s.whatsapp.net';
 const GROUP_JID_DOMAIN = '@g.us';
 // Not a forwardable domain of its own — `chatAddress` translates a chat in it
-// to the phone JID beside it, and nothing in this namespace ever crosses the
-// socket.
+// to the phone JID beside it. A LID crosses the socket only as `sender_lid`
+// and in rosters and mentions, never as the sender's address.
 const LID_JID_DOMAIN = '@lid';
 
 function isGroupJid(jid) {
@@ -665,6 +665,21 @@ function chatAddress(key) {
 }
 
 /*
+ * The LID of a direct chat's correspondent, or `''` when the key names none.
+ * It is the chat's own address or the alternate one, whichever way round
+ * WhatsApp addressed the chat. `chatAddress` gives the daemon a number, and a
+ * number can pass to somebody else; this is what tells the two accounts apart
+ * (#1384).
+ */
+function chatLid(key) {
+  const jid = key && key.remoteJid;
+  if (typeof jid !== 'string') return '';
+  if (jid.endsWith(LID_JID_DOMAIN)) return jid;
+  const alt = key.remoteJidAlt;
+  return typeof alt === 'string' && alt.endsWith(LID_JID_DOMAIN) ? alt : '';
+}
+
+/*
  * A JID with its device suffix dropped: `123:4@s.whatsapp.net` is the same
  * account as `123@s.whatsapp.net`, and the paired session's own id carries
  * one. `''` for anything that is not a string with a domain.
@@ -683,13 +698,20 @@ function bareJid(jid) {
  * group it is a LID. Its phone JID is `participantAlt` (Baileys 7) or
  * `participantPn` (6.7.x), the same server-stamped field `chatAddress` reads
  * for a direct chat, and failing those the group's own roster (`lidToPn`,
- * from the last `groupMetadata` read). A sender WhatsApp shows only by LID
+ * from the last `groupMetadata` read). On a phone-addressed group the two are
+ * the other way round. A sender WhatsApp shows only by LID
  * crosses with `lid` alone and is a guest on the daemon's side (D1).
  */
 function groupSender(key, lidToPn) {
   const participant = key && key.participant;
   if (typeof participant !== 'string') return { jid: '', lid: '' };
-  if (participant.endsWith(USER_JID_DOMAIN)) return { jid: participant, lid: '' };
+  if (participant.endsWith(USER_JID_DOMAIN)) {
+    const alt = key.participantAlt;
+    return {
+      jid: participant,
+      lid: typeof alt === 'string' && alt.endsWith(LID_JID_DOMAIN) ? alt : '',
+    };
+  }
   if (!participant.endsWith(LID_JID_DOMAIN)) return { jid: '', lid: '' };
   let pn = key.participantAlt || key.participantPn;
   if (!(typeof pn === 'string' && pn.endsWith(USER_JID_DOMAIN)) && lidToPn) {
@@ -3180,7 +3202,7 @@ class Session {
       if (group && !this.groupRosters.has(jid)) await this.sendGroupRoster(jid);
       const sender = group
         ? groupSender(message.key, this.groupRosters.get(jid))
-        : { jid: '', lid: '' };
+        : { jid: '', lid: chatLid(message.key) };
       // The `group` flag is read off the chat rather than inferred from the
       // JID's spelling on the daemon's side, which is why it is sent. A group
       // message names its sender beside the chat, and whether it mentions
@@ -3722,6 +3744,7 @@ module.exports = {
   outboundContents,
   bareJid,
   chatAddress,
+  chatLid,
   collectMediaChunk,
   groupSender,
   groupMentions,

@@ -1353,6 +1353,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_user_bindings (
     bootstrap_phone_number TEXT NOT NULL DEFAULT '',  -- E.164; first binding and fallback only
     bsuid TEXT NOT NULL DEFAULT '',                   -- durable Business-Scoped User ID (Cloud)
     jid TEXT,                                         -- `<number>@s.whatsapp.net` (Baileys)
+    lid TEXT,                                         -- WhatsApp's id for the account behind `jid`; evidence, never a lookup key
     provider TEXT,                                    -- which adapter owns the identity; NULL = whatsapp_cloud
     send_id TEXT NOT NULL DEFAULT '',                 -- current opaque destination
     username TEXT NOT NULL DEFAULT '',                -- display only, never an auth fallback
