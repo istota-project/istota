@@ -285,7 +285,7 @@ An id has 2 to 64 lowercase letters, digits, `.`, `_` and `-`, and starts with a
 
 `--revision` is the number that `show` prints. A change based on an older one is refused. A new member can read what the group wrote before, so adding one needs `--acknowledge-history`. The last owner who can sign in cannot leave while other such members remain, unless `--replacement-owner` names a new one.
 
-If `create` says that storage is unavailable, the group exists. Run `ensure-storage` when the workspace is back. See [Groups](../../features/groups.md).
+If `create` says that storage is unavailable, the group exists. Run `ensure-storage` when the workspace is back. See [Groups](../groups.md).
 
 ## Resources
 

@@ -211,7 +211,7 @@ What of a room's history goes into a prompt.
 
 ## `[speech_gate]`
 
-Whether the bot answers a message that does not address it, in a room with several people. A direct conversation is never gated, and a message that mentions the bot is always answered. Every message is recorded in any mode. See [shared rooms](../../features/shared-rooms.md#when-the-bot-speaks).
+Whether the bot answers a message that does not address it, in a room with several people. A direct conversation is never gated, and a message that mentions the bot is always answered. Every message is recorded in any mode. See [shared rooms](../shared-rooms.md#when-a-message-is-answered).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -290,4 +290,4 @@ It carries heartbeat alerts and the output of scheduled jobs with `output_target
 
 - [How to run the Talk signaling server](../../how-to/connect/run-the-talk-signaling-server.md)
 - [Email](../../features/email.md), [SMS](../../features/sms.md), [WhatsApp](../../features/whatsapp.md) and [Talk](../../features/talk.md)
-- [Shared rooms](../../features/shared-rooms.md)
+- [Shared rooms](../shared-rooms.md)

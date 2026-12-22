@@ -121,6 +121,11 @@ PAGES_BEFORE_THE_RESTRUCTURE_DIGEST = (
 
 #: The ones a stage has sorted, whether they moved or kept their path.
 SORTED = frozenset({
+    "architecture/rooms",
+    "features/groups",
+    "features/relay",
+    "features/room-veto",
+    "features/shared-rooms",
     "EXPERIMENTAL",
     "configuration/credentials",
     "configuration/declarative-settings",
