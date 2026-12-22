@@ -245,14 +245,14 @@ Use this when `istota-stack restore` has no copy of the settings to work from.
 
    If it says `no snapshots found`, they are not where the settings say. Correct that first.
 
-   Then restore the databases. Run this twice: the first run brings back the list of users, and the second the module databases of every user on it:
+   Then restore the databases. This restores the main database first, and then the module databases of every user in it:
 
    ```bash
    sudo istota-stack compose run --rm --no-deps --entrypoint istota-drop daemon \
        python -m istota.maintenance.db_restore --all
    ```
 
-   Read the output, not the exit status. Both runs must print `framework: restored` with a date. `framework: no_snapshot` means that nothing was restored, although the command exits 0. `refused_empty` beside a module is a module that user never used. `no_snapshot` is one with no snapshot in the folders: the user never used it, or the file was not copied. If the user had data there, find `<user>/<module>.db.age` (or `.db`) in your backup's dated folders, copy it and run the restore again, before you start the stack. The command exits 1 after a `refused_empty`, and that is not a problem. The next backup may list the same modules once as `vanished`. For any other failure, stop and read the message.
+   It must print `framework: restored` with a date, and exit 0. If it exits 1, stop and read the message. `no_snapshot` beside a module does not fail it, and means that there is no snapshot in the folders: the user never used that module, or the file was not copied. If the user had data there, find `<user>/<module>.db.gz.age` (or `.db.gz`, or `.db`) in your backup's dated folders, copy it and run the restore again, before you start the stack.
 
 8. Set the machine up:
 

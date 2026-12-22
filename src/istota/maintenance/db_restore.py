@@ -21,6 +21,9 @@ Restore the whole set after a disaster::
 
     python -m istota.maintenance.db_restore --all        # newest good snapshot of every DB
 
+It restores the framework DB first and takes the users from it, and exits 1
+unless that one was restored.
+
 Or a single DB / point in time::
 
     python -m istota.maintenance.db_restore --user alice --module location --date 2026-07-11
@@ -245,24 +248,51 @@ def restore_database(
     return {**result, "status": "restored"}
 
 
+def _holds_no_rows(path: Path) -> bool:
+    return not path.exists() or _data_row_count(path) == 0
+
+
+def _restore_module(config, user_id: str, module: str, *, date, dry_run, force, key) -> dict:
+    """One module of a whole-set restore. An empty snapshot is a module the
+    user never used, and over nothing it loses nothing, so it is put back
+    rather than counted as a refusal."""
+    result = restore_database(
+        config, user=user_id, module=module, date=date, dry_run=dry_run, force=force, key=key)
+    if (
+        result["status"] == "refused_empty"
+        and result["rows"] == 0
+        and _holds_no_rows(Path(result["dest"]))
+    ):
+        again = restore_database(
+            config, user=user_id, module=module, date=result["date"],
+            dry_run=dry_run, force=True, key=key)
+        if "skipped" in result:
+            again["skipped"] = result["skipped"]
+        return again
+    return result
+
+
 def restore_all(
-    config, *, date: str | None = None, dry_run: bool = False, force: bool = False,
+    config, *, load, date: str | None = None, dry_run: bool = False, force: bool = False,
     key: str | None = None,
 ) -> list[dict]:
-    """Restore the framework DB + every configured user's module DBs from their
-    newest good snapshot (or the given ``date``). Labels with no snapshot are
-    reported ``no_snapshot``, not errors."""
-    results = [
-        restore_database(config, label="framework", date=date, dry_run=dry_run, force=force, key=key)
-    ]
+    """Restore the framework DB, then every user's module DBs, from their
+    newest good snapshot (or the given ``date``).
+
+    ``load`` returns the config again once the framework DB is back: the users
+    are its ``user_profiles`` rows, which a new machine has nowhere else
+    (#1355). A dry run restores nothing to read them from, so it covers the
+    users ``config`` already names. A label with no snapshot is reported
+    ``no_snapshot``."""
+    framework = restore_database(
+        config, label="framework", date=date, dry_run=dry_run, force=force, key=key)
+    if framework["status"] == "restored":
+        config = load()
+    results = [framework]
     for user_id in config.users:
         for module in MODULES:
-            results.append(
-                restore_database(
-                    config, user=user_id, module=module,
-                    date=date, dry_run=dry_run, force=force, key=key,
-                )
-            )
+            results.append(_restore_module(
+                config, user_id, module, date=date, dry_run=dry_run, force=force, key=key))
     return results
 
 
@@ -309,7 +339,9 @@ def main() -> int:
 
     key = _cli_key()
     if args.all:
-        results = restore_all(config, date=args.date, dry_run=args.dry_run, force=args.force, key=key)
+        results = restore_all(
+            config, load=load_config, date=args.date, dry_run=args.dry_run, force=args.force, key=key,
+        )
     else:
         results = [
             restore_database(
@@ -335,11 +367,13 @@ def main() -> int:
         if status in ("error", "refused_empty", "no_destination", "daemon_running"):
             failed += 1
             print(line, file=sys.stderr)
-        elif status == "no_snapshot" and not args.all:
+        elif status == "no_snapshot" and (not args.all or r["label"] == "framework"):
             failed += 1
             print(line, file=sys.stderr)
         else:
             print(line)
+    if args.all and args.dry_run:
+        print("modules are listed for the users known now; a restore covers the users in the framework snapshot")
     return 1 if failed else 0
 
 
