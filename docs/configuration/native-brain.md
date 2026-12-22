@@ -22,7 +22,7 @@ provider = "anthropic"                     # required: anthropic, openrouter, or
 model = "<model id>"                       # an id the provider lists
 effort = ""                                # default reasoning effort (see below)
 max_turns = 100                            # hard cap on assistant turns per task
-max_tokens = 16384                         # per-completion output cap
+max_tokens = 32000                         # per-completion output cap
 ```
 
 `provider` names a provider: one endpoint and the key for it. It has no default, so a native brain with no provider is unavailable rather than quietly billing a service; doctor's `runtime.native_brain` says which field to set. `anthropic` (`https://api.anthropic.com`) and `openrouter` (`https://openrouter.ai/api/v1`) are built in and need no table. A request to a provider carries that provider's key, whichever brain sends it.

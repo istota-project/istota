@@ -104,6 +104,14 @@ class TestTextCompletion:
         assert result.usage.cost_usd == 0.007
         assert result.usage.turns == 1
 
+    @pytest.mark.parametrize("cfg, sent", [({}, 32000), ({"max_tokens": 8000}, 8000)])
+    def test_request_carries_the_configured_output_cap(self, tmp_path, cfg, sent):
+        provider = MockProvider(
+            [AssistantMessage(content=[TextContent(text="ok")], stop_reason="end_turn")]
+        )
+        _brain(provider, **cfg).execute(_req("hi", tmp_path))
+        assert provider.calls[0]["max_tokens"] == sent
+
     def test_max_tokens_truncation_marker(self, tmp_path):
         # NB-15: a final answer cut off at the output-token cap is delivered with
         # a visible marker, not as a clean completion.

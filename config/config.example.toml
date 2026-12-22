@@ -147,7 +147,7 @@ features = []
 #                                            #   real windows on its [providers.<id>]
 #                                            #   table, or set the window here.
 # max_turns = 100                            # hard cap on assistant turns/task
-# max_tokens = 16384                         # per-completion output cap
+# max_tokens = 32000                         # per-completion output cap
 # compaction_reserve_tokens = 0              # headroom compaction leaves free below the context
 #                                            #   window. 0 derives it from the window, which is
 #                                            #   what a small-window local model wants — the

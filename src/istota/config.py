@@ -2277,7 +2277,7 @@ class NativeBrainConfig:
     extra_headers: dict = field(default_factory=dict)
     context_window: int = 0  # 0 = resolve from fetched catalog / 200k default
     max_turns: int = 100
-    max_tokens: int = 16384
+    max_tokens: int = 32000
     # Per-model capability/window overrides ([brain.native.model_overrides]).
     # Maps a model id to a partial ModelInfo (context_window, supports_thinking,
     # supports_vision, supports_structured_outputs, max_output_tokens, prices). Lets a non-Anthropic
