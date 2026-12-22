@@ -1029,6 +1029,33 @@ class TestUpdate:
         assert out["would"][0].startswith("would change category, date, password, slug of ")
         assert writes(env.site) == []
 
+    @pytest.mark.parametrize("status", ["draft", "pending"])
+    def test_unpublishing_is_gated_and_the_line_says_so(self, env, posts, capsys, status):
+        posts.add(status="publish", title={"raw": "T"})
+        _, out = run(["update", "--id", "50", "--status", status], capsys)
+        assert out["reason"] == "confirmation_required"
+        assert any(line.endswith(f"(post #50) {status}, which takes it off the site on blog")
+                   for line in out["would"]), out
+        assert writes(env.site) == []
+
+    @pytest.mark.parametrize("argv, tail", [
+        (["private"], "private, now, which takes it off the site on blog"),
+        (["future", "--date", "2030-01-01T09:00"], "which takes it off the site until then on blog"),
+    ])
+    def test_the_other_ways_to_unpublish_say_so_too(self, env, posts, capsys, argv, tail):
+        posts.add(status="publish", title={"raw": "T"})
+        _, out = run(["update", "--id", "50", "--status", *argv], capsys)
+        assert out["reason"] == "confirmation_required"
+        assert any(line.endswith(tail) for line in out["would"]), out
+        assert writes(env.site) == []
+
+    def test_a_status_the_skill_does_not_know_is_gated(self, env, posts, capsys):
+        posts.add(status="some-plugin-status", title={"raw": "T"})
+        _, out = run(["update", "--id", "50", "--title", "x"], capsys)
+        assert out["reason"] == "confirmation_required"
+        assert "which is not a draft (some-plugin-status)" in out["would"][0]
+        assert writes(env.site) == []
+
     @pytest.mark.parametrize("status", ["publish", "private"])
     def test_making_a_draft_public_is_gated(self, env, posts, capsys, status):
         posts.add(title={"raw": "D"})
@@ -1085,13 +1112,54 @@ class TestPublishAndDelete:
         assert body_of(writes(env.site)[0]) == {"status": "publish", "date": "2030-01-01T09:00:00"}
         assert out["readback"]["changed"] == ["status"]
 
-    def test_delete_without_force_trashes_ungated(self, env, posts, capsys):
-        posts.add()
+    @pytest.mark.parametrize("status", ["draft", "pending"])
+    def test_trashing_a_draft_is_ungated(self, env, posts, capsys, status):
+        posts.add(status=status)
         code, out = run(["delete", "--id", "50"], capsys)
         assert code == 0, out
         [request] = writes(env.site)
         assert request.method == "DELETE" and "force" not in request.url.params
         assert out["trashed"] is True and out["deleted"] is False
+
+    @pytest.mark.parametrize("status, clause", [
+        ("publish", "which is live (publish)"),
+        ("future", "which is live (future)"),
+        ("private", "which is live (private)"),
+        ("some-plugin-status", "which is not a draft (some-plugin-status)"),
+    ])
+    def test_trashing_a_live_post_is_gated(self, env, posts, capsys, status, clause):
+        posts.add(status=status, title={"raw": HOSTILE})
+        code, out = run(["delete", "--id", "50"], capsys)
+        assert code == 1 and out["reason"] == "confirmation_required", out
+        assert writes(env.site) == [] and posts.items[50]["status"] == status
+        [line] = out["would"]
+        assert line.startswith("would move ") and line.count(CLOSE) == 1
+        assert f"(post #50), {clause}, to the trash" in line
+        code, out = run(["delete", "--id", "50", "--confirmed"], capsys)
+        assert code == 0, out
+        [request] = writes(env.site)
+        assert request.method == "DELETE" and "force" not in request.url.params
+        assert out["trashed"] is True
+
+    @pytest.mark.parametrize("answer, reason", [
+        (httpx.Response(403, json={"code": "rest_forbidden_context", "message": "no"}),
+         "permission_denied"),
+        (httpx.Response(200, json=[]), "bad_response"),
+        (httpx.Response(200, json={"id": 50, "title": {"raw": "T"}}), "confirmation_required"),
+    ])
+    def test_a_post_whose_status_cannot_be_read_is_not_trashed(
+            self, env, posts, capsys, answer, reason):
+        posts.add()
+        env.site.routes[("GET", "/wp-json/wp/v2/posts/50")] = answer
+        code, out = run(["delete", "--id", "50"], capsys)
+        assert code == 1 and out["reason"] == reason, out
+        assert writes(env.site) == []
+
+    def test_a_post_already_in_the_trash_is_not_asked_about(self, env, posts, capsys):
+        posts.add(status="trash", title={"raw": "T"})
+        code, out = run(["delete", "--id", "50"], capsys)
+        assert code == 1 and out["reason"] == "request_refused", out
+        assert "already in the trash" in out["error"] and writes(env.site) == []
 
     def test_delete_force_is_gated(self, env, posts, capsys):
         posts.add(title={"raw": "Gone"})
@@ -1125,6 +1193,7 @@ class TestPublishAndDelete:
     ["update", "--id", "50", "--title", "x"],
     ["update", "--id", "51", "--status", "publish"],
     ["publish", "--id", "51"],
+    ["delete", "--id", "50"],
     ["delete", "--id", "51", "--force"],
     ["create", "--type", "post", "--title", "x", "--terms", "category=Nope", "--create-terms"],
     ["terms", "create", "--taxonomy", "category", "--name", "Nope"],

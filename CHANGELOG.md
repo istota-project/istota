@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **WordPress: trashing a live post asks first.** The bot could move a published, scheduled or private post to the trash without asking, although any edit to one needs your agreement. It now reads the post first and asks unless it is a draft or pending. Changing a media item's title, alt text or caption asks too, so a scheduled job that did either unattended is now refused.
 - **A group briefing says which days of your calendar it shares.** "1 day ahead" read only the day of the run, and every other choice also counted that day. The field, the approval and the list of shared sources now name the days that are read. What is shared has not changed, and approvals stay in force.
 - **The briefing editor says what a blank "Max age" does.** The hint for a shared block said a blank field meant 24 hours; it means no limit.
 - **"Generate now" is off while a group briefing is switched off or paused.** It could be pressed and was then refused. The line under it now says what to do, and Preview still works.
