@@ -56,7 +56,7 @@ Each directory under `src/istota/skills/` is one skill. "Always" means `always_i
 
 | Skill | What it is for |
 |---|---|
-| `assignment` | Goals carried across days (admin; see [assignments](assignments.md)) |
+| `assignment` | Goals carried across days (admin; see [assignments](../reference/assignments.md)) |
 | `bookmarks` | Karakeep bookmark search and management |
 | `briefing` | Formatting rules for briefing output (eager for personal briefings, with `writing` as its companion) |
 | `briefings` | Briefing content blocks, sources and the archive |
@@ -138,7 +138,7 @@ egress: local
 Calendar operations use CalDAV...
 ```
 
-Supported frontmatter fields: `triggers`, `description`, `always_include`, `admin_only`, `cli`, `experimental` (requires `skill_<name>` in `[experimental] features`), `source_types`, `file_types`, `companion_skills`, `exclude_skills`, `dependencies`, `requires_capability`, `exclude_memory`, `exclude_persona`, `env` (JSON-encoded array of env spec objects), `shared_room` (`private` by default, or `safe` for a skill a guest's turn in a [shared room](../reference/shared-rooms.md#what-a-task-can-reach) may still use), `egress` (`local` for a skill that sends nothing off the deployment, `external` for one that does; a missing or unknown value loads as `external`, and a limited scheduled job loses an `external` skill unless its owner approved it, see [egress](../architecture/egress.md)).
+Supported frontmatter fields: `triggers`, `description`, `always_include`, `admin_only`, `cli`, `experimental` (requires `skill_<name>` in `[experimental] features`), `source_types`, `file_types`, `companion_skills`, `exclude_skills`, `dependencies`, `requires_capability`, `exclude_memory`, `exclude_persona`, `env` (JSON-encoded array of env spec objects), `shared_room` (`private` by default, or `safe` for a skill a guest's turn in a [shared room](../reference/shared-rooms.md#what-a-task-can-reach) may still use), `egress` (`local` for a skill that sends nothing off the deployment, `external` for one that does; a missing or unknown value loads as `external`, and a limited scheduled job loses an `external` skill unless its owner approved it, see [egress](../reference/sandbox.md#what-each-task-may-reach)).
 
 `requires_capability` gates a skill on a runtime capability being configured — `browser`, `devbox`, `nextcloud`, `whatsapp`, `servarr` (at least one app under `[servarr.apps]`, for the [servarr skill](servarr.md)), and `web` (the web UI on with `[site] hostname` set, for the `webui` skill's links). An install with no Nextcloud drops the `nextcloud` skill from selection, from the menu, and from the "Skill CLI tools" list, rather than offering something that cannot work.
 

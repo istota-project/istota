@@ -76,4 +76,4 @@ If it knows nothing in a shared room, look at who is in the room. One person out
 
 - [Groups](../../reference/groups.md)
 - [About shared rooms](../../explanation/shared-rooms.md)
-- [Group briefings](../../features/briefings.md#group-briefings)
+- [How to share a briefing with a group](../automate/share-a-briefing-with-a-group.md)

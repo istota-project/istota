@@ -36,5 +36,5 @@ Lines with other markers, and all other text, are left alone.
 
 ## Used by
 
-- [Scheduling](../../features/scheduling.md)
+- [How to schedule a job](../../how-to/automate/schedule-a-job.md)
 - [The workspace](workspace.md)

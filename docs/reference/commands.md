@@ -112,7 +112,7 @@ What the values mean: [`!room guests`](shared-rooms.md#guest-replies), [`!room s
 
 `!brain` says which brain the room runs on, what decided it, and what happens when that brain is not available. `!brain KIND` offers what the operator listed in [`[brain] room_selectable`](configuration/models-and-brain.md#brain), which is empty to begin with.
 
-It holds for everyone's messages in the room, on Talk, web chat and by phone. It does not hold for mail in the room or for scheduled work that posts there. A job has [`brain` in `CRON.md`](../features/scheduling.md).
+It holds for everyone's messages in the room, on Talk, web chat and by phone. It does not hold for mail in the room or for scheduled work that posts there. A job has [`brain` in `CRON.md`](files/cron-md.md#fields).
 
 - **A room with a brain of its own has no backup.** When that brain is not available, a message fails and says why. `!brain default` brings the backup back.
 - A brain that names models differently clears the room's model. The answer says so.

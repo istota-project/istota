@@ -41,7 +41,7 @@ Filters and groups can be combined. Add `--json` for a script. For fixed days, u
 
 | What you see | What to do |
 |---|---|
-| `scheduled` is large | Look for a job that runs often. Give it a cheaper [`model`](../../features/scheduling.md), or a precheck so that it runs only when there is something to do |
+| `scheduled` is large | Look for a job that runs often. Give it a cheaper [`model`](../../reference/files/cron-md.md#fields), or a precheck so that it runs only when there is something to do |
 | One room or user is large | [Set a cheaper model for the room](../chat/choose-a-model-for-a-room.md), or lower its effort |
 | `context_triage`, `speech_gate` or `sleep_cycle` is large | These run beside the tasks. Point the `classifier` and `general` [aliases](../../reference/configuration/models-and-brain.md#modelsaliases) at a cheaper model |
 | Few cached tokens on the native brain | [Turn on caching](run-the-native-brain.md#turn-on-caching) |

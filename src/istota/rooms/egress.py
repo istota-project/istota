@@ -902,7 +902,7 @@ def drop_job_approvals(
 ) -> list[str]:
     """Delete the `open:`, `public:` and `mail:` rows that do not name this digest,
     and return which kinds went. Host and `skill:` entries stay, on purpose (#984):
-    see "Grants that survive an edit" in docs/architecture/egress.md."""
+    see "Grants that survive an edit" in docs/development/internals/egress.md."""
     dropped = []
     for kind in JOB_REQUESTS:
         cursor = conn.execute(

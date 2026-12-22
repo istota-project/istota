@@ -99,7 +99,7 @@ Who the mail goes to decides, not what it says. One recipient in To, Cc or Bcc w
 
 | Special case | |
 |---|---|
-| A scheduled job, an assignment, a `TASKS.md` line or a briefing with limited access | Counts as `all`. Only a job can be allowed to follow the user's setting, [with `send_mail`](../../features/scheduling.md#mail-a-limited-job-sends) |
+| A scheduled job, an assignment, a `TASKS.md` line or a briefing with limited access | Counts as `all`. Only a job can be allowed to follow the user's setting, [with `send_mail`](../files/cron-md.md#mail) |
 | Mail from such a task to Istota's own address | Refused |
 | The user's own question on a thread, with the bot in To or addressed by name | The answer goes to exactly the people on that mail without waiting. This needs `authserv_id` and a passed sender check |
 | Mail that Istota writes itself: sign-in codes, notifications, group briefings, `istota email test` | Never waits |
@@ -213,7 +213,7 @@ Mail between a user and the bot alone is one room of the user's. Their first mai
 
 ## Watching an account
 
-`istota-skill email watch` is a [precheck](../../features/scheduling.md#prechecks) for a scheduled job. Anywhere else it is refused.
+`istota-skill email watch` is a [precheck](../files/cron-md.md#prechecks) for a scheduled job. Anywhere else it is refused.
 
 | Option | |
 |---|---|
