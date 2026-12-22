@@ -12,6 +12,7 @@ export { default as WalletCardsCard } from './WalletCardsCard.svelte';
 export { default as WalletPolicyCard } from './WalletPolicyCard.svelte';
 export { default as WalletPurchasesCard } from './WalletPurchasesCard.svelte';
 export { default as NetworkAccessCard } from './NetworkAccessCard.svelte';
+export { default as CredentialAccessCard } from './CredentialAccessCard.svelte';
 export { default as DeclaredRequests } from './DeclaredRequests.svelte';
 export { default as JobText } from './JobText.svelte';
 export { default as RequestEntry } from './RequestEntry.svelte';

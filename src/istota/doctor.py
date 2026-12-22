@@ -4982,6 +4982,7 @@ def check_credential_broker(config: "Config", probe: bool) -> list[CheckResult]:
     from istota.credentials.broker import ca
     from istota.credentials.broker.bindings import credential_groups, credential_name, get_entry_binding
     from istota.credentials.broker.grants import AUTO_GRANT_DECLINED, auto_grant_marker, get_grant
+    from istota.rooms.egress import credential_approved
     from istota.sandbox import peer_process
 
     prefix = "security.credential_broker"
@@ -5054,6 +5055,7 @@ def check_credential_broker(config: "Config", probe: bool) -> list[CheckResult]:
                     if not binding or not binding["hosts"]:
                         unbound += 1
                     elif (get_grant(conn, user_id, owner) is None
+                          and not credential_approved(conn, user_id, owner)
                           and auto_grant_marker(conn, user_id, owner) != AUTO_GRANT_DECLINED):
                         # A declined entry is ungranted on purpose: tagged
                         # `istota:nogrant`, or created by a task.

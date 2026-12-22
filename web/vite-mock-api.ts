@@ -7277,6 +7277,18 @@ const mockNetwork = {
           origin: 'declared',
         },
         { entry: 'open', hits: 1, last_seen: '2026-10-30 07:00:00', origin: 'runtime' },
+        {
+          entry: 'credential:portal',
+          hits: 1,
+          last_seen: '2026-10-30 07:00:00',
+          origin: 'declared',
+        },
+        {
+          entry: 'credential:old_portal',
+          hits: 1,
+          last_seen: '2026-10-30 07:00:00',
+          origin: 'runtime',
+        },
       ] as MockRefusal[],
     },
     {
@@ -7305,6 +7317,7 @@ const mockNetwork = {
       waiting_on: [] as string[],
       refused: [
         { entry: 'quotes.example.net', hits: 2, last_seen: '2026-10-30 07:00:00' },
+        { entry: 'credential:portal', hits: 1, last_seen: '2026-10-30 07:00:00' },
       ] as MockRefusal[],
     },
     {
@@ -7368,9 +7381,17 @@ const mockNetwork = {
 // release-watch's card goes under `MOCK_CRON_TASK_ID`'s reply. The mock has no
 // task-to-digest join, so it names the task; deciding the requests (here or in
 // Settings) empties the declared set and the card leaves on the next poll.
+// `credentials` is absent from the mock's literals and read as none, as the page does.
+type MockSubject = (typeof mockNetwork.subjects)[number] & { credentials?: string[] };
+const mockDecidedAtOnce = (row: MockRefusal) =>
+  row.origin === 'declared' && row.entry !== 'mail' && !row.entry.startsWith('credential:');
+const mockOfferedCredentials = () =>
+  mockCredentials
+    .filter((c) => !c.name.startsWith('forge.'))
+    .map(({ name, hosts }) => ({ name, hosts }));
 function mockNetworkRequests() {
   const network = mockNetwork.subjects[4];
-  const open = network.refused.some((row) => row.origin === 'declared' && row.entry !== 'mail');
+  const open = network.refused.some(mockDecidedAtOnce);
   if (!open) return [];
   const nextMonday = new Date();
   nextMonday.setDate(nextMonday.getDate() + ((8 - nextMonday.getDay()) % 7 || 7));
@@ -7391,7 +7412,9 @@ function mockNetworkRequests() {
 function mockNetworkRoutes(url: string, method: string, body: any): unknown | undefined {
   const root = '/istota/api/settings/network';
   if (!url.startsWith(root + '/') || method !== 'POST') return undefined;
-  const item = mockNetwork.subjects.find((s) => s.subject === body?.subject);
+  const item: MockSubject | undefined = mockNetwork.subjects.find(
+    (s) => s.subject === body?.subject,
+  );
   if (!item) return { __status: 404, error: 'not_found', detail: 'There is no such item.' };
   const entry: string = body.entry ?? '';
   const drop = () => {
@@ -7405,6 +7428,13 @@ function mockNetworkRoutes(url: string, method: string, body: any): unknown | un
     drop();
     return { ok: true };
   }
+  if (url === root + '/credential') {
+    if (!mockOfferedCredentials().some((c) => c.name === body.name))
+      return { __status: 400, detail: 'You have no stored credential with that name.' };
+    item.credentials = [...new Set([...(item.credentials ?? []), body.name])].sort();
+    item.refused = item.refused.filter((row) => row.entry !== `credential:${body.name}`);
+    return { ok: true };
+  }
   if (url === root + '/mail') {
     if (!item.job || item.job.send_mail !== 'policy')
       return { __status: 400, field: 'entry', detail: 'This job does not ask to send mail.' };
@@ -7416,6 +7446,7 @@ function mockNetworkRoutes(url: string, method: string, body: any): unknown | un
   if (url === root + '/grants/remove') {
     if (entry.startsWith('mail:') && item.job) item.job.mail_approved = false;
     item.hosts = item.hosts.filter((value) => value !== entry);
+    item.credentials = item.credentials?.filter((value) => `credential:${value}` !== entry);
     item.skills = item.skills.filter((value) => `skill:${value}` !== entry);
     item.approvals = item.approvals.filter((value) => value !== entry);
     if (entry.startsWith('open:') || entry.startsWith('public:')) item.state = 'limited';
@@ -7427,7 +7458,7 @@ function mockNetworkRoutes(url: string, method: string, body: any): unknown | un
   }
   if (url === root + '/declared') {
     const open = item.refused
-      .filter((row) => row.origin === 'declared' && row.entry !== 'mail')
+      .filter(mockDecidedAtOnce)
       .map((row) => row.entry)
       .sort();
     const shown = [...new Set<string>(body.entries ?? [])].sort();
@@ -7727,6 +7758,7 @@ function mockJobRoutes(url: string, method: string, body: any): unknown | undefi
         can_publish: true,
       },
       external_skills: mockNetwork.external_skills,
+      credentials: mockOfferedCredentials(),
       timezone: MOCK_USER_TIMEZONE,
       sending_mail: 'untrusted',
     };
@@ -10959,6 +10991,7 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
             refused: [],
           }),
       external_skills: mockNetwork.external_skills,
+      credentials: mockOfferedCredentials(),
       chat_href: '/chat',
       folder_href: `/files/assignments/${item.id}`,
     };

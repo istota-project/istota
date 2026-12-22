@@ -11458,6 +11458,7 @@ def run_scheduled_job_now(
     if job.once and rooms_egress.once_job_waiting(
         conn, job.user_id, job.name,
         ceiling=app_config.security.scheduled_job_max_unapproved,
+        broker=app_config.security.credential_broker.enabled,
     ):
         return None, f"{label} is waiting for you to approve what it asked for."
     refusal = _job_run_refusal(
@@ -11695,6 +11696,7 @@ def check_scheduled_jobs(conn, app_config: Config) -> list[int]:
             if should_run and asks_first and rooms_egress.once_job_waiting(
                 conn, job.user_id, job.name,
                 ceiling=app_config.security.scheduled_job_max_unapproved,
+                broker=app_config.security.credential_broker.enabled,
             ):
                 logger.debug("Once job '%s' (user: %s) waits for approval", job.name, job.user_id)
                 continue

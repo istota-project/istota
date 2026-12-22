@@ -10,6 +10,9 @@ showed, compared with the row under the write lock, so it cannot reach text nobo
 job's access is one choice, which writes its `reach` to CRON.md and any approval it needs.
 Letting a limited job send mail under its owner's setting is a separate approval of the
 same text, which CRON.md's `send_mail` asks for and nothing here writes to the file.
+
+A stored credential is approved here and nowhere else (#1391): one name, for one job
+without a room or one assignment.
 """
 
 from __future__ import annotations
@@ -260,6 +263,27 @@ async def settings_network_mail(
         )
 
     return await _apply(config, user_id, body["subject"], change, "mail")
+
+
+@router.post("/settings/network/credential")
+async def settings_network_credential(
+    request: Request, user: dict = Depends(require_auth), _csrf: None = Depends(verify_origin),
+):
+    """Let one assignment, or one job without a room, use one stored credential. A job
+    names the digest of the text the page showed; an assignment sends an empty one.
+    Taken back through `/grants/remove` with `credential:<name>`."""
+    config = request_config(request)
+    user_id = user["username"]
+    body = await _read_body(request, {"subject", "name", "digest"})
+    if isinstance(body, JSONResponse):
+        return body
+
+    def change(conn):
+        egress.approve_credential(
+            conn, user_id, body["subject"], body["name"], body["digest"], decided_via="web",
+        )
+
+    return await _apply(config, user_id, body["subject"], change, "credential")
 
 
 @router.post("/settings/network/grants/remove")

@@ -9,6 +9,7 @@
   import {
     ACCESS_REQUESTS,
     UNBOUNDED_SKILLS,
+    credentialOf,
     entryLabel,
     orderEntries,
     skillOf,
@@ -54,9 +55,13 @@
   const job = $derived(subject.job);
   // What the job's CRON.md asks for is apart from what a run was refused, where a page
   // may have chosen the name: only the first can be approved all at once. A row from an
-  // older backend has no origin and reads as refused.
+  // older backend has no origin and reads as refused. Mail and a stored credential each
+  // have an approval of their own.
   const declared = $derived(
-    subject.refused.filter((row) => row.origin === 'declared' && row.entry !== 'mail'),
+    subject.refused.filter(
+      (row) =>
+        row.origin === 'declared' && row.entry !== 'mail' && credentialOf(row.entry) === null,
+    ),
   );
   const shown = $derived(orderEntries(declared, (row) => row.entry));
   const declaredAccess = $derived(declared.find((row) => ACCESS_REQUESTS.has(row.entry)) ?? null);

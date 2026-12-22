@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 SOURCE = "egress_refused"
 OBJECT_TYPE = "egress_subject"
-TITLE = "A scheduled job or assignment needs network access"
+TITLE = "A scheduled job or assignment asks for access"
 BODY = "Review it in Istota"
 PAGE = "/settings/jobs"
 _MAX_LABEL_CHARS = 120

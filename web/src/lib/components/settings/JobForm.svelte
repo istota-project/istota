@@ -788,7 +788,8 @@
       <p class="caption">
         This asks and grants nothing. Hosts it should have are added under Network access{creating
           ? " on the job's page"
-          : ' below'}. A one-time job with an unmet entry does not fire until it is answered.
+          : ' below'}, and stored credentials under Credentials there. A one-time job with an unmet
+        entry does not fire until it is answered.
       </p>
       {#if form.egress.length > 0 || keptAsks.length > 0}
         <ul class="list-reset divided-list">
@@ -807,13 +808,18 @@
             <li class="hstack wrap job-row">
               <RequestEntry {entry} />
               <span class="caption">
-                This asks for nothing: it is not a skill that needs approval and that you can use.
+                This asks for nothing: it is not something this job needs approval for, or that you
+                can use.
               </span>
             </li>
           {/each}
         </ul>
       {/if}
-      <Field label="Ask for" description="A host, or skill:name." error={fieldErrors.egress}>
+      <Field
+        label="Ask for"
+        description="A host, skill:name, or credential:name for a job without a room."
+        error={fieldErrors.egress}
+      >
         <div class="hstack">
           <Input
             bind:value={askText}

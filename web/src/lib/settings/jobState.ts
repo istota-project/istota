@@ -61,11 +61,18 @@ export function skillOf(entry: string): string | null {
   return entry.startsWith('skill:') ? entry.slice('skill:'.length) : null;
 }
 
-/** What a request asks for: a reach (or mail) in words, a skill by name, or a host. */
-export type EntryKind = 'access' | 'skill' | 'host';
+/** The stored credential a `credential:<name>` request names, or null for anything else. */
+export function credentialOf(entry: string): string | null {
+  return entry.startsWith('credential:') ? entry.slice('credential:'.length) : null;
+}
+
+/** What a request asks for: a reach (or mail) in words, a stored credential or a skill by
+ *  name, or a host. */
+export type EntryKind = 'access' | 'credential' | 'skill' | 'host';
 
 export function entryKind(entry: string): EntryKind {
   if (entry in ACCESS_NAME) return 'access';
+  if (credentialOf(entry) !== null) return 'credential';
   if (skillOf(entry) !== null) return 'skill';
   return 'host';
 }
@@ -77,6 +84,8 @@ export interface EntryLabels {
   mail: string;
   skill: string;
   host: string;
+  /** Absent on the approval page, which never offers one. */
+  credential?: string;
 }
 
 export const ENTRY_LABELS: EntryLabels = {
@@ -85,6 +94,7 @@ export const ENTRY_LABELS: EntryLabels = {
   mail: ACCESS_NAME.mail,
   skill: 'Skill',
   host: 'Host',
+  credential: 'Credential',
 };
 
 /** A requested reach is the highest-stakes entry, so it carries the strongest tone. */
@@ -94,9 +104,14 @@ export const ACCESS_REQUEST_VARIANT: Record<string, 'danger' | 'warn'> = {
   mail: 'warn',
 };
 
-const KIND_ORDER: Record<EntryKind, number> = { access: 0, skill: 1, host: 2 };
+const KIND_ORDER: Record<EntryKind, number> = {
+  access: 0,
+  credential: 1,
+  skill: 2,
+  host: 3,
+};
 
-/** Requests in the order every list shows them: a reach, then skills, then hosts,
+/** Requests in the order every list shows them: a reach, then credentials, skills and hosts,
  *  each kind keeping the order it came in. */
 export function orderEntries<T>(items: readonly T[], entryOf: (item: T) => string): T[] {
   return items
@@ -109,5 +124,7 @@ export function orderEntries<T>(items: readonly T[], entryOf: (item: T) => strin
 export function entryWords(entry: string): string {
   const skill = skillOf(entry);
   if (skill !== null) return `the ${skill} skill`;
+  const credential = credentialOf(entry);
+  if (credential !== null) return `the ${credential} credential`;
   return entryLabel(entry);
 }

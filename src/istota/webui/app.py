@@ -6212,6 +6212,7 @@ def _network_requests_snapshot(username: str, *, budgeted: bool = True) -> list[
             conn, username,
             ceiling=_config.security.scheduled_job_max_unapproved,
             user_tz=_config.resolve_user_timezone(username),
+            broker=_config.security.credential_broker.enabled,
         )
     if not budgeted:
         return items

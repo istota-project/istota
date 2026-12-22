@@ -6794,6 +6794,11 @@ export interface WalletSettings {
   policy: WalletPolicy;
   purchases: WalletPurchase[];
 }
+/** A stored credential an owner could approve for a job or an assignment. Never its value. */
+export interface OfferedCredential {
+  name: string;
+  hosts: string[];
+}
 export interface DroppedApproval {
   approved_at: string | null;
   /** The upgrade seed gave this job its access, and nobody approved the text. */
@@ -6850,6 +6855,10 @@ export interface NetworkSubject {
   hosts: string[];
   skills: string[];
   approvals: string[];
+  /** Stored credentials the owner approved for it, by name. Absent from an older backend. */
+  credentials?: string[];
+  /** Why it can hold none, for its owner. Empty where it can. */
+  credentials_unavailable?: string;
   job: NetworkJob | null;
   waiting_on: string[];
   /** Something in `refused` waits on the owner. Absent from an older backend. */
@@ -6954,6 +6963,8 @@ export interface ScheduledJobs {
     can_publish: boolean;
   };
   external_skills: string[];
+  /** Null with the credential broker off, absent from an older backend: nothing to offer. */
+  credentials?: OfferedCredential[] | null;
   timezone: string;
   /** Your Sending mail setting as it resolves now; null where it could not be read. */
   sending_mail?: string | null;
@@ -7082,6 +7093,15 @@ export function setNetworkJobAccess(
 export function approveNetworkJobMail(subject: string, digest: string): Promise<{ ok: boolean }> {
   return postNetwork('/mail', { subject, digest });
 }
+/** Let one assignment, or one job without a room, use one stored credential. `digest` is
+ *  the job's text the page showed, empty for an assignment. */
+export function approveNetworkCredential(
+  subject: string,
+  name: string,
+  digest: string,
+): Promise<{ ok: boolean }> {
+  return postNetwork('/credential', { subject, name, digest });
+}
 export function removeNetworkGrant(subject: string, entry: string): Promise<{ ok: boolean }> {
   return postNetwork('/grants/remove', { subject, entry });
 }
@@ -7184,6 +7204,8 @@ export interface AssignmentDetail {
   /** Null on a finished assignment. */
   network: NetworkSubject | null;
   external_skills: string[];
+  /** Null with the credential broker off, absent from an older backend: nothing to offer. */
+  credentials?: OfferedCredential[] | null;
   /** Where notices are posted; null when they go to the bell only. */
   home_room: AssignmentHomeRoom | null;
   /** The rooms the home room may be set to; empty on a finished assignment. */

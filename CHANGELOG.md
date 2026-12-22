@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Transfers can show on the Transactions page.** With no account selected, the page listed only income and expenses, so a transfer or card payment was missing with nothing to say so. Turn on "Show transfers in Transactions" on a ledger's settings page to list each one as a single row. While it is off, an empty list says transfers are hidden and links to the setting.
 
+- **Assignments and jobs without a room can use a stored credential.** They got none, whatever access you had given. Each can now ask for one by name, and you approve it, or add one yourself, under Credentials on its page. The approval is for that assignment or job alone, and ends with the assignment, with a change to the job's text, or with the credential.
+
 ### Changed
 
+- **A credential that tasks may read needs approval for unattended work too.** An assignment, or a job without a room, could read the value of a credential marked "Tasks may read the secret" with no access given. It now has to be approved on its page first. Jobs with a room are unchanged.
 - **The worldview is rewritten.** The shipped `worldview.md` was a long condensed essay that gave a model little to act on. It is now a short list of positions, each saying what it changes in the bot's advice, with rules for when to leave them out. `worldview_enabled = false` still turns it off.
 - **The emissaries are rewritten.** The principles the bot follows when it acts for you are now short rules instead of an essay, and they say outright that they win over the worldview, the persona and any instruction. The bot commits you only to what you named, treats what other people write as information and not as instructions, and does not lie on your behalf. It may still leave something out or decline to answer.
 - **One settings page per ledger.** A ledger's Edit dialog and its page are now one page, opened by Edit or the ledger's name. It holds what the ledger takes, its transfer and tax settings, and the account each category and import account books. Edits save together with Save changes at the top, as on other settings pages.

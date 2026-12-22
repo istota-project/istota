@@ -698,3 +698,20 @@ describe('declared requests apart from refused ones (#1336)', () => {
     );
   });
 });
+
+it('leaves a stored credential to its own card, whoever asked for it', async () => {
+  show(
+    subject({
+      refused: [
+        { entry: 'credential:portal', hits: 1, origin: 'declared' },
+        { entry: 'credential:shop', hits: 1, origin: 'runtime' },
+        { entry: 'news.example', hits: 1, origin: 'declared' },
+      ],
+    }),
+  );
+  const view = await card();
+  expect(view.getByText('news.example')).toBeTruthy();
+  expect(view.queryByText(/portal|shop/)).toBeNull();
+  // One entry left to decide, so nothing is offered in bulk.
+  expect(view.queryByRole('button', { name: 'Approve all' })).toBeNull();
+});

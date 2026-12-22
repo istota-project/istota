@@ -8052,6 +8052,20 @@ def render_composed_prompt(prompt: ComposedPrompt) -> str:
     )
 
 
+def _may_ask_for_credentials(conn: "sqlite3.Connection | None", task: db.Task) -> bool:
+    """Whether the prompt tells this run to ask for a stored credential (#1391). A
+    subtask of a wake may not, so it is not told to."""
+    from istota.rooms import egress
+
+    if conn is None:
+        return False
+    try:
+        return egress.credential_subject(conn, task) is not None
+    except sqlite3.Error as exc:
+        logger.warning("credential approval line left out: %s", type(exc).__name__)
+        return False
+
+
 def build_prompt(
     task: db.Task,
     user_resources: list[db.UserResource],
@@ -8772,6 +8786,14 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
             "use browse --fill-credential. Non-HTTP protocols and signing need a host-side "
             "skill or an entry the user has marked revealable."
         )
+        if _may_ask_for_credentials(conn, task):
+            shared_credentials_line += (
+                " This run has a stored credential only once the user approved it for this "
+                "assignment or job, on its page in Settings; access given to their rooms "
+                "does not count. Where `list` says `ungranted`, run "
+                "`istota-credential request-access NAME` once and say in your answer what "
+                "it is for. A later run has it if they approve."
+            )
     elif shared_credentials:
         shared_credentials_line = (
             "\n- Shared credentials: this user has stored credentials for you to "

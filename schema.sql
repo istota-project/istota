@@ -496,7 +496,8 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_user ON scheduled_jobs(user_id);
 CREATE TABLE IF NOT EXISTS egress_grants (
     user_id TEXT NOT NULL,
     subject TEXT NOT NULL,            -- 'cron:<name>', 'assignment:<id>'
-    entry TEXT NOT NULL,              -- host, 'skill:<name>', 'public:<digest>', 'open:<digest>'
+    entry TEXT NOT NULL,              -- host, 'skill:<name>', 'public:<digest>', 'open:<digest>',
+                                      -- 'credential:<name>' (assignment), 'credential:<digest>:<name>' (job)
     decided_at TEXT NOT NULL DEFAULT (datetime('now')),
     decided_via TEXT NOT NULL,        -- 'web' | 'cli' | 'migration' | 'link'
     PRIMARY KEY (user_id, subject, entry)
@@ -507,7 +508,7 @@ CREATE TABLE IF NOT EXISTS egress_grants (
 CREATE TABLE IF NOT EXISTS egress_refused (
     user_id TEXT NOT NULL,
     subject TEXT NOT NULL,
-    entry TEXT NOT NULL,              -- host, 'skill:<name>', 'public', 'open'
+    entry TEXT NOT NULL,              -- host, 'skill:<name>', 'public', 'open', 'credential:<name>'
     hits INTEGER NOT NULL DEFAULT 1,
     last_seen TEXT NOT NULL DEFAULT (datetime('now')),
     dismissed INTEGER NOT NULL DEFAULT 0,

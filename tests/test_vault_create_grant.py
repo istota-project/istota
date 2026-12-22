@@ -165,3 +165,9 @@ def test_a_scheduled_creator_is_told_its_own_runs_are_outside_the_grant(configur
     assert _use(config, creator) == "credential_not_granted"
     assert _use(config, _task(config, "room-a")) is None
     assert "scheduled runs, including the job that created it, cannot" in _notice(config)
+
+
+def test_a_wake_that_creates_one_says_where_it_is_approved(configured, sock):
+    config, _ = configured
+    _create(config, sock, _task(config, None, source_type="assignment"))
+    assert "on the page of the assignment or job that made it" in _notice(config)

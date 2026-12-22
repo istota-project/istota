@@ -339,6 +339,16 @@ def set_state(
         " WHERE id = ?",
         (state, reason, _dumps(waiting_on) if waiting_on else None, db.iso_utc_now(), assignment_id),
     )
+    if state in ("completed", "abandoned"):
+        # A reopened one asks for its credentials again (#1391). Here, since this is the
+        # one writer of the state.
+        from istota.rooms import egress
+
+        owner = conn.execute(
+            "SELECT user_id FROM assignments WHERE id = ?", (assignment_id,),
+        ).fetchone()
+        if owner is not None:
+            egress.end_credentials(conn, owner[0], f"assignment:{assignment_id}")
 
 
 # ---------------------------------------------------------------------------
