@@ -286,6 +286,20 @@ class TestRefusalsWriteNothing:
         assert f"schema {db.SCHEMA_VERSION + 1}" in err
         _nothing_written(world)
 
+    def test_users_that_cannot_be_read_are_a_partial_restore(self, world):
+        """A snapshot from before a column the profile reader needs: without
+        this it restored no module database and exited 0."""
+        world.back_up()
+        world.lose_the_vm()
+        dated = world.workspace / "Backups" / "db" / "snapshots" / DATE
+        conn = sqlite3.connect(snapshots.plain(dated, "framework/istota.db"))
+        conn.execute("ALTER TABLE user_profiles DROP COLUMN quiet_email_senders")
+        conn.commit()
+        conn.close()
+        rc, out, err = world.restore()
+        assert rc == 2, out + err
+        assert "users: the users in the restored framework database could not be read" in out
+
     def test_a_database_that_has_done_work(self, world):
         world.back_up()
         rc, _, err = world.restore()

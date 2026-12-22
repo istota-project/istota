@@ -2444,6 +2444,67 @@ class TestWorkspaceMode:
         assert run_checks(config, only=("runtime.workspace_mode",))[0].status == SKIP
 
 
+class TestBackupsStackFiles:
+    """`backups.stack_files`: a restore from the workspace would have the
+    stack's .env and host.env, which istota-stack copies in (#1354)."""
+
+    NAME = "backups.stack_files"
+
+    def _mounted(self, make_config, monkeypatch, problem=None):
+        from istota.config import NextcloudConfig
+        from istota.maintenance import db_backup
+
+        config = make_config(nextcloud=NextcloudConfig(url="https://cloud.example.test"))
+        assert config.workspace_mount_path
+        monkeypatch.setattr(db_backup, "_mount_problem", lambda *a: problem)
+        return config
+
+    def _day(self, config, date, **files):
+        day = Path(config.workspace_path) / "Backups" / "config" / date
+        day.mkdir(parents=True)
+        for name, text in files.items():
+            (day / name.replace("_", ".")).write_text(text)
+        return day
+
+    def _run(self, config, **kwargs):
+        return run_checks(config, only=(self.NAME,), **kwargs)[0]
+
+    def test_config_copies_alone_warn(self, make_config, monkeypatch):
+        config = self._mounted(make_config, monkeypatch)
+        self._day(config, "2026-12-01", config_toml="x = 1\n")
+        r = self._run(config)
+        assert r.status == WARN
+        assert "stack.env" in r.detail and "host.env" in r.detail
+        assert "istota-stack up" in r.remedy
+
+    def test_half_a_set_warns(self, make_config, monkeypatch):
+        config = self._mounted(make_config, monkeypatch)
+        self._day(config, "2026-12-01", stack_env="DOMAIN=a.example.com\n")
+        r = self._run(config)
+        assert r.status == WARN
+        assert "host.env" in r.detail and "stack.env" not in r.detail
+
+    def test_a_set_is_ok_and_names_its_day(self, make_config, monkeypatch):
+        config = self._mounted(make_config, monkeypatch)
+        self._day(config, "2026-12-01", stack_env="DOMAIN=a.example.com\n", host_env="INGRESS=direct\n")
+        self._day(config, "2026-12-02", config_toml="x = 1\n")
+        r = self._run(config)
+        assert r.status == OK
+        assert "2026-12-01" in r.detail and "a.example.com" not in r.detail
+
+    def test_a_copy_a_restore_would_refuse_warns(self, make_config, monkeypatch):
+        config = self._mounted(make_config, monkeypatch)
+        self._day(config, "2026-12-01", stack_env="not an env file\n", host_env="INGRESS=direct\n")
+        assert self._run(config).status == WARN
+
+    def test_it_skips_where_there_is_nothing_to_say(self, make_config, monkeypatch):
+        assert self._run(make_config(workspace_mount_path=None)).status == SKIP
+        config = self._mounted(make_config, monkeypatch)
+        assert self._run(config, probe=False).status == SKIP
+        down = self._mounted(make_config, monkeypatch, problem="it is not mounted")
+        assert self._run(down).status == SKIP
+
+
 class TestBackupsOffVolume:
     """`backups.off_volume`: a same-volume snapshot destination is said, never
     refused (`db_backup._destination_is_durable` keeps running backups)."""

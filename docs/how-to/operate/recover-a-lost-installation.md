@@ -136,7 +136,7 @@ Start with a clean Debian 13 machine. Do not go through setup on it: setup makes
 7. Read the result before you go on:
 
    - **`framework: restored` and no other failure.** The settings and every database are back. Check the next two points too.
-   - **`no stack.env or host.env copy in the backups`.** The databases are back, but the hostname, the way in and the certificate settings are not. Set them as in step 5 of [On a server, by hand](#on-a-server-by-hand), and run `sudo /srv/app/istota/src/host/provision.sh`, before you start the stack.
+   - **`no stack.env or host.env copy in the backups`.** This can happen with backups from an older release. The databases are back, but the hostname, the way in and the certificate settings are not. Set them as in step 5 of [On a server, by hand](#on-a-server-by-hand), and run `sudo /srv/app/istota/src/host/provision.sh`, before you start the stack.
    - **`framework: skipped` with a date.** That day's snapshot of the main database is damaged, and the restore used an older one. The `framework: restored` line has its date. The modules may be from a newer day. To bring one to the same day, use the command for one module below, with `--date`.
    - **`REFUSE` and a reason.** Nothing was restored. Correct the reason and run it again. `does not decrypt` means a wrong key or a damaged file. If it names a snapshot for the `--date` you gave, try another day.
    - **`REFUSE: no config copy`.** Continue with [On a server, by hand](#on-a-server-by-hand), from its step 2.
@@ -245,14 +245,14 @@ Use this when `istota-stack restore` has no copy of the settings to work from.
 
    If it says `no snapshots found`, they are not where the settings say. Correct that first.
 
-   Then restore the databases. Run this twice: the first run brings back the list of users, and the second the module databases of every user on it:
+   Then restore the databases. This restores the main database first, and then the module databases of every user in it:
 
    ```bash
    sudo istota-stack compose run --rm --no-deps --entrypoint istota-drop daemon \
        python -m istota.maintenance.db_restore --all
    ```
 
-   Read the output, not the exit status. Both runs must print `framework: restored` with a date. `framework: no_snapshot` means that nothing was restored, although the command exits 0. `refused_empty` beside a module is a module that user never used. `no_snapshot` is one with no snapshot in the folders: the user never used it, or the file was not copied. If the user had data there, find `<user>/<module>.db.age` (or `.db`) in your backup's dated folders, copy it and run the restore again, before you start the stack. The command exits 1 after a `refused_empty`, and that is not a problem. The next backup may list the same modules once as `vanished`. For any other failure, stop and read the message.
+   It must print `framework: restored` with a date, and exit 0. If it exits 1, stop and read the message. `no_snapshot` beside a module does not fail it, and means that there is no snapshot in the folders: the user never used that module, or the file was not copied. If the user had data there, find `<user>/<module>.db.gz.age` (or `.db.gz`, or `.db`) in your backup's dated folders, copy it and run the restore again, before you start the stack.
 
 8. Set the machine up:
 

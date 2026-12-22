@@ -122,7 +122,7 @@ _ENV_LINE = re.compile(r"[A-Z_][A-Z0-9_]*=[^\x00-\x08\x0b-\x1f\x7f]*")
 def stack_files(workspace: Path, config_date: str) -> tuple[str | None, dict[str, str]]:
     """The stack's `.env` and `host.env` copies to hand back, and their date.
 
-    `istota-stack` copies them in only on update, setup and apply, so the set
+    `istota-stack` copies them in only on up, update, setup and apply, so the set
     in effect on `config_date` is the newest at or before it; with none that
     old, the newest there is (db_backup keeps that one past its retention).
     """
@@ -298,6 +298,10 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
 
     # The users the restored database holds, which config.toml need not name.
     config = load(installed)
+    problem = db_restore.users_unread(config)
+    if problem:
+        out(f"users: {problem}")
+        failed += 1
     for user_id in sorted(config.users):
         for module in MODULES:
             # An empty module database is a module the user never used; the
