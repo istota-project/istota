@@ -26,6 +26,12 @@ from istota.feeds.routes import (
 from istota.feeds.workspace import synthesize_feeds_context
 
 
+def _save_config(client, body: dict):
+    """PUT ``body`` as the settings page does, with the revision it last read."""
+    revision = client.get("/istota/api/feeds/config").json()["revision"]
+    return client.put("/istota/api/feeds/config", json={"revision": revision, **body})
+
+
 def _seed(ctx: FeedsContext) -> dict:
     """Seed a minimal feeds DB; return ids for assertions."""
     feeds_db.init_db(ctx.db_path)
@@ -599,6 +605,152 @@ class TestMarkAsReadRoute:
 # ---------------------------------------------------------------------------
 
 
+class TestStaleConfigSave:
+    """ISSUE-1401. The save replaces the whole list, so a page opened before a
+    feed was added deleted that feed, its entries and its stars on a 200."""
+
+    def _add_behind_the_page(self, ctx):
+        with feeds_db.connect(ctx.db_path) as conn:
+            feed_id = feeds_db.upsert_feed(
+                conn, url="https://example.com/later.xml", title="Later",
+                site_url=None, source_type="rss", category_id=None,
+                poll_interval_minutes=30,
+            )
+            feeds_db.insert_entries(conn, feed_id, [
+                EntryRecord(
+                    id=0, feed_id=feed_id, guid="kept", title="Kept",
+                    url="https://example.com/kept", author=None,
+                    content_html="<p>x</p>", content_text="x", image_urls=[],
+                    published_at="2026-05-01T10:00:00+00:00",
+                    fetched_at="2026-05-02T00:00:00+00:00", status="unread",
+                ),
+            ])
+            conn.execute(
+                "UPDATE feed_entries SET starred = 1 WHERE feed_id = ?", (feed_id,),
+            )
+            conn.commit()
+
+    def _starred(self, ctx) -> int:
+        with feeds_db.connect(ctx.db_path) as conn:
+            return conn.execute(
+                "SELECT COUNT(*) FROM feed_entries WHERE starred = 1 AND guid = 'kept'"
+            ).fetchone()[0]
+
+    def test_a_save_from_an_older_page_is_refused_whole(self, ctx, client):
+        _seed(ctx)
+        page = client.get("/istota/api/feeds/config").json()
+        self._add_behind_the_page(ctx)
+        page["config"]["settings"] = {"default_poll_interval_minutes": 99}
+
+        resp = client.put(
+            "/istota/api/feeds/config",
+            json={"config": page["config"], "revision": page.get("revision")},
+        )
+
+        assert self._starred(ctx) == 1
+        assert resp.status_code == 409
+        assert resp.json()["code"] == "conflict"
+        with feeds_db.connect(ctx.db_path) as conn:
+            assert feeds_db.get_default_poll_interval(conn) is None
+
+    @pytest.mark.parametrize("extra", [{}, {"revision": None}, {"revision": 3}])
+    def test_a_save_with_no_revision_is_refused(self, ctx, client, extra):
+        """A page loaded before the revision existed sends none."""
+        _seed(ctx)
+        page = client.get("/istota/api/feeds/config").json()
+        self._add_behind_the_page(ctx)
+        resp = client.put(
+            "/istota/api/feeds/config", json={"config": page["config"], **extra},
+        )
+        assert self._starred(ctx) == 1
+        assert resp.status_code == 400
+        assert "Reload" in resp.json()["error"]
+
+    def test_the_answer_carries_the_revision_for_the_next_save(self, ctx, client):
+        _seed(ctx)
+        page = client.get("/istota/api/feeds/config").json()
+        config = page["config"]
+        config["feeds"] = [f for f in config["feeds"] if f["url"] != "tumblr:nemfrog"]
+        first = client.put(
+            "/istota/api/feeds/config",
+            json={"config": config, "revision": page["revision"]},
+        )
+        assert first.status_code == 200
+        revision = first.json()["revision"]
+        assert revision == client.get("/istota/api/feeds/config").json()["revision"]
+
+        self._add_behind_the_page(ctx)
+        second = client.put(
+            "/istota/api/feeds/config", json={"config": config, "revision": revision},
+        )
+        assert second.status_code == 409
+        assert self._starred(ctx) == 1
+
+    def test_a_poll_does_not_make_the_page_stale(self, ctx, client):
+        """The poller writes an RSS feed's own title and site over the stored
+        ones, so a save that writes an older title loses nothing."""
+        _seed(ctx)
+        page = client.get("/istota/api/feeds/config").json()
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute(
+                "UPDATE feeds SET title = 'Zed', site_url = 'https://example.com/new', "
+                "last_fetched_at = '2026-05-02T00:00:00+00:00' WHERE source_type = 'rss'"
+            )
+            conn.commit()
+        resp = client.put(
+            "/istota/api/feeds/config",
+            json={"config": page["config"], "revision": page["revision"]},
+        )
+        assert resp.status_code == 200
+
+    @pytest.mark.parametrize("change", [
+        "INSERT INTO feed_categories(slug, title) VALUES ('new', 'New')",
+        "UPDATE feed_categories SET title = 'Renamed'",
+        "UPDATE feeds SET title = 'Renamed' WHERE source_type = 'tumblr'",
+        "UPDATE feeds SET category_id = NULL",
+        "UPDATE feeds SET poll_interval_minutes = 77",
+        "INSERT INTO schema_meta(key, value) "
+        "VALUES ('feeds_settings.entry_retention_days', '0')",
+    ])
+    def test_every_part_the_save_replaces_counts(self, ctx, client, change):
+        _seed(ctx)
+        page = client.get("/istota/api/feeds/config").json()
+        with feeds_db.connect(ctx.db_path) as conn:
+            conn.execute(change)
+            conn.commit()
+        resp = client.put(
+            "/istota/api/feeds/config",
+            json={"config": page["config"], "revision": page["revision"]},
+        )
+        assert resp.status_code == 409
+
+    def test_the_check_holds_the_write_lock(self, ctx, client, monkeypatch):
+        """A feed added between the check and the delete sweep would be lost as
+        before, so the check runs with other writers already shut out."""
+        import sqlite3
+
+        _seed(ctx)
+        page = client.get("/istota/api/feeds/config").json()
+        real = routes._config_revision
+        blocked = []
+
+        def _checking(conn):
+            with sqlite3.connect(ctx.db_path, timeout=0) as other:
+                try:
+                    other.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError:
+                    blocked.append(True)
+            return real(conn)
+
+        monkeypatch.setattr(routes, "_config_revision", _checking)
+        resp = client.put(
+            "/istota/api/feeds/config",
+            json={"config": page["config"], "revision": page["revision"]},
+        )
+        assert resp.status_code == 200
+        assert blocked and all(blocked)
+
+
 class TestConfigEndpoint:
     def test_get_returns_empty_for_fresh_workspace(self, ctx, client):
         resp = client.get("/istota/api/feeds/config")
@@ -621,7 +773,7 @@ class TestConfigEndpoint:
                 ],
             }
         }
-        resp = client.put("/istota/api/feeds/config", json=payload)
+        resp = _save_config(client, payload)
         assert resp.status_code == 200
         assert resp.json()["sync"]["feeds_added"] == 1
 
@@ -663,9 +815,7 @@ class TestConfigEndpoint:
             feeds_db.upsert_category(conn, "blogs", "Blogs")
             conn.commit()
 
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={"config": {"categories": [{"slug": "blogs", "title": ""}], "feeds": []}},
+        resp = _save_config(client, {"config": {"categories": [{"slug": "blogs", "title": ""}], "feeds": []}},
         )
         assert resp.status_code == 200
         with feeds_db.connect(ctx.db_path) as conn:
@@ -685,9 +835,7 @@ class TestConfigEndpoint:
             feeds_db.upsert_category(conn, "blogs", "Blogs")
             conn.commit()
 
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={"config": {"categories": [{"slug": "blogs"}], "feeds": []}},
+        resp = _save_config(client, {"config": {"categories": [{"slug": "blogs"}], "feeds": []}},
         )
         assert resp.status_code == 200
         with feeds_db.connect(ctx.db_path) as conn:
@@ -697,13 +845,11 @@ class TestConfigEndpoint:
         assert row["title"] == "Blogs"
 
     def test_put_rejects_malformed_body(self, client):
-        resp = client.put("/istota/api/feeds/config", json={"oops": "no"})
+        resp = _save_config(client, {"oops": "no"})
         assert resp.status_code == 400
 
     def test_put_rejects_feed_without_url(self, client):
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={"config": {"feeds": [{"title": "no url"}]}},
+        resp = _save_config(client, {"config": {"feeds": [{"title": "no url"}]}},
         )
         assert resp.status_code == 400
 
@@ -714,9 +860,7 @@ class TestConfigEndpoint:
         re-subscribing as ``tumblr:`` because ``_sync_config_to_db`` was
         upsert-only.
         """
-        client.put(
-            "/istota/api/feeds/config",
-            json={
+        _save_config(client, {
                 "config": {
                     "categories": [
                         {"slug": "rss", "title": "RSS"},
@@ -732,9 +876,7 @@ class TestConfigEndpoint:
                 }
             },
         )
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={
+        resp = _save_config(client, {
                 "config": {
                     "categories": [{"slug": "tumblr", "title": "Tumblr"}],
                     "feeds": [
@@ -865,9 +1007,7 @@ class TestOpml:
 
     def test_export_returns_opml(self, ctx, client):
         # Seed via PUT config, then export.
-        client.put(
-            "/istota/api/feeds/config",
-            json={
+        _save_config(client, {
                 "config": {
                     "feeds": [{"url": "tumblr:nemfrog", "title": "Nemfrog"}],
                 }
@@ -1076,9 +1216,7 @@ class TestImageDedupeWindowConfig:
 
     def test_put_config_round_trips_the_window(self, ctx, client):
         _seed(ctx)
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={"config": {
+        resp = _save_config(client, {"config": {
                 "settings": {"image_dedupe_window_days": 7},
                 "categories": [],
                 "feeds": [],
@@ -1090,9 +1228,7 @@ class TestImageDedupeWindowConfig:
 
     def test_put_config_accepts_zero_as_off(self, ctx, client):
         _seed(ctx)
-        client.put(
-            "/istota/api/feeds/config",
-            json={"config": {
+        _save_config(client, {"config": {
                 "settings": {"image_dedupe_window_days": 0},
                 "categories": [], "feeds": [],
             }},
@@ -1102,9 +1238,7 @@ class TestImageDedupeWindowConfig:
 
     def test_put_config_rejects_a_non_int_window(self, ctx, client):
         _seed(ctx)
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={"config": {
+        resp = _save_config(client, {"config": {
                 "settings": {"image_dedupe_window_days": "soon"},
                 "categories": [], "feeds": [],
             }},
@@ -1113,9 +1247,7 @@ class TestImageDedupeWindowConfig:
 
     def test_put_config_rejects_a_negative_window(self, ctx, client):
         _seed(ctx)
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={"config": {
+        resp = _save_config(client, {"config": {
                 "settings": {"image_dedupe_window_days": -1},
                 "categories": [], "feeds": [],
             }},
@@ -1133,9 +1265,7 @@ class TestRetentionSettingsConfig:
     """
 
     def _put(self, client, settings: dict, feeds: list[dict] | None = None):
-        return client.put(
-            "/istota/api/feeds/config",
-            json={"config": {
+        return _save_config(client, {"config": {
                 "settings": settings,
                 "categories": [],
                 "feeds": feeds if feeds is not None else [],
@@ -1520,9 +1650,7 @@ class TestRetentionSettingsConfig:
             feeds_db.set_max_entries_per_feed(conn, 0)
             conn.commit()
 
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={"config": {"settings": bad, "categories": [], "feeds": []}},
+        resp = _save_config(client, {"config": {"settings": bad, "categories": [], "feeds": []}},
         )
         assert resp.status_code == 400
         assert "settings must be an object" in resp.json()["error"]
@@ -1534,9 +1662,7 @@ class TestRetentionSettingsConfig:
         # `null` meant "no settings" before the check above went in and still
         # does — the check narrows falsy non-dicts, not the absent case.
         _seed(ctx)
-        resp = client.put(
-            "/istota/api/feeds/config",
-            json={"config": {"settings": None, "categories": [], "feeds": []}},
+        resp = _save_config(client, {"config": {"settings": None, "categories": [], "feeds": []}},
         )
         assert resp.status_code == 200
 
@@ -1570,9 +1696,7 @@ class TestTheConfigEndpointNormalizesFeedUrls:
     """
 
     def _put(self, client, feeds):
-        return client.put(
-            "/istota/api/feeds/config",
-            json={"config": {"settings": {}, "categories": [], "feeds": feeds}},
+        return _save_config(client, {"config": {"settings": {}, "categories": [], "feeds": feeds}},
         )
 
     def test_a_stray_leading_slash_is_stored_canonically(self, ctx, client):

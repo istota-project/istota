@@ -73,6 +73,7 @@ from istota.money.core import vat as money_vat
 from istota.money.core.importers import standard_csv as money_standard_csv
 from istota.nextcloud import capabilities as nextcloud_capabilities
 from istota.skills import assignment as assignment_skill
+from istota.skills._loader import load_skill_index
 from istota.skills import servarr as servarr_skill
 from istota.skills.servarr import access as servarr_access
 from istota.skills import wordpress as wordpress_skill
@@ -378,30 +379,131 @@ class TestThePerUserServiceInventory:
         )
 
 
-class TestTheBundledSkillsTable:
-    """`docs/features/skills.md`'s "Bundled skills" table against the skill
-    directories, in both directions: a new skill nobody listed, or a row for
-    one that was removed."""
+class TestTheSkillsPage:
+    """`docs/reference/skills.md` against the skills' own metadata, in both
+    directions: which there are, who is offered each, what loads it at once,
+    what it needs, what it brings along, and where it is limited."""
+
+    PAGE = ROOT / "docs" / "reference" / "skills.md"
+    #: What the page calls each capability a skill can require.
+    NEEDS = {
+        "browser": "The browser", "devbox": "Devboxes", "nextcloud": "A Nextcloud",
+        "servarr": "A media app", "web": "The web app", "whatsapp": "WhatsApp",
+    }
+    #: Decided for each user in `effective_disabled_skills`, so in no metadata.
+    USER_NEEDS = {"contacts": "Nextcloud contacts, or Google with contacts allowed"}
 
     @staticmethod
-    def skill_dirs() -> set[str]:
+    def index() -> dict:
+        return load_skill_index(ROOT / "no-operator-skills", plugin_entry_points=[])
+
+    @staticmethod
+    def part(doc: str, heading: str) -> str:
+        """The text under one heading, up to the next of any level."""
+        m = re.search(rf"^##+ {re.escape(heading)}\n(.*?)(?=^##|\Z)", doc, re.M | re.S)
+        return m.group(1) if m else ""
+
+    @classmethod
+    def rows(cls, doc: str, heading: str) -> list[list[str]]:
+        lines = [ln for ln in cls.part(doc, heading).splitlines() if ln.startswith("|")]
+        return [[cell.strip() for cell in re.split(r"(?<!\\)\|", ln)[1:-1]] for ln in lines[2:]]
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        index = cls.index()
+        names, problems = [], []
+        for name_cell, _for, who, at_once, needs in cls.rows(doc, "The skills"):
+            name = name_cell.strip("`")
+            names.append(name)
+            meta = index.get(name)
+            if meta is None:
+                continue
+            read = {
+                "who": "Admins" if meta.admin_only else "Everyone",
+                "loaded at once": {"Always"} if meta.always_include else {*meta.source_types, *meta.file_types},
+                "needs": cls.USER_NEEDS.get(name) or ", ".join(cls.NEEDS[c] for c in meta.requires_capability),
+            }
+            said = {
+                "who": who,
+                "loaded at once": {"Always"} if at_once == "Always" else set(re.findall(r"`([^`]+)`", at_once)),
+                "needs": needs,
+            }
+            problems += [f"{name}: {field} is {read[field]!r}" for field in read if said[field] != read[field]]
+        problems += name_problems(names, set(index))
+
+        needs = [row[0] for row in cls.rows(doc, "What a skill needs")]
+        problems += [f"needs / {p}" for p in name_problems(needs, set(cls.NEEDS.values()))]
+
+        brings = [
+            (name, other)
+            for names_cell, others in cls.rows(doc, "Skills that come with others")
+            for name in re.findall(r"`([^`]+)`", names_cell)
+            for other in re.findall(r"`([^`]+)`", others)
+        ]
+        declared = {(name, other) for name, meta in index.items() for other in meta.companion_skills}
+        problems += [f"companions / {p}" for p in name_problems(
+            [" + ".join(pair) for pair in brings], {" + ".join(pair) for pair in declared},
+        )]
+
+        limits = [re.findall(r"`([^`]+)`", row[1]) for row in cls.rows(doc, "Skills with limits")]
+        guests, approval = limits if len(limits) == 2 else ([], [])
+        problems += [f"guests / {p}" for p in name_problems(
+            guests, {n for n, m in index.items() if m.shared_room == "safe"})]
+        problems += [f"approval / {p}" for p in name_problems(
+            approval, {n for n, m in index.items() if m.egress == "external"})]
+        return sorted(problems)
+
+    def test_the_index_read_is_the_shipped_one(self):
+        """Nothing below says anything if the index came back short."""
         root = ROOT / "src" / "istota" / "skills"
-        return {
-            p.name for p in root.iterdir()
-            if p.is_dir() and not p.name.startswith("_") and (p / "skill.md").exists()
-        }
+        dirs = {p.parent.name for p in root.glob("*/skill.md") if not p.parent.name.startswith("_")}
+        index = self.index()
+        assert set(index) == dirs
+        assert len(index) >= 40, f"only {len(index)} skills found"
+        for field in ("admin_only", "always_include", "source_types", "file_types", "requires_capability", "companion_skills"):
+            assert any(getattr(m, field) for m in index.values()), field
+        assert {c for m in index.values() for c in m.requires_capability} == set(self.NEEDS)
 
-    @staticmethod
-    def table_rows() -> set[str]:
-        doc = (ROOT / "docs" / "features" / "skills.md").read_text()
-        section = doc.split("## Bundled skills", 1)[1].split("\n## ", 1)[0]
-        return set(re.findall(r"^\| `([a-z_]+)` \|", section, flags=re.MULTILINE))
+    def test_the_page_is_what_the_skills_declare(self):
+        assert self.problems(self.PAGE.read_text()) == []
 
-    def test_every_skill_directory_has_a_row_and_every_row_a_directory(self):
-        dirs, rows = self.skill_dirs(), self.table_rows()
-        assert len(dirs) >= 40, f"only {len(dirs)} skill directories found"
-        assert not dirs - rows, f"skills missing from the table: {sorted(dirs - rows)}"
-        assert not rows - dirs, f"rows naming no skill directory: {sorted(rows - dirs)}"
+    def test_the_one_table_is_the_only_one(self):
+        """The two lists this page replaced drifted apart."""
+        assert not (ROOT / "docs" / "reference" / "skills-index.md").exists()
+        assert not (ROOT / "docs" / "features" / "skills.md").exists()
+
+    @pytest.mark.parametrize("old, new, wanted", [
+        ("| `todos` |", "| `todo` |", ["todo: a row for a field nothing reads", "todos: not in the table"]),
+        ("| `usage` |", "| `wallet` |", ["usage: not in the table", "wallet: twice"]),
+        ("for admins | Everyone | | |\n| `browse`", "for admins | Admins | | |\n| `browse`",
+         ["briefings_config: who is 'Everyone'"]),
+        ("starting new ones | Admins |", "starting new ones | Everyone |", ["tasks: who is 'Admins'"]),
+        ("Your calendars | Everyone | `briefing` |", "Your calendars | Everyone | |",
+         ["calendar: loaded at once is {'briefing'}"]),
+        ("| Market prices | Everyone | `briefing` |", "| Market prices | Everyone | Always |",
+         ["markets: loaded at once is {'briefing'}"]),
+        ("| | A Nextcloud |", "| | |", ["nextcloud: needs is 'A Nextcloud'"]),
+        ("| Devboxes | [", "| Boxes | [", ["needs / Boxes: a row for a field nothing reads", "needs / Devboxes: not in the table"]),
+        ("| `ntfy` | `sensitive_actions` |\n", "", ["companions / ntfy + sensitive_actions: not in the table"]),
+        ("| `notes`, `files` |", "| `notes`, `todos` |",
+         ["companions / spec + files: not in the table", "companions / spec + todos: a row for a field nothing reads"]),
+        ("`untrusted_input`, `writing` |", "`untrusted_input` |", ["guests / writing: not in the table"]),
+        ("`shares`, `wordpress`, and every plugin", "`wordpress`, `kv`, and every plugin",
+         ["approval / kv: a row for a field nothing reads", "approval / shares: not in the table"]),
+    ])
+    def test_a_wrong_row_is_reported(self, old, new, wanted):
+        doc = self.PAGE.read_text()
+        assert doc.count(old) == 1, old
+        assert self.problems(doc.replace(old, new)) == wanted
+
+    @pytest.mark.parametrize("heading, prefix", [
+        ("## The skills", "todos: not"), ("### What a skill needs", "needs /"),
+        ("### Skills that come with others", "companions /"), ("### Skills with limits", "guests /"),
+    ])
+    def test_a_table_that_is_not_found_is_no_pass(self, heading, prefix):
+        doc = self.PAGE.read_text()
+        assert doc.count(f"{heading}\n") == 1
+        assert any(p.startswith(prefix) for p in self.problems(doc.replace(f"{heading}\n", "## Moved\n")))
 
 
 #: Tables whose header names one item of a dict or list of dataclasses.

@@ -31,7 +31,7 @@ In the feed settings, behind the cog. Empty is the default.
 | Keep read entries for (days) | `entry_retention_days` | `90` | Read posts are not deleted for their age |
 | Maximum stored entries per feed | `max_entries_per_feed` | `5000` | No limit |
 
-A feed can have an interval of its own. Saving writes the whole list: a feed that is not on the page is removed, with its posts. A changed address makes a new feed and removes the old one.
+A feed can have an interval of its own. Saving writes the whole list: a feed that you took off the page is removed, with its posts. A save is refused when the list was changed elsewhere since the page read it. A changed address makes a new feed and removes the old one.
 
 ## What is deleted
 
@@ -73,7 +73,7 @@ Two users of one install do not wait for each other. A site sees them as one add
 | Images, Text | Hides pictures and videos, or text. Not on a phone |
 | Grid view, List view | |
 | `f` | Star the post under the pointer |
-| `Shift-A` | Mark all as read, in the feed or category you are in. **At once, without asking**, and it cannot be undone |
+| `Shift-A` | Mark all as read, in the feed or category you are in. It asks first, and cannot be undone. Not while a post is open |
 | `←` and `→` | The previous and next post, in an open one |
 
 A post is marked as read after a second and a half on the screen. The [search](../search.md) finds posts by title, author and text.

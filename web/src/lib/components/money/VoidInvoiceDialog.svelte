@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { announceBooking } from '$lib/money/bookingNotice';
   import { onMount, untrack } from 'svelte';
   import {
     ApiError,
@@ -68,6 +69,7 @@
       if (e instanceof ApiError && e.payload?.code === 'paid') needsForce = true;
       throw e;
     }
+    announceBooking(result.booking);
     onVoided(result);
   }
 </script>

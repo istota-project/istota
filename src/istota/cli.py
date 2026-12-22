@@ -6672,11 +6672,15 @@ def main():
     # `istota money <op> …` forwards operational commands verbatim to the money
     # Click tree. argparse REMAINDER can't capture a leading option (e.g.
     # `money list -u U`), so peel those off before the strict parse_args().
+    # The globals are read only up to the first word: `-c` after it is the
+    # subcommand's own (`money work add -c CLIENT`).
     from istota import cli_money
     _pre = argparse.ArgumentParser(add_help=False)
     _pre.add_argument("-c", "--config")
     _pre.add_argument("-v", "--verbose", action="store_true")
-    _known, _rest = _pre.parse_known_args()
+    _pre.add_argument("rest", nargs=argparse.REMAINDER)
+    _known, _unknown = _pre.parse_known_args()
+    _rest = [] if _unknown else _known.rest
     if len(_rest) >= 2 and _rest[0] == "money" and cli_money.is_operational(_rest[1]):
         config = load_config(Path(_known.config) if _known.config else None)
         setup_logging(config, verbose=_known.verbose)

@@ -66,7 +66,7 @@ A transaction has one currency, and its entry is booked in it. Nothing is conver
 | How far back | To the oldest entry in a foreign currency, at most 366 days |
 | A rate that is stored | Never changed, also when the source corrects it later |
 | A failed fetch | A notice in the bell. The next run tries those days again |
-| A Polish invoice in another currency | Fetches the NBP's rate when it is issued, also with `fx_sources` empty |
+| A Polish invoice in another currency | Fetches the NBP's rate when it is issued, if it is not stored and `fx_sources` names the NBP |
 
 The rates are written into `fx-prices.beancount`, and each ledger that needs them includes it. For two currencies that the source has no direct rate for, a rate is worked out from one table. When the source changes, converted totals can move slightly.
 

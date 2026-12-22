@@ -86,7 +86,7 @@ Every variable that a skill's manifest marks `sensitive` is taken out:
 - `CALDAV_PASSWORD`, `CARDDAV_PASSWORD`, `NC_PASS`, `ISTOTA_NEXTCLOUD_APP_PASSWORD`, `SMTP_PASSWORD`, `IMAP_PASSWORD`
 - `KARAKEEP_API_KEY`, `TUMBLR_API_KEY`, `NTFY_TOKEN`, `NTFY_PASSWORD`
 - `GITLAB_TOKEN`, `GITHUB_TOKEN`, `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES`, `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN`
-- the sensitive variables of an installed [skill plugin](../plugins/security.md)
+- the sensitive variables of an installed [skill plugin](plugin-packages.md#environment-variables)
 
 A skill may use a credential when that credential exists for this user, whether or not the skill was picked for the prompt. A fallback value that only the daemon's environment holds does not authorize a skill for every user.
 
@@ -112,7 +112,7 @@ Without the sandbox, one task can still change a file that another task runs, an
 
 ### Host paths
 
-A skill command runs outside the sandbox, so its path arguments are checked first. A read must be in the user's workspace, the room's folder, the task's temporary directory or the task's attachments. A write, or a file that leaves the machine, has a narrower set. The path is then opened without following a link. A refusal has `reason: host_path_refused`. The `google_workspace` skill's arguments go to another program and are scanned rather than declared, which is a weaker check. [A skill plugin](../plugins/security.md) has to make these checks itself.
+A skill command runs outside the sandbox, so its path arguments are checked first. A read must be in the user's workspace, the room's folder, the task's temporary directory or the task's attachments. A write, or a file that leaves the machine, has a narrower set. The path is then opened without following a link. A refusal has `reason: host_path_refused`. The `google_workspace` skill's arguments go to another program and are scanned rather than declared, which is a weaker check. [A skill plugin](plugin-packages.md#path-arguments) has to make these checks itself.
 
 ### Limits
 
@@ -151,7 +151,7 @@ proxy_rejected task_id=42 type=skill skill=evil_skill reason=unknown_skill
 proxy_rejected task_id=42 type=credential name=NC_PASS reason=not_authorized
 ```
 
-In the log the first five are `peer`, `unknown_skill`, `egress_not_approved`, `not_authorized` and `not_present`. With the [skill selection log lines](../features/skills.md#selection-observability), they show whether a skill's keywords need work.
+In the log the first five are `peer`, `unknown_skill`, `egress_not_approved`, `not_authorized` and `not_present`. The [log lines on skills](skills.md#what-is-loaded) show which skills the task had.
 
 ## Network access
 

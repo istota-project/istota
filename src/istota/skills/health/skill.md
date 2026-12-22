@@ -34,6 +34,7 @@ istota-skill health log blood_pressure_diastolic 82
 istota-skill health log body_fat_pct 18.5 --date 2026-05-08
 istota-skill health stats --metric weight --since 2026-01-01 --limit 30
 istota-skill health latest                                # latest value per metric
+istota-skill health delete-stat 412                       # remove one entered by mistake; id from `stats` or `latest`
 
 # Labs
 istota-skill health panels --since 2026-01-01 --limit 10
@@ -195,6 +196,8 @@ Canonical names (use these for `log`):
 | `vo2_max` | `ml/kg/min` | Garmin estimate |
 | `respiration_avg` | `brpm` | Garmin waking average |
 
+`delete-stat` answers with the measurement it removed. When it adds a `note`, the measurement came from Garmin or a lab panel and can come back; tell the user what the note says.
+
 Height is **not** a stat; it's a single value in `settings` (`health set height …`). BMI is derived on read from latest weight + settings height.
 
 ## Biomarker naming
@@ -211,6 +214,7 @@ Use canonical names where possible (`Hemoglobin`, `LDL`, `HDL`, `Cholesterol_Tot
 | "weight is 182 lbs" | `log weight 182 --unit lb` |
 | "BP 128/82" | `log blood_pressure_systolic 128` then `log blood_pressure_diastolic 82` |
 | "Resting HR 60" | `log resting_hr 60` |
+| "That weight was wrong, it's 82.5" | `stats --metric weight --limit 5` for its `id`, `delete-stat <id>`, then `log weight 82.5 --date <its measured_at>`. No verb edits a measurement. If you cannot tell which one the user means, ask |
 | "What's my latest weight?" | `latest` and format the weight entry |
 | "How's my cholesterol?" | `trend Cholesterol_Total` |
 | "Show me my lab history" | `panels` (add `--specimen urine` for urine tests) |

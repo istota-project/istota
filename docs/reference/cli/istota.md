@@ -335,7 +335,7 @@ istota secret export    -u USER --out FILE   # write a KeePass file
 istota secret import    -u USER FILE [--include-changed] [--keyfile FILE]   # read one
 ```
 
-Prefer `--value-stdin`. Other processes on the machine can read a value on the command line. It takes the whole input, up to 1 MiB, without one line ending at the end. `ensure` knows a fixed set of services and names, listed in [Credentials](../credentials.md), and those of [loaded plugins](../../plugins/installing.md#giving-a-plugin-its-credentials).
+Prefer `--value-stdin`. Other processes on the machine can read a value on the command line. It takes the whole input, up to 1 MiB, without one line ending at the end. `ensure` knows a fixed set of services and names, listed in [Credentials](../credentials.md), and those of [loaded plugins](../../how-to/extend/install-a-plugin.md#give-it-its-credentials).
 
 `vault-new` prints the name and never the password. `remove` refuses a credential that was made this way; `retire` deletes it. **`retire` cannot be undone.** A KeePass file you exported earlier keeps its copy.
 
@@ -730,7 +730,7 @@ istota money service update --key KEY [the options of add]
 istota money service remove --key KEY
 ```
 
-An `--item` is a text in quotes and an amount. For a Polish entity it can go on with the unit, codes and rates: `--item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5 vat_rate=8'`. `invoice create` issues the invoice at once. `invoice void` cannot be undone. `invoice paid` books the payment in the ledger, and `invoice unpaid` leaves that entry there. What each does is in [Invoicing](../modules/money-invoicing.md), and [Polish invoices](../modules/money-invoicing.md#polish-invoices) has the fields of `company`, `client` and `service`.
+An `--item` is a text in quotes and an amount. For a Polish entity it can go on with the unit, codes and rates: `--item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5 vat_rate=8'`. `invoice create` issues the invoice at once. `invoice void` cannot be undone. `invoice paid` books the payment in the ledger, and `invoice unpaid` and a forced `invoice void` take that entry out again. What each does is in [Invoicing](../modules/money-invoicing.md), and [Polish invoices](../modules/money-invoicing.md#polish-invoices) has the fields of `company`, `client` and `service`.
 
 ### Tax
 

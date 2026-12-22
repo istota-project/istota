@@ -77,7 +77,7 @@ The older standalone install, an unsandboxed single-user process, was removed. `
 - [SMS](reference/messaging/sms.md)
 - [WhatsApp](reference/messaging/whatsapp.md)
 - [Relay questions](reference/relay.md)
-- [Skills index](reference/skills-index.md)
+- [Skills](reference/skills.md)
 - [Configuration reference](reference/configuration/index.md)
 - [Command reference](reference/commands.md)
 - [Development setup](development/setup.md)
