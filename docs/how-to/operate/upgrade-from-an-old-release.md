@@ -87,6 +87,20 @@ A program of your own that calls the browser's API needs the token and an `X-Ist
 
 The scheduler's container was `istota-istota-1` and is now `istota-daemon-1`, and its image is `istota:<tag>`. The update removes the old container, and the data stays where it is. Change scripts that name the old one.
 
+## If credentials came from a KeePass file
+
+Istota used to read a user's credentials from a KeePass file again and again (`vault_path`). It now keeps them itself. After the update it imports each such file one last time, removes the stored passphrase, and sends the user a notice. The file is not changed.
+
+A file that is missing or cannot be read is tried for up to seven days. After a wrong passphrase, a damaged file or a path it may not read, it does not try again. The user then [imports the file](../connect/import-and-export-credentials.md#import-from-keepass) in Settings.
+
+Later changes in the file have no effect. `vault_path` and `vault_sync_interval` can be removed from the settings once the notice has come. The log warns about them as long as they are there.
+
+## If tasks could not use credentials before
+
+The credential broker is on by default on the stack. On the first task of each user after the update, it gives access to every stored credential that has a site: in all rooms, and in scheduled tasks. Only those a user declined or a task made are left out. Ask your users to look at Settings > Credentials and [narrow what is too wide](../connect/add-a-credential.md#change-who-may-use-it). A credential without a site has to get one first.
+
+Scripts that read a value with `istota-credential get`, `run` or `env` stop working. Move them to [a placeholder](../../reference/credentials.md#using-a-stored-credential) or a skill. To find them, you can set `enforce_reveal = false` under [`[security.credential_broker]`](../../reference/configuration/security.md#securitycredential_broker) for a while: tasks can then read values again, and each read is logged as `credential_reveal`. Set it back afterwards.
+
 ## Compare an old config
 
 If your `config.toml` was written by a release that made it from environment variables, two things may differ from a new install. `[security.network] enabled` may be `false`, which gives tasks the whole network. Set it to `true`, or delete the line. For the rest, `docker/istota/config-diff.py` in the checkout compares two config files by key.

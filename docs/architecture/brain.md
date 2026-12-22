@@ -30,7 +30,7 @@ brain/
 └── _cli_config_dir.py  # A fresh CLAUDE_CONFIG_DIR per harness run
 ```
 
-The native loop's machinery lives in sibling packages: `llm/` (providers, the model catalogue and its discovery, and the OpenAI-compatible client every provider is reached through), `agent/` (the generic tool-use loop and its events), and `session/` (compaction, retry, results, transcripts, and the tool implementations with their `ToolDispatcher` under `session/tools/`, which the tool server runs for both brains). How providers, the catalogue and selection fit together for an operator is in [Models and providers](../configuration/models.md).
+The native loop's machinery lives in sibling packages: `llm/` (providers, the model catalogue and its discovery, and the OpenAI-compatible client every provider is reached through), `agent/` (the generic tool-use loop and its events), and `session/` (compaction, retry, results, transcripts, and the tool implementations with their `ToolDispatcher` under `session/tools/`, which the tool server runs for both brains). How providers, the catalogue and selection fit together for an operator is in [Models and providers](../reference/models.md).
 
 ## Brain protocol
 
@@ -150,7 +150,7 @@ Wraps the `claude` CLI subprocess. Owns:
 
 Only the simple path is affected, which is why this was invisible for three weeks: `task` streams, and every origin that does not stream got the raw envelope back as its answer and recorded no usage row. Code review was the visible casualty, since its findings parser read the envelope as malformed and the developer skill treats that as a reason not to open the merge request.
 
-Output that came from the CLI but carries no terminal frame now logs one warning, for both shape families rather than only the array one. The single-object shape carries no init frame and therefore no `apiKeySource`, so its `cost_basis` degrades to `unknown` rather than being inferred from config — see [cost basis](../features/usage.md#cost-basis). The simple path now passes `--verbose`, which makes both CLI versions emit the frame array with its init frame, so the single-object branch stays only for a CLI that ignores the flag.
+Output that came from the CLI but carries no terminal frame now logs one warning, for both shape families rather than only the array one. The single-object shape carries no init frame and therefore no `apiKeySource`, so its `cost_basis` degrades to `unknown` rather than being inferred from config — see [cost basis](../reference/usage.md#what-a-cost-is). The simple path now passes `--verbose`, which makes both CLI versions emit the frame array with its init frame, so the single-object branch stays only for a CLI that ignores the flag.
 
 `_compose_full_result()` (in `session/result.py`) is intentionally NOT in the brain — both brains produce `(result_text, execution_trace)` and the executor reconciles them (CM-aware composition + terse-result recovery).
 
@@ -204,7 +204,7 @@ scheduled = "native"
 heartbeat = "native"
 ```
 
-Defaults to `"claude_code"`, so existing deployments need no changes. `source_type_overrides` maps a task's `source_type` to a brain kind, overriding `kind` for matching tasks — the gradual-rollout knob (`brain.resolve_brain_kind` resolves it per task; unknown kinds are logged and ignored). `"native"` is istota's own in-process agent loop — see the [native brain operator runbook](../configuration/native-brain.md) for enabling it, the dev tiers, and shadow compare.
+Defaults to `"claude_code"`, so existing deployments need no changes. `source_type_overrides` maps a task's `source_type` to a brain kind, overriding `kind` for matching tasks — the gradual-rollout knob (`brain.resolve_brain_kind` resolves it per task; unknown kinds are logged and ignored). `"native"` is istota's own in-process agent loop — see [how to run it](../how-to/operate/run-the-native-brain.md), and [running it from a checkout](../development/run-the-native-brain-locally.md).
 
 ### Per-room and per-job brain
 
@@ -226,7 +226,7 @@ What the endpoint is sent is the provider's, on `[providers.<id>]`; unset, each 
 - `prompt_cache_ttl` (default `"5m"`, or `"1h"`): lifetime of the cache breakpoints. Kept at 5m because both eval providers cache implicitly and ignore the field.
 - `strict_tool_schemas` (default `"auto"`): send tool definitions strict for models whose catalogue entry says they support structured outputs. Moved from `"off"` because the weaker eval model made fewer failed edits with it.
 
-A refused reasoning replay or strict schema is re-sent once without the feature, which stays off for the rest of the attempt. A failed compaction summary never drops context: the proactive path keeps the messages and tries again later, and overflow recovery fails the attempt when its own summary fails. The [native brain operator runbook](../configuration/native-brain.md) has the details.
+A refused reasoning replay or strict schema is re-sent once without the feature, which stays off for the rest of the attempt. A failed compaction summary never drops context: the proactive path keeps the messages and tries again later, and overflow recovery fails the attempt when its own summary fails. [How a task runs on the native brain](../reference/configuration/models-and-brain.md#how-a-task-runs-on-the-native-brain) has the details.
 
 ## Adding a new brain
 

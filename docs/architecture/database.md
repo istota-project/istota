@@ -237,7 +237,7 @@ Two traps in this table. Every date comparison against it uses the ISO-Z format 
 
 The `task_usage_models` foreign key is documentation only. Istota never sets `PRAGMA foreign_keys=ON`, so `prune_old_usage` deletes children explicitly and parents second, on one connection.
 
-See [token usage and cost](../features/usage.md) for what is recorded and how it is read back.
+See [token usage and cost](../reference/usage.md) for what is recorded and how it is read back.
 
 ### Tracking
 

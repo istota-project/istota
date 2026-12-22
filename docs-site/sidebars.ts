@@ -64,6 +64,8 @@ const sidebars: SidebarsConfig = {
             'how-to/operate/move-sign-in-to-email',
             'how-to/operate/run-the-browser-container',
             'how-to/operate/run-devboxes',
+            'how-to/operate/run-the-native-brain',
+            'how-to/operate/track-token-usage-and-cost',
             'how-to/operate/upgrade-from-an-old-release',
             'how-to/operate/manage-a-vm-with-ansible',
             'how-to/operate/manage-the-mac-vm',
@@ -80,8 +82,23 @@ const sidebars: SidebarsConfig = {
             slug: '/how-to/connect',
           },
           items: [
+            'how-to/connect/choose-a-model-provider',
+            'how-to/connect/add-a-credential',
+            'how-to/connect/enter-a-secret-from-a-link',
+            'how-to/connect/import-and-export-credentials',
             'how-to/connect/run-the-talk-signaling-server',
           ],
+        },
+        {
+          type: 'category',
+          label: 'Chat',
+          link: {
+            type: 'generated-index',
+            title: 'Talk with the bot',
+            description: 'Set how the bot answers in a room.',
+            slug: '/how-to/chat',
+          },
+          items: ['how-to/chat/choose-a-model-for-a-room'],
         },
         {
           type: 'category',
@@ -142,7 +159,6 @@ const sidebars: SidebarsConfig = {
         'features/notifications',
         'features/relay',
         'features/languages',
-        'features/usage',
       ],
     },
     {
@@ -159,8 +175,7 @@ const sidebars: SidebarsConfig = {
       // The conversation surfaces — the ones a person sends to and gets a
       // reply from, each sitting behind the same Transport seam. Deliberately
       // not everything that can reach a user: `features/notifications` is the
-      // web UI's inbox and `features/usage` is reporting, and neither is a
-      // surface you hold a conversation on.
+      // web UI's inbox, and not a surface you hold a conversation on.
       type: 'category',
       label: 'Messaging',
       link: {
@@ -180,19 +195,11 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
-      label: 'Configuration',
-      items: [
-        'configuration/credentials',
-        'configuration/models',
-        'configuration/native-brain',
-      ],
-    },
-    {
-      type: 'category',
       label: 'Development',
       items: [
         'development/setup',
         'development/testing',
+        'development/run-the-native-brain-locally',
         'development/adding-skills',
         'development/experimental-features',
         'development/secret-scanning',
@@ -228,6 +235,9 @@ const sidebars: SidebarsConfig = {
         'reference/backups',
         'reference/user-removal',
         'reference/delivery-routing',
+        'reference/models',
+        'reference/credentials',
+        'reference/usage',
         'reference/sandbox',
         'reference/release-signing',
         'reference/encryption',
@@ -252,6 +262,8 @@ const sidebars: SidebarsConfig = {
       items: [
         'explanation/deployment',
         'explanation/security',
+        'explanation/credentials',
+        'explanation/models-and-brains',
         'explanation/configuration',
         'explanation/persona-and-emissaries',
       ],

@@ -45,7 +45,7 @@ A model that never holds a password cannot be tricked into telling it. Two parts
 
 **The skill proxy** keeps the deployment's and the user's service passwords out of the task. A skill command asks for work to be done, and runs outside with the credentials that this one skill declares. The task can ask only for what already exists for its user, so a steered task can misuse a connected account through the skill, but cannot reach another user's. Which skills may use a credential depends on whether the user has it, not on whether the prompt mentioned the skill. Otherwise a missed keyword would look like a broken account.
 
-**The credential broker** does the same for passwords and tokens that users store for the bot. The task writes a placeholder, and the network proxy puts the value in on the way to a site that the credential belongs to. A value leaves in only two ways, to its own site or through a skill that runs outside, unless its owner marks it readable. [Credential broker](../configuration/credentials.md#credential-broker) has the setup and the limits. One limit matters here: a site that sends a credential back in a changed form can still show it to the task.
+**The credential broker** does the same for passwords and tokens that users store for the bot. The task writes a placeholder, and the network proxy puts the value in on the way to a site that the credential belongs to. A value leaves in only two ways, to its own site or through a skill that runs outside, unless its owner marks it readable. [About credentials](credentials.md) explains how, and [its limits](../reference/credentials.md#limits-of-the-broker) are listed. One limit matters here: a site that sends a credential back in a changed form can still show it to the task.
 
 Both proxies serve only processes that belong to the task. On a machine with the sandbox, no task sees another's socket at all.
 
@@ -142,7 +142,7 @@ Installing from `main` with `--unsigned` skips the check, and trusts everyone wh
 
 ## The master key and backups
 
-The master key opens every stored credential, and every encrypted backup. Losing it loses them, unless you have an export made apart from it. Having it, together with a copy of the database, gives all of them away. So keep it where the backups are not. The database backups never include it, but a copy of the whole state directory has both the database and its key, and separates nothing. [Back up the secret key separately](../configuration/credentials.md#back-up-the-secret-key-separately) says how, and what a credential backup encrypted to your own key adds.
+The master key opens every stored credential, and every encrypted backup. Losing it loses them, unless you have an export made apart from it. Having it, together with a copy of the database, gives all of them away. So keep it where the backups are not. The database backups never include it, but a copy of the whole state directory has both the database and its key, and separates nothing. [How to back up the stack](../how-to/operate/back-up-the-stack.md#copy-the-master-key) shows how to copy it. A [credential backup](../how-to/connect/import-and-export-credentials.md#get-a-daily-backup) that is encrypted to a key of your own does not need it.
 
 ## Choices about encryption
 

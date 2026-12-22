@@ -43,7 +43,7 @@ A question a scheduled job asks in your SMS chat is not approved by text either.
 
 A purchase, a recovery-code fill and a location share are refused when a text asks for them, with "This can't be asked by SMS. Ask from the web, Talk or WhatsApp." These refusals hold whatever skills you add. A relay question or a room post asked by text is always held for your approval, which you give on the web, in Talk or in WhatsApp.
 
-A [secret link](../configuration/credentials.md#secret-links) is never sent by SMS: asked for in your SMS chat, it goes to your default web room, your private Talk room or your WhatsApp chat, the first you have, and with none of them no link is sent. An assignment whose home room is your SMS chat still has its notices texted to you in full, ending with a line saying only pause works there.
+A [secret link](../reference/credentials.md#secret-links) is never sent by SMS: asked for in your SMS chat, it goes to your default web room, your private Talk room or your WhatsApp chat, the first you have, and with none of them no link is sent. An assignment whose home room is your SMS chat still has its notices texted to you in full, ending with a line saying only pause works there.
 
 ### Commands
 

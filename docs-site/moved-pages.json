@@ -166,7 +166,7 @@
       "credential-proxy": "/reference/sandbox#credentials",
       "admin-gated-job-types": "/reference/sandbox#checks-only-admins-may-schedule",
       "network-isolation": "/reference/sandbox#network-access",
-      "credential-broker": "/configuration/credentials#credential-broker",
+      "credential-broker": "/explanation/credentials#how-the-bot-uses-a-password-it-cannot-see",
       "deferred-db-operations": "/reference/sandbox#deferred-files",
       "configuration": "/reference/configuration/security#security"
     }
@@ -309,6 +309,107 @@
       "adding-a-new-flag": "/development/experimental-features#adding-a-new-flag",
       "graduation": "/development/experimental-features#graduation",
       "removal": "/development/experimental-features#removal"
+    }
+  },
+  {
+    "from": "/configuration/credentials",
+    "to": "/how-to/connect/add-a-credential",
+    "anchors": {
+      "global-credentials-bot-identity": "/reference/credentials#credentials-of-the-install",
+      "provisioning-global-credentials": "/how-to/operate/manage-the-stack#replace-a-credential",
+      "per-user-credentials-users-accounts": "/reference/credentials#services-a-user-connects",
+      "connected-services": "/reference/credentials#services-a-user-connects",
+      "module-services": "/reference/credentials#services-a-user-connects",
+      "skill-plugin-services": "/reference/credentials#services-a-user-connects",
+      "google-oauth-tokens": "/features/google-workspace",
+      "shared-credentials": "/reference/credentials#stored-credentials",
+      "secret-links": "/reference/credentials#secret-links",
+      "the-form": "/how-to/connect/enter-a-secret-from-a-link#enter-the-secret",
+      "limits-on-a-link": "/reference/credentials#secret-links",
+      "where-the-link-goes": "/reference/credentials#where-a-link-is-sent",
+      "every-use-is-confirmed": "/how-to/connect/enter-a-secret-from-a-link#check-that-it-worked",
+      "when-istota-will-not-send-a-link": "/reference/credentials#when-no-link-is-sent",
+      "phishing": "/how-to/connect/enter-a-secret-from-a-link#check-the-link-before-you-type",
+      "what-the-server-does-with-the-link": "/reference/credentials#what-is-recorded",
+      "import-and-export": "/how-to/connect/import-and-export-credentials",
+      "credential-bindings": "/reference/credentials#what-an-import-reads",
+      "scheduled-backups": "/how-to/connect/import-and-export-credentials#get-a-daily-backup",
+      "credentials-istota-generates": "/how-to/connect/add-a-credential#let-istota-make-a-password",
+      "upgrading-an-existing-vault": "/how-to/operate/upgrade-from-an-old-release#if-credentials-came-from-a-keepass-file",
+      "back-up-the-secret-key-separately": "/how-to/operate/back-up-the-stack#copy-the-master-key",
+      "how-credentials-flow-at-runtime": "/development/adding-skills#how-credentials-reach-a-skill",
+      "credential-proxy-variables": "/reference/sandbox#credentials",
+      "adding-credentials-for-new-integrations": "/development/adding-skills#add-a-credential-for-an-integration",
+      "edge-cases": "/explanation/credentials#whose-account-it-is",
+      "credential-broker": "/explanation/credentials#how-the-bot-uses-a-password-it-cannot-see",
+      "what-it-changes": "/explanation/credentials#what-the-bot-can-see",
+      "setting-up-a-credential": "/how-to/connect/add-a-credential#store-the-credential",
+      "using-it-in-a-task": "/reference/credentials#using-a-stored-credential",
+      "how-it-works": "/reference/sandbox#when-the-credential-broker-ends-the-connection",
+      "limits": "/reference/credentials#limits-of-the-broker",
+      "upgrading-an-install-that-ran-without-it": "/how-to/operate/upgrade-from-an-old-release#if-tasks-could-not-use-credentials-before",
+      "turning-it-down": "/reference/configuration/security#securitycredential_broker"
+    }
+  },
+  {
+    "from": "/configuration/models",
+    "to": "/how-to/connect/choose-a-model-provider",
+    "anchors": {
+      "providers": "/reference/models#providers",
+      "keys": "/reference/models#whose-key-a-request-carries",
+      "which-providers-a-brain-reaches": "/reference/models#providers",
+      "a-rooms-provider": "/reference/models#what-decides-the-model",
+      "a-users-own-key": "/how-to/connect/choose-a-model-provider#give-one-user-a-key-of-their-own",
+      "how-the-claude-cli-authenticates": "/reference/configuration/models-and-brain#how-the-cli-signs-in",
+      "the-catalogue": "/reference/models#the-model-catalogue",
+      "output-cap": "/reference/models#output-cap",
+      "the-shipped-anthropic-list": "/reference/models#the-model-catalogue",
+      "discovery": "/reference/models#fetched-lists",
+      "the-model-listing-key": "/reference/models#the-model-listing-key",
+      "choosing-a-model": "/how-to/chat/choose-a-model-for-a-room",
+      "aliases-and-references": "/reference/models#names-of-models",
+      "who-may-pick-what": "/reference/models#who-may-choose",
+      "what-is-stored": "/reference/models#what-is-stored",
+      "effort": "/reference/models#effort-levels",
+      "the-admin-configuration-page": "/reference/models#checks-when-settings-are-applied",
+      "moving-an-install-that-predates-providers": "/how-to/connect/choose-a-model-provider#move-from-the-settings-before-providers",
+      "rolling-back": "/how-to/connect/choose-a-model-provider#move-from-the-settings-before-providers"
+    }
+  },
+  {
+    "from": "/configuration/native-brain",
+    "to": "/how-to/operate/run-the-native-brain",
+    "anchors": {
+      "enabling-the-native-brain": "/how-to/connect/choose-a-model-provider",
+      "from-the-old-brainnative-endpoint": "/reference/models#names-from-before-providers",
+      "model-id-format": "/reference/models#names-of-models",
+      "openrouter": "/how-to/connect/choose-a-model-provider#use-openrouter",
+      "gradual-rollout": "/how-to/operate/run-the-native-brain#move-background-work-first",
+      "gradual-rollout-per-source-type-routing": "/how-to/operate/run-the-native-brain#move-background-work-first",
+      "brainnativeweb_fetch": "/reference/configuration/models-and-brain#brainnativeweb_fetch",
+      "availability-fallback": "/reference/configuration/models-and-brain#brain",
+      "local-development": "/development/run-the-native-brain-locally",
+      "dev-tiers": "/development/run-the-native-brain-locally#one-prompt-through-the-loop",
+      "shadow-compare": "/development/run-the-native-brain-locally#compare-the-two-brains",
+      "operational-notes": "/reference/configuration/models-and-brain#how-a-task-runs-on-the-native-brain",
+      "rollback": "/how-to/operate/run-the-native-brain#go-back"
+    }
+  },
+  {
+    "from": "/features/usage",
+    "to": "/how-to/operate/track-token-usage-and-cost",
+    "anchors": {
+      "what-is-recorded": "/reference/usage#what-is-recorded",
+      "where-a-call-came-from": "/reference/usage#where-a-call-came-from",
+      "cost-basis": "/reference/usage#what-a-cost-is",
+      "reading-it-back": "/how-to/operate/track-token-usage-and-cost#find-what-used-the-tokens",
+      "the-subscription-reading": "/reference/usage#the-claude-plans-limits",
+      "what-it-costs-and-what-it-refuses-to-do": "/reference/usage#the-claude-plans-limits",
+      "what-it-will-not-show-you": "/reference/usage#the-claude-plans-limits",
+      "the-health-check-never-fails": "/reference/usage#the-claude-plans-limits",
+      "configuration": "/reference/configuration/models-and-brain#brainclaude_code",
+      "retention": "/reference/usage#what-is-recorded",
+      "related": "/how-to/operate/track-token-usage-and-cost#related"
     }
   }
 ]

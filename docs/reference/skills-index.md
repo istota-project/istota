@@ -143,7 +143,7 @@ Codifies a spec-driven development workflow. Specs live in `{notes_folder}/Specs
 | Skill | Keywords | CLI |
 |---|---|---|
 | `heartbeat` | heartbeat, monitoring, health check, alert | doc-only |
-| `usage` | (none) | yes -- one command: your token usage and cost over a window (`--days`, `--since`/`--until`), grouped `--by` model, origin, source or brain. `--user` and `--by user` are admin-only. See [token usage](../features/usage.md) |
+| `usage` | (none) | yes -- one command: your token usage and cost over a window (`--days`, `--since`/`--until`), grouped `--by` model, origin, source or brain. `--user` and `--by user` are admin-only. See [token usage](usage.md) |
 
 ## Purchases
 

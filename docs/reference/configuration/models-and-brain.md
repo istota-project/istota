@@ -4,7 +4,7 @@ sidebar_label: Models and brain
 
 # Model and brain settings
 
-Which program runs a task, which provider and model it uses, and what the aliases mean. [Models and providers](../../configuration/models.md) and the [native brain runbook](../../configuration/native-brain.md) describe how they work together. [`config.toml`](index.md) lists every table.
+Which program runs a task, which provider and model it uses, and what the aliases mean. [Models and providers](../models.md) says what decides which model runs, and [About models and brains](../../explanation/models-and-brains.md) how the parts fit together. [`config.toml`](index.md) lists every table.
 
 ## `[brain]`
 
@@ -38,7 +38,7 @@ Read whatever `kind` is, since a fallback or an override can use this brain.
 | `effort` | `""` | `low`, `medium`, `high`, `xhigh` or `max`. Empty is the model's own. A task that names a model does not take this |
 | `auth` | `""` | How the CLI signs in, [below](#how-the-cli-signs-in) |
 | `advisor_model` | `""` | Model for the CLI's `--advisor`, by the same names as `model` and without an effort. It must be able to act as an advisor; a cheap model fails every task it is used on. Not used for a task that names its own model (`!model`, `!room model`, a job's `model`), nor on the native brain |
-| `subscription_usage` | `true` | Ask Anthropic how much of the Claude plan is used, for the admin dashboard and `istota doctor`. Off: no card, and the check is skipped. See [the subscription reading](../../features/usage.md#the-subscription-reading) |
+| `subscription_usage` | `true` | Ask Anthropic how much of the Claude plan is used, for the admin dashboard and `istota doctor`. Off: no card, and the check is skipped. See [the Claude plan's limits](../usage.md#the-claude-plans-limits) |
 | `subscription_usage_cache_ttl_seconds` | `1800` | One request per this many seconds for the whole install, and the shortest wait after a failure. A `Retry-After` from the server wins, up to six hours. At least 1 |
 | `subscription_usage_timeout_seconds` | `10.0` | Timeout of that request, at least 1 |
 | `subscription_usage_warn_percent` | `80.0` | From here, doctor warns and the card is amber. 0 to 100. A value above the next one is lowered to it |
@@ -69,7 +69,7 @@ Used when `kind`, `fallback` or an override names `native`, or a room or job is 
 | `effort` | `""` | `low`, `medium`, `high`, `xhigh` or `max`, lowered to what the model supports. Sent only to a reasoning model. Empty sends none |
 | `context_window` | `0` | Context size in tokens. `0` takes it from the catalogue, or 200,000 for a model it does not know. A local server's models need their real size here or on the provider's table |
 | `max_turns` | `100` | Most turns in one task |
-| `max_tokens` | `32000` | Longest answer asked for in one request, thinking included, for a model without an `output_cap` of its own. It is lowered to the model's known limit and to a quarter of the context window ([output cap](../../configuration/models.md#output-cap)) |
+| `max_tokens` | `32000` | Longest answer asked for in one request, thinking included, for a model without an `output_cap` of its own. It is lowered to the model's known limit and to a quarter of the context window ([output cap](../models.md#output-cap)) |
 | `soft_deadline_percent` | `90` | Stop at this share of `[scheduler] task_timeout_minutes` and deliver what there is. At the timeout itself the work is lost. `0`, or 100 and more, turns it off |
 | `compaction_reserve_tokens` | `0` | Free space kept in the context window; older messages are summarised to keep it. `0` works it out from the window, never less than the output cap that is sent |
 | `compaction_keep_recent_tokens` | `0` | Newest part kept word for word. `0` works it out |
@@ -96,6 +96,23 @@ These settings moved to `[providers.<id>]`. For one release they are still read,
 | `model_catalog_fetch` | `true` | `discover` |
 | `model_catalog_cache_ttl_hours` | `24.0` | `discover_ttl_hours` |
 | `model_overrides` | `{}` | [`[models.overrides]`](#modelsoverrides), which wins. This one is keyed by the bare model id |
+
+### How a task runs on the native brain
+
+| Part | Behaviour |
+|---|---|
+| Output | Each request, summaries included, asks for the [output cap](../models.md#output-cap). It is worked out once for each attempt. The session log's first record has the number sent (`max_tokens`) and the setting (`max_tokens_configured`) |
+| When context is cut | When it comes within `compaction_reserve_tokens` of the window. Unset, that is a quarter of the window, at most 16384 and at least the output cap. A cap of 32000 on a window of 200,000 cuts at 168,000. A value you set is used as written, even below the cap |
+| What is kept | The instructions and tool schemas, which cannot be cut, and as much of the newest part as leaves the result under the threshold. If nothing fits, cutting is off for the attempt and the session log says `compaction_unfit`. If the instructions alone are over, it also says `prefix_over_window`: the window is too small |
+| A failed summary | Nothing is cut. It is tried once more at a later turn, and after two failures no more in that attempt |
+| A request that is too long | The conversation is summarized and the task goes on, at most twice, within the same time limit. If that summary fails, the task fails |
+| Cache marks | With `prompt_caching`, on the tool schemas, the system prompt, the first message and the newest one. Summaries are sent without. The log has one line for each task, `native cache hit_rate=` |
+| Reasoning | Sent back within one attempt, and never into a summary. An `anthropic` provider gets Claude's thinking blocks unchanged; blocks in the part kept after a cut are dropped. `reasoning_replay = "off"` there also asks for no thinking |
+| Thinking on `anthropic` | Asked for on every request to a model with `adaptive_thinking`, whatever the effort. Its text comes back empty, so chat shows none |
+| A refused feature | When the endpoint answers 400 to reasoning or a strict schema, the request is sent once more without it, and it stays off for the attempt |
+| Images from tools | Given to a model that accepts images. For another, a note takes their place |
+| Time | `[scheduler] task_timeout_minutes` ends the task, and running commands with it. `max_turns = 0` leaves that as the only limit |
+| `!stop` | Ends the model call, the tools and any wait between retries |
 
 ### `[brain.native.web_fetch]`
 
@@ -144,7 +161,7 @@ The clean-up treats each directory in it as a user's and deletes the `*.jsonl` f
 | Setting | Default | Description |
 |---|---|---|
 | `enabled` | unset | Models that someone who is not an admin may pick with `!model`, `!room model`, a room's settings or `model` in `CRON.md`. Unset means `anthropic/*` and the native brain's own model. `[]` leaves only the aliases |
-| `anthropic_listing_key_file` | `""` | Path of the file with the key used only to list Anthropic's models (`GET /v1/models`). A path, never the key. Empty means `/run/secrets/istota_anthropic_listing_key`. With no such file, or an empty one, Anthropic's list is not fetched. The file must be a regular file with mode 0400 or 0600 that belongs to the daemon's user, which `istota doctor`'s `models.catalogue` checks. See [the model-listing key](../../configuration/models.md#the-model-listing-key) |
+| `anthropic_listing_key_file` | `""` | Path of the file with the key used only to list Anthropic's models (`GET /v1/models`). A path, never the key. Empty means `/run/secrets/istota_anthropic_listing_key`. With no such file, or an empty one, Anthropic's list is not fetched. The file must be a regular file with mode 0400 or 0600 that belongs to the daemon's user, which `istota doctor`'s `models.catalogue` checks. See [the model-listing key](../models.md#the-model-listing-key) |
 
 `enabled` is a list of patterns over `provider/id`, in any case:
 
@@ -169,7 +186,7 @@ Names for models. A table here adds to these:
 | `general` | `sonnet` |
 | `smart` | `opus` |
 | `classifier` | What `fast` means |
-| `opus`, `sonnet`, `haiku` | The newest current model of that family in the [catalogue](../../configuration/models.md#the-catalogue) |
+| `opus`, `sonnet`, `haiku` | The newest current model of that family in the [catalogue](../models.md#the-model-catalogue) |
 | `default` | No model of its own, so the brain's default |
 
 `!models` shows what each is now. On the native brain, a tier that is not set here means the default model of the room's provider.
@@ -214,7 +231,7 @@ An entry for a model that nothing lists is ignored, and `istota doctor` warns.
 
 | Setting | Description |
 |---|---|
-| `output_cap` | Longest answer the native brain asks for, in place of `[brain.native] max_tokens`. `0` follows that setting. It needs the key `<provider>/<id>`. See [output cap](../../configuration/models.md#output-cap) |
+| `output_cap` | Longest answer the native brain asks for, in place of `[brain.native] max_tokens`. `0` follows that setting. It needs the key `<provider>/<id>`. See [output cap](../models.md#output-cap) |
 | `max_output_tokens` | What the model can produce. `0` is not known |
 | `context_window` | Context size in tokens |
 | `input_price_per_mtok`, `output_price_per_mtok`, `cache_read_price_per_mtok`, `cache_write_price_per_mtok` | Prices per million tokens, in dollars |
@@ -262,6 +279,6 @@ A table that cannot be used, because of an unknown `kind`, a bad `base_url` or a
 
 ## Used by
 
-- [Models and providers](../../configuration/models.md)
-- [Native brain](../../configuration/native-brain.md)
-- [Usage](../../features/usage.md)
+- [Models and providers](../models.md)
+- [How to run the native brain](../../how-to/operate/run-the-native-brain.md)
+- [How to choose a model provider](../../how-to/connect/choose-a-model-provider.md)

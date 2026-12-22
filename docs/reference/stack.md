@@ -277,7 +277,7 @@ Each credential is a file under `/srv/app/istota/secrets/`, named for the variab
 | `istota_provider_anthropic_api_key`, `istota_provider_anthropic_extra_headers` | Anthropic's API key, also the Claude Code CLI's under `[brain.claude_code] auth = "api_key"`, and extra headers as one JSON object. `anthropic_api_key` is still read for one release |
 | `istota_provider_openrouter_api_key`, `istota_provider_openrouter_extra_headers` | The same for OpenRouter |
 | `istota_brain_native_api_key`, `istota_brain_native_extra_headers` | Old names, still read for one release for the native brain's provider |
-| `istota_anthropic_listing_key` | [A key used only to list Anthropic's models](../configuration/models.md#the-model-listing-key), read as a file by the daemon alone |
+| `istota_anthropic_listing_key` | [A key used only to list Anthropic's models](models.md#the-model-listing-key), read as a file by the daemon alone |
 | `istota_nextcloud_app_password` | The bot's Nextcloud app password |
 | `istota_web_oauth2_client_secret` | The Nextcloud OAuth client's secret |
 | `istota_web_session_secret_key` | The key web sessions are signed with. `web` does not start without it |

@@ -325,7 +325,8 @@
     "5-optional-read-workspace-files",
     "6-note-a-change-the-model-should-know-about",
     "env-var-sources",
-    "external-skill-packages"
+    "external-skill-packages",
+    "how-credentials-reach-a-skill"
   ],
   "/development/development-rules-user/": [
     "restoring-the-pre-337-routine",
@@ -341,6 +342,12 @@
     "what-a-claim-rests-on",
     "how-the-network-list-was-measured",
     "where-each-use-of-cryptography-is"
+  ],
+  "/development/run-the-native-brain-locally/": [
+    "configuration",
+    "one-prompt-through-the-loop",
+    "the-full-task-path",
+    "compare-the-two-brains"
   ],
   "/development/secret-scanning/": [
     "setup",
@@ -394,6 +401,16 @@
     "changes-from-the-web",
     "a-plan-as-the-source"
   ],
+  "/explanation/credentials/": [
+    "whose-account-it-is",
+    "how-the-bot-uses-a-password-it-cannot-see",
+    "what-the-bot-can-see",
+    "who-decides-about-access",
+    "what-it-does-not-protect-against",
+    "why-a-link-instead-of-a-chat-message",
+    "why-there-are-copies-in-different-forms",
+    "read-next"
+  ],
   "/explanation/deployment/": [
     "why-the-machine-is-dedicated",
     "why-images-are-built-on-the-machine",
@@ -401,6 +418,14 @@
     "what-the-vm-takes-from-the-mac",
     "the-mac-app-or-the-command-line",
     "with-or-without-nextcloud",
+    "read-next"
+  ],
+  "/explanation/models-and-brains/": [
+    "two-brains",
+    "why-the-brains-are-not-mixed-by-themselves",
+    "tiers-rather-than-model-names",
+    "long-tasks",
+    "what-a-task-costs",
     "read-next"
   ],
   "/explanation/persona-and-emissaries/": [
@@ -836,7 +861,56 @@
     "next-steps"
   ],
   "/how-to/": [],
+  "/how-to/chat/": [],
+  "/how-to/chat/choose-a-model-for-a-room/": [
+    "see-what-you-can-choose",
+    "use-another-model-for-one-message",
+    "set-the-rooms-model",
+    "change-the-provider-admins",
+    "pin-the-brain-admins",
+    "if-the-choice-is-refused",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/connect/": [],
+  "/how-to/connect/add-a-credential/": [
+    "store-the-credential",
+    "use-it",
+    "change-who-may-use-it",
+    "let-a-task-read-the-value",
+    "let-istota-make-a-password",
+    "remove-or-restore-one",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/choose-a-model-provider/": [
+    "store-a-key-or-token",
+    "use-a-claude-subscription",
+    "use-an-anthropic-api-key",
+    "use-openrouter",
+    "use-a-model-server-or-a-gateway-of-your-own",
+    "offer-more-than-one-provider",
+    "give-one-user-a-key-of-their-own",
+    "see-new-anthropic-models-at-once",
+    "move-from-the-settings-before-providers",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/enter-a-secret-from-a-link/": [
+    "ask-for-the-link",
+    "check-the-link-before-you-type",
+    "enter-the-secret",
+    "if-the-browser-is-signed-in-as-somebody-else",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/import-and-export-credentials/": [
+    "import-from-keepass",
+    "export-to-keepass",
+    "get-a-daily-backup",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/connect/run-the-talk-signaling-server/": [
     "before-you-start",
     "set-it-up",
@@ -1069,10 +1143,32 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/operate/run-the-native-brain/": [
+    "set-a-model-before-anything-uses-the-brain",
+    "move-background-work-first",
+    "move-one-room-or-one-job",
+    "move-the-whole-install",
+    "turn-on-caching",
+    "give-a-small-model-room",
+    "allow-or-limit-web-fetches",
+    "go-back",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/operate/set-up-ingress-and-tls/": [
     "change-how-the-stack-is-reached",
     "behind-a-reverse-proxy",
     "serve-your-own-site-at-the-root",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/track-token-usage-and-cost/": [
+    "know-what-a-cost-figure-is",
+    "look-at-the-totals",
+    "find-what-used-the-tokens",
+    "watch-a-claude-plan",
+    "limit-the-spending",
+    "keep-the-records-longer",
     "check-that-it-worked",
     "related"
   ],
@@ -1095,7 +1191,9 @@
     "if-your-own-scripts-name-the-old-container",
     "compare-an-old-config",
     "check-that-it-worked",
-    "related"
+    "related",
+    "if-credentials-came-from-a-keepass-file",
+    "if-tasks-could-not-use-credentials-before"
   ],
   "/how-to/operate/verify-and-rotate-the-release-key/": [
     "before-you-start",
@@ -1273,6 +1371,15 @@
     "securitycredential_broker",
     "used-by"
   ],
+  "/reference/credentials/": [
+    "credentials-of-the-install",
+    "services-a-user-connects",
+    "stored-credentials",
+    "using-a-stored-credential",
+    "secret-links",
+    "keepass-files",
+    "used-by"
+  ],
   "/reference/delivery-routing/": [
     "destinations",
     "purposes",
@@ -1355,6 +1462,18 @@
     "limits-and-lifetimes",
     "what-the-app-checks",
     "logging"
+  ],
+  "/reference/models/": [
+    "providers",
+    "the-model-catalogue",
+    "output-cap",
+    "names-of-models",
+    "who-may-choose",
+    "what-decides-the-model",
+    "effort-levels",
+    "checks-when-settings-are-applied",
+    "names-from-before-providers",
+    "used-by"
   ],
   "/reference/private-push-v1/": [
     "what-it-protects",
@@ -1472,6 +1591,15 @@
     "the-browser-container",
     "credential-files",
     "logs",
+    "used-by"
+  ],
+  "/reference/usage/": [
+    "what-is-recorded",
+    "where-a-call-came-from",
+    "what-a-cost-is",
+    "tasks-without-a-record",
+    "dates-and-groups",
+    "the-claude-plans-limits",
     "used-by"
   ],
   "/reference/user-removal/": [

@@ -265,7 +265,7 @@ Push notifications to the iOS app. They need the `push` extra installed.
 
 ## `[secret_links]`
 
-One-use links to a form on `[site] hostname`, which Istota sends when a user asks to give it a password or key. See [secret links](../../configuration/credentials.md#secret-links).
+One-use links to a form on `[site] hostname`, which Istota sends when a user asks to give it a password or key. See [secret links](../credentials.md#secret-links).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -276,7 +276,7 @@ A value outside its range is moved to the nearer end.
 
 ## ntfy push notifications
 
-There is no `[ntfy]` table. ntfy is a service each user connects, in Settings > Connections or with the CLI, and its values are stored as that user's [credentials](../../configuration/credentials.md):
+There is no `[ntfy]` table. ntfy is a service each user connects, in Settings > Connections or with the CLI, and its values are stored as that user's [credentials](../credentials.md):
 
 ```bash
 istota secret ensure --user alice --service ntfy --key topic --value alice-alerts

@@ -157,7 +157,7 @@ Removing a user cannot be undone with a command. Part of what was theirs goes in
 
 Rooms and groups that they shared with others stay, with their messages. [What removing a user keeps](../../reference/user-removal.md) has the full lists.
 
-1. If they need their passwords, let them [export them](../../configuration/credentials.md#import-and-export) first. Afterwards nobody can.
+1. If they need their passwords, let them [export them](../connect/import-and-export-credentials.md) first. Afterwards nobody can.
 2. If they are an admin, [take them off the list](#choose-who-is-an-admin), and make sure that another admin is on it.
 3. Look for a `[users.<id>]` table in `config.toml`. `istota setup` writes one for the first admin. If there is one for this user, take the table and its sub-tables out and restart the stack. Otherwise they are created again:
 

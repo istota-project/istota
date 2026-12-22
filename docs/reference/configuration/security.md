@@ -33,7 +33,7 @@ The `[security]` tables: the task sandbox, the proxies around it, credentials an
 
 ### Stored credentials
 
-[Credentials](../../configuration/credentials.md) describes the store and the broker.
+[Credentials](../credentials.md) describes the store and the broker.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -94,7 +94,7 @@ browse = 90
 
 ## `[security.credential_broker]`
 
-The broker puts a credential into a request on its way out, for the hosts that credential is bound to, so that a task can use it without holding it. It needs the sandbox and the network proxy. See [credential broker](../../configuration/credentials.md#credential-broker).
+The broker puts a credential into a request on its way out, for the hosts that credential is bound to, so that a task can use it without holding it. It needs the sandbox and the network proxy. See [credential broker](../../explanation/credentials.md#how-the-bot-uses-a-password-it-cannot-see).
 
 | Setting | Default | Description |
 |---|---|---|
@@ -108,5 +108,5 @@ The broker puts a credential into a request on its way out, for the hosts that c
 ## Used by
 
 - [The task sandbox](../sandbox.md)
-- [Credentials](../../configuration/credentials.md)
+- [Credentials](../credentials.md)
 - [How to run devboxes](../../how-to/operate/run-devboxes.md)

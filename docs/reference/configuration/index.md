@@ -49,7 +49,7 @@ poll_interval = 5
 
 ## Credentials
 
-A credential of the install itself may be in this file. On the stack each is a file under `/srv/app/istota/secrets/` instead, which wins over the value here ([credential files](../stack.md#credential-files)). Credentials of a user are never in this file. They are stored encrypted in the database ([credentials](../../configuration/credentials.md)).
+A credential of the install itself may be in this file. On the stack each is a file under `/srv/app/istota/secrets/` instead, which wins over the value here ([credential files](../stack.md#credential-files)). Credentials of a user are never in this file. They are stored encrypted in the database ([credentials](../credentials.md)).
 
 ## The admins file
 

@@ -71,7 +71,7 @@ The reference for every key is [`[servarr]`](../reference/configuration/integrat
 An arr API key is full admin on that app, so it is a secret file like every other deployment credential, never part of `config.toml` or a settings plan. Set it one of three ways:
 
 - the app's API key field under `[servarr]` on Admin > Configuration, which hands it to the host applier to write;
-- on the VM, by writing `/srv/app/istota/secrets/istota_servarr_<app>_api_key` and restarting, as the [deployment credential procedure](../configuration/credentials.md#provisioning-global-credentials) describes;
+- on the VM, by writing `/srv/app/istota/secrets/istota_servarr_<app>_api_key` and restarting, as the [deployment credential procedure](../how-to/operate/manage-the-stack.md#replace-a-credential) describes;
 - with the management role, in `istota_secrets` beside the other files:
 
 ```yaml
