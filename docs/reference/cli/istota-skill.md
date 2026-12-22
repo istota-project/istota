@@ -4,7 +4,7 @@ sidebar_label: istota-skill
 
 # istota-skill
 
-`istota-skill` runs the command of a [skill](../skills-index.md). Tasks use it for everything that needs a database or a credential, neither of which they can open themselves.
+`istota-skill` runs the command of a [skill](../skills.md). Tasks use it for everything that needs a database or a credential, neither of which they can open themselves.
 
 ```bash
 istota-skill SKILL [COMMAND …]
@@ -69,6 +69,6 @@ A value over 128 KiB cannot be given on a command line. Use `--value-file`, or a
 
 ## Used by
 
-- [About skills](../../features/skills.md)
-- [Skills index](../skills-index.md)
+- [About skills](../../explanation/skills.md)
+- [Skills](../skills.md)
 - [Adding skills](../../development/adding-skills.md)

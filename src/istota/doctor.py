@@ -4880,8 +4880,9 @@ def _utcnow() -> datetime:
 def check_browser_chrome_version(config: "Config", probe: bool) -> CheckResult:
     """Which Chrome the browser runs, and how long it has trailed stable (#930).
 
-    Nothing inside the container updates Chrome, so the image is the only path,
-    and an image Docker kept from its cache keeps the Chrome it was built with.
+    Nothing inside the container updates Chrome, and the image installs the
+    version its Dockerfile pins (#1394), so trailing for a while is a choice.
+    This says how long, since every release skipped is security fixes not taken.
     The browser reports its version only to a token holder.
     """
     name = "browser.chrome_version"
@@ -4927,7 +4928,9 @@ def check_browser_chrome_version(config: "Config", probe: bool) -> CheckResult:
     if days > CHROME_TRAIL_WARN_DAYS:
         return CheckResult(
             name, WARN, detail,
-            remedy="Run `istota-stack update`: a build after a new stable release installs it.",
+            remedy="The image pins Chrome to a version that clears Cloudflare's challenge. "
+                   "`istota-stack update` installs a newer pin once a release has one; in a "
+                   f"checkout, `scripts/bump-chrome.sh {newest.text}` tests that version and moves it.",
         )
     return CheckResult(name, OK, detail)
 

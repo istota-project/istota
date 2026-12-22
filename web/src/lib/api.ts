@@ -1912,6 +1912,8 @@ export interface FeedsFeedState {
 
 export interface FeedsConfigResponse {
   config: FeedsConfigPayload;
+  /** Opaque; handed back on save, which is refused once the list has moved on. */
+  revision: string;
   diagnostics: FeedsDiagnostics;
   feed_state: FeedsFeedState[];
 }
@@ -1928,14 +1930,20 @@ export async function getFeedsConfig(): Promise<FeedsConfigResponse> {
   return apiFetch<FeedsConfigResponse>('/feeds/config');
 }
 
-export async function putFeedsConfig(config: FeedsConfigPayload): Promise<{
+/** The save replaces the whole list. A stale `revision` is a 409 whose body has
+ * `code: 'conflict'`, and nothing is written. */
+export async function putFeedsConfig(
+  config: FeedsConfigPayload,
+  revision: string,
+): Promise<{
   status: string;
+  revision: string;
   sync: { categories_added: number; feeds_added: number; feeds_updated: number };
 }> {
   return apiFetch('/feeds/config', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ config }),
+    body: JSON.stringify({ config, revision }),
   });
 }
 
@@ -3185,7 +3193,13 @@ async function runHealthExtraction<T>(path: string, init: RequestInit): Promise<
 }
 
 export async function listHealthStats(
-  params: { metric?: string; since?: string; until?: string; limit?: number } = {},
+  params: {
+    metric?: string;
+    since?: string;
+    until?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
 ): Promise<{ stats: HealthStat[] }> {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {

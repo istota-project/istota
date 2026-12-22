@@ -857,7 +857,7 @@ class TestTheBodyPrescribesNoWorkflow:
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_USER_RULES_DOC = _REPO_ROOT / "docs" / "development" / "development-rules-user.md"
+_USER_RULES_DOC = _REPO_ROOT / "docs" / "how-to" / "extend" / "set-your-developer-workflow.md"
 
 
 def _example_section(heading: str) -> str:
@@ -893,7 +893,7 @@ def _pasteable_block(doc: str) -> str:
 class TestTheVocabularyIsWrittenDownForUsers:
     """Stage 4. The skill stopped ordering eight decisions and now yields on
     each of them, which is only usable by someone who knows the eight exist.
-    Two artifacts say so — `docs/development/development-rules-user.md`, the
+    Two artifacts say so — `docs/how-to/extend/set-your-developer-workflow.md`, the
     block a person pastes into `USER.md` to get the pre-337 routine back, and
     the seeded `examples/WORKFLOW.md` every user's bot folder carries — and
     both are read here against `_DEFERRED_DECISIONS`, the same list the body

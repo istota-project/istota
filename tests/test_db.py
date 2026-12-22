@@ -524,8 +524,8 @@ class TestTaskColumnRoundTrip:
         with db.get_db(db_path) as conn:
             tid = self._create_rich(conn)
             conn.execute(
-                "UPDATE tasks SET created_at=datetime('now', '-10 minutes') "
-                "WHERE id=?",
+                "UPDATE tasks SET created_at=datetime('now', '-10 minutes'), "
+                "updated_at=datetime('now', '-10 minutes') WHERE id=?",
                 (tid,),
             )
             stale = db.get_stale_pending_tasks(conn, warn_minutes=5)

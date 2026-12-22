@@ -51,11 +51,29 @@ from istota.config import (
 )
 from istota.credentials import google_scopes
 from istota.credentials import schema as secret_schema
+from istota.feeds import image_dedupe as feeds_image_dedupe
+from istota.feeds import jobs as feeds_jobs
+from istota.feeds import models as feeds_models
+from istota.feeds import poller as feeds_poller
+from istota.health import db as health_db
+from istota.health import immunizations as health_immunizations
+from istota.health.models import STAT_METRICS
 from istota.llm.catalog import _OVERRIDABLE_FIELDS, LEGACY_FIELD_NAMES
 from istota.llm.providers import COMPAT_TABLE_KEYS
+from istota.location import garmin_import as location_garmin_import
+from istota.location import ingest_tokens as location_ingest_tokens
+from istota.location import jobs as location_jobs
+from istota.money import config_store as money_config_store
+from istota.money import db as money_db
 from istota.money.cli import cli as money_cli
+from istota.money.core import intake as money_intake
+from istota.money.core import rules as money_rules
+from istota.money.core import tax_data as money_tax_data
+from istota.money.core import vat as money_vat
+from istota.money.core.importers import standard_csv as money_standard_csv
 from istota.nextcloud import capabilities as nextcloud_capabilities
 from istota.skills import assignment as assignment_skill
+from istota.skills._loader import load_skill_index
 from istota.skills import servarr as servarr_skill
 from istota.skills.servarr import access as servarr_access
 from istota.skills import wordpress as wordpress_skill
@@ -361,30 +379,131 @@ class TestThePerUserServiceInventory:
         )
 
 
-class TestTheBundledSkillsTable:
-    """`docs/features/skills.md`'s "Bundled skills" table against the skill
-    directories, in both directions: a new skill nobody listed, or a row for
-    one that was removed."""
+class TestTheSkillsPage:
+    """`docs/reference/skills.md` against the skills' own metadata, in both
+    directions: which there are, who is offered each, what loads it at once,
+    what it needs, what it brings along, and where it is limited."""
+
+    PAGE = ROOT / "docs" / "reference" / "skills.md"
+    #: What the page calls each capability a skill can require.
+    NEEDS = {
+        "browser": "The browser", "devbox": "Devboxes", "nextcloud": "A Nextcloud",
+        "servarr": "A media app", "web": "The web app", "whatsapp": "WhatsApp",
+    }
+    #: Decided for each user in `effective_disabled_skills`, so in no metadata.
+    USER_NEEDS = {"contacts": "Nextcloud contacts, or Google with contacts allowed"}
 
     @staticmethod
-    def skill_dirs() -> set[str]:
+    def index() -> dict:
+        return load_skill_index(ROOT / "no-operator-skills", plugin_entry_points=[])
+
+    @staticmethod
+    def part(doc: str, heading: str) -> str:
+        """The text under one heading, up to the next of any level."""
+        m = re.search(rf"^##+ {re.escape(heading)}\n(.*?)(?=^##|\Z)", doc, re.M | re.S)
+        return m.group(1) if m else ""
+
+    @classmethod
+    def rows(cls, doc: str, heading: str) -> list[list[str]]:
+        lines = [ln for ln in cls.part(doc, heading).splitlines() if ln.startswith("|")]
+        return [[cell.strip() for cell in re.split(r"(?<!\\)\|", ln)[1:-1]] for ln in lines[2:]]
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        index = cls.index()
+        names, problems = [], []
+        for name_cell, _for, who, at_once, needs in cls.rows(doc, "The skills"):
+            name = name_cell.strip("`")
+            names.append(name)
+            meta = index.get(name)
+            if meta is None:
+                continue
+            read = {
+                "who": "Admins" if meta.admin_only else "Everyone",
+                "loaded at once": {"Always"} if meta.always_include else {*meta.source_types, *meta.file_types},
+                "needs": cls.USER_NEEDS.get(name) or ", ".join(cls.NEEDS[c] for c in meta.requires_capability),
+            }
+            said = {
+                "who": who,
+                "loaded at once": {"Always"} if at_once == "Always" else set(re.findall(r"`([^`]+)`", at_once)),
+                "needs": needs,
+            }
+            problems += [f"{name}: {field} is {read[field]!r}" for field in read if said[field] != read[field]]
+        problems += name_problems(names, set(index))
+
+        needs = [row[0] for row in cls.rows(doc, "What a skill needs")]
+        problems += [f"needs / {p}" for p in name_problems(needs, set(cls.NEEDS.values()))]
+
+        brings = [
+            (name, other)
+            for names_cell, others in cls.rows(doc, "Skills that come with others")
+            for name in re.findall(r"`([^`]+)`", names_cell)
+            for other in re.findall(r"`([^`]+)`", others)
+        ]
+        declared = {(name, other) for name, meta in index.items() for other in meta.companion_skills}
+        problems += [f"companions / {p}" for p in name_problems(
+            [" + ".join(pair) for pair in brings], {" + ".join(pair) for pair in declared},
+        )]
+
+        limits = [re.findall(r"`([^`]+)`", row[1]) for row in cls.rows(doc, "Skills with limits")]
+        guests, approval = limits if len(limits) == 2 else ([], [])
+        problems += [f"guests / {p}" for p in name_problems(
+            guests, {n for n, m in index.items() if m.shared_room == "safe"})]
+        problems += [f"approval / {p}" for p in name_problems(
+            approval, {n for n, m in index.items() if m.egress == "external"})]
+        return sorted(problems)
+
+    def test_the_index_read_is_the_shipped_one(self):
+        """Nothing below says anything if the index came back short."""
         root = ROOT / "src" / "istota" / "skills"
-        return {
-            p.name for p in root.iterdir()
-            if p.is_dir() and not p.name.startswith("_") and (p / "skill.md").exists()
-        }
+        dirs = {p.parent.name for p in root.glob("*/skill.md") if not p.parent.name.startswith("_")}
+        index = self.index()
+        assert set(index) == dirs
+        assert len(index) >= 40, f"only {len(index)} skills found"
+        for field in ("admin_only", "always_include", "source_types", "file_types", "requires_capability", "companion_skills"):
+            assert any(getattr(m, field) for m in index.values()), field
+        assert {c for m in index.values() for c in m.requires_capability} == set(self.NEEDS)
 
-    @staticmethod
-    def table_rows() -> set[str]:
-        doc = (ROOT / "docs" / "features" / "skills.md").read_text()
-        section = doc.split("## Bundled skills", 1)[1].split("\n## ", 1)[0]
-        return set(re.findall(r"^\| `([a-z_]+)` \|", section, flags=re.MULTILINE))
+    def test_the_page_is_what_the_skills_declare(self):
+        assert self.problems(self.PAGE.read_text()) == []
 
-    def test_every_skill_directory_has_a_row_and_every_row_a_directory(self):
-        dirs, rows = self.skill_dirs(), self.table_rows()
-        assert len(dirs) >= 40, f"only {len(dirs)} skill directories found"
-        assert not dirs - rows, f"skills missing from the table: {sorted(dirs - rows)}"
-        assert not rows - dirs, f"rows naming no skill directory: {sorted(rows - dirs)}"
+    def test_the_one_table_is_the_only_one(self):
+        """The two lists this page replaced drifted apart."""
+        assert not (ROOT / "docs" / "reference" / "skills-index.md").exists()
+        assert not (ROOT / "docs" / "features" / "skills.md").exists()
+
+    @pytest.mark.parametrize("old, new, wanted", [
+        ("| `todos` |", "| `todo` |", ["todo: a row for a field nothing reads", "todos: not in the table"]),
+        ("| `usage` |", "| `wallet` |", ["usage: not in the table", "wallet: twice"]),
+        ("for admins | Everyone | | |\n| `browse`", "for admins | Admins | | |\n| `browse`",
+         ["briefings_config: who is 'Everyone'"]),
+        ("starting new ones | Admins |", "starting new ones | Everyone |", ["tasks: who is 'Admins'"]),
+        ("Your calendars | Everyone | `briefing` |", "Your calendars | Everyone | |",
+         ["calendar: loaded at once is {'briefing'}"]),
+        ("| Market prices | Everyone | `briefing` |", "| Market prices | Everyone | Always |",
+         ["markets: loaded at once is {'briefing'}"]),
+        ("| | A Nextcloud |", "| | |", ["nextcloud: needs is 'A Nextcloud'"]),
+        ("| Devboxes | [", "| Boxes | [", ["needs / Boxes: a row for a field nothing reads", "needs / Devboxes: not in the table"]),
+        ("| `ntfy` | `sensitive_actions` |\n", "", ["companions / ntfy + sensitive_actions: not in the table"]),
+        ("| `notes`, `files` |", "| `notes`, `todos` |",
+         ["companions / spec + files: not in the table", "companions / spec + todos: a row for a field nothing reads"]),
+        ("`untrusted_input`, `writing` |", "`untrusted_input` |", ["guests / writing: not in the table"]),
+        ("`shares`, `wordpress`, and every plugin", "`wordpress`, `kv`, and every plugin",
+         ["approval / kv: a row for a field nothing reads", "approval / shares: not in the table"]),
+    ])
+    def test_a_wrong_row_is_reported(self, old, new, wanted):
+        doc = self.PAGE.read_text()
+        assert doc.count(old) == 1, old
+        assert self.problems(doc.replace(old, new)) == wanted
+
+    @pytest.mark.parametrize("heading, prefix", [
+        ("## The skills", "todos: not"), ("### What a skill needs", "needs /"),
+        ("### Skills that come with others", "companions /"), ("### Skills with limits", "guests /"),
+    ])
+    def test_a_table_that_is_not_found_is_no_pass(self, heading, prefix):
+        doc = self.PAGE.read_text()
+        assert doc.count(f"{heading}\n") == 1
+        assert any(p.startswith(prefix) for p in self.problems(doc.replace(f"{heading}\n", "## Moved\n")))
 
 
 #: Tables whose header names one item of a dict or list of dataclasses.
@@ -1479,3 +1598,308 @@ class TestTheWalletPage:
         ]:
             assert doc.count(old) == 1, old
             assert self.problems(doc.replace(old, new)) == wanted
+
+
+class TestTheMoneyPages:
+    PAGES = ROOT / "docs" / "reference" / "modules"
+
+    @staticmethod
+    def tables() -> dict[str, dict[tuple[str, str], set[str]]]:
+        rates = money_tax_data.load_tax_rates()
+        operators = {op for ops in money_rules.OPS_BY_FIELD.values() for op in ops}
+        assert operators
+        return {
+            "money-transactions.md": {
+                ("The standard CSV", "| Column |"): set(money_standard_csv.COLUMNS),
+                ("Rules", "| Condition |"): set(money_rules.OPS_BY_FIELD),
+                ("Rules", "| Action |"): set(money_rules.ACTION_TYPES),
+            },
+            "money-invoicing.md": {
+                ("Invoices", "| Status |"): set(re.search(
+                    r"status IN \(([^)]*)\)", source_of(money_db),
+                ).group(1).replace("'", "").split(",")),
+                ("VAT treatment", "| Code |"): set(money_vat.RATE_CODES),
+                ("What is refused", "| Code |"): {
+                    *re.findall(r'InvoiceTaxError\(\s*"(\w+)"', source_of(money_vat)),
+                },
+            },
+            "money-tax.md": {
+                ("States", "| State |"): set(rates.bundled_state_codes()),
+            },
+        }
+
+    @classmethod
+    def problems(cls, page: str, doc: str) -> list[str]:
+        return table_problems(doc, cls.tables()[page])
+
+    @classmethod
+    def doc(cls, page: str) -> str:
+        return (cls.PAGES / page).read_text()
+
+    @staticmethod
+    def rows(doc: str, heading: str, marker: str) -> list[list[str]]:
+        section = TestTheHeartbeatMdPage.section(doc, heading)
+        lines = section[section.index(marker):].split("\n\n")[0].splitlines()[2:]
+        return [[cell.strip() for cell in line.strip("|").split("|")] for line in lines]
+
+    def test_the_tables_are_what_the_code_has(self):
+        for page, tables in self.tables().items():
+            assert all(len(names) > 2 for names in tables.values()), page
+            assert self.problems(page, self.doc(page)) == []
+
+    def test_a_deleted_and_a_stale_name_are_reported(self):
+        for page, old, new, wanted in [
+            ("money-transactions.md", "| `payee` | no |", "| `shop` | no |", [
+                "The standard CSV / payee: not in the table",
+                "The standard CSV / shop: a row for a field nothing reads"]),
+            ("money-transactions.md", "| `split` | [", "| Split | [", ["Rules / split: not in the table"]),
+            ("money-invoicing.md", "| `consumer_abroad` |", "| Abroad |", [
+                "What is refused / consumer_abroad: not in the table"]),
+            ("money-tax.md", "| `NC` |", "| `ND` |", [
+                "States / NC: not in the table", "States / ND: a row for a field nothing reads"]),
+        ]:
+            doc = self.doc(page)
+            assert doc.count(old) == 1, old
+            assert self.problems(page, doc.replace(old, new)) == wanted
+
+    def review_flags(self, doc: str) -> set[str]:
+        return {row[1].strip("`") for row in self.rows(doc, "The review queue", "| Heading |")}
+
+    def test_the_review_flags_and_the_required_columns_are_the_codes(self):
+        doc = self.doc("money-transactions.md")
+        assert self.review_flags(doc) == set(money_intake.REVIEW_FLAGS)
+        assert self.review_flags(doc.replace("`diverged`", "`changed`")) != set(money_intake.REVIEW_FLAGS)
+        required = {
+            row[0].strip("`") for row in self.rows(doc, "The standard CSV", "| Column |") if row[1] == "yes"
+        }
+        assert required == set(money_standard_csv.REQUIRED)
+
+    @classmethod
+    def tax_facts(cls, doc: str) -> dict[str, object]:
+        shares = {}
+        for state, basis, current, prior in cls.rows(doc, "States", "| State |"):
+            percents = [int(n) for n in re.findall(r"(\d+)%", prior)]
+            shares[state.strip("`")] = (basis, int(current.strip("%")), percents[0], percents[-1])
+        years = {
+            row[0]: sorted(int(y) for y in re.findall(r"\d{4}", row[1]))
+            for row in cls.rows(doc, "Tax years", "| Figures |")
+        }
+        untaxed = next(
+            row[0] for row in cls.rows(doc, "States", "| Another state |") if "income tax" in row[0]
+        )
+        return {
+            "statuses": {r[1].strip("`") for r in cls.rows(doc, "What it covers", "| Filing status |")},
+            "shares": shares,
+            "years": years,
+            "untaxed": set(re.findall(r"`(\w\w)`", untaxed)),
+        }
+
+    def test_the_tax_page_has_the_rates_years_shares_and_states_of_the_data(self):
+        rates = money_tax_data.load_tax_rates()
+        states = rates.bundled_state_codes()
+        years = {state: sorted(int(y) for y in rates.state_years(state)) for state in states}
+        assert states and all(years.values())
+        others = {tuple(found) for state, found in years.items() if state != "CA"}
+        assert len(others) == 1
+        basis = {
+            "federal_agi": "Federal adjusted gross income",
+            "federal_taxable_income": "Federal taxable income",
+            "gross_compensation": "Gross pay and self-employment income",
+        }
+        shares = {}
+        for state in states:
+            rule = rates.state_safe_harbor(state, years[state][-1])
+            prior = rule.prior_year
+            shares[state] = (basis[rates.state_meta(state).starts_from], *(
+                round(100 * share)
+                for share in (rule.current_year_share, prior.share, prior.higher_share or prior.share)
+            ))
+        untaxed = {code for code in _US_STATES if not rates.taxes_income(code)}
+        assert untaxed
+        wanted = {
+            "statuses": set(money_config_store.FILING_STATUSES),
+            "shares": shares,
+            "years": {
+                "Federal": sorted(int(y) for y in rates.federal_years()),
+                "California": years["CA"],
+                "Every other state below": list(others.pop()),
+            },
+            "untaxed": untaxed,
+        }
+        doc = self.doc("money-tax.md")
+        assert self.tax_facts(doc) == wanted
+        for old, new in [("| 70% | 100% |", "| 90% | 100% |"), ("| California | 2025 |", "| California | 2026 |"),
+                         ("| `hoh` |", "| `head` |"), ("`WA`", "`OR`")]:
+            assert doc.count(old) == 1, old
+            assert self.tax_facts(doc.replace(old, new)) != wanted
+
+    def test_the_exemption_limit_is_the_codes(self):
+        limits = money_vat.vat_limits()
+        assert limits
+        (limit,) = {entry["limit"] for entry in limits.values()}
+        years = " and for ".join(str(year) for year in sorted(limits))
+        assert f"{limit:,.0f} zł for {years}." in self.doc("money-invoicing.md")
+        assert f"From {money_vat.LIMIT_WARN_SHARE:.0%}" in self.doc("money-invoicing.md")
+
+
+
+class TestTheHealthPage:
+    PAGE = ROOT / "docs" / "reference" / "modules" / "health.md"
+
+    @staticmethod
+    def tables() -> dict[tuple[str, str], set[str]]:
+        return {
+            ("Measurements", "| Name |"): set(STAT_METRICS),
+            ("Vaccination coverage", "| Status |"): {
+                value for name, value in vars(health_immunizations).items() if name.startswith("STATUS_")
+            },
+        }
+
+    @classmethod
+    def facts(cls, doc: str) -> dict[str, object]:
+        def names(heading: str, sentence: str) -> tuple[str, ...]:
+            (line,) = re.findall(sentence, TestTheHeartbeatMdPage.section(doc, heading))
+            return tuple(re.findall(r"`(\w+)`", line))
+
+        return {
+            "units": {
+                row[0].strip("`"): row[1]
+                for row in TestTheMoneyPages.rows(doc, "Measurements", "| Name |")
+            },
+            "specimens": names("Lab reports", r"a specimen: ([^.]*)\."),
+            "records": names("Documents", r"of these kinds: ([^.]*)\."),
+        }
+
+    def test_the_tables_are_what_the_code_has(self):
+        tables = self.tables()
+        assert all(len(names) > 4 for names in tables.values())
+        assert table_problems(self.PAGE.read_text(), tables) == []
+
+    def test_a_deleted_and_a_stale_name_are_reported(self):
+        doc = self.PAGE.read_text()
+        for old, new, wanted in [
+            ("| `steps` |", "| `floors` |", [
+                "Measurements / floors: a row for a field nothing reads",
+                "Measurements / steps: not in the table"]),
+            ("| `expired` |", "| Expired |", ["Vaccination coverage / expired: not in the table"]),
+        ]:
+            assert doc.count(old) == 1, old
+            assert table_problems(doc.replace(old, new), self.tables()) == wanted
+
+    def test_the_units_specimens_and_record_kinds_are_the_codes(self):
+        doc = self.PAGE.read_text()
+        wanted = {
+            "units": STAT_METRICS,
+            "specimens": health_db.SPECIMENS,
+            "records": health_db.DOCUMENT_ENTITY_TYPES,
+        }
+        assert all(wanted.values())
+        assert self.facts(doc) == wanted
+        for old, new in [("| `weight` | kg |", "| `weight` | lb |"), ("`saliva` or `other`", "`saliva`"),
+                         ("`immunization`, `medication`.", "`immunization`.")]:
+            assert doc.count(old) == 1, old
+            assert self.facts(doc.replace(old, new)) != wanted
+
+
+def states(text: str, value: str) -> bool:
+    """Whether the text has the value, and not as the end of a longer number."""
+    return re.search(rf"(?<![\d.]){re.escape(value)}", text) is not None
+
+
+class TestTheFeedsPage:
+    PAGE = ROOT / "docs" / "reference" / "modules" / "feeds.md"
+
+    @staticmethod
+    def wanted() -> dict[str, object]:
+        minute, hour, *_ = next(
+            job.cron for job in feeds_jobs.DEFAULT_JOBS if job.name.endswith("prune")
+        ).split()
+        mib = feeds_poller.FETCH_MAX_BYTES // 1024 ** 2
+        words = {5: "five"}
+        return {
+            "defaults": {
+                "default_poll_interval_minutes": feeds_models.DEFAULT_POLL_INTERVAL_MINUTES,
+                "image_dedupe_window_days": feeds_image_dedupe.DEFAULT_WINDOW_DAYS,
+                "entry_retention_days": feeds_models.DEFAULT_ENTRY_RETENTION_DAYS,
+                "max_entries_per_feed": feeds_models.DEFAULT_MAX_ENTRIES_PER_FEED,
+            },
+            "limits": {
+                "Feeds in one run": f"{feeds_models.DEFAULT_SCHEDULED_POLL_LIMIT}.",
+                "Between two requests to one host": f"{feeds_models.DEFAULT_HOST_GAP_SECONDS:g} seconds",
+                "One feed": f"{mib} MiB, {feeds_poller.FETCH_DEADLINE_SECONDS:g} seconds, "
+                            f"{words[feeds_poller.MAX_REDIRECTS]} redirects",
+                "One run": f"after {feeds_models.DEFAULT_MAX_RUN_SECONDS / 60:g} minutes, or after waiting "
+                           f"{feeds_models.DEFAULT_MAX_PACING_SECONDS:g} seconds",
+            },
+            "sentences": [
+                f"Once a day, at {int(hour):02}:{int(minute):02}:",
+                f"the last {feeds_models.MIN_ENTRIES_PER_FEED} of a feed",
+                f"nothing is deleted for {feeds_models.UPGRADE_GRACE_DAYS} days",
+            ],
+        }
+
+    @staticmethod
+    def problems(doc: str, wanted: dict) -> list[str]:
+        rows = TestTheMoneyPages.rows
+        defaults = {r[1].strip("`"): r[2].strip("`") for r in rows(doc, "Settings", "| Setting |")}
+        limits = {r[0]: r[1] for r in rows(doc, "How often it asks", "| Limit |")}
+        return [
+            *(f"{n}: {v}" for n, v in wanted["defaults"].items() if defaults.get(n) != str(v)),
+            *(f"{n}: a row for a field nothing reads" for n in defaults if n not in wanted["defaults"]),
+            *(f"{n}: {v}" for n, v in wanted["limits"].items() if not states(limits.get(n, ""), v)),
+            *(s for s in wanted["sentences"] if not states(doc, s)),
+        ]
+
+    def test_the_defaults_and_limits_are_the_codes(self):
+        wanted, doc = self.wanted(), self.PAGE.read_text()
+        assert all(wanted.values())
+        assert self.problems(doc, wanted) == []
+
+    def test_a_wrong_value_is_reported(self):
+        wanted, doc = self.wanted(), self.PAGE.read_text()
+        for old, new, problem in [
+            ("| `90` |", "| `30` |", "entry_retention_days: 90"),
+            ("| 16 MiB,", "| 8 MiB,", "One feed: 16 MiB, 90 seconds, five redirects"),
+            ("at 03:17:", "at 04:17:", "Once a day, at 03:17:"),
+            ("| 16 MiB,", "| 116 MiB,", "One feed: 16 MiB, 90 seconds, five redirects"),
+        ]:
+            assert doc.count(old) == 1, old
+            assert self.problems(doc.replace(old, new), wanted) == [problem]
+
+
+class TestTheLocationPage:
+    PAGE = ROOT / "docs" / "reference" / "modules" / "location.md"
+
+    @staticmethod
+    def sentences() -> list[str]:
+        options = location_garmin_import.ImportOptions()
+        job = location_jobs.GARMIN_TRACK_IMPORT_JOB
+        minute, hour, *_ = job.cron.split()
+        config = Config()
+        assert options.days_back and int(job.skill_args[-1])
+        return [
+            f"| Number | {location_ingest_tokens.MAX_TOKENS_PER_USER} for each account |",
+            f"Nightly at {int(hour):02}:{int(minute):02}, the last {job.skill_args[-1]} days.",
+            f"within {options.guard_band:g} seconds and {options.guard_radius:g} metres",
+            f"`accuracy_threshold_m`, {config.location.accuracy_threshold_m:g} metres by default",
+            f"{config.scheduler.location_ping_retention_days} days after they arrived",
+        ]
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        return [sentence for sentence in cls.sentences() if not states(doc, sentence)]
+
+    def test_the_limits_are_the_codes(self):
+        doc = self.PAGE.read_text()
+        assert self.problems(doc) == []
+        assert self.problems("") == self.sentences()
+        kept = self.sentences()[-1]
+        assert self.problems(doc.replace(kept, f"1{kept}")) == [kept]
+        for sentence in self.sentences():
+            assert self.problems(doc.replace(sentence, "")) == [sentence]
+
+
+_US_STATES = (
+    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
+    "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC"
+).split()

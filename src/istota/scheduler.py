@@ -10284,40 +10284,10 @@ def run_cleanup_checks(config: Config) -> None:
         except Exception as e:
             logger.error(f"Error cleaning up session logs: {e}")
 
-    # 8. Clean up old location pings (per-user location.db)
+    # 8. Clean up old location pings (per-user location.db) and the shared
+    # caches of looked-up addresses
     if sched.location_ping_retention_days > 0:
-        from . import location as _location  # noqa: PLC0415
-
-        total_pings = 0
-        # Reuse one framework-DB conn for the per-user is_module_enabled
-        # checks to avoid opening N+ short-lived sqlite connections per
-        # cleanup tick (one of the FD-churn paths that produced EMFILE).
-        with db.get_db(config.db_path) as fw_conn:
-            enabled_users = _location.list_users(config, conn=fw_conn)
-            for uid in enabled_users:
-                try:
-                    ctx = _location.resolve_for_user(uid, config, conn=fw_conn)
-                except _location.UserNotFoundError:
-                    continue
-                # No location.db yet (user never ingested a ping) → nothing
-                # to clean up. The file + parent dir are created on first
-                # webhook write; connecting before then raises "unable to
-                # open database file".
-                if not ctx.db_path.exists():
-                    continue
-                try:
-                    with _location.connect(ctx.db_path) as conn:
-                        deleted = _location.db.cleanup_old_pings(
-                            conn, sched.location_ping_retention_days,
-                        )
-                        conn.commit()
-                    total_pings += deleted
-                except Exception:
-                    logger.exception(
-                        "Failed to clean up location pings for user=%s", uid,
-                    )
-        if total_pings > 0:
-            logger.info(f"Cleaned up {total_pings} old location ping(s)")
+        _cleanup_location_data(config, sched.location_ping_retention_days)
 
     # 8b. Reconcile visits from pings (batch cleanup of state-machine drift)
     if config.location.reconcile_enabled:
@@ -10433,6 +10403,42 @@ def nag_stale_outbound_drafts(config: Config) -> int:
                 drafts.mark_nagged(conn, draft_id)
         logger.info("Notified about %d stale outbound draft(s)", len(delivered))
     return len(delivered)
+
+
+def _cleanup_location_data(config: Config, retention_days: int) -> None:
+    """Delete location points and looked-up addresses past the retention.
+
+    Goes by the databases of the configured users, as the backup and the
+    health sweep do, and not by the module's switch: points stay on disk when
+    a user turns location off (#1399). A database under an id that is no
+    longer configured is left for `istota user remove`, which archives it whole.
+    """
+    from . import location as _location  # noqa: PLC0415
+
+    total_pings = 0
+    for uid in config.users:
+        try:
+            db_path = config.module_db_path(uid, "location")
+            # No file until the first point arrives, and connecting would
+            # raise "unable to open database file".
+            if not db_path.exists():
+                continue
+            with _location.connect(db_path) as conn:
+                deleted = _location.db.cleanup_old_pings(conn, retention_days)
+                conn.commit()
+            total_pings += deleted
+        except Exception:
+            logger.exception("Failed to clean up location pings for user=%s", uid)
+    if total_pings > 0:
+        logger.info(f"Cleaned up {total_pings} old location ping(s)")
+
+    try:
+        with db.get_db(config.db_path) as conn:
+            addresses = db.cleanup_old_geocodes(conn, retention_days)
+        if addresses > 0:
+            logger.info("Pruned %d looked-up address(es)", addresses)
+    except Exception as e:
+        logger.warning(f"Looked-up address prune skipped: {e}")
 
 
 def _reconcile_visits_for_all_users(config: Config) -> None:

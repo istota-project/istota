@@ -276,7 +276,7 @@ Runs every `briefing_check_interval`:
 - Auto-fail tasks pending longer than `stale_pending_fail_hours` (2)
 - Delete completed tasks older than `task_retention_days` (7), location map cards no answer carries, and group briefing runs past `[briefings] archive_retention_days`
 - Prune `task_usage` / `task_usage_models` rows older than `usage_retention_days` (180) — far above the task window on purpose, so spend history survives task cleanup
-- Prune `processed_emails` rows older than `processed_email_retention_days` (90, floored at `email_retention_days + 1`), excluding rows the stored transcript still references
+- Prune `processed_emails` rows older than `processed_email_retention_days` (90, floored at `email_retention_days + 1`), excluding rows the stored transcript still references; a row on an email thread the bot is switched off in is stripped to its Message-ID instead
 - Blank signup-mail bodies past `[email] signup_body_retention_days`, and prune email sender flags past `email_sender_flag_window_days` (90)
 - Prune the `message_deletions` ledger (fixed 30 days) — it exists only to tell a reconnecting client what vanished while it was away
 - Prune speech-gate decisions past `[speech_gate] decision_retention_days`
@@ -286,7 +286,7 @@ Runs every `briefing_check_interval`:
 - Delete temp files older than `temp_file_retention_days` (7)
 - On a local workspace with Nextcloud, remove Talk attachment folders past `[talk] attachment_retention_days`
 - Sweep native-brain session transcripts by age and total size (`[brain.native.session_log]` `retention_days` and `max_total_gb`)
-- Delete location pings older than `location_ping_retention_days` (365) from each per-user `location.db`
+- Delete location pings older than `location_ping_retention_days` (365) from the `location.db` of every configured user, whether or not their location module is on, and rows past the same age from the two shared geocode caches
 - Reconcile visits from pings (batch cleanup of visit state-machine drift)
 - Delete old Claude session logs
 - Notify users about held outbound drafts left unanswered for 24 hours

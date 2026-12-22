@@ -1,5 +1,6 @@
 """Database operations for istota task queue."""
 
+import hashlib
 import json
 import logging
 import re
@@ -7,7 +8,7 @@ import secrets
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from pathlib import Path
@@ -2235,7 +2236,8 @@ def claim_task(
 
     Args:
         worker_id: Unique identifier for the claiming worker.
-        max_retry_age_minutes: Tasks older than this are failed instead of retried.
+        max_retry_age_minutes: Tasks asked for longer ago than this
+            (`_REQUESTED_AT_SQL`) are failed instead of retried.
         user_id: If provided, only claim tasks for this user.
         queue: If provided, only claim tasks in this queue ('foreground' or 'background').
         stuck_running_minutes: Fallback stuck threshold for a 'running' task that
@@ -2672,8 +2674,11 @@ def release_task_for_restart(
     immediately, which is what ``recover_orphaned_tasks_on_startup`` already
     does for the SIGKILL variant of the same event.
 
-    Bounded by ``fail_ancient_pending_tasks``: a released row that never gets
-    claimed is reaped like any other stale pending task.
+    A released row that never gets claimed is reaped by
+    ``fail_ancient_pending_tasks``, counted from the release. How often a task
+    may be released has no limit: each round takes another restart from outside,
+    and a daemon that dies instead goes through ``recover_orphaned_tasks``,
+    which charges the attempt.
     """
     conn.execute(
         """
@@ -3411,7 +3416,6 @@ def get_conversation_history(
     limit: int = 10,
     exclude_source_types: list[str] | None = None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
-    after: "AudienceCutoff | None" = None,
 ) -> list[ConversationMessage]:
     """
     Get completed conversation history for a conversation token.
@@ -3435,19 +3439,16 @@ def get_conversation_history(
             than taking one list, because a shared room's turns are not all the
             requesting user's. Omitting it fails safe — every email turn is then
             attributed to its envelope sender.
-        after: A front-stage reader's `front_stage_cutoff`: turns from before
-            an epoch the current audience did not share are left out. Omitted
-            by a reader that is not front stage (`!export`).
     """
     conversation_token = _canonical_room_token(conn, conversation_token, cross_surface=False)
     if _messages_caught_up(conn, conversation_token, exclude_source_types):
         return _conversation_history_from_messages(
             conn, conversation_token, exclude_task_id, limit, exclude_source_types,
-            user_email_addresses, after=after,
+            user_email_addresses,
         )
     return _conversation_history_from_tasks(
         conn, conversation_token, exclude_task_id, limit, exclude_source_types,
-        user_email_addresses, after=after,
+        user_email_addresses,
     )
 
 
@@ -3458,8 +3459,6 @@ def _conversation_history_from_tasks(
     limit: int,
     exclude_source_types: list[str] | None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
-    *,
-    after: "AudienceCutoff | None" = None,
 ) -> list[ConversationMessage]:
     """Legacy path: reconstruct history from completed `tasks` rows."""
     # `withheld_from_room` excludes an exchange that keeps this token for context
@@ -3495,10 +3494,6 @@ def _conversation_history_from_tasks(
         query += f" AND source_type NOT IN ({placeholders})"
         params.extend(exclude_source_types)
 
-    if after is not None and after.task_id:
-        query += " AND id > ?"
-        params.append(after.task_id)
-
     # Get most recent N, then reverse for oldest-first order
     # Use id as tiebreaker for same-second timestamps
     query += " ORDER BY created_at DESC, id DESC LIMIT ?"
@@ -3530,8 +3525,6 @@ def _conversation_history_from_messages(
     limit: int,
     exclude_source_types: list[str] | None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
-    *,
-    after: "AudienceCutoff | None" = None,
 ) -> list[ConversationMessage]:
     """Unified path: re-pair `messages` user/assistant rows (keyed on task_id)
     back into the (prompt, result) ConversationMessage shape callers expect.
@@ -3585,12 +3578,6 @@ def _conversation_history_from_messages(
         placeholders = ", ".join("?" for _ in exclude_source_types)
         query += f" AND (mu.task_id IS NULL OR t.source_type NOT IN ({placeholders}))"
         params.extend(exclude_source_types)
-
-    # A turn is on the side of the join its user row is on: an answer that
-    # landed after the join still answered something the joiner never saw.
-    if after is not None and after.message_id:
-        query += " AND mu.id > ?"
-        params.append(after.message_id)
 
     query += " ORDER BY COALESCE(t.created_at, mu.created_at) DESC, mu.id DESC LIMIT ?"
     params.append(limit)
@@ -3952,7 +3939,6 @@ def get_previous_tasks(
     limit: int = 3,
     exclude_source_types: list[str] | None = None,
     user_email_addresses: Mapping[str, Sequence[str]] | None = None,
-    after: "AudienceCutoff | None" = None,
 ) -> list[ConversationMessage]:
     """
     Get the most recent completed tasks in a conversation.
@@ -3996,10 +3982,6 @@ def get_previous_tasks(
     if exclude_task_id is not None:
         query += " AND id != ?"
         params.append(exclude_task_id)
-
-    if after is not None and after.task_id:
-        query += " AND id > ?"
-        params.append(after.task_id)
 
     query += " ORDER BY created_at DESC, id DESC LIMIT ?"
     params.append(limit)
@@ -5162,20 +5144,84 @@ def delete_web_chat_room(
     room row itself. The ``CHANNEL.md`` directory and channel ``memory_chunks``
     are not touched here — the caller removes the former best-effort; the latter
     is a documented residual.
+
+    An email thread the bot is switched off in keeps its switch
+    (`_keep_thread_switch`, #1381).
     """
     room = get_web_chat_room(conn, room_id)
     if room is None or room.user_id != user_id:
         return False
-    _delete_room_rows(conn, room.token)
+    kept = _keep_thread_switch(conn, room.token)
+    _delete_room_rows(conn, room.token, keep_switch=kept)
     return True
 
 
-def _delete_room_rows(conn: sqlite3.Connection, token: str) -> None:
+def _keep_thread_switch(conn: sqlite3.Connection, token: str) -> bool:
+    """Whether the room being deleted is an email thread the bot is switched
+    off in, reducing what outlives it to the switch.
+
+    No `rooms` row stays, only: the email binding (the thread's root
+    Message-ID), the policy (whose thread it is, when it was switched off),
+    `room_vetoes` (who has to agree before it comes back; a guest is spelled by
+    address there, so the host can be told whom to ask) and the thread's people,
+    their addresses replaced by `thread_person_digest`. Read by
+    `transport.email.threads.find_thread_room`, lifted by
+    `rooms.veto.apply`, archived with its user by `removal_archive`.
+    """
+    token = _canonical_room_token(conn, token, cross_surface=False)
+    if conn.execute(
+        "SELECT 1 FROM room_policy p JOIN room_bindings b "
+        "ON b.room_token = p.room_token AND b.surface = 'email' "
+        "WHERE p.room_token = ? AND p.vetoed_at IS NOT NULL", (token,),
+    ).fetchone() is None:
+        return False
+    conn.execute(
+        "UPDATE room_policy SET vetoed_by = NULL, speech_mode = NULL, "
+        "disposition = NULL, host_user_id = COALESCE(host_user_id, "
+        "(SELECT user_id FROM rooms WHERE token = room_policy.room_token)) "
+        "WHERE room_token = ?", (token,),
+    )
+    conn.execute(
+        "UPDATE room_vetoes SET participant_id = NULL WHERE room_token = ?", (token,),
+    )
+    conn.execute(
+        "UPDATE room_bindings SET external_name = NULL WHERE room_token = ?", (token,),
+    )
+    people = {
+        row[0] for row in conn.execute(
+            "SELECT surface_ref FROM room_participants "
+            "WHERE room_token = ? AND surface = 'email' AND left_at IS NULL", (token,),
+        )
+    }
+    conn.execute("DELETE FROM room_participants WHERE room_token = ?", (token,))
+    conn.executemany(
+        "INSERT INTO room_participants (room_token, surface, surface_ref, kind) "
+        "VALUES (?, 'email', ?, 'guest')",
+        [(token, thread_person_digest(token, address)) for address in sorted(people)],
+    )
+    return True
+
+
+def thread_person_digest(token: str, address: str) -> str:
+    """How `_keep_thread_switch` records one of the thread's people: enough to
+    recognise them when they write, without their address."""
+    return hashlib.sha256(f"{token}\0{address}".encode()).hexdigest()
+
+
+def drop_thread_switch(conn: sqlite3.Connection, token: str) -> None:
+    """Forget the switch of a deleted email thread room (`_keep_thread_switch`)."""
+    for table in ("room_vetoes", "room_policy", "room_bindings", "room_participants"):
+        conn.execute(f"DELETE FROM {table} WHERE room_token = ?", (token,))
+
+
+def _delete_room_rows(
+    conn: sqlite3.Connection, token: str, *, keep_switch: bool = False,
+) -> None:
     """Every row keyed on a room's token, the room itself included.
 
     The body of `delete_web_chat_room`, shared with the side-room removal in
     `_migrate_private_replies`. Commits nothing: the caller's transaction
-    holds it.
+    holds it. ``keep_switch`` leaves the rows `_keep_thread_switch` names.
     """
     refs = _room_ref_tokens(conn, token, include_surface_refs=False)
     ref_marks = ", ".join("?" for _ in refs)
@@ -5213,13 +5259,19 @@ def _delete_room_rows(conn: sqlite3.Connection, token: str) -> None:
     )
     conn.execute(f"DELETE FROM messages WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM message_deletions WHERE room_token IN ({ref_marks})", refs)
-    conn.execute(f"DELETE FROM room_bindings WHERE room_token IN ({ref_marks})", refs)
+    if keep_switch:
+        conn.execute(
+            f"DELETE FROM room_bindings WHERE room_token IN ({ref_marks}) "
+            "AND surface != 'email'", refs,
+        )
+    else:
+        conn.execute(f"DELETE FROM room_bindings WHERE room_token IN ({ref_marks})", refs)
+        conn.execute(f"DELETE FROM room_policy WHERE room_token IN ({ref_marks})", refs)
+        conn.execute(f"DELETE FROM room_vetoes WHERE room_token IN ({ref_marks})", refs)
+        conn.execute(f"DELETE FROM room_participants WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_read_state WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_members WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_dismissals WHERE room_token IN ({ref_marks})", refs)
-    conn.execute(f"DELETE FROM room_participants WHERE room_token IN ({ref_marks})", refs)
-    conn.execute(f"DELETE FROM room_policy WHERE room_token IN ({ref_marks})", refs)
-    conn.execute(f"DELETE FROM room_vetoes WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_notices WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM room_epochs WHERE room_token IN ({ref_marks})", refs)
     conn.execute(f"DELETE FROM rooms WHERE token IN ({ref_marks})", refs)
@@ -5484,8 +5536,8 @@ def add_room_member(
 ) -> None:
     """Idempotently record that `user_id` is a participant in `room_token`.
 
-    A member reads the room, so a new one grows its audience and starts an
-    epoch unless `acknowledged` — see `note_audience_join`.
+    A member reads the room, so a new one grows its audience, which is recorded
+    unless `acknowledged` — see `note_audience_join`.
 
     A joiner's web cursor is seeded at the room's history, the rule the sidebar
     applies on first listing, so the push badge agrees with it before any
@@ -5703,8 +5755,6 @@ def add_web_room_member(
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     added = not _on_room_roster(conn, room_token, user_id)
-    # The add endpoint refuses without `acknowledge_history`, so the creator
-    # has said the new member may read what came before: no epoch (D3).
     add_room_member(conn, room_token, user_id, acknowledged=True)
     undismiss_room(conn, room_token, user_id)
     upsert_room_participant(
@@ -5752,8 +5802,8 @@ def upsert_room_participant(
 ) -> int:
     """Record a participant as present in a room; the row's id.
 
-    A human who was not already in the room's audience grows it, which starts
-    an epoch unless `acknowledged` — see `note_audience_join`.
+    A human who was not already in the room's audience grows it, which is
+    recorded unless `acknowledged` — see `note_audience_join`.
 
     Keyed on the *present* row — `(room_token, surface, surface_ref)` with
     `left_at IS NULL`, the partial unique index — so a participant still here is
@@ -5817,10 +5867,9 @@ def bind_room_participant_user(
     """A present participant nobody had mapped is now `user_id`; True if so.
 
     The audience spells them `u:<user>` from here on instead of
-    `<surface>:<ref>`, so any epoch they started is respelled with them: left
-    behind, it would match nobody and the turns from before they joined would
-    come back to the front stage while they read it (ISSUE-995). Only a row
-    with no `user_id` is bound, so an existing mapping is never replaced.
+    `<surface>:<ref>`, so what is recorded under the old spelling moves with
+    them (ISSUE-995, `respell_audience_person`). Only a row with no `user_id`
+    is bound, so an existing mapping is never replaced.
     """
     bound = conn.execute(
         "UPDATE room_participants SET user_id = ? "
@@ -5842,9 +5891,9 @@ def respell_audience_person(
 ) -> None:
     """A present participant's `audience_persons` spelling changed.
 
-    Every table keyed on that spelling moves with them: the epochs they started
-    (ISSUE-995) and the veto they hold (ISSUE-1147). Left on the old spelling,
-    either matches nobody present, so a vetoer still in the room reads as
+    Every table keyed on that spelling moves with them: their recorded joins
+    (ISSUE-995) and the veto they hold (ISSUE-1147). A veto left on the old
+    spelling matches nobody present, so a vetoer still in the room reads as
     having left. A veto row already under the new spelling is merged into, and
     the merge stays an objection if either row was one.
     """
@@ -5950,7 +5999,7 @@ def room_was_ever_shared(conn: sqlite3.Connection, room_token: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Audience epochs (multiplayer Stage 14, D3)
+# Who reads a room, and what a room shows of its own past
 # ---------------------------------------------------------------------------
 
 _AUDIENCE_PERSONS_SQL = (
@@ -6016,8 +6065,7 @@ def _room_ref_tokens(
 ) -> list[str]:
     """The current identity, permanent aliases and optionally bound surface refs.
 
-    History keeps its existing token namespace by excluding surface refs;
-    audience cutoffs also cover the Talk cache's native references.
+    History keeps its existing token namespace by excluding surface refs.
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=include_surface_refs)
     refs = [room_token]
@@ -6047,35 +6095,26 @@ def note_audience_join(
     reason: str,
     acknowledged: bool = False,
 ) -> int | None:
-    """Start an epoch if `person` joining grew the room's audience; its number.
+    """Record `person` joining as the room's next epoch; its number, or None.
 
-    Splits only when somebody else was already reading the room (a room's
-    first reader has nothing to be kept from), the person was not among them
-    (the same user on a second surface is not a join), and nobody acknowledged
-    the history for them. Web's add endpoint does; Talk, email and WhatsApp
-    have no such act, so their joins always split. Surface-neutral: every
-    surface's joins arrive through `upsert_room_participant` and
-    `add_room_member`, which call this.
+    Recorded only when somebody else was already reading the room, the person
+    was not among them (the same user on a second surface is not a join), and
+    the caller did not say `acknowledged` (founders, and web's add).
 
-    The boundaries are the highest ids in the whole store, not the room's: a
-    later row only ever gets a higher id, so nothing written before the join
-    can read as after it.
+    An epoch hides nothing: the bot uses a room's whole history whoever joined
+    since (#1395). The number versions the audience for a location share
+    (`location.sharing`), and the person is a trace that somebody else was here
+    (`maintenance.removal_archive`). The `after_*` columns held the boundary
+    earlier releases read; nothing writes or reads them now.
     """
     if acknowledged or not audience_before or person in audience_before:
         return None
-    refs = _room_ref_tokens(conn, room_token)
-    placeholders = ", ".join("?" for _ in refs)
     row = conn.execute(
-        "INSERT INTO room_epochs (room_token, epoch, reason, person, "
-        "  after_message_id, after_task_id, after_talk_message_id) "
-        "SELECT ?, COALESCE(MAX(epoch), 0) + 1, ?, ?, "
-        "  (SELECT COALESCE(MAX(id), 0) FROM messages), "
-        "  (SELECT COALESCE(MAX(id), 0) FROM tasks), "
-        "  (SELECT COALESCE(MAX(message_id), 0) FROM talk_messages "
-        f"   WHERE conversation_token IN ({placeholders})) "
+        "INSERT INTO room_epochs (room_token, epoch, reason, person) "
+        "SELECT ?, COALESCE(MAX(epoch), 0) + 1, ?, ? "
         "FROM room_epochs WHERE room_token = ? "
         "RETURNING epoch",
-        (room_token, reason, person, *refs, room_token),
+        (room_token, reason, person, room_token),
     ).fetchone()
     return int(row[0])
 
@@ -6106,9 +6145,8 @@ def mark_audience_baseline(
 ) -> None:
     """Record that `surface`'s roster has now been observed for this room.
 
-    The first roster a room is seen with is who its transcript was written
-    for — a new room's founders, or on the day this shipped every existing
-    room's people — not somebody joining. That observation writes this row
+    The first roster a room is seen with is a new room's founders, or on the
+    day this shipped every existing room's people, not somebody joining. That observation writes this row
     instead of epochs, and only a later roster can grow the audience.
     """
     conn.execute(
@@ -6117,106 +6155,188 @@ def mark_audience_baseline(
     )
 
 
-@dataclass(frozen=True)
-class AudienceCutoff:
-    """Where a room's front stage starts, in each id space a reader keys on.
-
-    A row whose id is at or below its boundary is from before an epoch that
-    somebody reading the room now was not present for. Zero everywhere means
-    no limit, which is every room that has never split.
-    """
-    message_id: int = 0
-    task_id: int = 0
-    talk_message_id: int = 0
-
-    def __bool__(self) -> bool:
-        return bool(self.message_id or self.task_id or self.talk_message_id)
-
-
-def front_stage_cutoff(conn: sqlite3.Connection, token: str | None) -> AudienceCutoff:
-    """The cutoff for front-stage readers of the room `token` names.
-
-    The latest epoch started by anybody still in the audience: the current
-    audience was present, throughout, for every epoch from there on. An earlier
-    stint of somebody who left and came back is dropped with the rest, the
-    conservative side of "epochs they were present for", and a joiner who has
-    left no longer narrows anything. `token` may be the canonical token or any
-    surface ref for the room; an unknown token has no epochs.
-    """
-    if not token:
-        return AudienceCutoff()
-    room_token = _canonical_room_token(conn, token)
-    row = conn.execute(
-        "SELECT MAX(after_message_id), MAX(after_task_id), "
-        "  MAX(after_talk_message_id) "
-        "FROM room_epochs WHERE room_token = ? AND epoch > 0 "
-        f"AND person IN ({_AUDIENCE_PERSONS_SQL})",
-        (room_token, room_token, room_token),
-    ).fetchone()
-    return AudienceCutoff(
-        message_id=row[0] or 0, task_id=row[1] or 0, talk_message_id=row[2] or 0,
-    )
-
-
-def pre_cutoff_room_task_ids(
-    conn: sqlite3.Connection, token: str, cutoff: AudienceCutoff,
-    candidates: Iterable[int],
+def turns_before_sharing(
+    conn: sqlite3.Connection, room_token: str, task_ids: Iterable[int],
 ) -> set[int]:
-    """Which of `candidates` are this room's tasks from before `cutoff`.
+    """Which of `task_ids` ran while one person alone read the room.
 
-    A task id below the cutoff with no row left (retention) counts as one:
-    nothing says which room it was in, and the rule is to hide rather than
-    guess.
+    Such a turn could use the reader's own memory and anything else of theirs,
+    so once somebody joins, only what the transcript shows of it may be used:
+    not its actions, its trace or a result that was never posted (#1395).
+
+    Read off `tasks.audience`, and for a turn without one (a job, or a task
+    from before the column) off who was in the room when it was created. One
+    whose task row retention deleted is dated by its first message here, and an
+    id with neither counts, since nothing says who read it. A group's own room
+    has none: its turns run for the group's later members from the start.
     """
-    ids = {int(c) for c in candidates if int(c) <= cutoff.task_id}
-    if not ids:
+    ids = sorted({int(i) for i in task_ids})
+    room_token = _canonical_room_token(conn, room_token)
+    room = get_room(conn, room_token)
+    if not ids or room is None or is_group_owned_room(room):
         return set()
-    refs = _room_ref_tokens(conn, _canonical_room_token(conn, token))
-    id_marks = ", ".join("?" for _ in ids)
-    ref_marks = ", ".join("?" for _ in refs)
-    elsewhere = {
-        r[0] for r in conn.execute(
-            f"SELECT id FROM tasks WHERE id IN ({id_marks}) "
-            f"AND conversation_token NOT IN ({ref_marks})",
-            (*ids, *refs),
-        )
+    marks = ", ".join("?" for _ in ids)
+    stays: dict[str, list[tuple[str, str | None]]] | None = None
+    before = set(ids)
+    for row in conn.execute(
+        "SELECT id, audience, is_group_chat, created_at FROM tasks "
+        f"WHERE id IN ({marks}) "
+        "UNION ALL SELECT task_id, NULL, 0, MIN(created_at) FROM messages "
+        f"WHERE room_token = ? AND task_id IN ({marks}) "
+        "AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = messages.task_id) "
+        "GROUP BY task_id", (*ids, room_token, *ids),
+    ).fetchall():
+        if row["audience"]:
+            shared = row["audience"] != "private"
+        elif row["is_group_chat"]:
+            shared = True
+        else:
+            if stays is None:
+                stays = _audience_stays(conn, room_token)
+            when = row["created_at"] or ""
+            shared = sum(
+                any(joined < when and (left is None or left > when)
+                    for joined, left in spans)
+                for spans in stays.values()
+            ) > 1
+        if shared:
+            before.discard(row["id"])
+    return before
+
+
+def _audience_stays(
+    conn: sqlite3.Connection, room_token: str,
+) -> dict[str, list[tuple[str, str | None]]]:
+    """When each human was in the room, as `(joined, left)` per person."""
+    stays: dict[str, list[tuple[str, str | None]]] = {}
+    for person, joined, left in conn.execute(
+        "SELECT CASE WHEN user_id IS NOT NULL THEN 'u:' || user_id "
+        "  ELSE surface || ':' || surface_ref END, joined_at, left_at "
+        "FROM room_participants WHERE room_token = ? AND kind != 'agent' "
+        "UNION ALL SELECT 'u:' || user_id, created_at, NULL "
+        "FROM room_members WHERE room_token = ?",
+        (room_token, room_token),
+    ).fetchall():
+        stays.setdefault(person, []).append((joined, left))
+    return stays
+
+
+def _shown_bodies(
+    conn: sqlite3.Connection, room_token: str, task_ids: Iterable[int],
+) -> dict[int, tuple[str, str]]:
+    """`(question, answer)` as the room's transcript shows each task's turn.
+
+    A task whose answer is not in the transcript is left out; a question the
+    transcript does not show (a job's prompt) is ''.
+    """
+    ids = sorted(set(task_ids))
+    if not ids:
+        return {}
+    bodies: dict[int, dict[str, str]] = {}
+    for row in conn.execute(
+        "SELECT task_id, role, body FROM messages WHERE room_token = ? "
+        f"AND task_id IN ({', '.join('?' for _ in ids)}) "
+        "AND role IN ('user', 'assistant') ORDER BY id",
+        (_canonical_room_token(conn, room_token), *ids),
+    ).fetchall():
+        bodies.setdefault(row["task_id"], {})[row["role"]] = row["body"]
+    return {
+        ident: (turn.get("user", ""), turn["assistant"])
+        for ident, turn in bodies.items() if "assistant" in turn
     }
-    return ids - elsewhere
 
 
-def drop_pre_cutoff_turns(conn: sqlite3.Connection, token: str | None, results: list) -> list:
-    """Memory-search hits a reader in room `token` may see: an indexed
-    conversation chunk whose task is this room's, from before its front-stage
-    cutoff, is the transcript by another road — the `channel:` namespace
-    serves it to every task here. Executor recall and the `memory_search` CLI
-    both read through this.
+def turns_as_the_room_shows(
+    conn: sqlite3.Connection, room_token: str, turns: list,
+) -> list:
+    """`turns` with those from before the room was shared cut to the transcript.
 
-    `results` are `memory.search` results (`source_type`, `source_id`). When
-    the cutoff cannot be read, which chunks are safe cannot be known, so every
+    For a reader whose output other people see. `turns` are `Task` or
+    `ConversationMessage`, both keyed on the task id; a turn with no task
+    (id 0) is a transcript row already.
+    """
+    before = turns_before_sharing(conn, room_token, [t.id for t in turns if t.id])
+    if not before:
+        return turns
+    bodies = _shown_bodies(conn, room_token, before)
+    kept = []
+    for turn in turns:
+        if turn.id in before:
+            if turn.id not in bodies:
+                continue
+            prompt, result = bodies[turn.id]
+            turn = replace(turn, prompt=prompt, result=result, actions_taken=None)
+            if isinstance(turn, Task):
+                turn = replace(turn, execution_trace=None)
+        kept.append(turn)
+    return kept
+
+
+def drop_unshown_turns(conn: sqlite3.Connection, token: str | None, results: list) -> list:
+    """Memory-search hits a reader in a shared room may see of its own turns.
+
+    An indexed turn holds the task's prompt and result, which for one from
+    before the room was shared can be more than the transcript shows. Such a
+    hit is cut to what the transcript holds: whole, the answer alone (a job's
+    post, whose prompt nobody was shown), or nothing. Hits from elsewhere are
+    the reader's own reach and stay.
+
+    `results` are `memory.search` results. When this cannot be told, every
     conversation hit goes rather than a guess.
     """
-    if not results or not token:
-        return results
-    candidates = [
-        int(r.source_id) for r in results
+    turns = [
+        r for r in results
         if r.source_type == "conversation" and str(r.source_id).isdigit()
     ]
-    if not candidates:
+    if not turns or not token:
         return results
     try:
-        cutoff = front_stage_cutoff(conn, token)
-        hidden = (
-            pre_cutoff_room_task_ids(conn, token, cutoff, candidates)
-            if cutoff.task_id else set()
-        )
+        room_token = _canonical_room_token(conn, token)
+        if not room_is_shared(conn, room_token):
+            return results
+        here = _indexed_for_room(conn, room_token, {int(r.source_id) for r in turns})
+        before = turns_before_sharing(conn, room_token, here)
+        shown = {
+            ident: " ".join(f"User: {prompt} Bot: {result}".split())
+            for ident, (prompt, result) in _shown_bodies(conn, room_token, before).items()
+        }
     except Exception:  # noqa: BLE001 - fail toward hiding
-        logger.debug("Front-stage cutoff read failed for memory search", exc_info=True)
+        logger.debug("Could not read the room's turns for memory search", exc_info=True)
         return [r for r in results if r.source_type != "conversation"]
-    return [
-        r for r in results
-        if not (r.source_type == "conversation" and str(r.source_id).isdigit()
-                and int(r.source_id) in hidden)
-    ]
+    turn_ids = {id(r) for r in turns}
+    kept = []
+    for hit in results:
+        if id(hit) in turn_ids and int(hit.source_id) in before:
+            transcript = shown.get(int(hit.source_id), "")
+            text = " ".join(hit.content.split())
+            if text not in transcript:
+                _, marker, answer = text.partition(" Bot: ")
+                if not answer or marker + answer not in transcript:
+                    continue
+                hit = replace(hit, content=f"Bot: {answer}")
+        kept.append(hit)
+    return kept
+
+
+def _indexed_for_room(
+    conn: sqlite3.Connection, room_token: str, task_ids: set[int],
+) -> set[int]:
+    """Which of `task_ids` are this room's turns: by the task's own room, or,
+    once retention deleted the row, by the room's `channel:` namespace."""
+    refs = _room_ref_tokens(conn, room_token)
+    ref_marks = ", ".join("?" for _ in refs)
+    id_marks = ", ".join("?" for _ in task_ids)
+    return {
+        int(r[0]) for r in conn.execute(
+            f"SELECT id FROM tasks WHERE id IN ({id_marks}) "
+            f"AND conversation_token IN ({ref_marks}) "
+            "UNION SELECT CAST(source_id AS INTEGER) FROM memory_chunks "
+            f"WHERE source_type = 'conversation' AND user_id IN ({ref_marks}) "
+            f"AND source_id IN ({id_marks})",
+            (*task_ids, *refs, *(f"channel:{ref}" for ref in refs),
+             *(str(i) for i in task_ids)),
+        )
+    }
 
 
 def list_member_rooms(
@@ -7118,17 +7238,13 @@ def find_confirmation_exchange(
 
 def get_messages(
     conn: sqlite3.Connection, room_token: str, limit: int | None = None,
-    *, roles: tuple[str, ...] | None = None, after_id: int = 0,
+    *, roles: tuple[str, ...] | None = None,
 ) -> list[Message]:
     """A room's messages, oldest-first (by id). With `limit`, returns the most
     recent `limit` messages, still oldest-first. With `roles`, only rows of
-    those roles are returned and counted against `limit`. With `after_id`, only
-    rows with a higher id (a front-stage reader's `front_stage_cutoff`)."""
+    those roles are returned and counted against `limit`."""
     where = "room_token = ?"
     params: list = [room_token]
-    if after_id:
-        where += " AND id > ?"
-        params.append(after_id)
     if roles is not None:
         if not roles:
             return []
@@ -10342,8 +10458,7 @@ def _migrate_room_epochs(conn: sqlite3.Connection) -> None:
     when anybody joined a room before this, so every existing room starts in
     epoch 0. Each existing Talk-bound room gets a `pending:talk` row instead,
     so its next roster observation is taken as its baseline rather than as
-    everybody on it joining at once — which would hide every group room's
-    history on the day this ships. Only when the table is new here: on a fresh
+    everybody on it joining at once. Only when the table is new here: on a fresh
     install `schema.sql` creates it and the marker can only land on a later
     boot, by which time any room is one made under epochs, whose baseline was
     recorded where its roster was first known.
@@ -12718,6 +12833,19 @@ def get_recent_conversation_skills(
 # ============================================================================
 
 
+# When a `pending` task last became runnable. Every write that puts a row back
+# to `pending` stamps `updated_at`, and nothing else may stamp it on a pending
+# row, or a stuck task never ages out. `scheduled_for` is the end of a backoff
+# or a hold. `created_at` is only when the task was made (ISSUE-1408).
+_PENDING_SINCE_SQL = (
+    "MAX(COALESCE(updated_at, created_at), COALESCE(scheduled_for, ''))"
+)
+
+# When the user last asked for a task, which is what `max_retry_age_minutes`
+# counts from: a yes asks again, a retry of the daemon's own does not.
+_REQUESTED_AT_SQL = "COALESCE(confirmed_at, created_at)"
+
+
 def expire_stale_confirmations(conn: sqlite3.Connection, timeout_minutes: int) -> list[dict]:
     """
     Cancel tasks that have been pending_confirmation longer than timeout.
@@ -12754,7 +12882,8 @@ def expire_stale_confirmations(conn: sqlite3.Connection, timeout_minutes: int) -
 
 def get_stale_pending_tasks(conn: sqlite3.Connection, warn_minutes: int) -> list[Task]:
     """
-    Get tasks that have been pending longer than threshold for logging.
+    Get tasks that have been pending longer than threshold for logging,
+    counted from when they last became runnable (`_PENDING_SINCE_SQL`).
     Excludes tasks that are scheduled for the future.
     """
     cursor = conn.execute(
@@ -12762,7 +12891,7 @@ def get_stale_pending_tasks(conn: sqlite3.Connection, warn_minutes: int) -> list
         SELECT {_TASK_COLUMNS}
         FROM tasks
         WHERE status = 'pending'
-        AND created_at < datetime('now', '-' || ? || ' minutes')
+        AND {_PENDING_SINCE_SQL} < datetime('now', '-' || ? || ' minutes')
         AND (scheduled_for IS NULL OR scheduled_for <= datetime('now'))
         """,
         (warn_minutes,),
@@ -12772,19 +12901,20 @@ def get_stale_pending_tasks(conn: sqlite3.Connection, warn_minutes: int) -> list
 
 def fail_ancient_pending_tasks(conn: sqlite3.Connection, fail_hours: int) -> list[dict]:
     """
-    Auto-fail tasks that have been pending too long.
+    Auto-fail tasks that have been pending too long, counted from when they
+    last became runnable (`_PENDING_SINCE_SQL`).
     Returns list of failed task info for notification.
     Excludes tasks that are scheduled for the future.
     """
     cursor = conn.execute(
-        """
+        f"""
         UPDATE tasks
         SET status = 'failed',
             error = 'Task timed out - pending too long without being processed',
             completed_at = datetime('now'),
             updated_at = datetime('now')
         WHERE status = 'pending'
-        AND created_at < datetime('now', '-' || ? || ' hours')
+        AND {_PENDING_SINCE_SQL} < datetime('now', '-' || ? || ' hours')
         AND (scheduled_for IS NULL OR scheduled_for <= datetime('now'))
         RETURNING id, user_id, conversation_token, source_type, prompt
         """,
@@ -12818,16 +12948,16 @@ def fail_stuck_locked_running_tasks(
     """
     failed = []
 
-    # Fail old stale locks (created too long ago to be worth retrying)
+    # Fail old stale locks (asked for too long ago to be worth retrying)
     cursor = conn.execute(
-        """
+        f"""
         UPDATE tasks
         SET status = 'failed', error = 'Task too old to retry (stale lock)',
             locked_at = NULL, locked_by = NULL,
             completed_at = datetime('now'), updated_at = datetime('now')
         WHERE status = 'locked'
         AND locked_at < datetime('now', '-30 minutes')
-        AND created_at < datetime('now', ? || ' minutes')
+        AND {_REQUESTED_AT_SQL} < datetime('now', ? || ' minutes')
         RETURNING id, user_id, conversation_token, source_type
         """,
         (f"-{max_retry_age_minutes}",),
@@ -12837,12 +12967,13 @@ def fail_stuck_locked_running_tasks(
 
     # Release recent stale locks (younger tasks get retried)
     conn.execute(
-        """
+        f"""
         UPDATE tasks
-        SET status = 'pending', locked_at = NULL, locked_by = NULL
+        SET status = 'pending', locked_at = NULL, locked_by = NULL,
+            updated_at = datetime('now')
         WHERE status = 'locked'
         AND locked_at < datetime('now', '-30 minutes')
-        AND created_at >= datetime('now', ? || ' minutes')
+        AND {_REQUESTED_AT_SQL} >= datetime('now', ? || ' minutes')
         """,
         (f"-{max_retry_age_minutes}",),
     )
@@ -12856,7 +12987,7 @@ def fail_stuck_locked_running_tasks(
             completed_at = datetime('now'), updated_at = datetime('now')
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
-        AND created_at < datetime('now', ? || ' minutes')
+        AND {_REQUESTED_AT_SQL} < datetime('now', ? || ' minutes')
         RETURNING id, user_id, conversation_token, source_type
         """,
         (*_stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
@@ -12873,10 +13004,11 @@ def fail_stuck_locked_running_tasks(
         f"""
         UPDATE tasks
         SET status = 'pending', started_at = NULL, locked_at = NULL, locked_by = NULL,
-            last_heartbeat = NULL, worker_pid = NULL, attempt_count = attempt_count + 1
+            last_heartbeat = NULL, worker_pid = NULL, attempt_count = attempt_count + 1,
+            updated_at = datetime('now')
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
-        AND created_at >= datetime('now', ? || ' minutes')
+        AND {_REQUESTED_AT_SQL} >= datetime('now', ? || ' minutes')
         AND attempt_count < max_attempts
         """,
         (*_stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
@@ -12962,7 +13094,7 @@ def recover_orphaned_tasks(
         WHERE status IN ('running', 'locked')
         AND (
             attempt_count >= max_attempts
-            OR created_at < datetime('now', ? || ' minutes')
+            OR {_REQUESTED_AT_SQL} < datetime('now', ? || ' minutes')
             OR source_type IN ({_INLINE_ONLY_IN})
         )
         RETURNING id, user_id, conversation_token, source_type
@@ -13019,15 +13151,41 @@ def cleanup_old_processed_emails(
     up are the ones that produced no task at all (bot self-mail, ``discarded``,
     quiet senders), and those have no transcript row to protect them.
 
+    A row filed under an email thread the bot is switched off in is what ties a
+    later reply naming only that mail to the switch, so it stays, stripped to
+    its Message-ID (#1381). Once the thread is on again it is pruned as usual.
+
     ``retention_days <= 0`` disables the prune.
     """
     if retention_days <= 0:
         return 0
 
-    cursor = conn.execute(
-        """
-        DELETE FROM processed_emails
+    switched_off = (
+        # `thread_id IS NOT NULL` keeps this two-valued: NULL IN (...) is NULL,
+        # and the DELETE's NOT of that would keep every mail with no thread.
+        "message_id IS NOT NULL AND thread_id IS NOT NULL AND thread_id IN "
+        "(SELECT p.room_token FROM room_policy p JOIN room_bindings b "
+        " ON b.room_token = p.room_token AND b.surface = 'email' "
+        " WHERE p.vetoed_at IS NOT NULL)"
+    )
+    conn.execute(
+        f"""
+        UPDATE processed_emails SET sender_email = '', subject = NULL,
+            "references" = NULL, in_reply_to = NULL, recipients = NULL, mail_meta = NULL
         WHERE processed_at < datetime('now', '-' || ? || ' days')
+        AND sender_email != '' AND {switched_off}
+        AND (
+            task_id IS NULL
+            OR NOT EXISTS (SELECT 1 FROM messages WHERE messages.task_id = processed_emails.task_id)
+        )
+        """,
+        (retention_days,),
+    )
+    cursor = conn.execute(
+        f"""
+        DELETE FROM processed_emails
+        WHERE NOT ({switched_off})
+        AND processed_at < datetime('now', '-' || ? || ' days')
         AND (
             task_id IS NULL
             OR NOT EXISTS (SELECT 1 FROM messages WHERE messages.task_id = processed_emails.task_id)
@@ -14678,10 +14836,9 @@ def get_completed_channel_tasks_since(
 
     Returns list of Task objects ordered by id ascending.
 
-    Limited to the epochs the room's current audience shared
-    (`front_stage_cutoff`): `CHANNEL.md` is front-stage memory, read by every
-    later task in the room, so a turn from before somebody joined must not
-    reach them through it.
+    In a shared room a turn from before it was shared is cut to what the
+    transcript shows (`turns_as_the_room_shows`), since everyone in the room
+    reads the `CHANNEL.md` this feeds.
 
     Excludes a guest's turn (multiplayer D2): a guest's words are extracted into
     nobody's memory, and `CHANNEL.md` is read by every later task in the room.
@@ -14711,18 +14868,16 @@ def get_completed_channel_tasks_since(
     """
     params: list = [*refs, since_datetime]
 
-    floor = front_stage_cutoff(conn, conversation_token).task_id
-    if floor:
-        query += " AND id > ?"
-        params.append(floor)
     after_sql, after_params = _after_sleep_cursor(after_task_id, after_completed_at)
     query += after_sql
     params.extend(after_params)
 
     query += " ORDER BY id ASC"
 
-    cursor = conn.execute(query, params)
-    return [_row_to_task(row) for row in cursor.fetchall()]
+    tasks = [_row_to_task(row) for row in conn.execute(query, params).fetchall()]
+    if not room_is_shared(conn, conversation_token):
+        return tasks
+    return turns_as_the_room_shows(conn, conversation_token, tasks)
 
 
 def get_active_channel_tokens(
@@ -15306,6 +15461,32 @@ def cache_reverse_geocode(
             json.dumps(result.get("raw", {})),
         ),
     )
+
+
+def cleanup_old_geocodes(conn: sqlite3.Connection, retention_days: int) -> int:
+    """Delete looked-up addresses older than ``retention_days`` from both caches.
+
+    A row whose ``created_at`` SQLite cannot read, or that lies ahead of the
+    clock, would stay for good, so it goes too; nothing refers to a row, and a
+    miss looks it up again.
+    """
+    deleted = 0
+    for table in ("geocode_cache", "reverse_geocode_cache"):
+        deleted += conn.execute(
+            f"DELETE FROM {table} WHERE julianday(created_at) IS NULL "
+            "OR julianday(created_at) > julianday('now', '+1 day') "
+            "OR julianday(created_at) < julianday('now', ? || ' days')",
+            (f"-{retention_days}",),
+        ).rowcount
+    return deleted
+
+
+def has_cached_geocodes(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM geocode_cache) "
+        "OR EXISTS (SELECT 1 FROM reverse_geocode_cache)"
+    ).fetchone()
+    return bool(row[0])
 
 
 # ---------------------------------------------------------------------------

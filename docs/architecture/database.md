@@ -18,7 +18,7 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 | `config_change_requests` | The web config editor's pending change to `config.toml`, the deployment credentials or the admins file, waiting for the host applier (`istota config-request`). Secret leaves are stored as sentinels; new credential values are sealed with the master key and nulled when the host takes the row. At most one row is open |
 | `briefing_configs` | Briefing schedule + delivery (cron, conversation_token, `output`, enabled flag). Content lives in the per-user briefings module DB, not here |
 | `secrets` | Per-user encrypted credentials (Fernet over scrypt-derived `ISTOTA_SECRET_KEY`). Every update, delete and restore copies the old value to `secrets_history` ([below](#credentials-wallet-and-egress)) |
-| `location_ingest_tokens` | One row per device that may post to `/webhooks/location`: `user_id`, the SHA-256 `token_hash` (never the token), `token_tail` (last four characters), `kind` (`app` for a token the iOS tracker minted for its own `device_id`, `code` for one shown as a QR code or pasted into Overland), `label`, `created_at`, `last_used_at`. Unique on `(user_id, device_id)` where `device_id` is set, so setting a phone up again replaces its row; at most 20 rows per user. Not tied to a web session. In the framework DB because the receiver resolves the user from the token before it opens a `location.db`. See [GPS location tracking](../features/location.md#ingest-tokens-one-per-device) |
+| `location_ingest_tokens` | One row per device that may post to `/webhooks/location`: `user_id`, the SHA-256 `token_hash` (never the token), `token_tail` (last four characters), `kind` (`app` for a token the iOS tracker minted for its own `device_id`, `code` for one shown as a QR code or pasted into Overland), `label`, `created_at`, `last_used_at`. Unique on `(user_id, device_id)` where `device_id` is set, so setting a phone up again replaces its row; at most 20 rows per user. Not tied to a web session. In the framework DB because the receiver resolves the user from the token before it opens a `location.db`. See [GPS location tracking](../development/internals/location.md#ingest-tokens) |
 | `device_tokens` | One row per `(user_id, device_id)` for the iOS shell's native actions: the SHA-256 `token_hash` (never the token), `token_tail`, `scopes` (space-separated, sorted; `notes` and `voice`), `label`, `created_at`, `last_used_at` (written at most once a minute). Minting again for a device replaces the token in place. Accepted only by `POST /istota/api/workspace/notes`, `POST /istota/api/chat/voice` and `DELETE /istota/api/devices/self`; removed with the user's profile. Settings → Devices lists it joined with the same phone's `location_ingest_tokens` row on `device_id`, and `DELETE /istota/api/devices/phones/{device_id}` removes both in one transaction. See `istota.webui.device_tokens` |
 | `quick_note_keys` | Idempotency keys for quick notes, `(user_id, client_note_id)` with the written file's `path` (NULL while the create is in flight). A retried create replays to the stored path. Pruned after 30 days on each create, and removed with the user's profile |
 | `google_oauth_tokens` | Google OAuth access/refresh token pairs (Fernet-encrypted at rest) |
@@ -78,9 +78,9 @@ The room model (defined in `schema.sql`) supersedes the de-facto tasks-as-histor
 | `room_members` | Per-user sidebar membership; web visibility resolves through this, not the single-owner `rooms.user_id` |
 | `room_participants` | Everyone seen in a room, Istota user or not: `surface`, `surface_ref`, `user_id`, `kind` (`principal` \| `guest` \| `agent`), `display_name`, `joined_at`, `left_at`. A history: leaving stamps `left_at`, rejoining inserts a new row, and the partial unique index covers present rows only |
 | `room_policy` | Created when a room is first shared or a guest writes in it: `host_user_id`, `speech_mode`, `disposition`, `guest_reply` (`off` \| `held` \| `direct`), `max_bot_turns_without_human`, the veto state and `announced_at` (never set for an email thread room) |
-| `room_vetoes` | One row per person who switched the bot off in a room, with `agreed_at` for their own `!<bot> on`. Emptied when the room comes back on |
+| `room_vetoes` | One row per person who switched the bot off in a room, with `agreed_at` for their own `!<bot> on`. Emptied when the room comes back on. For an email thread these rows, `room_policy`, the `email` binding and the participants (as address digests) outlive a deleted room, so the bot stays off on the thread |
 | `room_notices` | Veto replies owed to a Talk conversation or WhatsApp group by a process that cannot post there itself, posted at most once by the scheduler's `room-notices` gate (which also posts the one-time announcement, tracked on `room_policy.announced_at`) |
-| `room_epochs` | Audience boundaries: who joined and the highest `messages.id`, `tasks.id` and Talk message id at that moment. `epoch = 0` rows record a surface's first observed roster |
+| `room_epochs` | Who joined a room others already read, numbered per room. The `after_*` columns are unused. `epoch = 0` rows record a surface's first observed roster |
 | `speech_gate_decisions` | The speech gate's audit log: rung, whether it spoke, model, latency, the disposition in force, the reply kind (`reply` or `ack`) when it spoke, the kind of ack the classifier read (`ack_type`), whether an ack was answered with a reaction (`reacted`) and with which emoji (`reaction`), and a pointer to the message, never its text. Pruned after `[speech_gate] decision_retention_days` |
 | `room_dismissals` | Per-user "hide this room" tombstone, cleared by the user's own next inbound |
 | `room_read_state` | Per-surface, per-user read cursors driving unread badges |
@@ -276,7 +276,7 @@ Location tables live in a per-user `location.db`, not in the framework DB. The m
 | `dismissed_clusters` | Clusters the user chose not to save as places |
 | `schema_meta` | Schema version |
 
-The two Nominatim caches (`geocode_cache`, `reverse_geocode_cache`) remain in the framework `istota.db` for cross-user dedup.
+The two Nominatim caches (`geocode_cache`, `reverse_geocode_cache`) remain in the framework `istota.db` for cross-user dedup. They have no user column. Rows older than `location_ping_retention_days` are deleted.
 
 ### Health (per-user health.db)
 
@@ -332,7 +332,7 @@ The money module keeps its ledgers' metadata, settings and bookkeeping state in 
 | `portfolio_accounts`, `portfolio_positions`, `portfolio_snapshots`, `portfolio_classifications` | Portfolio holdings, snapshots and classifications |
 | `kv_store`, `schema_meta` | Module key-value state and schema version |
 
-See [money](../features/money.md).
+See [money](../reference/modules/money.md).
 
 ### Module DB storage
 

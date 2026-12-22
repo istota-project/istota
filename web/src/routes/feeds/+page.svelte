@@ -1,6 +1,13 @@
 <script lang="ts">
   import { invalidateNavUnreadCounts } from '$lib/stores/navUnread';
-  import { CardGrid, EmptyState, LoadMore, LoadState, getShellScrollRoot } from '@minot/ui';
+  import {
+    CardGrid,
+    ConfirmDialog,
+    EmptyState,
+    LoadMore,
+    LoadState,
+    getShellScrollRoot,
+  } from '@minot/ui';
   import { onMount, onDestroy, tick } from 'svelte';
   import {
     getFeeds,
@@ -28,6 +35,7 @@
   import { notifyError } from '@minot/ui/stores/notices';
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
   import { latest } from '@minot/ui/ui/latest';
+  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
 
   const getScrollRoot = getShellScrollRoot();
@@ -357,38 +365,68 @@
     void refreshFeedCounts();
   }
 
+  const markReadTarget = createConfirm<{ label: string; run: () => Promise<unknown> }>();
+
+  // What Shift+A would mark, fixed when it is asked: nothing newer than the
+  // newest entry on screen.
+  function askMarkRead() {
+    // Until the chosen view has loaded, the cards are still the last one's.
+    if (loading || error || entries.length === 0) return;
+    if ($showStarred) {
+      // mark-as-read has no starred scope, and `all` below the newest
+      // starred id would reach every feed, so send the cards on screen.
+      const ids = entries.filter((x) => x.status !== 'read').map((x) => x.id);
+      if (ids.length === 0) return;
+      markReadTarget.ask({
+        label: 'the starred posts on this page',
+        run: () => updateEntriesStatus(ids, 'read'),
+      });
+      return;
+    }
+    const before_id = Math.max(...entries.map((x) => x.id));
+    const { feed } = entries[0];
+    if ($selectedFeedId) {
+      const id = $selectedFeedId;
+      markReadTarget.ask({
+        label: feed.title || 'this feed',
+        run: () => markAsRead('feed', { id, before_id }),
+      });
+    } else if ($selectedCategoryId) {
+      const id = $selectedCategoryId;
+      markReadTarget.ask({
+        label: feed.category?.title || 'this category',
+        run: () => markAsRead('category', { id, before_id }),
+      });
+    } else {
+      markReadTarget.ask({ label: 'every feed', run: () => markAsRead('all', { before_id }) });
+    }
+  }
+
+  async function performMarkRead() {
+    const target = markReadTarget.target;
+    if (!target) return;
+    try {
+      await target.run();
+      invalidateNavUnreadCounts();
+      void refreshFeedCounts();
+      feedsRefreshNonce.update((n) => n + 1);
+    } catch {
+      notifyError("Couldn't mark these as read.");
+    }
+  }
+
   // Keyboard shortcut: A marks every visible entry read, in the scope the list
-  // was loaded with (feed, category, Starred, else all).
+  // was loaded with (feed, category, Starred, else all), after asking.
   // f toggles star on the focused entry — left to Tranche B's full
   // shortcut layer; for now A is the highest-leverage one.
   async function handleKeydown(e: KeyboardEvent) {
     if (isEditableTarget(e)) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'A' && e.shiftKey) {
+      // The question would open under the reader, which stacks above dialogs.
+      if (e.target instanceof Element && e.target.closest('[role="dialog"]')) return;
       e.preventDefault();
-      if (entries.length === 0) return;
-      try {
-        if ($showStarred) {
-          // mark-as-read has no starred scope, and `all` below the newest
-          // starred id would reach every feed, so send the cards on screen.
-          const ids = entries.filter((x) => x.status !== 'read').map((x) => x.id);
-          if (ids.length === 0) return;
-          await updateEntriesStatus(ids, 'read');
-        } else {
-          const maxId = Math.max(...entries.map((x) => x.id));
-          const scopeId = $selectedFeedId || $selectedCategoryId;
-          const scope = $selectedFeedId ? 'feed' : $selectedCategoryId ? 'category' : 'all';
-          await markAsRead(
-            scope,
-            scopeId ? { id: scopeId, before_id: maxId } : { before_id: maxId },
-          );
-        }
-        invalidateNavUnreadCounts();
-        void refreshFeedCounts();
-        feedsRefreshNonce.update((n) => n + 1);
-      } catch {
-        // non-fatal
-      }
+      askMarkRead();
       return;
     }
     if (e.key === 'f' && !e.shiftKey && focusedEntryId != null) {
@@ -478,6 +516,15 @@
 />
 
 <Lightbox images={lightboxImages} index={lightboxIndex} onClose={() => (lightboxIndex = null)} />
+
+<ConfirmDialog
+  bind:open={markReadTarget.open}
+  title="Mark all as read"
+  message={`Are you sure you want to mark all unread entries in ${markReadTarget.target?.label} as read? This can't be undone.`}
+  confirmLabel="Mark all read"
+  confirmVariant="primary"
+  onConfirm={performMarkRead}
+/>
 
 <style>
   /* A growing column rather than a block with `min-height: 100%`: it fills the

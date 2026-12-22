@@ -35,13 +35,13 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/groups` | [Groups](groups.md) | Members and admins |
 | `/briefings` | The latest [briefings](briefings.md) and the archive | Briefings |
 | `/briefings/settings` | Their content, schedule and delivery | Briefings |
-| `/feeds` | [Feed](../features/feeds.md) reader | Feeds |
+| `/feeds` | [Feed](modules/feeds.md) reader | Feeds |
 | `/feeds/settings` | Subscriptions, categories, import and export | Feeds |
-| `/location` | [Location](../features/location.md): today and your places | Location |
+| `/location` | [Location](modules/location.md): today and your places | Location |
 | `/location/history` | Earlier days | Location |
 | `/location/settings` | Trackers and place detection | Location |
 | `/money` | Leads to `/money/transactions` | Money |
-| `/money/transactions` | [Transactions](../features/money.md) | Money |
+| `/money/transactions` | [Transactions](modules/money-transactions.md) | Money |
 | `/money/transactions/import` | Import a statement | Money |
 | `/money/transactions/review` | Transactions to check | Money |
 | `/money/reports/income-statement` | Income statement | Money |
@@ -68,7 +68,7 @@ All of them start with `/istota`. Without a sign-in, they lead to the sign-in pa
 | `/money/settings/taxes` | Tax settings | Money |
 | `/money/settings/portfolio` | Portfolio settings | Money |
 | `/health` | Leads to `/health/stats` | Health |
-| `/health/stats` | [Body measurements](../features/health.md) | Health |
+| `/health/stats` | [Body measurements](modules/health.md) | Health |
 | `/health/labs` | Lab values by date | Health |
 | `/health/labs/marker` | One value over time | Health |
 | `/health/labs/panel` | One lab report | Health |
@@ -185,8 +185,8 @@ On a narrow screen, the sections are behind the button at the top left.
 | Wallet | [Payment cards](wallet.md) |
 | Scheduled jobs | [Your jobs](../how-to/automate/schedule-a-job.md), their runs and what each may reach |
 | Assignments | [Your assignments](assignments.md), where the feature is on |
-| Connections | Nextcloud, with its [calendars and address books](nextcloud.md#the-nextcloud-card), [Google](google-workspace.md), Garmin, Karakeep, ntfy and mail accounts. What you type into a field is stored encrypted and never shown again |
-| Plugins | [Installed plugins](../plugins/installing.md#giving-a-plugin-its-credentials) and their credentials |
+| Connections | Nextcloud, with its [calendars and address books](nextcloud.md#the-nextcloud-card), [Google](google-workspace.md), [Garmin](../how-to/connect/connect-garmin.md), Karakeep, ntfy and mail accounts. What you type into a field is stored encrypted and never shown again |
+| Plugins | [Installed plugins](../how-to/extend/install-a-plugin.md#give-it-its-credentials) and their credentials |
 | Devices | Add a phone. Phones that can send notes, voice or location, and other trackers, each with a button to take its access away |
 | App settings | In the iPhone app only |
 

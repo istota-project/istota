@@ -49,7 +49,7 @@ A model that never holds a password cannot be tricked into telling it. Two parts
 
 Both proxies serve only processes that belong to the task. On a machine with the sandbox, no task sees another's socket at all.
 
-The stored credentials are encrypted in the database, under a master key that no task and no skill command holds in its environment. A skill command can read files as the daemon does, so what a skill's code does with a path is checked too. A [skill plugin](../plugins/security.md) is code you add yourself, and gets the trust of the daemon.
+The stored credentials are encrypted in the database, under a master key that no task and no skill command holds in its environment. A skill command can read files as the daemon does, so what a skill's code does with a path is checked too. A [skill plugin](plugins.md) is code you add yourself, and gets the trust of the daemon.
 
 **An uploaded configuration backup** is decrypted in a separate process with a time limit of 30 seconds and a memory limit of 1 GiB, one at a time on the whole install. A file made to be very slow to open then cannot hold up the web service.
 
@@ -91,7 +91,7 @@ Chrome opens pages that anyone could have written, so it gets its own limits, th
 
 All users' browsers share one container and one system user. Code that escapes Chrome's sandbox reaches every user's profile, with its signed-in sites. A container for each user would close that, and is not built, because of what it costs in routing and upkeep. Run the browser only for users who trust each other that far.
 
-Chrome is brought up to date when the image is built, and nothing updates it in between. So it is as old as your last `istota-stack update`. `istota doctor` warns once a newer stable release has been out for more than seven days.
+Chrome is pinned to a version that was tested against a live Cloudflare challenge, because a new release can stop the browser getting through one. The cost is that security fixes in newer releases wait until the pin moves. `istota doctor` warns once a newer stable release has been out for more than seven days.
 
 ## The development container
 
@@ -180,4 +180,4 @@ These risks remain on an install that is set up as intended:
 
 - [The task sandbox](../reference/sandbox.md)
 - [How to verify and rotate the release key](../how-to/operate/verify-and-rotate-the-release-key.md)
-- [Trust and credentials of plugins](../plugins/security.md)
+- [About skill plugins](plugins.md)

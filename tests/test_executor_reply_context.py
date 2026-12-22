@@ -244,23 +244,6 @@ class TestTheDbContextForceIncludesAWebReply:
         parent = _detect_notification_reply(task, _config(tmp_path, db_path), conn)
         assert parent is not None and parent.id == tid
 
-    def test_a_notification_from_before_the_epoch_is_not_one(self, tmp_path, conn, monkeypatch):
-        from istota import executor
-
-        tid = db.create_task(conn, prompt="digest", user_id="alice",
-                             source_type="scheduled", conversation_token="room1")
-        db.update_task_status(conn, tid, "completed", result="the digest")
-        mid = db.add_message(conn, "room1", role="assistant", body="the digest",
-                             origin_surface="web", task_id=tid)
-        monkeypatch.setattr(executor, "_front_stage_cutoff",
-                            lambda *a: db.AudienceCutoff(task_id=tid))
-        task = db.Task(
-            id=10_000, user_id="alice", prompt="thanks", source_type="web",
-            conversation_token="room1", status="running", reply_to_message_id=mid,
-        )
-        db_path = conn.execute("PRAGMA database_list").fetchone()["file"]
-        assert executor._detect_notification_reply(task, _config(tmp_path, db_path), conn) is None
-
     @pytest.mark.parametrize("source_type", ["subtask", "heartbeat"])
     def test_an_internal_post_is_never_a_parent(self, tmp_path, conn, source_type):
         """A subtask's or heartbeat's prompt is synthetic and must not read

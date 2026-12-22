@@ -29,6 +29,7 @@ from istota.brain.claude_code import DEFAULT_ALIASES, HAIKU, OPUS, SONNET
 from istota.config import Config, NextcloudConfig, SchedulerConfig, TalkConfig, UserConfig
 from istota.mail import sender_flags
 from istota.memory.knowledge_graph import add_fact, ensure_table
+from istota.transport.registry import PERSON_SOURCE_TYPES
 
 from .support.plugin_fixture import build_plugins
 from .support.rooms import plain_talk_room, switch_bot
@@ -862,6 +863,24 @@ class TestCmdStatus:
         assert "Background (1)" in result
         assert "Your tasks" not in result
 
+    async def test_what_a_person_wrote_is_theirs_on_every_surface(self, make_config):
+        """#1409: web chat, SMS and WhatsApp turns were listed under Background."""
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            for source_type in sorted(PERSON_SOURCE_TYPES):
+                _task(conn, f"From {source_type}", token=None, source_type=source_type)
+            _task(conn, "A job", token=None, source_type="scheduled")
+            status = await cmd_status(_ctx(config, conn))
+            stop = await cmd_stop(_ctx(config, conn))
+
+        yours, background = status.split("**Background (1):**")
+        assert f"Your tasks ({len(PERSON_SOURCE_TYPES)})" in yours
+        for source_type in ("web", "sms", "whatsapp", "talk", "email"):
+            assert f"From {source_type}" in yours
+            assert f"[{source_type}]" not in stop
+        assert "A job" in background
+        assert "[scheduled]" in stop
+
 
 # =============================================================================
 # TestCmdCron
@@ -1469,7 +1488,8 @@ class TestPersonalCommandsInSharedRooms:
                               source_type="web")
             here = _task(conn, "a room question", token=token, status="completed",
                          source_type="web")
-            conn.execute("UPDATE tasks SET execution_trace = ?", (trace,))
+            conn.execute("UPDATE tasks SET execution_trace = ?, audience = 'principals'",
+                         (trace,))
             conn.commit()
 
         refused = await dispatch(config, "alice", token, f"!more {elsewhere}", surface="web")
@@ -1531,12 +1551,13 @@ class TestPersonalCommandsInSharedRooms:
         assert "private chat with me" in result.text
         assert _PRIVATE_TEXT not in result.text
 
-    async def test_more_refuses_a_turn_from_before_someone_joined(self, make_config):
+    async def test_more_refuses_a_turn_from_before_the_room_was_shared(self, make_config):
         config = make_config()
         trace = json.dumps([{"type": "text", "text": "trace text"}])
         with db.get_db(config.db_path) as conn:
             token = db.register_room(conn, None, "alice", origin="web", name="r").token
             before = _task(conn, _PRIVATE_TEXT, token=token, status="completed", source_type="web")
+            conn.execute("UPDATE tasks SET audience = 'private' WHERE id = ?", (before,))
             db.add_room_member(conn, token, "bob")
             db.upsert_room_participant(
                 conn, room_token=token, surface="web", surface_ref="bob",
@@ -1544,6 +1565,7 @@ class TestPersonalCommandsInSharedRooms:
             )
             after = _task(conn, "asked with bob here", token=token, status="completed",
                           source_type="web")
+            conn.execute("UPDATE tasks SET audience = 'principals' WHERE id = ?", (after,))
             conn.execute("UPDATE tasks SET execution_trace = ?", (trace,))
             conn.commit()
         config.users = {"alice": UserConfig(), "bob": UserConfig()}

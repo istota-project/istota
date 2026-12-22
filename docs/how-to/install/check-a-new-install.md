@@ -80,4 +80,4 @@ Istota has now made a folder for you in the [workspace](../../reference/files/wo
 
 - [Setup questions](../../reference/setup-questions.md)
 - [How to manage the stack](../operate/manage-the-stack.md)
-- [Skills index](../../reference/skills-index.md)
+- [Skills](../../reference/skills.md)

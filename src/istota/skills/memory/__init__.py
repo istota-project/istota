@@ -961,7 +961,7 @@ def build_parser() -> argparse.ArgumentParser:
         Overlay writes are gone (ISSUE-343), but the command that made them is
         durable in a way a code change does not reach: it is written into live
         `config/skills/*.md` overlays, into `USER.md`, into conversation
-        history, and it was in `docs/development/development-rules-user.md`
+        history, and it was in the documentation page on the developer workflow
         until this change edited it. Something will run it.
 
         Off the parser entirely, that is argparse exit 2 with a usage dump on

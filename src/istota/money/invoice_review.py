@@ -268,15 +268,6 @@ def dismiss_payment_review(db_path, ledger_txn_id):
     return {"status": "ok", "ledger_txn_id": ledger_txn_id}
 
 
-def revert_invoice_payment(conn, data_dir, invoice_number):
-    """Reopen an invoice and its match history in one transaction."""
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        count = work.mark_unpaid(data_dir, invoice_number, conn=conn)
-        db.revert_settled(conn, invoice_number)
-    return count
-
-
 @dataclass
 class Credit:
     """A credit into a bank account, as the ledger or a sync booked it."""
@@ -412,6 +403,7 @@ def match_payments(config, data_dir, db_path, ledgers, *, tolerance=0.0, importe
     """
     from istota.money.cli import resolve_ledger
     from istota.money.core.invoice_matching import Payment, match_payments_to_invoices
+    from istota.money.invoice_payment import remembered_bookings
 
     log = logging.getLogger(__name__)
     run = MatchRun()
@@ -426,8 +418,12 @@ def match_payments(config, data_dir, db_path, ledgers, *, tolerance=0.0, importe
     db.init_db(db_path)
     with db.get_db(db_path) as conn:
         rows = db.list_payment_matches(conn)
-    decided = {row["ledger_txn_id"] for row in rows}
+        booked = remembered_bookings(conn)
+    # An entry `invoice paid` booked is that invoice's own, not a bank credit,
+    # even while the invoice is open again (ISSUE-1396).
+    decided = {row["ledger_txn_id"] for row in rows} | set(booked)
     settled_numbers = {row["invoice_number"] for row in rows if row["status"] == "settled"}
+    settled_numbers |= set(booked.values())
 
     earliest: dict[tuple[str, str], date] = {}
     for invoice in invoices:

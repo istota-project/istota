@@ -46,4 +46,4 @@ An overlay is not loaded on a turn that answers somebody else's mail, when the u
 ## Used by
 
 - [How to adjust a skill](../../how-to/extend/adjust-a-skill.md)
-- [Skills](../../features/skills.md)
+- [Skills](../skills.md)

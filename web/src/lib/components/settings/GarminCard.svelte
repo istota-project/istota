@@ -9,7 +9,7 @@
     importGarminTracks,
     type GarminStatus,
   } from '$lib/api';
-  import { Alert, Button, Card, Field, Input, Timestamp } from '@minot/ui';
+  import { Alert, Button, Card, ConfirmDialog, Field, Input, Timestamp } from '@minot/ui';
 
   let loading = $state(true);
   let busy = $state(false);
@@ -28,6 +28,7 @@
   let emailInput = $state('');
   let passwordInput = $state('');
   let mfaCodeInput = $state('');
+  let confirmingDisconnect = $state(false);
 
   async function refresh() {
     loading = true;
@@ -179,7 +180,9 @@
       <Button variant="secondary" onclick={importTracks} loading={busy} loadingLabel="Working…">
         Import GPS tracks
       </Button>
-      <Button variant="secondary" onclick={doDisconnect} disabled={busy}>Disconnect</Button>
+      <Button variant="secondary" onclick={() => (confirmingDisconnect = true)} disabled={busy}
+        >Disconnect</Button
+      >
     </div>
   {:else if mode === 'mfa'}
     <Field label="MFA code" hint="6-digit code from your Garmin authenticator app">
@@ -233,6 +236,16 @@
     <Alert appearance="inline" variant="success" role="status">{info}</Alert>
   {/if}
 </Card>
+
+<ConfirmDialog
+  bind:open={confirmingDisconnect}
+  title="Disconnect Garmin"
+  message={'Are you sure you want to disconnect Garmin? The daily sync stops; what is already ' +
+    'stored stays. To connect again you need your Garmin password, and the second factor if ' +
+    'your account uses one.'}
+  confirmLabel="Disconnect"
+  onConfirm={doDisconnect}
+/>
 
 <style>
   .status-row {

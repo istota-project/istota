@@ -378,12 +378,36 @@
     "threads-and-notes",
     "connected-accounts-and-watching"
   ],
+  "/development/internals/feeds/": [
+    "storage",
+    "polling",
+    "retention",
+    "content"
+  ],
+  "/development/internals/health/": [
+    "storage",
+    "reading-a-document",
+    "writes-from-a-task",
+    "coverage",
+    "garmin"
+  ],
   "/development/internals/jobs/": [
     "from-the-file-to-the-table",
     "two-kinds-of-off",
     "firing",
     "commands",
     "writing-the-file-back"
+  ],
+  "/development/internals/location/": [
+    "storage",
+    "ingest-tokens",
+    "the-code",
+    "receiving-points",
+    "visits",
+    "the-tracker-card",
+    "sharing",
+    "garmin-import",
+    "the-time-zone"
   ],
   "/development/internals/messaging/": [
     "talk",
@@ -393,6 +417,15 @@
     "the-whatsapp-seam",
     "the-baileys-sidecar",
     "trying-a-change"
+  ],
+  "/development/internals/money/": [
+    "surfaces",
+    "reading-a-ledger",
+    "the-transaction-store",
+    "renaming-an-account",
+    "exchange-rates",
+    "invoices",
+    "yearly-figures"
   ],
   "/development/internals/rooms/": [
     "the-room-model",
@@ -523,6 +556,22 @@
     "what-this-does-not-protect-against",
     "read-next"
   ],
+  "/explanation/location/": [
+    "silence-is-not-departure",
+    "why-one-point-is-not-enough",
+    "what-a-watch-adds",
+    "being-asked-where-you-are",
+    "the-part-that-is-not-shared",
+    "related"
+  ],
+  "/explanation/memory/": [
+    "why-there-is-more-than-one",
+    "it-writes-without-asking-you",
+    "private-memory-and-shared-rooms",
+    "why-forgetting-takes-several-steps",
+    "who-can-read-it",
+    "read-next"
+  ],
   "/explanation/models-and-brains/": [
     "two-brains",
     "why-the-brains-are-not-mixed-by-themselves",
@@ -530,6 +579,16 @@
     "long-tasks",
     "what-a-task-costs",
     "read-next"
+  ],
+  "/explanation/money/": [
+    "a-ledger-is-a-file",
+    "between-the-bank-and-the-ledger",
+    "who-decides-the-category",
+    "money-that-only-moves",
+    "several-currencies",
+    "what-the-figures-are-for",
+    "what-the-bot-may-do",
+    "related"
   ],
   "/explanation/network-access/": [
     "why-an-address-is-enough",
@@ -557,6 +616,14 @@
     "the-name",
     "read-next"
   ],
+  "/explanation/plugins/": [
+    "four-ways-to-change-a-skill",
+    "what-installing-one-means",
+    "what-the-rules-are-for",
+    "where-its-secrets-go",
+    "what-it-cannot-do-yet",
+    "read-next"
+  ],
   "/explanation/security/": [
     "what-istota-relies-on",
     "what-a-task-can-see",
@@ -582,6 +649,13 @@
     "people-who-go",
     "groups",
     "who-else-can-read-it",
+    "read-next"
+  ],
+  "/explanation/skills/": [
+    "instructions-and-a-program",
+    "why-the-bot-does-not-read-them-all",
+    "why-some-always-come-together",
+    "why-your-rules-go-beside-a-skill",
     "read-next"
   ],
   "/explanation/unattended-work/": [
@@ -1265,6 +1339,14 @@
     "take-it-back",
     "related"
   ],
+  "/how-to/connect/connect-garmin/": [
+    "sign-in",
+    "what-happens-now",
+    "if-garmin-asks-you-to-reconnect",
+    "disconnect",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/connect/connect-google-workspace/": [
     "set-the-limit",
     "make-the-oauth-client-at-google",
@@ -1441,6 +1523,40 @@
     "when-a-release-changes-the-shipped-persona",
     "go-back-to-the-shipped-persona",
     "if-you-come-from-a-release-with-a-persona-for-each-user",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/extend/fix-a-plugin-that-does-not-load/": [
+    "the-sync-refuses-it",
+    "doctor-gives-a-reason",
+    "the-wheel-loads-as-no-plugin",
+    "it-loads-but-does-not-work",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/extend/install-a-plugin/": [
+    "install-it",
+    "give-it-its-credentials",
+    "let-a-job-use-it",
+    "update-it",
+    "move-it-to-another-machine",
+    "remove-it",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/extend/set-your-developer-workflow/": [
+    "decide-where-it-goes",
+    "write-it",
+    "what-it-cannot-change",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/extend/write-a-plugin/": [
+    "make-the-package",
+    "write-the-instructions",
+    "write-the-program",
+    "try-it",
+    "build-the-wheel",
     "check-that-it-worked",
     "related"
   ],
@@ -1760,6 +1876,149 @@
     "related"
   ],
   "/how-to/records/": [],
+  "/how-to/records/categorise-transactions-with-rules/": [
+    "sort-one-transaction",
+    "make-a-rule-from-it",
+    "change-what-is-already-booked",
+    "decide-which-rule-wins",
+    "split-a-transaction",
+    "ask-the-bot",
+    "for-the-operator-the-command-line",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/correct-what-istota-remembers/": [
+    "see-what-is-there",
+    "change-usermd",
+    "correct-or-delete-a-fact",
+    "correct-a-dated-memory",
+    "correct-what-is-kept-for-others-too",
+    "keep-it-from-coming-back",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/estimate-taxes/": [
+    "say-who-you-are",
+    "say-which-income-counts",
+    "fill-in-the-rest",
+    "read-the-answer",
+    "pay-and-note-it",
+    "for-the-operator-the-command-line",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/follow-feeds/": [
+    "subscribe",
+    "read",
+    "move-your-subscriptions-in-or-out",
+    "unsubscribe",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/import-bank-transactions/": [
+    "get-the-file",
+    "import-on-the-web",
+    "or-ask-the-bot",
+    "check-the-result",
+    "undo-it",
+    "for-the-operator-the-command-line",
+    "related"
+  ],
+  "/how-to/records/import-garmin-tracks/": [
+    "import-them",
+    "know-what-it-does-not-do",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/issue-polish-invoices/": [
+    "set-up-the-entity",
+    "set-up-clients-and-services",
+    "issue",
+    "a-correction",
+    "near-the-exemption-limit",
+    "the-revenue-register",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/match-payments-to-invoices/": [
+    "match-one-by-hand",
+    "let-istota-match-them",
+    "payments-to-review",
+    "undo-a-match",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/record-health-data/": [
+    "know-where-it-goes",
+    "set-up-your-profile",
+    "log-a-measurement",
+    "add-a-lab-report",
+    "add-visits-and-conditions",
+    "add-vaccinations",
+    "add-medications",
+    "keep-the-paperwork",
+    "prepare-for-a-new-doctor",
+    "delete-something",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/schedule-invoices/": [
+    "turn-it-on",
+    "each-month",
+    "if-none-was-made",
+    "turn-it-off",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/send-an-invoice/": [
+    "set-up-once",
+    "log-the-work",
+    "issue-the-invoice",
+    "send-it",
+    "record-the-payment",
+    "cancel-or-correct-an-invoice",
+    "ask-the-bot",
+    "for-the-operator-the-command-line",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/share-your-location/": [
+    "share-it-once",
+    "let-the-room-ask-for-some-hours",
+    "end-it",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/sync-with-monarch/": [
+    "sign-in",
+    "start-the-first-sync",
+    "when-something-changes-in-monarch",
+    "stop-the-sync",
+    "move-an-older-install-to-the-store",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/records/track-a-portfolio/": [
+    "before-the-first-file",
+    "import-a-snapshot",
+    "sort-the-accounts-and-symbols",
+    "read-it",
+    "delete-a-snapshot",
+    "check-that-it-worked",
+    "or-ask-the-bot",
+    "related"
+  ],
+  "/how-to/records/track-your-location/": [
+    "before-you-start",
+    "track-with-the-iphone-app",
+    "track-with-another-app",
+    "name-your-places",
+    "let-the-time-zone-follow-you",
+    "check-that-it-worked",
+    "stop-or-remove-a-device",
+    "ask-the-bot",
+    "related"
+  ],
   "/how-to/records/work-with-files/": [
     "find-a-file",
     "add-files",
@@ -2194,6 +2453,17 @@
     "the-language-in-a-link",
     "used-by"
   ],
+  "/reference/memory/": [
+    "what-is-kept",
+    "what-a-task-gets",
+    "the-nightly-pass",
+    "usermd",
+    "facts",
+    "searching",
+    "after-something-is-deleted",
+    "who-can-read-it",
+    "used-by"
+  ],
   "/reference/messaging/": [],
   "/reference/messaging/email/": [
     "addresses",
@@ -2274,6 +2544,84 @@
     "names-from-before-providers",
     "used-by"
   ],
+  "/reference/modules/": [],
+  "/reference/modules/feeds/": [
+    "kinds-of-feeds",
+    "settings",
+    "what-is-deleted",
+    "how-often-it-asks",
+    "in-the-reader",
+    "what-the-author-of-a-feed-can-do",
+    "with-the-bot",
+    "used-by"
+  ],
+  "/reference/modules/health/": [
+    "who-can-see-it",
+    "what-goes-to-the-model-provider",
+    "measurements",
+    "lab-reports",
+    "visits-and-conditions",
+    "vaccination-coverage",
+    "medications",
+    "documents",
+    "what-deleting-removes",
+    "used-by"
+  ],
+  "/reference/modules/location/": [
+    "who-can-see-it",
+    "what-leaves-the-server",
+    "pages",
+    "devices",
+    "on-the-iphone",
+    "the-address-for-points",
+    "places-and-visits",
+    "sharing-with-a-room",
+    "garmin-tracks",
+    "the-time-zone",
+    "how-long-it-is-kept",
+    "used-by"
+  ],
+  "/reference/modules/money-invoicing/": [
+    "entities-clients-and-services",
+    "work-entries",
+    "invoices",
+    "monthly-schedule",
+    "payments",
+    "polish-invoices",
+    "older-installs",
+    "used-by"
+  ],
+  "/reference/modules/money-tax/": [
+    "what-it-reads",
+    "what-it-covers",
+    "tax-years",
+    "states",
+    "how-the-year-is-projected",
+    "the-payment",
+    "used-by"
+  ],
+  "/reference/modules/money-transactions/": [
+    "files-that-can-be-imported",
+    "the-preview",
+    "import-accounts",
+    "what-a-ledger-takes",
+    "rules",
+    "splits",
+    "the-review-queue",
+    "monarch-money",
+    "undoing-an-import",
+    "the-transactions-page",
+    "used-by"
+  ],
+  "/reference/modules/money/": [
+    "ledgers",
+    "currencies",
+    "portfolio",
+    "where-the-data-is",
+    "who-can-read-it",
+    "experimental-commands",
+    "used-by"
+  ],
   "/reference/nextcloud/": [
     "what-uses-it",
     "the-nextcloud-card",
@@ -2294,6 +2642,14 @@
     "push-settings",
     "push-delivery",
     "devices",
+    "used-by"
+  ],
+  "/reference/plugin-packages/": [
+    "the-package",
+    "manifest",
+    "setup_env",
+    "what-a-plugin-may-import",
+    "on-the-server",
     "used-by"
   ],
   "/reference/private-push-v1/": [
@@ -2489,6 +2845,15 @@
     "safety",
     "selection",
     "checking-availability"
+  ],
+  "/reference/skills/": [
+    "the-skills",
+    "what-is-loaded",
+    "switching-skills-off",
+    "which-version-is-used",
+    "finding-out-what-you-have",
+    "repositories",
+    "used-by"
   ],
   "/reference/stack/": [
     "services",

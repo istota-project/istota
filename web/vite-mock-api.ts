@@ -3519,10 +3519,15 @@ const mockFeedsConfig: {
   ],
 };
 
+function mockFeedsRevision(): string {
+  return JSON.stringify(mockFeedsConfig);
+}
+
 function feedsConfigResponse() {
   const now = new Date().toISOString();
   return {
     config: mockFeedsConfig,
+    revision: mockFeedsRevision(),
     diagnostics: {
       total_feeds: mockFeedsConfig.feeds.length,
       total_entries: 42,
@@ -12834,6 +12839,13 @@ const handlers: MockHandler[] = [
     if (method === 'GET') return feedsConfigResponse();
     if (method === 'PUT') {
       const cfg = body?.config;
+      // Refused like the real route when another tab saved since this page read it.
+      if (body?.revision !== mockFeedsRevision())
+        return {
+          __status: 409,
+          error: 'Your subscriptions changed since this page read them, so nothing was saved.',
+          code: 'conflict',
+        };
       if (cfg && typeof cfg === 'object') {
         mockFeedsConfig.settings = cfg.settings ?? {};
         mockFeedsConfig.categories = cfg.categories ?? [];
@@ -12841,6 +12853,7 @@ const handlers: MockHandler[] = [
       }
       return {
         status: 'ok',
+        revision: mockFeedsRevision(),
         sync: {
           categories_added: 0,
           feeds_added: 0,
@@ -14577,6 +14590,9 @@ const handlers: MockHandler[] = [
             terms: '30',
             entry_uids: entries.map((w) => w.uid),
             entry_descriptions: entries.map((w) => w.description),
+            ...(body.dry_run && entity?.jurisdiction === 'PL' && billingCurrency(client) !== 'PLN'
+              ? { rate_pending: true }
+              : {}),
             ...(entity?.jurisdiction === 'PL' &&
             entity.vat_status === 'exempt_subjective' &&
             client?.country === 'PL' &&
@@ -14673,7 +14689,12 @@ const handlers: MockHandler[] = [
         inv.void_reason = body?.reason ?? '';
         inv.replaced_by = replacedBy;
         if (body?.delete_pdf) inv.has_pdf = false;
-        return { status: 'ok', invoice: inv, entries_released: released.length };
+        return {
+          status: 'ok',
+          invoice: inv,
+          entries_released: released.length,
+          booking: { status: 'none', message: 'The ledger holds no booking for this payment' },
+        };
       }
 
       if (path === '/invoices' && method === 'POST') {
@@ -14864,7 +14885,12 @@ const handlers: MockHandler[] = [
         }
         inv.status = 'outstanding';
         delete inv.paid_date;
-        return { status: 'ok', invoice_number: number, count: 1 };
+        return {
+          status: 'ok',
+          invoice_number: number,
+          count: 1,
+          booking: { status: 'none', message: 'The ledger holds no booking for this payment' },
+        };
       }
 
       if (path === '/transactions/update' && method === 'POST') {
@@ -16139,7 +16165,8 @@ const handlers: MockHandler[] = [
         if (metric) rows = rows.filter((s) => s.metric === metric);
         if (since) rows = rows.filter((s) => s.measured_at >= since);
         rows.sort((a, b) => b.measured_at.localeCompare(a.measured_at));
-        return { stats: rows.slice(0, limit) };
+        const offset = Number(u.searchParams.get('offset') || 0);
+        return { stats: rows.slice(offset, offset + limit) };
       }
       if (url === '/istota/api/health/stats' && method === 'POST') {
         const s: Stat = {

@@ -890,7 +890,7 @@ class SchedulerConfig:
     confirmation_timeout_seconds: float = 20.0
     stale_pending_warn_minutes: int = 30  # log warning for tasks pending longer than this
     stale_pending_fail_hours: int = 2  # auto-fail tasks pending longer than this
-    max_retry_age_minutes: int = 60  # don't retry stuck tasks older than this
+    max_retry_age_minutes: int = 60  # don't retry stuck tasks asked for (or confirmed) longer ago than this
     worker_heartbeat_seconds: int = 60  # running worker pings liveness this often (0 disables)
     worker_stuck_minutes: int = 10  # reclaim a heartbeating worker's task after this much heartbeat silence (higher = fewer false-dead reclaims of a slow-but-alive worker, slower genuine-crash recovery)
     task_retention_days: int = 7  # delete completed/failed/cancelled tasks older than this
@@ -939,7 +939,7 @@ class SchedulerConfig:
     max_subtask_depth: int = 3  # reject deferred subtask creation when parent chain is this deep (0 = no subtasks)
     max_subtask_prompt_chars: int = 8000  # skip deferred subtasks whose prompt exceeds this (0 = unlimited)
     talk_cache_max_per_conversation: int = 200  # max cached talk messages per conversation
-    location_ping_retention_days: int = 365  # delete location pings older than this (0 = unlimited)
+    location_ping_retention_days: int = 365  # delete location pings and looked-up addresses older than this (0 = unlimited)
     log_channel_show_skills: bool = True  # include selected skills in log channel messages
 
 
@@ -2676,8 +2676,9 @@ class MoneyModuleConfig:
     request names only a currency and a date range, an ECB one nothing. With
     both named, ledgers holding a currency other than their own take the
     ECB's rates, or NBP's where one converts into zloty or holds a currency
-    only NBP publishes; ``PL`` entities always take NBP's. Empty turns the
-    fetch off.
+    only NBP publishes; ``PL`` entities always take NBP's. Empty turns every
+    request off, issuing an invoice included: without ``NBP`` a ``PL``
+    entity's foreign-currency invoice needs its rate stored already.
     """
     autoclass_lookup: bool = True
     classifier: bool = True

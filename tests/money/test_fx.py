@@ -273,6 +273,17 @@ class TestLookups:
                            client=_client(lambda request: httpx.Response(503)))
 
 
+    def test_a_holiday_a_sync_has_asked_about_hides_no_newer_table(self, conn):
+        """A weekday with no table: only a sync that covered it says so."""
+        _insert(conn, "NBP", "USD", "PLN", "2026-12-23", "3.6291")
+        day = date(2026, 12, 28)
+        assert fx.stored_rate_before(conn, "NBP", "USD", "PLN", day) is None
+        conn.execute(
+            "INSERT INTO money_fx_coverage VALUES ('NBP', 'USD', 'PLN', '2026-12-01', '2026-12-28')"
+        )
+        assert fx.stored_rate_before(conn, "NBP", "USD", "PLN", day).rate_date == date(2026, 12, 23)
+
+
 class TestStore:
     def test_a_conflicting_refetch_is_logged_and_the_stored_rate_stays(self, conn, caplog):
         first = FxRate("NBP", "USD", "PLN", date(2026, 12, 18), Decimal("3.6120"), "246/A/NBP/2026")

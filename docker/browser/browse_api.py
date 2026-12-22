@@ -1237,7 +1237,9 @@ def _solve_challenge(session_id, page, requested_url=None):
         return blocked
     if requested_url and not _same_site(requested_url, page.url):
         raise NavigationMismatch(requested_url, page.url)
-    log.info("Challenge solve on %s: cleared", session_id)
+    # scripts/bump-chrome.sh accepts a Chrome on the pressed form of this line.
+    log.info("Challenge solve on %s: cleared %s", session_id,
+             "after a press" if did_press else "without a press")
     return CHALLENGE_CLEARED
 
 

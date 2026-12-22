@@ -52,6 +52,7 @@
   } from '@minot/ui';
   import { Cog, Pencil, Search, X } from '@lucide/svelte';
   import { formatMinutes } from '@minot/ui/dateFormat';
+  import { notifyError } from '@minot/ui/stores/notices';
   import { formatDistance } from '$lib/format';
   import { LOCAL_RADIUS_KM } from '$lib/location-constants';
   import type { MapPoi } from '$lib/location/mapPois';
@@ -277,19 +278,21 @@
   }
 
   async function handleDeletePlace(place: Place) {
+    // Closed on a failure too: the notice is drawn under an open dialog.
+    if (editingPlace?.id === place.id) editingPlace = null;
     try {
       await deletePlace(place.id);
-      if (selectedPlace?.id === place.id) {
-        selectedPlace = null;
-        placeStats = null;
-      }
-      if (editingPlace?.id === place.id) {
-        editingPlace = null;
-      }
-      await reloadPlaces();
     } catch {
-      // ignore
+      notifyError(`Couldn't delete ${place.name}.`);
+      return;
     }
+    if (selectedPlace?.id === place.id) {
+      selectedPlace = null;
+      placeStats = null;
+    }
+    locationPlaces.update((places) => places.filter((p) => p.id !== place.id));
+    // The row is gone from the list whether or not the refresh gets through.
+    await reloadPlaces().catch(() => {});
   }
 
   let groupedPlaces = $derived.by(() => {
@@ -306,7 +309,12 @@
 
   async function handlePlaceMove(placeId: number, lat: number, lon: number) {
     try {
-      await updatePlace(placeId, { lat, lon });
+      try {
+        await updatePlace(placeId, { lat, lon });
+      } catch (e) {
+        notifyError("Couldn't move the place.");
+        throw e;
+      }
       await reloadPlaces();
       if (selectedPlace?.id === placeId) {
         placeStats = null;

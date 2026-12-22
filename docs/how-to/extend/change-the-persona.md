@@ -40,7 +40,7 @@ Do not empty the file instead. The bot then uses the shipped persona too, but th
 
 ## If you come from a release with a persona for each user
 
-Before you update, look for users who put a role or standing instructions into their own `PERSONA.md`. Move that text into their `USER.md`, under one `## ` heading that ends in `<!-- pinned -->`, so that the [nightly tidying](../../features/memory.md#pinned-sections) leaves it alone.
+Before you update, look for users who put a role or standing instructions into their own `PERSONA.md`. Move that text into their `USER.md`, under one `## ` heading that ends in `<!-- pinned -->`, so that the [nightly tidying](../../reference/memory.md#usermd) leaves it alone.
 
 The update stops reading those files. One that was edited is kept as `PERSONA.md.retired` in the user's folder, and one that was not is deleted. To see beforehand what would happen to each:
 

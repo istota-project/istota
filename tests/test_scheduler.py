@@ -6058,7 +6058,8 @@ class TestFailAncientNotification:
                 conversation_token="room1", scheduled_job_id=scheduled_job_id,
             )
             conn.execute(
-                "UPDATE tasks SET created_at = datetime('now', '-5 hours') WHERE id = ?",
+                "UPDATE tasks SET created_at = datetime('now', '-5 hours'), "
+                "updated_at = datetime('now', '-5 hours') WHERE id = ?",
                 (task_id,),
             )
         return task_id

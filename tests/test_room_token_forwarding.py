@@ -61,19 +61,19 @@ def test_shared_room_membership_and_audience_follow_old_identity(room_db):
 
 
 @pytest.mark.parametrize("collision", [False, True])
-def test_history_aliases_preserve_epoch_boundaries(room_db, collision):
+def test_history_aliases_find_the_turns_before_sharing(room_db, collision):
     with db.get_db(room_db) as conn:
         task = db.create_task(conn, "old private turn", "alice", conversation_token=OLD)
         if collision:
             db.register_room(conn, "unrelated", "carol", origin="talk")
             db.add_room_binding(conn, "unrelated", "talk", OLD)
         db.add_room_member(conn, NEW, "bob")
-        cutoff = db.front_stage_cutoff(conn, NEW if collision else OLD)
-        assert cutoff.task_id == task
         assert OLD in db.room_ref_tokens(conn, NEW)
         if not collision:
             assert NEW in db.room_ref_tokens(conn, OLD)
-        assert db.pre_cutoff_room_task_ids(conn, NEW, cutoff, [task]) == {task}
+        assert db.turns_before_sharing(
+            conn, NEW if collision else OLD, [task],
+        ) == {task}
 
 
 def test_old_descriptor_and_shared_delivery(room_db):
@@ -112,7 +112,7 @@ def test_stored_email_reply_finds_migrated_thread(room_db, stored_token):
 
 
 @pytest.mark.parametrize("source", ["sms", "talk"])
-def test_history_reads_old_tasks_without_crossing_epoch(room_db, source):
+def test_history_reads_old_tasks_across_a_join(room_db, source):
     with db.get_db(room_db) as conn:
         old = db.create_task(conn, "before join", "alice", source_type=source, conversation_token=OLD)
         conn.execute("UPDATE tasks SET status = 'completed', result = 'old answer' WHERE id = ?", (old,))
@@ -120,8 +120,7 @@ def test_history_reads_old_tasks_without_crossing_epoch(room_db, source):
         new = db.create_task(conn, "after join", "alice", source_type=source, conversation_token=NEW)
         conn.execute("UPDATE tasks SET status = 'completed', result = 'new answer' WHERE id = ?", (new,))
         assert [m.id for m in db.get_conversation_history(conn, NEW)] == [old, new]
-        cutoff = db.front_stage_cutoff(conn, OLD)
-        assert [m.id for m in db.get_conversation_history(conn, OLD, after=cutoff)] == [new]
+        assert [m.id for m in db.get_conversation_history(conn, OLD)] == [old, new]
 
 
 async def test_chat_route_reads_migrated_handle_with_authorization(room_db, monkeypatch):

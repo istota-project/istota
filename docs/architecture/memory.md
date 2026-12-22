@@ -1,6 +1,6 @@
 # Memory subsystem
 
-The memory subsystem lives under `src/istota/memory/`. This page describes how the subsystem is wired into the rest of Istota — the executor (read path), the scheduler (write path), and the on-disk storage layout. For the conceptual layering and configuration, see [Memory](../features/memory.md).
+The memory subsystem lives under `src/istota/memory/`. This page describes how the subsystem is wired into the rest of Istota — the executor (read path), the scheduler (write path), and the on-disk storage layout. For the conceptual layering and configuration, see [Memory](../reference/memory.md).
 
 ```
 src/istota/memory/
@@ -117,7 +117,55 @@ curate_user_memory(config, user_id, conn)
 
 The skip-write decision is outcome-based, not text-based: if every applied op was a no-op (`noop_dup` or `noop_no_match`), the file is left alone. Comparing serialized output against the file's current text would trigger a spurious rewrite whenever USER.md had harmless drift (CRLF, trailing whitespace on headings, missing trailing newline) that the round-trip normalized away.
 
-Detailed semantics — op shapes, validation rules, reject reasons, audit format — live in [Memory § Op-based USER.md curation](../features/memory.md#op-based-usermd-curation).
+The curation prompt offers five op shapes, as `{"ops": [...]}`:
+
+- `{"op": "append", "heading": "...", "line": "..."}` adds a bullet at the end of the section's top region, or under one of its `### ` subsections with `"subheading": "..."`.
+- `{"op": "add_heading", "heading": "...", "lines": [...]}` makes a new section.
+- `{"op": "remove", "heading": "...", "match": "..."}` removes the one bullet in the section whose text contains `match`, in any case.
+- `{"op": "replace", "heading": "...", "match": "...", "line": "..."}` rewrites that bullet in place.
+- `{"op": "remove_heading", "heading": "..."}` drops a whole `## ` section.
+
+The prompt has the current sections, the last 3 days of dated memories (at most 8000 characters) and the current facts, so that the model does not repeat a fact in `USER.md`.
+
+#### Op rules and rejection reasons
+
+The applier validates strictly:
+
+- **Heading match** is case-sensitive exact against the parsed structure (the prompt asks the model to copy headings verbatim).
+- **Bullet** means a line starting with `-`, `*`, or `1.` (and similar). Paragraphs and `### subheadings` are not bullets and are never touched.
+- **`append` dedup**: identical bullet text in the target region (case-insensitive, after stripping the bullet marker) produces `noop_dup`. When the new bullet would land directly after a paragraph, a blank line is inserted to prevent the bullet visually fusing onto the paragraph; bullet → bullet adjacency is left as-is.
+- **`append` heading-shape rejection**: bullets whose body starts with a heading-shaped token (`# `, `## `, …, `###### `) are rejected with `line_starts_with_hash`. Plain `#` followed by non-space (hashtags, footnote markers, "issue #42") is allowed.
+- **`add_heading`**: rejects existing names, empty lines arrays, and headings that begin with `#`.
+- **`remove` and `replace`**: zero matches → `noop_no_match` (quiet); multiple matches → `multiple_matches` rejection (the model must be more specific). A `replace` whose new text already exists as a bullet in the section is `noop_dup`.
+- **`append` with a subheading** that does not exist in the section is rejected with `subheading_missing`.
+
+Reject reasons recorded in the audit log: `unknown_op`, `missing_field`, `heading_missing`, `heading_exists`, `empty_line`, `empty_lines`, `empty_heading`, `empty_match`, `line_starts_with_hash`, `heading_starts_with_hash`, `multiple_matches`, `subheading_missing`, `pinned_section`, `pinned_heading`, `heading_contains_newline`, `line_contains_newline`.
+
+Outcomes recorded for applied entries: `applied`, `noop_dup`, `noop_no_match`.
+
+#### Audit log
+
+The trail lives in the framework KV store (`istota_kv`), in the reserved `_memory_audit` namespace — one row per write event, keyed by the event's UTC timestamp plus a per-second counter (`2026-04-28T09:00:00Z-000`). Timestamps sort lexically, so listing the namespace reads the log oldest-first. Each value is a JSON object:
+
+```json
+{"ts": "2026-04-28T09:00:00Z", "user_id": "alice", "applied": [...], "rejected": [...]}
+```
+
+The entry is written when at least one op was rejected even if no ops applied (so silently-bad runs are reviewable). Truly empty runs (no ops at all) leave no audit trace. There is no retention in v1.
+
+Two more values sit in the reserved `_memory_curation` namespace: `last_seen` (USER.md's size and sha256 as of the last write that went through the ops engine, which is what bypass detection compares against) and `lint_seen` (the Phase-A lint dedup set).
+
+**These namespaces are not reachable from the `kv` skill.** Every namespace beginning with `_` is refused by the skill CLI and by the deferred-op applier behind it, and hidden from `istota-skill kv namespaces`. Both checks are needed: the CLI covers a host-side call, the applier covers a sandboxed task, whose `kv set` writes a JSON op file the scheduler replays rather than touching the database. The boundary itself is that the framework database is bound into no sandbox at any path; the refusal stops a task reaching the same rows through the one tool that legitimately spans the whole store.
+
+Read the trail with `sqlite3`:
+
+```sql
+SELECT key, value FROM istota_kv
+WHERE user_id = 'alice' AND namespace = '_memory_audit'
+ORDER BY key;
+```
+
+**Migration.** Before this, all three lived as sidecar files next to USER.md (`USER.md.audit.jsonl`, `USER.md.last_seen.json`, `USER.md.lint_seen.json`) — in a folder the user reads by hand, and one bound read-write into their own sandbox. The nightly sleep cycle imports each into the store on its first pass and then removes it, one file at a time, and only where that file's import completed; a file with a line it could not parse is imported as far as it goes and kept. The import runs whether or not `curate_user_memory` is switched on, because the runtime CLI wrote the sidecars either way.
 
 ## Retention
 
@@ -217,13 +265,13 @@ istota-skill memory_search invalidate ID [--ended YYYY-MM-DD]
 istota-skill memory_search delete-fact ID
 ```
 
-`index file` is scoped: it will only read paths inside your own workspace, the channel directory the task is running in, and the task's scratch directory. Anything indexed can be read back out through `search`, so an unscoped read would have been a way to reach files a task is not meant to see.
+`index file` is scoped: it will only read paths inside your own workspace and the task's scratch directory. Anything indexed can be read back out through `search`, so an unscoped read would have been a way to reach files a task is not meant to see.
 
 Runtime memory *writes* go through a separate skill — `istota-skill memory append|add-heading|remove|replace|remove-heading|remove-subheading|show|headings` — which takes a file lock and writes an audit record. Never append to `USER.md` with shell redirection. `--channel TOKEN` retargets a write to that room's `CHANNEL.md`, `--group ID` to that group's `GROUP.md`, and `--room` (only from the user's private chat) to the user's own notes about a shared room. Per-skill overlays are not written here: they are user-authored files, read through `istota-skill skills overlay <name>` and inventoried by `istota-skill skills overlays`.
 
 ## Related pages
 
-- [Memory](../features/memory.md) — layered design, prompt order, configuration tables.
+- [Memory](../reference/memory.md): what each kind is, what a task gets, and what is kept for how long.
 - [Executor](executor.md) — full prompt-assembly order and result composition.
 - [Scheduler](scheduler.md) — when sleep cycles fire and how they're driven from the main loop.
 - [Database](database.md) — full schema overview.

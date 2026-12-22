@@ -1436,6 +1436,15 @@ def _replay(conn, *, actor_user_id: str, task_id: int, request_key: str, kind: s
 LOCATION_SHARE_KEY = "location_share"
 
 
+def is_location_post(destination: dict) -> bool:
+    """Whether a `room_post`'s frozen destination is a one-time location share's.
+
+    Not `LOCATION_SHARE_KEY`, which a share without a map does not carry.
+    """
+    context = destination.get("request_context")
+    return isinstance(context, dict) and context.get("kind") == "location_snapshot"
+
+
 #: The preview's line saying a post carries a map.
 MAP_PREVIEW_LINE = "A map of this location will be posted with it."
 
@@ -1840,6 +1849,7 @@ def _claim(config, request_id: str, fresh: bool) -> dict | None:
                 if (not row["approved_at"] or row["approved_digest"] != row["preview_digest"]
                         or text_hash(row["preview"] or "") != row["approved_digest"]):
                     raise RequestError("request_unavailable")
+                claim["location_post"] = is_location_post(destination)
                 share = destination.get(LOCATION_SHARE_KEY)
                 if share is not None and not _location_bound(share, row["preview"] or ""):
                     raise RequestError("request_unavailable")
@@ -1985,6 +1995,24 @@ def _finish(config, request_id: str, reason: str) -> None:
         deliver_pending(config, [notice])
 
 
+def _withdrawn(config, request_id: str) -> bool:
+    """Whether the owner stopped sharing after this location post was claimed.
+
+    Its row is in the room by then; what is still to be sent to Talk or
+    WhatsApp is not (`location.sharing.revoke_location_shares`). Unreadable
+    counts as withdrawn: a position sent after a stop cannot be taken back.
+    """
+    try:
+        with db.get_db(config.db_path) as conn:
+            row = conn.execute("SELECT error_code FROM whatsapp_skill_requests WHERE id=?",
+                               (request_id,)).fetchone()
+    except Exception as exc:
+        logger.warning("room post %s: could not read whether it was stopped, sending nothing "
+                       "further (%s)", request_id, type(exc).__name__)
+        return True
+    return row is not None and row["error_code"] == "owner_stop"
+
+
 async def deliver_request(config, row) -> None:
     """Deliver one queued whisper or `room_post`, or recover a stale claim."""
 
@@ -2001,7 +2029,10 @@ async def deliver_request(config, row) -> None:
     if claim["kind"] == "room_post":
         from istota.location import map_delivery
 
-        if claim["talk_ref"]:
+        def withdrawn() -> bool:
+            return claim["location_post"] and _withdrawn(config, claim["request_id"])
+
+        if claim["talk_ref"] and not await asyncio.to_thread(withdrawn):
             from istota.transport.talk import TalkTransport
             try:
                 talk_id = await TalkTransport(config).deliver(
@@ -2015,8 +2046,9 @@ async def deliver_request(config, row) -> None:
                 picture_surface = True
                 await asyncio.to_thread(
                     map_delivery.deliver_talk_maps, config,
-                    message_id=claim["message_id"], talk_token=claim["talk_ref"])
-        if claim["whatsapp_group"]:
+                    message_id=claim["message_id"], talk_token=claim["talk_ref"],
+                    withdrawn=withdrawn)
+        if claim["whatsapp_group"] and not await asyncio.to_thread(withdrawn):
             # The group itself (multiplayer D6). Like the Talk half, a failed
             # send does not fail the post: the canonical row is the post, and
             # the ledger row and its alert say what happened to the group.
@@ -2026,17 +2058,22 @@ async def deliver_request(config, row) -> None:
                 message_id=claim["message_id"], room_token=claim["parent"])
             record, raised = None, False
             try:
-                record = await deliver_whatsapp(
-                    config, logical_key=claim["reference"], user_id=claim["user_id"],
-                    text=claim["body"], group_room=claim["parent"],
-                    reply_to_message_id=claim.get("whatsapp_reply_to"),
-                    generated_image=prepared.data if prepared else None)
+                # Asked again: drawing the map can take many seconds.
+                if not await asyncio.to_thread(withdrawn):
+                    record = await deliver_whatsapp(
+                        config, logical_key=claim["reference"], user_id=claim["user_id"],
+                        text=claim["body"], group_room=claim["parent"],
+                        reply_to_message_id=claim.get("whatsapp_reply_to"),
+                        generated_image=prepared.data if prepared else None)
             except Exception as exc:
                 raised = True
                 logger.warning("room post %s: WhatsApp post failed: %s", claim["request_id"], exc)
             await asyncio.to_thread(
                 map_delivery.settle_whatsapp_map, config, prepared, record, send_raised=raised)
             picture_surface = True
+        # A map the owner stopped is no failure to tell them about.
+        if picture_surface and await asyncio.to_thread(withdrawn):
+            picture_surface = False
     else:
         # Never raises; a whisper that reached nobody becomes a bell row there.
         delivered = await send_private(config, claim["delivery"], body=claim["body"])

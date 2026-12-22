@@ -482,6 +482,31 @@ def archive_private_rooms(
     return refs_out, busy, pids
 
 
+def archive_thread_switches(
+    conn: sqlite3.Connection, archive: Archive, user_id: str,
+) -> dict[str, int]:
+    """Archive and drop the off switches that email thread rooms the user
+    deleted left behind (`db._keep_thread_switch`, #1381).
+
+    Only the thread's host can switch such a thread on again, so nobody could
+    once they are gone, and an account re-created under the id must not find
+    them. Before `leave_every_room`, which clears the host they are found by.
+    """
+    moved = {table: 0 for table in (
+        "room_bindings", "room_policy", "room_vetoes", "room_participants",
+    )}
+    tokens = [row[0] for row in conn.execute(
+        "SELECT p.room_token FROM room_policy p JOIN room_bindings b "
+        "ON b.room_token = p.room_token AND b.surface = 'email' "
+        "WHERE p.host_user_id = ? "
+        "AND NOT EXISTS (SELECT 1 FROM rooms r WHERE r.token = p.room_token)", (user_id,),
+    )]
+    for token in tokens:
+        for table in moved:
+            moved[table] += archive_rows(conn, archive, table, "room_token = ?", (token,))
+    return moved
+
+
 #: Where a room records a user by id: the token column and the id column.
 _ROOM_USERS = (
     ("room_members", "room_token", "user_id"),
@@ -924,6 +949,30 @@ def _archive_browser_profile(config: "Config", archive: Archive, user_id: str,
         report.done.append(f"browser profile: {where}")
 
 
+def _note_shared_addresses(config: "Config", report: RemovalReport) -> None:
+    """The geocode caches have no user column, so nobody's rows can be picked out."""
+    from istota import db
+
+    try:
+        with closing(connect_read_only(config.db_path)) as conn:
+            if not db.has_cached_geocodes(conn):
+                return
+    except sqlite3.Error as exc:
+        # The removal itself is done; a remark must not end it unreported.
+        report.kept.append(f"looked-up addresses, if there are any: not checked ({exc})")
+        return
+    days = config.scheduler.location_ping_retention_days
+    until = (
+        f"each is deleted {days} days after it was looked up"
+        if days > 0 else "nothing deletes them"
+    )
+    report.kept.append(
+        "looked-up addresses of stops and calendar events: they are stored for all "
+        "users together, without a name, "
+        f"so this user's cannot be told apart; {until} (`location_ping_retention_days`)"
+    )
+
+
 def _reject_case_variant(config: "Config", user_id: str) -> None:
     """Refuse an id nobody has that differs only in case from a user's.
 
@@ -959,7 +1008,7 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     removed = user_profiles.delete_profile(config.db_path, user_id, archive=archive)
     report = RemovalReport(user_id, archive.path, removed, complete=False)
     steps = recorded(archive)
-    for step in ("memory", "records", "web_rooms", "work"):
+    for step in ("memory", "records", "web_rooms", "thread_switches", "work"):
         if steps.get(step):
             report.done.append(f"{step}: {steps[step]}")
     for task_id in steps.get("tasks_busy") or []:
@@ -984,6 +1033,7 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     if not archive.path.exists():
         report.found = False
         return report
+    _note_shared_addresses(config, report)
     if not report.problems:
         mark_complete(archive)
         report.complete = True

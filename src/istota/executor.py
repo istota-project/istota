@@ -6271,11 +6271,9 @@ def _detect_notification_reply(
     parent = _reply_parent_task(conn, task)
     if not parent or parent.source_type not in ("scheduled", "briefing"):
         return None
-    # A post from before an epoch the room's audience did not share stays out,
-    # as it does for the force-included parent.
-    if parent.id <= _front_stage_cutoff(task, conn, config).task_id:
-        return None
-    return parent
+    # The caller quotes the post, so it is what the room shows of it.
+    shown = _as_the_room_shows(task, [parent], config, conn)
+    return shown[0] if shown else None
 
 
 def _user_email_address_map(config: Config) -> dict[str, list[str]]:
@@ -6301,23 +6299,32 @@ def _user_email_address_map(config: Config) -> dict[str, list[str]]:
     return address_map
 
 
-def _front_stage_cutoff(
-    task: db.Task, conn: "db.sqlite3.Connection | None", config: Config,
-) -> db.AudienceCutoff:
-    """Where this task's room's front stage starts (multiplayer D3).
+def _others_read(c: "db.sqlite3.Connection", task: db.Task) -> bool:
+    """Whether anyone but the task's user reads what it answers into its room."""
+    return (
+        task.guest_participant_id is not None
+        or task.is_group_chat
+        or task.audience not in (None, "private")
+        or db.room_is_shared(c, task.conversation_token)
+    )
 
-    Every reader here that puts the room's own transcript in front of the
-    model takes it: the task answers into the room, in front of whoever reads
-    it now, so it may draw only on what all of them were present for. A linked
-    private turn's view of a shared room is `private_replies.linked_context`,
-    which reads the room whole and does not come through here.
+
+def _as_the_room_shows(
+    task: db.Task, turns: list, config: Config,
+    conn: "db.sqlite3.Connection | None",
+) -> list:
+    """`turns` of this task's room, for a task other people read the answer of.
+
+    The room's whole history is used whoever joined since (#1395), but a turn
+    from when one person alone read the room is cut to what the transcript
+    shows: `db.turns_as_the_room_shows`. In a private room nothing is cut.
     """
-    if not task.conversation_token:
-        return db.AudienceCutoff()
+    if not turns or not task.conversation_token:
+        return turns
     with db.get_db_if_present(config.db_path, conn) as c:
-        if c is None:
-            return db.AudienceCutoff()
-        return db.front_stage_cutoff(c, task.conversation_token)
+        if c is None or not _others_read(c, task):
+            return turns
+        return db.turns_as_the_room_shows(c, task.conversation_token, turns)
 
 
 def _ensure_reply_parent_in_history(
@@ -6363,12 +6370,6 @@ def _ensure_reply_parent_in_history(
     with db.get_db_if_present(config.db_path, conn) as c:
         if c is not None:
             parent_task, parent_sender = _lookup(c)
-
-    # A parent from before an epoch the room's audience did not share stays
-    # out of context; the citation the replier chose to show is still quoted
-    # in the request itself.
-    if parent_task and parent_task.id <= _front_stage_cutoff(task, conn, config).task_id:
-        return history, None
 
     if parent_task:
         parent_msg = db.ConversationMessage(
@@ -6533,12 +6534,6 @@ def _build_talk_api_context(
             if not db.is_canonical_room_token(talk_ref):
                 raw_messages = db.get_cached_talk_messages(c, talk_ref, limit=limit)
 
-    talk_floor = _front_stage_cutoff(task, conn, config).talk_message_id
-    if talk_floor:
-        raw_messages = [
-            m for m in raw_messages if (m.get("id") or 0) > talk_floor
-        ]
-
     if not raw_messages:
         logger.info("No messages from Talk API for token %s", task.conversation_token)
         # No reply-to fallback here any more: `build_prompt` renders the
@@ -6560,6 +6555,11 @@ def _build_talk_api_context(
         with db.get_db_if_present(config.db_path, conn) as c:
             if c is not None:
                 task_metadata = db.get_task_metadata_for_context(c, task_ids)
+                if _others_read(c, task):
+                    for tid in db.turns_before_sharing(
+                        c, task.conversation_token, task_metadata,
+                    ):
+                        task_metadata[tid]["actions_taken"] = None
 
     # Build filtered TalkMessage list
     talk_messages = build_talk_context(
@@ -6649,7 +6649,6 @@ def _build_db_context(
     # own: a shared room's history carries co-members' turns, and checking theirs
     # against this user's addresses would mark them external for no reason.
     own_email_addresses = _user_email_address_map(config)
-    cutoff = _front_stage_cutoff(task, conn, config)
 
     history = []
     with db.get_db_if_present(config.db_path, conn) as c:
@@ -6659,7 +6658,6 @@ def _build_db_context(
                 limit=config.conversation.lookback_count,
                 exclude_source_types=_exclude_types,
                 user_email_addresses=own_email_addresses,
-                after=cutoff,
             )
 
     # Inject recent scheduled/briefing tasks in the same channel — these are
@@ -6678,7 +6676,6 @@ def _build_db_context(
                 limit=config.conversation.previous_tasks_count,
                 exclude_source_types=_prev_exclude,
                 user_email_addresses=own_email_addresses,
-                after=cutoff,
             )
 
     if prev_tasks:
@@ -6706,6 +6703,11 @@ def _build_db_context(
     history, reply_parent_msg = _ensure_reply_parent_in_history(
         task, history, config, conn,
     )
+    history = _as_the_room_shows(task, history, config, conn)
+    if reply_parent_msg:
+        reply_parent_msg = next(
+            (m for m in history if m.id == reply_parent_msg.id), None,
+        )
 
     if history:
         relevant = select_relevant_context(
@@ -6957,7 +6959,6 @@ def _recall_memories(
         logger.debug("Memory recall search failed", exc_info=True)
         return None
 
-    results = _drop_pre_cutoff_turns(config, conn, task, results)
     if not results:
         return None
 
@@ -6968,20 +6969,6 @@ def _recall_memories(
             snippet = frame_untrusted(snippet, CHANNEL_MEMORY_LABEL)
         parts.append(f"- [{r.source_type}] {snippet}")
     return "\n".join(parts)
-
-
-def _drop_pre_cutoff_turns(config: Config, conn, task: db.Task, results: list) -> list:
-    """Recall's share of the front-stage rule, `db.drop_pre_cutoff_turns`."""
-    if not results or not task.conversation_token:
-        return results
-    try:
-        with db.get_db_if_present(config.db_path, conn) as c:
-            if c is None:
-                return results
-            return db.drop_pre_cutoff_turns(c, task.conversation_token, results)
-    except Exception:
-        logger.debug("Front-stage cutoff read failed for recall", exc_info=True)
-        return [r for r in results if r.source_type != "conversation"]
 
 
 def _recall_playbooks(

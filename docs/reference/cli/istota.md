@@ -337,7 +337,7 @@ istota secret export    -u USER --out FILE   # write a KeePass file
 istota secret import    -u USER FILE [--include-changed] [--keyfile FILE]   # read one
 ```
 
-Prefer `--value-stdin`. Other processes on the machine can read a value on the command line. It takes the whole input, up to 1 MiB, without one line ending at the end. `ensure` knows a fixed set of services and names, listed in [Credentials](../credentials.md), and those of [loaded plugins](../../plugins/installing.md#giving-a-plugin-its-credentials).
+Prefer `--value-stdin`. Other processes on the machine can read a value on the command line. It takes the whole input, up to 1 MiB, without one line ending at the end. `ensure` knows a fixed set of services and names, listed in [Credentials](../credentials.md), and those of [loaded plugins](../../how-to/extend/install-a-plugin.md#give-it-its-credentials).
 
 `vault-new` prints the name and never the password. `remove` refuses a credential that was made this way; `retire` deletes it. **`retire` cannot be undone.** A KeePass file you exported earlier keeps its copy.
 
@@ -564,7 +564,7 @@ See [Experimental features](../experimental-features.md).
 
 ## Money
 
-Every command takes `-u USER`, and it is required. It is left out below. `--ledger NAME`, or `-l`, chooses a ledger where a command has it; without it the first one is used. See [Money](../../features/money.md).
+Every command takes `-u USER`, and it is required. It is left out below. `--ledger NAME`, or `-l`, chooses a ledger where a command has it; without it the first one is used. See [Money](../modules/money.md).
 
 ### Ledgers and transactions
 
@@ -610,7 +610,7 @@ istota money ledger-routes list
 istota money ledger-routes set --ledger LEDGER --takes all|tagged|none [--tag TAG] [--default-contra ACCOUNT] [--hold-model-routing | --no-hold-model-routing]
 ```
 
-`import-file` takes a Fidelity Full View export, a standard CSV, an OFX or QFX statement, or a file whose layout is saved. It prints a preview and imports nothing without `--yes`. It calls no model, so it refuses any other file. `import-csv` is for a CSV export from Monarch. `--account` names the account when the file does not, and `--map` is repeatable. See [Fidelity Full View import](../../features/money.md#fidelity-full-view-import) and [Converting other statements](../../features/money.md#converting-other-statements).
+`import-file` takes a Fidelity Full View export, a standard CSV, an OFX or QFX statement, or a file whose layout is saved. It prints a preview and imports nothing without `--yes`. It calls no model, so it refuses any other file. `import-csv` is for a CSV export from Monarch. `--account` names the account when the file does not, and `--map` is repeatable. See [files that can be imported](../modules/money-transactions.md#files-that-can-be-imported).
 
 `review` is for imported rows that wait: `--flag` is `any` or one of `possible_duplicate`, `unmapped_account`, `split_unfit`, `source_changed`, `source_missing`, `held`, `model_unsure`, `uncategorized`, `model`, `diverged`. `import-accounts` connects the accounts of an export to accounts in the ledgers, and `ledger-routes` says what each ledger takes from imports. Rows before `--starts-on`, and on or after `--ends-on`, are not imported.
 
@@ -637,7 +637,7 @@ istota money monarch tag-filter add    (--profile NAME | --global) --kind includ
 istota money monarch tag-filter remove (--profile NAME | --global) --kind include|exclude --tag TAG
 ```
 
-`run-scheduled` is what the daily job runs: the sync, exchange rates and due invoices. **`switch-to-store` cannot be undone.** `--dry-run` prints the plan and each check that fails. `backfill` then fetches the older months, and goes on where a stopped run left off. See [Monarch into the store](../../features/money.md#monarch-into-the-store).
+`run-scheduled` is what the daily job runs: the sync, exchange rates and due invoices. **`switch-to-store` cannot be undone.** `--dry-run` prints the plan and each check that fails. `backfill` then fetches the older months, and goes on where a stopped run left off. See [Monarch into the store](../../how-to/records/sync-with-monarch.md#move-an-older-install-to-the-store).
 
 ### Rules, categories and tags
 
@@ -663,14 +663,14 @@ istota money tags archive --name NAME [--undo]
 istota money tags remove --name NAME
 ```
 
-`rules` changes the [transaction rules](../../features/money.md#transaction-rules) that every import uses.
+`rules` changes the [transaction rules](../modules/money-transactions.md#rules) that every import uses.
 
-- `--when` is a condition and `--then` an action. Both are repeatable, and all conditions must match. On `update`, `--when` replaces every condition and `--then` every action.
+- `--when` is a condition, such as `amount:between:10..50`, and `--then` an action. Both are repeatable, and all conditions must match. On `update`, `--when` replaces every condition and `--then` every action.
 - `--source` is the name of an importer, such as `monarch-api`. `''` is any.
 - A rule with a lower `--priority` runs first, from 0 to 9999. The default is 100.
 - With `--hint`, the rule only suggests, and the classifier may change what it set.
 - Actions: `skip[:LEDGER]`, `rename:NAME`, `category:LABEL`, `notes:TEXT`, `tags:A,B`, `book:[LEDGER:]posting|contra:ACCOUNT` and `split:PART|PART…`.
-- A part of a split is `50%`, `40.00` or `rest`, then optional `;category=LABEL`, `;tags=A,B` and `;skip=LEDGER`. Exactly one part is `rest`. A split cannot be a hint. See [Splitting a transaction](../../features/money.md#splitting-a-transaction).
+- A part of a split is `50%`, `40.00` or `rest`, then optional `;category=LABEL`, `;tags=A,B` and `;skip=LEDGER,LEDGER`. Exactly one part is `rest`. A split cannot be a hint. See [Splitting a transaction](../modules/money-transactions.md#splits).
 
 ```bash
 istota money rules add -u alice --source '' --when description:contains:GITHUB \
@@ -731,6 +731,8 @@ istota money service add --key KEY [--display-name NAME] [--rate N] [--type hour
 istota money service update --key KEY [the options of add]
 istota money service remove --key KEY
 ```
+
+An `--item` is a text in quotes and an amount. For a Polish entity it can go on with the unit, codes and rates: `--item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5 vat_rate=8'`. `invoice create` issues the invoice at once. `invoice void` cannot be undone. `invoice paid` books the payment in the ledger, and `invoice unpaid` and a forced `invoice void` take that entry out again. What each does is in [Invoicing](../modules/money-invoicing.md), and [Polish invoices](../modules/money-invoicing.md#polish-invoices) has the fields of `company`, `client` and `service`.
 
 ### Tax
 
