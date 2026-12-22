@@ -58,6 +58,87 @@ A folder `config/skills/` in the bot's folder holds the user's [skill overlays](
 
 The bot's folder and `config/` in it must be real folders. When one of them is a link, even to a place in the same workspace, none of the files in `config/` is read or written.
 
+## The Files page
+
+| Place in the sidebar | What it is | You can change it here |
+|---|---|---|
+| Pinned | Files and folders you pinned, up to 50 | |
+| My files | Your folder, `Users/<you>` | Yes |
+| Rooms | A folder for each room you are in, while you are in it | No |
+| Groups | A folder for each of your groups | [Yes](../groups.md#shared-files). The one of All users only by admins |
+| Configuration, Skill instructions | `USER.md`, `CRON.md`, `TASKS.md`, `HEARTBEAT.md`, and the [overlays](skill-overlays.md) | Edit, with a check |
+| Scripts, Prompt files | What is in `scripts/`, and the jobs that use it | No |
+| From other servers | Folders [shared with Istota](../../features/sharing.md#folders-shared-with-istota) | No, except to accept or decline |
+| Linked folders | Folders the operator added for you | No |
+| Connections | Your own Nextcloud, and Google Drive | No |
+
+Rooms and Groups open a list first. In the narrow layout, the button Files at the top opens the sidebar.
+
+### What tasks may reach
+
+A robot beside a place means that a task in your private room can reach it. The badge above a folder is about tasks too, and not about what you can do on the page:
+
+| Badge | A task in your private room |
+|---|---|
+| Read-write | Reads and changes the files |
+| Read-only | Reads them |
+| Via skill | Reaches them through a skill, as with Google Drive |
+| No access | Cannot reach them. A room's folder is there for that room's tasks only |
+| Only you | Cannot reach them. Your Nextcloud is read with your own sign-in, which tasks do not use |
+
+In a shared room, your own turn reaches your files as in private. A guest's turn, and a task that nobody asked for, does not. A group's folder "Depends on room": everyone who reads the room has to be in the group, with no guest and no other bot. See [Shared rooms](../shared-rooms.md).
+
+"How Istota reaches your files" shows this for the open folder, with where its files are stored.
+
+### Pins
+
+A pin is a reference and no copy. The bot is told the names with each task in your private rooms, and on mail that it answers for you, and reads a file only when it needs to. In shared rooms it is not told. A pinned file that is gone stays under Pinned as Unavailable, and in what the bot is told, until you remove the pin.
+
+### Viewing
+
+- Text, Markdown, images, PDF, CSV and TSV open on the page. Text is shown up to 1 MB.
+- Markdown and tables have Rendered and Source. A table can be sorted by a column, and shows its first 2,000 rows.
+- A PDF is enlarged with two fingers, a double tap, Ctrl and the wheel, or `+`, `-` and `0`.
+- A folder shows at most 2,000 entries, which need not be the first by name. Names that are not valid text are left out and counted.
+- Links are listed and cannot be opened.
+- "Show hidden" shows names that start with a dot. The browser remembers it.
+- "Open in Nextcloud" appears for a file that is shared with your account.
+
+### Changing files
+
+| | |
+|---|---|
+| Upload | One file after the other, each up to [100 MB](../configuration/core.md#webworkspace) unless set otherwise. An existing name gets a number |
+| Edit | Text up to 1 MB. Refused if the file changed since you opened it. Permissions and Windows line endings are kept |
+| Not editable here | A group's `GROUP.md` and `memories`, which are changed on [its page](../groups.md) |
+| Delete | For good. A folder has to be empty |
+| `CRON.md`, `HEARTBEAT.md` | Not saved with an error in them, or with a `command` job by somebody who is not an admin |
+| Skill instructions | Up to 32 KB each. Skills that keep the bot safe take none and are not listed |
+
+### Scripts
+
+A script's description is the comment or docstring at its top, up to 200 characters:
+
+```python
+#!/usr/bin/env python3
+# Emails the weekly project summary.
+```
+
+For a file under `scripts/prompts/` it is the first line with text. The list goes four folders deep and up to 1,000 files.
+
+"Used by" names jobs and checks whose command or prompt file is the script. "Not used by any job" means that none names it. A relative path, and a script that another one starts, are not found.
+
+### Quick notes
+
+A note goes into the folder chosen under Quick notes in Settings > Preferences, a folder in My files. The first note makes it if it does not exist.
+
+| | |
+|---|---|
+| Name | The first line, up to 60 characters. Without one, the date and time. An existing name gets a number |
+| Size | Up to 256 KB |
+| Saved | While you type, and with Done. Until then the text is in the browser |
+| Conflict | If the note was changed, moved or deleted elsewhere, saving stops and "Save as a new note" is offered |
+
 ## What stays outside it
 
 - The framework database and the module databases
@@ -82,6 +163,7 @@ They are under `/srv/app/istota` on the machine or in the VM.
 
 ## Used by
 
+- [How to work with files](../../how-to/records/work-with-files.md)
 - [How to manage users](../../how-to/operate/manage-users.md)
 - [How to change the persona](../../how-to/extend/change-the-persona.md)
 - [How to back up and restore a Mac install](../../how-to/operate/back-up-and-restore-a-mac-install.md)

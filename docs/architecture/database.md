@@ -113,7 +113,7 @@ Ordering is `updated_at DESC`, not `created_at DESC` — hence `idx_notification
 
 `idx_notifications_object` leads with `user_id`, and so does `resolve_by_object`. Panel ids come from the per-user health module DB, where every user has a panel `12`, so a close path keyed on `(source, object_type, object_id)` alone would resolve every other user's row when one user confirms theirs.
 
-See [notifications and the inbox](../features/notifications.md).
+See [notifications and the inbox](../development/internals/web.md#notifications).
 
 ### Web sign-in and devices
 
