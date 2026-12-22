@@ -114,7 +114,7 @@ Requires an OAuth connection, made in the [web dashboard](../how-to/connect/conn
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `location` | location, gps, where, place, track, share my location, stop sharing | yes -- current (alias `last`), sharing, share, unshare, history, places, learn, update, delete, attendance, reverse-geocode, day-summary, discover, dismiss-cluster, list-dismissed, restore-dismissed, place-stats, import-garmin-tracks. `share` shares an observation with a room or asks for timed access, `sharing` lists your shares and `unshare` stops them. See [location](../features/location.md) |
+| `location` | location, gps, where, place, track, share my location, stop sharing | yes -- current (alias `last`), sharing, share, unshare, history, places, learn, update, delete, attendance, reverse-geocode, day-summary, discover, dismiss-cluster, list-dismissed, restore-dismissed, place-stats, import-garmin-tracks. `share` shares an observation with a room or asks for timed access, `sharing` lists your shares and `unshare` stops them. See [location](modules/location.md) |
 
 ## Health
 
@@ -122,7 +122,7 @@ Requires an OAuth connection, made in the [web dashboard](../how-to/connect/conn
 |---|---|---|
 | `health` | health, weight, bloodwork, labs, urinalysis, biomarker, panel, blood pressure, medication, prescription, supplement | yes -- log, stats, latest, panels, panel, add-panel, add-biomarker, trend, upload, import-csv, export-csv, summary, settings, set, encounters, encounter, add-encounter, update-encounter, delete-encounter, diagnoses, diagnosis, add-diagnosis, update-diagnosis, resolve-diagnosis, delete-diagnosis, link-encounter, unlink-encounter, history-summary, immunizations, immunization, add-immunization, update-immunization, delete-immunization, vaccine-refs, coverage, import-immunizations, explain-immunization, medications, medication, add-medication, update-medication, stop-medication, delete-medication, garmin-status, garmin-sync, garmin-disconnect, documents, document, attach-document, detach-document |
 
-Requires the `health` module to be enabled (on by default).
+Requires the `health` module to be enabled (on by default). See [health](modules/health.md).
 
 ## Infrastructure
 

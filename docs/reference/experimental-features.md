@@ -32,5 +32,5 @@ A command whose flag is off prints `feature '<name>' is experimental and not ena
 
 ## Used by
 
-- [Money](../features/money.md)
+- [Money](modules/money.md#experimental-commands)
 - [Experimental feature flags](../development/experimental-features.md), for contributors

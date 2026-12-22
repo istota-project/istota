@@ -1,0 +1,29 @@
+# Feeds
+
+This page covers the code of the feeds module, `src/istota/feeds/`. The behaviour is in [Feeds](../../reference/modules/feeds.md), and `tests/test_docs_inventories.py` holds its settings and limits to the code. The bot's commands are in `src/istota/skills/feeds/skill.md`.
+
+## Storage
+
+A user's data is in `feeds.db` at `Config.module_db_path(user_id, "feeds")`: `feed_categories`, `feeds`, `feed_entries`, `entry_images`, `schema_meta`, and the full-text index `feed_entries_fts`. Settings are rows under `feeds_settings.*` in `schema_meta`.
+
+A poll refreshes an entry that it holds. A field is replaced only by a value that is not empty, and read state and stars are never touched. Only new rows count as new.
+
+## Polling
+
+The jobs `_module.feeds.run_scheduled` and `_module.feeds.prune` are seeded for each user. The scheduler looks every five minutes and queues the first when a feed is due. `poll` is the same without the limit of 50; `--limit` sets either. The due list is oldest first.
+
+Pacing is per host and not per feed, because every Are.na channel is a request to `api.are.na`. When a run has waited 60 seconds in all it stops, and leaves the rest due. A fetch that cannot connect marks its host for the rest of the run. Two dead hosts with no answer from any end the run, with no error recorded for the feeds that were not tried. Pacing does not span users, since each poll is a process of its own.
+
+A 429 is not an error. It sets `feeds.last_throttled_at`, which the next good fetch clears, and leaves `last_error`, `error_count` and `last_fetched_at` alone. The wait is the largest of the feed's interval, 30 minutes and 60 minutes, or `Retry-After` when that is longer, up to 6 hours. Each `next_poll_at` is moved by up to 10% at random, so that feeds drift apart. A run reports `throttled` beside `errors`, and `partial_error` when every feed was refused. `GET /api/feeds/config` has `throttled_feeds`, which no page shows.
+
+The fetch goes through `sandbox/guarded_http.py`: each hop is checked, and private addresses need a grant.
+
+## Retention
+
+`retention.py` explains why there are two passes. `prune` runs both, daily and by hand, and `--dry-run` rolls them back and reports the counts. After an upgrade to schema 8 both wait 90 days, reported as `entry_pruning_deferred_until`.
+
+## Content
+
+Are.na uses the v3 API, with a builder for `Text`, `Image`, `Link`, `Embed`, `Attachment` and `Channel`, and a fallback for others. HTML is cleaned with `bleach` when stored and again when served. A provider's iframe is never stored. The page builds the player itself from an allowlist (YouTube, youtube-nocookie, Vimeo), and `autoplay` is not allowed.
+
+`image_dedupe.py` hides repeated pictures when the page is built, within the window and the shown slice. It changes no row.
