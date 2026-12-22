@@ -364,18 +364,49 @@ class TestReviewed:
         ))
         assert "takes the income back" in call("unpaid", number)["booking"]["message"]
 
-    @pytest.mark.parametrize("amount, posted", [("3.10", True), ("1200.00", False)])
-    def test_a_number_that_reads_like_a_period_needs_the_amount_too(self, world, amount, posted):
+    @pytest.mark.parametrize("change", [
+        _edited,
+        _balance_asserted,
+        lambda ctx, ledger: ledger.write_text(ledger.read_text().replace(
+            "Checking  1100.00 USD", "Checking  4400.00 PLN @@ 1100.00 USD")),
+    ])
+    def test_a_standing_booking_with_a_credit_line_or_another_bank_currency_is_linked(
+        self, world, change,
+    ):
+        """What the entry books is its income, not the sum of its positive legs."""
+        ctx, ledger, call = world
+        ledger.write_text(OPENS + "2020-01-01 open Income:Services\n")
+        with patch("istota.money.core.invoicing.generate_invoice_pdf"):
+            number = call("create", "acme", "-s", "dev", "-q", "8", "--item", "Credit -100")[
+                "invoice_number"]
+        pay = ("paid", number, "-d", TODAY.isoformat(), "-b", "Assets:Bank:Checking")
+        assert call(*pay)["booking"]["status"] == "posted"
+        with db.get_db(ctx.db_path) as conn:  # the helpers read the first row
+            conn.execute("UPDATE invoices SET payment_booking = (SELECT payment_booking FROM "
+                         "invoices WHERE number = ?) WHERE number = ?", (number, NUMBER))
+        if change is _balance_asserted:
+            tomorrow = (TODAY + timedelta(days=1)).isoformat()
+            ledger.write_text(
+                ledger.read_text() + f"\n{tomorrow} balance Assets:Bank:Checking 1100.00 USD\n")
+        else:
+            change(ctx, ledger)
+        assert call("unpaid", number)["booking"]["status"] == "kept"
+        booking = call(*pay)["booking"]
+        assert (booking["status"], booking["amount"], booking["currency"]) == (
+            "linked", 1100.0, "USD")
+
+    def test_a_number_without_a_letter_still_finds_a_credit_of_another_amount(self, world):
         ctx, ledger, call = world
         with sqlite3.connect(ctx.db_path) as conn:  # a plain connection enforces no foreign key
-            conn.execute("UPDATE invoices SET number = '1/2026'")
-            conn.execute("UPDATE invoice_lines SET invoice_number = '1/2026'")
+            conn.execute("UPDATE invoices SET number = '2026/0001'")
+            conn.execute("UPDATE invoice_lines SET invoice_number = '2026/0001'")
         ledger.write_text(OPENS + (
-            f'\n{TODAY} * "Bank" "Odsetki 1/2026"\n'
-            f"  Assets:Bank:Checking  {amount} USD\n  Income:Dev\n"
+            f'\n{TODAY} * "Acme Corp" "Transfer 2026/0001"\n'
+            "  Assets:Bank:Checking  1185.00 USD\n  Income:Dev\n"
         ))
-        out = call("paid", "1/2026", "-d", TODAY.isoformat(), "-b", "Assets:Bank:Checking", ok=posted)
-        assert (out["status"] == "ok") is posted
+        out = call("paid", "2026/0001", "-d", TODAY.isoformat(), "-b", "Assets:Bank:Checking",
+                   ok=False)
+        assert "Transfer 2026/0001" in out["error"] and "add-transaction" in out["error"]
 
     @pytest.mark.parametrize("damage", ["syntax", "gone", "not-listed"])
     def test_a_booking_that_cannot_be_looked_for_stays_remembered(self, world, damage):

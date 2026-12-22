@@ -44,7 +44,7 @@ class Booked:
     ledger: str
     path: Path
     date: date
-    amount: float
+    amount: float  # the income it books, not what the bank leg says
     currency: str
     narration: str
     text: str
@@ -110,18 +110,7 @@ def _names_invoice(entry, record: InvoiceRecord) -> bool:
     if len(number) < 5:
         return False
     token = re.compile(rf"(?<![\w/-]){re.escape(number)}(?![\w/-])", re.IGNORECASE)
-    if not token.search(f"{entry.payee or ''}\n{entry.narration or ''}"):
-        return False
-    # "1/2026" is also how a month is written, so there the amount has to fit too.
-    return any(c.isalpha() for c in number) or _moved(entry) == round(abs(record.total), 2)
-
-
-def _moved(entry) -> float:
-    """What an entry moves: the sum of its positive legs."""
-    return round(float(sum(
-        max(leg.units.number, 0) for leg in entry.postings
-        if leg.units is not None and leg.units.number is not None
-    )), 2)
+    return bool(token.search(f"{entry.payee or ''}\n{entry.narration or ''}"))
 
 
 def _reads_as_ours(entry, text: str, record: InvoiceRecord) -> bool:
@@ -202,8 +191,8 @@ def find_bookings(
             found.append(Booked(
                 id=ident if isinstance(ident, str) else "", ledger=ledger["name"], path=path,
                 date=entry.date,
-                amount=_moved(entry),
-                currency=legs[0].units.currency if legs else "",
+                amount=round(abs(float(total)), 2),
+                currency=(income or legs)[0].units.currency if legs else "",
                 narration=entry.narration or "", text=text,
                 income=remembered_entry or total * sign >= 0, ours=_reads_as_ours(entry, text, record),
             ))
@@ -257,7 +246,8 @@ def standing_booking(conn, record: InvoiceRecord, ledgers) -> tuple[Booked, dict
         total = format_money(record.total, record.currency or ours[0].currency)
         raise EarlierBooking(
             f"An earlier booking of {record.number} still stands, but the invoice's total is "
-            f"{total}, so nothing was recorded: {ours[0]}. Correct or remove that entry first",
+            f"{total}, so nothing was recorded: {ours[0]}. Correct that entry in the ledger first, or use "
+            "--no-post to mark the invoice paid and leave the entry as it is",
             [ours[0].summary()],
         )
     if len(ours) == 1 and all(entry.income for entry in found):

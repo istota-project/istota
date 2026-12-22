@@ -111,6 +111,7 @@ Mark pending, `invoice unpaid` and a forced void also take out of the ledger wha
 - it is dated in an earlier year and was not booked today, since that year may be filed
 - a reversal of it is in the ledger, or it settles another invoice too
 - it is not certain that `invoice paid` wrote it, which can happen with an invoice paid on an older release
+- the ledger is not there or cannot be read. `invoice paid` is then refused too, until it is back or you use `--no-post`
 
 `invoice paid` does not book a payment twice. If its earlier entry still stands, the invoice is linked to that one, or refused if its total is a different one by now. If there is an entry that may be this payment, the command is refused and lists it. With `--no-post` it then marks the invoice paid and books nothing.
 
