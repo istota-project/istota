@@ -38,6 +38,9 @@ Each producer writes here under its own key:
                                      or a disabled login
                                      (``groups.service``), naming the
                                      group and the account
+``whatsapp-group-unlisted:{room}``   a user taken out of a WhatsApp
+                                     group's room because the group does
+                                     not list them
 ===================================  ==================================
 
 ``vault-unscoped`` is a fixed key, like ``room-migration:partial`` — one row
@@ -386,6 +389,11 @@ def admin_readers(config: "Config") -> list[str]:
 def group_needs_owner_key(group_id: str) -> str:
     """One per group: it was left with no enabled owner (`groups.service`)."""
     return f"group-needs-owner:{_slug(group_id, limit=64, fallback='0')}"
+
+
+def whatsapp_group_unlisted_key(room_token: str) -> str:
+    """One per room: the group does not list this user (`transport.whatsapp.groups`)."""
+    return f"whatsapp-group-unlisted:{_slug(room_token, limit=64, fallback='0')}"
 
 
 # --- the write path ------------------------------------------------------

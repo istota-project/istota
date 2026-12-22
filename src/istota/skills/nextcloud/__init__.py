@@ -18,7 +18,7 @@ not the same directory, and it never appears in an argument or an answer.
 """
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 import posixpath
@@ -833,15 +833,93 @@ def _readable_conversations(tokens) -> set[str] | None:
     return readable
 
 
-def _read_refusal(token: str) -> dict | None:
-    """Refuse a read of a conversation the calling task may not read."""
-    readable = _readable_conversations([token])
-    if readable is None or token in readable:
+def _switched_off(tokens) -> set[str]:
+    """The conversations among ``tokens`` the bot is switched off in (#1366).
+
+    `!<bot> off` covers a read on request too, the room the task was asked in
+    included. Only the verbs that return messages ask: the room list and
+    rosters still answer. Raises when the registry cannot be read; a caller
+    then reads nothing, since it cannot see the switch.
+    """
+    if not tokens:
+        return set()
+    from istota.rooms.veto import is_vetoed_ref
+
+    with _registry() as conn:
+        return {t for t in tokens if is_vetoed_ref(conn, "talk", t)}
+
+
+@contextmanager
+def _registry():
+    """The framework DB, read-only, with the row shape the db helpers expect."""
+    import sqlite3
+
+    with closing(connect_read_only(os.environ["ISTOTA_DB_PATH"])) as conn:
+        conn.row_factory = sqlite3.Row
+        yield conn
+
+
+def _rooms_left_out() -> dict:
+    """What a search across conversations did not cover, for its answer."""
+    if not os.environ.get("ISTOTA_TASK_ID", "").strip():
+        return {}
+    from istota.rooms.veto import switched_off_talk_rooms
+
+    try:
+        with _registry() as conn:
+            tokens = switched_off_talk_rooms(conn, _caller())
+    except Exception:
+        return {"incomplete": "which conversations could be searched could not be checked"}
+    if not tokens:
+        return {}
+    return {
+        "switched_off_conversations": tokens,
+        "incomplete": "the bot is switched off in these conversations, so they were not searched",
+    }
+
+
+def _message_readable_conversations(tokens) -> set[str] | None:
+    """`_readable_conversations` less the ones the bot is switched off in."""
+    readable = _readable_conversations(tokens)
+    if readable is None:
         return None
-    return error_envelope(
-        "that conversation is not one of yours, so this task cannot read it",
-        reason="not_your_conversation", token=token,
-    )
+    try:
+        return readable - _switched_off(readable)
+    except Exception:
+        return set()
+
+
+def _read_refusal(token: str, *, messages: bool = False) -> dict | None:
+    """Refuse a read of a conversation the calling task may not read.
+
+    ``messages`` for a verb that returns what was said there, which a
+    switched-off room also refuses.
+    """
+    readable = _readable_conversations([token])
+    if readable is None:
+        return None
+    if token not in readable:
+        return error_envelope(
+            "that conversation is not one of yours, so this task cannot read it",
+            reason="not_your_conversation", token=token,
+        )
+    if not messages:
+        return None
+    try:
+        off = _switched_off([token])
+    except Exception:
+        return error_envelope(
+            "could not check whether the bot is switched off in that "
+            "conversation, so nothing was read",
+            reason="room_state_unavailable", token=token,
+        )
+    if off:
+        return error_envelope(
+            "the bot is switched off in that conversation, so its messages "
+            "cannot be read or searched until it is switched on again there",
+            reason="room_switched_off", token=token,
+        )
+    return None
 
 
 def _room_summary(room: dict) -> dict:
@@ -1057,7 +1135,7 @@ def cmd_talk_participants(args):
 
 
 def cmd_talk_read(args):
-    if (refusal := _read_refusal(args.token)) is not None:
+    if (refusal := _read_refusal(args.token, messages=True)) is not None:
         return refusal
     messages = _talk_run(lambda c: c.fetch_chat_history(args.token, limit=args.limit))
     if args.since is not None:
@@ -1188,7 +1266,7 @@ def cmd_talk_mentions(args):
 
 
 def cmd_talk_search(args):
-    if args.token and (refusal := _read_refusal(args.token)) is not None:
+    if args.token and (refusal := _read_refusal(args.token, messages=True)) is not None:
         return refusal
     # From a task a search across conversations is filtered after the fetch,
     # so ask for more than the limit and cut back to it.
@@ -1198,7 +1276,7 @@ def cmd_talk_search(args):
         lambda c: c.search_messages(args.query, conversation_token=args.token, limit=fetch_limit)
     )
     entries = data.get("entries", []) if isinstance(data, dict) else []
-    readable = _readable_conversations(
+    readable = _message_readable_conversations(
         [(e.get("attributes") or {}).get("conversation", "") for e in entries]
     )
     if readable is not None:
@@ -1210,6 +1288,7 @@ def cmd_talk_search(args):
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,
         "query": args.query,
+        **({} if args.token else _rooms_left_out()),
         "count": len(entries),
         "results": [
             {
@@ -1304,7 +1383,9 @@ def _path_reachable(config: Config, path: str, *, admin: bool) -> bool:
     return True
 
 
-def _visible_feed_entries(config: Config, entries: list[dict]) -> list[dict] | None:
+def _visible_feed_entries(
+    config: Config, entries: list[dict], *, messages: bool = True,
+) -> list[dict] | None:
     """The entries of the bot's notification or activity feed the calling task may see (#1111).
 
     The feeds are the bot account's, so they hold every user's Talk messages,
@@ -1318,7 +1399,10 @@ def _visible_feed_entries(config: Config, entries: list[dict]) -> list[dict] | N
         return None
     from istota.sandbox.host_paths import withheld_from_env
 
-    readable = _readable_conversations({_feed_conversation(e) or "" for e in entries}) or set()
+    # A Talk notification quotes the message, so a switched-off room's is left
+    # out, except for a dismissal (``messages=False``), which shows no text.
+    allowed = _message_readable_conversations if messages else _readable_conversations
+    readable = allowed({_feed_conversation(e) or "" for e in entries}) or set()
     admin = _caller_is_admin(config, _caller())
     # The bot's other notices are about files (shares, comments), so a room
     # that withholds files withholds them too.
@@ -1361,7 +1445,8 @@ def cmd_notify_get(args):
     item = notify_mod.get_notification(config, args.id)
     if _visible_feed_entries(config, [item]) == []:
         return error_envelope(
-            "that notification is not about anything of yours, so this task cannot read it",
+            "that notification is not about anything of yours, or it is from a "
+            "conversation the bot is switched off in, so this task cannot read it",
             reason="not_your_notification", id=args.id,
         )
     return {
@@ -1375,7 +1460,7 @@ def cmd_notify_dismiss(args):
     config = _config_from_env()
     if os.environ.get("ISTOTA_TASK_ID", "").strip():
         item = notify_mod.get_notification(config, args.id)
-        if _visible_feed_entries(config, [item]) == []:
+        if _visible_feed_entries(config, [item], messages=False) == []:
             return error_envelope(
                 "that notification is not about anything of yours, so this task cannot dismiss it",
                 reason="not_your_notification", id=args.id,
@@ -1387,7 +1472,9 @@ def cmd_notify_dismiss_all(args):
     config = _config_from_env()
     if os.environ.get("ISTOTA_TASK_ID", "").strip():
         # From a task, only what this user can see: the feed is everyone's.
-        visible = _visible_feed_entries(config, notify_mod.list_notifications(config, limit=0)) or []
+        visible = _visible_feed_entries(
+            config, notify_mod.list_notifications(config, limit=0), messages=False,
+        ) or []
         ids = [e.get("notification_id") for e in visible if e.get("notification_id") is not None]
         for nid in ids:
             notify_mod.dismiss(config, nid)

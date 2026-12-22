@@ -304,7 +304,11 @@ the held route there. The reads (`talk read`, `room`, `participants`,
 `mentions`, a `search --token`) are refused (`reason: not_your_conversation`)
 for a conversation that is not the one the task was asked in and not one of the
 user's own rooms, and `talk rooms` and a `search` without `--token` leave such
-conversations out.
+conversations out. Where somebody switched you off with `!<name> off`, `talk
+read` and `search --token` are refused (`reason: room_switched_off`) until you
+are switched on again there, and a `search` without `--token` and `notify` leave
+that conversation out; the search names it in `switched_off_conversations`. Tell
+the user so, and do not look for the text elsewhere.
 
 `talk delete` removes a conversation for everyone and refuses without
 `--confirmed`.

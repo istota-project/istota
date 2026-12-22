@@ -10171,12 +10171,23 @@ def _chat_list_members(username: str, room_id: int) -> dict | None:
         members = [
             _member_dict(reg, m) for m in db.list_room_members(conn, handle.token)
         ]
+        from istota.transport.routing import is_whatsapp_group_room
+        whatsapp_group = is_whatsapp_group_room(conn, handle.token)
+        if whatsapp_group:
+            from istota.transport.whatsapp.groups import group_users
+            listed = group_users(conn, handle.token)
+            for m in members:
+                m["removable"] = (
+                    m["user_id"] not in listed and not m["is_owner"]
+                    and username in (reg.user_id, m["user_id"])
+                )
         # A group-owned room's people are its group's, so nobody manages them
         # here: the pane links to Groups instead.
         from istota.groups.rooms import managed_by
         managed = managed_by(conn, reg, username)
-        can_manage = managed is None and reg.user_id == username and not _is_talk_backed(
-            conn, reg, handle.token,
+        can_manage = (
+            managed is None and reg.user_id == username and not whatsapp_group
+            and not _is_talk_backed(conn, reg, handle.token)
         )
         # What an add discloses, for the add dialog to state before the
         # creator sends `acknowledge_history`.
@@ -10186,7 +10197,11 @@ def _chat_list_members(username: str, room_id: int) -> dict | None:
         email_thread = is_email_thread_room(conn, reg.token)
     members.sort(key=lambda m: (not m["is_owner"], m["user_id"]))
     return {"members": members, "can_manage": can_manage, "message_count": message_count,
-            "email_thread": email_thread, "managed_by": managed}
+            "email_thread": email_thread, "whatsapp_group": whatsapp_group,
+            "managed_by": managed}
+
+
+_WHATSAPP_GROUP_MEMBERS = "membership of a WhatsApp group is managed in WhatsApp"
 
 
 def _chat_add_member(
@@ -10196,7 +10211,9 @@ def _chat_add_member(
 
     Only the room's creator adds (D3): adding discloses the whole transcript,
     so it is not delegable. A Talk-bound room takes its membership from Talk,
-    whose poll would undo a write here within a cycle.
+    whose poll would undo a write here within a cycle, and a WhatsApp group's
+    room takes it from WhatsApp: a member added here would read the group with
+    nobody in it able to see them (#1367).
     """
     from istota import db
     with db.get_db(_config.db_path) as conn:
@@ -10212,11 +10229,12 @@ def _chat_add_member(
             return 409, {"error": "An incognito room has one member, so nobody can be added."}
         if _is_talk_backed(conn, reg, handle.token):
             return 409, {"error": "membership of a Talk room is managed in Talk"}
+        from istota.transport.routing import is_whatsapp_group_room, phone_transcript_surface
+        if is_whatsapp_group_room(conn, handle.token):
+            return 409, {"error": _WHATSAPP_GROUP_MEMBERS}
         # A private phone thread has one reader. A second member makes it
         # shared, and a shared phone room is answered, recorded into and
         # backfilled by nothing (`routing.private_phone_room` refuses it).
-        # A WhatsApp group room is not a private thread and takes members.
-        from istota.transport.routing import phone_transcript_surface
         phone = phone_transcript_surface(conn, handle.token)
         if phone is not None:
             label = _READ_ONLY_LABELS.get(phone, phone)
@@ -10248,7 +10266,8 @@ def _chat_add_member(
 
 def _chat_remove_member(username: str, room_id: int, target: str) -> tuple[int, dict]:
     """Remove ``target`` from a web room: the creator removes anyone but
-    themselves, a member removes themselves."""
+    themselves, a member removes themselves. In a WhatsApp group's room only
+    somebody the group does not list can go this way (#1367)."""
     from istota import db
     with db.get_db(_config.db_path) as conn:
         found = _chat_member_room(conn, username, room_id)
@@ -10262,6 +10281,11 @@ def _chat_remove_member(username: str, room_id: int, target: str) -> tuple[int, 
             return 409, managed_refusal(conn, reg, (
                 "This room's membership follows its group; change it in Groups."
                 if target != username else _LEAVE_THE_GROUP))
+        from istota.transport.routing import is_whatsapp_group_room
+        if is_whatsapp_group_room(conn, handle.token):
+            from istota.transport.whatsapp.groups import group_users
+            if target in group_users(conn, handle.token):
+                return 409, {"error": _WHATSAPP_GROUP_MEMBERS}
         if target != username and reg.user_id != username:
             return 403, {"error": "only the room's creator can remove others"}
         if not db.is_room_member(conn, handle.token, target):

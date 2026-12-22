@@ -157,10 +157,10 @@ In the terminal, `sudo istota auth disable alice` does the same as the second on
 
 Removing a user cannot be undone with a command. Part of what was theirs goes into an archive, and part of it is deleted for good.
 
-- **Archived**: settings, files, module data such as health and money, memory, their private phone and email rooms, assignments, tasks and the profile of their browser.
+- **Archived**: settings, files, module data such as health and money, memory, their private phone and email rooms, the web rooms nobody else was ever in, assignments, tasks and the profile of their browser.
 - **Deleted**: every credential they stored, their sign-ins and connected accounts, wallet cards, calendar events in Istota's own calendar, scheduled jobs, notifications, and phones and devices.
 
-Rooms in the web app stay in the database with their messages, also a room that only this user was in. Nobody can open that one any more, and an account made later under the same ID does not get it. Groups stay too. [What removing a user keeps](../../reference/user-removal.md) has the full lists.
+Rooms that somebody else is or was in stay with their messages, and so do groups. If `istota user remove` cannot tell whether anybody else was in a web room, it keeps the room and names it on a line that starts with "Kept". An account made later under the same ID gets none of them. [What removing a user keeps](../../reference/user-removal.md) has the full lists.
 
 1. If they need their passwords, let them [export them](../connect/import-and-export-credentials.md) first. Afterwards nobody can.
 2. If they are an admin, [take them off the list](#choose-who-is-an-admin), and make sure that another admin is on it.
@@ -182,7 +182,7 @@ Rooms in the web app stay in the database with their messages, also a room that 
 
 If it ends with "Not finished" and exits 2, something could not be archived, for example a workspace that was not mounted or a task that was still running. The lines above say what. Correct it, and run the same command again until it exits 0. Do the same if the command was interrupted. It continues with the same archive, and its first line may then be "No profile row for 'alice'", because the first run got that far.
 
-On a first run, "No profile row for 'alice'" means that there was no such user in the database. If you misspelled the ID, the user you meant is still there, and the archive it names holds only a `manifest.json`.
+If the ID belongs to no one, the command prints "Error: no user 'alise'", exits 1 and removes nothing. Check the spelling in `sudo istota user list`. A user who is already removed gives the same error.
 
 Backups still hold the user's data until they are replaced, for a week unless you changed that.
 

@@ -1011,13 +1011,19 @@ def phone_room(conn, room_token) -> PhoneRoom | None:
     return group
 
 
+def is_whatsapp_group_room(conn, room_token) -> bool:
+    """Whether the room is a WhatsApp group's, whose members are the group's
+    and are changed in WhatsApp alone (#1367)."""
+    return phone_room(conn, room_token) == PhoneRoom("whatsapp", True)
+
+
 def phone_transcript_surface(conn, room_token) -> str | None:
     """``'sms'``, ``'whatsapp'`` or ``'email'`` when the room is a private
     thread's transcript, else None.
 
     The narrower half of :func:`phone_room`: a private thread has one reader.
-    A WhatsApp group room is read-only in web too, but takes members, so it is
-    None here. Unlike `private_phone_room` this does not drop a room another
+    A WhatsApp group room is read-only in web too, but has the group's readers,
+    so it is None here. Unlike `private_phone_room` this does not drop a room another
     member was added to; adding a reader does not make a phone thread writable
     from web. Read by the member-add refusal and the private email room's
     failure alert. Whether a parked question here is answered by text is

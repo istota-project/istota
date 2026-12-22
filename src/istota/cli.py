@@ -2378,12 +2378,22 @@ def cmd_user_remove(args):
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
+    if not report.found:
+        print(f"Error: no user {args.name!r}, and nothing to remove under that id; "
+              "`istota user list` shows the ids.", file=sys.stderr)
+        for line in report.problems:
+            print(f"Not checked: {line}", file=sys.stderr)
+        for line in report.kept:
+            print(f"Kept {line}", file=sys.stderr)
+        sys.exit(1)
     if report.profile_removed:
         print(f"Removed profile row for {args.name!r}.")
     else:
         print(f"No profile row for {args.name!r}; removed anything else left under that id.")
     for line in report.done:
         print(f"Archived {line}")
+    for line in report.kept:
+        print(f"Kept {line}")
     print(f"Archive: {report.archive}")
     if report.problems:
         for line in report.problems:
