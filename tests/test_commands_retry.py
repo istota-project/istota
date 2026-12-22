@@ -11,6 +11,8 @@ from istota.commands import (
     _render_prior_progress,
     cmd_resume,
     cmd_retry,
+    dispatch,
+    retry_task,
 )
 from istota.config import (
     BrainConfig,
@@ -262,6 +264,48 @@ class TestNewTaskCreation:
         assert count == 0
 
 
+class TestTheRoomTheCopyAnswersInto:
+    """The copy answers where the original was asked, from any room (#1385)."""
+
+    def _talk_room(self, conn):
+        from istota.transport import participants
+
+        room = db.register_room(conn, None, "alice", origin="talk")
+        db.add_room_binding(conn, room.token, "talk", "nctok")
+        db.add_room_member(conn, room.token, "bob")
+        for user in ("alice", "bob"):
+            conn.execute(
+                "INSERT INTO room_participants (room_token, surface, surface_ref, "
+                "user_id, kind) VALUES (?, 'talk', ?, ?, ?)",
+                (room.token, user, user, participants.PRINCIPAL),
+            )
+        return room.token
+
+    @pytest.mark.parametrize("by_ref", [False, True])
+    def test_not_into_a_room_its_author_left(self, make_config, by_ref):
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            token = self._talk_room(conn)
+            tid = _make_task(conn, user_id="bob", token="nctok" if by_ref else token)
+            conn.execute("UPDATE room_participants SET left_at = datetime('now') "
+                         "WHERE user_id = 'bob'")
+            out = retry_task(conn, config, "bob", db.get_task(conn, tid))
+        assert out == f"Task #{tid} is in a room you are no longer in."
+
+    @pytest.mark.parametrize("participant_rows", [True, False])
+    def test_a_room_hidden_from_the_web_is_not_left(self, make_config, participant_rows):
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            token = self._talk_room(conn)
+            tid = _make_task(conn, user_id="bob", token=token)
+            if not participant_rows:
+                conn.execute("DELETE FROM room_participants")
+            db.remove_room_member(conn, token, "bob")
+            db.dismiss_room(conn, token, "bob")
+            out = retry_task(conn, config, "bob", db.get_task(conn, tid))
+        assert not isinstance(out, str), out
+
+
 class TestResume:
     _TRACE = [
         {"type": "tool", "text": "Read file A", "raw": "cat A"},
@@ -338,26 +382,30 @@ class TestResume:
         assert "No prior progress" in out
 
 
-_WEAK_TAIL = "can't be done by SMS. Use the web, Talk or WhatsApp."
-
-
 def _task_count(conn):
     return conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
 
 
 class TestRetryFromAWeakSurface:
-    """SMS may re-run only its own task in its own room (#1127)."""
+    """SMS re-runs nothing (#1383). The refusal is `dispatch`'s, so these go
+    through it rather than to the handler."""
 
-    @pytest.mark.parametrize("handler", [cmd_retry, cmd_resume])
-    async def test_a_web_task_is_not_rerun_from_sms(self, make_config, handler):
+    async def _refused(self, config, conn, text):
+        before = _task_count(conn)
+        out = await dispatch(config, "alice", "sms-1", text, surface="sms", conn=conn)
+        assert "can't be used by SMS" in out.text, out.text
+        assert _task_count(conn) == before
+
+    @pytest.mark.parametrize("verb", ["!retry", "!resume"])
+    @pytest.mark.parametrize("token, source_type", [
+        ("web-1", "web"), ("sms-1", "web"), ("sms-1", "sms"), ("wa-1", "whatsapp"),
+    ])
+    async def test_no_task_is_rerun_from_sms(self, make_config, verb, token, source_type):
         config = make_config()
         with db.get_db(config.db_path) as conn:
-            tid = _make_task(conn, token="web-1", source_type="web")
-            before = _task_count(conn)
-            out = await handler(_ctx(config, conn, token="sms-1", surface="sms",
-                                     args=f"#{tid}"))
-            assert out.endswith(_WEAK_TAIL), out
-            assert _task_count(conn) == before
+            tid = _make_task(conn, token=token, source_type=source_type)
+            await self._refused(config, conn, f"{verb} #{tid}")
+            await self._refused(config, conn, verb)
 
     async def test_a_scheduled_job_is_not_run_now_from_sms(self, make_config):
         config = make_config()
@@ -373,37 +421,16 @@ class TestRetryFromAWeakSurface:
                 conversation_token="room1", scheduled_job_id=job_id, queue="background",
             )
             db.update_task_status(conn, tid, "failed")
-            before = _task_count(conn)
-            out = await cmd_retry(_ctx(config, conn, token="sms-1", surface="sms",
-                                       args=f"#{tid}"))
-            assert out.endswith(_WEAK_TAIL), out
-            assert _task_count(conn) == before
+            await self._refused(config, conn, f"!retry #{tid}")
 
-    async def test_a_bare_retry_in_the_sms_room_skips_another_surfaces_task(self, make_config):
-        config = make_config()
-        with db.get_db(config.db_path) as conn:
-            _make_task(conn, token="sms-1", source_type="web")
-            before = _task_count(conn)
-            out = await cmd_retry(_ctx(config, conn, token="sms-1", surface="sms"))
-            assert out.endswith(_WEAK_TAIL), out
-            assert _task_count(conn) == before
-
-    async def test_an_sms_task_in_another_room_is_not_rerun(self, make_config):
-        config = make_config()
-        with db.get_db(config.db_path) as conn:
-            tid = _make_task(conn, token="sms-other", source_type="sms")
-            out = await cmd_retry(_ctx(config, conn, token="sms-1", surface="sms",
-                                       args=f"#{tid}"))
-            assert out.endswith(_WEAK_TAIL), out
-
-    async def test_the_rooms_own_sms_task_passes_the_weak_check(self, make_config):
-        """Past the weak gate the ordinary rule decides, whatever it says."""
+    async def test_an_sms_task_is_not_rerun_from_a_strong_surface(self, make_config):
         config = make_config()
         with db.get_db(config.db_path) as conn:
             tid = _make_task(conn, token="sms-1", source_type="sms")
-            out = await cmd_retry(_ctx(config, conn, token="sms-1", surface="sms",
-                                       args=f"#{tid}"))
-            assert "by SMS" not in out
+            before = _task_count(conn)
+            out = await cmd_retry(_ctx(config, conn, args=f"#{tid}"))
+            assert "can't be re-run" in out
+            assert _task_count(conn) == before
 
     async def test_whatsapp_reruns_a_web_task(self, make_config):
         config = make_config()

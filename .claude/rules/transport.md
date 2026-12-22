@@ -54,7 +54,7 @@ Bidirectional sync is (1) and (2) both non-`None`, not a setting. The leaf is st
 - `relay`: `reply`, `list`, `blocked`, `block`, `cancel` allowed; `show` and `unblock` refused.
 - `drafts`: `discard` only, acknowledged as `Discarded #<id>.` with no listing on a miss or a tie, so no held mail's recipients or subject cross a plaintext channel.
 - `more`: a weak turn in this room only (`_weak_turn_here`), never a scheduled job's trace.
-- `retry`, `resume`: only a task whose source type is the surface and whose room is this one (`_weak_retry_refusal`, checked before `_task_refusal` so another room's task status is not revealed); running a scheduled job or briefing now is refused. Today nothing passes: `retry_refusal` re-runs only talk, email, repl and web tasks, so an SMS task is never re-run from any surface.
+- `retry`, `resume`: refused, not checked (#1383). `retry_refusal` re-runs talk, email, repl, web and whatsapp tasks (#1385), so an SMS task is never re-run from any surface.
 
 `tests/test_commands.py` holds the declaration for every entry in `COMMANDS` and runs one allowed and one refused verb per checked command through `dispatch(surface="sms")`, with WhatsApp as the control.
 
