@@ -2289,6 +2289,63 @@ class TestGroupFrames:
         message = await sidecar.expect(proto.MSG_FETCH_ROSTER)
         assert message["group_jid"] == self.GROUP
 
+    async def test_how_often_a_group_is_asked_for(self, bridge, sidecar, config):
+        """Each request is a read from WhatsApp, and a group whose roster
+        makes no room would ask with every message."""
+        clock = [1000.0]
+        bridge._monotonic = lambda: clock[0]
+        asked = []
+
+        async def record(kind, jid):
+            asked.append(jid)
+            return True
+
+        bridge._write_group_frame = record
+        bind_user(config)
+        ids = iter(range(100))
+
+        async def message(text="hello"):
+            before = len(asked)
+            await bridge._apply_with_retry(proto.inbound_event(dict(
+                message_id=f"M{next(ids)}", jid=self.GROUP, group=True,
+                sender_jid=USER_JID, sender_lid="", mentions_bot=False, mentions=[],
+                message_type="text", text=text, username="A",
+                reply_to_message_id=None, timestamp=int(time.time()),
+            )))
+            return len(asked) - before
+
+        async def roster(members):
+            await bridge._apply_with_retry(proto.group_roster(self._roster(members)))
+
+        def delete_room():
+            with db.get_db(config.db_path) as conn:
+                token = db.resolve_room_token(conn, "whatsapp", self.GROUP)
+                db._delete_room_rows(conn, token, keep_switch=db._keep_switch(conn, token))
+
+        assert await message() == 1
+        assert await message() == 0
+        # Nothing came back: asked again soon.
+        clock[0] += bridge_module.ROSTER_RETRY_SECONDS
+        assert await message() == 1
+        # A roster came and made no room: not for a while.
+        await roster([self.GUEST])
+        clock[0] += bridge_module.ROSTER_RETRY_SECONDS
+        assert await message() == 0
+        clock[0] += bridge_module.ROSTER_NO_ROOM_SECONDS
+        assert await message() == 1
+        # The room was made, so a delete starts over.
+        await roster([USER_JID, self.GUEST])
+        await message("!istota off")
+        delete_room()
+        assert await message() == 0
+        # Switched on: asked at once, whatever was asked before.
+        bridge._roster_wait[self.GROUP] = clock[0] + 600
+        assert await message("!istota on") == 1
+        assert await message("!istota on") == 0
+        await roster([USER_JID, self.GUEST])
+        delete_room()
+        assert await message() == 1
+
 
 class TestClaimingEarlierGroupMedia:
     """ISSUE-658 over the real socket: an addressed turn that quotes an

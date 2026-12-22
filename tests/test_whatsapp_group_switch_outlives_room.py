@@ -159,6 +159,9 @@ def test_a_member_alone_cannot_overrule_a_guest_who_is_still_there(off, sent):  
 
     agreed = _say(off, "!istota on", sender=GUEST_JID)
     assert "back on" in agreed.response_text and agreed.roster_group_jid == GROUP
+    # Only the lift itself is asked for outside the bridge's limit.
+    assert agreed.disposition == "group_switched_on"
+    assert _say(off, "!istota on", sender=GUEST_JID).disposition == "room_veto"
     asyncio.run(deliver_event_responses(off, [agreed]))
     assert [r.to for r in sent] == [GROUP, GROUP]
     _apply(off, _roster(EVERYONE))
@@ -198,6 +201,54 @@ def test_a_vetoer_who_comes_back_holds_it_again(off):
     _apply(off, _roster([ALICE_JID, BOB_JID]))
     _apply(off, _roster(EVERYONE))
     assert "stays off" in _say(off, "!istota on", sender=ALICE_JID).response_text
+
+
+@pytest.mark.parametrize("order", ["kept", "roster, delete", "delete, roster"])
+@pytest.mark.parametrize("complete", [True, False])
+def test_a_user_the_roster_does_not_name_still_holds_it(config, order, complete):  # noqa: F811
+    """A roster that cannot say who everyone is proves nobody's absence. The
+    room that still exists is the control."""
+    unnamed = ([ALICE_JID, {"jid": "", "lid": "100000000000077@lid"}] if complete
+               else [ALICE_JID])
+    _apply(config, _roster(EVERYONE, added_by=ALICE_JID))
+    _say(config, "!istota off", sender=BOB_JID)
+    if order == "delete, roster":
+        _delete(config)
+    _apply(config, _roster(unnamed, complete=complete))
+    if order == "roster, delete":
+        _delete(config)
+    assert "stays off" in _say(config, "!istota on", sender=ALICE_JID).response_text
+    assert "back on" in _say(config, "!istota on", sender=BOB_JID).response_text
+
+
+def test_a_user_kept_through_such_a_roster_stops_counting_once_gone(config):  # noqa: F811
+    _apply(config, _roster(EVERYONE, added_by=ALICE_JID))
+    _say(config, "!istota off", sender=BOB_JID)
+    _apply(config, _roster([ALICE_JID], complete=False))
+    _delete(config)
+    _apply(config, _roster([ALICE_JID, GUEST_JID]))
+    assert "back on" in _say(config, "!istota on", sender=ALICE_JID).response_text
+
+
+def test_a_number_two_vetoers_had_does_not_stop_the_delete(config):  # noqa: F811
+    _apply(config, _roster(EVERYONE, added_by=ALICE_JID))
+    _say(config, "!istota off", sender=BOB_JID)
+    _apply(config, _roster([ALICE_JID], complete=False))
+    with db.get_db(config.db_path) as conn:
+        db.clear_whatsapp_binding(conn, "bob")
+    _say(config, "!istota off", sender=BOB_JID)
+    _delete(config)
+    assert _is_off(config)
+    assert len(_rows(config, "SELECT 1 FROM room_participants")) == 2
+
+
+def test_nothing_but_the_switchs_own_answer_reaches_the_group(off, sent):  # noqa: F811
+    from istota.transport.whatsapp.outbound import deliver_whatsapp
+
+    token = _rows(off, "SELECT room_token FROM room_policy")[0]["room_token"]
+    asyncio.run(deliver_whatsapp(off, logical_key="private-room_post:1", user_id="alice",
+                                 text="a post", group_room=token))
+    assert sent == []
 
 
 @pytest.mark.parametrize("how", ["roster", "message"])

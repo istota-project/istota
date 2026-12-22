@@ -5208,6 +5208,21 @@ def _keep_switch(conn: sqlite3.Connection, token: str) -> str | None:
             (ref, user_id) for ref, user_id in people
             if (f"u:{user_id}" if user_id else f"{surface}:{ref}") in vetoers
         }
+        # A user a roster did not name is still a member of the room, so still
+        # holds it (`audience_persons`); the kept rows have no members table.
+        for user_id in (set(list_room_members(conn, token))
+                        - {user_id for _, user_id in people}):
+            if f"u:{user_id}" in vetoers:
+                last = conn.execute(
+                    "SELECT surface_ref FROM room_participants WHERE room_token = ? "
+                    "AND surface = ? AND user_id = ? ORDER BY id DESC LIMIT 1",
+                    (token, surface, user_id),
+                ).fetchone()
+                ref = last[0] if last else None
+                # Their number may be somebody else's by now.
+                if ref is None or ref in {taken for taken, _ in people}:
+                    ref = f"u:{user_id}"
+                people.add((ref, user_id))
         for person in vetoers:
             if person.startswith(f"{surface}:"):
                 digest = switch_person_digest(token, person.partition(":")[2])

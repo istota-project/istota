@@ -592,6 +592,7 @@ def _gate(
 
 def _group_gate(
     conn, config: Config, caps: "WhatsAppProviderCaps | None", room_token: str,
+    logical_key: str,
 ) -> tuple[str, str]:
     """`_gate` for a send into a WhatsApp group room (multiplayer D6).
 
@@ -603,22 +604,28 @@ def _group_gate(
     the bot was off in it, for the answer to `!<bot> on|off` (#1403).
     """
     from ...config import whatsapp_config_errors
+    from ...rooms.veto import NOTICE_REFERENCE
     from .groups import group_destination
 
     if not config.whatsapp.enabled or whatsapp_config_errors(config):
         return "unconfigured", "service"
     if caps is None or caps.metered or caps.has_service_window:
         return "unconfigured", "service"
-    if not group_destination(conn, room_token, after_delete=True):
+    if not group_destination(
+        conn, room_token, after_delete=logical_key.startswith(NOTICE_REFERENCE),
+    ):
         return "unconfigured", "service"
     return "pending", "service"
 
 
-def _group_destination_now(config: Config, room_token: str) -> str:
+def _group_destination_now(config: Config, room_token: str, logical_key: str) -> str:
+    from ...rooms.veto import NOTICE_REFERENCE
     from .groups import group_destination
 
     with db.get_db(config.db_path) as conn:
-        return group_destination(conn, room_token, after_delete=True)
+        return group_destination(
+            conn, room_token, after_delete=logical_key.startswith(NOTICE_REFERENCE),
+        )
 
 
 def _claim(
@@ -674,7 +681,9 @@ def _claim(
         ):
             return "settled", _record(row)
         if group_room is not None:
-            status, send_kind = _group_gate(conn, config, caps, group_room)
+            status, send_kind = _group_gate(
+                conn, config, caps, group_room, logical_key,
+            )
         else:
             status, send_kind = _gate(
                 conn, config, user_id, ignore_opt_out=ignore_opt_out, month=month,
@@ -1245,7 +1254,7 @@ async def _send_claimed(
         # old destination never receives the answer.
         if group_room is not None:
             destination = await asyncio.to_thread(
-                _group_destination_now, config, group_room,
+                _group_destination_now, config, group_room, logical_key,
             )
         elif relay_return_id is not None:
             from istota.relay.relays import return_whatsapp_destination

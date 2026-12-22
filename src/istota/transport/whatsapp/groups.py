@@ -350,6 +350,12 @@ def _kept_roster(
             kind=participants.GUEST, user_id=user_id, acknowledged=True,
         )
         present.append(ref)
+    if not everyone_named:
+        # The roster proves nobody's absence, and a live room keeps a user in
+        # its members until one does.
+        present += [row["surface_ref"] for row in conn.execute(
+            "SELECT surface_ref FROM room_participants WHERE room_token = ? "
+            "AND user_id IS NOT NULL AND left_at IS NULL", (token,))]
     db.sync_room_roster(conn, room_token=token, surface=SURFACE, present=present)
     users = _users(people)
     if everyone_named and users and host not in users:
@@ -1043,7 +1049,8 @@ def _kept_message(
             user_id=user_id, roster_group_jid=wanted,
         )
     return WhatsAppEventResult(
-        "room_veto", user_id=user_id, response_text=outcome.text,
+        "group_switched_on" if outcome.state == room_veto.ON else "room_veto",
+        user_id=user_id, response_text=outcome.text,
         response_logical_key=outcome.reference,
         group_post_room=token, group_post_owner=policy.host_user_id,
         roster_group_jid=wanted,
