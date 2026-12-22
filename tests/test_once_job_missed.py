@@ -240,3 +240,72 @@ class TestFailedForGood:
             scheduler.run_scheduled_job_now(conn, config, _row(config))
         _run(config, ok=False)
         assert _row(config).auto_disabled_at is None
+
+
+class TestFoundInReview:
+    def test_a_cron_that_names_a_year_does_not_stop_the_sync(self, config, monkeypatch):
+        year = datetime.now(UTC).year + 2
+        _write(config, f"30 14 17 2 * 0 {year}")
+        text = _path(config).read_text().replace(
+            "```toml\n", '```toml\n[[jobs]]\nname = "daily"\ncron = "0 9 * * *"\nprompt = "p"\n', 1)
+        _path(config).write_text(text)
+        assert _tick(config) == []
+        assert _row(config) is not None
+        with db.get_db(config.db_path) as conn:
+            assert db.get_scheduled_job_by_name(conn, USER, "daily") is not None
+        assert str(year) in _bell(config, cron_entry.SOURCE)[0]
+
+    def test_a_corrected_timezone_starts_a_failed_one_again(self, config):
+        cron = _cron(minutes=1)
+        _write(config, cron)
+        _tick(config)
+        _run(config, ok=False)
+        assert _row(config).auto_disabled_at
+        _write(config, cron, extra='timezone = "Atlantic/Azores"\n')
+        _tick(config)
+        assert _row(config).auto_disabled_at is None
+
+    def test_a_stale_copy_saved_after_a_run_by_hand_does_not_run_it_again(self, config):
+        _write(config, _cron(minutes=-5))
+        _tick(config)
+        with db.get_db(config.db_path) as conn:
+            scheduler.run_scheduled_job_now(conn, config, _row(config))
+        _run(config)
+        assert _row(config) is None
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE tasks SET created_at = datetime('now', '-12 minutes')")
+        _write(config, _cron(minutes=2))
+        assert _tick(config) == []
+
+    def _prechecked(self, config):
+        _write(config, _cron(minutes=2), extra='precheck = "istota-skill feeds list"\n')
+        precheck, = _tick(config)
+        outcome = scheduler.PrecheckOutcome(True, "found")
+        return precheck, outcome
+
+    def _hand_over(self, config, precheck, outcome):
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE tasks SET status = 'completed' WHERE id = ?", (precheck,))
+            return scheduler._queue_prompt_after_precheck(
+                conn, config, db.get_task(conn, precheck), _row(config), outcome)
+
+    def test_a_prompt_that_fails_after_a_slow_precheck_is_over_too(self, config):
+        precheck, outcome = self._prechecked(config)
+        self._hand_over(config, precheck, outcome)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE tasks SET created_at = datetime('now', '-5 minutes') WHERE id = ?",
+                         (precheck,))
+            conn.execute("UPDATE scheduled_jobs SET last_run_at = datetime('now', '-5 minutes')")
+        _run(config, ok=False)
+        assert _row(config).auto_disabled_at
+        assert "one-time" in _bell(config, "job_failure")[0]
+
+    def test_run_now_gets_past_the_precheck_of_a_suspended_job(self, config):
+        precheck, outcome = self._prechecked(config)
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE tasks SET status = 'failed', "
+                         "created_at = datetime('now', '-1 hour')")
+            conn.execute("UPDATE scheduled_jobs SET auto_disabled_at = datetime('now', '-30 minutes')")
+            again, refusal = scheduler.run_scheduled_job_now(conn, config, _row(config))
+        assert refusal == ""
+        assert "queued task" in self._hand_over(config, again, outcome)

@@ -3544,7 +3544,10 @@ def _finish_precheck(config: Config, task: db.Task, outcome: PrecheckOutcome) ->
 def _queue_prompt_after_precheck(
     conn, config: Config, task: db.Task, job: "db.ScheduledJob | None", outcome: PrecheckOutcome,
 ) -> str:
-    if job is None or not job.enabled or job.auto_disabled_at is not None or job.file_error:
+    # A suspended job's precheck was started by hand, unless it was suspended since.
+    if job is None or not job.enabled or job.file_error or (
+        job.auto_disabled_at is not None and job.auto_disabled_at > (task.created_at or "")
+    ):
         return "found work, but the job is gone, switched off or not loading; nothing queued"
     try:
         prompt_id = _create_scheduled_job_task(
@@ -4035,11 +4038,17 @@ def _stop_spent_once_job(conn, config: Config, task) -> bool:
 
     if not task.scheduled_job_id:
         return False
+    # The tick queues an occurrence and then stamps the row. A prompt that a precheck
+    # queued was created when the precheck ended, so its precheck is what is compared.
     row = conn.execute(
-        "SELECT j.* FROM scheduled_jobs j JOIN tasks t ON t.id = ? "
-        "WHERE j.id = ? AND j.once = 1 "
-        "AND strftime('%Y-%m-%d %H:%M', j.last_run_at) = strftime('%Y-%m-%d %H:%M', t.created_at)",
-        (task.id, task.scheduled_job_id),
+        "SELECT j.* FROM scheduled_jobs j JOIN tasks t ON t.id = COALESCE("
+        "(SELECT MAX(p.id) FROM tasks p JOIN tasks s ON s.id = :task "
+        " WHERE p.scheduled_job_id = s.scheduled_job_id AND p.id < s.id "
+        " AND p.job_phase = 'precheck' AND s.precheck_output IS NOT NULL), :task) "
+        "WHERE j.id = :job AND j.once = 1 "
+        "AND j.last_run_at >= strftime('%Y-%m-%d %H:%M:00', t.created_at) "
+        "AND j.last_run_at <= datetime(t.created_at, '+60 seconds')",
+        {"task": task.id, "job": task.scheduled_job_id},
     ).fetchone()
     if row is None or not rooms_egress._task_runs_row_text(conn, task, row):
         return False
@@ -10577,6 +10586,7 @@ def _sync_cron_files(conn, app_config: Config) -> None:
         migrate_db_jobs_to_file,
         owner_problems,
         sync_cron_jobs_to_db,
+        unloaded_file_problems,
     )
     from .notifications import store
     from .notifications.resolvers import cron_entry
@@ -10662,6 +10672,8 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                         is_admin=app_config.is_admin(user_id),
                         unread_names=doc.unread_names,
                         held=doc.held,
+                        unnamed=doc.unnamed,
+                        unread_jobs=doc.unread_jobs,
                         ceiling=app_config.security.scheduled_job_max_unapproved,
                         config=app_config,
                         file_digest=content_digest(doc.content),
@@ -10681,6 +10693,11 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                 # exists), not a failure, so it is not logged; the writer logs
                 # a refused write itself.
                 migrate_db_jobs_to_file(conn, app_config, user_id)
+                problems = unloaded_file_problems(app_config, user_id)
+                if problems is not None:
+                    notices = cron_entry.sync(conn, user_id, problems)
+                    conn.commit()
+                    store.deliver_pending(app_config, notices)
         except Exception as e:
             # Nothing of a failed sync is kept: the caller's `get_db` commits on
             # exit and would land the half written so far (#1019).

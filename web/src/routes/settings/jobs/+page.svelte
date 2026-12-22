@@ -246,11 +246,13 @@
     if (isModuleJob(job)) return items;
     if (!isHolding(job) && !job.file_error)
       items.push({ label: 'Run now', disabled: busy, onSelect: () => run(job) });
-    items.push(
-      job.state === 'running'
-        ? { label: 'Disable', disabled: busy, onSelect: () => setEnabled(job, false) }
-        : { label: 'Enable', disabled: busy, onSelect: () => setEnabled(job, true) },
-    );
+    // Neither does anything for an entry that does not load.
+    if (!job.file_error)
+      items.push(
+        job.state === 'running'
+          ? { label: 'Disable', disabled: busy, onSelect: () => setEnabled(job, false) }
+          : { label: 'Enable', disabled: busy, onSelect: () => setEnabled(job, true) },
+      );
     // A row the file does not hold goes at the next sync; nothing here can remove it.
     if (job.editable)
       items.push({
@@ -316,7 +318,7 @@
                 >Run now</Button
               >
             {/if}
-            {#if job.state === 'running'}
+            {#if job.file_error}{:else if job.state === 'running'}
               <Button
                 size="sm"
                 variant="secondary"
@@ -348,8 +350,13 @@
       </p>
     {:else if job.state === 'suspended'}
       <p class="caption">
-        Istota stopped running this job after repeated failures, which a refused host can cause.
-        Enable it to start it again.
+        {#if job.once}
+          This job runs once and its run is over, so it does not run again by itself. Run it now, or
+          give it a new time.
+        {:else}
+          Istota stopped running this job after repeated failures, which a refused host can cause.
+          Enable it to start it again.
+        {/if}
       </p>
     {:else if job.file_error}
       <p class="caption">

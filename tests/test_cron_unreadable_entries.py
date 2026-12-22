@@ -193,6 +193,20 @@ class TestTheOwnerIsTold:
         assert len(sent) == 1
         assert _names(config) == {"good"}
 
+    def test_of_a_file_that_does_not_load_at_all(self, config, sent):
+        _seed(config)
+        path = config.workspace_path / "Users" / USER / "istota" / "config" / "CRON.md"
+        for text in ("```toml\n[[jobs]\n```\n", "```toml\n[[jobs]]\n"):
+            path.write_text(text)
+            with db.get_db(config.db_path) as conn:
+                for _ in range(2):
+                    scheduler._sync_cron_files(conn, config)
+            assert len(_notices(config)) == 1
+            assert _row(config).file_error is None
+        assert len(sent) == 2
+        _tick(config, GOOD, FINE)
+        assert _notices(config) == []
+
     def test_of_a_mistyped_reach(self, config, sent):
         _tick(config, FINE.replace('"full"', '"ful"'))
         assert len(sent) == 1 and "reach" in _notices(config)[0]
@@ -234,3 +248,65 @@ def test_a_name_reserved_for_modules_is_reported(config):
     notice, = _notices(config)
     assert "module.mine" in notice and "reserved" in notice
     assert _names(config) == {"good"}
+
+
+class TestAnEntryWhoseNameIsMistyped:
+    def test_the_job_it_may_be_is_held_with_its_approvals(self, config, sent):
+        before = _seed(config)
+        _tick(config, GOOD, FINE.replace("name =", "nmae ="))
+        assert _names(config) == {"good", "watch"}
+        assert "no name" in _row(config).file_error
+        with db.get_db(config.db_path) as conn:
+            assert [j.name for j in db.get_enabled_scheduled_jobs(conn)] == ["good"]
+        _tick(config, GOOD, FINE)
+        assert _row(config) == before
+
+    def test_and_goes_once_no_entry_can_be_it(self, config, sent):
+        _seed(config)
+        _tick(config, GOOD, FINE.replace("name =", "nmae ="))
+        _tick(config, GOOD)
+        assert _names(config) == {"good"}
+
+
+@pytest.mark.parametrize("written", [
+    'egress = ["https://news.example.com/feed", "b.example.com"]', "egress = 5",
+    'egress = [["news.example.com"]]', "reach = 5", 'reach = "ful"',
+])
+def test_a_rewrite_for_another_job_keeps_an_access_field_that_does_not_read(config, sent, written):
+    _tick(config, OTHER, GOOD + 'egress = ["news.example.com"]\n')
+    with db.get_db(config.db_path) as conn:
+        egress.add_grant(conn, USER, "cron:good", "news.example.com", decided_via="web")
+    keep = "" if written.startswith("egress") else 'egress = ["news.example.com"]\n'
+    _write(config, OTHER, GOOD + keep + written + "\n")
+    assert cron_loader.update_job_enabled_in_cron_md(config, USER, "other", False)
+    path = config.workspace_path / "Users" / USER / "istota" / "config" / "CRON.md"
+    assert written in path.read_text()
+    with db.get_db(config.db_path) as conn:
+        scheduler._sync_cron_files(conn, config)
+        assert egress.grants_for(conn, USER, "cron:good") == {"news.example.com"}
+
+
+class TestAPromptFileThatDoesNotRead:
+    GONE = (
+        '[[jobs]]\nname = "watch"\ncron = "* * * * *"\n'
+        f'prompt_file = "/Users/{USER}/gone.txt"\n'
+    )
+
+    @pytest.mark.parametrize("reach", ['reach = "limited"\n', 'reach = "public"\n', ""])
+    def test_less_access_still_takes_effect(self, config, sent, reach):
+        _seed(config)
+        _tick(config, GOOD, self.GONE + reach)
+        assert _row(config).prompt == "check"
+        with db.get_db(config.db_path) as conn:
+            assert egress.grants_for(conn, USER, "cron:watch") == frozenset()
+
+    def test_a_host_taken_out_goes_and_more_waits(self, config, sent):
+        two = 'reach = "limited"\negress = ["a.example.com", "b.example.com"]\n'
+        _tick(config, GOOD, FINE.replace('reach = "full"\n', two))
+        with db.get_db(config.db_path) as conn:
+            for host in ("a.example.com", "b.example.com"):
+                egress.add_grant(conn, USER, "cron:watch", host, decided_via="web")
+        _tick(config, GOOD, self.GONE + 'reach = "full"\negress = ["b.example.com", "c.example.com"]\n')
+        assert _row(config).reach == "limited"
+        with db.get_db(config.db_path) as conn:
+            assert egress.grants_for(conn, USER, "cron:watch") == {"b.example.com"}

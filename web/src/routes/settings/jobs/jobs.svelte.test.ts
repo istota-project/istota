@@ -484,6 +484,19 @@ it('explains a suspended job and does not send anyone to chat', async () => {
   expect(screen.getByRole('button', { name: 'Enable' })).toBeInTheDocument();
 });
 
+it('offers neither Enable nor Disable for a job whose entry does not load', async () => {
+  open(`${LIST}?job=1`, job({ state: 'unreadable', file_error: 'It does not load.' }));
+  expect(await screen.findByText(/It does not load/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Enable' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
+});
+
+it('says that a suspended one-time job is over, not that it kept failing', async () => {
+  open(`${LIST}?job=1`, job({ state: 'suspended', once: true }));
+  expect(await screen.findByText(/does not run again by itself/)).toBeInTheDocument();
+  expect(screen.queryByText(/repeated failures/)).toBeNull();
+});
+
 it('Edit opens the job and a same-route link goes back to the list', async () => {
   open(LIST, job());
   await fireEvent.click(await kebabItem('digest', 'Edit'));

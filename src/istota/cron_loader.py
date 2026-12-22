@@ -15,9 +15,11 @@ from zoneinfo import ZoneInfo
 
 import tomli
 from croniter import croniter
+from croniter.croniter import CroniterBadDateError
 
 from . import db
 from .lib.timezones import is_valid_timezone
+from .lib.toml_write import toml_value
 from .rooms import egress
 from .workspace import text_files
 from .workspace.text_files import MemoryMdLocked
@@ -548,9 +550,11 @@ class CronJob:
     # did read, and the sync takes no approval off it for a typo (#1386).
     reach_problem: str = field(default="", compare=False)
     egress_problem: str = field(default="", compare=False)
-    # A `reach` that is not one of the values, as written, so a rewrite of the file
-    # for another field keeps the typo rather than turning it into `limited`.
-    reach_written: str = field(default="", compare=False)
+    # A `reach` that is not one of the values and an `egress` that did not read whole,
+    # as written, so a rewrite of the file for another field keeps the mistake: turned
+    # into `limited` or left out, it would read as access the owner took away.
+    reach_written: object = field(default="", compare=False)
+    egress_written: object = field(default=None, compare=False)
     # Set at parse when the owner may not pick ``model`` (a non-admin naming a
     # model outside `[models] enabled`). The file keeps the field, so a rewrite
     # never deletes what the user wrote; the sync stores no model for it.
@@ -612,6 +616,11 @@ class CronDocument:
     # Name -> why, for the other entries that name a job and do not load. The sync keeps
     # their rows with everything approved for them, and does not run them (#1387).
     held: dict[str, str] = field(default_factory=dict)
+    # An entry whose name could not be read, which may be any job the file lacks.
+    unnamed: bool = False
+    # What the entries in `unread_names` state besides their text, so that access taken
+    # out of one still goes.
+    unread_jobs: "tuple[CronJob, ...]" = ()
     # What else the owner is told of: `errors` without those of a held entry, and without
     # a `prompt_file` the next sync tries again, whose job goes on running meanwhile.
     owner_errors: tuple[str, ...] = ()
@@ -928,6 +937,20 @@ def cron_document_errors(content: str, config, user_id: str) -> list[str]:
     return errors
 
 
+def unloaded_file_problems(config, user_id: str) -> list[str] | None:
+    """What the owner is told where `load_cron_document` has no document: why the whole
+    file does not load, nothing where there is none, and None where it cannot be read."""
+    from .storage import read_user_config_file, user_config_file_lexists  # noqa: PLC0415
+
+    content = read_user_config_file(config, user_id, "CRON.md") if config.has_workspace else None
+    if content:
+        doc, errors = _parse_cron_document(content, config, user_id)
+        return errors if doc is None else None
+    if content == "" or user_config_file_lexists(config, user_id, "CRON.md") is False:
+        return []
+    return None
+
+
 def owner_problems(conn, config, user_id: str, doc: "CronDocument") -> list[str]:
     """What the owner is told about their CRON.md, a sentence each, held entries first."""
     held = [
@@ -1023,7 +1046,7 @@ def _parse_cron_document(
         return None, [f"TOML error: {e}"]
 
     errors: list[str] = []
-    unread: set[str] = set()
+    unread: dict[str, CronJob] = {}
     spans: list[tuple[str, int, int]] = []
     jobs, skipped, refused_names = _parse_jobs(data, config, user_id, errors, unread, spans)
     held, owner_errors = _sort_entry_errors(errors, spans, {j.name for j in jobs}, refused_names, unread)
@@ -1036,6 +1059,8 @@ def _parse_cron_document(
         refused_names=refused_names,
         unread_names=frozenset(unread),
         held=held,
+        unnamed=any(not name for name, _start, _end in spans),
+        unread_jobs=tuple(unread.values()),
         owner_errors=tuple(owner_errors),
         errors=tuple(errors),
     ), errors
@@ -1043,7 +1068,7 @@ def _parse_cron_document(
 
 def _sort_entry_errors(
     errors: list[str], spans: list[tuple[str, int, int]], accepted: set[str],
-    refused: frozenset[str], unread: set[str],
+    refused: frozenset[str], unread: "dict[str, CronJob]",
 ) -> tuple[dict[str, str], list[str]]:
     """The held entries with their reasons, and what the owner is told of: one sentence
     for an entry that does not load, and each one of an entry that does."""
@@ -1076,7 +1101,7 @@ def load_cron_jobs(config, user_id: str) -> list[CronJob] | None:
 
 def _parse_jobs(
     data: dict, config, user_id: str, errors: list[str] | None = None,
-    unread: set[str] | None = None, spans: list[tuple[str, int, int]] | None = None,
+    unread: "dict[str, CronJob] | None" = None, spans: list[tuple[str, int, int]] | None = None,
 ) -> tuple[list[CronJob], int, frozenset[str]]:
     """Build the ``CronJob`` list from a parsed toml block. Never raises.
 
@@ -1134,7 +1159,7 @@ def _parse_jobs(
 
 def _parse_job(
     j, config, user_id: str, jobs: list[CronJob], errors: list[str],
-    refused: set[str], unread: set[str] | None, seen_names: set[str],
+    refused: set[str], unread: "dict[str, CronJob] | None", seen_names: set[str],
 ) -> None:
     """One entry: appended to ``jobs``, or left out with its reason in ``errors``."""
     if not isinstance(j, dict):
@@ -1213,7 +1238,15 @@ def _parse_job(
             if definitive:
                 refused.add(name)
             elif unread is not None:
-                unread.add(name)
+                problems: tuple[list[str], list[str]] = ([], [])
+                reach = _validate_reach(name, user_id, j.get("reach"), None, problems[0])
+                declared, kept = _validate_egress(
+                    name, config, user_id, j.get("egress", []), None, problems[1],
+                )
+                unread[name] = CronJob(
+                    name=name, cron=cron, reach=reach, egress=declared, egress_kept=kept,
+                    reach_problem=" ".join(problems[0]), egress_problem=" ".join(problems[1]),
+                )
             return
         prompt = text.strip()
     if prompt and command:
@@ -1334,9 +1367,8 @@ def _parse_job(
         egress_kept=egress_kept,
         reach_problem=" ".join(reach_unread),
         egress_problem=" ".join(egress_unread),
-        reach_written=(
-            j["reach"] if reach_unread and isinstance(j["reach"], str) else ""
-        ),
+        reach_written=j["reach"] if reach_unread else "",
+        egress_written=j["egress"] if egress_unread else None,
         model_refused=model_refused,
         model_split=model_split,
     )
@@ -1391,6 +1423,11 @@ _TOML_ESCAPES = {
     # round-trips and only the rendered spelling changes.
     "`": "\\u0060",
 }
+
+
+def _toml_as_written(key: str, value: object) -> str:
+    """A field whose value did not read, back as its author wrote it, on one line."""
+    return f"{key} = {toml_value(value)}".replace("`", _TOML_ESCAPES["`"])
 
 
 def _toml_string(key: str, value: str) -> str:
@@ -1504,8 +1541,13 @@ def render_jobs_block(jobs: list[CronJob]) -> str:
         if job.publish_shared_kv_trusted:
             lines.append("publish_shared_kv_trusted = true")
         if job.reach:
-            lines.append(_toml_string("reach", job.reach_written or job.reach))
-        if job.egress or job.egress_kept:
+            lines.append(
+                _toml_string("reach", job.reach)
+                if job.reach_written == "" else _toml_as_written("reach", job.reach_written)
+            )
+        if job.egress_written is not None:
+            lines.append(_toml_as_written("egress", job.egress_written))
+        elif job.egress or job.egress_kept:
             # `parse_entry`'s normal form holds nothing a basic string has to escape.
             quoted = ", ".join(f'"{entry}"' for entry in (*job.egress, *job.egress_kept))
             lines.append(f"egress = [{quoted}]")
@@ -1909,6 +1951,12 @@ def _room_refusals(conn, config, user_id: str, file_jobs: list[CronJob]) -> dict
     return refused
 
 
+#: `file_error` of a job the file no longer names beside an entry with no readable name.
+_MAY_BE_THIS_JOB = (
+    "An entry in CRON.md has no name that can be read, and it may be this job's"
+)
+
+
 def sync_cron_jobs_to_db(
     conn,
     user_id: str,
@@ -1917,6 +1965,8 @@ def sync_cron_jobs_to_db(
     is_admin: bool = True,
     unread_names: frozenset[str] = frozenset(),
     held: dict[str, str] | None = None,
+    unnamed: bool = False,
+    unread_jobs: "tuple[CronJob, ...]" = (),
     ceiling: str = "limited",
     config=None,
     file_digest: str | None = None,
@@ -1945,6 +1995,10 @@ def sync_cron_jobs_to_db(
       kept, not orphaned
     - ``held`` are entries that name a job and do not load, with why: the row keeps its
       state and its approvals and does not run until the entry loads (#1387)
+    - ``unnamed`` says an entry's name could not be read: a job the file does not name may
+      be that one, so it is held the same way rather than deleted
+    - ``unread_jobs`` are what the entries in ``unread_names`` state of access: less than
+      the row has takes effect, more waits for the whole entry
     - a job whose `room` or a room in its `target` is not one the user is a
       current member of is dropped like a disallowed command, row and all
       (`route_checks.refuse_unjoined_rooms`, #979); ``config`` supplies the
@@ -1970,7 +2024,12 @@ def sync_cron_jobs_to_db(
         j.name for j in file_jobs
         if not fj_is_disallowed_command(j, is_admin) and j.name not in room_refused
     }
-    held = held or {}
+    held = dict(held or {})
+    if unnamed:
+        stated = file_names | unread_names | {fj.name for fj in file_jobs}
+        for job in db_jobs:
+            if job.name not in stated:
+                held.setdefault(job.name, _MAY_BE_THIS_JOB)
     file_names |= unread_names | held.keys()
     refused_subjects: list[str] = []
 
@@ -2090,9 +2149,11 @@ def sync_cron_jobs_to_db(
                 col for col in _SUSPENSION_CLEARING_COLUMNS
                 if file_values[col] != getattr(existing, col)
             ]
-            # A finished `once` job is suspended until it is out of the file, and one
-            # that no longer says `once` is a job to run again.
-            lifted = bool(changed_dispatch) or bool(existing.once and not fj.once)
+            # A dated `once` job is suspended by a single run, so a new time lifts that
+            # too, also one its `timezone` gives it, and so does taking `once` out.
+            lifted = bool(changed_dispatch) or bool(
+                existing.once and (schedule_changed or not fj.once)
+            )
             if changed_dispatch and existing.auto_disabled_at:
                 logger.info(
                     "Lifting suspension on job '%s' (user %s): %s changed in "
@@ -2174,6 +2235,10 @@ def sync_cron_jobs_to_db(
                 values,
             )
 
+    for fj in unread_jobs:
+        if fj.name in db_by_name:
+            _narrow_unread_job(conn, user_id, fj, db_by_name[fj.name], ceiling)
+
     for db_job in db_jobs:
         why = held.get(db_job.name)
         if why and why != db_job.file_error:
@@ -2237,8 +2302,8 @@ def comes_round_in_a_year(cron: str, now: datetime, zone: ZoneInfo) -> datetime 
 
 def _missed_once_slot(conn, config, user_id: str, fj: CronJob, file_values: dict) -> datetime | None:
     """The slot of a dated `once` job that passed shortly before this read, if it is
-    still to run (#1388): no occurrence of the same text was queued at or after it,
-    which is what a finished job read again looks like."""
+    still to run (#1388): the same text was not queued at or after it, nor run by hand
+    within the grace before it, which is what a finished job saved again looks like."""
     if config is None:
         return None
     now = datetime.now(timezone.utc)
@@ -2255,8 +2320,9 @@ def _missed_once_slot(conn, config, user_id: str, fj: CronJob, file_values: dict
         ))
     rows = conn.execute(
         "SELECT prompt, command, skill, skill_args FROM tasks "
-        "WHERE user_id = ? AND source_type = 'scheduled' AND created_at >= ?",
-        (user_id, _utc_text(slot)),
+        "WHERE user_id = ? AND source_type = 'scheduled' AND (created_at >= ? "
+        "OR (created_at >= ? AND status NOT IN ('failed', 'cancelled')))",
+        (user_id, _utc_text(slot), _utc_text(slot - once_grace(config))),
     )
     if any(egress.task_text_digest(row) in texts for row in rows):
         return None
@@ -2387,7 +2453,11 @@ def last_fire_at_or_before(cron: str, at: datetime, zone: ZoneInfo) -> datetime 
     forward from there, so it visits each fire in between in real order.
     """
     wall = at.astimezone(zone).replace(tzinfo=None)
-    earlier = croniter(cron, wall - timedelta(hours=2)).get_prev(datetime)
+    try:
+        earlier = croniter(cron, wall - timedelta(hours=2)).get_prev(datetime)
+    except CroniterBadDateError:
+        # A cron that names a year may have no time behind it.
+        return None
     fire = next_fire_after(cron, slot_instants(earlier, zone)[0] - timedelta(microseconds=1), zone)
     latest = None
     while fire <= at:
@@ -2440,6 +2510,39 @@ def _declared_with_unread(conn, user_id: str, fj: "CronJob", existing) -> str | 
     ]
     entries = [*fj.egress, *held]
     return json.dumps(entries) if entries else None
+
+
+def _narrow_unread_job(conn, user_id: str, fj: "CronJob", existing, ceiling: str) -> None:
+    """Access the file takes off a job whose `prompt_file` did not read (#1386). The row
+    keeps running its old text, so less access cannot wait for the file to come back."""
+    subject = egress.cron_subject(fj.name)
+    reach = fj.reach or egress.REACH_UNSTATED
+    asks_less = reach == egress.REACH_UNSTATED or not any(
+        egress.reach_permits(reach, kind) and not egress.reach_permits(existing.reach, kind)
+        for kind in egress.ACCESS_REQUESTS
+    )
+    if not fj.reach_problem and reach != existing.reach and asks_less:
+        for kind in egress.drop_unasked_access(conn, user_id, subject, reach, existing.reach):
+            egress.clear_refused(conn, user_id, subject, kind)
+        order = [egress.REACH_LIMITED, egress.POSTURE_PUBLIC, egress.REACH_FULL]
+        before, now = (
+            egress.unapproved_reach(value, ceiling) for value in (existing.reach, reach)
+        )
+        # Asking for less can still get more unasked: `public` in place of an approved
+        # `full`. That waits for the whole entry, and the job runs limited.
+        if order.index(now) <= order.index(before):
+            conn.execute("UPDATE scheduled_jobs SET reach = ? WHERE id = ?", (reach, existing.id))
+            egress.narrow_queued(conn, existing.id, now)
+    still = egress.declared_entries(_declared_with_unread(conn, user_id, fj, existing))
+    entries = [e for e in egress.declared_entries(existing.egress_request) if e in still]
+    request = json.dumps(entries) if entries else None
+    if request != existing.egress_request:
+        egress.sync_declared(
+            conn, user_id, subject, request, existing.egress_request, ask=False,
+        )
+        conn.execute(
+            "UPDATE scheduled_jobs SET egress_request = ? WHERE id = ?", (request, existing.id),
+        )
 
 
 def _sync_job_approvals(
@@ -3340,6 +3443,8 @@ def _apply_egress(
         raise JobFieldError("egress", "That is not a skill that needs approval and that you can use.")
     if errors:
         raise JobFieldError("egress", errors[0].removeprefix(f"Job '{_FORM_JOB}': "))
+    if stored is None or declared != stored.egress:
+        job.egress_written = None
     job.egress = declared
 
 
@@ -3409,8 +3514,8 @@ def validate_job_input(config, user_id: str, payload, stored: CronJob | None) ->
 def _candidate_errors(config, user_id: str, job: CronJob, stored: CronJob | None) -> list[str]:
     """What the sync's own parser says of this job alone. Four things the file may hold
     and the parser reports are left out when unchanged from ``stored``: a model its owner
-    may no longer pick, a kept `egress` entry, a mistyped `reach`, which the Access
-    control sets, and a room they have since left, all of which a save keeps as they are.
+    may no longer pick, a kept or unreadable `egress` entry, a mistyped `reach`, which the
+    Access control sets, and a room they have since left, all of which a save keeps as they are.
     The sync and dispatch still refuse that room."""
     probe = dataclasses.replace(job)
     if stored is not None:
@@ -3422,6 +3527,8 @@ def _candidate_errors(config, user_id: str, job: CronJob, stored: CronJob | None
         probe.egress_kept = tuple(e for e in job.egress_kept if e not in stored.egress_kept)
         if job.reach_written == stored.reach_written:
             probe.reach_written = ""
+        if job.egress_written == stored.egress_written:
+            probe.egress_written = None
     content = f"```toml\n{render_jobs_block([probe])}```\n"
     return cron_document_errors(content, config, user_id)
 
