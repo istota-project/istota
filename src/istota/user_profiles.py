@@ -1252,6 +1252,12 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         room_refs, busy_rooms, room_pids = removal_archive.archive_private_rooms(
             conn, archive, user_id,
         )
+        web_refs, web_busy, web_pids = removal_archive.archive_own_web_rooms(
+            conn, archive, user_id,
+        )
+        room_refs += web_refs
+        busy_rooms += web_busy
+        room_pids += web_pids
         earlier = removal_archive.recorded(archive)
         if room_refs:
             refs = sorted(set(earlier.get("private_room_refs") or []) | set(room_refs))

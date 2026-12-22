@@ -13,7 +13,7 @@ account (where a moved folder would keep its shares). An archive holds:
 - `rows.db`: the person's rows, one table per live table, every column as
   stored plus `_rowid`, the live row's rowid.
 - `files/`: `Users/<id>/` from the workspace, and the folders of the private
-  rooms the removal deleted (`Channels/<token>/`).
+  and web rooms the removal deleted (`Channels/<token>/`).
 - `modules/`: the per-user module databases (`{module_db_root}/<id>/`).
 - `manifest.json`: whose archive it is, what each step did, and
   `completed_at` once every step finished.
@@ -23,8 +23,9 @@ not mount: the browser API moves it to `removed/<archive name>/profile` there.
 
 Derived data is deleted rather than archived: the memory search index is
 rebuilt from what the archive holds. Held outbound mail is discarded before
-it is archived. The user's private SMS, WhatsApp and email rooms are archived
-and then deleted, which leaves their derived alias a tombstone.
+it is archived. The user's private SMS, WhatsApp and email rooms, and the web
+rooms nobody else was ever in (#1373), are archived and then deleted; for the
+private ones that leaves their derived alias a tombstone.
 
 **Safe to re-run after a partial failure.** An archive with no `completed_at`
 is resumed by the next removal of the same id rather than a second one opened.
@@ -73,6 +74,8 @@ class Archive:
 
     path: Path
     user_id: str
+    #: Web rooms this run kept because it cannot be told who was in them.
+    unknown_rooms: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -86,6 +89,8 @@ class RemovalReport:
     found: bool = True
     done: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    #: What stays on purpose and the operator should know of. Never a failure.
+    kept: list[str] = field(default_factory=list)
 
 
 def _now() -> str:
@@ -361,6 +366,82 @@ def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) ->
     return moved
 
 
+#: What a deleted room takes with it, archived first; `db._delete_room_rows`
+#: then removes every one of them. ``{refs}`` is the room's tokens.
+ROOM_TABLES = (
+    ("task_logs", "task_id IN (SELECT id FROM tasks WHERE conversation_token IN ({refs}))"),
+    ("task_steers", "task_id IN (SELECT id FROM tasks WHERE conversation_token IN ({refs}))"),
+    ("tasks", "conversation_token IN ({refs})"),
+    ("message_stars", "message_id IN (SELECT id FROM messages WHERE room_token IN ({refs}))"),
+    ("messages", "room_token IN ({refs})"),
+    ("message_deletions", "room_token IN ({refs})"),
+    ("web_chat_messages", "token IN ({refs})"),
+    ("web_chat_rooms", "token IN ({refs})"),
+    ("channel_sleep_cycle_state", "conversation_token IN ({refs})"),
+    ("room_bindings", "room_token IN ({refs})"),
+    ("room_members", "room_token IN ({refs})"),
+    ("room_participants", "room_token IN ({refs})"),
+    ("room_policy", "room_token IN ({refs})"),
+    ("room_read_state", "room_token IN ({refs})"),
+    ("room_dismissals", "room_token IN ({refs})"),
+    ("room_vetoes", "room_token IN ({refs})"),
+    ("room_notices", "room_token IN ({refs})"),
+    ("room_epochs", "room_token IN ({refs})"),
+    ("rooms", "token IN ({refs})"),
+)
+
+#: Ledgers that name a room and that a room's delete leaves behind: the token
+#: column and the owner's. The user's own rows only, since a private phone
+#: room may have had another member, whose sent mail still matches replies.
+ROOM_LEDGERS = (
+    ("sent_emails", "conversation_token", "user_id"),
+    ("speech_gate_decisions", "room_token", "user_id"),
+    ("draft_answer_decisions", "room_token", "user_id"),
+    ("location_share_cards", "room_token", "owner_user_id"),
+    ("location_share_grants", "room_token", "owner_user_id"),
+)
+
+#: The user's own state in a room, which `leave_every_room` deletes from a
+#: busy one in the same transaction, before the rerun that archives the room.
+_LEFT_WITH_THE_ROOM = {
+    "message_stars", "room_members", "web_chat_rooms", "room_read_state", "room_dismissals",
+}
+
+
+def _archive_room(
+    conn: sqlite3.Connection, archive: Archive, token: str, user_id: str,
+) -> tuple[list[str] | None, list[int]]:
+    """Archive one room whole and delete it, or leave it if it is busy.
+
+    Its unfinished tasks are stopped either way. A room still holding a
+    locked or running one is not deleted: that task's worker could no longer
+    be told to stop once its row is gone. Returns the room's tokens, or None
+    for a busy one, and the worker pids to signal after the commit.
+    """
+    from istota import db
+    from istota.groups.rooms import stop_room_tasks
+    from istota.memory.search import delete_namespace_chunks
+
+    refs = db.room_ref_tokens(conn, token, include_surface_refs=False)
+    marks = ", ".join("?" for _ in refs)
+    pids = stop_room_tasks(conn, token)
+    busy = conn.execute(
+        f"SELECT 1 FROM tasks WHERE conversation_token IN ({marks}) "
+        "AND status IN ('locked', 'running') LIMIT 1", refs,
+    ).fetchone() is not None
+    for table, where in ROOM_TABLES:
+        if not busy or table in _LEFT_WITH_THE_ROOM:
+            archive_rows(conn, archive, table, where.format(refs=marks), refs, delete=False)
+    if busy:
+        return None, pids
+    for table, column, owner in ROOM_LEDGERS:
+        archive_rows(conn, archive, table, f"{column} IN ({marks}) AND {owner} = ?", (*refs, user_id))
+    for ref in refs:
+        delete_namespace_chunks(conn, f"channel:{ref}")
+    db._delete_room_rows(conn, token)
+    return refs, pids
+
+
 def archive_private_rooms(
     conn: sqlite3.Connection, archive: Archive, user_id: str,
 ) -> tuple[list[str], list[str], list[int]]:
@@ -370,23 +451,18 @@ def archive_private_rooms(
     re-created under it would text straight back into the old room. Deleting
     the room leaves its pre-room alias in `room_token_migration` as a
     tombstone, so the next first text mints an empty room (`db._delete_room_rows`,
-    the web delete's body). The transcript and the room's own rows are copied
-    first; the room's `channel:` index is deleted. Before `leave_every_room`,
-    which would drop the membership these are found through.
+    the web delete's body). Before `leave_every_room`, which would drop the
+    membership these are found through.
 
-    A room still holding a locked or running task is not deleted: the task's
-    worker could no longer be told to stop once its row is gone. Its queued
-    tasks are cancelled and its running ones flagged, and the room is named
-    as busy for a rerun. A room another member was added to before the web
-    refused that is deleted too: it is this person's thread with the bot,
-    and unbinding it is not enough, since the next mint resolves the alias.
+    A busy room is named for a rerun (`_archive_room`). A room another member
+    was added to before the web refused that is deleted too: it is this
+    person's thread with the bot, and unbinding it is not enough, since the
+    next mint resolves the alias.
 
     Returns the refs of the deleted rooms (for their folders), the tokens of
     the busy ones, and the worker pids to signal after the commit.
     """
     from istota import db
-    from istota.groups.rooms import stop_room_tasks
-    from istota.memory.search import delete_chunk_ids
     from istota.transport.routing import PRIVATE_ROOM_SURFACES, private_phone_ref
 
     refs_out: list[str] = []
@@ -397,36 +473,118 @@ def archive_private_rooms(
         token = db.resolve_room_token(conn, surface, ref) if ref else None
         if not token or db.get_room(conn, token) is None:
             continue
+        refs, stopped = _archive_room(conn, archive, token, user_id)
+        pids.extend(stopped)
+        if refs is None:
+            busy.append(token)
+        else:
+            refs_out.extend(refs)
+    return refs_out, busy, pids
+
+
+#: Where a room records a user by id: the token column and the id column.
+_ROOM_USERS = (
+    ("room_members", "room_token", "user_id"),
+    ("web_chat_rooms", "token", "user_id"),
+    ("messages", "room_token", "author_user_id"),
+    ("tasks", "conversation_token", "user_id"),
+    ("web_chat_messages", "token", "user_id"),
+    ("message_deletions", "room_token", "deleted_by"),
+    ("room_policy", "room_token", "host_user_id"),
+    ("room_read_state", "room_token", "user_id"),
+    ("room_dismissals", "room_token", "user_id"),
+    ("speech_gate_decisions", "room_token", "user_id"),
+    ("location_share_grants", "room_token", "owner_user_id"),
+)
+
+
+def _somebody_else_was_in(conn: sqlite3.Connection, refs: list[str], user_id: str) -> bool | None:
+    """Whether the room shows anybody but ``user_id``, now or ever.
+
+    Wider than `db.room_was_ever_shared`, because its answer deletes a
+    transcript: besides the roster and the participant history (whose rows are
+    never deleted for web), any trace by another account counts. None when a
+    turn's author cannot be told: a `user` row from another surface with no
+    author, from before authors were recorded. A web row without one is the
+    room owner's (`db.add_message`), since authors were recorded before a web
+    room could hold a second member.
+    """
+    marks = ", ".join("?" for _ in refs)
+    for table, token_column, column in _ROOM_USERS:
+        if conn.execute(
+            f"SELECT 1 FROM {table} WHERE {token_column} IN ({marks}) "
+            f"AND {column} NOT IN (?, '') LIMIT 1", (*refs, user_id),
+        ).fetchone():
+            return True
+    if conn.execute(
+        f"SELECT 1 FROM room_participants WHERE room_token IN ({marks}) "
+        "AND kind != 'agent' AND user_id IS NOT ? LIMIT 1", (*refs, user_id),
+    ).fetchone():
+        return True
+    for table in ("room_epochs", "room_vetoes"):
+        if conn.execute(
+            f"SELECT 1 FROM {table} WHERE room_token IN ({marks}) AND person != ? LIMIT 1",
+            (*refs, f"u:{user_id}"),
+        ).fetchone():
+            return True
+    if conn.execute(
+        f"SELECT 1 FROM messages WHERE room_token IN ({marks}) AND author_label IS NOT NULL LIMIT 1",
+        refs,
+    ).fetchone():
+        return True
+    if conn.execute(
+        f"SELECT 1 FROM messages WHERE room_token IN ({marks}) AND role = 'user' "
+        "AND author_user_id IS NULL AND author_participant_id IS NULL "
+        "AND origin_surface != 'web' LIMIT 1", refs,
+    ).fetchone():
+        return None
+    return False
+
+
+def archive_own_web_rooms(
+    conn: sqlite3.Connection, archive: Archive, user_id: str,
+) -> tuple[list[str], list[str], list[int]]:
+    """Archive and delete the web rooms nobody but the user was ever in (#1373).
+
+    Such a room would otherwise stay with every message and its index chunks,
+    open to nobody. Only a room the user made on the web qualifies, bound to
+    no other surface and not group-owned, with no trace of anybody else
+    (`_somebody_else_was_in`). Found by its creator rather than its roster,
+    so a rerun still finds a busy one after `leave_every_room` has emptied
+    it, and so are the rooms a removal by an earlier release left. After
+    `archive_private_rooms`, and returns what it does. A room where the answer
+    is unknown is kept and named in ``archive.unknown_rooms``.
+    """
+    from istota import db
+
+    refs_out: list[str] = []
+    busy: list[str] = []
+    pids: list[int] = []
+    for (token,) in conn.execute(
+        "SELECT token FROM rooms WHERE user_id = ? AND origin = 'web' ORDER BY created_at, token",
+        (user_id,),
+    ).fetchall():
+        if db.is_group_owned_room(db.get_room(conn, token)):
+            continue
         refs = db.room_ref_tokens(conn, token, include_surface_refs=False)
         marks = ", ".join("?" for _ in refs)
-        in_room = f"(SELECT id FROM tasks WHERE conversation_token IN ({marks}))"
-        stopped = stop_room_tasks(conn, token)
-        pids.extend(stopped)
-        live = conn.execute(
-            f"SELECT COUNT(*) FROM tasks WHERE conversation_token IN ({marks}) "
-            "AND status IN ('locked', 'running')", refs,
-        ).fetchone()[0]
-        if live:
-            busy.append(token)
+        if conn.execute(
+            f"SELECT 1 FROM room_bindings WHERE room_token IN ({marks}) AND surface != 'web' LIMIT 1",
+            refs,
+        ).fetchone():
             continue
-        for table, where in (
-            ("task_logs", f"task_id IN {in_room}"),
-            ("task_steers", f"task_id IN {in_room}"),
-            ("tasks", f"conversation_token IN ({marks})"),
-            ("messages", f"room_token IN ({marks})"),
-            ("web_chat_messages", f"token IN ({marks})"),
-            ("rooms", f"token IN ({marks})"),
-            ("room_bindings", f"room_token IN ({marks})"),
-            ("room_members", f"room_token IN ({marks})"),
-        ):
-            archive_rows(conn, archive, table, where, refs, delete=False)
-        chunk_ids = [r[0] for r in conn.execute(
-            f"SELECT id FROM memory_chunks WHERE user_id IN ({marks})",
-            [f"channel:{r}" for r in refs],
-        )]
-        delete_chunk_ids(conn, chunk_ids)
-        db._delete_room_rows(conn, token)
-        refs_out.extend(refs)
+        shared = _somebody_else_was_in(conn, refs, user_id)
+        if shared is None:
+            archive.unknown_rooms.append(token)
+        if shared is not False:
+            continue
+        deleted, stopped = _archive_room(conn, archive, token, user_id)
+        pids.extend(stopped)
+        if deleted is None:
+            busy.append(token)
+        else:
+            refs_out.extend(deleted)
+            note_counts(archive, "web_rooms", {"archived": 1})
     return refs_out, busy, pids
 
 
@@ -690,7 +848,18 @@ def _archive_module_databases(config: "Config", archive: Archive, user_id: str,
 
 def _archive_room_folders(config: "Config", archive: Archive, refs: list[str],
                           report: RemovalReport) -> None:
-    """The `Channels/<token>/` folders of the private rooms the removal deleted."""
+    """The `Channels/<token>/` folders of the rooms the removal deleted.
+
+    The refs are in the manifest before the commit, so a run that rolled back
+    left some of rooms that still exist; a live room keeps its folder.
+    """
+    from istota import db
+
+    if refs:
+        with closing(connect_read_only(config.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            refs = [ref for ref in refs if db.get_room(
+                conn, db._canonical_room_token(conn, ref, cross_surface=False)) is None]
     if not refs or config.workspace_path is None:
         return
     problem = _workspace_problem(config)
@@ -755,14 +924,16 @@ def _archive_browser_profile(config: "Config", archive: Archive, user_id: str,
         report.done.append(f"browser profile: {where}")
 
 
-def _reject_case_variant(db_path: Path | str, user_id: str) -> None:
-    """Refuse an id with no profile that differs only in case from a user's.
+def _reject_case_variant(config: "Config", user_id: str) -> None:
+    """Refuse an id nobody has that differs only in case from a user's.
 
     On a case-insensitive workspace `Users/Alice` is alice's folder, so a
     mistyped id would move the files of the person who stays.
     """
-    with closing(connect_read_only(db_path)) as conn:
-        ids = [row[0] for row in conn.execute("SELECT user_id FROM user_profiles")]
+    with closing(connect_read_only(config.db_path)) as conn:
+        ids = {row[0] for row in conn.execute(
+            "SELECT user_id FROM user_profiles UNION SELECT user_id FROM web_auth_identities")}
+    ids |= set(config.users)
     if user_id in ids:
         return
     for other in ids:
@@ -784,11 +955,11 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     from istota import user_profiles
 
     archive = open_archive(config.db_path, user_id)
-    _reject_case_variant(config.db_path, user_id)
+    _reject_case_variant(config, user_id)
     removed = user_profiles.delete_profile(config.db_path, user_id, archive=archive)
     report = RemovalReport(user_id, archive.path, removed, complete=False)
     steps = recorded(archive)
-    for step in ("memory", "records", "work"):
+    for step in ("memory", "records", "web_rooms", "work"):
         if steps.get(step):
             report.done.append(f"{step}: {steps[step]}")
     for task_id in steps.get("tasks_busy") or []:
@@ -798,8 +969,13 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
         )
     for token in steps.get("private_rooms_busy") or []:
         report.problems.append(
-            f"private room {token} still has a running task and was not deleted; "
+            f"room {token} still has a running task and was not deleted; "
             "it has been told to stop"
+        )
+    for token in archive.unknown_rooms:
+        report.kept.append(
+            f"web room {token}: a message in it has no recorded author, so whether "
+            "somebody else was in it cannot be told"
         )
     _archive_user_files(config, archive, user_id, report)
     _archive_room_folders(config, archive, list(steps.get("private_room_refs") or []), report)

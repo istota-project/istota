@@ -124,7 +124,11 @@ def test_what_could_not_be_checked_is_said(config, monkeypatch, capsys):
     assert not removal_archive.archive_root(config.db_path).exists()
 
 
-def test_an_id_differing_only_in_case_from_a_user_is_refused(config):
+@pytest.mark.parametrize("has_profile", [True, False])
+def test_an_id_differing_only_in_case_from_a_user_is_refused(config, has_profile):
+    if not has_profile:  # a user `config.toml` alone declares
+        with db.get_db(config.db_path) as conn:
+            conn.execute("DELETE FROM user_profiles")
     # On a case-insensitive workspace (a Mac folder) `Users/Alice` is alice's.
     root = config.workspace_root("alice")
     root.mkdir(parents=True)

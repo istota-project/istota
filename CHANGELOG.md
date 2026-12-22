@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **`istota user remove` refuses an ID nobody has.** A mistyped ID exited 0 and left an empty archive, as if the user had been removed. It now exits 1 and writes nothing, also for an ID that differs from a user's only in upper and lower case. A removal that was interrupted still continues when you run it again.
+- **Removing a user takes their own web rooms too.** A web room that nobody else was ever in stayed in the database with all its messages and its search index, where nobody could open it. It now goes into the archive and is deleted. Rooms somebody else is or was in stay. For a user you removed earlier, run `istota user remove` again to clear what was left.
 
 ## [0.58.0] - 2026-12-22
 
