@@ -229,7 +229,7 @@ Location sharing has [rules of its own](../features/location.md#sharing-with-a-r
 | New messages | Not recorded, not answered |
 | Earlier ones | Kept |
 | Tasks | Those that wait to start are cancelled. A running one goes on to its end, with all it does elsewhere, and only its answer is dropped. One that waits for an approval stays and runs if it is approved, but cannot post into the room |
-| Reading on request | A member can still have the bot read or search the Talk conversation from their private chat |
+| Reading on request | Refused: the bot does not read or search the Talk conversation, whoever asks and from whichever chat. What it recorded before can still be found |
 | Commands | Ignored, but for `!<bot name> on` |
 | Posts into the room | Refused, also those that were approved |
 | Location sharing | Ended, and not started again afterwards |
