@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A group briefing says which days of your calendar it shares.** "1 day ahead" read only the day of the run, and every other choice also counted that day. The field, the approval and the list of shared sources now name the days that are read. What is shared has not changed, and approvals stay in force.
+- **The briefing editor says what a blank "Max age" does.** The hint for a shared block said a blank field meant 24 hours; it means no limit.
+- **"Generate now" is off while a group briefing is switched off or paused.** It could be pressed and was then refused. The line under it now says what to do, and Preview still works.
 - **An update no longer accepts a release signed by a retired key.** When old files put a replaced release key back into `allowed_signers`, `istota-stack update` still trusted it. It now refuses with exit 65, for tags and image archives, and names `istota-stack trust-signer`. A rotation signed by a retired key is followed only to the key that replaced it.
 - **`istota-stack update` says what stopped it after a key or repository change.** With the newest release already installed, it reported success even when the key the machine now trusts had not signed that release. It now says so and exits 65. When a fork has a tag under a name the machine already knows, it prints git's reason and names the tag.
 - **An alert when a user's WhatsApp number has a different account.** On the Baileys connection whoever has a user's number is that user, and nobody was told when the number had passed to another person. Istota now remembers the WhatsApp account behind the number, and alerts the user and the admins when a message comes from a different one. The message is still accepted, so an admin should remove a number that is no longer the user's at once.

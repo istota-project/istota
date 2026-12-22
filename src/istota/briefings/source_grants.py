@@ -6,7 +6,7 @@ from istota import db
 from istota.briefings.group_store import (
     _json, _timestamp, briefing_capabilities, definition_sources, get_definition, supersede_definition_runs,
 )
-from istota.briefings.models import normalize_contribution_config
+from istota.briefings.models import calendar_window_words, normalize_contribution_config
 from istota.groups.policy import GroupError
 from istota.groups.service import _transaction
 from istota.groups.system import eligible_user_ids
@@ -92,8 +92,8 @@ def _resource_disclosure(source):
     if source["kind"] == "personal_file":
         return resource, resource["config"]["path"], "The full selected file contents may be summarized or quoted."
     fields = ", ".join(resource["config"]["fields"])
-    disclosure = (f"Disclosed calendar fields: {fields}. Window: {resource['config']['lookback_days']} days back, "
-                  f"{resource['config']['lookahead_days']} days ahead. "
+    window = calendar_window_words(resource["config"]["lookback_days"], resource["config"]["lookahead_days"])
+    disclosure = (f"Disclosed calendar fields: {fields}. Dates: {window}. "
                   + ("Private-marked events are included." if resource["config"]["include_private"] else "Private-marked events are excluded."))
     return resource, resource["config"]["calendar_url"], disclosure
 

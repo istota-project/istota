@@ -193,6 +193,50 @@ it('says why it cannot run and keeps generation off until an owner approves', as
   expect(screen.getByRole('button', { name: 'Generate now' })).toBeDisabled();
 });
 
+it('says the briefing must be on before Generate now, and leaves Preview usable', async () => {
+  await openEditor();
+  const preview = screen.getByRole('button', { name: 'Preview' });
+  const generate = screen.getByRole('button', { name: 'Generate now' });
+  expect(preview).toBeEnabled();
+  expect(generate).toBeDisabled();
+  expect(screen.getByText(/To use Generate now, turn on Enabled and save/)).toBeInTheDocument();
+
+  // The server reads the saved switch, so turning it on is not enough.
+  await fireEvent.click(screen.getByRole('checkbox', { name: /^Enabled/ }));
+  expect(generate).toBeDisabled();
+  expect(screen.getByText('Save your changes first.')).toBeInTheDocument();
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(generate).toBeEnabled());
+  expect(screen.queryByText(/To use Generate now/)).toBeNull();
+});
+
+it('keeps Generate now off after an unsaved switch-off, and once it is saved', async () => {
+  saved.enabled = true;
+  await openEditor();
+  const generate = screen.getByRole('button', { name: 'Generate now' });
+  expect(generate).toBeEnabled();
+  await fireEvent.click(screen.getByRole('checkbox', { name: /^Enabled/ }));
+  expect(generate).toBeDisabled();
+  expect(screen.getByText('Save your changes first.')).toBeInTheDocument();
+  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(
+    await screen.findByText(/To use Generate now, turn on Enabled and save/),
+  ).toBeInTheDocument();
+  expect(generate).toBeDisabled();
+});
+
+it.each([true, false])('offers only Preview during a hold (enabled: %s)', async (enabled) => {
+  saved.enabled = enabled;
+  saved.held = { at: '2026-10-15T09:00:00Z', by_label: 'Rosa Admin' };
+  await openEditor();
+  expect(screen.getByRole('button', { name: 'Preview' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Generate now' })).toBeDisabled();
+  expect(
+    screen.getByText(/Generate now is off while an administrator has this briefing paused/),
+  ).toBeInTheDocument();
+});
+
 it('asks the resource owner for an unchecked, explicit approval', async () => {
   contribution('alice');
   api.approveBriefingSource.mockImplementation(async () => {

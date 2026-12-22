@@ -3,8 +3,9 @@
 import copy
 import json
 import os
+import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -309,7 +310,7 @@ def test_wider_calendar_projection_and_private_events_require_separate_approval(
         definition = define(conn, env, kind="personal_calendar", source_config=selected)
         state = source_approval_state(conn, env, definition["id"], "selected", actor_id="bob")
         assert "attendees" in state["warning"] and "Private-marked events are included" in state["warning"]
-        assert "7 days back, 7 days ahead" in state["warning"]
+        assert "Dates: the 7 days before the run, the day of the run and the 6 days after it." in state["warning"]
         with pytest.raises(GroupError):
             read_contribution(conn, env, definition["id"], "selected", now=NOW)
         approve(conn, env, definition)
@@ -318,6 +319,61 @@ def test_wider_calendar_projection_and_private_events_require_separate_approval(
         assert set(result["items"][0]) == set(selected["fields"])
         assert result["items"][0]["attendees"] == ["mailto:alice@example.com"]
         assert result["items"][0]["links"] == ["https://example.com/event"]
+
+
+# The web says the same words: `calendarWindow` in briefingSettings.ts, held to
+# this table by briefingSettings.test.ts. Edit the two together.
+WINDOW_WORDS = {
+    (0, 1): "the day of the run", (0, 7): "the day of the run and the 6 days after it",
+    (0, 14): "the day of the run and the 13 days after it", (0, 30): "the day of the run and the 29 days after it",
+    (1, 1): "the day before the run and the day of the run",
+    (1, 7): "the day before the run, the day of the run and the 6 days after it",
+    (1, 14): "the day before the run, the day of the run and the 13 days after it",
+    (1, 30): "the day before the run, the day of the run and the 29 days after it",
+    (7, 1): "the 7 days before the run and the day of the run",
+    (7, 7): "the 7 days before the run, the day of the run and the 6 days after it",
+    (7, 14): "the 7 days before the run, the day of the run and the 13 days after it",
+    (7, 30): "the 7 days before the run, the day of the run and the 29 days after it",
+    (30, 1): "the 30 days before the run and the day of the run",
+    (30, 7): "the 30 days before the run, the day of the run and the 6 days after it",
+    (30, 14): "the 30 days before the run, the day of the run and the 13 days after it",
+    (30, 30): "the 30 days before the run, the day of the run and the 29 days after it",
+}
+
+
+@pytest.mark.parametrize("lookback", [0, 1, 7, 30])
+@pytest.mark.parametrize("lookahead", [1, 7, 14, 30])
+def test_approval_text_names_the_days_the_calendar_is_read_for(env, monkeypatch, lookback, lookahead):
+    from istota.briefings.source_grants import source_approval_state
+    from istota.briefings.sources.contributions import read_contribution
+    client = calendar_fixture(env, monkeypatch)
+    selected = {"owner_id": "bob", "calendar_url": CALENDAR, "lookback_days": lookback, "lookahead_days": lookahead}
+    with db.get_db(env.db_path) as conn:
+        definition = define(conn, env, kind="personal_calendar", source_config=selected)
+        words = WINDOW_WORDS[lookback, lookahead]
+        assert f"Dates: {words}. " in source_approval_state(conn, env, definition["id"], "selected", actor_id="bob")["warning"]
+        approve(conn, env, definition)
+        read_contribution(conn, env, definition["id"], "selected", now=NOW)
+    midnight = NOW.replace(hour=0)
+    before = re.search(r"the (?:(\d+) days|day) before the run", words)
+    after = re.search(r"(\d+) days after it", words)
+    days_before = int(before[1] or 1) if before else 0
+    days_after = int(after[1]) if after else 0
+    assert client.searches[0]["start"] == midnight - timedelta(days=days_before)
+    assert client.searches[0]["end"] == midnight + timedelta(days=1 + days_after)
+
+
+def test_rewording_the_approval_text_keeps_a_stored_approval(env, monkeypatch):
+    from istota.briefings import source_grants
+    calendar_fixture(env, monkeypatch)
+    with db.get_db(env.db_path) as conn:
+        definition = define(conn, env, kind="personal_calendar", source_config={"owner_id": "bob", "calendar_url": CALENDAR})
+        grant = approve(conn, env, definition)
+        monkeypatch.setattr(source_grants, "calendar_window_words", lambda *a: "OTHER WORDS")
+        state = source_grants.source_approval_state(conn, env, definition["id"], "selected", actor_id="bob")
+        assert "OTHER WORDS" in state["warning"] and state["approved"]
+        source_grants.reconcile_source_grants(conn, env, registry_complete=True)
+        assert source_grants.resolve_source_grant(conn, env, definition, "selected")["id"] == grant["id"]
 
 
 def test_other_calendar_cannot_be_approved_or_fetched(env, monkeypatch):
@@ -423,7 +479,7 @@ def test_requested_calendar_preview_discloses_owners_exact_selection(env, monkey
         definition = define(conn, env, kind="personal_calendar", source_config={"owner_id": "bob"})
         selected = {"owner_id": "bob", "calendar_url": CALENDAR, "fields": ["time", "title", "description"], "lookahead_days": 7}
         state = source_approval_state(conn, env, definition["id"], "selected", actor_id="bob", resource_config=selected)
-        assert "description" in state["warning"] and "7 days ahead" in state["warning"]
+        assert "description" in state["warning"] and "the day of the run and the 6 days after it" in state["warning"]
         assert CALENDAR in state["warning"] and not state["approved"]
         assert store.get_definition(conn, definition["id"])["generation"]["inputs"][0]["config"] == {"owner_id": "bob"}
         with pytest.raises(GroupError):

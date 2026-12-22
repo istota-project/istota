@@ -7,7 +7,7 @@
   import { checkBriefingPath, getBriefingPathSuggestions, type EmailAccount } from '$lib/api';
   import { debounce } from '@minot/ui/ui/debounce';
   import { latest } from '@minot/ui/ui/latest';
-  import { FEEDS_FAILED_MESSAGE } from './settings/briefingSettings';
+  import { daysAheadLabel, FEEDS_FAILED_MESSAGE } from './settings/briefingSettings';
   import {
     AutocompleteInput,
     Button,
@@ -160,6 +160,10 @@
     const ref = config.feed_ref as { kind: string; value: number } | undefined;
     return ref ? `${ref.kind}:${ref.value}` : '';
   });
+  const DAYS_AHEAD_OPTIONS: SelectOption[] = [1, 7, 14, 30].map((n) => {
+    const label = daysAheadLabel(n);
+    return { value: String(n), label: label[0].toUpperCase() + label.slice(1) };
+  });
   const browseValue = $derived(config.preset ? `preset:${config.preset}` : '__custom__');
 </script>
 
@@ -247,9 +251,10 @@
       <Field label="Days ahead"
         ><Select
           value={String(config.lookahead_days ?? 1)}
-          options={[1, 7, 14, 30].map((n) => ({ value: String(n), label: String(n) }))}
+          options={DAYS_AHEAD_OPTIONS}
           onValueChange={(v) => onChange({ lookahead_days: Number(v) })}
           ariaLabel="Days ahead"
+          fullWidth
         /></Field
       >
       <Field
@@ -467,12 +472,12 @@
   {#if sharedBlockOptions.length === 0}
     <p class="caption">No shared blocks available yet.</p>
   {/if}
-  <Field label="Max age (hours)" hint="Omit stale content older than this. Blank = 24h.">
+  <Field label="Max age (hours)" hint="Older content is left out. Leave blank for no limit.">
     <Input
       type="number"
       min="1"
       value={(config.max_age_hours as number) ?? ''}
-      placeholder="24"
+      placeholder="no limit"
       oninput={(e) => patchNumber('max_age_hours', (e.target as HTMLInputElement).value)}
     />
   </Field>

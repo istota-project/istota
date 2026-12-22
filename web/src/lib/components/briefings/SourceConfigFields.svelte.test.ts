@@ -88,3 +88,24 @@ describe('my email account', () => {
     expect(screen.getByText('Work (me@example.com)')).toBeInTheDocument();
   });
 });
+
+describe('what a blank number means', () => {
+  it('says a shared block with no max age has no limit', async () => {
+    render(SourceConfigFields, { kind: 'shared_block', config: { name: 'x' }, onChange: vi.fn() });
+    await fireEvent.click(screen.getByRole('button', { name: 'About Max age (hours)' }));
+    expect(await screen.findByText(/Leave blank for no limit/)).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton')).toHaveAttribute('placeholder', 'no limit');
+  });
+});
+
+describe('calendar window', () => {
+  it('shows the smallest window as the day of the run', () => {
+    render(SourceConfigFields, {
+      kind: 'personal_calendar',
+      userId: 'bob',
+      config: { owner_id: 'bob', calendar_url: 'https://calendar.example.com/bob/' },
+      onChange: vi.fn(),
+    });
+    expect(screen.getByLabelText('Days ahead')).toHaveTextContent('The day of the run');
+  });
+});
