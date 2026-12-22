@@ -236,7 +236,7 @@ Goals Istota carries across days. Every timestamp in these tables is ISO-Z, like
 
 `task_usage` has no foreign key to `tasks`, on purpose. `cleanup_old_tasks` deletes tasks at `task_retention_days` (7) and a usage row must outlive that, at `usage_retention_days` (180), so `task_id` dangles afterwards. It is NULL outright for the daemon's own model calls, which have no task — the sleep cycle, shared briefing blocks, health OCR, code review — and `origin` names which. The denormalized identity columns (`user_id`, `source_type`, `brain_kind`, `model`) keep every row self-sufficient, so no aggregate ever joins `tasks`. `tasks.id` is `AUTOINCREMENT`, so a dangling `task_id` can never be reassigned.
 
-Two traps in this table. Every date comparison against it uses the ISO-Z format `created_at` stores, not the `datetime('now')` idiom `cleanup_old_tasks` uses . A space sorts below `T`, so mixing the two drops rows of the boundary day with no error. And every token aggregate must filter on `has_totals`: a run killed before its result frame has meaningless zeroes in the token columns.
+Two traps in this table. Every date comparison against it uses the ISO-Z format `created_at` stores, not the `datetime('now')` idiom `cleanup_old_tasks` uses. A space sorts below `T`, so mixing the two drops rows of the boundary day with no error. And every token aggregate must filter on `has_totals`: a run killed before its result frame has meaningless zeroes in the token columns.
 
 The `task_usage_models` foreign key is there for the reader only. Istota never sets `PRAGMA foreign_keys=ON`, so `prune_old_usage` deletes children explicitly and parents second, on one connection.
 

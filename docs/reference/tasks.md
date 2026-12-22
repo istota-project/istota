@@ -6,7 +6,7 @@ Everything Istota does for a user is a task: an answer in a chat, a scheduled jo
 
 | Status | Meaning | What comes next |
 |---|---|---|
-| `pending` | In the queue. A retry waits here for its time | `locked` when a worker takes it. `failed` if no worker takes it within 2 hours of its creation |
+| `pending` | In the queue. A retry waits here for its time | `locked` when a worker takes it. `failed` if no worker takes it within 2 hours after it could start |
 | `locked` | A worker has taken it and is about to start | `running` within moments |
 | `running` | The model, the skill or the command is at work | One of the statuses below, or `pending` for a retry. It is stopped after 30 minutes |
 | `pending_confirmation` | It asked a question and waits for the answer | Yes: `pending`, and it runs again. No, a new message in the same conversation, or 2 hours without an answer: `cancelled` |
@@ -34,7 +34,7 @@ These failures are not repeated:
 - the model provider refused the request itself, for example for an unknown model, a wrong key or a text that is too long
 - a command job whose output was cut off by its own pipeline (exit code 141)
 
-A restart of Istota is not a failed attempt when the task was stopped in good order. The task goes back to `pending` and starts again. After a crash the attempt counts. A task that is more than an hour old is then `failed` instead.
+A restart of Istota is not a failed attempt when the task was stopped in good order. The task goes back to `pending` and starts again. After a crash the attempt counts. A task that was asked for over an hour ago is then `failed` instead. For a task that asked you a question, the hour counts from your yes.
 
 ## Errors that name a status change
 
@@ -42,10 +42,10 @@ A restart of Istota is not a failed attempt when the task was stopped in good or
 |---|---|---|
 | `Cancelled by user` | `cancelled` | The user stopped it, or nobody may read the result any more |
 | `Confirmation request timed out` | `cancelled` | No answer to its question in time |
-| `Task timed out - pending too long without being processed` | `failed` | No worker was free, or the daemon was down |
-| `Task too old to retry (stale lock)`, `Task too old to retry (stuck running)` | `failed` | Its worker disappeared, and the task was over an hour old |
+| `Task timed out - pending too long without being processed` | `failed` | No worker was free for 2 hours, or the daemon was down. The time counts from when the task could start: its creation, your yes, the end of a wait before a retry |
+| `Task too old to retry (stale lock)`, `Task too old to retry (stuck running)` | `failed` | Its worker disappeared, and the task was asked for over an hour ago |
 | `Task stuck in running state - worker may have crashed` | `failed` | Its worker disappeared on the last attempt |
-| `Worker died mid-task (scheduler restart); not retried` | `failed` | The daemon restarted, and the task was too old, out of attempts, or from `istota repl` |
+| `Worker died mid-task (scheduler restart); not retried` | `failed` | The daemon restarted, and the task was asked for over an hour ago, out of attempts, or from `istota repl` |
 
 ## Source types
 
@@ -77,7 +77,7 @@ The source type says what created the task. It also decides which queue the task
 
 | Place | What it shows |
 |---|---|
-| `!status` in a private chat | The user's open tasks: `...` for `pending`, and `[locked]`, `[running]` or `[confirm?]`. A task that did not come from Talk, email or the CLI is under "Background" with its source type |
+| `!status` in a private chat | The user's open tasks: `...` for `pending`, and `[locked]`, `[running]` or `[confirm?]`. A task that no person sent, such as a job, a briefing, a subtask or an assignment's wake, is under "Background" with its source type |
 | `istota list` | Id, status, user and the start of the prompt, with `--status`, `--user` and `--limit` |
 | `istota show <id>` | One task: status, source, attempts, prompt, result, error and log |
 

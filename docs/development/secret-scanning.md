@@ -8,7 +8,7 @@ This repository is public. A pre-commit hook scans what you commit, twice, becau
 ## Setup
 
 ```bash
-brew install gitleaks          # macOS
+brew install gitleaks bash     # macOS, whose own Bash is too old
 scripts/setup.sh               # Switches the hook on, among other things
 cp .private-data-local.example .private-data-local   # Then fill it in
 ```
@@ -43,7 +43,7 @@ A clean scan is not proof. The two scans do not look at:
 - a real name, a hostname or any other private term that nobody put in `.private-data-local`
 - a private term in other capitals. A pattern matches the case it is written in, so add the forms that occur
 - binary files, lock files, installed packages and build output
-- a line that looks like an example. The private-data scan takes a line with `xxxx`, `<your-token>`, `CHANGEME` or similar for a placeholder and skips all of it
+- a line that looks like an example. The private-data scan skips a whole line if it has a placeholder anywhere: `xxxx`, `****`, six zeros in a row, a word in angle brackets such as `<token>`, `CHANGEME`, `REPLACEME` or `YOUR_…`. A line with a plain HTML tag such as `<br>`, or with a number that has six zeros, is therefore not searched
 
 gitleaks misses a credential with no known shape and little randomness, such as a password that is a word. Read your diff before you commit.
 
@@ -71,7 +71,9 @@ scripts/check-private-data.sh --all        # Every tracked file, in a few second
 scripts/check-private-data.sh path/to/file # Files as they are on disk
 ```
 
-It exits 0 when it found nothing, 1 when it found something and 2 when it could not run. It needs bash 4 or later.
+It exits 0 when it found nothing, 1 when it found something and 2 when it could not run.
+
+It needs Bash 4.4 or later as the first `bash` on your `PATH`, and macOS has 3.2. With that one, the hook refuses every commit. Worse, a check of files that you name prints errors and then reports `clean`, whatever the files hold. So do not trust a `clean` that comes after an error.
 
 ## False positives
 
@@ -82,10 +84,12 @@ For gitleaks, `.gitleaks.toml` has allowlists for the made-up values in the test
 
 ## When a scanner cannot run
 
-A scanner can be missing, too old or broken. What the hook then does depends on who commits:
+If gitleaks is missing or too old, or `scripts/check-private-data.sh` is missing or not executable, it depends on who commits:
 
 - **A person** gets a warning, and the commit goes through. Refusing it would teach people to switch the hook off.
 - **An unattended shell** is refused, because nobody is there to read a warning.
+
+Any other failure refuses the commit for everyone. A broken `.gitleaks.toml`, for example, makes gitleaks fail, and the hook cannot tell that from a finding.
 
 The hook takes a shell for unattended if one of these is set:
 
@@ -97,7 +101,7 @@ The hook takes a shell for unattended if one of these is set:
 
 A refusal there means that the install is broken. Fix the install.
 
-You can set `PRECOMMIT_SCANS_REQUIRED` yourself. `1`, `true`, `yes` or `on` demands both scans. `0`, `false`, `no` or `off` lets a commit through when a scanner cannot run, and a finding still stops it. Any other value warns and demands them. Prefer that to `git commit --no-verify`, which drops both scans.
+You can set `PRECOMMIT_SCANS_REQUIRED` yourself. `1`, `true`, `yes` or `on` demands both scans. `0`, `false`, `no` or `off` lets a commit through when a scanner is missing or too old. A finding, or a scanner that fails, still stops it. Any other value warns and demands them. Prefer that to `git commit --no-verify`, which drops both scans.
 
 ## Tests
 
@@ -105,24 +109,37 @@ You can set `PRECOMMIT_SCANS_REQUIRED` yourself. `1`, `true`, `yes` or `on` dema
 
 ## If something already leaked
 
-Take the credential for stolen and **replace it first**. Rewriting the history is only cleanup.
+Take the credential for stolen and **replace it first**. Rewriting the history is only cleanup: other people's clones, forks and the host's own copies keep the old commits.
 
-```bash
-brew install git-filter-repo
-cp -R . ../istota-before-cleanup   # filter-repo rewrites every branch, so keep a whole copy
+1. Clone the repository again, so that your own clone stays as it was until you are done. A fresh clone has every branch and tag of the remote. A branch that is only in your clone, or only on another remote, is not in it, so push or fetch that branch first.
 
-# Replace a value. Each line of the file is literal:SECRET==>[REDACTED]
-git filter-repo --replace-text secrets-to-replace.txt --force
+    ```bash
+    brew install git-filter-repo
+    git clone <url> ../istota-cleanup
+    cd ../istota-cleanup
+    ```
 
-# Or remove a file from the whole history
-git filter-repo --path path/to/file --invert-paths --force
+2. Rewrite the history. The file has one line for each value, `literal:SECRET==>[REDACTED]`, and is outside every repository. The first option changes files, the second the messages of commits and tags:
 
-git remote add origin <url>    # filter-repo removes the remotes
-git push origin main --force
-```
+    ```bash
+    git filter-repo --replace-text ../secrets-to-replace.txt --replace-message ../secrets-to-replace.txt
+    ```
 
-Keep the file with the value outside the repository. Delete it and the copy when you are done, because both still hold the secret.
+    To remove a whole file from the history instead, use `git filter-repo --path path/to/file --invert-paths`.
 
-Then push to every other remote, tell the others to clone again or to run `git reset --hard origin/main`, which discards their local commits, and ask the host to drop its cached views. A forced push does not remove a commit that a fork or a cached page still has.
+3. Replace every branch and every tag. `git filter-repo` removed the remote `origin`, so add it again:
+
+    ```bash
+    git remote add origin <url>
+    git push --force --all origin
+    git push --force --tags origin
+    ```
+
+    Then add each other remote and do the same two pushes there. The host may refuse a protected branch or tag until you lift the protection.
+
+4. Sign the release tags again. The rewrite takes the signatures off, and `istota-stack update` refuses a release without one.
+5. Delete every old clone, yours too, and clone again. A pull or a merge from an old clone brings the old commits back.
+6. Ask the host to delete its cached views and the commits of merge requests and pull requests, which a push does not change.
+7. Delete the file with the values.
 
 When you ask for help, give file paths, line numbers and the names of rules, never the value.

@@ -43,7 +43,7 @@ Before it claims, `claim_task` runs `fail_stuck_locked_running_tasks`. The clean
 | `locked` for more than 30 minutes | `failed` | back to `pending`, attempt not charged |
 | `running` and stuck | `failed` | back to `pending`, attempt charged. `failed` when no attempt is left |
 
-"Too old" is `max_retry_age_minutes` (60) since the task was created.
+"Too old" is `max_retry_age_minutes` (60) since the user last asked for the task (`_REQUESTED_AT_SQL`): `confirmed_at` when it was confirmed, else `created_at`. A retry by the daemon does not start the count again. A `pending` task ages by another clock, `_PENDING_SINCE_SQL`: the last change that put it back to `pending`, or the end of its `scheduled_for`. `fail_ancient_pending_tasks` fails it after `stale_pending_fail_hours` (2). So a write to a pending row must leave `updated_at` alone, unless it makes the row runnable again.
 
 "Stuck" is decided by the worker's heartbeat and not by how long the task ran. The worker writes `last_heartbeat` every `worker_heartbeat_seconds` (60) through the `_task_heartbeat` context manager. A running task is stuck when that has been silent for `worker_stuck_minutes` (10). If there was never a heartbeat, `started_at` must be older than `task_timeout_minutes` plus a margin. A slow task on the native brain, which has no process to look for, is therefore left alone. `_STUCK_RUNNING_PREDICATE` is the one statement of this rule. It has nothing to do with `HEARTBEAT.md`.
 

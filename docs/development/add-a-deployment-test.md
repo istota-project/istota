@@ -39,11 +39,23 @@ Skip this if the feature talks to nothing new. A service is anything the daemon 
 
 1. **Decide between a real server and a stub.** Run the real server if the client negotiates with it, as with Nextcloud and mail. A stub is right where the assertion is about what was sent, or where the real client programs drive it, as `glab` and `git` drive the forge stub.
 2. **Write it in `testbed/services/`.** Give it `name`, `container_url`, `config()`, `reset()` and `close()`. A stub over HTTP starts from `HttpStub` in `testbed/httpstub.py`, which records the calls. [The members of a service](internals/testbed.md#services) lists the optional ones. Use the standard library: `testbed/` depends on `cryptography` and nothing else.
-3. **Return config keys that Istota reads.** `config()` gives a fragment of `config.toml`. Istota only warns about an unknown key, so a misspelled one would start a stack that ignores your setting. `tests/test_testbed_services.py` loads every fragment and refuses that warning. If there is nothing to configure, return an empty fragment and say why in the docstring.
+3. **Return config keys that Istota reads.** `config()` gives a fragment of `config.toml`. Istota only warns about an unknown key, so a misspelled one would start a stack that ignores your setting. `tests/test_testbed_services.py` loads every fragment and refuses that warning. Some services have no key, because the daemon finds them through a user's own data: ntfy through a stored secret, a feed through a row. Return an empty fragment, say why in the docstring, and let the scenario point the daemon at the stub, as in [Write the scenario](#write-the-scenario).
 4. **Give a stub a credential to expect.** The compose tiers listen on every interface so that a container can reach the stub, which is an open port on a shared network. `HttpStub.start` refuses to listen off loopback without one. The test that searches the model's transcript for secrets also takes the value from there.
 5. **Make `reset()` cheap and complete.** It runs before each test, so that a failed test leaves its state to look at. What the daemon writes inside the container for your service goes in `container_state_paths`.
 6. **Register it.** Add the factory to `REGISTRY`, a branch to `services.build()`, the name to `HOST_STUBS` or `ATTACHED`, and the service to a profile. Add a new module to `only-include` in `testbed/pyproject.toml`: if you forget it, everything works here and only an installed copy lacks the file.
-7. **Run the checks:** `uv run pytest tests/test_testbed_services.py tests/test_testbed_config.py -q --no-header`.
+7. **Start the container of a real server.** Its factory starts nothing, so the profile has to. `compose_overlays` names a compose file that adds the server, and `compose_profiles` switches on a service that the shipped compose file already has. The profile for mail:
+
+    ```python
+    MAIL = Profile(
+        "mail",
+        services=("model", "mail"),
+        config={**MAIL_CONFIG, "mail_accounts": {"private_hosts": ["mail"]}},
+        compose_overlays=(MAIL_OVERLAY,),
+    )
+    ```
+
+    `SIGNALING` has `compose_profiles=("signaling",)` in that place. Without either, the config names a host that nothing answers on. What the compose file needs, such as a certificate's path or an image tag, comes from the service's `compose_env()`.
+8. **Run the checks:** `uv run pytest tests/test_testbed_services.py tests/test_testbed_config.py -q --no-header`.
 
 ## Write the scenario
 
@@ -59,8 +71,21 @@ Skip this if the feature talks to nothing new. A service is anything the daemon 
     ```
 
 2. Say what the model answers, turn by turn, with `@pytest.mark.script`. Without it, the model gives one plain answer. If the script needs a value that is made while the test runs, call `stack.script(...)` in the test.
-3. Wait for your own task. Pass `task_id`, `conversation_token`, `id_above` or `talk_token` to `wait_for_task`, never only `user_id`: the scheduler queues work of its own for the same user. The call returns as soon as the task ends in any way, so check the status.
-4. To assert that something did not happen, use `stack.mark` and a column that identifies your scenario. The stack is shared, so an earlier test's rows are still there, and a background job can add one during yours. `Probe.rows_above` refuses to run without a filter:
+3. If the service's `config()` is empty, point the daemon at the stub before you submit. Run Istota's own command in the container, with the service's `container_url`:
+
+    ```python
+    service = stack.service("ntfy")
+    result = stack.exec([
+        "uv", "run", "istota", "-c", "/data/config/config.toml",
+        "secret", "ensure", "-u", "testuser",
+        "--service", "ntfy", "--key", "server_url", "--value", service.container_url,
+    ])
+    assert result.returncode == 0, result.stderr
+    ```
+
+    `tests/smoke/test_notify_e2e.py` sets the topic and the token in the same way, and `tests/smoke/test_feeds_e2e.py` adds a feed.
+4. Wait for your own task. Pass `task_id`, `conversation_token`, `id_above` or `talk_token` to `wait_for_task`, never only `user_id`: the scheduler queues work of its own for the same user. The call returns as soon as the task ends in any way, so check the status.
+5. To assert that something did not happen, use `stack.mark` and a column that identifies your scenario. The stack is shared, so an earlier test's rows are still there, and a background job can add one during yours. `Probe.rows_above` refuses to run without a filter:
 
     ```python
     rows = stack.probe.rows_above("sent_emails", stack.mark, to_addr="stranger@example.com")
@@ -68,7 +93,7 @@ Skip this if the feature talks to nothing new. A service is anything the daemon 
     ```
 
     `source_type`, `conversation_token` and `to_addr` are the usual columns.
-5. If the test is about the start itself, ask for a stack of its own with `@pytest.mark.profile("full", fresh=True)`. That starts six containers for one test. Where a whole file needs it, make one module fixture that calls `stacks.get(profiles.FULL, fresh=True)`, as `tests/full/test_provisioning.py` does.
+6. If the test is about the start itself, ask for a stack of its own with `@pytest.mark.profile("full", fresh=True)`. That starts six containers for one test. Where a whole file needs it, make one module fixture that calls `stacks.get(profiles.FULL, fresh=True)`, as `tests/full/test_provisioning.py` does.
 
 ## Run it
 

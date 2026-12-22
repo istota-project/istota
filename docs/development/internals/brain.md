@@ -160,6 +160,12 @@ It puts its system prompt together from three parts, in this order: a built-in b
 
 Two failures leave the context as it was. A compaction whose summary failed keeps the messages and tries again later. A provider that refuses replayed reasoning or a strict tool schema gets the request once more without it, and the feature stays off for the rest of the attempt. A provider error for a context that is too long is the exception: if the summary fails there too, the attempt fails.
 
+Three options are off, or at the lower value, because of what the evals showed:
+
+- `compaction_background` is `false`: the main model of the evals got slower with it.
+- `tool_failure_nudge_after` is `0`: the hint did not reduce failed tool calls.
+- `prompt_cache_ttl` is `"5m"`: both providers in the evals cache by themselves and ignore the field.
+
 What an operator can set, and how a task runs, is in [How a task runs on the native brain](../../reference/configuration/models-and-brain.md#how-a-task-runs-on-the-native-brain). To run the loop from a checkout, see [Run the native brain locally](../run-the-native-brain-locally.md).
 
 ## Brain fallback (availability failover)

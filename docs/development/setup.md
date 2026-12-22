@@ -7,6 +7,7 @@ This guide shows you how to set up a checkout, run Istota from it, and try a who
 - Python 3.11 or later
 - [uv](https://docs.astral.sh/uv/)
 - `gitleaks` 8.19 or later, for the scan of each commit
+- Bash 4.4 or later as the first `bash` on your `PATH`, for the same scan. macOS has 3.2, so install one there with `brew install bash`
 - Node.js, if you change the web app or the documentation site
 
 Some work needs more. [External tooling](#external-tooling) has the list.
@@ -30,7 +31,7 @@ A skill whose packages are missing is left out of the prompt. `!skills` in chat 
 This repository is public, so each commit is scanned for credentials and private data. The hook is in the repository, and each clone has to switch it on:
 
 ```bash
-brew install gitleaks                                # On Linux, see the page below
+brew install gitleaks bash                           # On Linux, see the page below
 git config core.hooksPath .githooks                  # scripts/setup.sh does this too
 cp .private-data-local.example .private-data-local   # Ignored by git. Add your own terms
 ```

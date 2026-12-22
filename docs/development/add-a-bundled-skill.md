@@ -32,7 +32,7 @@ This guide shows you how to add a skill to this repository. A skill is a directo
 
     [The skill manifest](skill-manifest.md) has every field, and the placeholders that the body may use. Write the `description` with care: the model picks a skill from a menu of descriptions, and reads the body only after it chose. A skill whose rules put it into every prompt of some kind costs context each time.
 
-3. Set `egress`. Use `local` only if nothing that the skill runs sends bytes off the machine, and `external` otherwise. Every bundled skill states it.
+3. Set `egress`. Use `external` if the model can choose where the skill connects or sends data, as with a browser, a devbox or a website. Use `local` if the skill reaches only Istota and services that the operator or the user set up, as the calendar, bookmarks and email skills do. A `local` skill also runs in a job that is limited to approved hosts. If one of its commands could add a destination, that command has to refuse there: check `egress_limited()` from `istota.lib.egress_log`, as `feeds add` does. Every bundled skill states `egress`.
 4. Leave out `shared_room`, unless the skill reads nothing that belongs to the user it runs as: no workspace, no credential, no personal data. Only then set it to `safe`. A task on behalf of a guest can use a `safe` skill.
 5. If the skill needs a Python package, add the package to an extra in `pyproject.toml`, and name it in `dependencies`. An install without it hides the skill.
 6. If the skill needs something that not every install runs, name it in `requires_capability`. A new capability also needs a line in `Config.available_capabilities`.
@@ -93,10 +93,10 @@ With `cli: true`, the model runs `istota-skill my_skill <verb>`. The program doe
 Declare each variable in `env:`. This is the only place where one is connected to a skill: the executor and the proxy read the manifests, and need no edit.
 
 ```yaml
-env:
-  - {"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key","sensitive":true}
-  - {"var":"MY_API_HOST","from":"config","config_path":"my_section.api_host","when":"my_section.enabled"}
+env: [{"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key","sensitive":true},{"var":"MY_API_HOST","from":"config","config_path":"my_section.api_host","when":"my_section.enabled"}]
 ```
+
+Keep the whole list on one line. The front matter is not full YAML: a list with one `- ` item on each line gives the skill no variables, and there is no warning.
 
 Mark every credential `sensitive: true`. Without that, the value is in the environment of the model's own shell. [Where a value comes from](skill-manifest.md#where-a-value-comes-from) has the sources and the flags.
 
@@ -118,13 +118,14 @@ Add a dated line to `src/istota/skills/CHANGELOG.md` when a new or changed skill
 
 1. Start a Python shell or a test with `load_skill_index` and look for your skill in the result. A front matter that does not parse leaves the skill out.
 2. Write tests for the program. [Testing skills](testing.md#testing-skills) shows how to keep the other skills out of them.
-3. Run the checks that hold every skill, with your own tests:
+3. Add a row for the skill to [Skills](../reference/skills.md), and a row for each variable to [A task's environment](../reference/environment-variables.md#a-tasks-environment): under what the model's commands have, or for a `sensitive` one under the credentials. `tests/test_docs_inventories.py` fails without them.
+4. Run the checks that hold every skill, with your own tests:
 
     ```bash
     uv run pytest tests/test_skill_cli_facade.py tests/test_skill_host_paths_coverage.py tests/test_egress_grants.py tests/test_docs_inventories.py -q --no-header
     ```
 
-4. See the prompt that a task would get, without a model: `uv run istota task "a request for my skill" -u alice -x --dry-run`. The skill's description is in the menu of the first half.
+5. See the prompt that a task would get, without a model: `uv run istota task "a request for my skill" -u alice -x --dry-run`. The skill's description is in the menu of the first half.
 
 ## Related
 

@@ -1,6 +1,6 @@
 # Environment variables
 
-Every variable that Istota reads or sets, by who sets it and where. Istota's own settings are not variables: they are in [`config.toml`](configuration/index.md).
+The environment variables that you may set or meet, by who sets them and where. Switches that Istota's own programs pass to each other are left out. Istota's settings are not variables: they are in [`config.toml`](configuration/index.md).
 
 | Set by | In | Section |
 | --- | --- | --- |
@@ -120,6 +120,7 @@ These set the [browser watchdog](stack.md#the-health-verdict-and-the-watchdog). 
 | `CERTS_DIR`, `ACME_WEBROOT` | nginx's certificates (`letsencrypt/` with `TLS_CERT_SOURCE=acme`, else `certs/`) and the ACME webroot |
 | `ISTOTA_SITE_DIR` | `host.env`'s `SITE_DIR`, when nginx may serve it |
 | `BROWSER_PRIVATE_HOSTS` | The private hosts that `[private_hosts]` opens to the browser. Empty means none |
+| `INSTALL_CLAUDE_CODE` | For a build: `1` when a brain in `config.toml` needs the `claude` program, else `0`, and the image is built without it. A value you set wins. Unset, as in a plain `docker compose build`, the image has it |
 | `CLAUDE_CODE_VERSION`, `APT_MIRROR` | `host.env`'s values, for a build. Unset there, they are unset here, and the build uses its own |
 
 Two more are for one command at a time:
@@ -143,6 +144,7 @@ What the compose file and the images set. Do not set these yourself.
 | `ISTOTA_CONFIG_APPLIER` | `web` | `host` where the machine applies config changes, which turns the [config editor](config-editor.md) on |
 | `ISTOTA_WEB_STATIC_DIR`, `ISTOTA_WEB_RENDER_DIR` | image | The built web app, and the pages that are turned into images |
 | `ISTOTA_DEFAULT_LOG_FILE` | image | `/data/logs/istota.log`, used when `[logging]` has no `file` key. `file = ""` turns the file off |
+| `ISTOTA_CLAUDE_CODE_INSTALLED`, `ISTOTA_CLAUDE_CODE_VERSION` | image | What the build put in, which `istota doctor` compares with the config |
 | `ISTOTA_SITE` | `nginx` | `1` when a site is served at the root |
 | `ISTOTA_BAILEYS_SOCKET`, `ISTOTA_BAILEYS_SESSION_DIR`, `ISTOTA_BAILEYS_MEDIA_DIR` | `whatsapp-baileys` | Paths under `/data/db/whatsapp` |
 
@@ -153,7 +155,7 @@ Four hold keys. No task gets any of them:
 | `ISTOTA_SECRET_KEY` | `daemon`, `web` | The master key of the stored credentials. It wins over the file that `ISTOTA_SECRET_KEY_FILE` names, `/data/.secret_key` by default |
 | `ISTOTA_WEB_TOKEN_KEY` | `web` | The key of the stored Nextcloud tokens, from `/data/.web_token_key` when it is not set |
 | `ISTOTA_BROWSER_API_TOKEN` | `daemon`, `browser` | The browser API's token. The daemon also hands it to the programs of the `browse` and `markets` skills |
-| `CLAUDE_CODE_OAUTH_TOKEN` | `daemon` | The Claude subscription's token, with `[brain.claude_code] auth = "subscription"` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `daemon`, `web` | The Claude subscription's token, with `[brain.claude_code] auth = "subscription"` |
 
 ## Secret overrides
 
@@ -179,6 +181,7 @@ The daemon and the web service hold them. A task's own commands get none of them
 | `ISTOTA_WEB_TOKEN_STORAGE` | `web.token_storage`. An unknown value is warned about and ignored |
 | `ISTOTA_PROVIDER_<ID>_API_KEY` | `providers.<id>.api_key`, for every provider, built in or your own |
 | `ISTOTA_PROVIDER_<ID>_EXTRA_HEADERS` | `providers.<id>.extra_headers`, as a JSON object of header name to string value. Replaces the table whole; a value that is not such an object is ignored with a warning |
+| `ANTHROPIC_API_KEY` | An old name of `ISTOTA_PROVIDER_ANTHROPIC_API_KEY`, [still read for one release](models.md#names-from-before-providers) |
 | `ISTOTA_BRAIN_NATIVE_API_KEY` | Legacy, read for one release as native's provider's key; the provider's own variable wins |
 | `ISTOTA_BRAIN_NATIVE_EXTRA_HEADERS` | Legacy, read for one release as native's provider's headers, the same JSON object |
 | `ISTOTA_SMS_TWILIO_ACCOUNT_SID` | `sms.twilio.account_sid` |
@@ -340,6 +343,12 @@ These belong to a checkout. The pages that use them describe them:
 - [Test tiers](../development/test-tiers.md): `ISTOTA_LINUX_TIER_MODE` and the other settings of the tiers, `ISTOTA_IMAGE_TAG`, `ISTOTA_KEEP_TEST_IMAGES`
 - [Secret scanning](../development/secret-scanning.md): `PRECOMMIT_SCANS_REQUIRED`
 - [Run the native brain locally](../development/run-the-native-brain-locally.md): `ISTOTA_NATIVE_RECORD`
+
+One more is for the `money` program when it is run by itself, in a test for example:
+
+| Variable | Meaning |
+| --- | --- |
+| `MONEY_SECRETS_FILE` | A TOML file with the user's secrets for the money module, in place of the stored ones. Istota never sets it |
 
 ## Used by
 

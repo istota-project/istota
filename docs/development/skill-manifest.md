@@ -28,7 +28,7 @@ The skill's name is its directory's name. A `name` key has no effect. A boolean 
 
 `shared_room` decides whether a task that withholds everything can use the skill. A guest's turn in a [shared room](../reference/shared-rooms.md), and a task that nobody asked for in one, withhold every `private` skill. Any value but `safe` is read as `private`. The `safe` ones are `room`, `sensitive_actions`, `untrusted_input` and `writing`. See [Rooms](internals/rooms.md#what-a-task-may-reach).
 
-`egress` says whether the skill's program reaches the network itself. A scheduled job that is limited to approved hosts loses every `external` skill until its owner approves `skill:<name>`. Any value but `local` is read as `external`. See [the network access of a job](../reference/files/cron-md.md#network-access). `tests/test_egress_grants.py` requires every bundled skill to state it.
+`egress` says whether the model can choose, through the skill, where data goes. `local` is for a skill that reaches only Istota and services that the operator or the user set up. A scheduled job that is limited to approved hosts loses every `external` skill until its owner approves `skill:<name>`. Any value but `local` is read as `external`. See [the network access of a job](../reference/files/cron-md.md#network-access). `tests/test_egress_grants.py` requires every bundled skill to state it.
 
 ## Placeholders
 

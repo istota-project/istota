@@ -1889,6 +1889,16 @@ class TestTheTasksPage:
     INTERNALS = ROOT / "docs" / "development" / "internals" / "tasks.md"
     #: The calls that put a row in `tasks`, or hand one to a call that does.
     CREATORS = frozenset({"create_task", "record_inbound", "IncomingMessage"})
+    #: Where those calls take a source type from a variable, `(file, expression)`,
+    #: each a value that is in the set already.
+    PASSED_ON = frozenset({
+        ("cli.py", "source_type"),  # `--source-type`, else `talk` or `cli`
+        ("commands.py", "original.source_type"),  # a repeated task keeps its own
+        ("rooms/private_replies.py", "dest.surface"),  # a room surface
+        ("transport/ingest.py", "source_type"),  # the caller's
+        ("transport/ingest.py", "surface"),  # a room surface
+        ("transport/ingest.py", "msg.source_type"),  # the `IncomingMessage`'s
+    })
 
     @classmethod
     def source_types(cls) -> set[str]:
@@ -1899,7 +1909,7 @@ class TestTheTasksPage:
             if spec.room_role is not None
         }
         assert found, "no room surface"
-        literals = 0
+        literals, passed_on = 0, set()
         for path in sorted((ROOT / "src" / "istota").rglob("*.py")):
             tree = ast.parse(path.read_text())
             constants = {
@@ -1924,7 +1934,11 @@ class TestTheTasksPage:
                     if value is not None:
                         found.add(value)
                         literals += 1
+                    else:
+                        where = path.relative_to(ROOT / "src" / "istota").as_posix()
+                        passed_on.add((where, ast.unparse(keyword.value)))
         assert literals > 10, "the scan no longer sees the calls that create tasks"
+        assert passed_on == cls.PASSED_ON, "a source type the scan cannot read: say where it comes from"
         return found
 
     @staticmethod
@@ -1963,6 +1977,11 @@ class TestTheTasksPage:
             doc.replace("| `signup` |", "| `mailbox` |"), "| Source type |", wanted,
         ) == ["missing: signup", "not in the code: mailbox"]
 
+    def test_a_source_type_the_scan_cannot_read_fails(self, monkeypatch):
+        monkeypatch.setattr(type(self), "PASSED_ON", self.PASSED_ON - {("cli.py", "source_type")})
+        with pytest.raises(AssertionError, match="cannot read"):
+            self.source_types()
+
     def test_the_contributor_page_names_the_same_source_types(self):
         doc = self.INTERNALS.read_text()
         section = doc.split("\n## Creating a task\n")[1].split("\n## ")[0]
@@ -1974,13 +1993,13 @@ class TestTheTasksPage:
     def test_the_numbers_are_the_defaults(self):
         doc, s = self.PAGE.read_text(), Config().scheduler
         wanted = [
-            f"within {s.stale_pending_fail_hours} hours of its creation",
+            f"within {s.stale_pending_fail_hours} hours after it could start",
             f"stopped after {s.task_timeout_minutes} minutes",
             f"{s.confirmation_timeout_minutes // 60} hours without an answer",
             f"are deleted after {s.task_retention_days} days",
         ]
         assert [w for w in wanted if not states(doc, w)] == []
-        assert s.max_retry_age_minutes == 60 and "over an hour old" in doc
+        assert s.max_retry_age_minutes == 60 and "asked for over an hour ago" in doc
 
 
 class TestTheDatabasePage:
@@ -2177,13 +2196,27 @@ def compose_files() -> list[Path]:
 
 
 def compose_variables() -> set[str]:
-    """What the compose files take from outside: `${NAME`, and not compose's `$$` escape."""
+    """What the compose files take from outside: `${NAME`, not compose's `$$` escape, and
+    a build argument with no value, `- NAME`."""
     names: set[str] = set()
+    bare: set[str] = set()
     for path in compose_files():
         code = "\n".join(re.sub(r"(^|\s)#.*", "", ln) for ln in path.read_text().splitlines())
         names |= set(re.findall(r"(?<!\$)\$\{([A-Z][A-Z0-9_]+)", code))
-    assert len(names) > 40, sorted(names)
-    return names
+        bare |= set(re.findall(r"^\s*- ([A-Z][A-Z0-9_]+)\s*$", code, re.M))
+    bare -= {"SETUID", "SETGID", "SETPCAP", "ALL"}  # capabilities
+    assert len(names) > 40 and bare, (sorted(names), sorted(bare))
+    return names | bare
+
+
+def exported_secret_names() -> set[str]:
+    """The variable of each compose secret file that `istota-secrets` exports."""
+    compose = (ROOT / "docker" / "docker-compose.yml").read_text()
+    files = set(re.findall(r"file: \$\{ISTOTA_SECRETS_DIR[^}]*\}/(\w+)", compose))
+    script = (ROOT / "docker" / "istota" / "istota-secrets").read_text()
+    kept = re.search(r"^\s*(istota_\w+(?:\|istota_\w+)*)\) continue", script, re.M)
+    assert len(files) > 25 and kept
+    return {name.upper() for name in files - set(kept.group(1).split("|"))}
 
 
 def services_with_host_env() -> set[str]:
@@ -2225,44 +2258,102 @@ def documented_skills(section: str) -> dict[str, set[str]]:
     return found
 
 
-def runtime_variables() -> tuple[set[str], set[str]]:
-    """What `build_task_runtime` names itself: `(the model's, the skill programs' alone)`."""
-    from istota import executor
-    from istota.assignments import caller
-    from istota.browser import owner
-    from istota.lib import egress_log
-    from istota.mail import job_posture
-    from istota.sandbox import host_paths, task_env
+#: What `named_in` cannot read off a function because a call or a loop fills it
+#: in, and what stands for it: the names themselves, or None where the skills'
+#: manifests are the source and have a test of their own.
+FILLED_IN = {
+    "env.update(user_timezone_env(config, task, conn=conn))": "USER_TZ_VAR",
+    "env.update(pipefail_env())": "SHELLOPTS_VAR",
+    "env[k]": None,
+    "env[key]": None,  # `passthrough_env_vars`, the operator's own names
+    "env[identity_key]": ("USER", "LOGNAME"),
+    "proxy_base_env.update(skill_cli_tls_env(proxy_base_env, credential_env))": "SKILL_CLI_TLS_VARS",
+    "proxy_base_env.update(servarr_daemon_keyed_env(os.environ))": "SERVARR_DAEMON_KEYED_VAR",
+}
 
-    constants = {
-        name: value for module in (host_paths, egress_log, job_posture, caller, owner)
-        for name, value in vars(module).items() if name.endswith("_VAR")
-    }
-    tree = ast.parse(source_of(task_env.build_task_runtime))
+
+def named_in(function) -> tuple[dict[str, set[str]], set[str]]:
+    """The variables a function writes to `env` and `proxy_base_env`, and the
+    writes whose names it cannot read. A name in a constant is looked up in the
+    function's module and in what the function imports."""
+    import importlib
+
+    module = sys.modules[function.__module__]
+    tree = ast.parse(source_of(function))
+    constants = dict(vars(module))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            source = importlib.import_module("." * node.level + (node.module or ""), module.__package__)
+            constants.update({
+                a.asname or a.name: getattr(source, a.name) for a in node.names if hasattr(source, a.name)
+            })
     named: dict[str, set[str]] = {"env": set(), "proxy_base_env": set()}
+    unread: set[str] = set()
 
-    def add(target: ast.expr, key: ast.expr | None) -> None:
-        if not isinstance(target, ast.Name) or target.id not in named:
-            return
-        if isinstance(key, ast.Constant) and isinstance(key.value, str):
-            named[target.id].add(key.value)
-        elif isinstance(key, ast.Name) and key.id.endswith("_VAR"):
-            named[target.id].add(constants[key.id])
+    def add(target: str, key: ast.expr | None, written: str) -> None:
+        value = key.value if isinstance(key, ast.Constant) else constants.get(getattr(key, "id", ""))
+        if isinstance(value, str):
+            named[target].add(value)
+        else:
+            unread.add(written)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Subscript):
-                    add(target.value, target.slice)
-        elif (
-            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "update" and node.args and isinstance(node.args[0], ast.Dict)
-        ):
-            for key in node.args[0].keys:
-                add(node.func.value, key)
-    assert len(named["env"]) > 10 and len(named["proxy_base_env"]) > 5, named
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Subscript) and getattr(target.value, "id", "") in named:
+                    add(target.value.id, target.slice, ast.unparse(target))
+                elif getattr(target, "id", "") in named and isinstance(node.value, ast.Dict):
+                    for key in node.value.keys:
+                        add(target.id, key, ast.unparse(node.value))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            target = getattr(node.func.value, "id", "")
+            if target not in named or node.func.attr not in {"update", "setdefault"}:
+                continue
+            if node.func.attr == "setdefault":
+                add(target, node.args[0], ast.unparse(node))
+            elif node.args and isinstance(node.args[0], ast.Dict):
+                for key in node.args[0].keys:
+                    add(target, key, ast.unparse(node))
+            else:
+                unread.add(ast.unparse(node))
+    return named, unread
+
+
+def runtime_variables() -> tuple[set[str], set[str]]:
+    """What the daemon itself sets for a task: `(the model's, the skill programs' alone)`."""
+    from istota import config, executor
+    from istota.sandbox import confined_command, shell_exec, skill_proxy, task_env, tool_server
+
+    model: set[str] = set()
+    programs: set[str] = set()
+    unread: set[str] = set()
+    for function in (executor.build_clean_env, task_env.build_task_runtime):
+        named, missed = named_in(function)
+        assert len(named["env"]) > 4, function.__name__
+        model |= named["env"]
+        programs |= named["proxy_base_env"]
+        unread |= missed
+    assert unread == set(FILLED_IN), "a write whose variables the scan cannot read"
+    for written, name in FILLED_IN.items():
+        if name is None:
+            continue
+        if isinstance(name, str):
+            name = next(getattr(m, name) for m in (task_env, executor, config, shell_exec) if hasattr(m, name))
+        # The programs' trust-store names are in prose under their table.
+        if written.startswith("env"):
+            model |= {name} if isinstance(name, str) else set(name)
+        elif isinstance(name, str):
+            programs.add(name)
+    # Set around the environment: by the bridge in the sandbox, a
+    # confined command and the proxy's channel to a program.
+    model |= set(tool_server._PROXY_ENV_VARS)
+    for module, name, kind in (
+        (confined_command, "PRECOMMIT_SCANS_REQUIRED", model), (skill_proxy, "ISTOTA_CRED_FD", programs),
+    ):
+        assert f'env["{name}"] = ' in Path(module.__file__).read_text()
+        kind.add(name)
     withheld = set(executor._EXECUTOR_PROXY_ONLY_VARS)
-    return named["env"] - withheld, named["proxy_base_env"] | withheld
+    return model - withheld, programs | withheld
 
 
 class TestTheEnvironmentVariablePage:
@@ -2301,6 +2392,31 @@ class TestTheEnvironmentVariablePage:
         assert self.undocumented_compose_variables(without_rows(doc, "`NGINX_PUBLISH`")) == [
             "NGINX_PUBLISH", "NGINX_PUBLISH_TLS",
         ]
+        assert self.undocumented_compose_variables(without_rows(doc, "`INSTALL_CLAUDE_CODE`")) == [
+            "INSTALL_CLAUDE_CODE",
+        ]
+
+    @staticmethod
+    def undocumented_secrets(doc: str) -> list[str]:
+        rows = codes_in_first_column(doc)
+        patterns = [re.escape(row).replace("<ID>", r"\w+") for row in rows]
+        return sorted(n for n in exported_secret_names() if not any(re.fullmatch(p, n) for p in patterns))
+
+    def test_every_secret_file_has_a_row_under_its_variable(self):
+        doc = ENVIRONMENT_PAGE.read_text()
+        assert self.undocumented_secrets(doc) == []
+        assert self.undocumented_secrets(without_rows(doc, "`ANTHROPIC_API_KEY`")) == ["ANTHROPIC_API_KEY"]
+
+    def test_the_claude_token_names_the_services_that_mount_it(self):
+        import yaml
+
+        services = yaml.safe_load((ROOT / "docker" / "docker-compose.yml").read_text())["services"]
+        holders = {n for n, s in services.items() if "claude_code_oauth_token" in (s.get("secrets") or [])}
+        row = next(
+            ln for ln in ENVIRONMENT_PAGE.read_text().splitlines()
+            if ln.startswith("| `CLAUDE_CODE_OAUTH_TOKEN` |")
+        )
+        assert holders and set(re.findall(r"`([^`]+)`", row.split("|")[2])) == holders
 
     def test_the_page_names_the_containers_that_get_host_env(self):
         assert services_with_host_env() == {"daemon", "nginx"}
@@ -2334,14 +2450,65 @@ class TestTheEnvironmentVariablePage:
         withheld = {s.var for _n, s in bundled_env_specs() if s.proxy_only}
         assert withheld and withheld <= set(codes_in_first_column(subsection_of(doc, self.PROGRAMS)))
 
+    @classmethod
+    def runtime_problems(cls, doc: str) -> dict[str, list[str]]:
+        """The two tables against what sets them, in both directions."""
+        model, programs = runtime_variables()
+        plain = {s.var for _n, s in bundled_env_specs() if not s.sensitive and not s.proxy_only}
+        withheld = {s.var for _n, s in bundled_env_specs() if s.proxy_only}
+        found = {
+            cls.MODEL: name_problems(codes_in_first_column(subsection_of(doc, cls.MODEL)), model | plain),
+            cls.PROGRAMS: name_problems(
+                codes_in_first_column(subsection_of(doc, cls.PROGRAMS)), programs | withheld),
+        }
+        return {heading: problems for heading, problems in found.items() if problems}
+
     def test_what_the_daemon_sets_is_in_the_table_of_who_sees_it(self):
         doc = ENVIRONMENT_PAGE.read_text()
-        model, programs = runtime_variables()
-        in_model = set(codes_in_first_column(subsection_of(doc, self.MODEL)))
-        in_programs = set(codes_in_first_column(subsection_of(doc, self.PROGRAMS)))
-        assert not model - in_model
-        assert not programs - in_programs
-        assert not (programs - model) & in_model
-        moved = without_rows(doc, "| `ISTOTA_TURN_AUTHOR`")
-        assert "ISTOTA_TURN_AUTHOR" in programs
-        assert "ISTOTA_TURN_AUTHOR" not in codes_in_first_column(subsection_of(moved, self.PROGRAMS))
+        assert self.runtime_problems(doc) == {}
+        assert self.runtime_problems(without_rows(doc, "| `ISTOTA_TURN_AUTHOR`")) == {
+            self.PROGRAMS: ["ISTOTA_TURN_AUTHOR: not in the table"]}
+        for row, heading in (("ISTOTA_BOT_DIR_NAME", self.MODEL), ("ISTOTA_EGRESS_LOG", self.PROGRAMS)):
+            stale = doc.replace(f"| `{row}` |", f"| `NO_SUCH_VAR` | x |\n| `{row}` |")
+            assert self.runtime_problems(stale) == {heading: ["NO_SUCH_VAR: a row for a field nothing reads"]}
+
+    def test_a_write_the_scan_cannot_read_fails(self, monkeypatch):
+        gone = {k: v for k, v in FILLED_IN.items() if "servarr" not in k}
+        monkeypatch.setitem(globals(), "FILLED_IN", gone)
+        with pytest.raises(AssertionError, match="cannot read"):
+            runtime_variables()
+
+    def test_the_trust_store_names_of_the_programs_are_named(self):
+        from istota.executor import SKILL_CLI_TLS_VARS
+
+        prose = subsection_of(ENVIRONMENT_PAGE.read_text(), self.PROGRAMS).split("\nWith `SSL_CERT_FILE`")[1]
+        named = {"SSL_CERT_FILE", *re.findall(r"`([A-Z_]+)`", prose)}
+        assert named == set(SKILL_CLI_TLS_VARS)
+
+
+class TestTheBundledSkillGuide:
+    """The guide's `env:` samples, loaded the way a skill is."""
+
+    PAGE = ROOT / "docs" / "development" / "add-a-bundled-skill.md"
+
+    @staticmethod
+    def variables(sample: str, directory: Path) -> list[str]:
+        from istota.skills import _loader
+
+        body = sample if sample.startswith("---") else f"---\ndescription: x\n{sample}---\n"
+        directory.mkdir()
+        (directory / "skill.md").write_text(body)
+        return [spec.var for spec in _loader._load_skill_meta(directory).env_specs]
+
+    def test_every_sample_declares_the_variables_it_shows(self, tmp_path):
+        blocks = re.findall(r"^( *)```yaml\n(.*?)^ *```", self.PAGE.read_text(), re.M | re.S)
+        samples = [
+            "".join(ln.removeprefix(indent) for ln in block.splitlines(keepends=True))
+            for indent, block in blocks if "env:" in block
+        ]
+        assert len(samples) == 2
+        for n, sample in enumerate(samples):
+            shown = re.findall(r'"var":"(\w+)"', sample)
+            assert shown and self.variables(sample, tmp_path / str(n)) == shown
+        listed = samples[1].replace("env: [{", "env:\n  - {").replace("},{", "}\n  - {").replace("}]", "}")
+        assert self.variables(listed, tmp_path / "listed") == []
