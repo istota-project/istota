@@ -17,6 +17,10 @@ port other than 443, so it takes effect only where the operator has already allo
 that endpoint (`operator_endpoints`). The owner's grant narrows that decision to one
 job, and text a model wrote cannot name a LAN target into existence.
 
+A `credential:` entry is one stored credential for one assignment, or for one job
+without a room (#1391). It names no value, `approve_credential` is its only writer, and
+only the signed-in page calls that. A job's names the digest too.
+
 No `istota.db` import at load: `db._migrate_egress_seed_open` calls in here, and the
 module sits below it. The chat card's read takes `db.is_private_room_of` at call time.
 """
@@ -35,6 +39,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from istota.credentials.names import VAULT_NAME_RE
 from istota.lib.date_parse import iso_utc
 from istota.sandbox.net_guard import normal_host
 
@@ -69,7 +74,7 @@ SEND_MAIL_VALUES = (SEND_MAIL_HELD, SEND_MAIL_POLICY)
 _LATER_DIGEST_COLUMNS = frozenset({"send_mail", "precheck", "mail_posture"})
 _JOB_ROW_COLUMNS = (
     "id, name, cron_expression, timezone, reach, once, egress_request, enabled, "
-    "auto_disabled_at, file_error, " + ", ".join(DIGEST_COLUMNS)
+    "auto_disabled_at, file_error, conversation_token, " + ", ".join(DIGEST_COLUMNS)
 )
 JOB_RUNNING = "running"
 JOB_DISABLED = "disabled"
@@ -101,6 +106,18 @@ ORIGIN_RUNTIME = "runtime"
 #: Refusal entries that ask for a decision about a job's exact text, rather than name
 #: a host: every one is a `<kind>:<digest>` grant that an edit of the text drops.
 JOB_REQUESTS = (*ACCESS_REQUESTS, MAIL_REQUEST)
+#: One stored credential. The request row and CRON.md say `credential:<name>`, a job's
+#: grant `credential:<digest>:<name>`. Out of `JOB_REQUESTS`, whose requests name no value.
+CREDENTIAL = "credential"
+_CREDENTIAL_PREFIX = f"{CREDENTIAL}:"
+#: Why a job can hold no credential approval, for its owner.
+CREDENTIAL_BARS = {
+    "room": "This job has a room, so it uses each credential's own access. Change that in Settings, Credentials.",
+    "public": "A public job gets none of your credentials.",
+    "mail": "This job answers mail from other people, so it gets none of your credentials.",
+    "skill": "This job runs one skill command, which uses no stored credential.",
+    "module": "A module's job uses no stored credential.",
+}
 #: The entry kinds that name where a task may connect.
 HOST_KINDS = ("host", "endpoint")
 #: Skills that reach past anything a host list bounds: the browser and the devbox send
@@ -115,6 +132,9 @@ _HTTPS_PORT = 443
 _MAX_PORT = 65535
 MODULE_JOB_PREFIX = "_module."
 MAX_REFUSED_PER_SUBJECT = 20
+#: Credential requests a run filed, which it names freely. Fewer than the table's cap, so
+#: they can never leave no room for a host.
+MAX_RUNTIME_CREDENTIALS = 8
 #: What a job's `egress` may list. Room is left for every job request: at the table's
 #: cap, a declared row and a `public` row would evict each other on every sync.
 MAX_DECLARED = MAX_REFUSED_PER_SUBJECT - len(JOB_REQUESTS)
@@ -158,7 +178,7 @@ class RequestsChanged(EntryRefused):
 
 @dataclass(frozen=True)
 class Entry:
-    kind: str  # 'host' | 'endpoint' | 'skill' | 'public' | 'open' | 'mail'
+    kind: str  # 'host' | 'endpoint' | 'skill' | 'public' | 'open' | 'mail' | 'credential'
     value: str
 
     @property
@@ -184,6 +204,12 @@ def parse_entry(text: object) -> Entry:
         if not _SKILL_RE.fullmatch(name):
             raise EntryRefused("A skill entry is skill:<name>, in lowercase.")
         return Entry("skill", name)
+    if stripped.startswith(_CREDENTIAL_PREFIX):
+        value = stripped[len(_CREDENTIAL_PREFIX):]
+        digest, colon, name = value.rpartition(":")
+        if (colon and not _DIGEST_RE.fullmatch(digest)) or not VAULT_NAME_RE.fullmatch(name):
+            raise EntryRefused("A credential entry is credential:<name>, in lowercase.")
+        return Entry(CREDENTIAL, value)
     for kind in JOB_REQUESTS:
         if stripped.startswith(f"{kind}:"):
             digest = stripped[len(kind) + 1:]
@@ -418,6 +444,85 @@ def approved_hosts(conn: sqlite3.Connection, user_id: str, subject: str | None) 
 
 def approved_skills(conn: sqlite3.Connection, user_id: str, subject: str | None) -> frozenset[str]:
     return _entries_of_kind(grants_for(conn, user_id, subject), "skill")
+
+
+def requested_credential(entry: str) -> str | None:
+    """The name a request row or a CRON.md entry asks for, or None. A digest makes it a
+    grant, which is not a request."""
+    name = entry.removeprefix(_CREDENTIAL_PREFIX)
+    return name if name != entry and VAULT_NAME_RE.fullmatch(name) else None
+
+
+def _credential_grants(grants: "Iterable[str]") -> list[tuple[str, str, str]]:
+    """Each credential grant as `(entry, digest, name)`, the digest empty for an
+    assignment's."""
+    found = []
+    for text in grants:
+        if text.startswith(_CREDENTIAL_PREFIX):
+            digest, _, name = text[len(_CREDENTIAL_PREFIX):].rpartition(":")
+            found.append((text, digest, name))
+    return found
+
+
+def approved_credentials(
+    grants: "Iterable[str]", row: "Mapping | sqlite3.Row | None",
+) -> frozenset[str]:
+    """The credentials a subject's grants give it now: for a job (`row`), those approved
+    for its exact text while it can hold any; for an assignment (`row` None), all."""
+    if row is None:
+        return frozenset(name for _, digest, name in _credential_grants(grants) if not digest)
+    if credential_bar(row) is not None:
+        return frozenset()
+    current = job_digest(row)
+    return frozenset(name for _, digest, name in _credential_grants(grants) if digest == current)
+
+
+def credential_bar(row: "Mapping | sqlite3.Row") -> str | None:
+    """Why this job can hold no credential approval, a `CREDENTIAL_BARS` key, or None.
+
+    One with a room has the credential's own room access. The others run with no vault
+    whatever is approved, so an approval there would wait to come true by an edit."""
+    if row["name"].startswith(MODULE_JOB_PREFIX):
+        return "module"
+    if row["conversation_token"]:
+        return "room"
+    if row["skill"]:
+        return "skill"
+    if row["reach"] == POSTURE_PUBLIC:
+        return "public"
+    from istota.mail import job_posture
+
+    posture = job_posture.effective(
+        precheck=row["precheck"] or "", send_mail=row["send_mail"] or SEND_MAIL_HELD,
+        mail_posture=row["mail_posture"] or "",
+    )
+    return "mail" if posture == job_posture.CORRESPONDENT else None
+
+
+def credential_subject(conn: sqlite3.Connection, task: "db.Task") -> str | None:
+    """The subject this task can hold or ask for a credential as: only a wake or a job's
+    own occurrence, with no room. A subtask and a `!retry` copy descend from one and are
+    not it, so an approval stops there."""
+    if task.conversation_token:
+        return None
+    subject = subject_for(conn, task)
+    if subject is None:
+        return None
+    row = job_row(conn, task)
+    if row is not None and credential_bar(row) is not None:
+        return None
+    return subject
+
+
+def task_credentials(conn: sqlite3.Connection, task: "db.Task") -> frozenset[str]:
+    """The credentials approved for the subject this task runs, read live."""
+    subject = credential_subject(conn, task)
+    if subject is None:
+        return frozenset()
+    row = job_row(conn, task)
+    if row is not None and not _task_runs_row_text(conn, task, row):
+        return frozenset()
+    return approved_credentials(grants_for(conn, task.user_id, subject), row)
 
 
 @dataclass(frozen=True)
@@ -683,9 +788,81 @@ def declared_entries(raw: str | None) -> tuple[str, ...]:
     return tuple(value for value in values if isinstance(value, str))
 
 
-def unmet_entries(raw: str | None, grants: frozenset[str]) -> list[str]:
-    """What a job declared and its owner has not granted."""
-    return [entry for entry in declared_entries(raw) if entry not in grants]
+def unmet_entries(raw: str | None, grants: frozenset[str], digest: str) -> list[str]:
+    """What a job with this text declared and its owner has not granted."""
+    return [entry for entry in declared_entries(raw) if not entry_granted(grants, entry, digest)]
+
+
+def entry_granted(grants: frozenset[str], entry: str, digest: str) -> bool:
+    """Whether a declared entry is approved. A credential is approved for a text."""
+    name = requested_credential(entry)
+    if name is None:
+        return entry in grants
+    return f"{_CREDENTIAL_PREFIX}{digest}:{name}" in grants
+
+
+def drop_credentials(
+    conn: sqlite3.Connection, user_id: str, subject: str, names: "Iterable[str] | None" = None,
+) -> None:
+    """End this subject's approvals of these credentials (all with None), on the caller's
+    transaction, a run under way included. Its task rows go too, so that approving one
+    again does not bring it back to a run that lost it."""
+    wanted = None if names is None else frozenset(names)
+    from istota.credentials.broker.grants import APPROVAL_REVISION
+
+    dropped = set()
+    for text, _, name in _credential_grants(grants_for(conn, user_id, subject)):
+        if wanted is None or name in wanted:
+            conn.execute(
+                "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
+                (user_id, subject, text),
+            )
+            dropped.add(name)
+    kind, _, rest = subject.partition(":")
+    of_subject = (
+        "SELECT id FROM tasks WHERE assignment_id = ?" if kind == "assignment" else
+        "SELECT t.id FROM tasks t JOIN scheduled_jobs j ON j.id = t.scheduled_job_id "
+        "WHERE j.user_id = t.user_id AND j.name = ?"
+    )
+    for name in dropped:
+        conn.execute(
+            "DELETE FROM credential_task_grants WHERE user_id = ? AND name = ? "
+            f"AND policy_revision = ? AND task_id IN ({of_subject})",
+            (user_id, name, APPROVAL_REVISION, rest),
+        )
+
+
+def forget_credential(conn: sqlite3.Connection, user_id: str, name: str) -> None:
+    """The credential is gone: every approval of it goes, so one made later under the
+    same name starts with none. On the caller's transaction."""
+    subjects = {
+        row[0] for row in conn.execute(
+            "SELECT subject, entry FROM egress_grants WHERE user_id = ?", (user_id,),
+        ) if any(found == name for _, _, found in _credential_grants([row[1]]))
+    }
+    for subject in subjects:
+        drop_credentials(conn, user_id, subject, [name])
+
+
+def credential_approved(conn: sqlite3.Connection, user_id: str, name: str) -> bool:
+    """Whether any of this user's jobs or assignments holds this credential."""
+    return any(
+        found == name for row in conn.execute(
+            "SELECT entry FROM egress_grants WHERE user_id = ?", (user_id,),
+        ) for _, _, found in _credential_grants([row[0]])
+    )
+
+
+def end_credentials(conn: sqlite3.Connection, user_id: str, subject: str) -> None:
+    """This subject can hold no credential any more: its approvals and requests go."""
+    drop_credentials(conn, user_id, subject)
+    clear_credential_requests(conn, user_id, subject)
+
+
+def clear_credential_requests(conn: sqlite3.Connection, user_id: str, subject: str) -> None:
+    for item in list_refused(conn, user_id, subject):
+        if requested_credential(item["entry"]) is not None:
+            clear_refused(conn, user_id, subject, item["entry"])
 
 
 def sync_declared(
@@ -696,6 +873,8 @@ def sync_declared(
     previous: str | None,
     *,
     ask: bool,
+    ask_credentials: bool = False,
+    digest: str = "",
     file_digest: str | None = None,
 ) -> bool:
     """File a job's declared requests as rows the owner answers, on the caller's
@@ -708,20 +887,34 @@ def sync_declared(
     file stops asking, and an approval of it goes too: the owner has narrowed the list,
     and putting the entry back asks again. A host approved without the file ever naming
     it is not in ``previous`` and stays.
+
+    `ask_credentials` is apart from `ask`: no access a job has includes a credential, so
+    one is asked for whatever its `reach`. `digest` is the text a credential's approval
+    has to name.
     """
     entries = declared_entries(declared)
     for entry in declared_entries(previous):
         if entry not in entries:
+            name = requested_credential(entry)
+            if name is not None:
+                drop_credentials(conn, user_id, subject, [name])
             conn.execute(
                 "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
                 (user_id, subject, entry),
             )
             clear_refused(conn, user_id, subject, entry)
-    if not ask or not entries:
+    asks = [
+        entry for entry in entries
+        if (ask_credentials if requested_credential(entry) is not None else ask)
+    ]
+    if not asks:
         return False
     grants = grants_for(conn, user_id, subject)
     present = {row["entry"] for row in list_refused(conn, user_id, subject)}
-    missing = [entry for entry in entries if entry not in grants and entry not in present]
+    missing = [
+        entry for entry in asks
+        if not entry_granted(grants, entry, digest) and entry not in present
+    ]
     for entry in missing:
         note_refused(
             conn, user_id, subject, entry, origin=ORIGIN_DECLARED, file_digest=file_digest,
@@ -730,9 +923,10 @@ def sync_declared(
 
 
 def once_job_waiting(
-    conn: sqlite3.Connection, user_id: str, job_name: str, *, ceiling: str,
+    conn: sqlite3.Connection, user_id: str, job_name: str, *, ceiling: str, broker: bool = True,
 ) -> bool:
-    """Whether a due `once` job holds its fire for its owner.
+    """Whether a due `once` job holds its fire for its owner. With the credential
+    `broker` off no credential is approved anywhere, so it waits on none.
 
     It would run limited and delete itself, taking the request with it, so there
     would be no moment to approve it. An approval, or a `reach` the ceiling covers,
@@ -742,12 +936,32 @@ def once_job_waiting(
     if row is None or not row["once"]:
         return False
     grants = grants_for(conn, user_id, cron_subject(job_name))
+    if broker and _unmet_credentials(row, grants):
+        return True
     if job_state(grants, row) != "limited":
         return False
     return _waits_on_reach(row, ceiling) or (
         unapproved_reach(row["reach"], ceiling) == REACH_LIMITED
-        and bool(unmet_entries(row["egress_request"], grants))
+        and bool(_unmet_access(row, grants))
     )
+
+
+def _unmet_access(row: "Mapping | sqlite3.Row", grants: frozenset[str]) -> list[str]:
+    """The hosts and skills this job's file asks for and lacks."""
+    return [
+        entry for entry in unmet_entries(row["egress_request"], grants, job_digest(row))
+        if requested_credential(entry) is None
+    ]
+
+
+def _unmet_credentials(row: "Mapping | sqlite3.Row", grants: frozenset[str]) -> list[str]:
+    """The credentials this job's file asks for and lacks, none where it can hold none."""
+    if credential_bar(row) is not None:
+        return []
+    return [
+        entry for entry in unmet_entries(row["egress_request"], grants, job_digest(row))
+        if requested_credential(entry) is not None
+    ]
 
 
 def _waits_on_reach(row: "Mapping | sqlite3.Row", ceiling: str) -> bool:
@@ -776,6 +990,8 @@ def add_grant(
     if not _valid_subject(subject):
         raise EntryRefused("Unknown subject.")
     parsed = parse_entry(entry)
+    if parsed.kind == CREDENTIAL:
+        raise EntryRefused("A credential is approved on the job's or assignment's own page.")
     if parsed.kind in JOB_REQUESTS and not subject.startswith("cron:"):
         raise EntryRefused("Only a scheduled job has fixed text to approve.")
     if parsed.kind == "skill":
@@ -860,6 +1076,64 @@ def approve_saved_text(
     return parsed
 
 
+def approve_credential(
+    conn: sqlite3.Connection,
+    user_id: str,
+    subject: str,
+    name: str,
+    digest: str,
+    *,
+    decided_via: str,
+) -> None:
+    """Let one assignment, or one job without a room, use one stored credential, on the
+    caller's transaction. It takes effect at the subject's next run.
+
+    A writer, held to the same short list as `add_grant`, and to the signed-in page:
+    not the one-use link, not the CLI. A job's approval is of the text the page showed,
+    `digest`, as for `approve_job`: the run it is given to is whatever the text says.
+    An assignment has no such text, and its charter changes only on its owner's turn.
+    """
+    if decided_via != "web":
+        raise EntryRefused("A credential is approved on the job's or assignment's own page.")
+    if not subject_exists(conn, user_id, subject):
+        raise EntryRefused("There is no such job or assignment.")
+    if name not in offered_credentials(conn, user_id):
+        raise EntryRefused(
+            "You have no credential with that name and a site. Add it in Settings, Credentials."
+        )
+    prefix = _CREDENTIAL_PREFIX
+    row = job_row_by_subject(conn, user_id, subject)
+    if row is not None:
+        bar = credential_bar(row)
+        if bar is not None:
+            raise EntryRefused(CREDENTIAL_BARS[bar])
+        check_job_text(row, digest)
+        prefix = f"{_CREDENTIAL_PREFIX}{digest}:"
+    conn.execute(
+        "INSERT OR IGNORE INTO egress_grants (user_id, subject, entry, decided_via) "
+        "VALUES (?, ?, ?, ?)",
+        (user_id, subject, f"{prefix}{name}", decided_via),
+    )
+    clear_refused(conn, user_id, subject, f"{_CREDENTIAL_PREFIX}{name}")
+
+
+def offered_credentials(conn: sqlite3.Connection, user_id: str) -> dict[str, list[str]]:
+    """The stored credentials this user could approve, with the sites each is bound to.
+    Not a deployment's forge token, nor a folder share's secret, which are no entry a
+    person stored."""
+    from istota.credentials.broker import bindings
+
+    groups = bindings.credential_groups(conn, user_id)
+    offered = {}
+    for name in sorted(groups):
+        if name.startswith(_SENDER_WRITTEN_PREFIX) or not VAULT_NAME_RE.fullmatch(name):
+            continue
+        binding = bindings.get_entry_binding(conn, user_id, name, groups)
+        if binding and binding["hosts"]:
+            offered[name] = binding["hosts"]
+    return offered
+
+
 def check_job_text(row: "Mapping | sqlite3.Row", digest: str) -> None:
     """`StaleJob` unless this row's text is the text the person was shown."""
     if digest != job_digest(row):
@@ -922,6 +1196,10 @@ def set_job_access(
 def remove_grant(conn: sqlite3.Connection, user_id: str, subject: str, entry: str) -> None:
     """Take an approval off. It leaves a dismissed row: a job whose file still asks for
     this would otherwise ask again on the next tick, against the owner's own decision."""
+    if entry.startswith(_CREDENTIAL_PREFIX):
+        name = entry.rpartition(":")[2]
+        drop_credentials(conn, user_id, subject, [name])
+        entry = f"{_CREDENTIAL_PREFIX}{name}"
     conn.execute(
         "DELETE FROM egress_grants WHERE user_id = ? AND subject = ? AND entry = ?",
         (user_id, subject, entry),
@@ -938,8 +1216,8 @@ def remove_grant(conn: sqlite3.Connection, user_id: str, subject: str, entry: st
 def drop_job_approvals(
     conn: sqlite3.Connection, user_id: str, subject: str, *, keep_digest: str,
 ) -> list[str]:
-    """Delete the `open:`, `public:` and `mail:` rows that do not name this digest,
-    and return which kinds went. Host and `skill:` entries stay, on purpose (#984):
+    """Delete the `open:`, `public:`, `mail:` and `credential:` rows that do not name this
+    digest, and return the requests they answered. Host and `skill:` entries stay, on purpose (#984):
     see "Grants that survive an edit" in docs/development/internals/egress.md."""
     dropped = []
     for kind in JOB_REQUESTS:
@@ -950,6 +1228,15 @@ def drop_job_approvals(
         )
         if cursor.rowcount > 0:
             dropped.append(kind)
+    stale = sorted({
+        name for _, digest, name in _credential_grants(grants_for(conn, user_id, subject))
+        if digest != keep_digest
+    })
+    for name in stale:
+        kept = f"{_CREDENTIAL_PREFIX}{keep_digest}:{name}" in grants_for(conn, user_id, subject)
+        drop_credentials(conn, user_id, subject, [name])
+        if not kept:
+            dropped.append(f"{_CREDENTIAL_PREFIX}{name}")
     return dropped
 
 
@@ -976,16 +1263,20 @@ def drop_unasked_access(
 def approvals_of_text(
     conn: sqlite3.Connection, user_id: str, subject: str, digest: str,
 ) -> dict[str, sqlite3.Row]:
-    """When and how each job request naming this digest was decided, by kind."""
-    return {
-        kind: row
-        for kind in JOB_REQUESTS
-        for row in conn.execute(
-            "SELECT decided_at, decided_via FROM egress_grants "
-            "WHERE user_id = ? AND subject = ? AND entry = ?",
-            (user_id, subject, f"{kind}:{digest}"),
-        )
-    }
+    """When and how each approval naming this digest was decided, by the request entry
+    it answered."""
+    prefixes = {f"{kind}:{digest}": kind for kind in JOB_REQUESTS}
+    decided = {}
+    for row in conn.execute(
+        "SELECT entry, decided_at, decided_via FROM egress_grants WHERE user_id = ? AND subject = ?",
+        (user_id, subject),
+    ):
+        request = prefixes.get(row["entry"])
+        for _, approved, name in _credential_grants([row["entry"]]):
+            request = f"{_CREDENTIAL_PREFIX}{name}" if approved == digest else None
+        if request is not None:
+            decided[request] = row
+    return decided
 
 
 def record_dropped_approval(
@@ -1075,8 +1366,9 @@ def note_refused(
 
     Past `MAX_REFUSED_PER_SUBJECT` the oldest goes. A host goes before a request
     for a decision about the job, or a flood of hosts could hide that request, and
-    a declared host before a runtime one, since the sync files it again from the file
-    while a runtime row's origin is held nowhere else.
+    a declared entry before a runtime one, since the sync files it again from the file
+    while a runtime row's origin is held nowhere else. A run picks the credential names it
+    asks for, so those have a cap of their own, `MAX_RUNTIME_CREDENTIALS`.
     """
     if len(entry) > _MAX_HOST_CHARS:
         logger.debug("egress_refused_too_long: not stored")
@@ -1093,7 +1385,18 @@ def note_refused(
     conn.execute(
         "DELETE FROM egress_refused WHERE rowid IN ("
         "  SELECT rowid FROM egress_refused WHERE user_id = ? AND subject = ?"
-        "  ORDER BY entry IN ('open', 'public', 'mail') DESC, origin IS 'runtime' DESC,"
+        "  AND substr(entry, 1, 11) = 'credential:' AND origin IS NOT 'declared'"
+        "  ORDER BY approved_text IS NOT NULL DESC, last_seen DESC, rowid DESC"
+        "  LIMIT -1 OFFSET ?"
+        ")",
+        (user_id, subject, MAX_RUNTIME_CREDENTIALS),
+    )
+    conn.execute(
+        "DELETE FROM egress_refused WHERE rowid IN ("
+        "  SELECT rowid FROM egress_refused WHERE user_id = ? AND subject = ?"
+        "  ORDER BY entry IN ('open', 'public', 'mail') DESC,"
+        "  (substr(entry, 1, 11) = 'credential:' AND origin IS NOT 'declared') DESC,"
+        "  origin IS 'runtime' DESC,"
         "  last_seen DESC, rowid DESC"
         "  LIMIT -1 OFFSET ?"
         ")",
@@ -1119,6 +1422,8 @@ def entries_from_log(pairs: "Iterable[tuple[str, str]]") -> set[str]:
             if parsed.kind == "host":
                 entries.add(parsed.text)
         elif channel == "browse" and text == "open":
+            entries.add(text)
+        elif channel == CREDENTIAL and requested_credential(text) is not None:
             entries.add(text)
         elif channel == "skill" and text.startswith("skill:"):
             try:
@@ -1204,13 +1509,15 @@ def request_origin(entry: str, stored: str | None, row: "Mapping | sqlite3.Row |
 
 def open_declared(conn: sqlite3.Connection, user_id: str, subject: str) -> list[str]:
     """The declared requests still waiting on the owner, which Approve all and Deny all
-    decide: hosts, `skill:` entries and a raised reach. `mail` has its own approval."""
+    decide: hosts, `skill:` entries and a raised reach. `mail` has its own approval, and
+    so has each credential, which is why the one-use link cannot approve one."""
     row = job_row_by_subject(conn, user_id, subject)
     return sorted(
         item["entry"]
         for item in list_refused(conn, user_id, subject)
         if not item["dismissed"]
         and item["entry"] != MAIL_REQUEST
+        and requested_credential(item["entry"]) is None
         and request_origin(item["entry"], item["origin"], row) == ORIGIN_DECLARED
     )
 
@@ -1246,6 +1553,7 @@ def declared_requests_by_task(
     ceiling: str,
     user_tz: str,
     surfaces: tuple[str, ...] = _CARD_SOURCE_TYPES,
+    broker: bool = True,
 ) -> list[dict]:
     """Each job's open declared requests, under the task whose CRON.md text the sync
     filed them from (#1336). Read only.
@@ -1305,7 +1613,9 @@ def declared_requests_by_task(
                 "next_run_at": cron_loader.job_next_run(
                     job["cron_expression"], job["timezone"], job_run_state(job), user_tz,
                 ),
-                "network": describe_subject(conn, user_id, subject, ceiling=ceiling),
+                "network": describe_subject(
+                    conn, user_id, subject, ceiling=ceiling, broker=broker,
+                ),
             })
     items.sort(key=lambda item: (item["task_id"], item["subject"]))
     return items
@@ -1503,6 +1813,7 @@ def _mail_posture_view(row: sqlite3.Row) -> dict:
 
 def describe_subject(
     conn: sqlite3.Connection, user_id: str, subject: str, *, ceiling: str = REACH_LIMITED,
+    broker: bool = True,
 ) -> dict:
     """One subject as the page and `istota egress list` show it. Hostnames and job
     text are for the owner's own session or the operator's terminal, and are data.
@@ -1510,7 +1821,8 @@ def describe_subject(
     `waiting_on` lists a `once` job's declared entries while it holds its fire, a
     dismissed one included, since the job waits on it all the same. A job the scheduler
     is not firing is waiting on nothing here. `by_default` is the state a limited job
-    runs in anyway, because the ceiling covers it.
+    runs in anyway, because the ceiling covers it. With the credential `broker` off a
+    credential request is left out: the page has nothing to answer it with.
     """
     grants = grants_for(conn, user_id, subject)
     row = job_row_by_subject(conn, user_id, subject)
@@ -1524,6 +1836,7 @@ def describe_subject(
         }
         for item in list_refused(conn, user_id, subject)
         if not item["dismissed"]
+        and (broker or requested_credential(item["entry"]) is None)
     ]
     job = None
     waiting_on: list[str] = []
@@ -1537,11 +1850,15 @@ def describe_subject(
         shown = {column: visible_text(row[column] or "") for column in SHOWN_COLUMNS}
         run_state = job_run_state(row)
         waiting = run_state == JOB_RUNNING and once_job_waiting(
-            conn, user_id, row["name"], ceiling=ceiling,
+            conn, user_id, row["name"], ceiling=ceiling, broker=broker,
         )
+        limited = job_state(grants, row) == "limited"
         # A job waiting on its `reach` waits on that approval whatever its hosts say.
-        if waiting and not _waits_on_reach(row, ceiling):
-            waiting_on = unmet_entries(row["egress_request"], grants)
+        if waiting and not (limited and _waits_on_reach(row, ceiling)):
+            if limited and unapproved_reach(row["reach"], ceiling) == REACH_LIMITED:
+                waiting_on = _unmet_access(row, grants)
+            if broker:
+                waiting_on += _unmet_credentials(row, grants)
         job = {
             "run_state": run_state,
             "once": bool(row["once"]),
@@ -1570,6 +1887,10 @@ def describe_subject(
         "skills": sorted(_entries_of_kind(grants, "skill")),
         "approvals": sorted(
             text for text in grants if text.partition(":")[0] in JOB_REQUESTS
+        ),
+        "credentials": sorted(approved_credentials(grants, row)),
+        "credentials_unavailable": (
+            CREDENTIAL_BARS.get(credential_bar(row) or "", "") if row is not None else ""
         ),
         "job": job,
         "waiting_on": waiting_on,

@@ -2,8 +2,6 @@
 
 The documentation follows [Diátaxis](https://diataxis.fr/): every page is a tutorial, a how-to guide, reference or explanation, and never two of them. This page has the rules for each type, where a page goes, how to move one, and how to build the site.
 
-The older pages are still being sorted. Until that is done, some directories hold pages organised by feature. In `tests/test_docs_structure.py`, `PAGES_BEFORE_THE_RESTRUCTURE` lists the pages there were and `SORTED` the ones that are done. A new page follows the rules below from the start, whatever its neighbours look like.
-
 ## Which type a passage is
 
 Ask two questions. Does it direct action, or describe something? Does it serve someone who is learning, or someone who is working?

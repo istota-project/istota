@@ -24,8 +24,7 @@ The rules, first match wins (spec Design section 7):
 
 Every candidate passes `budget.check_before_wake` first; a spent budget pauses
 it instead. The wake task is created only when the wake is due, never ahead
-with `scheduled_for`, because `fail_ancient_pending_tasks` and `claim_task`'s
-recovery key on `created_at`.
+with `scheduled_for`, because `claim_task`'s recovery keys on `created_at`.
 
 A wake task is an ordinary task in its own queue: `source_type` and `queue`
 `assignment`, `max_attempts = 1` (the next wake is the retry), no conversation

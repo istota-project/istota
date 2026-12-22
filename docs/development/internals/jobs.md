@@ -4,7 +4,7 @@ sidebar_label: Jobs and health checks
 
 # Jobs and health checks
 
-This page covers how `CRON.md` and `HEARTBEAT.md` become work, for someone changing that code. What a user or an operator sees is in [`CRON.md`](../../reference/files/cron-md.md), [`HEARTBEAT.md`](../../reference/files/heartbeat-md.md) and the guides under Automate. Those pages carry no source paths, so a change to the code below has to be carried to them by hand. The network rule is in [Network access](egress.md), and the daemon's loop in [Scheduler](../../architecture/scheduler.md).
+This page covers how `CRON.md` and `HEARTBEAT.md` become work, for someone changing that code. What a user or an operator sees is in [`CRON.md`](../../reference/files/cron-md.md), [`HEARTBEAT.md`](../../reference/files/heartbeat-md.md) and the guides under Automate. Those pages carry no source paths, so a change to the code below has to be carried to them by hand. The network rule is in [Network access](egress.md), and the daemon's loop in [Scheduler](scheduler.md).
 
 ## From the file to the table
 

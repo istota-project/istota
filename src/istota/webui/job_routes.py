@@ -33,7 +33,15 @@ from istota.rooms import egress
 from istota.storage import read_user_config_file
 from istota.webui.request_guards import BodyError, read_bounded_body
 from istota.webui.router_stubs import require_auth, verify_origin
-from istota.webui.settings_http import NO_STORE, not_found, parse_id, refusal, request_config, usable_external_skills
+from istota.webui.settings_http import (
+    NO_STORE,
+    not_found,
+    offered_credentials,
+    parse_id,
+    refusal,
+    request_config,
+    usable_external_skills,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +215,10 @@ def _job_view(
         "revision": cron_loader.job_revision(file_job) if editable else None,
         "editable": editable,
         "network": (
-            egress.describe_subject(conn, user_id, egress.cron_subject(row.name), ceiling=ceiling)
+            egress.describe_subject(
+                conn, user_id, egress.cron_subject(row.name), ceiling=ceiling,
+                broker=config.security.credential_broker.enabled,
+            )
             if row is not None else None
         ),
     }
@@ -268,11 +279,13 @@ def _listing(config, user_id: str) -> dict:
             )
             for name in sorted(names, key=str.casefold)
         ]
+        credentials = offered_credentials(config, conn, user_id)
     return {
         "jobs": jobs,
         "file": {"readable": readable, "errors": errors},
         "options": _options(config, user_id),
         "external_skills": sorted(usable_external_skills(config, user_id)),
+        "credentials": credentials,
         "timezone": user_tz,
         "sending_mail": _sending_mail(config, user_id),
     }

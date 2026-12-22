@@ -27,5 +27,5 @@ A single pass also does one round of polling, so it reads mail and messages and 
 
 ## Used by
 
-- [Scheduler](../../architecture/scheduler.md)
+- [Scheduler](../../development/internals/scheduler.md)
 - [Development setup](../../development/setup.md)

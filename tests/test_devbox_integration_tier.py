@@ -10,7 +10,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 INTEGRATION_TEST = REPO / "tests" / "test_skills_devbox_integration.py"
-TESTING_DOC = REPO / "docs" / "development" / "testing.md"
+TESTING_DOC = REPO / "docs" / "development" / "test-tiers.md"
 DEVBOX_SKILL = REPO / "src" / "istota" / "skills" / "devbox" / "skill.md"
 ENV_PROBE = REPO / "tests" / "support" / "devbox_user_option_probe.py"
 

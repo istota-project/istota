@@ -2236,7 +2236,8 @@ def claim_task(
 
     Args:
         worker_id: Unique identifier for the claiming worker.
-        max_retry_age_minutes: Tasks older than this are failed instead of retried.
+        max_retry_age_minutes: Tasks asked for longer ago than this
+            (`_REQUESTED_AT_SQL`) are failed instead of retried.
         user_id: If provided, only claim tasks for this user.
         queue: If provided, only claim tasks in this queue ('foreground' or 'background').
         stuck_running_minutes: Fallback stuck threshold for a 'running' task that
@@ -2673,8 +2674,11 @@ def release_task_for_restart(
     immediately, which is what ``recover_orphaned_tasks_on_startup`` already
     does for the SIGKILL variant of the same event.
 
-    Bounded by ``fail_ancient_pending_tasks``: a released row that never gets
-    claimed is reaped like any other stale pending task.
+    A released row that never gets claimed is reaped by
+    ``fail_ancient_pending_tasks``, counted from the release. How often a task
+    may be released has no limit: each round takes another restart from outside,
+    and a daemon that dies instead goes through ``recover_orphaned_tasks``,
+    which charges the attempt.
     """
     conn.execute(
         """
@@ -12874,6 +12878,19 @@ def get_recent_conversation_skills(
 # ============================================================================
 
 
+# When a `pending` task last became runnable. Every write that puts a row back
+# to `pending` stamps `updated_at`, and nothing else may stamp it on a pending
+# row, or a stuck task never ages out. `scheduled_for` is the end of a backoff
+# or a hold. `created_at` is only when the task was made (ISSUE-1408).
+_PENDING_SINCE_SQL = (
+    "MAX(COALESCE(updated_at, created_at), COALESCE(scheduled_for, ''))"
+)
+
+# When the user last asked for a task, which is what `max_retry_age_minutes`
+# counts from: a yes asks again, a retry of the daemon's own does not.
+_REQUESTED_AT_SQL = "COALESCE(confirmed_at, created_at)"
+
+
 def expire_stale_confirmations(conn: sqlite3.Connection, timeout_minutes: int) -> list[dict]:
     """
     Cancel tasks that have been pending_confirmation longer than timeout.
@@ -12910,7 +12927,8 @@ def expire_stale_confirmations(conn: sqlite3.Connection, timeout_minutes: int) -
 
 def get_stale_pending_tasks(conn: sqlite3.Connection, warn_minutes: int) -> list[Task]:
     """
-    Get tasks that have been pending longer than threshold for logging.
+    Get tasks that have been pending longer than threshold for logging,
+    counted from when they last became runnable (`_PENDING_SINCE_SQL`).
     Excludes tasks that are scheduled for the future.
     """
     cursor = conn.execute(
@@ -12918,7 +12936,7 @@ def get_stale_pending_tasks(conn: sqlite3.Connection, warn_minutes: int) -> list
         SELECT {_TASK_COLUMNS}
         FROM tasks
         WHERE status = 'pending'
-        AND created_at < datetime('now', '-' || ? || ' minutes')
+        AND {_PENDING_SINCE_SQL} < datetime('now', '-' || ? || ' minutes')
         AND (scheduled_for IS NULL OR scheduled_for <= datetime('now'))
         """,
         (warn_minutes,),
@@ -12928,19 +12946,20 @@ def get_stale_pending_tasks(conn: sqlite3.Connection, warn_minutes: int) -> list
 
 def fail_ancient_pending_tasks(conn: sqlite3.Connection, fail_hours: int) -> list[dict]:
     """
-    Auto-fail tasks that have been pending too long.
+    Auto-fail tasks that have been pending too long, counted from when they
+    last became runnable (`_PENDING_SINCE_SQL`).
     Returns list of failed task info for notification.
     Excludes tasks that are scheduled for the future.
     """
     cursor = conn.execute(
-        """
+        f"""
         UPDATE tasks
         SET status = 'failed',
             error = 'Task timed out - pending too long without being processed',
             completed_at = datetime('now'),
             updated_at = datetime('now')
         WHERE status = 'pending'
-        AND created_at < datetime('now', '-' || ? || ' hours')
+        AND {_PENDING_SINCE_SQL} < datetime('now', '-' || ? || ' hours')
         AND (scheduled_for IS NULL OR scheduled_for <= datetime('now'))
         RETURNING id, user_id, conversation_token, source_type, prompt
         """,
@@ -12974,16 +12993,16 @@ def fail_stuck_locked_running_tasks(
     """
     failed = []
 
-    # Fail old stale locks (created too long ago to be worth retrying)
+    # Fail old stale locks (asked for too long ago to be worth retrying)
     cursor = conn.execute(
-        """
+        f"""
         UPDATE tasks
         SET status = 'failed', error = 'Task too old to retry (stale lock)',
             locked_at = NULL, locked_by = NULL,
             completed_at = datetime('now'), updated_at = datetime('now')
         WHERE status = 'locked'
         AND locked_at < datetime('now', '-30 minutes')
-        AND created_at < datetime('now', ? || ' minutes')
+        AND {_REQUESTED_AT_SQL} < datetime('now', ? || ' minutes')
         RETURNING id, user_id, conversation_token, source_type
         """,
         (f"-{max_retry_age_minutes}",),
@@ -12993,12 +13012,13 @@ def fail_stuck_locked_running_tasks(
 
     # Release recent stale locks (younger tasks get retried)
     conn.execute(
-        """
+        f"""
         UPDATE tasks
-        SET status = 'pending', locked_at = NULL, locked_by = NULL
+        SET status = 'pending', locked_at = NULL, locked_by = NULL,
+            updated_at = datetime('now')
         WHERE status = 'locked'
         AND locked_at < datetime('now', '-30 minutes')
-        AND created_at >= datetime('now', ? || ' minutes')
+        AND {_REQUESTED_AT_SQL} >= datetime('now', ? || ' minutes')
         """,
         (f"-{max_retry_age_minutes}",),
     )
@@ -13012,7 +13032,7 @@ def fail_stuck_locked_running_tasks(
             completed_at = datetime('now'), updated_at = datetime('now')
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
-        AND created_at < datetime('now', ? || ' minutes')
+        AND {_REQUESTED_AT_SQL} < datetime('now', ? || ' minutes')
         RETURNING id, user_id, conversation_token, source_type
         """,
         (*_stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
@@ -13029,10 +13049,11 @@ def fail_stuck_locked_running_tasks(
         f"""
         UPDATE tasks
         SET status = 'pending', started_at = NULL, locked_at = NULL, locked_by = NULL,
-            last_heartbeat = NULL, worker_pid = NULL, attempt_count = attempt_count + 1
+            last_heartbeat = NULL, worker_pid = NULL, attempt_count = attempt_count + 1,
+            updated_at = datetime('now')
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
-        AND created_at >= datetime('now', ? || ' minutes')
+        AND {_REQUESTED_AT_SQL} >= datetime('now', ? || ' minutes')
         AND attempt_count < max_attempts
         """,
         (*_stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
@@ -13118,7 +13139,7 @@ def recover_orphaned_tasks(
         WHERE status IN ('running', 'locked')
         AND (
             attempt_count >= max_attempts
-            OR created_at < datetime('now', ? || ' minutes')
+            OR {_REQUESTED_AT_SQL} < datetime('now', ? || ' minutes')
             OR source_type IN ({_INLINE_ONLY_IN})
         )
         RETURNING id, user_id, conversation_token, source_type

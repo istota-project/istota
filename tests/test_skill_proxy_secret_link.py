@@ -339,7 +339,7 @@ class TestTheShim:
 
     def test_the_verb_is_documented(self):
         assert "request-link NAME --url URL [--username]" in credential_shim.USAGE
-        assert "Ten verbs" in credential_shim.__doc__
+        assert "Eleven verbs" in credential_shim.__doc__
 
 
 class TestTheUsersLanguage:

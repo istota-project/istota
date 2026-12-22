@@ -8,13 +8,13 @@
     setNetworkJobAccess,
     type NetworkSubject,
   } from '$lib/api';
-  import DiffBlock from '$lib/admin/config/DiffBlock.svelte';
   import { policyLabel } from '$lib/mail/outboundPolicy';
   import {
     ACCESS_NAME,
     ACCESS_REQUESTS,
     UNBOUNDED_SKILLS,
     accessBadge,
+    credentialOf,
     entryKind,
     entryWords,
     orderEntries,
@@ -40,6 +40,7 @@
   import HiddenCharactersNotice from './HiddenCharactersNotice.svelte';
   import JobAccessDialog from './JobAccessDialog.svelte';
   import JobText from './JobText.svelte';
+  import JobTextChanges from './JobTextChanges.svelte';
   import RequestEntry from './RequestEntry.svelte';
 
   let {
@@ -73,17 +74,6 @@
     { value: 'open', label: 'Full access' },
   ];
   const ACCESS_RANK: Record<string, number> = { limited: 0, public: 1, open: 2 };
-  const FIELD_LABEL: Record<string, string> = {
-    prompt: 'Prompt',
-    command: 'Command',
-    skill: 'Skill',
-    skill_args: 'Skill arguments',
-    publish_shared_kv: 'Publish target',
-    publish_shared_kv_trusted: 'Publish marked trusted (1 means yes)',
-    send_mail: 'Mail it sends',
-    precheck: 'Precheck',
-    mail_posture: 'How it answers mail',
-  };
 
   const job = $derived(subject.job);
   const stateBadge = $derived(accessBadge(subject));
@@ -92,7 +82,10 @@
   const isDeclared = (row: { origin?: string }) => row.origin === 'declared';
   const hostRefusals = $derived(
     orderEntries(
-      subject.refused.filter((row) => !JOB_REQUESTS.has(row.entry) && !isDeclared(row)),
+      subject.refused.filter(
+        (row) =>
+          !JOB_REQUESTS.has(row.entry) && credentialOf(row.entry) === null && !isDeclared(row),
+      ),
       (row) => row.entry,
     ),
   );
@@ -101,7 +94,10 @@
   );
   const asksOpen = $derived(accessRefusals.some((row) => row.entry === 'open'));
   const asksPublic = $derived(accessRefusals.some((row) => row.entry === 'public'));
-  const reasked = $derived(subject.refused.filter((row) => row.dropped_approval));
+  // A credential's is on its own card.
+  const reasked = $derived(
+    subject.refused.filter((row) => row.dropped_approval && credentialOf(row.entry) === null),
+  );
   const explains = (entry: string) => reasked.some((row) => row.entry === entry);
   const offeredSkills = $derived(externalSkills.filter((name) => !subject.skills.includes(name)));
   const access = $derived<Access>(subject.by_default ?? subject.state);
@@ -283,15 +279,7 @@
           This text is too long to compare here. Choose the access below to read it in full.
         </p>
       {:else}
-        {#if record.changes.length === 0}
-          <p>The text is back to what you approved.</p>
-        {/if}
-        {#each record.changes as change (change.field)}
-          <div class="vstack change">
-            <span class="caption">{FIELD_LABEL[change.field] ?? change.field}</span>
-            <DiffBlock lines={change.lines} fileHeaders={false} />
-          </div>
-        {/each}
+        <JobTextChanges changes={record.changes} />
         {#if job?.settable}
           <!-- The diff shows changed lines only, and this approves the whole text. -->
           <HiddenCharactersNotice hidden={job.hidden_characters} diffOnly />
@@ -512,10 +500,6 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
-  }
-
-  .change {
-    --vstack-gap: var(--space-1);
   }
 
   .mail {

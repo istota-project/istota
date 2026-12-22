@@ -724,7 +724,7 @@ def _decisions():
          "nothing is stored, so nothing is transformed"),
         ("memory.sleep_cycle.INTERACTIVE_SOURCE_TYPES", sleep_cycle.INTERACTIVE_SOURCE_TYPES, False,
          "not the user speaking"),
-        ("commands._INTERACTIVE_SOURCE_TYPES", commands._INTERACTIVE_SOURCE_TYPES, False,
+        ("transport.registry.PERSON_SOURCE_TYPES", registry.PERSON_SOURCE_TYPES, False,
          "not the user speaking"),
         ("commands._RETRYABLE_SOURCE_TYPES", commands._RETRYABLE_SOURCE_TYPES, False,
          "the assignment has its own wake verb"),

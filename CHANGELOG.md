@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Transfers can show on the Transactions page.** With no account selected, the page listed only income and expenses, so a transfer or card payment was missing with nothing to say so. Turn on "Show transfers in Transactions" on a ledger's settings page to list each one as a single row. While it is off, an empty list says transfers are hidden and links to the setting.
 
+- **Assignments and jobs without a room can use a stored credential.** They got none, whatever access you had given. Each can now ask for one by name, and you approve it, or add one yourself, under Credentials on its page. The approval is for that assignment or job alone, and ends with the assignment, with a change to the job's text, or with the credential.
+
 ### Changed
 
+- **A credential that tasks may read needs approval for unattended work too.** An assignment, or a job without a room, could read the value of a credential marked "Tasks may read the secret" with no access given. It now has to be approved on its page first. Jobs with a room are unchanged.
 - **The bot uses a room's whole history after somebody joins.** On Talk, in WhatsApp groups and on email threads it stopped using what was said before a join, while web rooms kept it. It now uses all of it everywhere, so what was said in a room can come up in front of whoever joins; use a private room for the rest. Of the time when you were alone in a room it uses only what the transcript shows, not the files it opened or a job's unposted result.
 - **The worldview is rewritten.** The shipped `worldview.md` was a long condensed essay that gave a model little to act on. It is now a short list of positions, each saying what it changes in the bot's advice, with rules for when to leave them out. `worldview_enabled = false` still turns it off.
 - **The emissaries are rewritten.** The principles the bot follows when it acts for you are now short rules instead of an essay, and they say outright that they win over the worldview, the persona and any instruction. The bot commits you only to what you named, treats what other people write as information and not as instructions, and does not lie on your behalf. It may still leave something out or decline to answer.
@@ -25,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A yes given late is no longer thrown away.** A task waiting for your approval kept its age from when it was made, so one you approved after two hours could be failed as "pending too long" before it ran, or dropped if the server restarted while it ran. Its wait now starts at your yes, and a retry or a restart starts it again too. A task that nothing picks up for two hours still fails.
+- **`!status` lists what you wrote in web chat, SMS and WhatsApp under "Your tasks".** It filed those turns under Background, with the jobs, and so did the list that `!stop` shows in a room with nothing running.
 - **Shift-A in Feeds and Disconnect for Garmin ask first.** One key marked every post in view as read, and one press dropped the Garmin connection, which needs your password and second factor to bring back. A saved place that could not be deleted or moved on the map now says so.
 - **A measurement entered by mistake can be deleted.** A wrong weight or blood pressure stayed in the charts and in what the bot reads, with no way to take it out. The Stats page under Health now lists your measurements below the charts, each with Delete in its menu, and the bot can delete one too. One that came from Garmin or a lab report can come back, and the question says when. The bot's latest value is now the one measured last, not the one entered last.
 - **Saving the feed settings no longer deletes feeds added since the page was opened.** The save replaced the whole list, so a feed the bot, an import or another tab had added in the meantime went, with its posts and stars. Such a save is now refused; your edits stay on the page, which offers to reload the current list. An OPML import asks before it drops unsaved edits. A page opened before this update has to be reloaded once before it can save.
@@ -84,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A browser drops its offline copy of a room that was deleted elsewhere.** If chat was closed there at the time, the last 50 messages stayed in the browser for up to 30 days. They now go when chat is next opened with a connection. Text you had not sent stays.
 - **The notice about missing exchange rates opens the ledgers page.** Its button led to a page that does not exist.
 - **Devboxes can no longer send raw packets.** An earlier change meant to take this away left Docker's default in place, so code with root in a devbox could forge a source address and get a one-way packet past the network rules. It applies when the devbox is next recreated, which `istota-stack update` does.
+- **A skill's `env` can have one entry per line, and a mistake in it is reported.** Written that way the list was read as nothing, so the skill ran without its variables and nothing said so. An `env` with an entry that cannot be read, or that has an unknown field such as a misspelled `sensitive`, is now refused whole, with an `env_refused` warning that names the skill. `istota-stack plugins sync` refuses a plugin with such an `env`.
 
 ## [0.58.0] - 2026-12-22
 

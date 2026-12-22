@@ -21,7 +21,7 @@ from istota.lib.egress_log import EGRESS_LOG_VAR, append_refusal, refusal_advice
 from istota.lib.skill_module import bundled_skill_module, skill_argv
 from istota.sandbox import peer_process
 from istota.sandbox.host_paths import skill_file_env
-from istota.credentials.names import label_for_display
+from istota.credentials.names import VAULT_NAME_RE, label_for_display
 from istota.rooms.scopes import WEAK_REQUEST_REFUSAL
 from istota.sandbox import cgroup as task_cgroup
 from istota.sandbox.process_group import OutputLimitExceeded, kill_group_if_live, run_capture
@@ -48,6 +48,8 @@ logger = logging.getLogger("istota.sandbox.skill_proxy")
 VAULT_MODES = frozenset({"skill", "inject", "read"})
 VAULT_MODE_DEFAULT = "read"
 OTP_MIN_REMAINING_SECONDS = 10
+#: Credentials one run may ask its owner for. The page lists 20 requests per subject.
+MAX_ACCESS_REQUESTS = 5
 
 #: What a task is told when it asks for a value only the daemon may read.
 _DAEMON_ONLY_MESSAGES = {
@@ -509,6 +511,8 @@ class SkillProxy:
         # design (later tasks start narrow), but the task that made one may
         # fill it, which is the documented create-then-sign-up flow.
         self._created_names: set[str] = set()
+        self._access_requests: set[str] = set()
+        self._access_requests_lock = threading.Lock()
         self._captured_codes_this_attempt: dict[str, str] = {}
         self._enrollment_filled = False
         self._recovery_fill_lock = threading.Lock()
@@ -781,6 +785,7 @@ class SkillProxy:
                             if env_name in self.credential_env:
                                 metadata[name] = binding
                         granted = {name for name in metadata if get_grant(database, self.user_id, name)}
+                        by_approval = self._needs_approval(database)
                         # Entry names, for a caller that addresses whole entries
                         # (`wordpress --site`). Membership is the vault parser's,
                         # never a name suffix, and an entry is listed only when a
@@ -790,6 +795,9 @@ class SkillProxy:
                             entry for entry, members in credential_groups(database, self.user_id).items()
                             if any(member in self.vault_credentials for member in members)
                         )
+                    if by_approval:
+                        reply["needs_approval"] = True
+                        granted = {name for name in metadata if self._skill_grant_refusal(name) is None}
                     reply["names"] = sorted(metadata)
                     reply["entries"] = entries
                     reply["credentials"] = [
@@ -807,6 +815,10 @@ class SkillProxy:
                     "error": "Code fills require the private credential channel",
                     "reason": "invalid_credential_request",
                 })
+                return
+
+            if req_type == "vault_access_request":
+                self._serve_vault_access_request(conn, request)
                 return
 
             if req_type == "vault_credential":
@@ -1545,6 +1557,12 @@ class SkillProxy:
                     granted = grant_created_entry(db_conn, user_id, name, int(self.task_id))
             except Exception:
                 logger.exception("vault_create task_id=%s: conversation grant failed", self.task_id)
+        by_approval = False
+        try:
+            with db.get_db(config.db_path) as db_conn:
+                by_approval = self._needs_approval(db_conn)
+        except Exception:
+            logger.exception("vault_create task_id=%s: approval check failed", self.task_id)
         confirmation_readable = False
         if signup_address:
             try:
@@ -1559,6 +1577,9 @@ class SkillProxy:
                     dedup_key=f"vault-created:{task_alert._slug(name, limit=64)}",
                     title=f"Istota created {name}",
                     body="A credential was generated and stored in Istota." + (
+                        " Only the task that created it can use it until you approve it under "
+                        "Credentials on the page of the assignment or job that made it."
+                        if by_approval else
                         " Only the task that created it can use it until you grant it "
                         "in Settings, Credentials." if granted is None else
                         " Interactive turns in the conversation that created it can use it, "
@@ -1892,6 +1913,88 @@ class SkillProxy:
             logger.warning("skill grant check failed task_id=%s", self.task_id, exc_info=True)
             return "credential_not_granted"
 
+    def _needs_approval(self, database) -> bool:
+        """Whether this task holds a credential only by approval of its assignment or job
+        (#1391). Fails closed. Off with the broker, as every other access rule is."""
+        if not (self.config and self.config.security.credential_broker.enabled
+                and self.user_id and self.task_id):
+            return False
+        from istota.credentials.broker.grants import needs_approval
+        try:
+            return needs_approval(database, int(self.task_id), self.user_id)
+        except Exception:
+            logger.warning("approval check failed task_id=%s", self.task_id, exc_info=True)
+            return True
+
+    def _credential_subject(self) -> str | None:
+        """The assignment or job this task may ask for a credential as, or None."""
+        if not (self.config and self.config.security.credential_broker.enabled
+                and self.user_id and self.task_id):
+            return None
+        from istota import db
+        from istota.rooms import egress
+        with db.get_db(self.config.db_path) as database:
+            task = db.get_task(database, int(self.task_id))
+            if task is None or task.user_id != self.user_id:
+                return None
+            return egress.credential_subject(database, task)
+
+    def _file_access_request(self, name: str) -> bool:
+        """Leave a request for the owner in the task's log, read once it ends. Bounded,
+        since a task a page steers could name anything. True if it is recorded."""
+        with self._access_requests_lock:
+            if name not in self._access_requests:
+                if len(self._access_requests) >= MAX_ACCESS_REQUESTS:
+                    return False
+                self._access_requests.add(name)
+                append_refusal(self.base_env.get(EGRESS_LOG_VAR), "credential", f"credential:{name}")
+        return True
+
+    def _ask_for_refused(self, name: str) -> None:
+        """A credential a wake or a room-less job was refused is one it needs, so its
+        owner is asked. Never raises: the refusal stands whatever happens here."""
+        from istota import db
+        from istota.credentials.broker.bindings import credential_name
+        try:
+            if self._credential_subject() is None:
+                return
+            with db.get_db(self.config.db_path) as database:
+                owner = credential_name(database, self.user_id, name)
+            if VAULT_NAME_RE.fullmatch(owner):
+                self._file_access_request(owner)
+        except Exception as exc:
+            logger.warning("credential request not filed task_id=%s: %s",
+                           self.task_id, type(exc).__name__)
+
+    def _serve_vault_access_request(self, conn: socket.socket, request: dict) -> None:
+        """Ask the owner for one credential for this assignment or job (#1391).
+
+        Carries a name and never a value, and grants nothing. The answer is the same
+        whether the name exists or not, and says nothing about it.
+        """
+        name = request.get("name")
+        reason = message = ""
+        if not isinstance(name, str) or not VAULT_NAME_RE.fullmatch(name):
+            reason, message = "invalid_credential_request", "Name one credential, such as portal_token"
+        else:
+            try:
+                subject = self._credential_subject()
+            except Exception as exc:
+                logger.warning("vault_access_request task_id=%s: %s", self.task_id, type(exc).__name__)
+                subject = None
+            if subject is None:
+                reason, message = "not_requestable", (
+                    "Only an assignment's wake or a scheduled job without a room asks for a "
+                    "credential this way, and not from a subtask")
+            elif not self._file_access_request(name):
+                reason, message = "access_request_limit", (
+                    f"This run already asked for {MAX_ACCESS_REQUESTS} credentials")
+        logger.info("vault_access_request task_id=%s reason=%s", self.task_id, reason or "recorded")
+        if reason:
+            self._send_response(conn, {"error": f"{message} ({reason})", "reason": reason})
+            return
+        self._send_response(conn, {"name": name, "requested": True})
+
     def _refuse_brokered_credential(
         self, conn: socket.socket, name: str, request_type: str, mode: str,
     ) -> bool:
@@ -1975,15 +2078,18 @@ class SkillProxy:
                         "reason": refusal, "name": label,
                     })
                     return
-            if (trusted_skill and self.config is not None
+            # The reveal policy decides a public read, except where the credential itself
+            # has to be approved for the assignment or job first (#1391).
+            if (name not in self._created_names and self.config is not None
                     and self.config.security.credential_broker.enabled
-                    and name not in self._created_names):
+                    and (trusted_skill or self._needs_approval(database))):
                 reason = self._skill_grant_refusal(name)
                 if reason:
                     logger.warning(
                         "proxy_rejected task_id=%s type=vault_credential name=%s "
                         "mode=%s reason=%s", self.task_id, label, mode, reason,
                     )
+                    self._ask_for_refused(name)
                     self._send_response(conn, {
                         "error": f"Credential {label!r} is not granted to this task ({reason})",
                         "reason": reason, "name": label,
@@ -2089,6 +2195,7 @@ class SkillProxy:
                     and seed_name not in self._created_names):
                 reason = self._skill_grant_refusal(seed_name)
                 if reason:
+                    self._ask_for_refused(seed_name)
                     refuse(reason)
                     return
             if (get_binding(database, self.user_id, seed_name) or {}).get("kind") != "totp":
@@ -2184,12 +2291,14 @@ class SkillProxy:
             members = [m for m in members if m not in seeds]
             has_otp = any((get_binding(database, self.user_id, m) or {}).get("kind") == "totp"
                           for m in seeds)
-            if trusted_skill and self.config.security.credential_broker.enabled:
+            if (self.config.security.credential_broker.enabled
+                    and (trusted_skill or self._needs_approval(database))):
                 for member in members:
                     if member in self._created_names:
                         continue
                     reason = self._skill_grant_refusal(member)
                     if reason:
+                        self._ask_for_refused(member)
                         refuse(reason, f"Credential {label!r} is not granted to this task ({reason})")
                         return
             if not trusted_skill:

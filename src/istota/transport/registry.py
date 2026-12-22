@@ -25,6 +25,14 @@ if TYPE_CHECKING:
 NO_DELIVERY_SOURCE_TYPES = frozenset({"assignment"})
 NO_SURFACE = "none"
 
+#: Source types a person writes from: every transport that takes a turn, and
+#: the `istota` CLI, which has none. The one copy of the wide question; what a
+#: reply can be routed back to is `routing._INTERACTIVE_SOURCE_TYPES`, narrower.
+#: Held to the transports by `tests/test_surface_capability_agreement.py`.
+PERSON_SOURCE_TYPES = frozenset(
+    {"talk", "email", "web", "sms", "whatsapp", "repl", "istota_file", "cli"}
+)
+
 
 def _surface_for_source_type(source_type: str) -> str:
     """Map a task's ``source_type`` to the delivery surface name.
@@ -161,7 +169,7 @@ def make_registry(config: "Config") -> TransportRegistry:
     (``tests/test_docs_inventories.py``), which reads them out of this
     function's *source* rather than calling it — a registry built from a
     default ``Config`` is missing the four gated ones. A ninth transport
-    therefore wants a line in ``docs/architecture/overview.md`` and, if
+    therefore wants a line in ``docs/development/internals/overview.md`` and, if
     anything arrives over it, the input-channel diagram in ``docs/index.md``.
     """
     from .email import EmailTransport

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 class EnvSpec:
     """Declarative env var wiring specification.
 
-    Defined in skill.md frontmatter as a JSON-encoded ``env`` list.
+    Defined in skill.md frontmatter as an ``env`` list of JSON objects.
     Each spec describes how to resolve one environment variable for
     the Claude subprocess.
     """
@@ -88,6 +88,10 @@ class SkillMeta:
     companion_skills: list[str] = field(default_factory=list)
     exclude_skills: list[str] = field(default_factory=list)
     env_specs: list[EnvSpec] = field(default_factory=list)
+    # The manifest has an `env` that could not be read in full, so `env_specs` is
+    # empty and nothing says which variables are credentials:
+    # `dispatch_setup_env_hooks` drops what the skill's hook returns.
+    env_refused: bool = False
     dependencies: list[str] = field(default_factory=list)
     # Backing-service capabilities this skill needs (e.g. "browser", "devbox").
     # When a required capability isn't available in the loaded config — the
