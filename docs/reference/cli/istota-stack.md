@@ -124,7 +124,7 @@ istota-stack local-layers                    # build what is missing
 istota-stack local-layers --status           # one JSON line each: absent, building, ready or failed
 ```
 
-A release's images do not hold Claude Code or Google Chrome, which may not be passed on. This builds them on the machine: Claude Code as `istota:TAG-cc` and Chrome as `istota-browser:TAG`. `ISTOTA_LOCAL_LAYERS` in `host.env` says which; both when it is not set. `update --images` runs it. **A new layer restarts a running stack on the new image, which interrupts running tasks.** A Chrome that is older than Google's stable release is built again. A Claude Code layer that `ISTOTA_LOCAL_LAYERS` no longer names goes out of use. A layer that fails leaves the stack on the release's own image, is tried again next time, and gives exit code 1.
+A release's images do not hold Claude Code or Google Chrome, which may not be passed on. This builds them on the machine: Claude Code as `istota:TAG-cc` and Chrome as `istota-browser:TAG`. `ISTOTA_LOCAL_LAYERS` in `host.env` says which; both when it is not set. `update --images` runs it. **A new layer restarts a running stack on the new image, which interrupts running tasks.** A Chrome layer built for another version than the one the release pins, older or newer, is built again. A Claude Code layer that `ISTOTA_LOCAL_LAYERS` no longer names goes out of use. A layer that fails leaves the stack on the release's own image, is tried again next time, and gives exit code 1.
 
 ### The release key
 

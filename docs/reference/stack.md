@@ -215,7 +215,7 @@ The container starts in a short root phase. It delegates the container's cgroup 
 
 Chrome runs one process per active user, each with its own profile under `/data/browser-profile/users/`. Logins and site storage survive task completion, session closure and container restarts, and are never shared between users. Later tasks of the same user have that user's signed-in access. Profiles are not deleted automatically. `istota user remove` moves the removed user's profile to `removed/<user>-<date>/profile` on the browser's volume and prints that path. If the browser does not answer, it says so and exits 2, and asks again on the next run.
 
-The image is built for the machine's own architecture, x86-64 or arm64, with Google's current stable Chrome on every `istota-stack update`. When Google cannot be asked which version that is, the build takes the Chrome it can get or a cached one, and says so. `BROWSER_PLATFORM=linux/amd64` in `.env` forces an x86-64 image. `istota doctor`'s `browser.chrome_version` warns when the running Chrome trails a stable release that has been out for more than a week.
+The image is built for the machine's own architecture, x86-64 or arm64, with the Chrome version that `docker/browser/Dockerfile` pins. The pin moves only after that version has cleared a live Cloudflare challenge, so it can trail Google's stable release. An update to a release with a new pin installs it. `BROWSER_PLATFORM=linux/amd64` in `.env` forces an x86-64 image. `istota doctor`'s `browser.chrome_version` warns when the running Chrome trails a stable release that has been out for more than a week.
 
 These settings go in `.env`:
 
