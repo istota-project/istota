@@ -35,6 +35,11 @@ import pytest
 
 from istota import cli, cli_briefings, commands, cron_loader, doctor, heartbeat
 from istota import config as config_module
+from istota.assignments import charter as assignment_charter
+from istota.assignments import lifecycle as assignment_lifecycle
+from istota.assignments import validators as assignment_validators
+from istota.briefings import models as briefing_models
+from istota.briefings.sources.browse import BROWSE_PRESETS
 from istota.config import (
     DEFAULT_ACK_REACTIONS,
     SERVARR_DEFAULT_FIELDS,
@@ -48,6 +53,7 @@ from istota.credentials import schema as secret_schema
 from istota.llm.catalog import _OVERRIDABLE_FIELDS, LEGACY_FIELD_NAMES
 from istota.llm.providers import COMPAT_TABLE_KEYS
 from istota.money.cli import cli as money_cli
+from istota.skills import assignment as assignment_skill
 from istota.transport import registry as registry_module
 from tests.support.drift import source_of
 from tests.test_config_field_coverage import walk_fields
@@ -1182,3 +1188,128 @@ class TestTheHeartbeatMdPage:
             "`url-health` / uri: a row for a field nothing reads",
             "`url-health` / url: not in the table",
         ]
+
+
+def codes_in_first_column(section: str) -> list[str]:
+    """Every name in backticks in the first cell of a table's rows, in order."""
+    return [
+        name for cell in re.findall(r"^\| ([^|]*) \|", section, re.M)
+        for name in re.findall(r"`([^`]+)`", cell)
+    ]
+
+
+def column_values(table: str, column: str) -> set[str]:
+    """What the CHECK of one column in `schema.sql` allows."""
+    schema = (ROOT / "schema.sql").read_text()
+    body = re.search(rf"^CREATE TABLE IF NOT EXISTS {table} \((.*?)^\);", schema, re.M | re.S).group(1)
+    allowed = re.search(rf"\b{column} IN \((.*?)\)", body, re.S)
+    return set(re.findall(r"'(\w+)'", allowed.group(1)))
+
+
+def table_problems(doc: str, tables: dict[tuple[str, str], set[str]]) -> list[str]:
+    """`tables` maps `(heading, a name only that table's section part holds)` to its names.
+
+    A section can hold two tables, so the part after the marker is what is read.
+    """
+    problems = []
+    for (heading, marker), read in tables.items():
+        section = TestTheHeartbeatMdPage.section(doc, heading)
+        table = section[section.find(marker):].split("\n\n")[0] if marker in section else ""
+        problems += [f"{heading} / {p}" for p in name_problems(codes_in_first_column(table), read)]
+    return sorted(problems)
+
+
+class TestTheBriefingsPage:
+    PAGE = ROOT / "docs" / "reference" / "briefings.md"
+
+    @staticmethod
+    def tables() -> dict[tuple[str, str], set[str]]:
+        return {
+            ("Sources", "| Kind | Reads | Settings |"): set(briefing_models.SOURCE_KINDS),
+            ("Sources for a group", "| Kind | Reads |"): set(briefing_models.GROUP_SOURCE_KINDS),
+            ("Shared blocks", "| Render mode | Made by |"): set(briefing_models.SHARED_RENDER_MODES),
+            ("Editions of a group", "| State | Meaning |\n|---|---|\n| `queued`"):
+                column_values("group_briefing_runs", "state"),
+            ("Editions of a group", "| State | Meaning |\n|---|---|\n| `pending`"):
+                column_values("group_briefing_recipients", "state"),
+        }
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        presets = re.findall(r"^\| [^|]+ \| `(\w+)` \|", section_of(doc, "Presets"), re.M)
+        sites = re.findall(r"`(\w+)`", TestTheHeartbeatMdPage.section(doc, "Website presets"))
+        return table_problems(doc, cls.tables()) + [
+            f"Presets / {p}" for p in name_problems(presets, {t["id"] for t in briefing_models.BLOCK_TEMPLATES})
+        ] + [f"Website presets / {p}" for p in name_problems(sites, set(BROWSE_PRESETS))]
+
+    def test_the_tables_are_what_the_code_has(self):
+        assert all(self.tables().values())
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_a_deleted_and_a_stale_name_are_reported(self):
+        doc = self.PAGE.read_text()
+        for old, new, wanted in [
+            ("| `rss` |", "| `atom` |", ["Sources / atom: a row for a field nothing reads", "Sources / rss: not in the table"]),
+            ("`published` |", "`posted` |", ["Editions of a group / posted: a row for a field nothing reads",
+                                            "Editions of a group / published: not in the table"]),
+            ("| `uncertain` |", "| Unsure |", ["Editions of a group / uncertain: not in the table"]),
+            ("| `agent` |", "| Agent |", ["Shared blocks / agent: not in the table"]),
+            ("| `group_file` |", "| A file |", ["Sources for a group / group_file: not in the table"]),
+            ("| `reminder` |", "| |", ["Presets / reminder: not in the table"]),
+            ("`techmeme`, ", "", ["Website presets / techmeme: not in the table"]),
+        ]:
+            assert doc.count(old) == 1, old
+            assert self.problems(doc.replace(old, new)) == wanted
+
+
+class TestTheAssignmentsPage:
+    PAGE = ROOT / "docs" / "reference" / "assignments.md"
+
+    @staticmethod
+    def tables() -> dict[tuple[str, str], set[str]]:
+        return {
+            ("Checked items", "| Check |"): set(assignment_validators.CHECKS),
+            ("States", "| State |"): column_values("assignments", "state"),
+            ("Pauses", "| Reason |"): {"user", *assignment_lifecycle.SYSTEM_PAUSE_REASONS},
+        }
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        verbs = set(re.findall(
+            r"`([a-z]+)(?: done)?`",
+            section_of(doc, "Commands and refusals").partition("`show` has")[0],
+        ))
+        parsed = {path[1] for path, _ in argparse_commands(assignment_skill.build_parser(), ("assignment",))}
+        return table_problems(doc, cls.tables()) + [f"Commands / {p}" for p in name_problems(sorted(verbs), parsed)]
+
+    @staticmethod
+    def limits() -> dict[str, int]:
+        """A phrase of the page with `{}`, and the constant that fills it."""
+        return {
+            "| Title | Up to {} characters": assignment_charter.TITLE_MAX_CHARS,
+            "| Goal | Up to {} characters": assignment_charter.GOAL_MAX_CHARS,
+            "Checked or confirmed, up to {} characters each": assignment_charter.ITEM_MAX_CHARS,
+            "A name of up to {} characters": assignment_charter.FROZEN_NAME_MAX_CHARS,
+            "a value of up to {}.": assignment_charter.FROZEN_VALUE_MAX_CHARS,
+            "every named column (up to {})": assignment_validators.MAX_COLUMNS,
+            "a piece of text of up to {} characters": assignment_validators.MAX_TEXT_CHARS,
+        }
+
+    def test_the_tables_are_what_the_code_has(self):
+        assert all(self.tables().values())
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_the_limits_are_the_codes(self):
+        doc = self.PAGE.read_text()
+        assert [phrase for phrase, value in self.limits().items() if phrase.format(f"{value:,}") not in doc] == []
+
+    def test_a_deleted_and_a_stale_name_are_reported(self):
+        doc = self.PAGE.read_text()
+        for old, new, wanted in [
+            ("| `waiting` |", "| `held` |", ["States / held: a row for a field nothing reads", "States / waiting: not in the table"]),
+            ("| `thrash` |", "| Repeats |", ["Pauses / thrash: not in the table"]),
+            ("| `contains` |", "| Contains |", ["Checked items / contains: not in the table"]),
+            ("`topup`, ", "`refill`, ", ["Commands / refill: a row for a field nothing reads", "Commands / topup: not in the table"]),
+        ]:
+            assert doc.count(old) == 1, old
+            assert self.problems(doc.replace(old, new)) == wanted
