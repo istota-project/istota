@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Tasks in TASKS.md keep their upper and lower case.** The bot got each line in lower case, so a link with capitals, a file name, a code or a person's name was wrong and nothing said so. It now gets the text as you typed it, and lines that already ran do not run again.
+- **The command for storing a user's model key works as printed.** The health check for a native brain with no key, the message about missing Monarch cookies and the example configurations gave `istota secret ensure` options it does not have.
 
 ## [0.58.0] - 2026-12-22
 

@@ -43,7 +43,8 @@ BUILTIN_PROVIDERS: dict[str, tuple[str, str]] = {
 _PROVIDER_ID = re.compile(r"^[a-z][a-z0-9_]*$")
 
 #: The credential service a user's own provider key is stored under, keyed by
-#: provider id (`istota secret ensure -s provider_keys -k openrouter`).
+#: provider id (`istota secret ensure --user <user> --service provider_keys
+#: --key openrouter --value-stdin`).
 USER_KEY_SERVICE = "provider_keys"
 
 # OpenRouter app attribution (https://openrouter.ai/docs/app-attribution).
