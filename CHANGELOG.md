@@ -7,43 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Money works in more than one currency. A statement in złoty, euros or any other currency imports and books as the bank stated it, exchange rates are fetched daily, and the income statement and balance sheet show totals in your ledger's own currency. A business under Polish law can issue its invoices from Istota, with the tax IDs, VAT treatment and exchange rate they need, and keep its revenue register there. A transaction can also be split, so the business ledger takes only its half of a phone bill.
+
+In web chat you can delete a reply that failed or was interrupted, and a message you delete no longer reaches later prompts. When Istota asks you to approve one action, the question names it, and the task waits for your answer however the question was worded. Claude Opus 5.6 and Sonnet 5.6 are available. This release has 79 commits, against 31 in 0.57.0 and 5 in 0.56.3, most of them in Money.
+
+**Before you upgrade.**
+
+- **`opus` and `sonnet` now mean the 5.6 models.** To stay on an earlier version, name it in full. Anthropic requires 30-day data retention for Opus 5.6, so an organization with zero data retention may need to keep Opus 5.5.
+- **The daily money job contacts the Polish central bank** (`api.nbp.pl`) when a ledger holds more than one currency. Set `[money] fx_sources` to choose the European Central Bank or to turn the fetch off. See docs/configuration/reference.md.
+- **The earlier transaction rule tables are dropped at startup** once a database's rules are on the current format. A database whose rule migration has not completed keeps them, and refuses imports and rule edits until it does.
+
 ### Added
 
-- **Split a transaction.** An imported transaction can be split into parts, so the business ledger books only the business half of a phone bill, or one receipt books to several categories. Split it in the Classify dialog, through the assistant, or by rule. See docs/features/money.md.
-- **Statements in other currencies.** A statement in złoty, euros or any other currency imports and books in that currency instead of being refused, whether it is a standard CSV, an OFX file or a bank export with a saved layout. A statement account can be set to one currency on the Ledgers page, so rows that name none take it and a row in another currency is flagged at import. Amounts not in dollars show their currency in the import preview and Review.
-- **Exchange rates.** The daily money job now fetches exchange rates from the Polish central bank (NBP) or the European Central Bank for any ledger holding another currency, and writes them where the ledger reads them, so the tax estimate and Fava can convert złoty or euro amounts without hand-typed prices. The fetch reaches back to the oldest foreign-currency transaction, up to a year, and fills days missed while the job was down. The operator chooses the sources, or turns the fetch off. See docs/configuration/reference.md.
-- **Polish tax details on entities, clients and services.** An entity can be set to Polish law, with its NIP, VAT-UE number and VAT status, and clients and services gain the country, tax IDs, VAT treatment, invoice language, PKWiU and ryczałt rate that Polish invoices will carry. A client can also be billed in its own currency rather than its entity's. The NIP check digit is verified when saved. The same fields can be set from the command line with `istota money company|client|service update`.
-- **United States as a tax jurisdiction.** An invoicing entity can be set to United States instead of None. Its invoices are the same as an entity set to None, and existing entities keep None until changed.
-- **Polish invoices.** An invoice issued by an entity set to Polish law now carries what Polish law asks of it: both tax IDs, the date or period of the service, each line's VAT treatment and PKWiU, totals by rate, the reverse-charge or exemption wording and the NBP exchange rate for a foreign-currency invoice, in the client's invoice language, with the invoice number, the seller and the page count on every page. That content is fixed when the invoice is issued, and an invoice that would be wrong (a missing tax number, no exchange rate, an EU client without a VAT number) is refused with the reason instead, and the invoice preview names each client that would be refused and why. A line typed on a manual invoice can state its unit, PKWiU code and ryczałt rate, and for a VAT-registered entity its VAT rate, in the web dialog or with `invoice create --item`. Invoices of other entities look exactly as before.
-- **Invoices that charge VAT.** A VAT-registered Polish entity can now issue invoices at 23, 8 or 5%. The invoice is stored with its gross total, and its payment books the net amount as income and the VAT to the entity's VAT account (`Liabilities:VAT:Payable` unless set). Automatic payment detection sends such an invoice to review instead of settling it, since the imported credit books the VAT as income.
-- **Invoice numbers per entity.** An entity can number its invoices in a series of its own, such as `FV/{seq}/{yyyy}`, which restarts each year (or each month with `{mm}`) and never reuses a number, voided ones included. An entity with no pattern keeps the shared `INV-000001` sequence. A pattern that another entity already uses, or that could repeat a number already issued or give two invoices one PDF name, is refused when saved.
-- **Statements in your ledger's currency.** When a ledger holds more than one currency, the Income statement and Balance sheet add a column in the ledger's own currency with totals in it, and the balance sheet shows the unrealized gain or loss on foreign balances as its own row. Accounts with no exchange rate yet are listed below the statement.
-- **Revenue register and the VAT exemption limit.** An entity set to Polish law gets a Business → Revenue register page listing its ryczałt revenue for a year, converted at the NBP rate and split by ryczałt rate, with a CSV download in JPK_EWP's column order (also `istota money revenue-register`). An exempt entity's sales are counted against the year's exemption limit: the invoice preview and the bell warn from 80%, and an invoice that would cross the limit is refused until the entity is registered for VAT. See docs/features/money.md.
-
-- **The confirmation card names the action.** When the assistant declares the one action it is asking you to approve, the web chat card, the bell entry and the question on Talk, SMS and WhatsApp show it as "Approval asked for: …", and the run after your yes is told to carry out that action and only that one. A question asked without a declared action looks as it did.
+- **Statements in any currency.** Standard CSV, OFX and saved bank layouts import in the currency they name instead of being refused. An import account can be set to one currency, and a row in another is flagged. See docs/features/money.md.
+- **Exchange rates.** The daily money job fetches rates from the Polish central bank or the European Central Bank for ledgers that hold another currency, up to a year back, so the tax estimate and Fava can convert without hand-typed prices.
+- **Statements in your ledger's currency.** With more than one currency in a ledger, the Income statement and Balance sheet add a column of converted amounts and totals. The balance sheet shows the unrealized gain or loss on foreign balances.
+- **Polish invoices.** An entity under Polish law issues invoices with both tax IDs, the service period, VAT treatment, PKWiU and the NBP rate, in the client's language. One that would be wrong is refused with the reason. See docs/features/money.md.
+- **Invoices that charge VAT.** A VAT-registered Polish entity can invoice at 23, 8 or 5%. Payment books the net amount as income and the VAT to its own account.
+- **Revenue register.** An entity under Polish law gets a yearly register of ryczałt revenue with a CSV download. An exempt entity is warned from 80% of the VAT exemption limit, and an invoice that would cross it is refused.
+- **Invoice numbers per entity.** An entity can number its invoices in its own series, such as `FV/{seq}/{yyyy}`. Entities with no pattern keep the shared sequence.
+- **Split a transaction.** Divide an imported transaction between ledgers or categories, in the Classify dialog, through the assistant or by rule. See docs/features/money.md.
+- **Approval questions name the action.** The web chat card, the bell and the question on Talk, SMS and WhatsApp show "Approval asked for: …", and the run after your yes is told to do that and nothing else.
+- Smaller additions: a client can be billed in its own currency, and an entity's tax jurisdiction can be set to United States.
 
 ### Changed
 
-- **Claude Opus 5.6 and Sonnet 5.6.** Both models are in the model list with their limits and prices, and `opus` and `sonnet` now mean them, as do the tiers built on those names. Name an earlier version in full to stay on it. Anthropic requires 30-day data retention for Opus 5.6, so an organization with zero data retention may need to stay on Opus 5.5.
-- **The tax estimator says what it covers.** Money → Taxes and its settings page now state that only US self-employment tax estimates are supported, and that the figures are for reference and estimation only, with no guarantee of accuracy. The docs and the assistant say the same.
+- **Claude Opus 5.6 and Sonnet 5.6.** Both are in the model list, and `opus`, `sonnet` and the tiers built on those names now use them.
+- **The tax estimator says what it covers.** Money → Taxes and its settings page state that only US self-employment tax is estimated, for reference and with no guarantee of accuracy.
 
 ### Removed
 
-- **The earlier transaction rule tables.** Once a database's rules are on the current format, startup drops the old rules table and the Monarch account and category map tables, which nothing read any more. Monarch include tags stay where they were. A database whose rule migration has not completed keeps those tables, and imports and rule editing are refused there until it does, rather than running on the earlier rules.
+- The earlier transaction rules table and the Monarch account and category map tables, which nothing read any more. Monarch include tags stay where they were.
 
 ### Fixed
 
-- **A failed or interrupted reply can be deleted in web chat.** Only finished replies had the delete button. A deleted question or reply also no longer comes back when the room is reloaded, which could happen when the reply had failed or the room had been emptied, and one that already came back can be deleted again.
-- **The bot forgets a message you delete.** A message deleted in web chat could still reach later prompts for about a week, through the task record, the cached Talk messages or memory search. It is now left out of all three. Deleting a failed reply also removes its notice from Nextcloud Talk, for failures from this version on.
-- **A negative invoice's payment reads correctly in the ledger.** Recording payment of a credit invoice wrote its income lines as `--100.00`. Beancount read that as a positive amount, so the entry balanced, but it was easy to misread. Those lines are now written as plain positive amounts.
-- **An invoice keeps the currency it was issued in.** Changing an entity's currency used to change the currency an old invoice's payment was booked in. Each invoice now remembers its currency when issued and shows its amounts in it on the Invoices page, in payment matching and in invoice notifications, where the outstanding total is given per currency; a payment in another currency is never matched to it. Invoices issued before this release still follow the entity's currency.
-- **Transaction pages clear the iPhone home indicator.** On an iPhone, the page buttons under the transaction list sat on the home indicator bar, where a tap could start the system swipe instead. They now sit above it.
-- **A request for your approval no longer goes ahead without it.** When the assistant asked you to approve something but worded it in a way Istota did not recognise as a request, for example a question followed by a short aside, or a question with another sentence after it, the task finished as if nothing had been asked, and work it had already lined up went ahead without your yes. The assistant now marks a request for approval when it makes one, and the task waits for your answer however the request is worded, in scheduled jobs too. A request it makes without marking it is also checked more widely before the answer is delivered.
-- **Refunds in an unmapped Monarch category stay expenses.** A transaction no rule or category covers now books by its Monarch category's type: an expense category under `Expenses:Uncategorized`, so a refund there is a negative expense rather than income, an income category under `Income:Uncategorized`, and a transfer under `Equity:Transfers:Uncategorized`. It applies to transactions Monarch sends from now on: entries already booked stay where they are, and rows without a type still follow the sign. The rule coverage card now flags all three as gaps.
+- A failed or interrupted reply can be deleted in web chat, and a deleted question or reply no longer comes back when the room is reloaded.
+- A message deleted in web chat is left out of later prompts. It could still reach them for about a week through the task record, cached Talk messages or memory search.
+- A request for your approval no longer goes ahead without it. A question worded in a way Istota did not recognise let the task finish and its queued work run. It now waits, in scheduled jobs too.
+- An invoice keeps the currency it was issued in when its entity's currency changes, and a payment in another currency is never matched to it.
+- Refunds in an unmapped Monarch category book as negative expenses rather than income. Entries already booked stay where they are.
+- A credit invoice's payment is written to the ledger as plain positive amounts rather than `--100.00`.
+- On an iPhone, the page buttons under the transaction list sit above the home indicator.
 
 ### Security
 
-- Money now refuses a ledger whose `pedantic` plugin line carries a config that is not a literal value, as it already did for `check_commodity`, which `pedantic` runs with that config. A `pedantic` line with no config loads as before.
+- Money refuses a ledger whose `pedantic` plugin line carries a config that is not a literal value, as it already did for `check_commodity`.
 
 ## [0.57.0] - 2026-12-20
 
