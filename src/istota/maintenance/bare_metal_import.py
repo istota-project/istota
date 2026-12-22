@@ -852,7 +852,9 @@ def _copy_entries(src: Path, dst: Path, out) -> None:
 
 def _plan_config(rewrite: ConfigRewrite, target: Target):
     try:
-        return apply_module.plan_config(rewrite.document, target.config_path)
+        return apply_module.plan_config(
+            rewrite.document, target.config_path, header=apply_module.IMPORTED_CONFIG_HEADER,
+        )
     except apply_module.PlanError as exc:
         raise Refusal(f"the rewritten config does not validate: {exc}") from None
 

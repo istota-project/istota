@@ -901,6 +901,7 @@ def build_config_view(
     """
     import tomllib
 
+    from istota.apply import without_own_header
     from istota.config_editor import backup, edits, schema, secrets
     from istota.config_editor.applier import NO_APPLIER
     from istota.config_editor.reference import field_docs
@@ -989,7 +990,7 @@ def build_config_view(
             "config_preamble": backup.CONFIG_PREAMBLE,
         },
         "backup_encrypted_available": backup.encrypted_backup_available(),
-        "has_comments": edits.has_comments(document) if document is not None else False,
+        "has_comments": edits.has_comments(without_own_header(document)) if document is not None else False,
         "secrets": _secret_files(config, ctx, sections),
         "model_catalogue": model_catalogue(config),
         "admins": {

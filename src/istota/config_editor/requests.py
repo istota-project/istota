@@ -180,6 +180,32 @@ def list_recent(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
     return [_public(row) for row in rows]
 
 
+def wrote_config(conn: sqlite3.Connection, document: dict) -> bool:
+    """Whether `document`, the live `config.toml`, is what the newest applied
+    change to it left there.
+
+    Credential values are not stored, so they are not compared. A change of
+    only file credentials or admins has an empty diff and wrote no config. A
+    `failed` request may have written it, so one that matches counts and one
+    that does not is passed over. Requests older than `RETENTION_DAYS` are gone.
+    """
+    import tomllib
+
+    from istota.config_editor import secrets
+
+    live = secrets.redact_document(document)
+    rows = conn.execute(
+        """SELECT status, document_toml FROM config_change_requests
+           WHERE status IN ('applied','failed') AND diff_text != '' ORDER BY id DESC"""
+    )
+    for status, text in rows:
+        if secrets.redact_document(tomllib.loads(text)) == live:
+            return True
+        if status == "applied":
+            return False
+    return False
+
+
 def _notify(
     conn: sqlite3.Connection, row: sqlite3.Row, status: str, current_admins: Iterable[str],
 ) -> None:
