@@ -55,7 +55,7 @@ istota secret ensure --user alice --service monarch --key csrftoken --value …
 | `statement_timeout_seconds` | `120.0` | Seconds one call may take |
 | `statement_max_pages` | `30` | Longest PDF statement accepted, in pages |
 | `autoclass_lookup` | `true` | Look up a newly imported stock symbol at a third-party quote service. The request shows that service which symbol you hold, and does not go through the task sandbox's allowlist. Off: the symbol is classified from its description alone |
-| `fx_sources` | `["ECB", "NBP"]` | Where the daily money job gets exchange rates, [below](#exchange-rates). An unknown name is dropped. Empty turns the daily fetch off |
+| `fx_sources` | `["ECB", "NBP"]` | Where the daily money job gets exchange rates, [below](#exchange-rates). An unknown name is dropped. Empty turns every request off, also when an invoice is issued |
 
 ### Exchange rates
 
@@ -64,7 +64,7 @@ istota secret ensure --user alice --service monarch --key csrftoken --value …
 | `"ECB"` | The European Central Bank's reference rates per euro, in one file | `www.ecb.europa.eu` |
 | `"NBP"` | The National Bank of Poland's table A mid rates in PLN. The request names a currency and dates | `api.nbp.pl` |
 
-Rates are fetched for a user whose ledger holds, or imports, a currency other than its operating currency. The daemon fetches them, outside the task sandbox's allowlist. With both sources, a user's ledgers take the ECB's rates, or NBP's when one converts into złoty or holds a currency that only NBP has (UAH, CLP, XDR). For an entity with jurisdiction `PL`, NBP's rates are fetched each day for the currencies its clients are billed in, while `"NBP"` is named. **Issuing its invoice in another currency asks NBP for the rate whatever is set here.** Rates are stored as published, as `price` directives in `fx-prices.beancount` beside the ledgers, which each ledger includes.
+Rates are fetched for a user whose ledger holds, or imports, a currency other than its operating currency. The daemon fetches them, outside the task sandbox's allowlist. With both sources, a user's ledgers take the ECB's rates, or NBP's when one converts into złoty or holds a currency that only NBP has (UAH, CLP, XDR). For an entity with jurisdiction `PL`, NBP's rates are fetched each day for the currencies its clients are billed in, while `"NBP"` is named. Issuing its invoice in another currency asks NBP for a rate that is not stored. **Without `"NBP"` nothing is requested, and such an invoice is refused unless its rate is already stored.** Rates are stored as published, as `price` directives in `fx-prices.beancount` beside the ledgers, which each ledger includes.
 
 ## `[users.<id>]`
 

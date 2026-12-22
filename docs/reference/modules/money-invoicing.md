@@ -72,13 +72,13 @@ Two entities cannot have the same pattern, and one that could give out a number 
 | The work | Free to be billed again |
 | The PDF | Renamed with `-VOID` at the end. The command can delete it with `--delete-pdf` |
 | The client | Hears nothing. Tell them yourself |
-| **A payment booked in the ledger** | **Stays there.** Take it out yourself if it was wrong |
+| A payment that `invoice paid` booked | Taken out of the ledger with the mark, [with exceptions](#payments) |
 
 **A void cannot be undone.** A paid invoice needs a second tick, or `--force`.
 
 ## Monthly schedule
 
-With Schedule set to monthly, the daily run at 8:00 issues the client's invoice on the schedule day, or on the last day of a shorter month. **It asks nobody first.** It does nothing in a month in which that client already got an invoice, also one that you made by hand, unless you voided that one. If there was nothing to bill on the day, each later daily run of the month looks again, and the first that finds work issues the invoice.
+With Schedule set to monthly, the daily run at 8:00 issues the client's invoice on the schedule day, or on the last day of a shorter month. **It asks nobody first.** It does nothing in a month in which that client already got an invoice, also one that you made by hand or have voided since. The work that a void released waits for an invoice you make by hand, or for the next month. If there was nothing to bill on the day, each later daily run of the month looks again, and the first that finds work issues the invoice.
 
 | Notice in the bell | When |
 |---|---|
@@ -104,7 +104,15 @@ It books in your first ledger, unless `--ledger` names another. The bank account
 
 `invoice paid` is refused when the ledger has no `open` line for the bank account or an income account. It then changes nothing. Without an income account on the service, that is `Income:` and the service's name.
 
-**Mark pending and `invoice unpaid` take only the mark away. What `invoice paid` booked stays in the ledger**, and paying again books it a second time.
+Mark pending, `invoice unpaid` and a forced void also take out of the ledger what `invoice paid` booked. The answer says what was done. **The entry stays, and the answer names it, when:**
+
+- it was edited, split or tagged after it was booked
+- the ledger does not check without it, for example because of a balance assertion
+- it is dated in an earlier year and was not booked today, since that year may be filed
+- a reversal of it is in the ledger, or it settles another invoice too
+- it is not certain that `invoice paid` wrote it, which can happen with an invoice paid on an older release
+
+`invoice paid` does not book a payment twice. If its earlier entry still stands, the invoice is linked to that one. If there is an entry that may be this payment, the command is refused and lists it. With `--no-post` it then marks the invoice paid and books nothing.
 
 ### Automatic detection
 
@@ -154,7 +162,7 @@ The date of the sale is the calendar month or months that the work is in, up to 
 
 ### The exchange rate
 
-An invoice in another currency carries the rate of the National Bank of Poland, with the number of its table. It is that of the last working day before the issue date, or before the end of the sale if that is earlier. The rate is fetched at issue. Without one, the invoice is not issued.
+An invoice in another currency carries the rate of the National Bank of Poland, with the number of its table. It is that of the last working day before the issue date, or before the end of the sale if that is earlier. The rate is fetched at issue if it is not stored, unless the operator [took the NBP out](../configuration/modules-and-users.md#exchange-rates). Without one, the invoice is not issued and no number is used.
 
 ### What is refused
 
@@ -168,11 +176,11 @@ An invoice in another currency carries the rate of the National Bank of Poland, 
 | `vat_status_missing` | The entity has no VAT status |
 | `consumer_abroad` | See above |
 | `advance_invoice` | The work is dated after the issue date. Advance invoices are not supported |
-| `fx_rate_unavailable` | There is no NBP rate |
+| `fx_rate_unavailable` | There is no NBP rate: fetching it failed, the NBP does not list the currency in table A, or the operator took the NBP out and the rate is not stored |
 | `vat_charged_not_registered` | The client is set to a rate with VAT, and the entity is not registered |
 | `exempt_limit_exceeded` | The invoice would take an exempt entity over the year's limit |
 
-One refused client does not stop the others. The preview lists the refusals. It reads only rates that are stored, so it can show `fx_rate_unavailable` for an invoice that issuing would fetch the rate for.
+One refused client does not stop the others. The preview lists the refusals. It fetches nothing. An invoice whose rate is not stored yet is counted, with a line that issuing fetches the rate.
 
 ### VAT in the ledger
 
@@ -192,7 +200,7 @@ Business > Revenue register lists the revenue of a year for the flat-rate tax (r
 - Another currency is converted at the NBP's rate of the last working day before that date.
 - A line without a ryczałt rate is marked "check".
 
-The page uses only rates that are stored. A row without one has no amount in złoty and says so. The command fetches it.
+The page uses only rates that are stored. A row without one has no amount in złoty and says so. The command fetches it, unless the operator took the NBP out.
 
 The CSV has the columns of a JPK_EWP file in their order. **It is a table for you or your accountant, and not a JPK file that can be filed.**
 
