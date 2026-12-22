@@ -6,8 +6,12 @@ live-fetched (OpenRouter) enrichment layer installed at runtime.
 
 import sys
 
+import pytest
+
 from istota.llm.catalog import (
     ModelInfo,
+    build_catalogue,
+    declared_model,
     get_model_info,
     set_fetched_catalog,
     set_model_overrides,
@@ -147,3 +151,42 @@ class TestModelOverrides:
         set_model_overrides({"z": {"context_window": 8000}})
         set_model_overrides({})
         assert get_model_info("z").context_window == 200_000
+
+
+class TestOutputLimits:
+    """`max_output_tokens` is what the model can produce, `output_cap` what the
+    operator asks for; `0` means unknown and unset."""
+
+    def teardown_method(self):
+        set_model_overrides({})
+        set_fetched_catalog(None)
+
+    def test_an_unknown_model_has_no_known_limit(self):
+        assert get_model_info("totally-made-up-model-xyz").max_output_tokens == 0
+
+    def test_a_declared_model_without_a_limit_has_none(self):
+        assert declared_model({"id": "m", "context_window": 32768}, "local").max_output_tokens == 0
+
+    def test_a_declared_limit_is_kept(self):
+        assert declared_model({"id": "m", "max_output_tokens": 16384}, "local").max_output_tokens == 16384
+
+    def test_output_cap_defaults_to_unset(self):
+        assert ModelInfo(id="m", context_window=1, max_output_tokens=1).output_cap == 0
+        assert get_model_info("totally-made-up-model-xyz").output_cap == 0
+
+    def test_a_declared_model_sets_output_cap(self):
+        info = declared_model({"id": "m", "output_cap": 4000}, "local")
+        assert info.output_cap == 4000
+        assert info.max_output_tokens == 0
+
+    @pytest.mark.parametrize("lookup", ["get", "served_by"])
+    def test_an_override_sets_output_cap_and_leaves_the_limit(self, lookup):
+        shipped = ModelInfo(id="claude-x", context_window=1_000_000, max_output_tokens=128_000)
+        cat = build_catalogue(shipped=[shipped], overrides={"anthropic/claude-x": {"output_cap": 64_000}})
+        info = cat.get("anthropic/claude-x") if lookup == "get" else cat.served_by("anthropic", "claude-x")
+        assert info.output_cap == 64_000
+        assert info.max_output_tokens == 128_000
+
+    def test_a_legacy_override_sets_output_cap_on_an_unlisted_model(self):
+        set_model_overrides({"m": {"output_cap": 4000}})
+        assert get_model_info("m").output_cap == 4000

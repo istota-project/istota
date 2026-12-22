@@ -90,9 +90,6 @@ EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 #: Levels supported only when the effort map names them (the clamp's rule).
 _NAMED_ONLY_LEVELS = ("xhigh", "max")
 
-# Conservative max-output floor when OpenRouter reports no completion cap.
-_MAX_OUTPUT_FLOOR = 16384
-
 #: `(url, headers, timeout) -> (status, body, headers)`. Tests inject one.
 Transport = Callable[[str, Mapping[str, str], float], tuple[int, bytes, Mapping[str, str]]]
 
@@ -140,8 +137,7 @@ def _parse_openrouter_one(entry: dict) -> ModelInfo | None:
         max_output_tokens = int(max_out) if max_out is not None else 0
     except (TypeError, ValueError):
         max_output_tokens = 0
-    if max_output_tokens <= 0:
-        max_output_tokens = min(context_window, _MAX_OUTPUT_FLOOR)
+    max_output_tokens = max(0, max_output_tokens)  # 0: the provider states no limit
 
     pricing = entry.get("pricing")
     pricing = pricing if isinstance(pricing, dict) else {}
