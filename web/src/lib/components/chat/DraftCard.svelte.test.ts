@@ -387,11 +387,36 @@ describe('a row stuck in sending', () => {
     expect(container.textContent).toContain('Sent folder');
   });
 
-  it('offers no action at all', () => {
-    // Nobody can know whether the message went out, so every action here is a
-    // guess — and one of them would send it twice.
-    const { container } = mount(draft({ status: 'sending' }));
+  it('offers Dismiss and nothing that could send it again', async () => {
+    const onDismiss = vi.fn(() => true);
+    const onApprove = vi.fn(() => true);
+    const { container } = mount(draft({ status: 'sending', send_in_progress: false }), {
+      onDismiss,
+      onApprove,
+    });
+    expect(container.querySelectorAll('button')).toHaveLength(1);
+    await fireEvent.click(buttonNamed(container, 'Dismiss')!);
+    expect(onDismiss).toHaveBeenCalledWith(41);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it('offers nothing while the message is really being sent', () => {
+    const { container } = mount(draft({ status: 'sending', send_in_progress: true }), {
+      onDismiss: () => true,
+    });
     expect(container.querySelectorAll('button')).toHaveLength(0);
+    expect(container.textContent).toContain('is being sent');
+    expect(container.textContent).not.toContain('Sent folder');
+  });
+
+  it('offers Dismiss, not Discard, on one that cannot be read either', () => {
+    const { container } = mount(
+      { id: 12, unreadable: true, status: 'sending', send_in_progress: false },
+      { onDismiss: () => true },
+    );
+    expect(container.querySelectorAll('button')).toHaveLength(1);
+    expect(buttonNamed(container, 'Dismiss')).toBeDefined();
+    expect(container.textContent).not.toContain('nothing has been delivered');
   });
 
   it('still names the message it is about', () => {

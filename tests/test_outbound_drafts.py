@@ -809,6 +809,150 @@ class TestConcurrency:
         assert len(sent) == 0
 
 
+_HOLD_SEND_LOCK = """
+import contextlib, sys, time
+from pathlib import Path
+from istota.config import Config
+from istota.mail import drafts
+with contextlib.ExitStack() as stack:
+    drafts._enter_send_lock(stack, Config(db_path=Path(sys.argv[1])),
+                            int(sys.argv[2]), timeout_seconds=5)
+    print("held", flush=True)
+    time.sleep(120)
+"""
+
+
+class TestDismissInterrupted:
+    """#1379: a row whose sender died can be closed; one being sent cannot."""
+
+    def _interrupted(self, conn, **overrides):
+        draft_id = _hold(conn, **overrides)
+        conn.execute(
+            "UPDATE outbound_drafts SET status = 'sending' WHERE id = ?", (draft_id,),
+        )
+        conn.commit()
+        return draft_id
+
+    def test_an_interrupted_row_is_closed_and_nothing_is_sent(self, conn, config):
+        draft_id = self._interrupted(conn)
+        assert drafts.send_in_progress(config, draft_id) is False
+        with capture_sends() as sent:
+            drafts.dismiss(config, draft_id, by="web")
+            drafts.dismiss(config, draft_id, by="web")  # a second tap
+            with pytest.raises(DraftNotPending):
+                drafts.release(config, draft_id)
+        assert len(sent) == 0
+        row = drafts.get(conn, draft_id)
+        assert (row.status, bool(row.resolved_at)) == ("dismissed", True)
+        assert drafts.open_for_user(conn, "alice").drafts == []
+
+    @pytest.mark.parametrize("status", ["pending", "sent", "discarded"])
+    def test_only_a_sending_row_is_dismissed(self, conn, config, status):
+        draft_id = _hold(conn)
+        conn.execute("UPDATE outbound_drafts SET status = ? WHERE id = ?",
+                     (status, draft_id))
+        conn.commit()
+        with pytest.raises(DraftNotPending):
+            drafts.dismiss(config, draft_id)
+        assert drafts.get(conn, draft_id).status == status
+
+    def test_an_unknown_draft_raises(self, conn, config):
+        with pytest.raises(DraftNotFound):
+            drafts.dismiss(config, 999)
+
+    def test_a_send_in_progress_refuses(self, conn, config):
+        """Tried from inside the send itself, so the overlap is certain."""
+        draft_id = _hold(conn)
+        seen = []
+
+        def during(sender, mail):
+            seen.append(drafts.send_in_progress(config, draft_id))
+            with pytest.raises(DraftNotPending, match="being sent"):
+                drafts.dismiss(config, draft_id)
+
+        with capture_sends(side_effect=during) as sent:
+            drafts.release(config, draft_id)
+        assert seen == [True]
+        assert len(sent) == 1
+        assert drafts.get(conn, draft_id).status == "sent"
+        assert drafts.send_in_progress(config, draft_id) is False
+
+    def test_a_failed_send_lets_go_and_can_be_retried(self, conn, config):
+        draft_id = _hold(conn)
+        with capture_sends(side_effect=OSError("refused")):
+            with pytest.raises(OSError):
+                drafts.release(config, draft_id)
+        assert drafts.send_in_progress(config, draft_id) is False
+        with capture_sends() as sent:
+            drafts.release(config, draft_id)
+        assert len(sent) == 1
+
+    def test_the_senders_death_is_what_frees_the_row(self, conn, config):
+        """Another process, killed: the case the state exists for."""
+        import subprocess
+        import sys
+
+        draft_id = self._interrupted(conn)
+        sender = subprocess.Popen(
+            [sys.executable, "-c", _HOLD_SEND_LOCK, str(config.db_path), str(draft_id)],
+            stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            assert sender.stdout.readline().strip() == "held"
+            assert drafts.send_in_progress(config, draft_id) is True
+            with pytest.raises(DraftNotPending):
+                drafts.dismiss(config, draft_id)
+            assert drafts.get(conn, draft_id).status == "sending"
+        finally:
+            sender.kill()
+            sender.wait(timeout=10)
+            sender.stdout.close()
+        assert drafts.send_in_progress(config, draft_id) is False
+        drafts.dismiss(config, draft_id)
+        assert drafts.get(conn, draft_id).status == "dismissed"
+
+    def test_a_dismiss_between_the_claim_and_the_lock_stops_the_send(self, conn, config):
+        draft_id = _hold(conn)
+        real = drafts._enter_send_lock
+        first = []
+
+        def dismissed_first(stack, cfg, did, *, timeout_seconds):
+            if not first:
+                first.append(True)
+                drafts.dismiss(cfg, did)
+            real(stack, cfg, did, timeout_seconds=timeout_seconds)
+
+        with patch.object(drafts, "_enter_send_lock", dismissed_first):
+            with capture_sends() as sent:
+                with pytest.raises(DraftNotPending, match="nothing was sent"):
+                    drafts.release(config, draft_id)
+        assert len(sent) == 0
+        assert drafts.get(conn, draft_id).status == "dismissed"
+
+    def test_a_lock_that_cannot_be_taken_sends_nothing(self, conn, config):
+        draft_id = _hold(conn)
+        (config.db_path.parent / "locks").write_text("not a directory")
+        with capture_sends() as sent:
+            with pytest.raises(DraftError, match="try again"):
+                drafts.release(config, draft_id)
+        assert len(sent) == 0
+        assert drafts.get(conn, draft_id).status == "pending"
+
+    def test_the_mail_card_stops_reading_held(self, conn, config):
+        import json
+
+        draft_id = self._interrupted(conn, room_token="rm1")
+        conn.execute(
+            "INSERT INTO messages (room_token, role, body, origin_surface, outgoing_mail) "
+            "VALUES ('rm1', 'assistant', 'hi', 'email', ?)",
+            (json.dumps({"draft_id": draft_id, "to": [], "cc": [], "state": "held"}),),
+        )
+        conn.commit()
+        drafts.dismiss(config, draft_id)
+        stored = conn.execute("SELECT outgoing_mail FROM messages").fetchone()[0]
+        assert json.loads(stored)["state"] == "unconfirmed"
+
+
 class TestTheRealSendPath:
     """Replacing the seam's backend skips the layer that builds the actual message.
 

@@ -46,12 +46,14 @@ Without `--confirmed` these are refused, and the answer says what would happen, 
 
 | Action | Asks |
 |---|---|
-| Create a post, always as draft or pending. Change a draft | No |
+| Create a post, always as draft or pending. Change a draft or a pending post | No |
 | Publish, schedule or make private | Yes |
-| Change a post that is published, scheduled or private | Yes |
-| Move a post to the trash, a published one too | No |
+| Change any other post: published, scheduled, private, in the trash, or in a status that a plugin added | Yes |
+| Move a draft or a pending post to the trash | No |
+| Move any other post to the trash | Yes |
 | Delete a post for good | Yes |
-| Upload media, or change its title, caption or alt text | No |
+| Upload media | No |
+| Change the title, caption or alt text of media | Yes |
 | Create a term | Yes |
 | Create or change a user | Yes |
 | Change site settings | Yes |
@@ -59,8 +61,10 @@ Without `--confirmed` these are refused, and the answer says what would happen, 
 | `rest` with any method but `GET` | Yes |
 | Run an ability that the site does not mark read-only | Yes |
 | Write an options page | Yes |
-| `fields edit` on a draft | Only when rows would be lost, or somebody has the post open |
+| `fields edit` on a draft or a pending post | Only when rows would be lost, or somebody has the post open |
 | `fields edit` on anything else | Yes |
+
+Before a post is deleted, it is read. One that cannot be read is not deleted, and one that is in the trash already is refused unless it is deleted for good. In a scheduled job nobody is there to agree, so its instructions have to stay with what asks for nothing.
 
 ## Refused in any case
 

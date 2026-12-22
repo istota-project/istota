@@ -107,7 +107,7 @@ The bot's plain-address mail: `email list --scope mine` finds mail to the plus a
 
 ## Connected accounts and watching
 
-`mail/accounts.py` is the store and `mail/connect.py` the one place where an IMAP or SMTP connection is made: verified TLS, and for a host that a user typed, an address check with the connection going to the address that was checked. The daemon connects, never the web process. The account test goes through a queue in the database (`mail/account_tests.py`). `SSL_CERT_FILE` and `SSL_CERT_DIR` in a process's environment name a private CA. The first replaces the default bundle, so set both. The compose file does not pass them to the web service.
+`mail/accounts.py` is the store and `mail/connect.py` the one place where an IMAP or SMTP connection is made: verified TLS, and for a host that a user typed, an address check with the connection going to the address that was checked. The daemon connects, never the web process. The account test goes through a queue in the database (`mail/account_tests.py`). `SSL_CERT_FILE` and `SSL_CERT_DIR` in a process's environment name a private CA. On the stack both come from `host.env`, for the daemon and the web service alike. `httpx` reads `SSL_CERT_FILE` alone when it is set, so the file has to hold the system's certificates too.
 
 `mail/watch.py` walks Gmail's history or an IMAP folder's UIDs. The cursor is in the reserved `_email_watch` namespace; the verb reads it and the scheduler writes it, once the prompt has succeeded. `mail/job_posture.py` decides whether a watching job runs as a correspondent and binds it to its message.
 

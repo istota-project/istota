@@ -67,6 +67,7 @@ describe('an outgoing mail row', () => {
     ['held', 'Held for your approval'],
     ['failed', 'Not sent'],
     ['discarded', 'Discarded'],
+    ['unconfirmed', 'May have been sent'],
   ] as const)('labels a %s mail', (state, label) => {
     const { container } = render(Message, {
       ...base,

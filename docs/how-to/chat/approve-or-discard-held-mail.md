@@ -84,7 +84,7 @@ With the last two choices, the bot can agree to a time, a price or a promise in 
 
 ## If something looks wrong
 
-- **"Held email · sending"** and no buttons: it was approved, but the sending did not report back. It may have gone out. Look in the Sent folder before you ask the bot to send it again.
+- **"Held email · send interrupted"**: it was approved, but the sending did not report back. It may have gone out. Look in the Sent folder before you ask the bot to send it again, then press Dismiss. It closes the card and sends nothing. While the card says "Held email · sending", the mail is going out and there is nothing to press.
 - **Gmail is no longer connected for sending**: [connect Google again](../connect/connect-your-own-mail-account.md#connect-gmail) with Gmail at read and write, then approve it once more. Or discard it.
 - **The page says that the draft changed**: read it again, then decide.
 - **The link does not open**: it was used or is too old. Use the bell.

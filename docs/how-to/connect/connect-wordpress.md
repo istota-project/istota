@@ -44,9 +44,9 @@ Ask in a private chat: "Which drafts are on my blog?"
 
 The bot makes drafts and changes drafts without asking. It also uploads media without asking, and a file in the media library can be opened by its address at once.
 
-**It can also move posts to the trash without asking, published ones too.** A post in the trash is off the site. You can restore it in WordPress, by default for 30 days.
+It can also move drafts to the trash without asking. You can restore a post from there in WordPress, by default for 30 days.
 
-For everything else that is public or hard to undo, it stops and shows you what it is about to do: publishing, any change to a published post, deleting for good, users, settings, plugins. [The whole list](../../reference/wordpress.md#what-asks-first) has the exceptions. Istota refuses the action until the bot repeats it with a mark that you agreed. **The bot sets that mark itself**, so read what it shows you, and keep the role small.
+For everything else that is public or hard to undo, it stops and shows you what it is about to do: publishing, any change to a published post, moving one to the trash, the title or text of media, deleting for good, users, settings, plugins. [The whole list](../../reference/wordpress.md#what-asks-first) has the exceptions. Istota refuses the action until the bot repeats it with a mark that you agreed. **The bot sets that mark itself**, so read what it shows you, and keep the role small.
 
 If a change got lost on the way, the bot says that it does not know the result. It then looks at the site before it tries again.
 

@@ -7,13 +7,13 @@ Usage:
     python -m istota.skills.wordpress get --id N [--type SLUG] [--fields F] [--output OUT]
     python -m istota.skills.wordpress create --type SLUG --title T [--content-file F] ...
     python -m istota.skills.wordpress update --id N [--type SLUG] [--status S] ... [--confirmed]
-    python -m istota.skills.wordpress delete --id N [--type SLUG] [--force --confirmed]
+    python -m istota.skills.wordpress delete --id N [--type SLUG] [--force] [--confirmed]
     python -m istota.skills.wordpress publish --id N [--type SLUG] [--date D] --confirmed
     python -m istota.skills.wordpress terms list --taxonomy SLUG [--search Q]
     python -m istota.skills.wordpress terms create --taxonomy SLUG --name N [--parent ID] --confirmed
     python -m istota.skills.wordpress media list [--search Q] [--mime image]
     python -m istota.skills.wordpress media upload --file PATH [--title T] [--alt A] [--caption C]
-    python -m istota.skills.wordpress media update --id N [--title T] [--alt A] [--caption C]
+    python -m istota.skills.wordpress media update --id N [--title T] [--alt A] [--caption C] [--confirmed]
     python -m istota.skills.wordpress users list|get ...
     python -m istota.skills.wordpress users create --username U --email E --role R --confirmed
     python -m istota.skills.wordpress users update --id N [--role R] [--name N] ... --confirmed
@@ -195,7 +195,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="publish, future and private need --confirmed")
     _write_args(p)
 
-    p = sub.add_parser("delete", help="move a post to the trash, or delete it for good")
+    p = sub.add_parser("delete", help="move a post to the trash (a live one needs "
+                                      "--confirmed), or delete it for good")
     _site_args(p)
     p.add_argument("--id", type=int, required=True, help="post id")
     p.add_argument("--type", default="post", help="post type slug (default: post)")
@@ -239,12 +240,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--title", help="the attachment title")
     p.add_argument("--alt", help="alt text")
     p.add_argument("--caption", help="the caption")
-    p = media_sub.add_parser("update", help="change an attachment's title, alt text or caption")
+    p = media_sub.add_parser("update", help="change an attachment's title, alt text or caption "
+                                               "(needs --confirmed)")
     _site_args(p)
     p.add_argument("--id", type=int, required=True, help="attachment id")
     p.add_argument("--title", help="the attachment title")
     p.add_argument("--alt", help="alt text")
     p.add_argument("--caption", help="the caption")
+    _confirmed(p)
 
     p = sub.add_parser("users", help="site users")
     users = p.add_subparsers(dest="users_command", required=True)

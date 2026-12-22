@@ -11266,7 +11266,7 @@ def _backfill_notifications(conn: sqlite3.Connection) -> None:
 
     `pending` drafts only, not `sending`. A row stuck in `sending` is one whose
     process died between the claim and the finalize, and the resolver *does*
-    render it — with a status note and no actions, because nobody can say
+    render it — with a status note and only a Dismiss, because nobody can say
     whether the mail went out. Seeding it here would need a per-row `actionable`
     and a stored body that does not say "Nothing was sent", which the spec
     scoped to `pending` and this stage is not the place to widen. A pre-upgrade

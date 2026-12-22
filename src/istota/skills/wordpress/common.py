@@ -1,5 +1,6 @@
 """Small helpers every verb module shares: paging arguments, a total header,
-the lookup command an ambiguous write reports, and the confirmation gate.
+the lookup command an ambiguous write reports, and the confirmation gate with
+the rule for which items need it.
 
 A module of its own so `media` (which `content`'s post writes upload through)
 and `admin` and `generic` do not have to import `content`.
@@ -14,9 +15,14 @@ import stat
 
 from istota.sandbox.host_paths import open_resolved
 
-from .client import WordPressError
+from .client import WordPressError, fence, raw_text, selector
 
 MAX_LIMIT = 100
+#: Statuses a reader outside the editing team can see, or will on a date.
+LIVE_STATUSES = frozenset({"publish", "future", "private"})
+#: The only statuses whose items change without asking.
+_UNGATED_STATUSES = frozenset({"draft", "pending", "auto-draft"})
+_TITLE_IN_DESCRIPTION = 80
 
 
 def int_or_none(value) -> int | None:
@@ -66,6 +72,37 @@ def gate(args, ctx, actions: list[str]) -> None:
         "confirmation_required",
         would=would,
     )
+
+
+def live_clause(status) -> str:
+    """Why changing an item of this status needs agreement, or "" when it does not.
+
+    The one rule for `update`, `delete`, `media update` and `fields edit`. An
+    attachment is ``inherit`` and public, and a status this does not know, or
+    that the site left out, is asked about rather than assumed private.
+    """
+    status = selector(status)
+    if status in _UNGATED_STATUSES:
+        return ""
+    if status in LIVE_STATUSES:
+        return f", which is live ({status})"
+    return f", which is not a draft ({status or 'no status given'})"
+
+
+def current_item(ctx, route: str, item_id: int) -> dict:
+    """The item as stored, read before a write so the gate can judge and name it."""
+    item, _ = ctx.client.get(f"{route}/{item_id}", params={"context": "edit"}, base=ctx.base)
+    if not isinstance(item, dict):
+        raise WordPressError("The site answered with something that is not a post.",
+                             "bad_response")
+    return item
+
+
+def item_label(item: dict, type_slug: str, item_id: int) -> str:
+    title = raw_text(item.get("title"))
+    if len(title) > _TITLE_IN_DESCRIPTION:
+        title = title[:_TITLE_IN_DESCRIPTION] + "..."
+    return f'"{fence(title)}" ({type_slug} #{item_id})'
 
 
 def quoted(value) -> str:

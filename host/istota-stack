@@ -552,6 +552,12 @@ compose() {
         export ISTOTA_SITE_DIR="$site"
         # The same for the config's list, which is the one place a grant lives.
         export BROWSER_PRIVATE_HOSTS="$browser_hosts"
+        # The web service's trust store; the daemon reads it out of host.env.
+        # Not under its own name, which docker on this host would read too.
+        # Quotes dropped, as compose drops them for the daemon.
+        ISTOTA_SSL_CERT_FILE="$(env_get "$HOST_ENV" SSL_CERT_FILE | tr -d "\"'")"
+        ISTOTA_SSL_CERT_DIR="$(env_get "$HOST_ENV" SSL_CERT_DIR | tr -d "\"'")"
+        export ISTOTA_SSL_CERT_FILE ISTOTA_SSL_CERT_DIR
         export ISTOTA_BROWSER_SUBNET="$browser_net" ISTOTA_BROWSER_GATEWAY="${browser_prefix}.1" \
             ISTOTA_BROWSER_ADDR="${browser_prefix}.2" ISTOTA_BROWSER_IP_RANGE="${browser_prefix}.128/25"
         # The image has no .git: the commit being built and its deployed name

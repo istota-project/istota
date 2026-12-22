@@ -14,6 +14,8 @@ Type=notify
 User=10001
 Group=10001
 EnvironmentFile=-/srv/app/istota/host.env
+# Paths inside the containers; Go programs on the host would read them too.
+UnsetEnvironment=SSL_CERT_FILE SSL_CERT_DIR
 # RCLONE_RC_USER and RCLONE_RC_PASS for the rc below, written by provision.sh
 # (root's, 0640, group 10001, which the daemon reads it as). Required: without
 # it rclone would serve the rc with no password.
