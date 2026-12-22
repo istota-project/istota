@@ -125,4 +125,4 @@ Run the play with `--check` again. It reports no change.
 ## Related
 
 - [How to keep the settings in a file](apply-and-snapshot-settings.md)
-- [Installing plugins](../../plugins/installing.md#with-the-ansible-role)
+- [How to install a plugin](../extend/install-a-plugin.md)

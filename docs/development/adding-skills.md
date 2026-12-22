@@ -2,7 +2,7 @@
 
 Skills are self-contained directories under `src/istota/skills/`. Each skill needs a `skill.md` file with YAML frontmatter for metadata and a markdown body for documentation.
 
-This page is for skills bundled in this repository. To ship a skill in its own package instead, see [Writing a plugin](../plugins/writing.md).
+This page is for skills bundled in this repository. To ship a skill in its own package instead, see [How to write a plugin](../how-to/extend/write-a-plugin.md).
 
 ## 1. Create the skill directory
 
@@ -60,7 +60,7 @@ Boolean fields default to `false`. List fields default to `[]`. Only include fie
 
 `egress` says whether the skill's program reaches the network itself. A scheduled job limited to approved hosts loses every `external` skill until its owner approves `skill:<name>` on Settings, Scheduled jobs; a `local` skill stays available to it. Mark a skill `local` only when nothing it runs sends bytes off the machine. Any value other than `local` reads as `external`. See [network access of a job](../reference/files/cron-md.md#network-access).
 
-`shared_room` decides whether a task that withholds everything can still use the skill. A guest's turn in a [shared room](../reference/shared-rooms.md), and a task nobody asked in a shared room, withhold every `private` skill. Mark a skill `safe` only if it reads nothing belonging to the user it runs as: no workspace, no credential, no personal data. Today that is `room`, `untrusted_input` and `sensitive_actions`. Any value other than exactly `safe` reads as `private`. See [rooms and multi-user chat](internals/rooms.md#what-a-task-may-reach).
+`shared_room` decides whether a task that withholds everything can still use the skill. A guest's turn in a [shared room](../reference/shared-rooms.md), and a task nobody asked in a shared room, withhold every `private` skill. Mark a skill `safe` only if it reads nothing belonging to the user it runs as: no workspace, no credential, no personal data. Today that is `room`, `sensitive_actions`, `untrusted_input` and `writing`. Any value other than exactly `safe` reads as `private`. See [rooms and multi-user chat](internals/rooms.md#what-a-task-may-reach).
 
 There is no `name` field. The directory name *is* the skill's identity — `_loader.py` takes `name=skill_dir.name` and never reads a `name:` key, so writing one has no effect and renaming a skill means renaming its directory.
 
@@ -97,7 +97,7 @@ def main(argv=None):
     run_skill_cli(COMMANDS, args)
 ```
 
-`run_skill_cli` runs the handler `args.command` names, prints what it returns as JSON, and exits 1 on an error envelope (`{"status": "error", ...}`) or an exception; `tests/test_skill_cli_facade.py` requires new skills to dispatch through it. `parse_and_resolve` parses, then checks every argument stamped with `host_path` against the task's own places and refuses anything outside them with `reason: host_path_refused`. The program runs with the daemon's view of the filesystem, so every path-shaped argument needs a stamp: `tests/test_skill_host_paths_coverage.py` builds every bundled parser and fails on one without. The modes are `read`, `write`, `egress` (bytes that leave: uploaded, mailed, sent) and `remote` (a path on another machine); [Writing a plugin](../plugins/writing.md#path-arguments) has the table.
+`run_skill_cli` runs the handler `args.command` names, prints what it returns as JSON, and exits 1 on an error envelope (`{"status": "error", ...}`) or an exception; `tests/test_skill_cli_facade.py` requires new skills to dispatch through it. `parse_and_resolve` parses, then checks every argument stamped with `host_path` against the task's own places and refuses anything outside them with `reason: host_path_refused`. The program runs with the daemon's view of the filesystem, so every path-shaped argument needs a stamp: `tests/test_skill_host_paths_coverage.py` builds every bundled parser and fails on one without. The modes are `read`, `write`, `egress` (bytes that leave: uploaded, mailed, sent) and `remote` (a path on another machine); [Plugin packages](../reference/plugin-packages.md#path-arguments) has the table.
 
 ```python
 # __main__.py
@@ -196,4 +196,4 @@ A few credentials reach one skill without a manifest entry: the servarr keys, th
 
 ## External skill packages
 
-A skill can also live in its own Python package, outside this repository: a skill plugin. A plugin is installed on a server as a wheel and loads beside the bundled skills, under a stricter manifest and with no dependencies of its own. See [Skill plugins](../plugins/overview.md) for when to choose one, and [Writing a plugin](../plugins/writing.md) for the package layout, a worked example and the rules.
+A skill can also live in its own Python package, outside this repository: a skill plugin. A plugin is installed on a server as a wheel and loads beside the bundled skills, under a stricter manifest and with no dependencies of its own. See [About skill plugins](../explanation/plugins.md) for when to choose one, [How to write a plugin](../how-to/extend/write-a-plugin.md) for a worked example, and [Plugin packages](../reference/plugin-packages.md) for the rules.
