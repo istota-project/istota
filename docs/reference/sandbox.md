@@ -236,7 +236,7 @@ Some tasks run with part of the user's things withheld:
 |---|---|
 | A guest's turn in a shared room, and a task nobody asked for in one | No workspace, linked resources, repositories or stored credentials, and a temporary directory of its own that no other task can replace |
 | Mail that somebody else wrote | The same, and the skills on [its own list](messaging/email.md#what-somebody-elses-mail-can-reach) |
-| A text message | The same, and the skills on [its own list](../features/sms.md#what-a-text-can-reach) |
+| A text message | The same, and the skills on [its own list](messaging/sms.md#what-a-text-can-reach) |
 | A public job | The same, and nothing from its room's folder |
 
 [What a task can reach](shared-rooms.md#what-a-task-can-reach) has the rule for shared rooms. Skill commands apply the same limits to their path arguments, and the Nextcloud skill refuses to post into another Talk conversation that other people read.

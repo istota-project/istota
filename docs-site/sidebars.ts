@@ -70,6 +70,7 @@ const sidebars: SidebarsConfig = {
             'how-to/operate/review-translations',
             'how-to/operate/upgrade-from-an-old-release',
             'how-to/operate/manage-a-vm-with-ansible',
+            'how-to/operate/fix-a-whatsapp-session',
             'how-to/operate/manage-the-mac-vm',
             'how-to/operate/back-up-and-restore-a-mac-install',
           ],
@@ -84,15 +85,37 @@ const sidebars: SidebarsConfig = {
             slug: '/how-to/connect',
           },
           items: [
-            'how-to/connect/choose-a-model-provider',
-            'how-to/connect/set-up-the-bot-mailbox',
-            'how-to/connect/connect-your-own-mail-account',
-            'how-to/connect/add-a-credential',
-            'how-to/connect/enter-a-secret-from-a-link',
-            'how-to/connect/import-and-export-credentials',
-            'how-to/connect/connect-the-iphone-app',
-            'how-to/connect/get-notifications-on-your-phone',
-            'how-to/connect/run-the-talk-signaling-server',
+            {
+              type: 'category',
+              label: 'Message channels',
+              items: [
+                'how-to/connect/set-up-the-bot-mailbox',
+                'how-to/connect/connect-nextcloud-talk',
+                'how-to/connect/run-the-talk-signaling-server',
+                'how-to/connect/connect-whatsapp-by-pairing',
+                'how-to/connect/connect-whatsapp-through-meta',
+                'how-to/connect/connect-sms',
+              ],
+            },
+            {
+              type: 'category',
+              label: 'Accounts and services',
+              items: [
+                'how-to/connect/choose-a-model-provider',
+                'how-to/connect/connect-your-own-mail-account',
+                'how-to/connect/connect-the-iphone-app',
+                'how-to/connect/get-notifications-on-your-phone',
+              ],
+            },
+            {
+              type: 'category',
+              label: 'Credentials',
+              items: [
+                'how-to/connect/add-a-credential',
+                'how-to/connect/enter-a-secret-from-a-link',
+                'how-to/connect/import-and-export-credentials',
+              ],
+            },
           ],
         },
         {
@@ -106,6 +129,7 @@ const sidebars: SidebarsConfig = {
           },
           items: [
             'how-to/chat/use-web-chat',
+            'how-to/chat/use-istota-by-text-or-whatsapp',
             'how-to/chat/steer-stop-or-retry-a-task',
             'how-to/chat/search',
             'how-to/chat/choose-a-model-for-a-room',
@@ -206,26 +230,6 @@ const sidebars: SidebarsConfig = {
       ],
     },
     {
-      // The conversation surfaces — the ones a person sends to and gets a
-      // reply from, each sitting behind the same Transport seam. Deliberately
-      // not everything that can reach a user: the web UI's inbox is not a
-      // surface you hold a conversation on. Web chat has its own pages.
-      type: 'category',
-      label: 'Messaging',
-      link: {
-        type: 'generated-index',
-        title: 'Messaging surfaces',
-        description:
-          'The surfaces a person talks to Istota through. Each is reached by the same task pipeline, and which ones a deployment runs is a configuration choice.',
-        slug: '/messaging',
-      },
-      items: [
-        'features/talk',
-        'features/whatsapp',
-        'features/sms',
-      ],
-    },
-    {
       type: 'category',
       label: 'Development',
       items: [
@@ -241,6 +245,7 @@ const sidebars: SidebarsConfig = {
         'development/internals/rooms',
         'development/internals/web',
         'development/internals/email',
+        'development/internals/messaging',
       ],
     },
     {
@@ -288,7 +293,12 @@ const sidebars: SidebarsConfig = {
             description: 'How the bot behaves on each channel it is written to on.',
             slug: '/reference/messaging',
           },
-          items: ['reference/messaging/email'],
+          items: [
+            'reference/messaging/email',
+            'reference/messaging/talk',
+            'reference/messaging/whatsapp',
+            'reference/messaging/sms',
+          ],
         },
         'reference/commands',
         'reference/config-editor',
@@ -347,6 +357,7 @@ const sidebars: SidebarsConfig = {
         'explanation/credentials',
         'explanation/shared-rooms',
         'explanation/email-trust',
+        'explanation/whatsapp-adapters',
         'explanation/models-and-brains',
         'explanation/configuration',
         'explanation/persona-and-emissaries',

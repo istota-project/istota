@@ -676,5 +676,73 @@
       "volume-limits": "/reference/messaging/email#limits",
       "per-user-email-settings": "/reference/configuration/modules-and-users"
     }
+  },
+  {
+    "from": "/features/whatsapp",
+    "to": "/how-to/connect/connect-whatsapp-by-pairing",
+    "anchors": {
+      "choosing-an-adapter": "/explanation/whatsapp-adapters#side-by-side",
+      "the-trade-baileys-carries": "/explanation/whatsapp-adapters#what-pairing-risks",
+      "re-pairing": "/how-to/operate/fix-a-whatsapp-session#pair-again",
+      "setting-up-baileys": "/how-to/connect/connect-whatsapp-by-pairing#turn-it-on",
+      "what-the-cloud-adapter-costs": "/explanation/whatsapp-adapters#what-the-cloud-api-costs",
+      "three-cloud-operating-modes": "/how-to/connect/connect-whatsapp-through-meta#choose-what-may-cost-money",
+      "meta-setup": "/how-to/connect/connect-whatsapp-through-meta#prepare-the-account-at-meta",
+      "configuration": "/reference/configuration/messaging#whatsapp",
+      "identity-and-enrollment": "/reference/messaging/whatsapp#who-can-write",
+      "routing": "/reference/messaging/whatsapp#what-the-bot-sends",
+      "separate-task-messages": "/reference/messaging/whatsapp#what-the-bot-sends",
+      "giving-istota-a-password": "/how-to/chat/use-istota-by-text-or-whatsapp#ask-for-something",
+      "the-24-hour-service-window-cloud-only": "/reference/messaging/whatsapp#the-service-window",
+      "delivery-and-what-sent-means": "/reference/messaging/whatsapp#delivery-states",
+      "sending-a-photograph": "/reference/messaging/whatsapp#what-can-be-sent-to-the-bot",
+      "sending-a-voice-note": "/reference/messaging/whatsapp#what-can-be-sent-to-the-bot",
+      "gifs": "/reference/messaging/whatsapp#what-can-be-sent-to-the-bot",
+      "receiving-a-picture": "/reference/messaging/whatsapp#what-the-bot-sends",
+      "groups": "/reference/messaging/whatsapp#groups",
+      "operations": "/how-to/operate/fix-a-whatsapp-session#find-out-what-is-wrong",
+      "deployment": "/how-to/connect/connect-whatsapp-by-pairing#turn-it-on",
+      "reverse-proxy-cloud-only": "/how-to/connect/connect-whatsapp-through-meta#point-meta-at-istota",
+      "switching-adapters": "/reference/messaging/whatsapp#changing-the-adapter",
+      "switching-off": "/how-to/operate/fix-a-whatsapp-session#remove-old-sessions",
+      "putting-an-old-session-back": "/how-to/operate/fix-a-whatsapp-session#put-an-old-session-back",
+      "a-code-in-a-browser-is-a-credential-in-a-browser": "/reference/messaging/whatsapp#pairing"
+    }
+  },
+  {
+    "from": "/features/sms",
+    "to": "/how-to/connect/connect-sms",
+    "anchors": {
+      "identity-and-consent": "/reference/messaging/sms#who-can-text-the-bot",
+      "what-a-text-can-reach": "/reference/messaging/sms#what-a-text-can-reach",
+      "approvals": "/reference/messaging/sms#approvals",
+      "what-a-text-cannot-ask-for": "/reference/messaging/sms#what-a-text-cannot-ask-for",
+      "commands": "/reference/commands#by-sms",
+      "assigning-a-number": "/how-to/connect/connect-sms#link-your-users-numbers",
+      "common-configuration": "/reference/configuration/messaging#sms",
+      "relay-questions": "/reference/messaging/sms#what-the-bot-sends",
+      "twilio-setup": "/how-to/connect/connect-sms#twilio",
+      "telnyx-setup": "/how-to/connect/connect-sms#telnyx",
+      "deployment": "/how-to/connect/connect-sms#set-it-up-in-istota",
+      "switching-providers": "/how-to/connect/connect-sms#change-to-the-other-provider",
+      "delivery-and-cost-states": "/reference/messaging/sms#delivery-states"
+    }
+  },
+  {
+    "from": "/features/talk",
+    "to": "/how-to/connect/connect-nextcloud-talk",
+    "anchors": {
+      "polling": "/reference/messaging/talk#how-messages-reach-istota",
+      "signaling-instead-of-polling": "/reference/messaging/talk#how-messages-reach-istota",
+      "multi-user-rooms": "/reference/messaging/talk#when-it-answers",
+      "progress-updates": "/reference/messaging/talk#the-answer",
+      "log-channel": "/reference/delivery-routing#purposes",
+      "message-handling": "/reference/messaging/talk#files",
+      "configuration": "/reference/configuration/messaging#talk"
+    }
+  },
+  {
+    "from": "/messaging",
+    "to": "/how-to/connect"
   }
 ]

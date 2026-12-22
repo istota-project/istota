@@ -119,11 +119,11 @@ The browser, the WhatsApp sidecar and the Talk signaling server are off unless s
 
    Both are needed for the browser, whose watchdog timer `provision.sh` turns on or off.
 
-3. Finish the feature's own setup: [the browser](run-the-browser-container.md), [WhatsApp](../../features/whatsapp.md) or [the signaling server](../connect/run-the-talk-signaling-server.md).
+3. Finish the feature's own setup: [the browser](run-the-browser-container.md), [WhatsApp](../connect/connect-whatsapp-by-pairing.md#pair-the-phone) or [the signaling server](../connect/run-the-talk-signaling-server.md).
 
-Turn `whatsapp-baileys` on only with `[whatsapp] provider = "baileys"`. Pair the session from the running stack: in Admin > Connections, use the control that asks you to type a phrase, or run `sudo istota whatsapp pair --reset`. The first pairing needs the reset too, since a plain `istota whatsapp pair` is refused.
+Turn `whatsapp-baileys` on only with `[whatsapp] provider = "baileys"`.
 
-Location, SMS and Meta's WhatsApp API need no extra service. Set `enabled = true` in their section of `config.toml`.
+Location, [SMS](../connect/connect-sms.md) and [Meta's WhatsApp API](../connect/connect-whatsapp-through-meta.md) need no extra service, only settings.
 
 ## Free disk space
 

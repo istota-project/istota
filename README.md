@@ -92,7 +92,7 @@ The responsive SvelteKit web app is a primary interface. Use chat to delegate wo
 
 The record views and ordinary module operations work without a model call. The agent can query several modules in one task: prepare a meeting brief from calendar events and correspondence, compare a trip's visits with its expenses, or turn unread feeds into a morning briefing. See the [web interface](docs/reference/web-interface.md) documentation.
 
-You can also reach the agent through [email](docs/reference/messaging/email.md), [WhatsApp](docs/features/whatsapp.md), [SMS](docs/features/sms.md), [Nextcloud Talk](docs/features/talk.md), or the [CLI](docs/reference/cli/istota.md). These use the same task system; each external service needs its own connection setup.
+You can also reach the agent through [email](docs/reference/messaging/email.md), [WhatsApp](docs/reference/messaging/whatsapp.md), [SMS](docs/reference/messaging/sms.md), [Nextcloud Talk](docs/reference/messaging/talk.md), or the [CLI](docs/reference/cli/istota.md). These use the same task system; each external service needs its own connection setup.
 
 ## Isolation and credential handling
 

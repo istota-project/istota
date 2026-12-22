@@ -102,7 +102,7 @@ Mail accounts that users connect themselves in Settings > Connections, or an ope
 
 ## `[sms]`
 
-See [SMS](../../features/sms.md) for the providers, whose number means what, and opt-outs.
+See [SMS](../messaging/sms.md) for the providers, whose number means what, and opt-outs.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -137,7 +137,7 @@ A provider table must be complete, or have nothing in it. A missing credential d
 
 ## `[whatsapp]`
 
-One number, reached through one adapter. See [WhatsApp](../../features/whatsapp.md) for setting up either, and for what the cost controls can see.
+One number, reached through one adapter. See [WhatsApp](../messaging/whatsapp.md) for what each does, and for what the cost controls can see.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -289,5 +289,5 @@ It carries heartbeat alerts and the output of scheduled jobs with `output_target
 ## Used by
 
 - [How to run the Talk signaling server](../../how-to/connect/run-the-talk-signaling-server.md)
-- [Email](../messaging/email.md), [SMS](../../features/sms.md), [WhatsApp](../../features/whatsapp.md) and [Talk](../../features/talk.md)
+- [Email](../messaging/email.md), [SMS](../messaging/sms.md), [WhatsApp](../messaging/whatsapp.md) and [Talk](../messaging/talk.md)
 - [Shared rooms](../shared-rooms.md)

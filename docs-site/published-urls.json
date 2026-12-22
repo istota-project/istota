@@ -347,6 +347,15 @@
     "threads-and-notes",
     "connected-accounts-and-watching"
   ],
+  "/development/internals/messaging/": [
+    "talk",
+    "phone-rooms",
+    "the-send-ledger",
+    "sms",
+    "the-whatsapp-seam",
+    "the-baileys-sidecar",
+    "trying-a-change"
+  ],
   "/development/internals/rooms/": [
     "the-room-model",
     "members-and-participants",
@@ -527,6 +536,14 @@
     "groups",
     "who-else-can-read-it",
     "read-next"
+  ],
+  "/explanation/whatsapp-adapters/": [
+    "side-by-side",
+    "what-pairing-risks",
+    "what-the-cloud-api-costs",
+    "why-it-does-not-send-twice",
+    "whose-number-it-is",
+    "related"
   ],
   "/features/assignments/": [
     "who-can-use-it",
@@ -1058,6 +1075,14 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/chat/use-istota-by-text-or-whatsapp/": [
+    "link-your-number",
+    "ask-for-something",
+    "answer-a-question",
+    "stop-the-messages",
+    "check-that-it-worked",
+    "related"
+  ],
   "/how-to/chat/use-web-chat/": [
     "find-or-make-a-room",
     "send-a-message",
@@ -1093,11 +1118,48 @@
     "check-that-it-worked",
     "related"
   ],
+  "/how-to/connect/connect-nextcloud-talk/": [
+    "before-you-start",
+    "make-an-account-for-the-bot",
+    "connect-it",
+    "match-the-user-names",
+    "talk-to-the-bot",
+    "if-it-does-not-answer",
+    "related"
+  ],
+  "/how-to/connect/connect-sms/": [
+    "before-you-start",
+    "set-up-the-provider",
+    "set-it-up-in-istota",
+    "link-your-users-numbers",
+    "check-that-it-worked",
+    "change-to-the-other-provider",
+    "related"
+  ],
   "/how-to/connect/connect-the-iphone-app/": [
     "sign-in-with-a-code",
     "sign-in-with-the-address",
     "if-you-lose-the-phone",
     "move-the-app-to-another-install",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/connect-whatsapp-by-pairing/": [
+    "before-you-start",
+    "turn-it-on",
+    "pair-the-phone",
+    "link-your-users-numbers",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/connect/connect-whatsapp-through-meta/": [
+    "before-you-start",
+    "prepare-the-account-at-meta",
+    "set-it-up-in-istota",
+    "point-meta-at-istota",
+    "link-your-users-numbers",
+    "choose-what-may-cost-money",
+    "reach-people-after-24-hours",
     "check-that-it-worked",
     "related"
   ],
@@ -1286,6 +1348,17 @@
     "if-the-change-keeps-waiting",
     "if-the-change-is-refused-or-fails",
     "if-istota-does-not-come-back-or-you-cannot-sign-in",
+    "check-that-it-worked",
+    "related"
+  ],
+  "/how-to/operate/fix-a-whatsapp-session/": [
+    "find-out-what-is-wrong",
+    "pair-again",
+    "another-client-has-the-session",
+    "the-connection-stays-closed",
+    "the-credential-cannot-be-read",
+    "put-an-old-session-back",
+    "remove-old-sessions",
     "check-that-it-worked",
     "related"
   ],
@@ -1824,6 +1897,47 @@
     "connected-accounts",
     "watching-an-account",
     "limits",
+    "what-doctor-checks",
+    "used-by"
+  ],
+  "/reference/messaging/sms/": [
+    "who-can-text-the-bot",
+    "what-a-text-can-reach",
+    "approvals",
+    "what-a-text-cannot-ask-for",
+    "the-room-in-web-chat",
+    "opting-out",
+    "what-the-bot-sends",
+    "delivery-states",
+    "webhooks",
+    "changing-the-provider",
+    "used-by"
+  ],
+  "/reference/messaging/talk/": [
+    "who-is-who",
+    "when-it-answers",
+    "the-answer",
+    "questions",
+    "files",
+    "rooms-in-web-chat",
+    "how-messages-reach-istota",
+    "alerts-and-logs",
+    "used-by"
+  ],
+  "/reference/messaging/whatsapp/": [
+    "what-each-adapter-does",
+    "who-can-write",
+    "what-can-be-sent-to-the-bot",
+    "what-the-bot-sends",
+    "the-room-in-web-chat",
+    "questions-in-the-chat",
+    "groups",
+    "after-an-outage",
+    "delivery-states",
+    "the-service-window",
+    "limits-on-cost",
+    "the-paired-session",
+    "changing-the-adapter",
     "what-doctor-checks",
     "used-by"
   ],

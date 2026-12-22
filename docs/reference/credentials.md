@@ -26,7 +26,7 @@ The account is the bot's own, or the install's. On the stack each one with a var
 | Twilio (SMS) | `[sms.twilio]` | `ISTOTA_SMS_TWILIO_AUTH_TOKEN`, `ISTOTA_SMS_TWILIO_API_KEY_SID`, `ISTOTA_SMS_TWILIO_API_KEY_SECRET` | SMS |
 | Telnyx (SMS) | `[sms.telnyx]` | `ISTOTA_SMS_TELNYX_API_KEY` | SMS |
 | WhatsApp Cloud API | `[whatsapp.cloud]` | `ISTOTA_WHATSAPP_ACCESS_TOKEN`, `ISTOTA_WHATSAPP_APP_SECRET`, `ISTOTA_WHATSAPP_VERIFY_TOKEN` | WhatsApp, with the `whatsapp_cloud` adapter |
-| Paired WhatsApp session | none | none: files in `/data/db/whatsapp` | WhatsApp, with the `baileys` adapter. [Pairing](../features/whatsapp.md) makes it |
+| Paired WhatsApp session | none | none: files in `/data/db/whatsapp` | WhatsApp, with the `baileys` adapter. [Pairing](../how-to/connect/connect-whatsapp-by-pairing.md) makes it |
 | Model provider API key | `[providers.<id>]` | `ISTOTA_PROVIDER_<ID>_API_KEY` | Requests to that provider, from either brain, and the `code_review` skill. A file for `anthropic` and `openrouter`; for a provider of your own it stays in `config.toml` |
 | Model provider extra headers | `[providers.<id>]` | `ISTOTA_PROVIDER_<ID>_EXTRA_HEADERS`, a JSON object | Headers of each request to that provider, which can hold a token. Replaces the table |
 | Claude subscription token | none | `CLAUDE_CODE_OAUTH_TOKEN`, file `claude_code_oauth_token` | The `claude` program, with `[brain.claude_code] auth = "subscription"` |

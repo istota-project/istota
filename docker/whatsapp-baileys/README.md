@@ -93,15 +93,12 @@ The separation costs nothing at run time: the two processes share a Unix
 socket and a directory, and the daemon's `sidecar_argv=()` shape is built for
 exactly this — the daemon listens, something else runs the sidecar.
 
-It costs one thing at setup time, on the compose shape only. `istota whatsapp
-pair` spawns a sidecar of its own, and the istota image ships neither this
-program nor its dependencies — so **pairing is not reachable from inside that
-stack**. Pair from a checkout with node (a developer machine) and move the
-session directory into the `whatsapp` volume, which the containers mount at
-`/data/db/whatsapp`, as `whatsapp-baileys-session`, 0700 and owned by the uid
-the containers run as. That volume is all this container mounts: not the state
-directory, which holds the master key and the databases. A listen-only mode for `pair`, which would let the compose sidecar
-supply the QR to a daemon-side listener, is the real fix and is not built.
+On the stack, `istota whatsapp pair` and Admin > Connections ask the running
+daemon to pair, and the sidecar supplies the code. Neither starts a sidecar of
+its own there, since the istota image ships neither this program nor its
+dependencies. The own-sidecar mode of `pair` is for a checkout with Node. The
+`whatsapp` volume is all this container mounts: not the state directory, which
+holds the master key and the databases.
 
 ## What is not tested here
 
@@ -111,9 +108,9 @@ holds is the wire constants, pinned against the Python module in
 `tests/test_whatsapp_sidecar_vendoring.py` — the two ends disagreeing about
 the protocol is the failure with no error message.
 
-The connection is exercised by hand at deployment. `docs/features/whatsapp.md`
-is the operator-facing writeup, including the setup steps and the trade this
-adapter carries. The short version, for somebody already in this directory:
+The connection is exercised by hand at deployment. The setup steps
+for an operator are in `docs/how-to/connect/connect-whatsapp-by-pairing.md`, and
+the trade this adapter carries in `docs/explanation/whatsapp-adapters.md`. The short version, for somebody already in this directory:
 
 1. Stop the istota scheduler, and any sidecar running as a unit of its own.
 2. `npm ci` in this directory.

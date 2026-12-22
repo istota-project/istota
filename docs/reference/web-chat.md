@@ -14,13 +14,13 @@ Chat in the web app: its rooms, what each state of a message means, how a messag
 | Cloud | Open in Nextcloud Talk too. Both show the same conversation | Yes |
 | People | More than one person reads it | Yes |
 | Crossed-out eye | [Incognito](#incognito-rooms) | Yes |
-| Phone | Your [SMS](../features/sms.md) chat | No. You answer by text. Your own texts are marked "Sent by SMS" |
-| WhatsApp bubble, filled for your own chat and an outline for a group | [WhatsApp](../features/whatsapp.md) | No. You write on WhatsApp. Your own texts are marked "Sent on WhatsApp" |
+| Phone | Your [SMS](messaging/sms.md) chat | No. You answer by text. Your own texts are marked "Sent by SMS" |
+| WhatsApp bubble, filled for your own chat and an outline for a group | [WhatsApp](messaging/whatsapp.md) | No. You write on WhatsApp. Your own texts are marked "Sent on WhatsApp" |
 | No mark of its own | Your [private email room](messaging/email.md#the-private-email-room), or an [email thread](messaging/email.md#the-thread-in-web-chat) | No. Ask about it in your private chat |
 
 Email threads are in the collapsed group "Email threads" below the other rooms. They are not in All, Unread and Starred, and not in the unread total. "Show in room list" in a thread's menu puts it with the other rooms, for you only.
 
-A question from an SMS or WhatsApp chat is answered by text. One that SMS may not approve is answered [under the bell](../features/sms.md#approvals). A question in a WhatsApp group can be answered here.
+A question from an SMS or WhatsApp chat is answered by text. One that SMS may not approve is answered [under the bell](messaging/sms.md#approvals). A question in a WhatsApp group can be answered here.
 
 ## Room settings
 
