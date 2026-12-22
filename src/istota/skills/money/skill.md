@@ -333,7 +333,7 @@ istota-skill money invoice create acme --item "Travel expenses 340.50"
 # A Polish entity's manual line can state its unit, PKWiU and ryczałt rate (a service line takes its service's)
 istota-skill money invoice create krak --item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5'
 
-# Reopen a paid invoice, keeping the invoice number (inverse of `invoice paid`)
+# Reopen a paid invoice, keeping the invoice number (inverse of `invoice paid`), and remove the income it booked
 istota-skill money invoice unpaid INV-000001
 
 # Void an invoice: releases its work entries and keeps the invoice on record
@@ -344,6 +344,16 @@ istota-skill money invoice record-void INV-000007 --client acme --date 2026-08-3
 ```
 
 Cash-basis accounting: no ledger entries at invoice time; income recognized when payment is recorded via `invoice paid`, which books the invoice's issued total split by income account as it was at issue (manual items under `Income:Services`), never a recomputation at current rates. Use `--no-post` when the bank transaction was already imported.
+
+**The payment's booking.** `invoice paid` remembers the entry it books, and `invoice unpaid` and `invoice void --force` remove that entry again. Each answers with `booking`, whose `status` and `message` say what happened; pass the message on to the user.
+
+- `posted` or `not_posted` (`--no-post`, or a client with posting off): the income was booked, or was not.
+- `linked`: an earlier booking of this payment still stands, so `invoice paid` posted nothing. If its date is wrong, the message gives the `edit-transaction` command.
+- `removed` or `none`: the booking was taken out, or there was none.
+- `kept`: the entry is still in the ledger and the message says why: it was edited, split or tagged after it was booked, the ledger does not check without it (a balance assertion covers it), it is dated in an earlier year that may be filed, or it is not certain that `invoice paid` wrote it (invoices paid before bookings were remembered). Tell the user; never delete it yourself without their word. Running `invoice unpaid` again tries once more.
+- `unknown`: a ledger could not be read.
+
+`invoice paid` fails with "An earlier booking may exist" and marks nothing when the ledger holds an entry that names the invoice and may be its income. Show the user the entries under `bookings` and ask whether it is this payment. If it is, use `--no-post`, or `invoice match` for a bank credit.
 
 **`--period` is an upper bound.** It bills every unbilled entry dated on or before the end of that month, earlier months included. To bill one piece of work on its own, pass its `uid` with `--entry` (read uids from `work list`). Named entries must exist and be unbilled, or the command fails and writes nothing. They still group by the normal rules, so entries named together can share one invoice. Run with `--dry-run` first and show the user what would be issued.
 

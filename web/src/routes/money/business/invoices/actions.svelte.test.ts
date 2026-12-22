@@ -6,6 +6,13 @@ import FileViewerHost from '$lib/fileViewer/FileViewerHost.svelte';
 import { viewer } from '$lib/fileViewer/store.svelte';
 import { selectName } from '$lib/test/select';
 
+const notices = vi.hoisted(() => ({
+  notify: vi.fn(),
+  notifyError: vi.fn(),
+  notifySuccess: vi.fn(),
+  notifyWarning: vi.fn(),
+}));
+vi.mock('@minot/ui/stores/notices', () => notices);
 vi.mock('$app/paths', () => ({ base: '/istota', assets: '' }));
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: {},
@@ -382,6 +389,41 @@ describe('PDF preview', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByLabelText('Actions for INV-000010')),
+    );
+  });
+});
+
+describe('the booking a payment left', () => {
+  const kept = {
+    status: 'kept',
+    message: 'Left in the ledger, because it was changed after it was booked',
+  };
+
+  it('says so when mark pending could not take it back', async () => {
+    handlers['/invoices/INV-000011/mark-pending'] = () =>
+      Response.json({ status: 'ok', invoice_number: 'INV-000011', count: 1, booking: kept });
+    render(Page);
+    await choose('INV-000011', 'Mark pending');
+    await waitFor(() =>
+      expect(notices.notifyWarning).toHaveBeenCalledWith(kept.message, expect.anything()),
+    );
+  });
+
+  it('says so when a void removed it', async () => {
+    handlers['/invoices/INV-000011/void'] = () =>
+      Response.json({
+        status: 'ok',
+        invoice: VOIDED,
+        entries_released: 1,
+        booking: { status: 'removed', message: 'Removed the booking' },
+      });
+    render(Page);
+    await choose('INV-000011', 'Void invoice…');
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByLabelText('This invoice was paid. Void anyway'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Void invoice' }));
+    await waitFor(() =>
+      expect(notices.notifySuccess).toHaveBeenCalledWith('Removed the booking', expect.anything()),
     );
   });
 });

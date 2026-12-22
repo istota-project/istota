@@ -1001,8 +1001,7 @@ async def api_invoice_mark_paid(
     """Record payment for an invoice (sets paid_date on its work entries).
 
     Web-level toggle only — sets paid_date, does not post a bank payment
-    transaction to the ledger (the CLI's ``invoice paid --bank`` path is
-    separate and unchanged).
+    transaction to the ledger, which ``invoice paid`` does.
     """
     from datetime import date
 
@@ -1039,9 +1038,14 @@ async def api_invoice_mark_pending(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Un-pay an invoice (clears paid_date, keeps the invoice number)."""
+    """Un-pay an invoice, the same as ``invoice unpaid``.
+
+    ``booking`` says what became of the income a recorded payment booked.
+    """
     from istota.money import db
-    from istota.money.invoice_review import revert_invoice_payment
+    from istota.money.core.edit import LedgerLocked
+    from istota.money.core.invoicing import InvoiceIssueBusy
+    from istota.money.invoice_payment import reopen_invoice
     from istota.money.work import get_entries_for_invoice
 
     data_dir = user_ctx.data_dir
@@ -1051,9 +1055,15 @@ async def api_invoice_mark_pending(
     if not get_entries_for_invoice(data_dir, invoice_number):
         return JSONResponse({"status": "error", "error": "invoice not found"}, status_code=404)
 
-    with db.get_db(user_ctx.db_path) as conn:
-        count = revert_invoice_payment(conn, data_dir, invoice_number)
-    return {"status": "ok", "invoice_number": invoice_number, "count": count}
+    def run():
+        with db.get_db(user_ctx.db_path) as conn:
+            return reopen_invoice(conn, data_dir, invoice_number, user_ctx.ledgers)
+
+    try:
+        count, booking = await asyncio.to_thread(run)
+    except (InvoiceIssueBusy, LedgerLocked) as exc:
+        return _error(str(exc), 503)
+    return {"status": "ok", "invoice_number": invoice_number, "count": count, "booking": booking}
 
 
 @router.get("/invoices/{invoice_number:path}/pdf")
@@ -1319,8 +1329,10 @@ async def api_invoice_void(
 
     404 for an unknown invoice; 409 with ``code`` ``paid`` for a paid one
     without ``force``, or ``already_voided``; 400 for an unknown replacement.
+    ``booking`` says what became of the income a recorded payment booked.
     """
-    from istota.money.core.invoicing import void_invoice_with_cleanup
+    from istota.money.core.edit import LedgerLocked
+    from istota.money.core.invoicing import InvoiceIssueBusy, void_invoice_with_cleanup
     from istota.money.work import VoidError, ensure_store
 
     data_dir = user_ctx.data_dir
@@ -1350,14 +1362,19 @@ async def api_invoice_void(
 
     # The PDF is found, renamed and removed only through the pinned tree; with
     # no tree the invoice is still voided and its PDF left where it is.
-    try:
+    def run() -> dict:
         with _output_tree(user_ctx, config) as tree:
-            voided = void_invoice_with_cleanup(
+            return void_invoice_with_cleanup(
                 data_dir, invoice_number,
                 invoice_output_dir=None, output_tree=tree or NO_OUTPUT_TREE,
                 reason=reason.strip(), replaced_by=replaced_by, force=force,
-                delete_pdf=delete_pdf,
+                delete_pdf=delete_pdf, ledgers=user_ctx.ledgers,
             )
+
+    try:
+        voided = await asyncio.to_thread(run)
+    except (InvoiceIssueBusy, LedgerLocked) as exc:
+        return _error(str(exc), 503)
     except VoidError as exc:
         status = {"not_found": 404, "unknown_replacement": 400}.get(exc.code, 409)
         return _error(str(exc), status, code=exc.code)
@@ -1366,6 +1383,7 @@ async def api_invoice_void(
         "status": "ok",
         "invoice": _invoice_row(user_ctx, invoice_number, config),
         "entries_released": voided["entries_voided"],
+        "booking": voided["booking"],
     }
 
 

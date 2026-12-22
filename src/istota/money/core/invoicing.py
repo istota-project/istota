@@ -1878,12 +1878,13 @@ def create_income_posting(
     payment_date: date,
     bank_account: str = "Assets:Bank:Checking",
     currency: str = "USD",
+    txn_id: str | None = None,
 ) -> str:
     """Generate a beancount income entry for cash-basis accounting."""
     total = sum(income_lines.values())
     narration = quote_string(f"Payment for {invoice_number}")
     lines = [f'{payment_date.isoformat()} * {quote_string(client_name)} {narration}']
-    lines.append(f'  id: "{new_txn_id()}"')
+    lines.append(f'  id: "{txn_id or new_txn_id()}"')
     lines.append(f"  {bank_account}  {total:.2f} {currency}")
     for account, amount in sorted(income_lines.items()):
         lines.append(f"  {account}  {-amount:.2f} {currency}")
@@ -1997,8 +1998,13 @@ def void_invoice_with_cleanup(
     force: bool = False,
     delete_pdf: bool = False,
     output_tree=None,
+    ledgers=(),
 ) -> dict:
     """Void an invoice, clear its DB state and set its PDF aside.
+
+    The income entry ``invoice paid`` booked for it is undone in one of
+    ``ledgers`` as the transaction's last step, and ``booking`` says what was
+    done (:func:`istota.money.invoice_payment.undo_payment_booking`).
 
     With ``output_tree`` (a pinned ``money.invoice_files.OutputTree``) the PDF
     is looked up, renamed and removed only through that tree's descriptors,
@@ -2016,12 +2022,13 @@ def void_invoice_with_cleanup(
     """
     from istota.money.db import clear_invoice_state
     from istota.money.invoice_files import InvoicePdf
+    from istota.money.invoice_payment import undo_payment_booking
     from istota.money.work import get_invoice, void_invoice, write_transaction
 
     pdf: InvoicePdf | None = None
     renamed_to: InvoicePdf | None = None
     try:
-        with write_transaction(data_dir) as conn:
+        with invoice_issue_lock(data_dir), write_transaction(data_dir) as conn:
             record = get_invoice(data_dir, invoice_number, conn=conn)
             if record is not None:
                 if output_tree is not None:
@@ -2046,6 +2053,7 @@ def void_invoice_with_cleanup(
             db_cleanup = clear_invoice_state(conn, invoice_number)
             if pdf is not None and not delete_pdf:
                 renamed_to = pdf.rename(_void_pdf_path(pdf.path).name)
+            booking = undo_payment_booking(conn, record, ledgers)
     except Exception:
         # The commit failed after the rename: put the file back where the
         # still-open invoice's row says it is.
@@ -2061,6 +2069,7 @@ def void_invoice_with_cleanup(
         "void_reason": result.reason,
         "replaced_by": result.replaced_by,
         "pdf_path": result.pdf_path,
+        "booking": booking,
     }
     if db_cleanup:
         out["db_cleanup"] = db_cleanup

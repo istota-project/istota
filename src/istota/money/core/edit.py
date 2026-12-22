@@ -686,6 +686,38 @@ def _same_entry(old: str, new: str) -> bool:
     return lines_of(old) == lines_of(new)
 
 
+def entry_text(entry) -> str | None:
+    """The text of a loaded entry, header to last indented line, as its file holds it.
+
+    None when the entry names no source line or the file cannot be read.
+    """
+    filename, lineno = entry.meta.get("filename"), entry.meta.get("lineno")
+    if filename is None or lineno is None:
+        return None
+    data = _read_ledger_bytes(Path(filename))
+    if data is None:
+        return None
+    text = data.decode("utf-8")
+    lines = _split_lines(text)
+    header_idx = int(lineno) - 1
+    if not 0 <= header_idx < len(lines):
+        return None
+    start = sum(len(line) for line in lines[:header_idx])
+    body_start = header_idx + _header_line_count(text, start)
+    return "".join(lines[header_idx:_entry_end(lines, body_start)])
+
+
+def same_words(old: str | None, new: str | None) -> bool:
+    """Whether two entry texts differ only in spacing, as ``bean-format`` leaves them."""
+    if old is None or new is None:
+        return False
+
+    def lines_of(text: str) -> list[list[str]]:
+        return [line.split() for line in text.strip().split("\n")]
+
+    return lines_of(old) == lines_of(new)
+
+
 def _rewrite_file(
     text: str, edits: dict[int, tuple[str, str | None]], statuses: dict[str, str],
 ) -> str:
@@ -738,6 +770,7 @@ def apply_entry_changes(
     open_accounts=(),
     force=(),
     open_marker: str | None = None,
+    expect: dict[str, str] | None = None,
 ) -> dict:
     """Replace, remove and append whole entries in one checked write.
 
@@ -756,7 +789,10 @@ def apply_entry_changes(
     by more than one entry (``ambiguous``) or by none (``missing``). Those are
     reported per id in ``entries`` and the rest is still written. An id in
     ``force`` is rewritten or removed even when stamped ``edited:``: the
-    user's own reset, discarding their hand edit. Under the
+    user's own reset, discarding their hand edit. ``expect`` maps an id to the
+    text its writer booked: an entry that no longer reads so (:func:`same_words`)
+    was changed in a way that left no ``edited:`` stamp, and is ``diverged``
+    too. Under the
     ledger lock, with a backup per touched file, atomic writes, and one
     ``bean-check`` that puts every touched file back byte for byte on failure.
     """
@@ -771,6 +807,7 @@ def apply_entry_changes(
     remove = [txn_id for txn_id in remove if txn_id not in replace]
     append = list(append)
     force = set(force)
+    expect = expect or {}
     if not ledger_path.is_file():
         return {"status": "error", "error": f"Ledger not found: {ledger_path}"}
     for txn_id, text in replace.items():
@@ -813,6 +850,9 @@ def apply_entry_changes(
                 statuses[txn_id] = "missing"
                 continue
             if target.meta.get("edited") is not None and txn_id not in force:
+                statuses[txn_id] = "diverged"
+                continue
+            if txn_id in expect and not same_words(entry_text(target), expect[txn_id]):
                 statuses[txn_id] = "diverged"
                 continue
             edits.setdefault(Path(filename), {})[int(lineno) - 1] = (txn_id, text)
@@ -951,12 +991,19 @@ def replace_entry(ledger_path: Path, txn_id: str, text: str, *, open_accounts=()
     return _single_entry_result(result, txn_id)
 
 
-def remove_entry(ledger_path: Path, txn_id: str) -> dict:
+def remove_entry(ledger_path: Path, txn_id: str, *, expect: str | None = None) -> dict:
     """Delete the entry carrying ``id: txn_id`` and one separating blank line.
 
-    Answers as :func:`replace_entry` does.
+    With ``expect``, only while it still reads as that text. Answers as
+    :func:`replace_entry` does.
     """
-    return _single_entry_result(apply_entry_changes(ledger_path, remove=[txn_id]), txn_id)
+    return _single_entry_result(
+        apply_entry_changes(
+            ledger_path, remove=[txn_id],
+            expect={txn_id: expect} if expect is not None else None,
+        ),
+        txn_id,
+    )
 
 
 def read_entries(ledger_path: Path, txn_ids) -> dict[str, dict] | None:

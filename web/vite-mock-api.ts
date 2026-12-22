@@ -14640,7 +14640,12 @@ const handlers: MockHandler[] = [
         inv.void_reason = body?.reason ?? '';
         inv.replaced_by = replacedBy;
         if (body?.delete_pdf) inv.has_pdf = false;
-        return { status: 'ok', invoice: inv, entries_released: released.length };
+        return {
+          status: 'ok',
+          invoice: inv,
+          entries_released: released.length,
+          booking: { status: 'none', message: 'The ledger holds no booking for this payment' },
+        };
       }
 
       if (path === '/invoices' && method === 'POST') {
@@ -14831,7 +14836,12 @@ const handlers: MockHandler[] = [
         }
         inv.status = 'outstanding';
         delete inv.paid_date;
-        return { status: 'ok', invoice_number: number, count: 1 };
+        return {
+          status: 'ok',
+          invoice_number: number,
+          count: 1,
+          booking: { status: 'none', message: 'The ledger holds no booking for this payment' },
+        };
       }
 
       if (path === '/transactions/update' && method === 'POST') {

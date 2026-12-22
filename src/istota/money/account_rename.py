@@ -115,8 +115,19 @@ def _renamed_postings(text, old: str, new: str) -> str | None:
     return json.dumps(postings) if touched else None
 
 
+def _renamed_payment_booking(text, old: str, new: str) -> str | None:
+    """The entry text an invoice's payment booked, renamed as the ledger's own is;
+    left on the old name it would read as an entry the user edited."""
+    booking = json.loads(text or "{}")
+    entry, count = rename_in_text(booking.get("text") or "", old, new)
+    return json.dumps({**booking, "text": entry}) if count else None
+
+
 # Columns holding JSON rather than one account name, each with its rewriter.
-_JSON_COLUMNS = {("money_bookings", "postings_json"): _renamed_postings}
+_JSON_COLUMNS = {
+    ("money_bookings", "postings_json"): _renamed_postings,
+    ("invoices", "payment_booking"): _renamed_payment_booking,
+}
 
 # (table, columns, scope, neutral). A scoped row runs once per renamed ledger,
 # with `:ledger` lowercased; a neutral one runs once and applies to every ledger.
@@ -129,6 +140,10 @@ _COLUMNS: tuple[tuple[str, tuple[str, ...], str, bool], ...] = (
         "lower(ledger) = :ledger", False,
     ),
     ("invoice_payment_matches", ("account", "income_account"), "lower(ledger) = :ledger", False),
+    (
+        "invoices", ("payment_booking",),
+        "lower(json_extract(payment_booking, '$.ledger')) = :ledger", False,
+    ),
     (
         "monarch_profiles", ("default_account", "recategorize_account"),
         "lower(ledger) = :ledger", False,
