@@ -26,10 +26,11 @@ An admin gives a user a number. The first message from it enrolls them.
 |---|---|
 | Unbound | No number |
 | Waiting for first message | A number, and nothing has come from it on this adapter |
-| Enrolled · Baileys, Enrolled · Cloud API | Known by WhatsApp's own id for the account |
+| Enrolled · Baileys, Enrolled · Cloud API | Known by the account's id. On Baileys the id contains the number, on the Cloud API it is WhatsApp's own |
 | Opted out | Sent `STOP` |
 
-- After enrolling, WhatsApp's id decides and not the number. If the number later writes with another id, the message is refused and there is an alert.
+- After enrolling, the id decides. On the Cloud API, a number that later writes with another id is refused, and there is an alert.
+- **On Baileys, whoever has the number is the user**, also when the number has been given to somebody else since. Remove a number from the user's account before it is given up.
 - "Reset identity" forgets the id, and the next message from the number enrolls again. A changed number also forgets the opt-out and the service window.
 - A message from anyone else starts nothing and is not kept. The log has a fingerprint of the sender. On Baileys, the sidecar has fetched a photo or voice note by then, and it is deleted.
 

@@ -24,7 +24,7 @@ The mailbox needs:
 
 ## Enter the mailbox
 
-During the first setup, give the same answers to setup's questions about email, then go on with [the next section](#check-whose-mail-counts-as-yours).
+During the first setup, give the same answers to setup's questions about email. Setup does not ask about `confirm_sender_match`: set it as below as soon as you can sign in, and then go on with [the next section](#check-that-it-signs-in).
 
 1. In Admin > Configuration, find the `[email]` section. Set these:
 
@@ -35,6 +35,9 @@ During the first setup, give the same answers to setup's questions about email, 
    | `imap_password` | The password |
    | `smtp_host` | The server for outgoing mail |
    | `bot_email` | The bot's address, without a plus part |
+   | `confirm_sender_match` | `gate`, for now |
+
+   **Do not leave out the last one.** Without it, anyone who gets a mail through with your address in the From line can command the bot as you, from the moment it reads the mailbox. With `gate`, each mail from one of your addresses waits until you approve it. [Below](#check-whose-mail-counts-as-yours) you replace it with a check that lets your own mail through.
 
 2. If outgoing mail has another user name or password, set `smtp_user` and `smtp_password` too.
 3. If a server does not use port 993 for IMAP or 587 for SMTP, set the port. On 993 and 465 the connection is encrypted from the start. On any other port it starts in the clear and is then upgraded (STARTTLS). If your server does it differently, set `imap_security` or `smtp_security` to `tls` or `starttls`.
@@ -65,7 +68,7 @@ An error from either says what went wrong:
 | Error | What to do |
 |---|---|
 | The sign-in is refused | Check the user name and password. Many providers want an app password here |
-| `CERTIFICATE_VERIFY_FAILED` | The server's certificate does not match the name, has expired, or was made by a private authority. Enter the name that is in the certificate |
+| `CERTIFICATE_VERIFY_FAILED` | If the certificate is for another name, enter that name. If it has expired, renew it on the mail server. If a private authority made it, the mail server needs one from a public authority |
 | "Connection refused", or a timeout | Check the server's name and port, and that the machine may connect to it |
 | "Name or service not known" | The server's name is misspelt |
 | `WRONG_VERSION_NUMBER` | The port and the kind of encryption do not go together. See step 3 above |
@@ -74,7 +77,7 @@ An error from either says what went wrong:
 
 A mail from one of your own addresses runs with everything you have: your files, your accounts, your memory. So Istota has to know that it is yours.
 
-By default it believes the From line. **That is safe only if your mail server refuses forged mail.** Have Istota read the server's own verdict instead:
+With `gate`, you are asked about each mail that names one of your addresses. To have your own mail go through, let Istota read the mail server's own verdict:
 
 1. Open the raw source of a mail that the bot's mailbox received: "Show original" in Gmail, "View source" in many other apps.
 2. Find the topmost `Authentication-Results` line. The word before the first semicolon is the server's authserv-id. For Gmail and Google Workspace it is `mx.google.com`.
@@ -83,17 +86,17 @@ By default it believes the From line. **That is safe only if your mail server re
    Authentication-Results: mx.example.com; dkim=pass ...; dmarc=pass ...
    ```
 
-3. Check that it is your mail server's name, and that the line has a `dmarc=` verdict. **Without one, stop here.** Every mail you send to the bot would be held.
-4. Make sure that the server removes such lines when they arrive under its own name, and that all mail in the folder comes through it. If you cannot tell for a server of your own, ask whoever runs it. If it does not, leave `authserv_id` empty: a sender could write the line themselves.
+3. Check that it is your mail server's name, and that the line has a `dmarc=` verdict. **Without one, stop here and stay with `gate`.** Such a server probably does not refuse forged mail.
+4. Make sure that the server removes such lines when they arrive under its own name, and that all mail in the folder comes through it. If you cannot tell for a server of your own, ask whoever runs it. If it does not, leave `authserv_id` empty and stay with `gate`: a sender could write the line themselves.
 5. In Admin > Configuration, set `authserv_id` to that word and `confirm_sender_match` to `verify` under `[email]`. Submit both together: with `verify` and no `authserv_id`, Istota does not start.
 
 From now on, mail in your name that did not pass is held, and you are asked. Two more things work with it: you can answer the bot's questions by mail, and senders who keep trying to mislead the bot can be held.
 
 **Keep your own addresses out of the trusted senders**, and patterns that cover them, such as `*@example.com` when you write from there. Mail from a trusted address is not held, whether it passed or not.
 
-If your server gives no verdict, you can set `confirm_sender_match` to `gate`. Then every mail you send to the bot waits for your approval. A held mail that nobody answers is dropped after two hours, though it stays in the mailbox.
+With `gate`, every mail you send to the bot waits for your approval. A held mail that nobody answers is dropped after two hours, though it stays in the mailbox.
 
-If you leave it at `off`, check these things, and again whenever the mail setup changes:
+The third value, `off`, is what applies when nothing is set. Istota then believes the From line. **That is safe only if your mail server refuses forged mail.** Before you use it, check all of these, and again whenever the mail setup changes:
 
 - The domain of every address in every account publishes a DMARC policy of `reject` or `quarantine`.
 - The bot's mail server enforces it.

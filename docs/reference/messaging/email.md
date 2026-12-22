@@ -66,7 +66,7 @@ Mail that a user did not write runs as that user, with this reach. It holds for 
 | Skills | `email`, for the reply only; `skills`, `transcribe`, `whisper`, `markets` |
 | Refused | Files, other skills, credentials, web search and web fetch, `CRON.md` and the other files in the workspace |
 
-An admin can add skills for a user, and `web` for search and fetch: in the user's settings under "Also available to mail from others", or with `istota user ensure --correspondent-scope`. `files`, `memory`, `recall`, `memory_search` and `developer` cannot be added. Whoever writes can ask for anything that was added.
+An admin can add skills for a user, and `web` for search and fetch: in the user's settings under "Also available to mail from others", or with `istota user ensure --correspondent-scope`. `files`, `memory`, `recall`, `memory_search` and `developer` cannot be added. **Whoever writes can ask for anything that was added, changes included.** Before you add `calendar`, share the user's calendars with the bot read-only, unless strangers may have events written. Nextcloud itself can mail the people whom an event invites, and no approval covers that mail.
 
 The task can change the notes of the thread's room. The user's later turns there read them as room notes.
 
@@ -104,6 +104,10 @@ Who the mail goes to decides, not what it says. One recipient in To, Cc or Bcc w
 | The user's own question on a thread, with the bot in To or addressed by name | The answer goes to exactly the people on that mail without waiting. This needs `authserv_id` and a passed sender check |
 | Mail that Istota writes itself: sign-in codes, notifications, group briefings, `istota email test` | Never waits |
 | The setting cannot be read, or the draft not stored | Refused, nothing is sent |
+
+### Forwarded mail
+
+A forward starts a new conversation. It has a note, the original's sender, date and subject, and its plain text. Attachments are not sent along unless the bot saves and attaches them, which you can ask for. A forward waits like any other mail.
 
 ### People cleared for a thread
 
@@ -255,7 +259,7 @@ Stored mail stays in the mailbox, and the user can ask the bot to read it.
 | `mail.connect_verified` | The code that connects does not check certificates |
 | `mail.account_isolation` | Account passwords would not be protected from other users' tasks |
 
-Istota also sends an alert when mail that names a user's own address arrives without a passed check ([`dmarc_canary`](../configuration/messaging.md#email)). A user gets it once a day for each address and result.
+Istota also sends an alert when mail that names a user's own address arrives without a passed check ([`dmarc_canary`](../configuration/messaging.md#email)). A user gets it once a day for each address and result. Neither this nor `email.sender_match` looks at the DMARC policy that a domain publishes. If a policy is weakened from `reject` to `none`, that shows only once a forged mail arrives.
 
 ## Used by
 

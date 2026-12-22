@@ -35,9 +35,9 @@ For answers that go out at once, choose "Don't approve outgoing mail" under [Sen
 
 Write to your address at Istota from a mailbox that is not in your settings and not on your trusted list. Within a few minutes the thread shows in web chat under "Email threads", with no question in the bell about whether to read it. The answer arrives, or waits as a draft.
 
-If you are asked all the same, one of these applies. They always ask:
+If you are asked all the same, one of these applies:
 
-- mail that has your own address as its sender
+- mail that has your own address as its sender and did not pass the [sender check](../connect/set-up-the-bot-mailbox.md#check-whose-mail-counts-as-yours). If your operator has not set the check up, such mail is taken as yours without a question
 - somebody whose earlier mail was flagged as an attempt to mislead the bot
 - somebody new who writes on a thread that already exists
 

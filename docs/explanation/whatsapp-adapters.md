@@ -50,9 +50,13 @@ For the same reason Istota does not switch from one adapter to the other when on
 
 ## Whose number it is
 
-In both cases Istota knows a person by the account WhatsApp names, and uses the phone number only to recognise them the first time. A number that was given up and assigned to somebody else does not inherit the user, as WhatsApp's own id is then a different one, and the message is refused.
+Istota knows a person by the account that WhatsApp names, and that differs between the two.
 
-This does not help when the person's phone or account is in other hands. Whoever has it writes as that user.
+Through Meta, the id is WhatsApp's own, and the phone number only serves to recognise a person the first time. If the number is given up and somebody else gets it, their id is a different one, and the message is refused.
+
+With pairing, the id contains the phone number. **Whoever gets the number later is that user for Istota**, with access to all they have, and nothing raises an alarm. So a user who gives up a number should have an admin remove it from their account first.
+
+Neither way helps when the person's phone or account is in other hands. Whoever has it writes as that user.
 
 ## Related
 

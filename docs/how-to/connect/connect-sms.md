@@ -143,9 +143,9 @@ If the message arrives and no answer does, see the text's [state](../../referenc
 
 Users' numbers, rooms and opt-outs stay as they are.
 
-1. Set up the new provider as above, and leave the old one's settings and credentials in place.
+1. Set the account up at the new provider as above, store its credentials and add its settings. **Leave `provider` as it is**, since Istota ignores texts that come in through a provider that is not chosen. Keep the old one's settings and credentials too.
 2. Move the bot's number to the new provider.
-3. Change `provider`, and `service_numbers` if the number is another one. Restart.
+3. Change `provider` right after that, and `service_numbers` if the number is another one. Restart.
 4. When no text of the old provider is on its way any more, remove its settings. Until then they let its last delivery reports in. It takes no new messages.
 
 ## Related
