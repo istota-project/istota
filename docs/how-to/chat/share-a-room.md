@@ -8,6 +8,8 @@ This guide shows you how to use the bot together with other people: in web chat,
 
 What you ask in a shared room is answered in front of everyone there, with your own data. See [About shared rooms](../../explanation/shared-rooms.md).
 
+**What was said in a room can come up in front of whoever joins it, on every surface.** Use a private room for the rest.
+
 **On an install without a sandbox** (`istota serve` on macOS), do not share a room with people you do not trust with your files. A task for a guest can read and change files on the disk there, `CRON.md` included, whose jobs run as you.
 
 ## Add someone to a web room
@@ -19,7 +21,7 @@ You can add people to a room that you created. They need an account on this inst
 3. **Read the dialog.** It says how many messages the person will see. They get the whole conversation from before, with every answer the bot gave you there. This cannot be taken back once they have read it.
 4. Press "Add and share the history".
 
-To keep the earlier conversation to yourself, make a new room and add them there.
+The bot uses the earlier conversation in its answers too. To keep it to yourself, make a new room and add them there.
 
 Some rooms take no one: an incognito room, your private chat by phone, an email thread and a [group's room](set-up-a-group.md#make-a-room-for-the-whole-group). The members of a room that is open in Talk are changed in Talk.
 
@@ -70,6 +72,8 @@ If the host leaves a room on Talk, or the account of a web room's host is remove
 
 It is refused while any member has a task running there, or a question waiting for an answer. Try again afterwards. Look at your list of rooms to see that the room is gone.
 
+The room of an email thread can be deleted in the same way. The next mail on the thread makes a new one, unless the bot is switched off there: then it [stays off](switch-istota-off-in-a-room.md#switch-it-back-on).
+
 The search index, the transcripts of tasks, backups and what the bot noted in a member's own memory can still hold text from the room afterwards. See [Web chat](../../reference/web-chat.md#what-deleting-removes).
 
 Only the creator can delete a room. Anyone else is offered Leave room there, which takes only them out of it. A room that is open in Talk has Hide room instead. That takes it off your own list, and it comes back when you write in it.
@@ -82,4 +86,4 @@ Open Settings in the room's menu. Members lists who is in the room. Ask one of t
 
 - [How to set when the bot answers](set-when-istota-answers.md)
 - [Shared rooms](../../reference/shared-rooms.md)
-- [How to share your location with a room](../../features/location.md#sharing-with-a-room)
+- [How to share your location with a room](../records/share-your-location.md)

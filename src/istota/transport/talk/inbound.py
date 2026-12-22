@@ -1610,9 +1610,8 @@ def _sync_talk_roster(
     empty list means the fetch failed or the room is a DM, never that everyone
     left. The bot itself is not recorded.
 
-    Anybody new on a roster starts an audience epoch (D3). Talk has no history
-    acknowledgment of its own — people are added in Talk's UI, not through
-    istota — so a Talk join always splits. `current` says the roster was just
+    Anybody new on a roster is recorded as a join (`db.note_audience_join`).
+    `current` says the roster was just
     fetched rather than served from the participant cache: only then does
     anyone it lacks leave the room, since a cached one can predate a join. `baseline` records the roster as
     the room's founders instead, which is what registering a Talk room on

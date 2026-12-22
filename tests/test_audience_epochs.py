@@ -1,13 +1,14 @@
-"""Audience epochs (multiplayer Stage 14, D3).
+"""Joins, and a room's history after one (multiplayer Stage 14, D3; #1395).
 
-When a room's audience grows, a new epoch starts, and front-stage readers see
-only what the whole current audience was present for. A linked private turn
-reads the room whole. These pin the table and its migration, when a join splits (a
-Talk join always, a web add with `acknowledge_history` never, the first roster
-observation of a room never), and each front-stage reader: the task's
-conversation context from the store, from the tasks fallback and from the Talk
-cache, the reply parent, memory recall, the speech gate's classifier window and
-the channel sleep cycle.
+A join is recorded in `room_epochs` when a room's audience grows (a Talk join
+always, a web add with `acknowledge_history` never, the first roster
+observation of a room never), and it hides nothing: every reader of a room's
+own history uses all of it, whoever joined since. These pin the table, its
+migration, what is recorded, and each reader: the task's conversation context
+from the store, from the tasks fallback and from the Talk cache, the reply
+parent, the memory search CLI, the speech gate's classifier window and the
+channel sleep cycle. What is kept back of a turn from before a room was shared
+at all is `tests/test_room_shared_later.py`.
 """
 import sqlite3
 from unittest.mock import patch
@@ -15,11 +16,11 @@ from unittest.mock import patch
 import pytest
 
 from istota import db
+from istota.rooms import policy as room_policy
 from istota.rooms import speech_gate
 from istota.config import (
     Config,
     ConversationConfig,
-    MemorySearchConfig,
     NextcloudConfig,
     TalkConfig,
     UserConfig,
@@ -58,8 +59,11 @@ def config(tmp_path):
 
 def _turn(conn, token, user, prompt, result, *, mirror=True, source="talk"):
     """A completed, answered turn in `token`'s transcript."""
-    ident = db.create_task(conn, user_id=user, source_type=source, prompt=prompt,
-                           conversation_token=token)
+    ident = db.create_task(
+        conn, user_id=user, source_type=source, prompt=prompt,
+        conversation_token=token,
+        audience=room_policy.audience_class(conn, token, is_group_chat=False),
+    )
     conn.execute(
         "UPDATE tasks SET status='completed', result=?, completed_at=datetime('now') "
         "WHERE id=?", (result, ident),
@@ -122,8 +126,8 @@ def _db_context(config, conn, task):
 # ---------------------------------------------------------------------------
 
 
-class TestAJoinHidesEarlierTurnsFromTheFrontStage:
-    def test_a_guest_joining_leaves_the_next_front_stage_task_no_earlier_turn(
+class TestAJoinHidesNothing:
+    def test_a_guest_joining_leaves_the_earlier_turns_in_context(
         self, config,
     ):
         with db.get_db(config.db_path) as conn:
@@ -133,7 +137,26 @@ class TestAJoinHidesEarlierTurnsFromTheFrontStage:
             _turn(conn, token, "bob", "welcome max, flights are booked", "Great.")
             context = _db_context(config, conn, _front_stage_task(conn, token))
         assert "flights are booked" in context
-        assert "house sale" not in context
+        assert "house sale" in context
+
+    def test_every_surface_uses_the_same_history(self, config):
+        """The room's surface does not decide it: a join on Talk, on WhatsApp,
+        on an email thread or in web leaves the same turns in context."""
+        for surface in ("talk", "whatsapp", "email", "web"):
+            with db.get_db(config.db_path) as conn:
+                room = db.create_web_chat_room(conn, "alice", f"Plans {surface}")
+                db.add_web_room_member(conn, room.token, "bob")
+                _turn(conn, room.token, "alice", "the house sale closes friday",
+                      "Noted.", source=surface)
+                db.upsert_room_participant(
+                    conn, room_token=room.token, surface=surface,
+                    surface_ref="somebody-new", kind="guest",
+                )
+                assert _epochs(conn, room.token)
+                context = _db_context(
+                    config, conn, _front_stage_task(conn, room.token),
+                )
+            assert "house sale" in context, surface
 
     def test_a_linked_private_turn_reads_the_earlier_turns(self, config):
         from istota.executor import build_prompt
@@ -150,7 +173,7 @@ class TestAJoinHidesEarlierTurnsFromTheFrontStage:
 
 
 # ---------------------------------------------------------------------------
-# When a join splits
+# What is recorded as a join
 # ---------------------------------------------------------------------------
 
 
@@ -161,10 +184,10 @@ def _epochs(conn, token):
     ).fetchall()]
 
 
-class TestWhenAJoinSplits:
+class TestWhatIsRecordedAsAJoin:
     def test_registration_records_the_roster_as_founders(self, config):
         """A Talk room registered on first sight: everyone on its roster,
-        guests included, is who its transcript was written for."""
+        guests included, is a founder."""
         with db.get_db(config.db_path) as conn:
             shape = plain_talk_room(conn, "alice", token="grp", name="Family")
             _turn(conn, shape.canonical, "alice", "earlier plans", "Ok.")
@@ -177,8 +200,8 @@ class TestWhenAJoinSplits:
     def test_a_room_that_predates_epochs_takes_its_first_roster_as_baseline(
         self, tmp_path, config,
     ):
-        """On the day this ships every group room's roster is unobserved;
-        reading it as everyone joining at once would hide all their history."""
+        """On the day the table shipped every group room's roster was
+        unobserved, and everyone on it did not join at once."""
         with db.get_db(config.db_path) as conn:
             shape = plain_talk_room(conn, "alice", token="grp", name="Family")
             _turn(conn, shape.canonical, "alice", "earlier plans", "Ok.")
@@ -201,7 +224,7 @@ class TestWhenAJoinSplits:
                                {"actorType": "guests", "actorId": "tina"}])
             assert [e["person"] for e in _epochs(conn, "grp")] == ["talk:guests/tina"]
 
-    def test_a_promoted_room_first_seen_on_talk_splits_for_a_talk_joiner(
+    def test_a_promoted_room_first_seen_on_talk_records_a_talk_joiner(
         self, config,
     ):
         """A room made under epochs whose Talk roster is first read once
@@ -218,7 +241,6 @@ class TestWhenAJoinSplits:
             assert [e["person"] for e in _epochs(conn, shape.canonical)] == [
                 "talk:guests/carol",
             ]
-            assert db.front_stage_cutoff(conn, shape.talk_ref).message_id > 0
 
     def test_a_talk_join_after_the_baseline_starts_an_epoch(self, config):
         with db.get_db(config.db_path) as conn:
@@ -231,7 +253,7 @@ class TestWhenAJoinSplits:
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
             assert len(_epochs(conn, token)) == 1
 
-    def test_a_web_member_added_with_acknowledged_history_does_not_split(
+    def test_a_web_member_added_with_acknowledged_history_is_not_recorded(
         self, config,
     ):
         with db.get_db(config.db_path) as conn:
@@ -244,7 +266,7 @@ class TestWhenAJoinSplits:
             )
         assert "garden plan" in context
 
-    def test_an_unacknowledged_member_add_splits(self, config):
+    def test_an_unacknowledged_member_add_is_recorded(self, config):
         with db.get_db(config.db_path) as conn:
             room = db.create_web_chat_room(conn, "alice", "Plans")
             _turn(conn, room.token, "alice", "the garden plan", "Ok.", source="web")
@@ -253,7 +275,7 @@ class TestWhenAJoinSplits:
             context = _db_context(
                 config, conn, _front_stage_task(conn, room.token, user="bob"),
             )
-        assert "garden plan" not in context
+        assert "garden plan" in context
 
     def test_one_user_on_a_second_surface_is_not_a_join(self, config):
         with db.get_db(config.db_path) as conn:
@@ -264,7 +286,7 @@ class TestWhenAJoinSplits:
             )
             assert _epochs(conn, token) == []
 
-    def test_a_private_room_never_splits(self, config):
+    def test_a_private_room_records_no_join(self, config):
         with db.get_db(config.db_path) as conn:
             room = db.create_web_chat_room(conn, "alice", "Mine")
             db.upsert_room_participant(
@@ -273,18 +295,7 @@ class TestWhenAJoinSplits:
             )
             assert _epochs(conn, room.token) == []
 
-    def test_a_guest_who_left_no_longer_narrows_the_front_stage(self, config):
-        """Epochs the whole *current* audience was present for: once the
-        joiner is gone, the turns before them are shared by everyone here."""
-        with db.get_db(config.db_path) as conn:
-            token = _talk_group(conn, config)
-            _turn(conn, token, "alice", "the house sale closes friday", "Noted.")
-            _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
-            _sync_talk_roster(conn, config, token, [ALICE, BOB, BOT])
-            context = _db_context(config, conn, _front_stage_task(conn, token))
-        assert "house sale" in context
-
-    def test_a_member_who_left_and_came_back_splits_again(self, config):
+    def test_a_member_who_left_and_came_back_joins_again(self, config):
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
@@ -292,7 +303,7 @@ class TestWhenAJoinSplits:
             _turn(conn, token, "alice", "said while max was away", "Ok.")
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
             context = _db_context(config, conn, _front_stage_task(conn, token))
-        assert "while max was away" not in context
+        assert "while max was away" in context
         with db.get_db(config.db_path) as conn:
             assert [e["epoch"] for e in _epochs(conn, token)] == [1, 2]
 
@@ -306,42 +317,38 @@ class TestWhenAJoinSplits:
         )
         _turn(conn, room.token, "alice", "said while max was a guest", "Ok.",
               source="web")
-        cutoff = db.front_stage_cutoff(conn, room.token)
         assert [e["person"] for e in _epochs(conn, room.token)] == [
             "whatsapp:999@s.whatsapp.net",
         ]
-        return room.token, cutoff
+        return room.token
 
-    def test_a_guest_bound_to_a_user_keeps_their_join_boundary(self, config):
+    def test_a_guest_bound_to_a_user_keeps_their_join(self, config):
         """ISSUE-995: a roster that maps the guest's number to a user
-        respells them `u:<user>`. Their join epoch must follow, or the turns
-        from before they joined come back while they read the room."""
+        respells them `u:<user>`. Their join follows, and their first turn
+        as a member is not a second one."""
         with db.get_db(config.db_path) as conn:
-            token, as_guest = self._room_with_a_guest(conn)
+            token = self._room_with_a_guest(conn)
             db.upsert_room_participant(
                 conn, room_token=token, surface="whatsapp",
                 surface_ref="999@s.whatsapp.net", kind="guest", user_id="max",
             )
-            assert db.front_stage_cutoff(conn, token) == as_guest
             db.note_member_turn(conn, token, "max")
             db.upsert_room_participant(
                 conn, room_token=token, surface="whatsapp",
                 surface_ref="999@s.whatsapp.net", kind="principal", user_id="max",
             )
-            assert db.front_stage_cutoff(conn, token) == as_guest
             assert [e["person"] for e in _epochs(conn, token)] == ["u:max"]
 
     def test_binding_a_present_participant_carries_the_epoch(self, config):
         """The step `record_inbound` takes before a bound guest's first turn,
         so their membership finds them already in the audience."""
         with db.get_db(config.db_path) as conn:
-            token, as_guest = self._room_with_a_guest(conn)
+            token = self._room_with_a_guest(conn)
             assert db.bind_room_participant_user(
                 conn, token, surface="whatsapp",
                 surface_ref="999@s.whatsapp.net", user_id="max",
             )
             db.note_member_turn(conn, token, "max")
-            assert db.front_stage_cutoff(conn, token) == as_guest
             assert [e["person"] for e in _epochs(conn, token)] == ["u:max"]
             # Nobody present under that ref without a user: nothing to bind.
             assert not db.bind_room_participant_user(
@@ -349,9 +356,9 @@ class TestWhenAJoinSplits:
                 surface_ref="999@s.whatsapp.net", user_id="max",
             )
 
-    def test_a_new_user_joining_after_a_binding_still_splits(self, config):
+    def test_a_new_user_joining_after_a_binding_is_recorded(self, config):
         with db.get_db(config.db_path) as conn:
-            token, _ = self._room_with_a_guest(conn)
+            token = self._room_with_a_guest(conn)
             db.bind_room_participant_user(
                 conn, token, surface="whatsapp",
                 surface_ref="999@s.whatsapp.net", user_id="max",
@@ -361,7 +368,7 @@ class TestWhenAJoinSplits:
                 "u:max", "u:carol",
             ]
 
-    def test_a_guest_speaking_before_the_roster_shows_them_splits(self, config):
+    def test_a_guest_speaking_before_the_roster_shows_them_is_recorded(self, config):
         from istota.transport._types import ParticipantRef
         from istota.transport.ingest import record_inbound
         with db.get_db(config.db_path) as conn:
@@ -375,18 +382,17 @@ class TestWhenAJoinSplits:
             )
             assert [e["person"] for e in _epochs(conn, token)] == ["talk:guests/max"]
             context = _db_context(config, conn, _front_stage_task(conn, token))
-        assert "house sale" not in context
-        # The joiner's own first turn is on the near side of the boundary.
+        assert "house sale" in context
         assert "hi all" in context
 
 
 # ---------------------------------------------------------------------------
-# Each front-stage reader
+# Each reader of the room's history
 # ---------------------------------------------------------------------------
 
 
-class TestTheFrontStageReaders:
-    def test_the_tasks_fallback_is_limited_too(self, config):
+class TestTheReaders:
+    def test_the_tasks_fallback_reads_the_earlier_turns(self, config):
         """A room whose store is not caught up reads history off `tasks`."""
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
@@ -397,18 +403,18 @@ class TestTheFrontStageReaders:
             assert not db._messages_caught_up(conn, token)
             context = _db_context(config, conn, _front_stage_task(conn, token))
         assert "flights are booked" in context
-        assert "house sale" not in context
+        assert "house sale" in context
 
-    def test_the_resurfaced_previous_tasks_are_limited_too(self, config):
+    def test_the_resurfaced_previous_tasks_come_from_before_a_join(self, config):
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
             _turn(conn, token, "alice", "briefing: the house sale", "Posted.",
                   source="briefing", mirror=False)
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
             context = _db_context(config, conn, _front_stage_task(conn, token))
-        assert "house sale" not in context
+        assert "house sale" in context
 
-    def test_the_talk_cache_is_limited_to_messages_after_the_join(self, config):
+    def test_the_talk_cache_is_read_whole(self, config):
         from istota.executor import _build_talk_api_context
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
@@ -427,9 +433,9 @@ class TestTheFrontStageReaders:
                 _front_stage_task(conn, token), config, conn,
             )
         assert "welcome max" in (context or "")
-        assert "house sale" not in (context or "")
+        assert "house sale" in (context or "")
 
-    def test_a_reply_parent_from_before_the_join_is_not_pulled_in(self, config):
+    def test_a_reply_parent_from_before_the_join_is_pulled_in(self, config):
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
             parent = _turn(conn, token, "alice", "the house sale closes friday",
@@ -437,57 +443,27 @@ class TestTheFrontStageReaders:
             conn.execute("UPDATE tasks SET talk_message_id = 555 WHERE id = ?",
                          (parent,))
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
-            _turn(conn, token, "bob", "welcome max", "Hello Max.")
-            task = _front_stage_task(conn, token, reply_to_talk_id=555)
-            context = _db_context(config, conn, task)
-        assert "closes at noon" not in context
-
-    def test_a_reply_parent_after_the_join_is_still_pulled_in(self, config):
-        """The control: the same reply resolves once the parent is on the
-        near side of the join."""
-        with db.get_db(config.db_path) as conn:
-            token = _talk_group(conn, config)
-            _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
-            parent = _turn(conn, token, "alice", "the house sale closes friday",
-                           "The sale closes at noon.")
-            conn.execute("UPDATE tasks SET talk_message_id = 555 WHERE id = ?",
-                         (parent,))
             for i in range(30):
                 _turn(conn, token, "bob", f"filler {i}", f"ok {i}")
             task = _front_stage_task(conn, token, reply_to_talk_id=555)
             context = _db_context(config, conn, task)
         assert "closes at noon" in context
 
-    def test_memory_recall_drops_the_room_turns_before_the_join(self, tmp_path):
-        from istota.executor import _recall_memories
-        from istota.memory.search import index_conversation
-        config = _config(tmp_path, memory_search=MemorySearchConfig(
-            enabled=True, auto_recall=True, recency_half_life_days=0,
-        ))
+    def test_nobody_is_recalled_into_a_shared_room(self, config):
+        """The join was one limit on recall there; the other is that recall
+        does not load in a shared room (`rooms.scopes`), the host's own turn
+        on an email thread excepted."""
+        from istota.rooms import scopes
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
-            before = _turn(conn, token, "alice", "the cottonwood permit is filed",
-                           "Noted.")
             _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
-            after = _turn(conn, token, "bob", "cottonwood permit renewal is due",
-                          "Noted.")
-            with patch("istota.memory.search.ensure_vec_table", return_value=False):
-                for ident, prompt in ((before, "the cottonwood permit is filed"),
-                                      (after, "cottonwood permit renewal is due")):
-                    index_conversation(conn, f"channel:{token}", ident, prompt, "Noted.")
-            with patch("istota.memory.search._search_vec", return_value=[]):
-                recalled = _recall_memories(
-                    config, conn, _front_stage_task(conn, token), "cottonwood permit",
-                )
-        assert "renewal is due" in (recalled or "")
-        assert "is filed" not in (recalled or "")
+            assert scopes.ambient_memory_off(conn, _front_stage_task(conn, token))
 
-    def test_the_memory_search_cli_drops_the_room_turns_before_the_join(
+    def test_the_memory_search_cli_finds_the_room_turns_before_a_join(
         self, tmp_path, monkeypatch,
     ):
-        """ISSUE-1092: the skill CLI searches the same `channel:` namespace
-        recall does, so it takes the same cutoff. Carol, an istota user, joins
-        a Talk group after a turn she was not there for."""
+        """Carol, an istota user, joins a Talk group and asks about a turn she
+        was not there for."""
         config = _config(tmp_path)
         config.users["carol"] = UserConfig(display_name="Carol")
         with db.get_db(config.db_path) as conn:
@@ -506,9 +482,9 @@ class TestTheFrontStageReaders:
         contents = _cli_search(monkeypatch, config, "carol", token, asking.id,
                                "cottonwood permit")
         assert any("renewal is due" in c for c in contents)
-        assert not any("is filed" in c for c in contents)
+        assert any("is filed" in c for c in contents)
 
-    def test_the_memory_search_cli_hides_every_turn_when_the_cutoff_is_unreadable(
+    def test_the_memory_search_cli_hides_every_turn_when_the_room_is_unreadable(
         self, tmp_path, monkeypatch,
     ):
         """Which turns are safe cannot be known, so none is shown; the room's
@@ -524,7 +500,7 @@ class TestTheFrontStageReaders:
             with patch("istota.memory.search.ensure_vec_table", return_value=False):
                 _insert_chunks(conn, f"channel:{token}", "channel_memory", "notes.md",
                                ["cottonwood permit notes from the room"], None)
-        with patch("istota.db.front_stage_cutoff", side_effect=sqlite3.OperationalError):
+        with patch("istota.db.turns_before_sharing", side_effect=sqlite3.OperationalError):
             contents = _cli_search(monkeypatch, config, "alice", token, asking.id,
                                    "cottonwood permit")
         assert contents == ["cottonwood permit notes from the room"]
@@ -532,8 +508,7 @@ class TestTheFrontStageReaders:
     def test_the_memory_search_cli_reads_a_private_room_whole(
         self, tmp_path, monkeypatch,
     ):
-        """The control: a room nobody joined has no cutoff, so every indexed
-        turn comes back."""
+        """A private room's search takes nothing out."""
         config = _config(tmp_path)
         with db.get_db(config.db_path) as conn:
             token = db.create_web_chat_room(conn, "alice", "Mine").token
@@ -551,7 +526,7 @@ class TestTheFrontStageReaders:
         assert any("renewal is due" in c for c in contents)
         assert any("is filed" in c for c in contents)
 
-    def test_the_classifier_window_starts_at_the_join(self, config):
+    def test_the_classifier_window_reads_past_a_join(self, config):
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
             _turn(conn, token, "alice", "the house sale closes friday", "Noted.")
@@ -563,9 +538,9 @@ class TestTheFrontStageReaders:
             )
         texts = " ".join(t.text for t in turns)
         assert "welcome max" in texts
-        assert "house sale" not in texts
+        assert "house sale" in texts
 
-    def test_the_channel_sleep_cycle_reads_only_the_shared_epochs(self, config):
+    def test_the_channel_sleep_cycle_reads_past_a_join(self, config):
         from istota.memory.sleep_cycle import gather_channel_data
         with db.get_db(config.db_path) as conn:
             token = _talk_group(conn, config)
@@ -574,16 +549,7 @@ class TestTheFrontStageReaders:
             _turn(conn, token, "bob", "we agreed on the lake trip", "Noted.")
             data = gather_channel_data(config, conn, token, 24, None)
         assert "lake trip" in data
-        assert "house sale" not in data
-
-    def test_the_export_is_not_a_front_stage_reader(self, config):
-        """`!export` is the member's own copy of the room, not model context."""
-        with db.get_db(config.db_path) as conn:
-            token = _talk_group(conn, config)
-            _turn(conn, token, "alice", "the house sale closes friday", "Noted.")
-            _sync_talk_roster(conn, config, token, [ALICE, BOB, MAX, BOT])
-            history = db.get_conversation_history(conn, token)
-        assert any("house sale" in m.prompt for m in history)
+        assert "house sale" in data
 
 
 # ---------------------------------------------------------------------------
@@ -625,7 +591,7 @@ class TestTheMigration:
 
     def test_a_fresh_install_marks_nothing_pending(self, config):
         """On a fresh install the migration's marker lands on a later boot;
-        a room made in between is one made under epochs."""
+        a room made in between is not one from before the table."""
         with db.get_db(config.db_path) as conn:
             plain_talk_room(conn, "alice", token="grp", name="Family")
             conn.execute("DELETE FROM _migration_state WHERE name = 'room_epochs_v1'")

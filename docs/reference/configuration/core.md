@@ -173,7 +173,7 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 | `mail_accounts` | The user who types a server name | The daemon sends that user's mail password to the host. [Certificates are still verified](../../how-to/connect/set-up-the-bot-mailbox.md) |
 | `sharing` | A user who adds a calendar feed, or the server a share names | The daemon [fetches from the host](../sharing.md), over plain HTTP too. A redirect may reach a private address only on the same listed host |
 | `servarr` | The operator, in `[servarr.apps.*]` | The [`servarr` skill](../servarr.md) sends the app's API key to the host, over plain HTTP too |
-| `feeds` | A user, or a task through `feeds add` | The poller [fetches from the host](../../features/feeds.md) on a timer. Plain HTTP is allowed to any feed, listed or not. Each redirect is checked again |
+| `feeds` | A user, or a task through `feeds add` | The poller [fetches from the host](../modules/feeds.md) on a timer. Plain HTTP is allowed to any feed, listed or not. Each redirect is checked again |
 | `heartbeat` | The author of `HEARTBEAT.md`, which a task can write | A [`url-health` check](../files/heartbeat-md.md#url-health) fetches from the host, from the daemon's network. Here a public host needs a grant too, and so does every redirect |
 | `egress` | A job's owner, on the job's page | The owner may grant that job `<host>:<port>`, at any port, and a [limited job](../sandbox.md#what-each-task-may-reach) may then reach it from its shell. Nothing opens until a job is granted it, and only for that job |
 
