@@ -6,4 +6,6 @@ Requires=docker.service
 [Service]
 Type=oneshot
 EnvironmentFile=-/srv/app/istota/host.env
+# Paths inside the containers; Go programs on the host would read them too.
+UnsetEnvironment=SSL_CERT_FILE SSL_CERT_DIR
 ExecStart=/usr/local/sbin/istota-devbox-egress --browser-grants

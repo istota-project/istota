@@ -137,7 +137,8 @@ A held mail is a draft with a number. It is sent exactly as shown, and only the 
 | State | Meaning |
 |---|---|
 | Waiting | Neither sent nor discarded |
-| Sending | Approved, but the result is unknown. The mail may be out. Istota offers no action, so that it is not sent twice |
+| Sending | Approved and going out. Nothing can be done until it is sent or has failed |
+| Send interrupted | Istota stopped while sending. The mail may be out. Look in the Sent folder, then press Dismiss in web chat or under the bell. It closes the draft and sends nothing |
 | Sent, discarded | Done |
 
 The review page of an HTML mail lists the addresses that the mail loads or links to, up to 100. A held briefing goes out as plain text.

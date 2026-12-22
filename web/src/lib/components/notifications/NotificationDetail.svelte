@@ -13,6 +13,8 @@
    * apart two pairs of buttons that look alike and are not. The exception is a
    * row the server marks `dismissible`: its actions are links, none of which
    * answers it, so without Dismiss nothing here would clear it (ISSUE-1297).
+   * The server says `false` for a held mail that is being sent: the row has no
+   * actions, and clearing it would lose the question if the send fails (#1379).
    *
    * **No `{@html}`, here or anywhere in this feature.** `title` and `body` carry
    * a stranger's subject line and a bot-composed question built from it, so both
@@ -95,7 +97,7 @@
            to clear, and there is nothing else on that modal that would. A
            `dismissible` row is the same case: its actions only open pages. -->
       <Button variant="secondary" size="sm" onclick={() => onOpenChange(false)}>Close</Button>
-      {#if actions.length === 0 || item.dismissible}
+      {#if item.dismissible ?? actions.length === 0}
         <Button
           variant="secondary"
           size="sm"

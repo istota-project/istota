@@ -923,14 +923,14 @@ CREATE TABLE IF NOT EXISTS outbound_drafts (
     user_id       TEXT NOT NULL,
     task_id       INTEGER,
     room_token    TEXT,                  -- room to render the card in; NULL = global list only
-    -- pending | sending | sent | discarded.
+    -- pending | sending | sent | discarded | dismissed.
     -- `sending` is the claim: `release` takes it in its own committed
     -- transaction *before* touching SMTP, so two concurrent approvals cannot
     -- both send and a discard/edit arriving mid-send is refused rather than
     -- silently losing the race. A row stuck in `sending` means the process died
-    -- between the claim and the result — deliberately terminal, because we
+    -- between the claim and the result — never sent again on its own, because we
     -- cannot know whether the mail went out, and guessing `pending` would risk
-    -- sending it twice.
+    -- sending it twice. The user closes such a row, which makes it `dismissed`.
     status        TEXT NOT NULL DEFAULT 'pending',
     to_addrs      TEXT NOT NULL DEFAULT '[]',        -- JSON array
     cc_addrs      TEXT NOT NULL DEFAULT '[]',

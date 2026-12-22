@@ -300,7 +300,7 @@ export interface ChatMessage {
     to: string[];
     cc: string[];
     subject?: string;
-    state: 'sent' | 'held' | 'failed' | 'discarded';
+    state: 'sent' | 'held' | 'failed' | 'discarded' | 'unconfirmed';
     body?: string;
     markdown?: boolean;
     labels?: Record<string, string>;

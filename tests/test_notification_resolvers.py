@@ -266,15 +266,58 @@ class TestOutboundDraftResolver:
         self, config, conn,
     ):
         """`status_note` is what separates this from "nobody registered this"."""
+        import contextlib
+
         draft_id = _held_draft(conn)
         conn.execute(
             "UPDATE outbound_drafts SET status = 'sending' WHERE id = ?", (draft_id,),
         )
-        items, _total = store.list_open(config, conn, "alice")
+        with contextlib.ExitStack() as stack:
+            drafts._enter_send_lock(stack, config, draft_id, timeout_seconds=1)
+            items, _total = store.list_open(config, conn, "alice")
         assert len(items) == 1
         assert items[0].actions == ()
-        assert items[0].status_note
+        assert "being sent right now" in items[0].status_note
+        assert items[0].dismissible is False
+        assert "Nothing was sent" not in items[0].body
         assert _state(conn, "outbound_draft")[0] == "open"
+
+    def test_an_interrupted_send_offers_only_dismiss_which_closes_the_row(
+        self, config, conn,
+    ):
+        """#1379."""
+        draft_id = _held_draft(conn)
+        conn.execute(
+            "UPDATE outbound_drafts SET status = 'sending' WHERE id = ?", (draft_id,),
+        )
+        conn.commit()
+        [item] = store.list_open(config, conn, "alice")[0]
+        assert [(a.id, a.endpoint) for a in item.actions] == [
+            ("dismiss", f"/chat/drafts/{draft_id}/dismiss"),
+        ]
+        assert "Sent folder" in item.status_note
+        assert "waiting for your approval" not in item.title
+        assert "Nothing was sent" not in item.body
+        conn.commit()
+
+        drafts.dismiss(config, draft_id, by="web")
+        assert _state(conn, "outbound_draft") == ("resolved", "web")
+        assert store.list_open(config, conn, "alice") == ([], 0)
+
+    def test_an_unreadable_interrupted_send_claims_nothing_about_the_mail(
+        self, config, conn,
+    ):
+        draft_id = _held_draft(conn)
+        conn.execute(
+            "UPDATE outbound_drafts SET status = 'sending', to_addrs = '{bad' "
+            "WHERE id = ?", (draft_id,),
+        )
+        conn.commit()
+        [item] = store.list_open(config, conn, "alice")[0]
+        assert [a.id for a in item.actions] == ["dismiss"]
+        assert "waiting for your approval" not in item.title
+        assert "Nothing was sent" not in item.body
+        assert "!drafts" not in item.body
 
     def test_a_row_naming_another_users_draft_is_never_rendered(self, config, conn):
         draft_id = drafts.hold(

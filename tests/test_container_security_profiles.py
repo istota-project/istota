@@ -215,6 +215,24 @@ class TestTheServicesWithNoRootPhase:
         assert "istota-drop" not in script and "ln -s" not in script
 
 
+class TestThePrivateCertificateAuthority:
+    """#1380: web sends sign-in codes and released drafts itself, so it needs the
+    trust store the daemon reads from host.env."""
+
+    @pytest.mark.parametrize("name", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
+    def test_web_gets_it(self, name):
+        service = _service(SHIPPED_COMPOSE, "web")
+        assert service["environment"][name] == f"${{ISTOTA_{name}:-}}"
+        # Which is empty when unset, and the drop is what removes an empty one.
+        assert service["entrypoint"][0] == "istota-drop"
+
+    def test_the_daemon_gets_it_with_the_rest_of_host_env(self):
+        service = _service(SHIPPED_COMPOSE, "daemon")
+        assert "${ISTOTA_HOST_ENV:-./host.env}" in [entry["path"] for entry in service["env_file"]]
+        # `environment` would win over the file.
+        assert not {"SSL_CERT_FILE", "SSL_CERT_DIR"} & set(service["environment"])
+
+
 class TestTheSessionCookie:
     def test_it_is_secure_unless_an_operator_says_otherwise(self):
         environment = _service(SHIPPED_COMPOSE, "web")["environment"]
