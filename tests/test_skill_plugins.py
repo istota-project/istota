@@ -8,6 +8,7 @@ live in `tests/test_skill_plugin_dispatch.py`.
 import importlib
 import importlib.metadata
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -325,8 +326,18 @@ class TestEachRejection:
         self._assert_only(tmp_path, plugin_builder, p.entry_point, "unparseable_skill_md")
 
     def test_frontmatter_that_fails_to_parse(self, tmp_path, plugin_builder):
-        p = plugin_builder.injected(skill_md='---\ndescription: x\nenv: [{"var": oops}]\n---\nbody\n')
+        p = plugin_builder.injected(skill_md='---\ndescription: x\ntriggers: [{"var": oops}]\n---\nbody\n')
         self._assert_only(tmp_path, plugin_builder, p.entry_point, "unparseable_skill_md")
+
+    @pytest.mark.parametrize("env", [
+        'env: [{"var": oops}]',
+        'env: [{"var":"X","from":"user_id"}',
+        "env:\n  - var: X\n    from: secret",
+        'env:\n  - {"var":"X", oops}',
+    ], ids=["inline_bad_json", "unclosed", "mapping_items", "block_bad_json"])
+    def test_an_env_that_cannot_be_read(self, tmp_path, plugin_builder, env):
+        p = plugin_builder.injected(skill_md=f"---\ndescription: x\n{env}\n---\nbody\n")
+        self._assert_only(tmp_path, plugin_builder, p.entry_point, "forbidden_env_spec")
 
     def test_find_spec_raising(self, tmp_path, plugin_builder, monkeypatch):
         p = plugin_builder.injected()
@@ -438,6 +449,13 @@ class TestTheEnvSpecs:
         assert p.token_var.startswith("PLUGIN_EXAMPLE_")
         meta = _index(tmp_path, [p.entry_point])[p.skill]
         assert [s.var for s in meta.env_specs] == [p.token_var]
+
+    def test_one_entry_per_line(self, tmp_path, plugin_builder):
+        p = plugin_builder.injected()
+        spec = json.dumps(self._spec(p, sensitive=True))
+        (p.package_dir / "skill.md").write_text(f"---\ndescription: Example\nenv:\n  - {spec}\n---\nbody\n")
+        meta = _index(tmp_path, [p.entry_point])[p.skill]
+        assert [(s.var, s.sensitive) for s in meta.env_specs] == [(p.token_var, True)]
 
     @pytest.mark.parametrize("source", ["setup_env", "user_id"])
     def test_the_other_allowed_sources(self, tmp_path, plugin_builder, source):

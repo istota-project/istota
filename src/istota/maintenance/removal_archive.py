@@ -482,22 +482,22 @@ def archive_private_rooms(
     return refs_out, busy, pids
 
 
-def archive_thread_switches(
+def archive_kept_switches(
     conn: sqlite3.Connection, archive: Archive, user_id: str,
 ) -> dict[str, int]:
-    """Archive and drop the off switches that email thread rooms the user
-    deleted left behind (`db._keep_thread_switch`, #1381).
+    """Archive and drop the off switches that rooms the user deleted left
+    behind (`db._keep_switch`, #1381, #1403).
 
-    Only the thread's host can switch such a thread on again, so nobody could
-    once they are gone, and an account re-created under the id must not find
-    them. Before `leave_every_room`, which clears the host they are found by.
+    Only the host can switch an email thread on again, so nobody could once
+    they are gone, and an account re-created under the id must not find them.
+    Before `leave_every_room`, which clears the host they are found by.
     """
     moved = {table: 0 for table in (
         "room_bindings", "room_policy", "room_vetoes", "room_participants",
     )}
     tokens = [row[0] for row in conn.execute(
         "SELECT p.room_token FROM room_policy p JOIN room_bindings b "
-        "ON b.room_token = p.room_token AND b.surface = 'email' "
+        "ON b.room_token = p.room_token "
         "WHERE p.host_user_id = ? "
         "AND NOT EXISTS (SELECT 1 FROM rooms r WHERE r.token = p.room_token)", (user_id,),
     )]
@@ -1008,7 +1008,7 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     removed = user_profiles.delete_profile(config.db_path, user_id, archive=archive)
     report = RemovalReport(user_id, archive.path, removed, complete=False)
     steps = recorded(archive)
-    for step in ("memory", "records", "web_rooms", "thread_switches", "work"):
+    for step in ("memory", "records", "web_rooms", "kept_switches", "work"):
         if steps.get(step):
             report.done.append(f"{step}: {steps[step]}")
     for task_id in steps.get("tasks_busy") or []:

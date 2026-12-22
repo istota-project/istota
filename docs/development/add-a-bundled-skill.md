@@ -96,7 +96,15 @@ Declare each variable in `env:`. This is the only place where one is connected t
 env: [{"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key","sensitive":true},{"var":"MY_API_HOST","from":"config","config_path":"my_section.api_host","when":"my_section.enabled"}]
 ```
 
-Keep the whole list on one line. The front matter is not full YAML: a list with one `- ` item on each line gives the skill no variables, and there is no warning.
+The list can also have one entry per line, each a JSON object that begins and ends on its line:
+
+```yaml
+env:
+  - {"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key","sensitive":true}
+  - {"var":"MY_API_HOST","from":"config","config_path":"my_section.api_host","when":"my_section.enabled"}
+```
+
+The front matter is not full YAML, so `- var: MY_API_KEY` with the other fields below it does not work. One entry that cannot be read, or has an unknown field, makes Istota refuse the whole list: the skill gets no variables, and the log has a warning, `env_refused`, with the skill's name.
 
 Mark every credential `sensitive: true`. Without that, the value is in the environment of the model's own shell. [Where a value comes from](skill-manifest.md#where-a-value-comes-from) has the sources and the flags.
 

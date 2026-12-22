@@ -1265,8 +1265,8 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         if busy_rooms or earlier.get("private_rooms_busy"):
             removal_archive.note(archive, "private_rooms_busy", busy_rooms)
         removal_archive.note_counts(
-            archive, "thread_switches",
-            removal_archive.archive_thread_switches(conn, archive, user_id),
+            archive, "kept_switches",
+            removal_archive.archive_kept_switches(conn, archive, user_id),
         )
         # Assignments first: abandoning one cancels the task parked on a held
         # activation, and its wake tasks are the user's, stopped next.

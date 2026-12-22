@@ -22,13 +22,17 @@ sent it (`apply`'s ``authenticated``). A mail's From proves nothing, so on
 email a member's ``on`` is their agreement as a vetoer and no more, and the
 inbound poller hears a mail-borne ``on`` at all only from a sender the
 receiving MTA authenticated; the member switches the room back on from the web
-view. A thread room deleted while it is off leaves its switch behind
-(`db._keep_thread_switch`, #1381): the bot stays off on the thread, and with no
-web view left the host's ``on`` is `!room threads on` in a private chat. A mail
-``on`` is agreement only there too.
-Nobody can leave an email thread, so every vetoer still has to agree. An email
+view. Nobody can leave an email thread, so every vetoer still has to agree. An email
 veto is not answered on the thread, since any mail there is the
 outbound gate's to hold; its notice is the room row the web view shows.
+
+An email thread room or a WhatsApp group's room deleted while it is off leaves
+its switch behind (`db._keep_switch`, #1381, #1403), so the bot stays off there.
+The rules for `on` stay a live room's. With no web view left, the host's own is
+`!room deleted on` in a private chat. A mail `on` is agreement only there too;
+in a group any istota user's counts as a member's, since the group's next room
+would make them one, and a vetoer who leaves the group no longer holds it. A
+re-add after the bot was removed stays off until a member's `on`.
 
 Pending work in the room is cancelled at the veto and a running task's answer
 is dropped when it finishes (`task_room_vetoed`); progress it posted while
@@ -197,6 +201,8 @@ def task_room_vetoed(conn, task) -> bool:
 
 
 def _write_notice(conn, room_token: str, text: str, reference: str) -> None:
+    if db.get_room(conn, room_token) is None:
+        return
     db.add_message(conn, room_token, role="system", body=text,
                    origin_surface="web", delivery_reference=reference)
 
@@ -268,14 +274,15 @@ def apply(
                       user_id=author.user_id, reference=reference)
 
 
-def deleted_threads(conn, user_id: str) -> list[dict]:
-    """``user_id``'s email threads still switched off after their room was
-    deleted, oldest switch first: ``token``, ``at``, ``subject`` (while the mail
-    ledger has it, else None) and ``waiting``, the vetoers yet to agree."""
+def deleted_rooms(conn, user_id: str) -> list[dict]:
+    """``user_id``'s email threads and WhatsApp groups still switched off after
+    their room was deleted, oldest switch first: ``token``, ``surface``, ``at``,
+    ``subject`` (a thread's, while the mail ledger has it) and ``waiting``, the
+    vetoers yet to agree."""
     found = []
     for row in conn.execute(
-        "SELECT p.room_token, p.vetoed_at FROM room_policy p JOIN room_bindings b "
-        "ON b.room_token = p.room_token AND b.surface = 'email' "
+        "SELECT p.room_token, p.vetoed_at, b.surface FROM room_policy p "
+        "JOIN room_bindings b ON b.room_token = p.room_token "
         "WHERE p.host_user_id = ? AND p.vetoed_at IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM rooms r WHERE r.token = p.room_token) "
         "ORDER BY p.vetoed_at, p.room_token", (user_id,),
@@ -285,31 +292,74 @@ def deleted_threads(conn, user_id: str) -> list[dict]:
             "SELECT subject FROM processed_emails WHERE thread_id = ? "
             "AND subject IS NOT NULL ORDER BY id LIMIT 1", (token,),
         ).fetchone()
-        waiting = [r["person"] for r in conn.execute(
-            "SELECT person FROM room_vetoes WHERE room_token = ? AND agreed_at IS NULL "
-            "ORDER BY vetoed_at, rowid", (token,),
-        )]
-        found.append({"token": token, "at": row["vetoed_at"],
+        found.append({"token": token, "surface": row["surface"], "at": row["vetoed_at"],
                       "subject": subject["subject"] if subject else None,
-                      "waiting": waiting})
+                      "waiting": _outstanding(conn, token)})
     return found
+
+
+def kept_switch(conn, room_token: str | None):
+    """The policy a deleted room left behind (`db._keep_switch`), or None.
+
+    Its ``vetoed_at`` is NULL for a WhatsApp group that was switched on again
+    and has no new room yet.
+    """
+    if not room_token or db.get_room(conn, room_token) is not None:
+        return None
+    return room_policy.get_policy(conn, room_token)
+
+
+def _outstanding(conn, token: str) -> list[str]:
+    """The vetoers whose agreement the room still waits for, oldest first.
+
+    Someone who left the room has agreed. Nobody leaves an email thread, and
+    what is kept of a deleted one spells its people another way.
+    """
+    vetoers = [row["person"] for row in conn.execute(
+        "SELECT person FROM room_vetoes WHERE room_token = ? AND agreed_at IS NULL "
+        "ORDER BY vetoed_at, rowid", (token,),
+    )]
+    if (db.get_room(conn, token) is None
+            and db.get_room_binding(conn, token, "email") is not None):
+        return vetoers
+    present = db.audience_persons(conn, token)
+    return [person for person in vetoers if person in present]
 
 
 def _apply_after_delete(
     conn, config, room_token: str, author: ParticipantRef, verb: str, *,
     authenticated: bool,
 ) -> VetoOutcome | None:
-    """`apply` for a thread room deleted while switched off (#1381)."""
-    policy = room_policy.get_policy(conn, room_token)
-    if (policy is None or policy.vetoed_at is None
-            or participants.is_the_bot(config, author)):
+    """`apply` for a room deleted while switched off (#1381, #1403)."""
+    policy = kept_switch(conn, room_token)
+    if policy is None or participants.is_the_bot(config, author):
         return None
+    in_group = (author.surface == "whatsapp"
+                and db.get_room_binding(conn, room_token, "whatsapp") is not None)
+    if policy.vetoed_at is None and not in_group:
+        return None
+    if in_group:
+        author = ParticipantRef(
+            surface=author.surface, user_id=author.user_id,
+            surface_ref=db.switch_person_digest(room_token, author.surface_ref),
+        )
+        if verb == OFF:
+            db.upsert_room_participant(
+                conn, room_token=room_token, surface=author.surface,
+                surface_ref=author.surface_ref, kind=participants.GUEST,
+                user_id=author.user_id, acknowledged=True,
+            )
+        elif author.user_id:
+            db.bind_room_participant_user(
+                conn, room_token, surface=author.surface,
+                surface_ref=author.surface_ref, user_id=author.user_id,
+            )
     reference = f"{NOTICE_REFERENCE}{uuid.uuid4().hex}"
     if verb == OFF:
         return _switch_off(conn, config, policy, _person(author), None, reference)
-    host = bool(author.user_id) and author.user_id == policy.host_user_id
+    member = bool(author.user_id) and (in_group or author.user_id == policy.host_user_id)
     return _switch_on(conn, config, policy, _person(author),
-                      member=host and authenticated, user_id=author.user_id,
+                      member=member and authenticated, user_id=author.user_id,
                       reference=reference)
 
 
@@ -359,19 +409,7 @@ def _switch_on(conn, config, policy, person: str, *, member: bool,
         conn.execute("UPDATE room_policy SET veto_on_by = ? WHERE room_token = ?",
                      (user_id, token))
     asked_by = room_policy.get_policy(conn, token).veto_on_by
-    deleted = db.get_room(conn, token) is None
-    present = db.audience_persons(conn, token)
-    outstanding = [
-        row["person"] for row in conn.execute(
-            "SELECT person FROM room_vetoes WHERE room_token = ? AND agreed_at IS NULL",
-            (token,),
-        ).fetchall()
-        if deleted or row["person"] in present
-    ]
-    if asked_by and not outstanding and deleted:
-        db.drop_thread_switch(conn, token)
-        logger.info("deleted thread room %s switched back on", token)
-        return VetoOutcome(ON, f"{bot} is back on in this room.", reference)
+    outstanding = _outstanding(conn, token)
     if asked_by and not outstanding:
         conn.execute("DELETE FROM room_vetoes WHERE room_token = ?", (token,))
         conn.execute(
@@ -381,6 +419,14 @@ def _switch_on(conn, config, policy, person: str, *, member: bool,
         )
         text = f"{bot} is back on in this room."
         _write_notice(conn, token, text, reference)
+        if db.get_room(conn, token) is None:
+            if db.get_room_binding(conn, token, "whatsapp") is None:
+                db.drop_kept_switch(conn, token)
+            else:
+                # The group keeps its binding and policy, for this answer and
+                # for an `off` that comes before its next room does
+                # (`groups._register` drops them).
+                conn.execute("DELETE FROM room_participants WHERE room_token = ?", (token,))
         logger.info("room %s switched back on", token)
         return VetoOutcome(ON, text, reference)
     word = command_word(config)
@@ -733,10 +779,11 @@ __all__ = [
     "announcement_text",
     "apply",
     "command_word",
-    "deleted_threads",
+    "deleted_rooms",
     "drain_room_notices",
     "is_vetoed",
     "is_vetoed_ref",
+    "kept_switch",
     "email_footer",
     "needs_announcement",
     "parse_command",

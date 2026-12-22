@@ -344,7 +344,9 @@ def dispatch_setup_env_hooks(
     on (the developer hook scrubs credentials out of the repos before anything
     can bind them), but what they return is dropped: ``HEALTH_DB_PATH`` and its
     siblings come from here, over the whole index, so no authorization gate
-    downstream would otherwise remove them.
+    downstream would otherwise remove them. The same goes for a skill whose
+    ``env`` was refused (``meta.env_refused``): the marks that keep a hook's
+    credential from the model went with it.
 
     A plugin (``is_plugin``) is held tighter, since its package is not ours: an
     import that raises anything is logged at ERROR and the skill skipped, and
@@ -391,7 +393,7 @@ def dispatch_setup_env_hooks(
         if setup_fn is not None:
             try:
                 result = setup_fn(ctx)
-                if isinstance(result, dict) and skill_name not in withheld:
+                if isinstance(result, dict) and skill_name not in withheld and not meta.env_refused:
                     if plugin:
                         result = _declared_hook_output(skill_name, meta, result)
                     env.update(_without_model_credentials(skill_name, result))

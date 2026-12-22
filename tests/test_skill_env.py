@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from istota.skills._env import EnvContext, build_skill_env, dispatch_setup_env_hooks
 from istota.skills._types import EnvSpec, SkillMeta
 
@@ -400,6 +402,32 @@ class TestDispatcherIteratesFullIndex:
         env = dispatch_setup_env_hooks([], index, ctx)
         assert called["count"] == 1
         assert env["FAKE_VAR"] == "yes"
+
+    @pytest.mark.parametrize("item, expected", [
+        ('{"var":"FAKE_TOKEN","from":"setup_env","sensitive":true}', {"FAKE_TOKEN": "hook-value"}),
+        ("var: FAKE_TOKEN\n    from: setup_env\n    sensitive: true", {}),
+    ], ids=["readable", "refused"])
+    def test_a_refused_env_drops_what_the_hook_returns(self, tmp_path, monkeypatch, item, expected):
+        """With the manifest unread nothing marks the hook's credential
+        `sensitive`, so it would go to the model's environment (ISSUE-1411).
+        The hook still runs, for its side effects."""
+        import istota.skills.ntfy as ntfy_mod
+        from istota.skills._loader import load_skill_index
+
+        ran = []
+
+        def fake_setup_env(_ctx):
+            ran.append(True)
+            return {"FAKE_TOKEN": "hook-value"}
+
+        monkeypatch.setattr(ntfy_mod, "setup_env", fake_setup_env, raising=False)
+        skill_dir = tmp_path / "ops" / "ntfy"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "skill.md").write_text(f"---\ndescription: d\nenv:\n  - {item}\n---\nbody\n")
+        (tmp_path / "bundled").mkdir()
+        index = load_skill_index(tmp_path / "ops", tmp_path / "bundled", plugin_entry_points=[])
+        assert dispatch_setup_env_hooks([], index, _make_ctx(tmp_path)) == expected
+        assert ran == [True]
 
 
 class TestGateHasDiscoveredCalendars:

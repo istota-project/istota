@@ -1869,10 +1869,10 @@ class TestSkillEnvSpecs:
             "triggers": ["bookmark"],
             "resource_types": ["karakeep"],
             "env": [
-                {"var": "KARAKEEP_BASE_URL", "from": "user_resource_config",
-                 "resource_type": "karakeep", "field": "base_url"},
-                {"var": "KARAKEEP_API_KEY", "from": "user_resource_config",
-                 "resource_type": "karakeep", "field": "api_key"},
+                {"var": "KARAKEEP_BASE_URL", "from": "secret",
+                 "service": "karakeep", "key": "base_url"},
+                {"var": "KARAKEEP_API_KEY", "from": "secret",
+                 "service": "karakeep", "key": "api_key"},
             ],
         })
         index = load_skill_index(tmp_path / "empty_config", bundled_dir=bundled)
@@ -2049,6 +2049,153 @@ class TestParseFrontmatter:
         md.write_text("---\n# comment\nname: test\n---\n")
         result = _parse_frontmatter(md)
         assert result == {"name": "test"}
+
+
+class TestEnvManifestForms:
+    """`env:` loads whole or not at all, and never fails in silence (ISSUE-1411)."""
+
+    A = '{"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key","sensitive":true}'
+    B = '{"var":"MY_API_HOST","from":"config","config_path":"nextcloud.url"}'
+
+    def _load(self, tmp_path, env: str, *, toml: str | None = None) -> SkillMeta:
+        skill_dir = tmp_path / "ops" / "my_skill"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "skill.md").write_text(f"---\ndescription: d\n{env}\ncli: true\n---\nbody\n")
+        if toml is not None:
+            (skill_dir / "skill.toml").write_text(toml)
+        bundled = tmp_path / "bundled"
+        bundled.mkdir()
+        meta = load_skill_index(tmp_path / "ops", bundled, plugin_entry_points=[])["my_skill"]
+        assert meta.cli is True, "the keys after env: were lost"
+        return meta
+
+    @pytest.mark.parametrize("env", [
+        "env:\n  - {A}\n  - {B}",
+        "env:\n- {A}\n- {B}",
+        "env:\n  - '{A}'\n  - '{B}'",
+        "env:\n  # the credential\n  - {A}\n\n  # its host\n  - {B}",
+        "env: [{A},{B}]",
+        '"env": [{A},{B}]',
+        "Env: [{A},{B}]",
+    ], ids=["indented", "flush", "quoted", "comments_between", "inline", "quoted_key", "capitalised_key"])
+    def test_every_accepted_form_gives_the_same_specs(self, tmp_path, caplog, env):
+        meta = self._load(tmp_path, env.replace("{A}", self.A).replace("{B}", self.B))
+        assert [(s.var, s.source, s.service, s.key, s.sensitive) for s in meta.env_specs] == [
+            ("MY_API_KEY", "secret", "my_service", "api_key", True),
+            ("MY_API_HOST", "config", "", "", False),
+        ]
+        assert caplog.records == []
+
+    MALFORMED = {
+        "one_item_is_not_json": 'env:\n  - {B}\n  - {"var":"MY_API_KEY","from":"secret",oops}',
+        "yaml_mapping_items": "env:\n  - var: MY_API_KEY\n    from: secret\n    sensitive: true",
+        "item_over_two_lines": 'env:\n  - {B}\n  - {"var":"MY_API_KEY","from":"secret",\n     "sensitive":true}',
+        "no_space_after_dash": "env:\n  - {B}\n  -{A}",
+        "list_on_the_next_line": "env:\n  [{A}]",
+        "list_over_many_lines": "env: [\n  {A},\n  {B}\n]",
+        "unclosed": "env: [{A}",
+        "inline_bad_json": 'env: [{"var": oops}]',
+        "inline_names": "env: [MY_API_KEY]",
+        "bare_object": "env: {A}",
+        "scalar": "env: MY_API_KEY",
+        "mixed": 'env: [{B},"MY_API_KEY"]',
+        "misspelled_mark": 'env: [{B},{"var":"MY_API_KEY","from":"secret","sensitve":true}]',
+        "mark_is_not_a_boolean": 'env: [{"var":"MY_API_KEY","from":"secret","sensitive":0}]',
+        "no_var": 'env: [{"from":"secret","sensitive":true}]',
+        "no_source": 'env: [{"var":"MY_API_KEY","sensitive":true}]',
+        "two_entries_run_together": 'env:\n  - {"var":"MY_API_KEY","from":"user_id","sensitive":true,"var":"H","from":"user_id"}',
+        "mark_given_twice": 'env: [{"var":"MY_API_KEY","from":"user_id","sensitive":true,"sensitive":false}]',
+        "unknown_source": 'env: [{"var":"MY_API_KEY","from":"secrets","service":"my_service","key":"api_key"}]',
+        "secret_with_no_key": 'env: [{"var":"MY_API_KEY","from":"secret","service":"my_service","sensitive":true}]',
+        "given_twice": "env: [{A}]\nenv: [{B}]",
+    }
+
+    @pytest.mark.parametrize("case", sorted(MALFORMED))
+    def test_a_malformed_env_is_refused_whole_and_says_so(self, tmp_path, caplog, case):
+        env = self.MALFORMED[case].replace("{A}", self.A).replace("{B}", self.B)
+        meta = self._load(tmp_path, env, toml='[[env]]\nvar = "OLD"\nfrom = "user_id"\n')
+        assert meta.env_specs == []
+        assert meta.env_refused is True
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("my_skill" in m and "env" in m for m in messages), messages
+        for text in ("MY_API", "my_service", "api_key", "nextcloud", "sensitve", "oops"):
+            assert not any(text in m for m in messages), messages
+
+    @pytest.mark.parametrize("env", ["env: []", "env:", "", "env:\n  # none yet"])
+    def test_no_env_is_silent(self, tmp_path, caplog, env):
+        meta = self._load(tmp_path, env)
+        assert (meta.env_specs, meta.env_refused) == ([], False)
+        assert caplog.records == []
+
+    def test_a_malformed_toml_env_is_refused_too(self, tmp_path, caplog):
+        toml = '[[env]]\nvar = "MY_API_KEY"\nfrom = "secret"\nsensitve = true\n'
+        meta = self._load(tmp_path, "", toml=toml)
+        assert (meta.env_specs, meta.env_refused) == ([], True)
+        assert any("my_skill" in r.getMessage() for r in caplog.records)
+
+    def test_an_unreadable_toml_refuses_the_env_it_may_have_held(self, tmp_path):
+        assert self._load(tmp_path, "", toml="[[env]]\nvar =").env_refused is True
+
+    @pytest.mark.parametrize("text", [
+        "---\ntriggers: [{oops}]\nenv: [{A}]\n---\nbody\n",
+        "\ufeff---\nenv: [{A}]\n---\nbody\n",
+        "---\nenv: [{A}]\nbody\n",
+    ], ids=["another_key_does_not_parse", "byte_order_mark", "unclosed"])
+    def test_an_env_in_an_unreadable_skill_md_is_not_forgotten(self, tmp_path, caplog, text):
+        """The skill loads from its skill.toml, which knows nothing of the marks."""
+        skill_dir = tmp_path / "ops" / "my_skill"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "skill.md").write_text(text.replace("{A}", self.A), encoding="utf-8")
+        (skill_dir / "skill.toml").write_text('description = "t"\n')
+        meta = load_skill_index(tmp_path / "ops", tmp_path / "none", plugin_entry_points=[])["my_skill"]
+        assert (meta.env_specs, meta.env_refused) == ([], True)
+        assert any("env_refused skill=my_skill" in r.getMessage() for r in caplog.records)
+
+    def test_a_body_with_no_frontmatter_leaves_the_toml_alone(self, tmp_path, caplog):
+        skill_dir = tmp_path / "ops" / "my_skill"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "skill.md").write_text("# Body\n\nenv: is set in skill.toml\n")
+        (skill_dir / "skill.toml").write_text('description = "t"\n[[env]]\nvar = "X"\nfrom = "user_id"\n')
+        meta = load_skill_index(tmp_path / "ops", tmp_path / "none", plugin_entry_points=[])["my_skill"]
+        assert ([s.var for s in meta.env_specs], meta.env_refused) == (["X"], False)
+        assert caplog.records == []
+
+    @pytest.mark.parametrize("lines, refused", [
+        ("  env: [{A}]\n  admin_only: true\n  requires_capability: [devbox]", False),
+        ("env: [{A}]\n admin_only: true\n requires_capability: [devbox]", True),
+    ], ids=["all_indented", "stray_indent"])
+    def test_the_gates_after_env_are_kept(self, tmp_path, lines, refused):
+        meta = self._load(tmp_path, lines.replace("{A}", self.A))
+        assert (meta.admin_only, meta.requires_capability) == (True, ["devbox"])
+        assert meta.env_refused is refused
+
+    def test_env_first_in_indented_frontmatter(self, tmp_path):
+        md = tmp_path / "skill.md"
+        md.write_text(f"---\n  env: [{self.A}]\n  admin_only: true\n---\n")
+        assert _parse_frontmatter(md) == {"env": [json.loads(self.A)], "admin_only": True}
+
+    def test_the_field_list_is_the_dataclass(self):
+        import dataclasses
+
+        from istota.lib import skill_module
+        from istota.skills._types import EnvSpec
+
+        fields = {f.name for f in dataclasses.fields(EnvSpec)} - {"source"} | {"from"}
+        assert fields == skill_module.ENV_SPEC_FIELDS
+        assert skill_module.ENV_SPEC_BOOLEANS == {
+            f.name for f in dataclasses.fields(EnvSpec) if f.type in (bool, "bool")
+        }
+
+    def test_no_bundled_env_is_refused(self, tmp_path, caplog):
+        index = load_skill_index(tmp_path, plugin_entry_points=[])
+        assert [n for n, m in index.items() if m.env_refused] == []
+        assert caplog.records == []
+
+    def test_a_block_list_goes_on_past_a_comment(self, tmp_path):
+        """`requires_capability` is a gate: a name lost here would open it."""
+        md = tmp_path / "skill.md"
+        md.write_text("---\nrequires_capability:\n  - browser\n\n  # and\n  - devbox\ncli: true\n---\n")
+        assert _parse_frontmatter(md) == {"requires_capability": ["browser", "devbox"], "cli": True}
 
 
 class TestUntrustedInputCompanion:

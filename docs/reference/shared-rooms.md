@@ -242,7 +242,15 @@ The bot is back when a member has sent `!<bot name> on`, and everyone who switch
 
 On an email thread the bot does not read the thread's mail in its own mailbox on request, earlier mail included, and briefings leave it out. `email list` and `email search` name the threads they left out. The bot can still mark or delete such a mail. A mail account you connected yourself is not covered, since the mail there is your own.
 
-The switch of an email thread outlives its room. After the host deletes the room, new mail on the thread is not recorded or answered, and its mail is still not read on request. What is kept is the Message-ID the thread began with, whose thread it is, when it was switched off, the address of each guest who switched it off, and a fingerprint of the address of everyone else on it. The list of mail already handled keeps the thread's other Message-IDs for as long as the bot is off there, without sender or subject once its [retention](configuration/scheduler.md) has passed. The host switches the thread on with [`!room threads`](commands.md#shared-rooms) in a private chat, which counts as a member's `on`, and everyone who switched it off still has to agree. All of this is dropped when the bot is on again, or when the host's account is removed.
+The switch of an email thread or a WhatsApp group outlives its room.
+
+On an email thread, after the host deletes the room, new mail on the thread is not recorded or answered, and its mail is still not read on request. What is kept is the Message-ID the thread began with, whose thread it is, when it was switched off, the address of each guest who switched it off, and a fingerprint of the address of everyone else on it. The list of mail already handled keeps the thread's other Message-IDs for as long as the bot is off there, without sender or subject once its [retention](configuration/scheduler.md) has passed. The host switches the thread on with [`!room deleted`](commands.md#shared-rooms) in a private chat, which counts as a member's `on`, and everyone who switched it off still has to agree.
+
+In a WhatsApp group, after the room is deleted, nothing is recorded or answered except `!<bot> off` and `!<bot> on`. The `on` of any user of the install in the group counts as a member's, as does the host's `!room deleted`. Everyone who switched it off still has to agree, or to have left the group, and somebody who comes back counts again. If WhatsApp shows anybody in the group without a number, the bot cannot tell that a user of the install has left, and that user still has to agree. The same holds if the bot was removed from the group and is added again. What is kept is the group's WhatsApp ID (that of an old group contains the number of whoever made it), whose room it was, when it was switched off, and a fingerprint of the number of each person who switched it off. If the host leaves the group, another user in it becomes the host of the switch.
+
+All of this is dropped when the bot is on again and the thread or group has its new room, or when the host's account is removed.
+
+On the other surfaces nothing has to be kept: a Talk room is hidden in web chat and not deleted, and a private chat or a web room has nobody outside it who could write next.
 
 The bot's own notices about being switched off and on are in the transcript.
 
