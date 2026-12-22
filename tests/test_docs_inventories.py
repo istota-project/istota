@@ -49,12 +49,19 @@ from istota.config import (
     ServarrApp,
     UserConfig,
 )
+from istota.credentials import google_scopes
 from istota.credentials import schema as secret_schema
 from istota.llm.catalog import _OVERRIDABLE_FIELDS, LEGACY_FIELD_NAMES
 from istota.llm.providers import COMPAT_TABLE_KEYS
 from istota.money.cli import cli as money_cli
+from istota.nextcloud import capabilities as nextcloud_capabilities
 from istota.skills import assignment as assignment_skill
+from istota.skills import servarr as servarr_skill
+from istota.skills.servarr import access as servarr_access
+from istota.skills import wordpress as wordpress_skill
 from istota.transport import registry as registry_module
+from istota.wallet import purchases as wallet_purchases
+from istota.wallet.hosts import PAYMENT_FRAME_HOSTS
 from tests.support.drift import source_of
 from tests.test_config_field_coverage import walk_fields
 from tests.test_config_section_coverage import walk_sections
@@ -1310,6 +1317,162 @@ class TestTheAssignmentsPage:
             ("| `thrash` |", "| Repeats |", ["Pauses / thrash: not in the table"]),
             ("| `contains` |", "| Contains |", ["Checked items / contains: not in the table"]),
             ("`topup`, ", "`refill`, ", ["Commands / refill: a row for a field nothing reads", "Commands / topup: not in the table"]),
+        ]:
+            assert doc.count(old) == 1, old
+            assert self.problems(doc.replace(old, new)) == wanted
+
+
+class TestTheGoogleWorkspacePage:
+    PAGE = ROOT / "docs" / "reference" / "google-workspace.md"
+    PREFIX = "https://www.googleapis.com/auth/"
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        rows = {
+            label: (readonly, full) for label, readonly, full
+            in re.findall(r"^\| ([^|`]+) \| (`[^|]*`) \| (`[^|]*`) \|$", section_of(doc, "Scopes"), re.M)
+        }
+        wanted = {
+            service.label: tuple(
+                " ".join(f"`{scope.removeprefix(cls.PREFIX)}`" for scope in scopes)
+                for scopes in (service.readonly, service.full)
+            )
+            for service in google_scopes.SERVICES
+        }
+        return sorted(
+            label for label in rows.keys() | wanted.keys() if rows.get(label) != wanted.get(label)
+        )
+
+    def test_the_scopes_are_the_codes(self):
+        assert google_scopes.SERVICES
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_a_deleted_and_a_changed_row_are_reported(self):
+        doc = self.PAGE.read_text()
+        for old, new, wanted in [
+            ("| `gmail.modify` |", "| `gmail` |", ["Gmail"]),
+            ("| Docs | `documents.readonly` |", "| Docs |", ["Docs"]),
+            ("| Drive | `drive.readonly` |", "| Files | `drive.readonly` |", ["Drive", "Files"]),
+        ]:
+            assert doc.count(old) == 1, old
+            assert self.problems(doc.replace(old, new)) == wanted
+
+
+class TestTheServarrPage:
+    PAGE = ROOT / "docs" / "reference" / "servarr.md"
+
+    @staticmethod
+    def problems(doc: str) -> list[str]:
+        rows = re.findall(r"^\| `([a-z-]+)` \| .* \| (admin|requester) \|$", section_of(doc, "What each person may do"), re.M)
+        documented = dict(rows)
+        read = {path[1] for path, _ in argparse_commands(servarr_skill.build_parser(), ("servarr",))}
+        return name_problems([name for name, _ in rows], read) + sorted(
+            f"{name}: for {tier}" for name, tier in documented.items()
+            if name in read and servarr_access.VERB_TIERS.get(name) != tier
+        )
+
+    def test_the_commands_and_who_may_use_them_are_the_codes(self):
+        assert servarr_access.VERB_TIERS
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_what_a_requester_cannot_use_with_a_command_is_named(self):
+        section = section_of(self.PAGE.read_text(), "What each person may do")
+        flags = [flag for (verb, flag), tier in servarr_access.FLAG_TIERS.items() if verb == "add" and tier == "admin"]
+        assert flags
+        assert [flag for flag in flags if f"`{flag}`" not in section] == []
+
+    def test_a_deleted_a_stale_and_a_wrong_row_are_reported(self):
+        doc = self.PAGE.read_text()
+        for old, new, wanted in [
+            ("| `queue` |", "| Queue |", ["queue: not in the table"]),
+            ("| `wanted` |", "| `missing` |", ["missing: a row for a field nothing reads", "wanted: not in the table"]),
+            ("tests every one | admin |", "tests every one | requester |", ["indexers: for requester"]),
+        ]:
+            assert doc.count(old) == 1, old
+            assert self.problems(doc.replace(old, new)) == wanted
+
+
+class TestTheWordpressPage:
+    PAGE = ROOT / "docs" / "reference" / "wordpress.md"
+
+    @staticmethod
+    def problems(doc: str) -> list[str]:
+        table = codes_in_first_column(section_of(doc, "Commands"))
+        read = {path[1] for path, _ in argparse_commands(wordpress_skill.build_parser(), ("wordpress",))}
+        return name_problems(table, read)
+
+    def test_the_commands_are_the_parsers(self):
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_a_deleted_and_a_stale_command_are_reported(self):
+        doc = self.PAGE.read_text()
+        assert self.problems(doc.replace("| `rest` |", "| `api` |")) == [
+            "api: a row for a field nothing reads", "rest: not in the table",
+        ]
+
+
+class TestTheNextcloudPage:
+    PAGE = ROOT / "docs" / "reference" / "nextcloud.md"
+
+    @staticmethod
+    def problems(doc: str) -> list[str]:
+        return name_problems(
+            codes_in_first_column(section_of(doc, "Checking the server")),
+            set(nextcloud_capabilities.known_feature_names()),
+        )
+
+    def test_the_names_for_check_are_the_codes(self):
+        assert nextcloud_capabilities.known_feature_names()
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_a_deleted_and_a_stale_name_are_reported(self):
+        doc = self.PAGE.read_text()
+        assert self.problems(doc.replace("| `dav.chunking` |", "| `dav.parts` |")) == [
+            "dav.chunking: not in the table", "dav.parts: a row for a field nothing reads",
+        ]
+
+
+class TestTheWalletPage:
+    PAGE = ROOT / "docs" / "reference" / "wallet.md"
+
+    @staticmethod
+    def tables() -> dict[tuple[str, str], set[str]]:
+        purchases = source_of(wallet_purchases)
+        # `_result` answers `wallet_unavailable` for every other refusal of a request.
+        reasons = {
+            *wallet_purchases._PUBLIC_REASONS,
+            *re.findall(r'WalletRefusal\("(\w+)"\)', purchases),
+            *re.findall(r'PurchaseResult\("refused", old\["id"\], reason="(\w+)"\)', purchases),
+        }
+        return {
+            ("States of a purchase", "| State |"): column_values("wallet_purchases", "state"),
+            ("What is refused", "| Reason |"): reasons,
+        }
+
+    @classmethod
+    def problems(cls, doc: str) -> list[str]:
+        return table_problems(doc, cls.tables())
+
+    def test_the_tables_are_what_the_code_has(self):
+        assert all(len(names) > 5 for names in self.tables().values())
+        assert self.problems(self.PAGE.read_text()) == []
+
+    def test_the_payment_frames_and_limits_are_the_codes(self):
+        doc = self.PAGE.read_text()
+        security = Config().security
+        assert f"`wallet_authorization_minutes` ({security.wallet_authorization_minutes})" in doc
+        assert f"`wallet_fills_per_purchase` ({security.wallet_fills_per_purchase})" in doc
+        assert f"`wallet_requests_per_task` times ({security.wallet_requests_per_task})" in doc
+        assert {host.split(".")[-2] for host in PAYMENT_FRAME_HOSTS} == {"stripe", "braintreegateway", "adyen"}
+        assert "a payment frame of Stripe, Braintree or Adyen" in doc
+
+    def test_a_deleted_and_a_stale_name_are_reported(self):
+        doc = self.PAGE.read_text()
+        for old, new, wanted in [
+            ("| `unreported` |", "| Unreported |", ["States of a purchase / unreported: not in the table"]),
+            ("`card_paused`, ", "`card_blocked`, ", ["What is refused / card_blocked: a row for a field nothing reads",
+                                                     "What is refused / card_paused: not in the table"]),
+            ("| `over_ceiling` |", "| Too much |", ["What is refused / over_ceiling: not in the table"]),
         ]:
             assert doc.count(old) == 1, old
             assert self.problems(doc.replace(old, new)) == wanted

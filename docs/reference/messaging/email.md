@@ -23,7 +23,7 @@ A **signup address** takes mail only while the credential it was made for exists
 The first line that applies decides:
 
 1. Mail to a signup address is stored.
-2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../../features/sharing.md), are handled at once. They start no task.
+2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../sharing.md), are handled at once. They start no task.
 3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host.
 4. Mail to a plus address belongs to that user.
 5. Mail from an address in a user's settings belongs to that user.
@@ -196,9 +196,9 @@ Mail between a user and the bot alone is one room of the user's. Their first mai
 
 | | An IMAP account | Gmail |
 |---|---|---|
-| Connected with | Server and password, in Settings > Connections or [`istota mail-account`](../cli/istota.md) | [Google](../../features/google-workspace.md), with Gmail |
+| Connected with | Server and password, in Settings > Connections or [`istota mail-account`](../cli/istota.md) | [Google](../google-workspace.md), with Gmail |
 | Name | Chosen by the user | `gmail` |
-| Read only or read and send | "Allow sending" | The Gmail access level. Sending needs `gmail.modify` in the operator's [`scopes`](../../features/google-workspace.md#settings) |
+| Read only or read and send | "Allow sending" | The Gmail access level. Sending needs `gmail.modify` in the operator's [`scopes`](../configuration/integrations.md#google_workspace) |
 | Delete | No | To the trash, after the user confirms |
 | Search | IMAP | Gmail's own, such as `from:anna@example.com newer_than:7d` |
 | Lists of senders and newsletters | Yes | No |

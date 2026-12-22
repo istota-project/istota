@@ -118,7 +118,7 @@
   {#snippet actions()}
     <Button
       variant="secondary"
-      href="https://istota.cynium.com/docs/features/google-workspace/"
+      href="https://istota.cynium.com/docs/how-to/connect/connect-google-workspace/"
       target="_blank"
       rel="noopener noreferrer">Setup guide</Button
     >

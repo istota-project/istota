@@ -321,7 +321,7 @@
       "connected-services": "/reference/credentials#services-a-user-connects",
       "module-services": "/reference/credentials#services-a-user-connects",
       "skill-plugin-services": "/reference/credentials#services-a-user-connects",
-      "google-oauth-tokens": "/features/google-workspace",
+      "google-oauth-tokens": "/reference/google-workspace",
       "shared-credentials": "/reference/credentials#stored-credentials",
       "secret-links": "/reference/credentials#secret-links",
       "the-form": "/how-to/connect/enter-a-secret-from-a-link#enter-the-secret",
@@ -827,6 +827,98 @@
       "deliberate-open-paths": "/explanation/network-access#what-this-does-not-protect-against",
       "residuals": "/development/internals/egress#residuals",
       "what-verifies-this": "/development/internals/egress#verify-a-change"
+    }
+  },
+  {
+    "from": "/features/wallet",
+    "to": "/how-to/connect/let-istota-buy-things",
+    "anchors": {
+      "deployment-settings": "/reference/wallet#requirements",
+      "cards": "/reference/wallet#cards",
+      "spending-policy": "/reference/wallet#spending-policy",
+      "approving-a-purchase": "/reference/wallet#what-an-approval-covers",
+      "checkout-and-its-limits": "/reference/wallet#who-sees-what",
+      "purchase-history-and-diagnostics": "/reference/wallet#states-of-a-purchase"
+    }
+  },
+  {
+    "from": "/features/google-workspace",
+    "to": "/how-to/connect/connect-google-workspace",
+    "anchors": {
+      "setup": "/how-to/connect/connect-google-workspace#make-the-oauth-client-at-google",
+      "usage": "/reference/google-workspace#the-skill",
+      "settings": "/reference/configuration/integrations#google_workspace",
+      "security": "/reference/google-workspace#what-applies",
+      "scopes-reference": "/reference/google-workspace#scopes"
+    }
+  },
+  {
+    "from": "/features/contacts",
+    "to": "/how-to/connect/connect-contacts",
+    "anchors": {
+      "connect-nextcloud": "/how-to/connect/connect-contacts#share-an-address-book-from-nextcloud",
+      "connect-google": "/how-to/connect/connect-contacts#use-google-contacts",
+      "commands": "/reference/contacts#commands",
+      "search-limits-and-errors": "/reference/contacts#search-limits"
+    }
+  },
+  {
+    "from": "/features/sharing",
+    "to": "/how-to/connect/share-a-calendar-with-istota",
+    "anchors": {
+      "calendars-you-subscribe-istota-to": "/how-to/connect/share-a-calendar-with-istota#by-its-secret-address",
+      "istotas-calendar": "/reference/sharing#istotas-calendar",
+      "invitations-sent-to-istota": "/reference/sharing#invitations-to-the-bot",
+      "folders-shared-with-istota": "/how-to/connect/share-a-folder-with-istota",
+      "who-can-reach-what": "/reference/sharing#who-can-use-what",
+      "operator-notes": "/reference/sharing"
+    }
+  },
+  {
+    "from": "/features/nextcloud",
+    "to": "/how-to/connect/connect-nextcloud",
+    "anchors": {
+      "availability": "/reference/nextcloud#what-uses-it",
+      "where-the-workspace-lives": "/how-to/connect/connect-nextcloud#decide-where-the-files-are",
+      "command-groups": "/reference/nextcloud#the-skill",
+      "errors-carry-the-reason": "/reference/nextcloud#errors",
+      "capabilities--the-deployment-fit-check": "/reference/nextcloud#checking-the-server",
+      "sharing-and-the-download-link-workflow": "/reference/nextcloud#links",
+      "files--only-what-the-filesystem-cant-do": "/reference/nextcloud#the-skill",
+      "talk--a-control-surface-not-a-delivery-path": "/reference/nextcloud#what-a-task-can-reach",
+      "notify--activity": "/reference/nextcloud#what-a-task-can-reach",
+      "sharing-calendars-and-address-books-with-istota": "/reference/nextcloud#the-nextcloud-card",
+      "trust-posture": "/reference/nextcloud#what-asks-first",
+      "the-status-file": "/reference/nextcloud#the-status-file",
+      "configuration": "/reference/configuration/integrations#nextcloud",
+      "client-internals": "/development/internals/connections#the-nextcloud-client"
+    }
+  },
+  {
+    "from": "/features/wordpress",
+    "to": "/how-to/connect/connect-wordpress",
+    "anchors": {
+      "what-the-operator-sets": "/how-to/connect/connect-wordpress#for-the-operator-a-site-in-your-own-network",
+      "what-each-user-sets": "/how-to/connect/connect-wordpress#store-it-in-istota",
+      "asking-before-anything-public": "/reference/wordpress#what-asks-first",
+      "how-writes-behave": "/reference/wordpress#how-a-change-is-made",
+      "multisite": "/reference/wordpress#networks",
+      "the-istota-connector-plugin": "/reference/wordpress#the-connector-plugin",
+      "not-offered": "/reference/wordpress#refused-in-any-case",
+      "testing-against-a-live-site": "/development/internals/connections#wordpress"
+    }
+  },
+  {
+    "from": "/features/servarr",
+    "to": "/how-to/connect/connect-servarr",
+    "anchors": {
+      "what-the-operator-sets": "/how-to/connect/connect-servarr#connect-the-apps",
+      "network": "/reference/servarr#keys-and-network",
+      "who-may-use-it": "/reference/servarr#what-each-person-may-do",
+      "what-it-does": "/reference/servarr#what-it-changes",
+      "requesting-from-a-command": "/reference/servarr#the-arr-command",
+      "not-offered": "/reference/servarr#what-it-changes",
+      "testing-against-a-live-stack": "/development/internals/connections#the-arr-apps"
     }
   },
   {

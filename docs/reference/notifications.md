@@ -35,7 +35,7 @@ The category is its name in Settings > Notifications.
 | Failed jobs | `job_failure` | A job or briefing that failed for good | Run now | A newer run exists, or the job is gone |
 | Egress refused | `egress_refused` | A job or assignment was refused a host or skill that is not approved for it. One item for each | Review | Nothing refused is left to decide, or the job is gone |
 | Connected services | `connected_service` | Garmin, Nextcloud or Google no longer accepts the stored sign-in | Reconnect | It is connected again, or disconnected |
-| Shared source | `shared_source` | A folder that somebody [offered from another server](../features/sharing.md) | Review. Accept too, when there is one | No offer waits |
+| Shared source | `shared_source` | A folder that somebody [offered from another server](sharing.md) | Review. Accept too, when there is one | No offer waits |
 | Assignments | `assignment` | A step for you, a pause, a proposed end, a low budget, a report, or the end of an [assignment](assignments.md) | Open assignment, Open in chat, Open folder | Its condition ends. A report, and the news that it ended, when you see it |
 | Health reviews | `health_panel` | A lab report whose values were read and not checked | Review | It is checked or deleted |
 | Group briefings | `group_briefing` | A new edition, or a source that waits for your approval | Open | You open the edition, or the request is decided |
