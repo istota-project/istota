@@ -245,12 +245,15 @@ class WhatsAppGroupRoster:
     `bot_present` False means the bot was removed from the group and
     `members` is empty. `added_by` is the phone JID of whoever added the bot,
     when this roster was read because of that add; it is what names the host.
+    `complete` False means the sidecar could not carry everyone on the list,
+    so a missing person may still be in the group.
     """
     group_jid: str
     subject: str | None
     members: tuple[WhatsAppGroupMember, ...]
     added_by: str = ""
     bot_present: bool = True
+    complete: bool = True
 
 
 @dataclass(frozen=True)

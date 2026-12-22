@@ -163,7 +163,7 @@ Where there is no sandbox (`istota serve` on macOS), the limits hold for the pro
 
 The limit after a join is one on what the bot uses. It does not hide anything from a person, and does not cover `CHANNEL.md`, `!export`, a private chat [linked to the room](#private-replies), or a Talk conversation that a member asks the bot to read or search.
 
-In web chat a member is not removed while a task of theirs runs in the room or waits for an answer. Whoever leaves a Talk conversation loses the room in web chat when Istota next reads the list of participants. Nobody leaves an email thread by not being copied.
+In web chat a member is not removed while a task of theirs runs in the room or waits for an answer. Whoever leaves a Talk conversation or a WhatsApp group loses the room in web chat when Istota next reads the list of participants. In a WhatsApp group, so does anybody with an account whom that list does not show, and Istota tells them. While the list has an entry with no phone number, nobody is dropped, since it could be anyone. Nobody leaves an email thread by not being copied.
 
 ## Who can change what
 
@@ -172,7 +172,7 @@ In web chat a member is not removed while a task of theirs runs in the room or w
 | Name, model, effort, opening it in Talk, guest replies, reply mode, disposition, group link | The host. The other members can look |
 | Provider and brain | The host, if they are an admin |
 | Members of a web room | The creator. Anyone else can only take themselves out |
-| Members of a Talk or WhatsApp group | The people who manage it there. The host can also add people with an account to a WhatsApp group's room in web chat. They read all of it, and are not on the group's list in WhatsApp |
+| Members of a Talk or WhatsApp group | The people who manage it there. Web chat adds nobody to either |
 | `CHANNEL.md`, which web chat calls Room notes | Every member |
 | Colour, notifications, hiding a Talk room | Each for themselves |
 | Deleting a message in web chat | Its author |
