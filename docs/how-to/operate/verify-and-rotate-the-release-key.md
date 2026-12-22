@@ -18,6 +18,8 @@ The commands are for a server. On a Mac with the command-line install, run the `
    sudo istota-stack release-key
    ```
 
+   A release older than 0.55.0 does not have this command and prints its usage instead. Compute the fingerprint from the file then, with the command at the end of this section.
+
 2. Compare the `fingerprint=` line with the one in [The release key](../../reference/release-signing.md#the-release-key). Read that page from the project's site or repository on another computer, not from the machine you are checking. For a fork, compare it with what the fork publishes.
 
 3. Act on the result:
@@ -26,7 +28,7 @@ The commands are for a server. On a Mac with the command-line install, run the `
    - **It is under [Former keys](../../reference/release-signing.md#former-keys).** The machine is genuine and behind by a rotation. Update it, as in [Follow the project's rotation](#follow-the-projects-rotation).
    - **It is neither, and not your fork's.** Do not update. The machine would accept releases from whoever holds that key. Find out who changed it, starting with `/srv/app/istota/release-key-history`.
 
-To compute the fingerprint without `istota-stack`, take the key out of the file first, since `ssh-keygen -lf` cannot read `allowed_signers` itself:
+To compute the fingerprint without `istota-stack release-key`, take the key out of the file first, since `ssh-keygen -lf` cannot read `allowed_signers` itself:
 
 ```bash
 awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
@@ -94,6 +96,15 @@ Do this when the project says that its key is compromised, or when the machine s
    sudo istota-stack update
    ```
 
+   If it says `already on vX.Y.Z`, it installed nothing: the machine still runs a release from the old key, and there is no newer one yet. Run it again when a release signed by the new key is out.
+
+   If it says `git fetch failed` after you changed the repository, and the machine can reach it, the new repository probably has a tag of its own under a name that the machine already knows. Take over its tags, and name the release. Its signature is checked as usual:
+
+   ```bash
+   sudo git -C /srv/app/istota/src fetch --tags --force origin
+   sudo istota-stack update vX.Y.Z
+   ```
+
 7. Make a new [backup](back-up-the-stack.md), since every earlier copy of `host.env` names the old key. Where the workspace is in Nextcloud or in a folder on the Mac, the update has already put a new copy in `Backups/config/`.
 
 Do this on every machine. The old key is now retired on that machine, and neither `provision.sh` nor a restored `host.env` brings it back there.
@@ -106,11 +117,11 @@ You can also change `RELEASE_SIGNING_KEY` in `host.env` and run `provision.sh`. 
 
 ## If no key is trusted after a restore
 
-When both `host.env` and `allowed_signers` name retired keys, `provision.sh` warns and `update` refuses. Give the machine the current key with `trust-signer`, as above.
+When both `host.env` and `allowed_signers` name retired keys, `provision.sh` warns and writes neither. Do not run `update` in this state. Give the machine the current key with `trust-signer` first, as above.
 
 ## Check that it worked
 
-`sudo istota-stack release-key` prints the new fingerprint, and the old one on a `retired=` line. `sudo istota-stack update` accepts a release signed by the new key. If the machine already runs the newest release, `update` says so.
+`sudo istota-stack release-key` prints the new fingerprint, and the old one on a `retired=` line. `sudo istota-stack update` accepts a release signed by the new key. If the machine already runs the newest release, `update` says `already on vX.Y.Z` and checks no signature.
 
 ## Related
 

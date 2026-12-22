@@ -41,6 +41,7 @@ The profile of their browser is moved to `removed/<archive>/profile` on the brow
 | Left in place | |
 |---|---|
 | Rooms and groups shared with others, with their messages | The user is taken out of them. When a group has no owner left, the admins are told |
+| Rooms in the web app that only the user was in, with their messages | In the database, with nobody in them. No one can open them, and an account made later under the same ID does not get them |
 | The admins file and `config.toml` | A `[users.<id>]` table there brings the user back, empty, at the next start |
 | Backups | Until they are replaced |
 | Session transcripts, repositories and a devbox | |
@@ -51,7 +52,7 @@ An account made later with the same ID starts empty.
 
 | Code | Output | Meaning |
 |---|---|---|
-| 0 | `Removed profile row for …` or `No profile row for …` | Complete. The second means that the database had no such user, and that anything else under the ID was removed |
+| 0 | `Removed profile row for …` or `No profile row for …` | Complete. The second means that the database had no such user, or no longer: a run that continues an earlier one prints it too. Anything else under the ID was removed |
 | 1 | `Error: …` | The ID is not a valid one |
 | 2 | `Not finished: …`, on stderr | Part of it could not be archived. The same command continues with the same archive |
 

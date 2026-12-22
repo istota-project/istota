@@ -2134,9 +2134,9 @@ _INLINE_ONLY_IN = ", ".join(f"'{s}'" for s in INLINE_ONLY_SOURCE_TYPES)
 # new task. Tasks with no conversation_token (cron, email) and background-queue
 # tasks are unaffected. References the outer query's `tasks` alias.
 #
-# Shared verbatim between claim_task (what it will actually claim) and
+# Part of _claimable_where, which claim_task (what it will actually claim) and
 # count_claimable_tasks_for_user_queue (what dispatch / the idle pre-check use
-# to decide whether to spawn or poll a worker) so the count can never disagree
+# to decide whether to spawn or poll a worker) share, so the count can never disagree
 # with claimability — otherwise a worker spun up for a gated task busy-polls
 # claim_task (and its stale-lock maintenance UPDATEs) until the gate clears.
 _CLAIM_CHANNEL_GATE_SQL = """
@@ -2169,6 +2169,47 @@ PRIVATE_PARK_SQL = "tasks.private_park = 1"
 
 def _stuck_running_params(heartbeat_stuck_minutes: int, stuck_running_minutes: int) -> tuple:
     return (f"-{heartbeat_stuck_minutes}", f"-{stuck_running_minutes}")
+
+
+_CLAIM_ORDER_SQL = "priority DESC, created_at ASC"
+
+
+def _claimable_where(user_id: str | None, queue: str | None) -> tuple[str, list]:
+    """The WHERE clause, and its parameters, of a task `claim_task` could claim now.
+
+    Inline-only source types (REPL) are never claimed: their creator runs them
+    in-process via run_task_inline.
+    """
+    filters = [
+        "status = 'pending'",
+        f"source_type NOT IN ({_INLINE_ONLY_IN})",
+        "(scheduled_for IS NULL OR scheduled_for <= datetime('now'))",
+    ]
+    params: list = []
+    if user_id is not None:
+        filters.append("user_id = ?")
+        params.append(user_id)
+    if queue is not None:
+        filters.append("queue = ?")
+        params.append(queue)
+    if queue == "foreground" or queue is None:
+        filters.append(_CLAIM_CHANNEL_GATE_SQL)
+    return " AND ".join(filters), params
+
+
+def list_claimable_tasks(conn: sqlite3.Connection, *, limit: int | None = None) -> list[Task]:
+    """The tasks `claim_task` could claim now, in its order, with none claimed.
+
+    Like `count_claimable_tasks_for_user_queue`, it does not release a stuck
+    task first, so one is not listed.
+    """
+    where_clause, params = _claimable_where(None, None)
+    cursor = conn.execute(
+        f"SELECT {_TASK_COLUMNS} FROM tasks WHERE {where_clause} "
+        f"ORDER BY {_CLAIM_ORDER_SQL} LIMIT ?",
+        [*params, -1 if limit is None else limit],
+    )
+    return [_row_to_task(row) for row in cursor.fetchall()]
 
 
 def claim_task(
@@ -2206,27 +2247,8 @@ def claim_task(
         heartbeat_stuck_minutes=heartbeat_stuck_minutes,
     )
 
-    # Atomically claim a task (optionally filtered by user_id and/or queue).
-    # Inline-only source types (REPL) are never claimed here — their creator
-    # runs them in-process via run_task_inline.
-    filters = [
-        "status = 'pending'",
-        f"source_type NOT IN ({_INLINE_ONLY_IN})",
-        "(scheduled_for IS NULL OR scheduled_for <= datetime('now'))",
-    ]
-    params: list = [worker_id]
-    if user_id is not None:
-        filters.append("user_id = ?")
-        params.append(user_id)
-    if queue is not None:
-        filters.append("queue = ?")
-        params.append(queue)
-
-    # Per-channel single-active-foreground gate (see _CLAIM_CHANNEL_GATE_SQL).
-    if queue == "foreground" or queue is None:
-        filters.append(_CLAIM_CHANNEL_GATE_SQL)
-
-    where_clause = " AND ".join(filters)
+    where_clause, where_params = _claimable_where(user_id, queue)
+    params: list = [worker_id, *where_params]
 
     # Reset liveness (last_heartbeat + started_at) on claim so the new owner
     # starts with a clean slate. Without this, a task re-claimed from the
@@ -2244,7 +2266,7 @@ def claim_task(
         WHERE id = (
             SELECT id FROM tasks
             WHERE {where_clause}
-            ORDER BY priority DESC, created_at ASC
+            ORDER BY {_CLAIM_ORDER_SQL}
             LIMIT 1
         )
         RETURNING {_TASK_COLUMNS}
@@ -14373,9 +14395,7 @@ def count_claimable_tasks_for_user_queue(
 ) -> int:
     """Count pending tasks for (user, queue) that claim_task could claim *now*.
 
-    Mirrors claim_task's claimability WHERE clause — same inline-only exclusion,
-    same schedule gate, and (for the foreground queue) the same per-channel
-    single-active gate via the shared _CLAIM_CHANNEL_GATE_SQL — so dispatch's
+    Shares claim_task's WHERE clause (`_claimable_where`), so dispatch's
     spawn count and the idle worker's pre-check never count a task claim_task
     would refuse. Without this, a follow-up queued behind an active task in the
     same room reads as "1 pending" to dispatch (spawns a doomed worker) and to
@@ -14386,17 +14406,7 @@ def count_claimable_tasks_for_user_queue(
     claim_task runs first; a soon-to-be-released stuck task is simply not counted
     until released (a safe undercount, picked up on the next tick).
     """
-    filters = [
-        "user_id = ?",
-        "queue = ?",
-        "status = 'pending'",
-        f"source_type NOT IN ({_INLINE_ONLY_IN})",
-        "(scheduled_for IS NULL OR scheduled_for <= datetime('now'))",
-    ]
-    params: list = [user_id, queue]
-    if queue == "foreground" or queue is None:
-        filters.append(_CLAIM_CHANNEL_GATE_SQL)
-    where_clause = " AND ".join(filters)
+    where_clause, params = _claimable_where(user_id, queue)
     cursor = conn.execute(
         f"SELECT COUNT(*) FROM tasks WHERE {where_clause}",
         params,
