@@ -33,6 +33,7 @@
   import ManualInvoiceDialog from '$lib/components/money/ManualInvoiceDialog.svelte';
   import PaymentLinkDialog from '$lib/components/money/PaymentLinkDialog.svelte';
   import { createTableSort, sortRows } from '@minot/ui/ui/tableSort.svelte';
+  import { announceBooking } from '$lib/money/bookingNotice';
   import { billingStatusVariant } from '$lib/money/status';
   import { workExportItems } from '$lib/money/workExport';
   import { Download } from '@lucide/svelte';
@@ -88,7 +89,7 @@
   async function handleMarkPending(inv: InvoiceRow) {
     busyInvoice = inv.invoice_number;
     try {
-      await markInvoicePending(inv.invoice_number);
+      announceBooking((await markInvoicePending(inv.invoice_number)).booking);
       await load();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Failed to mark invoice pending';

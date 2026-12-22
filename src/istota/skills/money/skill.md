@@ -333,7 +333,7 @@ istota-skill money invoice create acme --item "Travel expenses 340.50"
 # A Polish entity's manual line can state its unit, PKWiU and ryczałt rate (a service line takes its service's)
 istota-skill money invoice create krak --item '"Licence fee" 300 unit=szt. pkwiu=58.29 ryczalt_rate=8.5'
 
-# Reopen a paid invoice, keeping the invoice number (inverse of `invoice paid`)
+# Reopen a paid invoice, keeping the invoice number (inverse of `invoice paid`), and remove the income it booked
 istota-skill money invoice unpaid INV-000001
 
 # Void an invoice: releases its work entries and keeps the invoice on record
@@ -345,13 +345,23 @@ istota-skill money invoice record-void INV-000007 --client acme --date 2026-08-3
 
 Cash-basis accounting: no ledger entries at invoice time; income recognized when payment is recorded via `invoice paid`, which books the invoice's issued total split by income account as it was at issue (manual items under `Income:Services`), never a recomputation at current rates. Use `--no-post` when the bank transaction was already imported.
 
-**`--period` is an upper bound.** It bills every unbilled entry dated on or before the end of that month, earlier months included. To bill one piece of work on its own, pass its `uid` with `--entry` (read uids from `work list`). Named entries must exist and be unbilled, or the command fails and writes nothing. They still group by the normal rules, so entries named together can share one invoice. Run with `--dry-run` first and show the user what would be issued.
+**The payment's booking.** `invoice paid` remembers the entry it books, and `invoice unpaid` and `invoice void --force` remove that entry again. Each answers with `booking`, whose `status` and `message` say what happened; pass the message on to the user.
+
+- `posted` or `not_posted` (`--no-post`, or a client with posting off): the income was booked, or was not.
+- `linked`: an earlier booking of this payment still stands, so `invoice paid` posted nothing. If its date is wrong, the message gives the `edit-transaction` command.
+- `removed` or `none`: the booking was taken out, or there was none.
+- `kept`: the entry is still in the ledger and the message says why: it was edited, split or tagged after it was booked, the ledger does not check without it (a balance assertion covers it), it is dated in an earlier year that may be filed, or it is not certain that `invoice paid` wrote it (invoices paid before bookings were remembered). Tell the user; never delete it yourself without their word. Running `invoice unpaid` again tries once more.
+- `unknown`: a ledger could not be read, or the one the booking is in is gone. The booking may still be there; once the ledger is back, run `invoice unpaid` again.
+
+`invoice paid` fails with "An earlier booking may exist" and marks nothing when the ledger holds an entry that names the invoice and may be its income. Show the user the entries under `bookings` and ask whether it is this payment. If it is, use `--no-post`, or `invoice match` for a bank credit. If it is another payment, use `--no-post` and add this one's entry with `add-transaction`. "An earlier booking still stands, but the invoice's total is" another one means the invoice changed after it was booked: show the user both amounts, and change the entry only when they agree.
+
+**`--period` is an upper bound.** It bills every unbilled entry dated on or before the end of that month, earlier months included. To bill one piece of work on its own, pass its `uid` with `--entry` (read uids from `work list`). Named entries must exist and be unbilled, or the command fails and writes nothing. They still group by the normal rules, so entries named together can share one invoice. Run with `--dry-run` first and show the user what would be issued. A previewed invoice with `rate_pending` needs an NBP rate that issuing will fetch; it counts as one that would issue. If the fetch then fails, that invoice is refused as `fx_rate_unavailable` with nothing issued and no number used, so run the command again later. The same error in a preview means this installation does not fetch NBP rates; pass on its `detail`, which says how an administrator changes that.
 
 **Grouping.** A client's unbilled work for one entity goes on one invoice, split only by the client's bundles and the services it bills separately. An entry flagged `separate` always gets an invoice of its own. Set it with `--separate` on `work add` or `work update`, and clear it with `--no-separate`; the web UI's work form has the same flag ("Invoice separately"). `work list` shows it on each entry.
 
 **Invoice records.** Every issued number has a record that is never deleted, and numbers are never reused. An invoice's total is fixed when it is issued, so a later rate change does not alter it. `invoice list` reports each invoice's `status` (`outstanding`, `paid` or `voided`); a voided one also carries `voided_at`, `void_reason` and `replaced_by`. Voided invoices are left out of the outstanding count, and `--active` hides them.
 
-**Voiding.** `invoice void` marks the invoice voided, records the reason and the invoices that replace it, and releases its work entries so they can be billed again. The voided invoice still lists the entries it covered. Every `--replaced-by` number must already exist; nothing fills it in automatically. A paid invoice needs `--force`. The PDF is kept and renamed with a `-VOID` suffix, unless `--delete-pdf` is given. Voiding twice is refused with the date of the first void.
+**Voiding.** `invoice void` marks the invoice voided, records the reason and the invoices that replace it, and releases its work entries so they can be billed again. The voided invoice still lists the entries it covered. Every `--replaced-by` number must already exist; nothing fills it in automatically. A paid invoice needs `--force`. For a client with a monthly schedule, the month the voided invoice was issued in still counts as invoiced: the released work waits for a replacement issued with `invoice generate`, or for the next month's scheduled run. The PDF is kept and renamed with a `-VOID` suffix, unless `--delete-pdf` is given. Voiding twice is refused with the date of the first void.
 
 **Recording a past void.** `invoice record-void` is for a number skipped before void records existed, which has no row to void. It writes the invoice already voided, with the client, issue date, total, void date, reason and replacements given, and covers no work entries (the work is on its replacements). It accepts only a number below the highest one issued that has no record, so the next number does not move. A PDF still on disk under that number is renamed with a `-VOID` suffix.
 

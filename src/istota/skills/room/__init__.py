@@ -44,10 +44,10 @@ def _dispatch(args):
         if args.command == "locations":
             return sharing.read_room_locations(config, actor_user_id=actor, task_id=int(task), now=now)
         with db.get_db(config.db_path) as conn:
-            current = sharing._interactive_task(conn, config, actor_user_id=actor, task_id=int(task))
-            room = private_replies._live_shared_room(conn, current, actor)
+            current = sharing.stopping_task(conn, config, actor_user_id=actor, task_id=int(task))
+            room = None if args.all else private_replies._live_shared_room(conn, current, actor)
             return sharing.revoke_location_shares(
-                conn, actor_user_id=actor, room_token=None if args.all else room,
+                conn, actor_user_id=actor, room_token=room,
                 all_rooms=args.all, now=now)
     with db.get_db(Path(path)) as conn:
         if args.command == "answer-privately":

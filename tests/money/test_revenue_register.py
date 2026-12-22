@@ -176,6 +176,29 @@ class TestRegister:
         assert row.rate.rate == Decimal("4.0000")
         assert row.amount_pln == Decimal("4000.00")
 
+    @pytest.mark.parametrize("day", [date(2027, 3, 1), date(2027, 7, 26)])
+    @pytest.mark.parametrize("nbp", [True, False])
+    def test_a_rate_that_may_not_be_the_last_table_is_no_rate(self, conn, day, nbp):
+        """Without fetching, the store answers whatever it has, however old."""
+        _rates(conn, [("USD", day, "3.9000", "040/A/NBP/2027")])
+        _invoice(conn, "FV/7/2027", _snapshot(currency="USD", fx_rate="4.1458"))
+
+        [row] = register.register_for(conn, _config(), "jdg", 2027, fetch=False, nbp=nbp)
+
+        assert row.amount_pln is None
+        assert "no NBP rate for USD" in row.note
+        assert ("fx_sources" in row.note) is not nbp
+
+    def test_the_rate_the_invoice_froze_for_that_day_is_used_after_a_holiday(self, conn):
+        _rates(conn, [("USD", date(2027, 7, 29), "4.1300", "145/A/NBP/2027")])
+        snapshot = _snapshot(currency="USD", fx_rate="4.1300")
+        snapshot["fx"]["rate_date"] = "2027-07-29"
+        _invoice(conn, "FV/7/2027", snapshot)
+
+        [row] = register.register_for(conn, _config(), "jdg", 2027, fetch=False)
+
+        assert row.amount_pln == Decimal("4130.00")
+
     def test_a_pln_row_needs_no_rate(self, conn):
         _invoice(conn, "FV/1/2027", _snapshot(currency="PLN"), client="krak")
         [row] = register.register_for(conn, _config(), "jdg", 2027, fetch=False)

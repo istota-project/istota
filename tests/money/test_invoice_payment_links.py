@@ -299,3 +299,26 @@ def test_a_credit_in_another_currency_never_pays_an_invoice(world, currency, mat
     web = _client(ctx)
     answer = web.get("/money/transactions/hand-credit/invoice-candidates").json()
     assert answer["invoices"] == []
+
+
+def test_a_booking_unpaid_left_standing_does_not_pay_the_invoice_again(world):
+    """ISSUE-1396: the entry `invoice paid` booked is not a bank credit."""
+    from istota.money.core.edit import edit_transaction
+    from istota.money.invoice_payment import remembered_bookings
+
+    ctx, helper, call, create, sync = world
+    create()
+    # Income the entity's detection watches, so the entry would fit as a credit.
+    with db.get_db(ctx.db_path) as conn:
+        conn.execute("UPDATE invoices SET income_lines = ?",
+                     (json.dumps({"Income:Consulting": 1200.0}),))
+    out = call("invoice", "paid", "INV-000001", "--date", date.today().isoformat())
+    assert out["booking"]["status"] == "posted", out
+    with db.get_db(ctx.db_path) as conn:
+        ident = next(iter(remembered_bookings(conn)))
+    assert edit_transaction(ctx.ledgers[0]["path"], ident, new_payee="Acme")["status"] == "ok"
+    assert call("invoice", "unpaid", "INV-000001")["booking"]["status"] == "kept"
+
+    sync()
+    assert _paid_date(ctx, "INV-000001") is None
+    assert _matches(ctx) == []

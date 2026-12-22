@@ -744,7 +744,8 @@ celebration = ["🎉"]
 # With both, ledgers holding a currency other than their own take the ECB's
 # rates, or NBP's where one converts into zloty or holds a currency only NBP
 # publishes, written to fx-prices.beancount beside them. Polish entities'
-# invoices need NBP. Empty turns it off.
+# invoices need NBP: without it, one in another currency than PLN is refused
+# unless its rate is stored already. Empty turns every request off.
 # fx_sources = ["ECB", "NBP"]
 
 [logging]
@@ -954,7 +955,7 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 # db_backup_retention = 7                      # newest dated snapshot dirs kept (0 = keep all)
 # max_retry_age_minutes = 60                   # don't retry stuck tasks older than this
 # temp_file_retention_days = 7                 # delete temp files older than this (0 = never)
-# location_ping_retention_days = 365           # delete location pings older than this (0 = never)
+# location_ping_retention_days = 365           # delete location pings and looked-up addresses older than this (0 = never)
 # scheduled_job_max_consecutive_failures = 5   # auto-disable a job after this many failures (0 = never)
 # cron_max_staleness_minutes = 60              # skip a job whose missed run is older than this after an outage (0 = run them all)
 

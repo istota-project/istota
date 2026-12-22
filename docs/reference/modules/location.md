@@ -24,7 +24,7 @@ What the bot reads for an answer goes to the model provider, and stays in the hi
 | Who gets it | What | When |
 |---|---|---|
 | The provider of map tiles | Which part of the map you look at, from your browser. So it sees the neighbourhood and your IP address | You open a map. [`[web.map]`](../configuration/core.md#webmap) sets the provider, OpenFreeMap by default. With a CARTO key of your own in Location settings, it is CARTO |
-| OpenStreetMap's address search (Nominatim) | **The exact position of a stop**, from the server and without your name | You open a day, or the bot sums one up, and a stop is at no saved place. The answer is kept on the server, with the position rounded to about 11 metres, for all users and without an end |
+| OpenStreetMap's address search (Nominatim) | **The exact position of a stop**, from the server and without your name | You open a day, or the bot sums one up, and a stop is at no saved place. The answer is kept on the server, with the position rounded to about 11 metres, for all users and [as long as points are](#how-long-it-is-kept) |
 | The same | The text of an event's address | You ask the bot whether you attended something in your calendar |
 | The model provider | What the bot reads | You ask the bot |
 | Whoever opens a link in a shared location | That is OpenStreetMap, on a click only | |
@@ -131,7 +131,7 @@ In a day's summary, a stop ends when you are first seen elsewhere, less the trav
 | Which position | The one at the moment you ask | The one at the moment of the question |
 | How long | One message, which stays | 5 minutes to 24 hours from your approval. One hour is proposed if you name none |
 
-Not by email or SMS. A guest, a scheduled job and a task that another task started cannot share your location.
+Not by email or SMS. A guest, a scheduled job and a task that another task started cannot share your location, or stop a share.
 
 | Rule | |
 |---|---|
@@ -142,7 +142,15 @@ Not by email or SMS. A guest, a scheduled job and a task that another task start
 | Never shared | History, names of places, visits, wifi, battery, imported tracks |
 | "Declared observation" | The position was reported by the wifi zone and not measured |
 
-A time share ends at its time, on "Stop sharing my location" or "Stop sharing everywhere", when the readers of the room change, when its connection to Talk or WhatsApp changes, when it is archived, and when the bot is switched off there. Each needs a new approval. A new one for the same room replaces the old. With your Location module off, nobody gets an answer, and the share goes on when it is on again before its end. Stopping works then too, from the web, Talk or WhatsApp, and not by SMS or email. It ends time shares. A single share that waits for approval has to be declined. An answer that was already on its way may still arrive.
+A time share ends at its time, on "Stop sharing my location" or "Stop sharing everywhere", when the readers of the room change, when its connection to Talk or WhatsApp changes, when it is archived, and when the bot is switched off there. Each needs a new approval. A new one for the same room replaces the old. With your Location module off, nobody gets an answer, and the share goes on when it is on again before its end. Stopping works then too.
+
+| Stopping | |
+|---|---|
+| Ends | Time shares, and those that wait for your approval |
+| Withdraws | A single share that waits for your approval, or that you approved and that is not in the room yet. Its question goes from your notifications, and an approval pressed later is refused |
+| Leaves | What is in a room already, and any other post that waits for you |
+| From | The web, Talk, WhatsApp, SMS and email, in a message of your own. By SMS only "Stop sharing everywhere" |
+| Too late for | An answer that was already on its way |
 
 ### The map
 
@@ -175,7 +183,8 @@ With "Update timezone when I travel" on, Istota looks every 15 minutes. It chang
 
 | What | Kept |
 |---|---|
-| Points | `location_ping_retention_days` in [`[scheduler]`](../configuration/scheduler.md#retention): 365 days after they arrived, for an imported track 365 days after the activity. `0` keeps them. **While your Location module is off, nothing is deleted** |
+| Points | `location_ping_retention_days` in [`[scheduler]`](../configuration/scheduler.md#retention): 365 days after they arrived, for an imported track 365 days after the activity. `0` keeps them. Turning your Location module off changes nothing here |
+| Looked-up addresses | As many days, from the lookup. `0` keeps them. They are stored for all users together, without a name |
 | Visits | For good. No retention deletes them |
 | Places, dismissed areas | Until you delete or restore them |
 | Backups | [Encrypted copies](../backups.md), usually seven days longer |

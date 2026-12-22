@@ -683,11 +683,20 @@ export async function getInvoiceDetails(invoice_number: string): Promise<Invoice
   return apiFetch<InvoiceDetailsResponse>(`/invoice-details?${params.toString()}`);
 }
 
+/** What undoing a payment did to the income entry `invoice paid` had booked. */
+export interface PaymentBooking {
+  /** `kept`: an entry is still in the ledger; `unknown`: a ledger could not be read. */
+  status: 'removed' | 'kept' | 'none' | 'unknown';
+  message: string;
+}
+
 export interface InvoiceActionResponse {
   status: string;
   invoice_number: string;
   count: number;
   paid_date?: string;
+  /** On mark-pending. */
+  booking?: PaymentBooking;
 }
 
 /** Mark an invoice paid (sets paid_date; does not post a ledger payment). */
@@ -705,7 +714,7 @@ export async function markInvoicePaid(
   );
 }
 
-/** Un-pay an invoice (clears paid_date, keeps the invoice number). */
+/** Un-pay an invoice: keeps its number and undoes the income its payment booked. */
 export async function markInvoicePending(invoice_number: string): Promise<InvoiceActionResponse> {
   return apiFetch<InvoiceActionResponse>(
     `/invoices/${encodeURIComponent(invoice_number)}/mark-pending`,
@@ -735,6 +744,8 @@ export interface GeneratedInvoice {
   currency: string;
   terms: string;
   entity?: string;
+  /** On a preview: its NBP rate is not stored yet, and issuing fetches it. */
+  rate_pending?: boolean;
   entry_uids: string[];
   entry_descriptions: string[];
   /** An exempt PL entity's VAT exemption limit after this invoice; a preview's is a running total. */
@@ -851,6 +862,7 @@ export interface VoidInvoiceResponse {
   status: string;
   invoice: InvoiceRow;
   entries_released: number;
+  booking?: PaymentBooking;
 }
 
 /**

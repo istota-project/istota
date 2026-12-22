@@ -2928,3 +2928,80 @@ class TestInvoiceFilesStayInTheUsersTree:
         result = runner.invoke(cli, ["-u", "alice", "run-scheduled"], obj=obj)
         assert result.exit_code != 0, result.output
         assert sorted(p.name for p in victim.parent.parent.rglob("*")) == ["2026", victim.name]
+
+
+class TestPolishRateSources:
+    """ISSUE-1397: `[money] fx_sources` decides whether issuing asks NBP for a rate."""
+
+    @pytest.fixture
+    def polish(self, tmp_path, monkeypatch):
+        from datetime import date, timedelta
+
+        from istota.money.core import fx, invoicing
+        from istota.money.work import add_work_entry
+
+        obj = _make_context(tmp_path)
+        _seed_invoicing(
+            obj.db_path,
+            'accounting_path = "."\ninvoice_output = "invoices"\nnext_invoice_number = 1\n'
+            'default_entity = "jdg"\n\n'
+            '[companies.jdg]\nname = "JDG"\ncurrency = "PLN"\njurisdiction = "PL"\n'
+            'tax_id = "5260000005"\nvat_status = "exempt_subjective"\n\n'
+            '[clients.alpine]\nname = "Alpine"\ncountry = "CH"\ncurrency = "USD"\n\n'
+            '[services.dev]\ndisplay_name = "Dev"\nrate = 100\n',
+        )
+        config = config_store.load_invoicing(obj.db_path)
+        config.clients["alpine"].schedule = "monthly"
+        config.clients["alpine"].schedule_day = 1
+        config_store.save_invoicing(obj.db_path, config)
+        previous = date.today().replace(day=1) - timedelta(days=1)
+        add_work_entry(tmp_path, previous.isoformat(), "alpine", "dev", qty=1)
+        fetched: list = []
+
+        def fail(*args, **_kwargs):
+            fetched.append(args)
+            raise fx.FxFetchError("HTTP 503")
+
+        monkeypatch.setattr(fx, "fetch_rates", fail)
+        monkeypatch.setattr(invoicing, "generate_invoice_pdf", lambda *a, **k: None)
+        return obj, fetched
+
+    @pytest.mark.parametrize("command", [
+        ["invoice", "generate"],
+        ["invoice", "create", "alpine", "--item", "Licence 300"],
+        ["run-scheduled", "--skip-monarch", "--skip-fx"],
+    ])
+    @pytest.mark.parametrize("sources, asks", [(("NBP",), True), ((), False), (("ECB",), False)])
+    def test_issuing(self, runner, tmp_path, polish, command, sources, asks):
+        obj, fetched = polish
+        obj.users["default"] = replace(obj.users["default"], fx_sources=sources)
+        obj.activate_user("default")
+        result = _invoke(runner, command, tmp_path=tmp_path, obj=obj)
+        assert bool(fetched) is asks, result.output
+        assert ("could not be fetched" in result.output) is asks
+        assert ("fx_sources" in result.output) is not asks
+
+    @pytest.mark.parametrize("sources, asks", [(("NBP",), True), ((), False)])
+    def test_the_revenue_register(self, runner, tmp_path, polish, sources, asks):
+        from istota.money import db
+        from istota.money.work import ensure_store
+
+        obj, fetched = polish
+        obj.users["default"] = replace(obj.users["default"], fx_sources=sources)
+        obj.activate_user("default")
+        snapshot = {
+            "jurisdiction": "PL", "issue_date": "2027-05-10", "currency": "USD",
+            "sale": {"date": "2027-05-10", "period": None}, "net_total": "100.00",
+            "lines": [{"net": "100.00", "ryczalt_rate": "12"}], "totals": [],
+        }
+        with db.get_db(ensure_store(tmp_path)) as conn:
+            conn.execute(
+                "INSERT INTO invoices (number, client, entity, issue_date, total, status, "
+                "created_at, tax_json) VALUES ('FV/1', 'alpine', 'jdg', '2027-05-10', 100, "
+                "'open', '2027-05-10T10:00:00Z', ?)",
+                (json.dumps(snapshot),),
+            )
+        result = _invoke(runner, ["revenue-register", "--entity", "jdg", "--year", "2027"],
+                         tmp_path=tmp_path, obj=obj)
+        assert "no NBP rate for USD" in result.output
+        assert bool(fetched) is asks

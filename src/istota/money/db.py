@@ -147,7 +147,10 @@ CREATE TABLE IF NOT EXISTS invoices (
     -- The entity's number series this number belongs to and its place in
     -- it (core/number_series.py); '' and NULL on a legacy INV- number.
     series_key TEXT NOT NULL DEFAULT '',
-    series_seq INTEGER
+    series_seq INTEGER,
+    -- The income entry `invoice paid` booked, `{id, ledger, text, booked_on}`
+    -- (money/invoice_payment.py); '{}' while none is remembered.
+    payment_booking TEXT NOT NULL DEFAULT '{}'
 );
 
 -- An entry is invoiced while it has an active line. The partial unique index
@@ -358,7 +361,8 @@ def init_db(db_path: Path | str) -> None:
              "currency": "TEXT NOT NULL DEFAULT ''",
              "tax_json": "TEXT NOT NULL DEFAULT '{}'",
              "series_key": "TEXT NOT NULL DEFAULT ''",
-             "series_seq": "INTEGER"},
+             "series_seq": "INTEGER",
+             "payment_booking": "TEXT NOT NULL DEFAULT '{}'"},
             commit=True,
         )
         # After the columns, which an older table gains only above.

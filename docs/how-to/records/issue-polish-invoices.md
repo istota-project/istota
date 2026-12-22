@@ -36,7 +36,7 @@ Choose Generate invoices in Business > Invoices, and then Preview. Read it with 
 - A total with VAT is what the client pays.
 - A warning about the exemption limit has the sum of the year with these invoices.
 
-If the reason is that there is no NBP rate, ask the bot to fetch exchange rates, and preview again. It is also fetched every morning for the currencies of your clients, unless [your operator took the NBP out](../../reference/configuration/modules-and-users.md#exchange-rates).
+For an invoice in another currency, the preview may say that its NBP rate is not stored yet. Issuing fetches it. If that fails, the invoice is not issued and no number is used, so try again later. "Not issued" for a missing rate in the preview means that [your operator took the NBP out](../../reference/configuration/modules-and-users.md#exchange-rates). The reason then says what they have to change.
 
 Then open the PDF and check the tax numbers, the date of the sale, the annotation for reverse charge or the exemption, and the rate for another currency. Send it yourself.
 
@@ -58,7 +58,7 @@ From 80% of the limit, the bell warns after each invoice. The invoice that would
 
 The file has the columns of JPK_EWP and is not a JPK file. It cannot be filed as it is.
 
-The operator can print the same. This also fetches a missing rate:
+The operator can print the same. This also fetches a missing rate, unless the NBP is taken out:
 
 ```bash
 istota money revenue-register -u alice --entity studio --year 2026 --format table

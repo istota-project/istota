@@ -106,15 +106,18 @@ def split_by_rate(snapshot: dict, amount_pln: Decimal) -> dict[str, Decimal]:
     return {key: value for key, value in shares.items() if value}
 
 
-def register_for(conn, config, entity: str, year: int, *, fetch: bool = True) -> list[RegisterRow]:
+def register_for(
+    conn, config, entity: str, year: int, *, fetch: bool = True, nbp: bool = True,
+) -> list[RegisterRow]:
     """The register rows of ``entity``'s revenue in ``year``, in order of revenue date.
 
     Rows come from the entity's invoices that are not voided and carry a
     ``PL`` snapshot; a row's year is its revenue date's. ``conn`` is the
     store's connection. ``fetch`` lets ``fx.rate_before`` fetch a rate the
-    store lacks, and commits after each, so the store is not locked across the
+    store lacks and commits after each, so the store is not locked across the
     next request; a row whose rate cannot be had carries no PLN amount and
-    says so in its note. ``config`` names a client the snapshot does not.
+    says so in its note. ``nbp=False`` is an install whose ``fx_sources``
+    leaves NBP out: nothing is fetched, and the note says why. ``config`` names a client the snapshot does not.
     """
     pending: list[tuple[date, date, str, str, dict]] = []
     for row in conn.execute(
@@ -142,15 +145,20 @@ def register_for(conn, config, entity: str, year: int, *, fetch: bool = True) ->
         rate = None
         amount_pln: Decimal | None = amount
         if currency != "PLN":
-            try:
-                rate = fx.rate_before(conn, "NBP", currency, "PLN", when, fetch=fetch)
-            except fx.FxRateUnavailable:
-                rate = None
-            if fetch:
+            if fetch and nbp:
+                try:
+                    rate = fx.rate_before(conn, "NBP", currency, "PLN", when)
+                except fx.FxRateUnavailable:
+                    rate = None
                 conn.commit()
+            else:
+                rate = _known_rate(conn, currency, when, snapshot)
             if rate is None:
                 amount_pln = None
-                notes.append(f"no NBP rate for {currency} before {when.isoformat()}")
+                note = f"no NBP rate for {currency} before {when.isoformat()}"
+                if not nbp:
+                    note += ' is stored, and fx_sources under [money] does not name "NBP"'
+                notes.append(note)
             else:
                 amount_pln = (amount * rate.rate).quantize(_CENT, ROUND_HALF_UP)
         by_rate = split_by_rate(snapshot, amount_pln) if amount_pln is not None else {}
@@ -162,6 +170,23 @@ def register_for(conn, config, entity: str, year: int, *, fetch: bool = True) ->
             by_rate=by_rate, note="; ".join(notes),
         ))
     return rows
+
+
+def _known_rate(conn, currency: str, when: date, snapshot: dict):
+    """The stored rate that is certainly the last table before ``when``, or None.
+
+    Issuing asked NBP about the days before its own basis date, so where that
+    is ``when`` the table it froze is the last one, holiday or not.
+    """
+    rate = fx.stored_rate_before(conn, "NBP", currency, "PLN", when)
+    if rate is not None:
+        return rate
+    frozen = snapshot.get("fx") or {}
+    stored = fx.rate_before(conn, "NBP", currency, "PLN", when, fetch=False)
+    if (stored is not None and frozen.get("basis_date") == when.isoformat()
+            and frozen.get("rate_date") == stored.rate_date.isoformat()):
+        return stored
+    return None
 
 
 def _client_name(config, client_key: str) -> str:
@@ -193,7 +218,9 @@ def register_entity(config, entity: str):
     return company
 
 
-def register_view(conn, config, entity: str, year: int, *, fetch: bool = True) -> dict:
+def register_view(
+    conn, config, entity: str, year: int, *, fetch: bool = True, nbp: bool = True,
+) -> dict:
     """The register as the CLI, the skill and the route answer it.
 
     Raises ``KeyError`` for an entity the config does not hold and
@@ -202,7 +229,7 @@ def register_view(conn, config, entity: str, year: int, *, fetch: bool = True) -
     from .vat import exempt_limit_status
 
     company = register_entity(config, entity)
-    rows = register_for(conn, config, entity, year, fetch=fetch)
+    rows = register_for(conn, config, entity, year, fetch=fetch, nbp=nbp)
     status = exempt_limit_status(conn, company, year)
     return {
         "entity": entity,
