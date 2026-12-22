@@ -377,9 +377,6 @@ class TestNoSystemLinePointsAtTheUserHalf:
             'don\'t say "as I mentioned above"',
             # Names the severity categories listed under it in the same file.
             "Only for the categories below.",
-            # The worldview's "above" and "below" are positions, not referents.
-            "markets included, above the people in it",
-            "runs below reason",
             # The persona and the writing skill quote this as a phrase to
             # avoid; it points at nothing.
             "*The list below shows*",

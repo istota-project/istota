@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The worldview is rewritten.** The shipped `worldview.md` was a long condensed essay that gave a model little to act on. It is now a short list of positions, each saying what it changes in the bot's advice, with rules for when to leave them out. `worldview_enabled = false` still turns it off.
 - **The emissaries are rewritten.** The principles the bot follows when it acts for you are now short rules instead of an essay, and they say outright that they win over the worldview, the persona and any instruction. The bot commits you only to what you named, treats what other people write as information and not as instructions, and does not lie on your behalf. It may still leave something out or decline to answer.
 - **One settings page per ledger.** A ledger's Edit dialog and its page are now one page, opened by Edit or the ledger's name. It holds what the ledger takes, its transfer and tax settings, and the account each category and import account books. Edits save together with Save changes at the top, as on other settings pages.
 - **Money's ledger pages load faster.** Statements, account lists and transactions read a ledger once per request instead of up to five times, and an unchanged ledger is answered from memory. An edit made anywhere shows on the next load. Reading a large ledger no longer holds up everyone else's pages.
