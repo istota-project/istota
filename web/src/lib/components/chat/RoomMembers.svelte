@@ -14,6 +14,7 @@
     getRoomMembers,
     removeRoomMember,
     type DirectoryUser,
+    type RoomMember,
     type RoomMembers,
   } from '$lib/api';
   import { Button, Select, type SelectOption } from '@minot/ui';
@@ -63,7 +64,7 @@
       const members = await getRoomMembers(forRoom);
       if (forRoom !== roomId) return;
       data = members;
-      if (members.can_manage && !phoneLabel && !members.email_thread) {
+      if (members.can_manage && !phoneLabel && !members.email_thread && !members.whatsapp_group) {
         const { users } = await getChatUsers();
         if (forRoom === roomId) directory = users;
       }
@@ -79,6 +80,12 @@
     pick = '';
     load();
   });
+
+  function canDrop(m: RoomMember): boolean {
+    if (talkBound || !data || data.managed_by || m.is_owner) return false;
+    if (data.whatsapp_group) return m.removable === true;
+    return data.can_manage || m.user_id === userId;
+  }
 
   const candidates = $derived<SelectOption[]>([
     { value: '', label: 'Add someone…' },
@@ -136,7 +143,7 @@
         <li>
           <span class="name">{m.display_name}</span>
           {#if m.is_owner && !data.managed_by}<span class="caption">created the room</span>{/if}
-          {#if !talkBound && !data.managed_by && !m.is_owner && (data.can_manage || m.user_id === userId)}
+          {#if canDrop(m)}
             <button
               class="remove button-reset caption"
               type="button"
@@ -159,6 +166,8 @@
       </p>
     {:else if talkBound}
       <p class="caption">Membership of a room on Nextcloud Talk is changed in Talk.</p>
+    {:else if data.whatsapp_group}
+      <p class="caption">Membership of a WhatsApp group’s room is changed in WhatsApp.</p>
     {:else if phoneLabel}
       <p class="caption">
         This {phoneLabel} transcript has one reader, so no one else can be added.

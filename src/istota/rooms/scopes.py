@@ -885,8 +885,10 @@ def talk_conversation_readable(
     was asked in (``here``) and rooms its user is a current member of. One rule
     for `!search`'s Talk hits (#1092) and the nextcloud skill's read verbs
     (#1106). A Talk token is mapped to its room first, since a promoted room's
-    Talk token is not its room token. Raises what the reads raise; a caller
-    fails toward hiding.
+    Talk token is not its room token. Whether the bot is switched off there is a
+    separate question a caller that returns messages asks as well
+    (`veto.is_vetoed_ref`, #1366). Raises what the reads raise; a caller fails
+    toward hiding.
     """
     if not talk_token:
         return False

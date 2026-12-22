@@ -519,24 +519,101 @@ class TestNoMemberIsAddedToAPhoneRoom:
             assert db.list_room_members(conn, sms) == ["alice"]
             assert db.list_room_members(conn, wa) == ["alice"]
 
-    async def test_a_group_room_and_a_web_room_still_take_a_member(
-        self, client, db_path, tmp_path,
-    ):
-        """The control: the refusal is the private-thread test, not "has a
-        phone binding", so a WhatsApp group room still takes a member."""
+    async def test_a_web_room_still_takes_a_member(self, client, db_path, tmp_path):
+        """The control: the refusal is about phone rooms, not every room."""
         with db.get_db(db_path) as conn:
-            group = _group_room(conn)
-            db.ensure_web_chat_handle(conn, "alice", group, "Family")
             web = db.create_web_chat_room(conn, "alice", "general").token
         cookies = await _login(client)
         rooms = await _rooms(client, cookies)
-        for token in (group, web):
-            resp = await client.post(
-                f"/istota/api/chat/rooms/{rooms[token]['id']}/members",
-                json={"user_id": "bob", "acknowledge_history": True},
-                cookies=cookies, headers=ORIGIN,
+        resp = await client.post(
+            f"/istota/api/chat/rooms/{rooms[web]['id']}/members",
+            json={"user_id": "bob", "acknowledge_history": True},
+            cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 201, resp.json()
+
+
+@web_only
+class TestAWhatsAppGroupsMembersAreTheGroups:
+    """#1367: a member added from web read the group unseen by it. Who is in a
+    group's room is decided in WhatsApp, as a Talk room's is in Talk."""
+
+    def _room(self, conn, *, in_group=("alice", "bob"), web_only=()):
+        token = _group_room(conn)
+        for user in in_group:
+            db.add_room_member(conn, token, user, acknowledged=True)
+            db.upsert_room_participant(
+                conn, room_token=token, surface="whatsapp",
+                surface_ref=f"{user}@s.whatsapp.net", kind="principal", user_id=user,
             )
-            assert resp.status_code == 201, resp.json()
+        for user in web_only:
+            db.add_web_room_member(conn, token, user)
+        return token
+
+    async def _url(self, client, cookies, token):
+        return f"/istota/api/chat/rooms/{(await _rooms(client, cookies))[token]['id']}/members"
+
+    async def test_an_add_is_refused(self, client, db_path, tmp_path):
+        with db.get_db(db_path) as conn:
+            token = self._room(conn, in_group=("alice",))
+        cookies = await _login(client)
+        url = await self._url(client, cookies, token)
+        resp = await client.post(
+            url, json={"user_id": "bob", "acknowledge_history": True},
+            cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 409
+        assert "managed in WhatsApp" in resp.json()["error"]
+        with db.get_db(db_path) as conn:
+            assert db.list_room_members(conn, token) == ["alice"]
+
+    async def test_the_listing_offers_nobody_the_groups_members(
+        self, client, db_path, tmp_path,
+    ):
+        with db.get_db(db_path) as conn:
+            token = self._room(conn)
+        cookies = await _login(client)
+        body = (await client.get(await self._url(client, cookies, token), cookies=cookies)).json()
+        assert body["whatsapp_group"] is True and body["can_manage"] is False
+        assert [m["removable"] for m in body["members"]] == [False, False]
+
+    async def test_someone_in_the_group_is_not_removed_from_web(
+        self, client, db_path, tmp_path,
+    ):
+        with db.get_db(db_path) as conn:
+            token = self._room(conn)
+        cookies = await _login(client)
+        url = await self._url(client, cookies, token)
+        resp = await client.delete(f"{url}/bob", cookies=cookies, headers=ORIGIN)
+        assert resp.status_code == 409
+        with db.get_db(db_path) as conn:
+            assert db.is_room_member(conn, token, "bob")
+
+    async def test_the_creator_can_remove_someone_the_group_does_not_list(
+        self, client, db_path, tmp_path,
+    ):
+        """The way out while a roster cannot say who is who (a LID-only entry)."""
+        with db.get_db(db_path) as conn:
+            token = self._room(conn, in_group=("alice",), web_only=("bob",))
+        cookies = await _login(client)
+        url = await self._url(client, cookies, token)
+        body = (await client.get(url, cookies=cookies)).json()
+        assert {m["user_id"]: m["removable"] for m in body["members"]} == {
+            "alice": False, "bob": True}
+        resp = await client.delete(f"{url}/bob", cookies=cookies, headers=ORIGIN)
+        assert resp.status_code == 204
+
+    async def test_a_member_from_the_group_still_reads_the_room(
+        self, client, db_path, tmp_path,
+    ):
+        with db.get_db(db_path) as conn:
+            token = self._room(conn)
+        cookies = await _login(client, "bob")
+        room = (await _rooms(client, cookies))[token]
+        assert room["read_only"] is True
+        resp = await client.get(
+            f"/istota/api/chat/rooms/{room['id']}/messages", cookies=cookies)
+        assert resp.status_code == 200
 
 
 @web_only

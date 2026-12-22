@@ -5638,6 +5638,21 @@ def list_room_members(conn: sqlite3.Connection, room_token: str) -> list[str]:
     return [r["user_id"] for r in rows]
 
 
+def room_reader_ids(conn: sqlite3.Connection, room_token: str) -> set[str]:
+    """Every user with a way into the room from web: on the roster, present on
+    web, or holding a handle. What `drop_web_room_member` ends."""
+    room_token = _canonical_room_token(conn, room_token, cross_surface=False)
+    refs = _room_ref_tokens(conn, room_token, include_surface_refs=False)
+    placeholders = ", ".join("?" for _ in refs)
+    return {row["user_id"] for row in conn.execute(
+        "SELECT user_id FROM room_members WHERE room_token = ? "
+        "UNION SELECT user_id FROM room_participants WHERE room_token = ? "
+        "AND surface = 'web' AND user_id IS NOT NULL AND left_at IS NULL "
+        f"UNION SELECT user_id FROM web_chat_rooms WHERE token IN ({placeholders})",
+        (room_token, room_token, *refs),
+    )}
+
+
 def count_room_messages(conn: sqlite3.Connection, room_token: str) -> int:
     """How many transcript rows the room holds: what adding a member discloses."""
     return int(conn.execute(

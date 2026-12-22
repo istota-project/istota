@@ -131,6 +131,36 @@ describe('RoomMembers', () => {
     expect(invalidateNavUnreadCounts).toHaveBeenCalledOnce();
   });
 
+  it('says a WhatsApp group is managed in WhatsApp, and offers no change', async () => {
+    getRoomMembers.mockResolvedValue(
+      listing({
+        whatsapp_group: true,
+        members: [ALICE, { ...BOB, removable: false }],
+        can_manage: false,
+      }),
+    );
+    render(RoomMembers, { roomId: 1, userId: 'bob' });
+    expect(await screen.findByText(/changed in WhatsApp/)).toBeTruthy();
+    expect(screen.queryByText('Leave')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Member to add(?: |$)/ })).toBeNull();
+    expect(getChatUsers).not.toHaveBeenCalled();
+  });
+
+  it('lets the creator remove someone the WhatsApp group does not list', async () => {
+    getRoomMembers.mockResolvedValue(
+      listing({
+        whatsapp_group: true,
+        members: [ALICE, { ...BOB, removable: true }],
+        can_manage: false,
+      }),
+    );
+    removeRoomMember.mockResolvedValue(undefined);
+    render(RoomMembers, { roomId: 1, userId: 'alice' });
+    await screen.findByText('Bob');
+    await fireEvent.click(button('Remove'));
+    await waitFor(() => expect(removeRoomMember).toHaveBeenCalledWith(1, 'bob'));
+  });
+
   it('says a Talk room is managed in Talk, and offers no change', async () => {
     getRoomMembers.mockResolvedValue(listing({ members: [ALICE, BOB], can_manage: false }));
     render(RoomMembers, { roomId: 1, userId: 'bob', talkBound: true });

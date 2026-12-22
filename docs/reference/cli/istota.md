@@ -205,7 +205,7 @@ istota user ensure --name USER [OPTIONS]     # create a user, or change the give
 istota user remove --name USER               # take the user out of the install
 ```
 
-**`user remove` asks for no confirmation and there is no command that undoes it.** It signs the user out everywhere, stops their work, deletes their credentials, and moves the rest into an archive that it prints. It exits 2 when a step could not finish. Run it again then, and it goes on with the same archive. [What removing a user keeps](../user-removal.md) lists both halves.
+**`user remove` asks for no confirmation and there is no command that undoes it.** It signs the user out everywhere, stops their work, deletes their credentials, and moves the rest into an archive that it prints. It exits 1 when there is no such user, and 2 when a step could not finish. After a 2, run it again, and it goes on with the same archive. [What removing a user keeps](../user-removal.md) lists both halves.
 
 ### Options of user ensure
 
@@ -843,6 +843,7 @@ The stack runs `init` when it starts. It exits 3 and writes nothing when a newer
 istota setup --vm-dir DIR [OPTIONS]          # the questions in the terminal
 istota setup --web [--local] [--force] --vm-dir DIR   # in a browser
 istota setup --desktop-app --vm-dir DIR      # hand a local install to the Mac app
+istota setup --forwarded-port N --vm-dir DIR # move a local install to localhost:N, nothing else
 istota setup --snapshot DIR --vm-dir DIR     # copies for a browser setup that does not finish
 istota setup --restore DIR --vm-dir DIR
 ```
