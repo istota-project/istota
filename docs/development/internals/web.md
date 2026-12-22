@@ -156,7 +156,7 @@ Five ways, and the first is the one that normally happens:
 1. **The producer closes it** when it closes the object. Approving a confirmation, sending a draft, reconnecting a service, reviewing a panel.
 2. **The liveness backstop.** Every time the panel opens, each open row is re-checked against the thing it is about. An item answered over Talk, by email, or by timeout is found already handled and marked stale. This is why a question answered on another surface can never sit in the panel looking unanswered.
 3. **Seeing it**, for fire-and-forget rows.
-4. **Dismiss**, on a row with no actions or one whose view is marked dismissible.
+4. **Dismiss**, on a row with no actions or one whose view is marked dismissible. A view can also withhold it, as a held mail does while it is being sent.
 5. **Age**, for fire-and-forget rows nobody ever rendered — see retention below.
 
 The backstop is a backstop. Every producer closes its own rows; the re-check exists so that nothing depends on a producer having remembered to.

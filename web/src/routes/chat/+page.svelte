@@ -266,6 +266,7 @@
   const draftActions = {
     approve: (id: number) => session.answerDraft(id, 'approve'),
     discard: (id: number) => session.answerDraft(id, 'discard'),
+    dismiss: (id: number) => session.answerDraft(id, 'dismiss'),
     edit: (id: number, body: string) => session.editDraft(id, body),
     refresh: () => void session.refreshDrafts(),
   };

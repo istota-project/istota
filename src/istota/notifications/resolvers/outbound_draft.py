@@ -35,6 +35,11 @@ SEVERITY = "warning"
 
 _SENDING_NOTE = "This message is being sent right now and can no longer be changed."
 
+_INTERRUPTED_NOTE = (
+    "The send was interrupted, so this message may already have gone out. Check "
+    "your Sent folder. Dismiss closes this without sending."
+)
+
 _UNREADABLE_NOTE = (
     "This draft's stored recipients could not be read, so it cannot be sent — "
     "it can still be discarded from the drafts list."
@@ -61,7 +66,18 @@ def title_for(to_addr: str) -> str:
     return f"Email reply to {who} is waiting for your approval"
 
 
-def body_for(subject: str | None, recipients: str = "") -> str:
+def sending_title_for(to_addr: str, *, in_progress: bool) -> str:
+    """The title once the draft is approved and the wait for an answer is over."""
+    from istota.confirmations import flatten
+
+    who = flatten(to_addr or "") or "an unknown address"
+    if in_progress:
+        return f"Email reply to {who} is being sent"
+    return f"Email reply to {who} may not have been sent"
+
+
+def body_for(subject: str | None, recipients: str = "", *,
+             nothing_sent: bool = True) -> str:
     """Subject and, where the caller can supply it, the whole recipient set.
 
     Recipients rather than the one address in the title, because the panel's
@@ -79,7 +95,8 @@ def body_for(subject: str | None, recipients: str = "") -> str:
     if recipients:
         parts.append(f"To: {recipients}.")
     parts.append(f"Subject: {flat}." if flat else "No subject.")
-    parts.append("Nothing was sent.")
+    if nothing_sent:
+        parts.append("Nothing was sent.")
     return " ".join(parts)
 
 
@@ -226,16 +243,39 @@ class OutboundDraftResolver:
                 row.id, draft_id, exc_info=True,
             )
             draft = None
+        in_progress = status == sending and drafts.send_in_progress(config, draft_id)
         if draft is not None:
-            title = title_for(draft.to_addrs[0] if draft.to_addrs else "")
+            first = draft.to_addrs[0] if draft.to_addrs else ""
+            title = (
+                sending_title_for(first, in_progress=in_progress)
+                if status == sending else title_for(first)
+            )
             body = body_for(draft.subject, visible_recipients(
                 draft.to_addrs, draft.cc_addrs, draft.bcc_addrs,
-            ))
+            ), nothing_sent=status != sending)
+        elif status == sending:
+            # The stored text says nothing was sent and names `!drafts` verbs
+            # this state refuses.
+            title, body = "A held email may not have been sent", ""
+            if in_progress:
+                title = "A held email is being sent"
 
-        if status == sending:
+        if status == sending and in_progress:
             return NotificationView(
                 title=title, body=body, severity=row.severity,
                 status_note=_SENDING_NOTE,
+                # A send that fails goes back to waiting for an answer, and a
+                # row cleared meanwhile would not come back with it.
+                dismissible=False,
+            )
+        if status == sending:
+            return NotificationView(
+                title=title, body=body, severity=row.severity,
+                actions=(NotificationAction(
+                    id="dismiss", label="Dismiss", kind="default", method="POST",
+                    endpoint=f"/chat/drafts/{draft_id}/dismiss",
+                ),),
+                status_note=_INTERRUPTED_NOTE,
             )
 
         actions = [

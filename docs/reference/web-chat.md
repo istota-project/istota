@@ -172,7 +172,8 @@ If some part cannot be removed, the room is gone from the app all the same and t
 | This action needs your confirmation | Confirm, Cancel | "Approval asked for" is the bot's own summary. After Confirm the task runs again and is told that this was approved |
 | A question from your phone | None | "Reply by SMS to answer." or "Reply by WhatsApp to answer." |
 | Held mail | Send, Edit, Discard | Shows recipients, subject and the whole text, and under "This task also" what else the task did. Recipients cannot be changed. Discard does not undo the rest |
-| Held mail that is being sent | None | It may already have gone out |
+| Held mail that is being sent | None | |
+| Held mail whose send was interrupted | Dismiss | It may already have gone out. Dismiss closes the card and sends nothing |
 | Network access | | [Hosts a job asks for](../features/scheduling.md) |
 
 Held mail from a job, or from a turn further back than what is loaded, is listed above the conversation. An answer given on any surface closes the card everywhere.

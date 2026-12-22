@@ -35,6 +35,7 @@ import {
   listOutboundDrafts,
   approveOutboundDraft,
   discardOutboundDraft,
+  dismissOutboundDraft,
   editOutboundDraft,
   type OutboundDraft,
   listNetworkRequests,
@@ -302,6 +303,9 @@ const STREAM_KINDS = [
  */
 type StreamTerminal = 'done' | 'error' | 'cancelled';
 
+/** What the user did with a held draft's card. */
+export type DraftAnswer = 'approve' | 'discard' | 'dismiss';
+
 /**
  * A send handed back to the composer, with the room it was typed in.
  *
@@ -463,7 +467,7 @@ export interface ChatSession {
   // that decide whether a card stays on screen, and neither is reachable
   // through the public verbs.
   applyDraftsSnapshot: (drafts: OutboundDraft[] | undefined, unavailable?: boolean) => void;
-  answerDraft: (draftId: number, action: 'approve' | 'discard') => Promise<boolean>;
+  answerDraft: (draftId: number, action: DraftAnswer) => Promise<boolean>;
   editDraft: (draftId: number, body: string) => Promise<boolean>;
   // Scheduled jobs' declared network requests, each placed under the reply of the
   // web task that wrote the job (#1336). User-scoped like the drafts, and placed
@@ -2208,7 +2212,7 @@ function createSession(): ChatSession {
   }
 
   /**
-   * Approve or discard a held draft, returning whether it left the list.
+   * Approve, discard or dismiss a held draft, returning whether it left the list.
    *
    * Removal is **optimistic on success only**, and the row is kept on every
    * failure: this card is the only place the held mail is visible in the web
@@ -2220,20 +2224,23 @@ function createSession(): ChatSession {
    * card silently in the second case gives the user who pressed Send the same
    * feedback a successful send gives them, for mail that never left.
    */
-  async function answerDraft(draftId: number, action: 'approve' | 'discard'): Promise<boolean> {
+  async function answerDraft(draftId: number, action: DraftAnswer): Promise<boolean> {
     let res;
     try {
-      res =
-        action === 'approve'
-          ? await approveOutboundDraft(draftId)
-          : await discardOutboundDraft(draftId);
+      if (action === 'approve') res = await approveOutboundDraft(draftId);
+      else if (action === 'discard') res = await discardOutboundDraft(draftId);
+      else res = await dismissOutboundDraft(draftId);
     } catch {
       // An expired session throws `AuthError` out of the fetch wrapper. Without
       // this the button simply un-busies and nothing is said, on the one
       // surface where "nothing happened" is indistinguishable from "it worked".
-      notifyError('Could not reach the server. Your message has not been sent.', {
-        key: `chat:draft:${draftId}`,
-      });
+      // A dismissed draft may have gone out already, so nothing is claimed there.
+      notifyError(
+        action === 'dismiss'
+          ? 'Could not reach the server.'
+          : 'Could not reach the server. Your message has not been sent.',
+        { key: `chat:draft:${draftId}` },
+      );
       return false;
     }
     if (res.ok) {
@@ -2242,10 +2249,11 @@ function createSession(): ChatSession {
     }
     const settledElsewhere =
       res.failure === 'gone' ||
-      (res.failure === 'conflict' && (res.state === 'discarded' || res.state === 'sent'));
-    if (settledElsewhere && action === 'discard') {
-      // The row is already gone or already binned, which is what Discard was
-      // for. Only this view was stale, so the card goes without a complaint.
+      (res.failure === 'conflict' &&
+        (res.state === 'discarded' || res.state === 'dismissed' || res.state === 'sent'));
+    if (settledElsewhere && action !== 'approve') {
+      // The row is already gone or already closed, which is what Discard and
+      // Dismiss are for. Only this view was stale, so the card goes without a complaint.
       dropDraftCard(draftId);
       void refreshDrafts();
       return true;
@@ -2259,7 +2267,9 @@ function createSession(): ChatSession {
           ? 'That message had already been sent.'
           : res.state === 'discarded'
             ? 'That message was discarded elsewhere, so it was not sent.'
-            : 'That draft is no longer there, so nothing was sent.',
+            : res.state === 'dismissed'
+              ? 'That message was dismissed elsewhere, so it was not sent again.'
+              : 'That draft is no longer there, so nothing was sent.',
         { key: `chat:draft:${draftId}` },
       );
       dropDraftCard(draftId);
@@ -2272,6 +2282,10 @@ function createSession(): ChatSession {
         'That message was sent, but recording it failed. Check your Sent folder before resending.',
         { key: `chat:draft:${draftId}` },
       );
+    } else if (res.failure === 'conflict' && action === 'dismiss' && res.state === 'pending') {
+      notifyError('That message was not sent. It is waiting for your approval again.', {
+        key: `chat:draft:${draftId}`,
+      });
     } else if (res.failure === 'conflict') {
       // Either `sending`, or a 409 that named no state — both mean the row is
       // in motion and the card must stay.

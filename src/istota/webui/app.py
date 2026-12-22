@@ -6157,7 +6157,7 @@ def _drafts_snapshot(username: str) -> list[dict]:
             item = _draft_dict(draft, _draft_actions(conn, draft.task_id))
             spent += len(json.dumps(item))
             out.append(item)
-        out.extend(_unreadable_draft_dict(i) for i in listing.unreadable)
+        out.extend(_unreadable_draft_dict(conn, i) for i in listing.unreadable)
     return sorted(out, key=lambda d: d["id"])
 
 
@@ -11151,7 +11151,7 @@ def _location_shares_field(raw) -> list[dict] | None:
     return out or None
 
 
-_MAIL_STATES = frozenset({"sent", "held", "failed", "discarded"})
+_MAIL_STATES = frozenset({"sent", "held", "failed", "discarded", "unconfirmed"})
 # The mailed text is a second copy beside the answer on the byte-budgeted
 # room-event stream, the reason the reply excerpt is capped in SQL.
 _MAIL_BODY_MAX_CHARS = 4000
@@ -15331,6 +15331,15 @@ def _draft_actions(conn, task_id: int | None) -> list[str]:
     return _trace_tool_descriptions(None, _row_get(row, "actions_taken"))
 
 
+def _draft_send_in_progress(draft_id: int, status: str) -> bool:
+    """Whether a `sending` row is really going out; False means it was interrupted
+    and the card offers Dismiss."""
+    from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+
+    return (status == outbound_drafts.STATUS_SENDING
+            and outbound_drafts.send_in_progress(_config, draft_id))
+
+
 def _draft_dict(draft, actions: list[str]) -> dict:
     """One held draft as the client renders it.
 
@@ -15364,6 +15373,7 @@ def _draft_dict(draft, actions: list[str]) -> dict:
         # "Label (address)" for a draft held from a connected mail account,
         # None for the bot box.
         "from_line": draft.from_line,
+        "send_in_progress": _draft_send_in_progress(draft.id, draft.status),
         "created_at": _iso_utc(draft.created_at),
         "actions_taken": actions,
     }
@@ -15387,12 +15397,14 @@ def _draft_stub(draft) -> dict:
         "task_id": draft.task_id,
         "room_token": draft.room_token,
         "status": draft.status,
+        # In the stub too, so the frame changes when a send stops being live.
+        "send_in_progress": _draft_send_in_progress(draft.id, draft.status),
         "created_at": _iso_utc(draft.created_at),
         "truncated": True,
     }
 
 
-def _unreadable_draft_dict(draft_id: int) -> dict:
+def _unreadable_draft_dict(conn, draft_id: int) -> dict:
     """A held draft whose stored columns do not parse.
 
     Named rather than dropped: the user has mail held that they will otherwise
@@ -15400,9 +15412,17 @@ def _unreadable_draft_dict(draft_id: int) -> dict:
     columns the read just failed on, so there is nothing honest to put there.
     The card offers Discard alone, which is the one action that does not depend
     on reading the row. The 24-hour nag skips such a row rather than naming it
-    (`stale_unnagged`), so this listing is where it is answerable.
+    (`stale_unnagged`), so this listing is where it is answerable. One left in
+    `sending` says so, since Discard is refused there and Dismiss is not.
     """
-    return {"id": draft_id, "unreadable": True}
+    from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+
+    out = {"id": draft_id, "unreadable": True}
+    found = outbound_drafts.identity(conn, draft_id)
+    if found is not None and found[1] == outbound_drafts.STATUS_SENDING:
+        out["status"] = found[1]
+        out["send_in_progress"] = _draft_send_in_progress(draft_id, found[1])
+    return out
 
 
 def _chat_pending_drafts(username: str) -> list[dict]:
@@ -15428,7 +15448,7 @@ def _chat_pending_drafts(username: str) -> list[dict]:
         out = [
             _draft_dict(d, _draft_actions(conn, d.task_id)) for d in listing.drafts
         ]
-        out.extend(_unreadable_draft_dict(i) for i in listing.unreadable)
+        out.extend(_unreadable_draft_dict(conn, i) for i in listing.unreadable)
     return sorted(out, key=lambda d: d["id"])
 
 
@@ -15537,6 +15557,11 @@ async def chat_approve_draft(
              "retryable": False},
             status_code=500,
         )
+    except outbound_drafts.DraftBusy as e:
+        logger.warning("approving draft %s did not start: %s", draft_id, e)
+        return JSONResponse(
+            {"error": str(e), "sent": False, "retryable": True}, status_code=502,
+        )
     except outbound_drafts.DraftError as e:
         # Every remaining DraftError is permanent: email is not configured on
         # this instance, an attachment no longer resolves inside the owner's
@@ -15544,7 +15569,7 @@ async def chat_approve_draft(
         # Message-ID. None of them get better by pressing the button again, and
         # `.claude/rules/web-chat.md` sets the rule — "Retry is withheld where it
         # cannot succeed". 500 rather than 502: the fault is local, not the
-        # relay's. Caught after the three subclasses above and before the bare
+        # relay's. Caught after the subclasses above and before the bare
         # Exception, so the transport case keeps its own shape.
         logger.warning("approving draft %s refused: %s", draft_id, e)
         return JSONResponse(
@@ -15676,6 +15701,43 @@ async def chat_discard_draft(
             {"error": str(e), "state": current or "gone"}, status_code=409,
         )
     return {"status": "discarded", "draft_id": draft_id}
+
+
+@api_router.post("/chat/drafts/{draft_id}/dismiss")
+async def chat_dismiss_draft(
+    draft_id: int,
+    user: dict = Depends(_require_api_auth),
+    _csrf: None = Depends(_verify_origin),
+):
+    """Close a draft whose send was interrupted. Nothing is sent.
+
+    A 409 carries `state` as the discard route's does: `sending` means a live
+    process is sending it now, `pending` that the send failed meanwhile.
+    """
+    from istota.mail import drafts as outbound_drafts  # noqa: PLC0415
+
+    username = user["username"]
+    owned = await asyncio.to_thread(_chat_draft_owner_status, draft_id, username)
+    if owned is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        await asyncio.to_thread(outbound_drafts.dismiss, _config, draft_id, by="web")
+    except outbound_drafts.DraftNotFound:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    except outbound_drafts.DraftNotPending as e:
+        current = await asyncio.to_thread(
+            _chat_draft_owner_status, draft_id, username,
+        )
+        return JSONResponse(
+            {"error": str(e), "state": current or "gone"}, status_code=409,
+        )
+    except outbound_drafts.DraftError:
+        logger.exception("draft %s could not be dismissed", draft_id)
+        return JSONResponse(
+            {"error": "this draft could not be dismissed", "retryable": False},
+            status_code=500,
+        )
+    return {"status": "dismissed", "draft_id": draft_id}
 
 
 def _chat_cancel_task(task_id: int, actor_user_id: str | None = None) -> str | None:
