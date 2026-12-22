@@ -50,6 +50,9 @@
   let refreshing = $state(false);
   let error = $state('');
   let info = $state('');
+  // The stored list changed after this page read it, so a save is refused.
+  // The edits stay on screen until the user drops them.
+  let conflicted = $state(false);
   // Until the config has loaded once there is nothing to edit: a failure then
   // takes the pane, or the one save would send the empty draft.
   let loaded = $state(false);
@@ -57,6 +60,7 @@
   // The loaded config is the draft the page edits, and the one save sends.
   const draft = createDraft<FeedsConfigPayload>({ settings: {}, categories: [], feeds: [] });
   const config = $derived(draft.value);
+  let revision = '';
   let diagnostics: FeedsDiagnostics | null = $state(null);
   let feedStateByUrl: Record<string, FeedsFeedState> = $state({});
   let moduleServices: ServiceCardData[] = $state([]);
@@ -69,6 +73,8 @@
   // and reported a duplicate slug only after closing and dropping the draft.
   let addingCategory: { slug: string; title: string } | null = $state(null);
   const confirmDelete = createConfirm<{ kind: 'feed' | 'category'; idx: number; label: string }>();
+
+  const importTarget = createConfirm<File>();
 
   let fileInput: HTMLInputElement | undefined = $state();
 
@@ -92,6 +98,8 @@
       }
       const data = await getFeedsConfig();
       draft.reset(data.config);
+      revision = data.revision;
+      conflicted = false;
       loaded = true;
       diagnostics = data.diagnostics;
       feedStateByUrl = Object.fromEntries(data.feed_state.map((s) => [s.url, s]));
@@ -114,21 +122,41 @@
 
   onMount(refresh);
 
+  // Save is in the app bar, so the page can be scrolled far below the alert.
+  function showConflict(el: HTMLElement) {
+    el.focus({ preventScroll: true });
+    // jsdom has no scrollIntoView.
+    el.scrollIntoView?.({ block: 'center' });
+  }
+
+  function isConflict(e: unknown): boolean {
+    return (e as { body?: { code?: string } | null } | null)?.body?.code === 'conflict';
+  }
+
   async function save() {
     saving = true;
     error = '';
     info = '';
+    conflicted = false;
+    // The fields stay editable during the save, so what was written is the
+    // config as sent; an edit made since must still read as unsaved.
+    const sent = $state.snapshot(config);
     try {
-      const result = await putFeedsConfig(config);
+      const result = await putFeedsConfig(sent, revision);
       invalidateNavUnreadCounts();
       info = `Saved (${result.sync.feeds_added} added, ${result.sync.feeds_updated} updated, ${result.sync.categories_added} new categories).`;
-      draft.reset();
-      // Pull diagnostics back so last_poll_at etc. update
+      const edited = $state.snapshot(config);
+      draft.reset(sent);
+      draft.value = edited;
+      revision = result.revision;
+      // Pull diagnostics back so last_poll_at etc. update. The revision there is
+      // not taken: it may name a feed this page's list does not have.
       const data = await getFeedsConfig();
       diagnostics = data.diagnostics;
       feedStateByUrl = Object.fromEntries(data.feed_state.map((s) => [s.url, s]));
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Save failed';
+      if (isConflict(e)) conflicted = true;
+      else error = e instanceof Error ? e.message : 'Save failed';
     } finally {
       saving = false;
     }
@@ -319,13 +347,22 @@
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
+    // The import reads the list again, which replaces what the page holds.
+    if (draft.dirty) importTarget.ask(file);
+    else await runImport(file);
+  }
+
+  async function runImport(file: File) {
     importing = true;
+    const before = JSON.stringify(config);
     error = '';
     info = '';
     try {
       const result = await importOpml(file);
       info = `Imported: ${result.feeds_added} feeds added, ${result.feeds_updated} updated, ${result.categories_added} new categories, ${result.rewritten_bridger_urls} bridger URLs rewritten.`;
-      await refresh();
+      // Edited while the import ran: keep that, and offer the reload instead.
+      if (JSON.stringify(config) !== before) conflicted = true;
+      else await refresh();
     } catch (e) {
       error = e instanceof Error ? e.message : 'OPML import failed';
     } finally {
@@ -353,6 +390,18 @@
       <a href="{base}/settings">Settings → Preferences</a> to manage subscriptions.
     </Alert>
   {:else}
+    {#if conflicted}
+      <div class="conflict" tabindex="-1" {@attach showConflict}>
+        <Alert title="Your subscriptions changed while this page was open" role="alert">
+          Nothing on this page was saved, and your edits are still here. The list was changed
+          somewhere else, for example by the assistant or in another tab. Reload to see the current
+          list, then make your edits again.
+          {#snippet actions()}
+            <Button variant="secondary" size="sm" onclick={refresh}>Discard mine and reload</Button>
+          {/snippet}
+        </Alert>
+      </div>
+    {/if}
     {#if diagnostics}
       <Card title="Diagnostics">
         {#snippet actions()}
@@ -662,6 +711,17 @@
     </div>
   </FormModal>
 {/if}
+
+<ConfirmDialog
+  bind:open={importTarget.open}
+  title="Import OPML"
+  message="Are you sure you want to import this file? You have unsaved changes on this page, and the import drops them. To keep them, cancel and save first."
+  confirmLabel="Discard and import"
+  onConfirm={() => {
+    const file = importTarget.target;
+    if (file) void runImport(file);
+  }}
+/>
 
 {#if confirmDelete.target}
   <ConfirmDialog

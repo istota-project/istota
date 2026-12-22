@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -2855,3 +2856,57 @@ class TestRevenueRegister:
         rc, out, _err = self._run(["--entity", "llc", "--year", "2027"])
         assert json.loads(out)["status"] == "error"
         assert "Polish jurisdiction" in json.loads(out)["error"]
+
+
+class TestGlobalOptionsBeforeThePeel:
+    """ISSUE-1398: `istota -c PATH money …`, and the subcommand's own `-c`."""
+
+    @pytest.fixture
+    def main(self, monkeypatch):
+        from istota import cli, cli_briefings
+
+        def run(*argv):
+            seen: dict = {}
+            monkeypatch.setattr(cli, "load_config", lambda path: seen.setdefault("config", path))
+            monkeypatch.setattr(
+                cli, "setup_logging",
+                lambda config, verbose=False: seen.setdefault("verbose", verbose),
+            )
+            monkeypatch.setattr(
+                cli_money, "dispatch_operational",
+                lambda name, args, config: seen.setdefault("argv", ["money", name, *args]) and 0,
+            )
+            monkeypatch.setattr(
+                cli_briefings, "dispatch",
+                lambda args, config: seen.setdefault("argv", ["briefings", *args]) and 0,
+            )
+            monkeypatch.setattr("sys.argv", ["istota", *argv])
+            with pytest.raises(SystemExit) as exit_:
+                cli.main()
+            return exit_.value.code, seen
+
+        return run
+
+    @pytest.mark.parametrize("tail", [
+        ["money", "work", "-u", "alice", "add", "-c", "acme"],
+        ["money", "work", "-u", "alice", "add", "--client", "acme", "-v"],
+        ["briefings", "sources", "add", "-u", "alice", "--config", "{}"],
+    ])
+    def test_what_follows_the_command_is_passed_on_unread(self, main, tail):
+        assert main(*tail) == (0, {"config": None, "verbose": False, "argv": tail})
+
+    @pytest.mark.parametrize("head, path, verbose", [
+        (["-c", "a.toml"], "a.toml", False),
+        (["-ca.toml", "-v"], "a.toml", True),
+        (["--config=money", "--verbose"], "money", True),
+        (["-v", "-c", "money"], "money", True),
+    ])
+    def test_the_globals_before_the_command_still_count(self, main, head, path, verbose):
+        tail = ["money", "work", "list", "-u", "alice", "-c", "acme"]
+        assert main(*head, *tail) == (
+            0, {"config": Path(path), "verbose": verbose, "argv": tail},
+        )
+
+    def test_an_unknown_option_before_the_command_is_refused(self, main, capsys):
+        code, seen = main("--bogus", "money", "work", "list", "-u", "alice")
+        assert (code, "argv" in seen) == (2, False)

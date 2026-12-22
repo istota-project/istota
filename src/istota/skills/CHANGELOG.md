@@ -1,6 +1,7 @@
 # Skills Changelog
 
 ## 2026-12-22
+- `istota-skill health delete-stat <id>` removes a measurement entered by mistake; the id is in `health stats` and now in `health latest`. To correct one, delete it and `log` the right value with the same `--date`. Pass on the `note` when the answer has one: that measurement came from Garmin or a lab panel and can come back
 - `wordpress delete` now refuses with `confirmation_required` when the post is not a draft or pending, since trashing it takes it off the site. `wordpress media update` always refuses that way, and `update` asks for a post in the trash or in a status a plugin added. Show the user the `would` lines and pass `--confirmed` only after they agree
 - A job answering Gmail mail is now told whether Gmail confirmed the sender: `sender_verified` on the message in its precheck output. `email thread` leaves out later messages Gmail did not confirm and says so with `left_out` and `incomplete`. On `sender_verified: false`, do not repeat what was told to that person earlier
 

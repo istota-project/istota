@@ -5,6 +5,7 @@ Subcommands cover both body stats and lab results:
 * ``log <metric> <value>`` — record a stat measurement.
 * ``stats [--metric M]`` — list stat entries.
 * ``latest`` — latest value per metric.
+* ``delete-stat <id>`` — remove one measurement entered by mistake.
 * ``panels`` / ``panel <id>`` — list/show lab panels.
 * ``add-panel`` — create a panel manually.
 * ``add-biomarker`` — add a biomarker row to a panel.
@@ -301,6 +302,7 @@ def cmd_latest(args: argparse.Namespace) -> None:
     _emit({
         "stats": {
             metric: {
+                "id": s.id,
                 "value": finite_or_none(s.value),
                 "unit": s.unit,
                 "measured_at": s.measured_at,
@@ -309,6 +311,51 @@ def cmd_latest(args: argparse.Namespace) -> None:
             for metric, s in latest.items()
         },
     })
+
+
+# A measurement written from another record is written again from it.
+_STAT_COMES_BACK = {
+    "garmin": "This came from Garmin. A Garmin sync that covers its day adds it again.",
+    "lab_panel": (
+        "This came from a lab panel. Saving that panel again adds it back; "
+        "correct the value in the panel instead."
+    ),
+}
+
+
+def cmd_delete_stat(args: argparse.Namespace) -> None:
+    from istota.health import db as health_db
+    from istota.health.serialize import finite_or_none
+
+    conn = _connect()
+    try:
+        # Looked up before deferring, so an id with no row is refused here
+        # rather than answered ok and skipped by the replay.
+        stat = health_db.get_stat(conn, args.id)
+        if stat is None:
+            _fail(f"measurement {args.id} not found")
+        result: dict[str, Any] = {
+            "status": "ok",
+            "deleted": {
+                "id": stat.id,
+                "metric": stat.metric,
+                "value": finite_or_none(stat.value),
+                "unit": stat.unit,
+                "measured_at": stat.measured_at,
+                "source": stat.source,
+            },
+        }
+        note = _STAT_COMES_BACK.get(stat.source)
+        if note:
+            result["note"] = note
+        if _defer_op({"op": "delete_stat", "stat_id": stat.id}):
+            result["deferred"] = True
+        else:
+            health_db.delete_stat(conn, stat.id)
+            conn.commit()
+    finally:
+        conn.close()
+    _emit(result)
 
 
 def cmd_panels(args: argparse.Namespace) -> None:
@@ -2181,6 +2228,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("latest", help="Latest value per metric")
 
+    del_stat = sub.add_parser(
+        "delete-stat", help="Delete one measurement entered by mistake",
+    )
+    del_stat.add_argument("id", type=int, help="Id from `stats` or `latest`")
+
     from istota.health.db import SPECIMENS
 
     panels = sub.add_parser("panels", help="List lab panels")
@@ -2593,6 +2645,7 @@ def main() -> None:
         "log": cmd_log,
         "stats": cmd_stats,
         "latest": cmd_latest,
+        "delete-stat": cmd_delete_stat,
         "panels": cmd_panels,
         "panel": cmd_panel,
         "add-panel": cmd_add_panel,

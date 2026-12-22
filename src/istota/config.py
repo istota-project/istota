@@ -2676,8 +2676,9 @@ class MoneyModuleConfig:
     request names only a currency and a date range, an ECB one nothing. With
     both named, ledgers holding a currency other than their own take the
     ECB's rates, or NBP's where one converts into zloty or holds a currency
-    only NBP publishes; ``PL`` entities always take NBP's. Empty turns the
-    fetch off.
+    only NBP publishes; ``PL`` entities always take NBP's. Empty turns every
+    request off, issuing an invoice included: without ``NBP`` a ``PL``
+    entity's foreign-currency invoice needs its rate stored already.
     """
     autoclass_lookup: bool = True
     classifier: bool = True

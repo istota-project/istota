@@ -60,14 +60,13 @@ That books the income, if "Post income to ledger on payment" is on for the clien
 
 An issued invoice is not edited. You void it, correct the work, and issue a new one.
 
-1. If the bot booked a payment for it, take that entry out of the ledger first. **Voiding leaves it there, and the income would be counted twice.** Ask the bot to find the entry "Payment for INV-000001".
-2. In the menu of the invoice, choose "Void invoice…". Read "Work this releases". Give a reason. For a paid one, tick "This invoice was paid. Void anyway".
-3. Correct the work entry, and issue a new invoice as above. If the client has a monthly schedule, do it the same day, since [the next morning's run](schedule-invoices.md#if-none-was-made) may bill the released work. It gets the next number.
-4. Tell your client. They still have the first one, and nobody informs them.
+1. In the menu of the invoice, choose "Void invoice…". Read "Work this releases". Give a reason. For a paid one, tick "This invoice was paid. Void anyway". If the bot booked the payment in the ledger, that entry is taken out too. **Read the message:** if the entry was left in, it says why, and the income would be counted twice when the new invoice is paid.
+2. Correct the work entry, and issue a new invoice as above. It gets the next number. If the client has a monthly schedule, [the schedule does not do this for you](schedule-invoices.md#if-none-was-made) in the same month.
+3. Tell your client. They still have the first one, and nobody informs them.
 
 **A void cannot be undone.** The invoice stays in the list as Voided, with its number, and its PDF gets `-VOID` at the end of the name.
 
-If only the payment was wrong, do not void. Choose Mark pending. It too leaves a booked payment in the ledger.
+If only the payment was wrong, do not void. Choose Mark pending. It too takes a booked payment out of the ledger, and says so if it could not.
 
 ## Ask the bot
 
@@ -82,7 +81,7 @@ istota money invoice -u alice generate --period 2026-11 --client acme
 istota money invoice -u alice paid INV-000001 --date 2026-12-01 --ledger business
 ```
 
-Write the options out in full. `--dry-run` prints the preview. If `paid` answers "Ledger validation failed; payment not recorded", an account is missing in the ledger. Open it and run the command again.
+`--dry-run` prints the preview. If `paid` answers "Ledger validation failed; payment not recorded", an account is missing in the ledger. Open it and run the command again.
 
 ## Check that it worked
 

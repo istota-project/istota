@@ -22,7 +22,9 @@ Open Health, then the cog at the top. Enter your date of birth, height and biolo
 
 Under Stats, choose "+ Log measurement". Pick the metric, the value and the time, and save. Or tell the bot "I weigh 82.5 kg".
 
-**Check the number before you save.** A saved measurement cannot be corrected or deleted on the page or by the bot.
+**A saved measurement cannot be edited.** If one is wrong, delete it and log the right value. It is in the list under the charts, for the range that is chosen at the top: choose Delete in its menu. Or tell the bot, which can do both.
+
+One that Garmin sent comes back with the next sync that covers its day. One from a lab report comes back when you save that report again, so correct the value in the report instead.
 
 If you have a Garmin device, [connect it](../connect/connect-garmin.md) for sleep, steps, heart values and weight.
 
@@ -66,11 +68,11 @@ Ask the bot for "a summary for my new doctor". It lists conditions, visits, vacc
 
 Each delete asks first and cannot be undone. Deleting a lab report also removes its values and its file. Deleting a visit, a condition, a vaccination or a medication keeps the documents, and the 24 hours start for those that belong to nothing else. [What stays in backups](../../reference/modules/health.md#what-deleting-removes) is in the reference.
 
-The bot can add and change everything here, and delete visits, conditions, vaccinations and medications, **without asking you first**. It cannot delete measurements, lab reports or documents.
+The bot can add everything here, change all but measurements, and delete measurements, visits, conditions, vaccinations and medications, **without asking you first**. It cannot delete lab reports or documents.
 
 ## Check that it worked
 
-A measurement is on its card under Stats. A lab report has a column in the table under Labs. If it is missing, look under "Pending review" and check the specimen filter.
+A measurement is on its card under Stats, and in the list below the charts. A lab report has a column in the table under Labs. If it is missing, look under "Pending review" and check the specimen filter.
 
 ## Related
 
