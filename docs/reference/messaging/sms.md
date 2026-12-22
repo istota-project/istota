@@ -54,7 +54,7 @@ What a text cannot approve is approved with the buttons under the bell, or on th
 | A [relay question](../relay.md), a post into a room | Always held for approval, which a text cannot give |
 | A [secret link](../credentials.md#secret-links) | Goes to another private chat. Without one, none is sent |
 
-The [commands that work by text](../commands.md#by-sms) show and stop things. Any other gets "!name can't be used by SMS. Use the web, Talk or WhatsApp." `!retry` and `!resume` are allowed for tasks of this chat, but such tasks cannot be run again, so they do nothing there.
+The [commands that work by text](../commands.md#by-sms) show and stop things. Any other gets "!name can't be used by SMS. Use the web, Talk or WhatsApp." `!retry` and `!resume` are among those, since a task of an SMS chat cannot be run again.
 
 ## The room in web chat
 
