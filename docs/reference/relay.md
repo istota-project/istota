@@ -80,7 +80,7 @@ The answer goes to the conversation that the question came from. If it cannot be
 | Text kept | 30 days after the question closes |
 | `!relay list` | The newest 50, asked and received |
 
-WhatsApp and SMS add their own rules: opt-out, the [service window](../features/whatsapp.md#the-24-hour-service-window-cloud-only) and budgets.
+WhatsApp and SMS add their own rules: opt-out, the [service window](messaging/whatsapp.md#the-service-window) and budgets.
 
 ## Blocking and cancelling
 

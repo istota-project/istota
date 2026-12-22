@@ -1,0 +1,78 @@
+---
+sidebar_label: Nextcloud Talk
+---
+
+# Nextcloud Talk
+
+How the bot takes part in Talk. It does so as an ordinary Nextcloud user, and not through Talk's bots. The settings are in [`[talk]`](../configuration/messaging.md#talk), those for reading in [`[scheduler]`](../configuration/scheduler.md).
+
+## Who is who
+
+| In Talk | For Istota |
+|---|---|
+| A Nextcloud user whose user name is a user ID in Istota | That user |
+| Any other Nextcloud user, a guest, someone from another Nextcloud | A guest |
+| The user named in `bot_username` | The bot |
+| Another bot | A bot. It is recorded and never answered |
+
+## When it answers
+
+In a conversation of two it answers everything. In one with more people the rules for [shared rooms](../shared-rooms.md#when-a-message-is-answered) hold: it records every message, answers when it is mentioned or one of its messages is replied to, and decides about the rest as the room is set. Mentioning everyone does not address it.
+
+| Message | |
+|---|---|
+| Only a mention of the bot, alone with it | Ignored |
+| `@bot !help` | The command, as without the mention |
+| `@bot yes` | Answers a waiting question |
+| A mention of someone else | Read as `@` and their name |
+
+A new conversation is noticed within a minute or so. Who is in a conversation is looked up again after at most five minutes.
+
+## The answer
+
+| | |
+|---|---|
+| While it works | One message that it edits, with the last step and the time. `progress_updates` turns that off, `progress_show_tool_use` and `progress_show_text` choose what is shown. For a guest's message it shows no steps |
+| Length | One message up to 30,000 characters. A longer one is split |
+| Quote | When something else was posted since the question |
+| Mention | In a group, of the user who asked in Talk. Not for a guest, or for a message written in web chat |
+| Reaction instead | For thanks and similar, in a [friendly room](../shared-rooms.md#acknowledgements) |
+| Failed job or briefing | No error message in the conversation. It is in the logs |
+
+## Questions
+
+A question that waits for approval is answered with yes or no, or in other words and any language while it is the last thing in the conversation. A reply to the question itself works too. A question from another room is answered there, with `!confirm <id>`, or under the bell. `yes trust` has to be written like that.
+
+In a private conversation there are also notices with a one-use link, for [held mail](email.md#held-drafts) and for a [job that asks for network access](../../features/scheduling.md#network-access). The first reply to a notice about one mail can send or discard it. A job's request is decided through the link only.
+
+## Files
+
+A file that is posted where the bot reads is attached to the request. Voice messages are transcribed first.
+
+| Workspace | |
+|---|---|
+| In Nextcloud | The file is read where Talk put it, in the bot's `Talk/` folder |
+| On the machine | It is fetched into `Channels/<token>/media/<message id>/` in the workspace. A file over `attachment_max_mb` (50) is skipped, and the bot answers without it. It is deleted after `attachment_retention_days` (30) |
+
+## Rooms in web chat
+
+A conversation with the bot is also a room in web chat, for each user who is in it. Messages written on either side show on both. In web chat it can be hidden and not deleted.
+
+## How messages reach Istota
+
+| | |
+|---|---|
+| By asking (the default) | Every 10 seconds (`talk_poll_interval`) Istota looks which conversations have something new and reads those. Every five minutes (`talk_poll_full_sweep_interval`) it reads all |
+| By [signaling](../configuration/messaging.md#talksignaling) | Nextcloud reports each message at once. Every five minutes (`room_sync_interval`) Istota compares, in case it missed one |
+
+Only one of them is in use, and Istota does not change to asking when signaling fails.
+
+## Alerts and logs
+
+Which conversation gets alerts and the detailed log is in [Delivery routing](../delivery-routing.md).
+
+## Used by
+
+- [How to connect Nextcloud Talk](../../how-to/connect/connect-nextcloud-talk.md)
+- [How to run the Talk signaling server](../../how-to/connect/run-the-talk-signaling-server.md)
+- [How to share a room](../../how-to/chat/share-a-room.md#use-it-in-a-talk-group)

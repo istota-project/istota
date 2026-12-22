@@ -14,7 +14,7 @@ from . import _common
 
 logger = logging.getLogger(__name__)
 SOURCE = "money_fx"
-LEDGERS_HREF = "/money/ledgers"
+LEDGERS_HREF = "/money/settings/ledgers"
 PUSH = "Exchange rates were not fetched. Open the notification bell for the details."
 
 

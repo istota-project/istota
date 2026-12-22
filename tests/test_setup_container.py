@@ -2248,6 +2248,13 @@ class TestAnInstallMovedIntoTheApp:
         assert loaded.briefings.newsletter_max_links_per_source == 7
         assert loaded.web.auth == ["local_code", "email"]
 
+    def test_it_does_not_make_the_config_a_plans(self, stack):
+        """The edit leaves the line saying who wrote the file (#1371)."""
+        first = self._config(stack).read_text().splitlines()[0]
+        assert "written once by `istota setup`" in first
+        assert self._run(stack) == 0
+        assert self._config(stack).read_text().splitlines()[0] == first
+
     def test_a_second_run_changes_nothing(self, stack):
         assert self._run(stack) == 0
         files = [self._config(stack), stack / "vm" / ".env", stack / "vm" / "host.env"]
@@ -2429,9 +2436,12 @@ class TestMovingTheLocalPort:
         config = self._files(stack)[0]
         document = tomllib.loads(config.read_text())
         document["web"]["oauth2_redirect_uri"] = uri
-        config.write_text(apply.render_config(document))
+        header = apply.setup_config_header(inline_credentials=False)
+        config.write_text(apply.render_config(document, header=header))
         assert self._run(stack) == 0
-        assert tomllib.loads(config.read_text())["web"]["oauth2_redirect_uri"] == moved
+        text = config.read_text()
+        assert tomllib.loads(text)["web"]["oauth2_redirect_uri"] == moved
+        assert text.split("\n", 1)[0] == header.split("\n", 1)[0]
 
     def test_a_second_run_changes_nothing(self, stack):
         assert self._run(stack) == 0

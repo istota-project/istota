@@ -1,0 +1,268 @@
+---
+sidebar_label: Email
+---
+
+# Email
+
+How the bot receives, answers and sends mail. The settings are in [`[email]`](../configuration/messaging.md#email) and [`[scheduler]`](../configuration/scheduler.md), the commands `!confirm`, `!drafts`, `!trust` and `!flagged` in [Commands](../commands.md). Mail is read over IMAP and sent over SMTP; a user's Gmail goes through the Gmail API.
+
+## Addresses
+
+For a bot with the address `istota@example.com`:
+
+| Address | Use |
+|---|---|
+| `istota@example.com` | Users write here from their own addresses. Mail from anyone else is ignored, unless it answers a mail the bot sent |
+| `istota+alice@example.com` | The address of the user `alice`. Anyone can write to it. It is the sender of the mail that the bot writes for her |
+| `istota+alice+shop@example.com` | A signup address, used when the bot opens an account somewhere |
+
+A **signup address** takes mail only while the credential it was made for exists. Such mail is stored and never read as a request. The first one starts one follow-up task, with a text that Istota wrote, if it comes within `signup_task_window_minutes` (30) of the address being opened. Others raise a notification. Mail to an unknown or closed signup address is ignored.
+
+## Which user a mail belongs to
+
+The first line that applies decides:
+
+1. Mail to a signup address is stored.
+2. An answer to a held mail or draft, and a calendar's answer to an [invitation from Istota](../../features/sharing.md), are handled at once. They start no task.
+3. A reply on an [email thread](#email-threads) that Istota has as a room belongs to the thread's host.
+4. Mail to a plus address belongs to that user.
+5. Mail from an address in a user's settings belongs to that user.
+6. A reply to a mail the bot sent belongs to the user it was sent for.
+7. Anything else is ignored. It stays in the mailbox until it is deleted there.
+
+## Which incoming mail waits
+
+| Mail | What happens |
+|---|---|
+| From one of the user's own addresses | Runs with the user's full reach. With `confirm_sender_match` set to `verify` it waits if it did not pass the mail server's check, with `gate` always |
+| From an address on the trusted list | Runs |
+| From somebody new, to the plus address | Waits, unless the user [answers people they don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md) |
+| On a thread, from somebody who is on it already | Runs. On a thread without a room yet, that is somebody the bot wrote to |
+| On a thread, from somebody else | Waits |
+| From an address with too many [flags](#flagged-senders) | Waits, on every route |
+| From an address on the user's quiet list | Stored without a task |
+| Above the [volume limits](#limits) | Stored without a task |
+
+Mail that waits is not read by the model, and its attachments stay in the mailbox. The question goes to the user's alerts and to the bell. It ends after [`confirmation_timeout_minutes`](../configuration/scheduler.md) (120).
+
+A yes runs that mail and lets the sender on to that one thread. It does not put them on the trusted list. If the mail has left the mailbox before the yes, the task runs without the attachments and says so.
+
+Attachments of other mail are saved in the user's `inbox/`.
+
+### The trusted list
+
+A user's own list in Preferences takes addresses and patterns, such as `*@example.com`. `!trust` adds one exact address. The list goes by the From address. It counts in two directions: mail from these people runs without a question, and mail to them goes out without approval, unless all outgoing mail is approved.
+
+A pattern that matches everything (`*`) ends both checks for that user. Istota logs it, and `istota doctor` counts the users who have one.
+
+## What somebody else's mail can reach
+
+Mail that a user did not write runs as that user, with this reach. It holds for every correspondent: trusted, approved or a stranger, and for other Istota users.
+
+| | |
+|---|---|
+| Loaded | The thread room's own notes, and the user's `USER.md` and skill additions, unless "Your profile on correspondents' turns" leaves them out |
+| Not loaded | Memories, remembered facts, playbooks, pinned files, group notebooks |
+| Skills | `email`, for the reply only; `skills`, `transcribe`, `whisper`, `markets` |
+| Refused | Files, other skills, credentials, web search and web fetch, `CRON.md` and the other files in the workspace |
+
+An admin can add skills for a user, and `web` for search and fetch: in the user's settings under "Also available to mail from others", or with `istota user ensure --correspondent-scope`. `files`, `memory`, `recall`, `memory_search` and `developer` cannot be added. **Whoever writes can ask for anything that was added, changes included.** Before you add `calendar`, share the user's calendars with the bot read-only, unless strangers may have events written. Nextcloud itself can mail the people whom an event invites, and no approval covers that mail.
+
+The task can change the notes of the thread's room. The user's later turns there read them as room notes.
+
+Without a [sandbox](../sandbox.md), the workspace is not closed off by the system and a shell command can reach it. `istota doctor` warns.
+
+## Flagged senders
+
+The bot can report that a mail looks like an attempt to mislead it. Istota stores the address, the date and a reason from a fixed list, and none of the text. The user who got the mail sees the flags with `!flagged`.
+
+A flag is stored only when the mail passed the mail server's sender check under [`authserv_id`](../configuration/messaging.md#email). **Without that setting there are no flags.** One mail gives one flag at most.
+
+After `email_sender_flag_hold_threshold` flags (3) in `email_sender_flag_window_days` (90), all mail from the address waits. Being on a thread does not change that, nor does a pattern in the trusted list. An exact address on the trusted list does: its mail runs. Approving one mail leaves the flags. `!unflag` deletes them.
+
+A mail that quotes such an attempt can be flagged by mistake.
+
+Apart from flags, the bot can report suspicious content in a mail to the user. The report goes to their alerts and to the bell, and holds nothing.
+
+## Which outgoing mail waits
+
+Who the mail goes to decides, not what it says. One recipient in To, Cc or Bcc who does not clear holds the whole mail.
+
+| Setting | In Preferences | Goes out at once when every recipient is |
+|---|---|---|
+| `all` | Approve all outgoing mail | One of the user's own addresses |
+| `untrusted` | Approve mail to untrusted recipients | An own address, or on the trusted list |
+| `outside_threads` | …except on threads I'm part of | The same, or [cleared for this thread](#people-cleared-for-a-thread) |
+| `off` | Don't approve outgoing mail | Anyone |
+
+`outbound_approval_floor` is the least a user can choose, and what a lower stored value counts as. `outbound_approval_default` applies until they choose.
+
+| Special case | |
+|---|---|
+| A scheduled job, an assignment, a `TASKS.md` line or a briefing with limited access | Counts as `all`. Only a job can be allowed to follow the user's setting, [with `send_mail`](../../features/scheduling.md#mail-a-limited-job-sends) |
+| Mail from such a task to Istota's own address | Refused |
+| The user's own question on a thread, with the bot in To or addressed by name | The answer goes to exactly the people on that mail without waiting. This needs `authserv_id` and a passed sender check |
+| Mail that Istota writes itself: sign-in codes, notifications, group briefings, `istota email test` | Never waits |
+| The setting cannot be read, or the draft not stored | Refused, nothing is sent |
+
+### Forwarded mail
+
+A forward starts a new conversation. It has a note, the original's sender, date and subject, and its plain text. Attachments are not sent along unless the bot saves and attaches them, which you can ask for. A forward waits like any other mail.
+
+### People cleared for a thread
+
+Under `outside_threads`, a person is cleared for one thread by something the user did:
+
+- **The user asked for the mail**, in a private chat other than SMS or by mail in their [private email room](#the-private-email-room), and wrote exactly one address that is not trusted. The mail goes out, and that person is cleared for the thread it starts. An own address counts too: with two addresses in the text, the mail waits. Quoted text and names of attachments do not count. Write the address, since Istota does not look up a name.
+- **The user approved a draft.** Everyone in To and Cc is cleared for its thread. Bcc is not. This is stored under every setting.
+- **The user said yes to somebody new**, on the thread or for a first mail, while this setting was on.
+
+Nobody is cleared by writing, or by being copied in. A person stays cleared until `thread_grant_idle_days` (30) pass without mail from the bot to them on the thread. The next mail then waits once. The host sees the list in the room's settings under "Mail without approval" and can revoke each entry.
+
+This works on threads in the bot's mailbox and in Gmail. In other connected mailboxes replies clear only trusted people. A scheduled job never clears anyone by itself.
+
+## Held drafts
+
+A held mail is a draft with a number. It is sent exactly as shown, and only the text can be edited. It never expires. After 24 hours there is one reminder.
+
+| Where | What can be done |
+|---|---|
+| Web chat, the bell | Send, edit (chat only), discard |
+| Private Talk room, own WhatsApp chat | A notice with a link; `!drafts`; for a single draft also an answer in plain words, as the next message |
+| The link | Send, discard. Works once, for `draft_link_ttl_seconds` (24 hours) |
+| SMS | `!drafts discard` only |
+| [By mail](#answers-by-mail) | `!drafts send` and `!drafts discard`, with the number |
+| Shared rooms | Nothing |
+
+| State | Meaning |
+|---|---|
+| Waiting | Neither sent nor discarded |
+| Sending | Approved, but the result is unknown. The mail may be out. Istota offers no action, so that it is not sent twice |
+| Sent, discarded | Done |
+
+The review page of an HTML mail lists the addresses that the mail loads or links to, up to 100. A held briefing goes out as plain text.
+
+## Answers by mail
+
+A question about a held mail or a draft can be answered by mail when `authserv_id` is set and the answer passes the mail server's sender check, whatever `confirm_sender_match` says. It must come from one of the user's own addresses and have a plain-text part.
+
+| First line | |
+|---|---|
+| `!confirm 42`, `!confirm 42 no`, `!confirm 42 yes trust` | For incoming mail |
+| `yes`, `no`, `yes trust`, as a reply to the question | The same |
+| `!drafts`, `!drafts send 7`, `!drafts discard 7` | For drafts. The number is always needed |
+
+Istota mails back what it did. An answer that does not pass is dropped, with one notice to the user.
+
+## Email threads
+
+A thread with somebody other than the user and the bot becomes a [shared room](../shared-rooms.md) for the user whose thread it is, the host. That happens when:
+
+- the bot sends a mail to somebody else for the user
+- a stranger's first mail to the plus address is let in
+- two or more people besides the bot are on a mail that belongs to the user
+
+Everyone in From, To and Cc is a participant. The host is the only member, and other Istota users on it count as correspondents.
+
+### When the bot replies
+
+| Mail from | The bot replies when |
+|---|---|
+| The host | It is in To, or the new text names it. In Cc it only listens |
+| Somebody else | The new text names it, or the host is neither in To nor in Cc |
+
+Naming is `@Istota` anywhere, or the bot's name as the first word of a line. Quoted text does not count.
+
+A reply goes to everyone on the last mail, as far as the rules above let it out. `!istota off` as the first line of a mail [switches the bot off](../../how-to/chat/switch-istota-off-in-a-room.md) on the thread. The bot does not say that it is an AI, unless `thread_disclosure_footer` is on.
+
+### The thread in web chat
+
+The room is a read-only list of the mails, under "Email threads" in the sidebar. A symbol shows whether the sender is trusted, passed the mail server's check, failed it or was not checked. "Discuss in private chat" in a mail's menu opens the user's private chat about this thread.
+
+### The note in the private chat
+
+What the bot has to say to the host goes to their private chat, never into the thread. The host gets a note:
+
+- for every mail they were not on
+- when they were on it, only if a reply waits for approval, a question waits, a send failed, or the bot has something for them alone
+
+It gives the sender, the thread, the start of the new text, and what happened. A reply to the note is about that thread.
+
+## The private email room
+
+Mail between a user and the bot alone is one room of the user's. Their first mail makes it. In web chat it is read-only: write a mail to go on. Mail that the bot sends to the user's own addresses is added to it. A scheduled job delivers there with `target = "email"`.
+
+## Connected accounts
+
+| | An IMAP account | Gmail |
+|---|---|---|
+| Connected with | Server and password, in Settings > Connections or [`istota mail-account`](../cli/istota.md) | [Google](../../features/google-workspace.md), with Gmail |
+| Name | Chosen by the user | `gmail` |
+| Read only or read and send | "Allow sending" | The Gmail access level. Sending needs `gmail.modify` in the operator's [`scopes`](../../features/google-workspace.md#settings) |
+| Delete | No | To the trash, after the user confirms |
+| Search | IMAP | Gmail's own, such as `from:anna@example.com newer_than:7d` |
+| Lists of senders and newsletters | Yes | No |
+| Copy of sent mail | In the folder the user names, or none | Kept by Gmail |
+| `[mail_accounts]` | Applies | Does not apply |
+
+- Outgoing mail follows [the same rules](#which-outgoing-mail-waits) as the bot's own.
+- Replies go to the user's mailbox. They make no room and start no task.
+- Only the user's own turns and jobs reach an account. Mail from somebody else does not, except the message a [watching job](#watching-an-account) answers.
+- `istota snapshot` leaves accounts out. A restored database has them.
+- On an install with several users and no sandbox, the web app takes no passwords.
+
+## Watching an account
+
+`istota-skill email watch` is a [precheck](../../features/scheduling.md#prechecks) for a scheduled job. Anywhere else it is refused.
+
+| Option | |
+|---|---|
+| `--account NAME` | Required. Any account but the bot's mailbox |
+| `--folder NAME` | `INBOX` if left out. For Gmail a label |
+| `--from PATTERN`, `--to PATTERN` | Can be repeated; one match is enough. `--to` looks at Cc too |
+| `--subject TEXT` | Text in the subject, in upper or lower case |
+
+A mail has to match every kind of option that is given. Each run reports one mail, and the job runs again at once if more is waiting. A mail counts as done when the job's prompt succeeded with it.
+
+It reports nothing and starts from now on its first run, after the job was off, and when the server no longer knows the old position. Mail that arrived before is then not answered. Mail from the user, the account or Istota is never reported. A mail in an IMAP account that cannot be parsed is reported whatever the filters say, with a note in place of its text.
+
+A job that runs as a correspondent reaches the one message: reading it, its attachments, and a reply to it. On Gmail it also sees its own mails on the thread, and mail under that sender's address that came after the job's first one. The user's own mails are never shown. A `skill:` job cannot reach accounts.
+
+## Limits
+
+All are under [`[scheduler]`](../configuration/scheduler.md).
+
+| Setting | Default | Beyond it |
+|---|---|---|
+| `email_rate_limit_messages` per `email_rate_limit_window_seconds` | 60 an hour for a user | Stored without a task. The user is told once per window |
+| `email_sender_rate_limit_messages` | 20 an hour for a sender | The same |
+| `email_confirmation_prompts_per_window` | 3 for a sender | One notice covers the rest. Each mail still waits by itself |
+| `email_max_body_chars` | 32,000 characters | The text is cut, with a note |
+| `email_max_attachments` | 20 for a mail | Left in the mailbox, and named to the bot |
+| `email_max_attachment_bytes` | 25 MiB for a mail | The same |
+| `email_max_attachment_bytes_per_poll` | 100 MiB for one round | The same |
+| `email_poll_batch_size` | 50 mails for one round | Taken in the next round, oldest first |
+
+Stored mail stays in the mailbox, and the user can ask the bot to read it.
+
+**Everything in the bot's folder older than `email_retention_days` (7) is deleted for good**, whether Istota handled it or not. `0` keeps it.
+
+## What doctor checks
+
+| Check | Warns when |
+|---|---|
+| `email.sender_match` | Mail from a user's own address is believed without a check |
+| `email.confirmation_answers` | A user gets questions only by mail, and answers by mail are off |
+| `email.sender_flags` | A user trusts a pattern, and flags are off |
+| `email.answer_unknown_senders_auth` | A user answers strangers, and flags are off |
+| `email.catch_all_trust` | A user trusts everybody |
+| `mail.connect_verified` | The code that connects does not check certificates |
+| `mail.account_isolation` | Account passwords would not be protected from other users' tasks |
+
+Istota also sends an alert when mail that names a user's own address arrives without a passed check ([`dmarc_canary`](../configuration/messaging.md#email)). A user gets it once a day for each address and result. Neither this nor `email.sender_match` looks at the DMARC policy that a domain publishes. If a policy is weakened from `reject` to `none`, that shows only once a forged mail arrives.
+
+## Used by
+
+- [How to set up the bot's mailbox](../../how-to/connect/set-up-the-bot-mailbox.md)
+- [How to approve or discard held mail](../../how-to/chat/approve-or-discard-held-mail.md)
+- [About trust in email](../../explanation/email-trust.md)

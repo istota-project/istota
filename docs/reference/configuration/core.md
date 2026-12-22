@@ -170,7 +170,7 @@ A grant reaches only the consumers it names, and lets a different thing happen f
 |---|---|---|
 | `browser` | The model, and any page it loads | Chrome reaches the host through its proxy, and on a VM the firewall opens the addresses it resolves to, refreshed every five minutes. Loopback and the VM's own address stay refused. A change restarts the stack |
 | `wordpress` | The user who connects a site | The [`wordpress` skill](../../features/wordpress.md) sends that site's credentials to the host. HTTPS is still required |
-| `mail_accounts` | The user who types a server name | The daemon sends that user's mail password to the host. [Certificates are still verified](../../features/email.md) |
+| `mail_accounts` | The user who types a server name | The daemon sends that user's mail password to the host. [Certificates are still verified](../../how-to/connect/set-up-the-bot-mailbox.md) |
 | `sharing` | A user who adds a calendar feed, or the server a share names | The daemon [fetches from the host](../../features/sharing.md), over plain HTTP too. A redirect may reach a private address only on the same listed host |
 | `servarr` | The operator, in `[servarr.apps.*]` | The [`servarr` skill](../../features/servarr.md) sends the app's API key to the host, over plain HTTP too |
 | `feeds` | A user, or a task through `feeds add` | The poller [fetches from the host](../../features/feeds.md) on a timer. Plain HTTP is allowed to any feed, listed or not. Each redirect is checked again |

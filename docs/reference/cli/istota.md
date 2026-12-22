@@ -218,20 +218,20 @@ Only the options you give are written. A repeatable option replaces the stored l
 | `--timezone-follow-location`, `--no-timezone-follow-location` | Whether the time zone follows the user's position once they settle somewhere else. Off by default; needs the location module |
 | `--language TAG` | The language of Istota's own messages, such as `pl` or `pt-BR`. `''` is English. See [Languages](../languages.md) |
 | `--email ADDRESS` | Repeatable. The addresses the user's mail comes from. Not their sign-in, which is [`istota auth`](#web-login-identities) |
-| `--sms-number NUMBER`, `--clear-sms-number` | One phone number in the form `+15550100`. **Whoever holds the number can start tasks and answer held questions as this user.** Clear it when the number changes hands. See [SMS](../../features/sms.md) |
+| `--sms-number NUMBER`, `--clear-sms-number` | One phone number in the form `+15550100`. **Whoever holds the number can start tasks and answer held questions as this user.** Clear it when the number changes hands. See [SMS](../messaging/sms.md) |
 | `--whatsapp-number NUMBER` | The user's WhatsApp number. The same warning holds. A new number clears what was learned about the old one |
 | `--whatsapp-bsuid ID` | WhatsApp's own id for the user, for someone whose number is not visible. Can be given with `--whatsapp-number` |
-| `--reset-whatsapp-identity`, `--clear-whatsapp` | Forget what was learned and keep the number, or remove the connection. See [WhatsApp](../../features/whatsapp.md) |
+| `--reset-whatsapp-identity`, `--clear-whatsapp` | Forget what was learned and keep the number, or remove the connection. See [WhatsApp](../messaging/whatsapp.md) |
 | `--default-destination DESTINATION` | Where messages go when nothing else says: `talk` (the default), `email`, `ntfy`, `web`, `talk:TOKEN`, or a list with commas |
 | `--default-room TOKEN` | The room for a destination that names none. `''` clears it |
 | `--route PURPOSE=DESTINATION` | Repeatable. A destination for `reply`, `alert`, `log`, `briefing` or `notification`. See [Delivery routing](../delivery-routing.md) |
 | `--log-channel TOKEN`, `--alerts-channel TOKEN` | The Talk rooms for logs, and for alerts and questions |
 | `--trusted-sender PATTERN` | Repeatable. Mail from these addresses is answered without asking, and **mail to them is sent without approval** under the policy `untrusted`. `*` matches any text |
 | `--quiet-sender PATTERN` | Repeatable. Mail from these is filed and starts no task |
-| `--outbound-approval POLICY` | Which mail waits for approval: `off`, `outside_threads`, `untrusted`, `all`. `""` follows `[email] outbound_approval_default`. A value weaker than `outbound_approval_floor` has no effect. See [the approval gate](../../features/email.md#the-outbound-approval-gate) |
-| `--answer-unknown-senders on\|off` | Whether a stranger's first mail is answered without asking the user. `""` follows the install. See [answering people you don't know](../../features/email.md#answering-people-you-dont-know) |
+| `--outbound-approval POLICY` | Which mail waits for approval: `off`, `outside_threads`, `untrusted`, `all`. `""` follows `[email] outbound_approval_default`. A value weaker than `outbound_approval_floor` has no effect. See [the approval gate](../messaging/email.md#which-outgoing-mail-waits) |
+| `--answer-unknown-senders on\|off` | Whether a stranger's first mail is answered without asking the user. `""` follows the install. See [answering people you don't know](../../how-to/chat/let-istota-answer-people-you-dont-know.md) |
 | `--correspondent-user-md on\|off` | Whether `USER.md` is read when the bot answers someone else's mail. `""` is the default: on, unless strangers are answered |
-| `--correspondent-scope NAME`, `--clear-correspondent-scopes` | Repeatable. A skill, or `web`, that someone else's mail may reach beyond the default. `files`, `memory`, `recall`, `memory_search` and `developer` are refused. See [what it can reach](../../features/email.md#what-someone-elses-mail-can-reach) |
+| `--correspondent-scope NAME`, `--clear-correspondent-scopes` | Repeatable. A skill, or `web`, that someone else's mail may reach beyond the default. `files`, `memory`, `recall`, `memory_search` and `developer` are refused. See [what it can reach](../messaging/email.md#what-somebody-elses-mail-can-reach) |
 | `--external-turn-display full\|collapsed\|hidden` | How much of a mail from outside is shown in web chat. `collapsed` is the default |
 | `--briefing-email-html`, `--no-briefing-email-html` | Whether briefings by mail are HTML. On by default |
 | `--disabled-module NAME` | Repeatable: `feeds`, `money`, `location`, `health`, `briefings`. `''` turns all on |
@@ -253,14 +253,16 @@ istota auth set-password USER [--password-stdin]   # asks for it, or reads it fr
 istota auth invite USER [--send | --print-link]    # a link to set the first password
 istota auth reset USER [--send | --print-link]     # a link to set a new one
 istota auth sign-in-code USER                # a code for the sign-in the user has open
-istota auth disable USER                     # refuse sign-in and end the sessions
+istota auth disable USER [--force]           # refuse sign-in and end the sessions
 istota auth enable USER
 istota auth logout-all USER                  # end the sessions
-istota auth remove USER                      # take the sign-in away; the user and their data stay
+istota auth remove USER [--force]            # take the sign-in away; the user and their data stay
 istota web login-code [--user USER]          # a one-use code for the Mac app
 ```
 
 Sign-in with an email address, for an install whose `[web] auth` has it. `invite` and `reset` send the link by mail unless `--print-link` prints it. **Whoever has the link can set the password**, so give a printed one to the user directly.
+
+`disable` and `remove` refuse the last admin with an enabled email sign-in, as the Users page does. The message names the admin, and the exit code is 1. `--force` does it anyway. `istota auth enable USER` undoes a `disable`.
 
 `sign-in-code` is for a user whose mail does not arrive. The code works only in the browser that asked for it. Anyone can ask in a user's name, so compare the time it prints with the user before you read the code out.
 
@@ -453,7 +455,7 @@ The first three are for `provider = "baileys"`, the last two for `whatsapp_cloud
 
 `restore-session` refuses while the daemon answers. Stop it, and any sidecar, first. If a session is there already, it is moved aside too, after you type the phrase.
 
-Look at Meta's billing page before `billing-unblock`: it deletes the record of the message that `billing-status` shows. See [WhatsApp](../../features/whatsapp.md).
+Look at Meta's billing page before `billing-unblock`: it deletes the record of the message that `billing-status` shows. See [WhatsApp](../messaging/whatsapp.md).
 
 ## Push notifications
 

@@ -1,4 +1,4 @@
-"""Where a web upload sent into a shared room is kept.
+"""Where a web upload sent into a shared or incognito room is kept.
 
 `POST /chat/attachments` stores a file in its sender's own
 ``inbox/web-chat/<day>/`` before any room is chosen, so a file sent into a room
@@ -10,6 +10,11 @@ sandbox binds for the room's tasks.
 
 The move happens at send, never at upload: an upload the user removes from the
 composer, or sends somewhere private, must not have been shown to anyone.
+
+An incognito room keeps its uploads in its own folder too, so that deleting the
+room deletes them all (ISSUE-1375). It has one reader, so there the upload
+route writes them to that folder at once, sent or not, and the move at send is
+for a client that named no room when it uploaded.
 """
 
 import logging
@@ -32,9 +37,17 @@ ATTACHMENTS_DIR = "attachments"
 _INBOX_PARTS = ("inbox", "web-chat")
 
 
-def shared_folder(conn: sqlite3.Connection, token: str) -> tuple[str, ...] | None:
+def incognito_folder(conn: sqlite3.Connection, token: str) -> tuple[str, ...] | None:
+    """The folder below the workspace root an incognito room keeps its uploads
+    in, or None for any other room."""
+    if not db.room_is_incognito(conn, token):
+        return None
+    return ("Channels", token, ATTACHMENTS_DIR)
+
+
+def uploads_folder(conn: sqlite3.Connection, token: str) -> tuple[str, ...] | None:
     """The folder below the workspace root a room keeps its members' uploads
-    in, or None for a room only one person reads.
+    in, or None for an ordinary room only one person reads.
 
     A room linked to a group uses the group's folder only when the room's
     readers are exactly the group's current members, as in a group-owned room:
@@ -42,6 +55,9 @@ def shared_folder(conn: sqlite3.Connection, token: str) -> tuple[str, ...] | Non
     some of them are not in would reach people the sender did not send it to.
     Any other shared room uses its own ``Channels/<token>``.
     """
+    own = incognito_folder(conn, token)
+    if own is not None:
+        return own
     readers = room_policy.room_readers(conn, token)
     if len(readers.members) < 2:
         return None
@@ -68,8 +84,8 @@ def move_into_room(
     config: Config, conn: sqlite3.Connection, token: str, sender: str,
     paths: list[str],
 ) -> RoomMove:
-    """``paths`` with each of ``sender``'s inbox uploads moved into the room's
-    shared folder; the input unchanged for a private room.
+    """``paths`` with each of ``sender``'s inbox uploads moved into the
+    folder `uploads_folder` names; the input unchanged for a room without one.
 
     A send whose client retried after an earlier attempt moved the file still
     carries the inbox path, so a missing upload whose name is already in the
@@ -83,7 +99,7 @@ def move_into_room(
     if workspace is None or not paths:
         return unchanged
     try:
-        folder = shared_folder(conn, token)
+        folder = uploads_folder(conn, token)
     except sqlite3.Error:
         logger.warning("room_upload_folder_failed token=%s", token, exc_info=True)
         return unchanged

@@ -141,6 +141,7 @@ def build(
     `environ` defaults to the process's own, which `take` runs with the secret
     files loaded, so it says what each one holds now.
     """
+    from istota.apply import WEB_SOURCE
     from istota.config_editor.edits import PUSH_KEY_SECRET, UNREADABLE_CONFIG, _unset_everywhere
     from istota.setup_wizard import SECRET_NAMES
 
@@ -164,7 +165,7 @@ def build(
         _unset_everywhere(document, tuple(label.split(".")))
     file_secrets = {**moved, **file_secrets}
     plan = {
-        "meta": {"managed": False, "source": "web", "request": int(taken.id)},
+        "meta": {"managed": False, "source": WEB_SOURCE, "request": int(taken.id)},
         "config": document,
     }
     try:
@@ -181,7 +182,7 @@ def build(
         files["admins"] = "".join(f"{user_id}\n" for user_id in taken.admins)
     resources = {name: False for name in ("secrets", "admins") if name in files}
     if resources:
-        files["managed"] = {"source": "web", **resources}
+        files["managed"] = {"source": WEB_SOURCE, **resources}
     return plan, files, needs_claude_code(document)
 
 

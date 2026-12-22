@@ -606,7 +606,7 @@ def strict_sender_refusal(
     # lower down carrying our id may be one the sender wrote, so it can veto
     # (the full read below) but never supply the pass. That holds only if the
     # MTA strips inbound headers naming its own id (RFC 8601 section 5), which
-    # docs/features/email.md states as a requirement.
+    # docs/how-to/connect/set-up-the-bot-mailbox.md states as a requirement.
     if not headers or not _our_headers(headers[:1], authserv_id):
         return "unstamped"
     top = _authentication_verdict(headers[:1], authserv_id, from_domain).verdict
@@ -733,7 +733,8 @@ _AUTHSERV_ID_ADVICE = (
     "\n\nThis check can be tightened. It currently reads whichever "
     "Authentication-Results header arrived on top, which a sender can write. "
     "Setting email.authserv_id to your own mail server's authserv-id scopes it "
-    "to that server's stamp and discards every other. See docs/features/email.md; "
+    "to that server's stamp and discards every other. See "
+    "docs/how-to/connect/set-up-the-bot-mailbox.md; "
     "the value is logged the next time a message authenticates cleanly."
 )
 

@@ -31,6 +31,7 @@ const db = vi.hoisted(() => ({
   writeTranscript: vi.fn(),
   appendTranscriptRows: vi.fn(),
   deleteTranscript: vi.fn(),
+  keepTranscripts: vi.fn(),
   removeCachedMessages: vi.fn(),
   readRooms: vi.fn(),
   writeRooms: vi.fn(),
@@ -294,6 +295,62 @@ describe('chat store — the offline read cache', () => {
     // The cached list is not re-stored — that would push its own expiry out
     // every time the app opened without a connection.
     expect(db.writeRooms).not.toHaveBeenCalled();
+    s.teardown();
+  });
+
+  it('drops the transcripts of rooms deleted while chat was closed here', async () => {
+    // ISSUE-1376. No `remove` frame ever reaches this browser for them. The
+    // queue text of a gone room stays, as in `forgetRoom`.
+    persisted.store.set('chat.sendQueue', JSON.stringify({ 'alice:room:t7': [{ text: 'kept' }] }));
+    const before = persisted.store.get('chat.sendQueue');
+    db.readRooms.mockResolvedValue([room(1), room(7)]);
+    api.getChatRooms.mockResolvedValue({
+      // An unlisted email thread is on the wire like any other room.
+      rooms: [room(1), { ...room(2), email_thread: true, listed: false }],
+    });
+
+    const s = await freshSession();
+    await s.init();
+
+    expect(db.keepTranscripts).toHaveBeenCalledWith('alice', ['t1', 't2']);
+    expect(persisted.store.get('chat.sendQueue')).toBe(before);
+    s.teardown();
+  });
+
+  it.each([
+    ['offline', () => conn.setOnline(false), new Error('Failed to fetch')],
+    ['a server error', () => {}, new Error('API error: 500')],
+    ['an empty list', () => {}, { rooms: [] }],
+    ['an answer with no list', () => {}, {}],
+  ])('keeps every transcript when the room fetch gives %s', async (_name, arrange, answer) => {
+    arrange();
+    db.readRooms.mockResolvedValue([room(1)]);
+    if (answer instanceof Error) api.getChatRooms.mockRejectedValue(answer);
+    else api.getChatRooms.mockResolvedValue(answer);
+    const s = await freshSession();
+    await s.init();
+    expect(db.keepTranscripts).not.toHaveBeenCalled();
+    s.teardown();
+  });
+
+  it('keeps every transcript when the server has not said who this is', async () => {
+    // The list is the session's, and the cache would be read by a remembered id.
+    api.getChatConfig.mockRejectedValue(new Error('API error: 500'));
+    db.readConfig.mockResolvedValue({ user_id: 'alice' });
+    const s = await freshSession();
+    await s.init();
+    expect(db.keepTranscripts).not.toHaveBeenCalled();
+    s.teardown();
+  });
+
+  it('leaves the cache alone on a refresh, whose list may be another account', async () => {
+    // Somebody else may have signed in from another tab since the config came.
+    const s = await freshSession();
+    await s.init();
+    db.keepTranscripts.mockClear();
+    api.getChatRooms.mockResolvedValue({ rooms: [room(1)] });
+    await s.refreshRooms();
+    expect(db.keepTranscripts).not.toHaveBeenCalled();
     s.teardown();
   });
 
