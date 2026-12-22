@@ -84,6 +84,22 @@ IMPORTED_CONFIG_HEADER = (
     "# Yours to edit: nothing regenerates it. Reference: config/config.example.toml.\n\n"
 )
 
+
+def setup_config_header(*, inline_credentials: bool) -> str:
+    """The header of the file `istota setup` writes."""
+    where = (
+        "Credentials are in this file, which is why it is 0600."
+        if inline_credentials
+        else "Credentials are not in this file: each is a file under the stack's secrets/ directory."
+    )
+    return (
+        "# Istota configuration, written once by `istota setup` and yours to edit.\n"
+        "# Nothing regenerates it. Unknown keys warn at load; a key left out takes\n"
+        "# its default. Reference: config/config.example.toml.\n"
+        f"# {where}\n\n"
+    )
+
+
 #: The `[meta] source` of a plan the web config editor hands the host.
 WEB_SOURCE = "web"
 
@@ -354,6 +370,20 @@ def _first_header_line(text: str) -> str:
     """The first line of a header istota wrote, as a header of its own."""
     first = text.split("\n", 1)[0].rstrip()
     return f"{first}\n\n" if first.startswith("# Istota configuration, ") else ""
+
+
+def without_own_header(text: str) -> str:
+    """`text` without the header istota itself put at its top, whole or cut to
+    its first line. A comment an operator added under one stays."""
+    headers = (
+        CONFIG_HEADER, WEB_CONFIG_HEADER, IMPORTED_CONFIG_HEADER,
+        setup_config_header(inline_credentials=False), setup_config_header(inline_credentials=True),
+    )
+    for header in headers:
+        for own in (header, _first_header_line(header)):
+            if text.startswith(own):
+                return text[len(own):]
+    return text
 
 
 def config_header(source: str) -> str:

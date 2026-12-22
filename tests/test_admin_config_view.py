@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from istota import apply
 from istota.webui import admin_config_view as view
 from istota.config import PRIVATE_HOST_CONSUMERS, Config
 
@@ -584,6 +585,20 @@ class TestTopLevel:
         no_comment = 'bot_name = "a # not a comment"\nx = \'#\'\ny = """\n# inside\n"""\n'
         assert view.build_config_view(Config(), document=no_comment)["has_comments"] is False
         assert view.build_config_view(Config(), document="a = 1 # trailing\n")["has_comments"] is True
+
+    @pytest.mark.parametrize("header", [
+        apply.CONFIG_HEADER, apply.WEB_CONFIG_HEADER, apply.IMPORTED_CONFIG_HEADER,
+        apply.setup_config_header(inline_credentials=False),
+        apply.setup_config_header(inline_credentials=True),
+        apply._first_header_line(apply.WEB_CONFIG_HEADER),
+    ])
+    def test_istotas_own_header_is_not_a_comment_to_lose(self, header):
+        own = header + 'bot_name = "Bot"\n'
+        assert view.build_config_view(Config(), document=own)["has_comments"] is False
+        added = header + '# keep me\nbot_name = "Bot"\n'
+        assert view.build_config_view(Config(), document=added)["has_comments"] is True
+        under = header.rstrip("\n") + '\n# keep me\nbot_name = "Bot"\n'
+        assert view.build_config_view(Config(), document=under)["has_comments"] is True
 
     def test_problems_carry_whether_they_block(self):
         from istota.apply import CheckResult

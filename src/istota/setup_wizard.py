@@ -916,19 +916,9 @@ def container_config_document(a: ContainerAnswers, *, inline_credentials: bool) 
 
 def render_container_config(a: ContainerAnswers, *, inline_credentials: bool) -> str:
     """The container ``config.toml`` text (pure)."""
-    if inline_credentials:
-        where = "Credentials are in this file, which is why it is 0600."
-    else:
-        where = (
-            "Credentials are not in this file: each is a file under the stack's "
-            "secrets/ directory."
-        )
-    header = (
-        "# Istota configuration, written once by `istota setup` and yours to edit.\n"
-        "# Nothing regenerates it. Unknown keys warn at load; a key left out takes\n"
-        "# its default. Reference: config/config.example.toml.\n"
-        f"# {where}\n\n"
-    )
+    from istota import apply  # noqa: PLC0415
+
+    header = apply.setup_config_header(inline_credentials=inline_credentials)
     return header + toml_write.dumps(container_config_document(a, inline_credentials=inline_credentials))
 
 
