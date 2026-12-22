@@ -40,7 +40,7 @@ This removes the conversation, the room's notes, the files you attached, its tas
 - some files you attached on version 0.58.0 or earlier, in `inbox/web-chat` in My files: ones you did not send, voice notes, files of a message you had deleted, and files another room uses too
 - copies in the server's backups, until those are deleted, normally after about a week
 - the count of tokens used, without any text
-- a copy of the latest messages in every other browser or app in which you read the room, for up to 30 days, unless chat was open there when you deleted it. To remove it, clear the site's data in that browser. That also deletes messages you have not sent there
+- a copy of the latest messages in every other browser or app in which you read the room, until chat is next opened there with a connection. Text you had not sent there stays
 
 ## Check that it worked
 

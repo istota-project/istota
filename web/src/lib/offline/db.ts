@@ -637,6 +637,40 @@ export async function deleteTranscript(
 }
 
 /**
+ * Forget this user's cached tails of every room whose token is not in `tokens`.
+ *
+ * For a caller holding the server's whole room list: a room deleted while this
+ * browser was not listening is told to it in no other way.
+ */
+export async function keepTranscripts(userId: string | null, tokens: string[]): Promise<void> {
+  if (!userId) return;
+  const kept = new Set(tokens);
+  const prefix = `${userId}${KEY_INFIX}`;
+  await withTx<void>(
+    [STORE_TRANSCRIPTS],
+    'readwrite',
+    (tx) => {
+      const cursoring = tx.objectStore(STORE_TRANSCRIPTS).openCursor();
+      cursoring.onsuccess = () => {
+        const cursor = cursoring.result;
+        if (!cursor) return;
+        // Matched on the record's own token, as in `removeCachedRows`.
+        const token = (cursor.value as Partial<CachedTranscript> | undefined)?.roomToken;
+        if (
+          typeof token === 'string' &&
+          String(cursor.key) === `${prefix}${token}` &&
+          !kept.has(token)
+        ) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+    },
+    undefined,
+  );
+}
+
+/**
  * Drop deleted messages from every cached room this user has.
  *
  * A deletion frame names ids and not the room they were in, so this walks the

@@ -142,7 +142,7 @@ A room, for everyone in it:
 | | Held mail, and what is under the bell |
 | | The record of mails that were sent |
 | | What the bot noted about a member elsewhere: `USER.md`, dated memories and facts |
-| | A copy of the latest messages in a browser in which chat was not open at that moment, up to 30 days |
+| | A copy of the latest messages in a browser in which chat was not open at that moment, until chat is opened there with a connection |
 | | Backups |
 
 Only the creator deletes a room. Anyone else is offered Leave instead, and a room that is open in Talk has Hide. It is refused while a member's task runs or waits in the room. The notes folder can remain if the workspace cannot be reached at that moment.
