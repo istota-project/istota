@@ -1874,6 +1874,43 @@ def check_backups_off_volume(config: "Config", probe: bool) -> CheckResult:
     )
 
 
+def check_backups_stack_files(config: "Config", probe: bool) -> CheckResult:
+    """A restore from the workspace would find the stack's settings (#1354).
+
+    `.env` and `host.env` are the host's, so `istota-stack` copies them into
+    `Backups/config/`, not the daily backup, and nothing else would say they
+    are missing until a restore. Read through `workspace_restore.stack_files`,
+    so the answer is the restore's own. Probe-gated because it reads the
+    mount. Names and a date only: the files hold the hostname and addresses.
+    """
+    from istota.maintenance import db_backup
+    from istota.maintenance.workspace_restore import Refusal, stack_files
+
+    name = "backups.stack_files"
+    mount = config.workspace_mount_path
+    if mount is None or config.workspace_path is None:
+        return CheckResult(name, SKIP, "the workspace is not a mount, so its backups hold no stack settings")
+    if not probe:
+        return CheckResult(name, SKIP, "probe disabled (the check reads the mount)")
+    if db_backup._mount_problem(config, db_backup._resolve_or_none(mount) or Path(mount)):
+        return CheckResult(name, SKIP, "the workspace is not mounted; runtime.mount_liveness reports it")
+    remedy = "Run `sudo istota-stack up` on the machine, which copies them."
+    try:
+        date, files = stack_files(Path(config.workspace_path), "9999-12-31")
+    except (Refusal, OSError) as exc:
+        return CheckResult(name, WARN, f"a restore would refuse the copies of the stack's settings: {exc}",
+                           remedy=remedy)
+    missing = [n for n in (db_backup.STACK_ENV_COPY, db_backup.HOST_ENV_COPY) if n not in files]
+    if missing:
+        return CheckResult(
+            name, WARN,
+            f"no {' or '.join(missing)} in the workspace's Backups/config: a restore would leave the "
+            "hostname, the ingress and the TLS settings to be typed in by hand",
+            remedy=remedy,
+        )
+    return CheckResult(name, OK, f"the stack's settings are in the workspace's Backups/config/{date}")
+
+
 # `runtime.workspace_disk` thresholds: WARN below either free-space floor,
 # FAIL below the last one.
 _DISK_WARN_FRACTION = 0.10
@@ -12276,6 +12313,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("runtime.workspace_disk", check_workspace_disk),
     ("runtime.data_disk", check_data_disk),
     ("backups.off_volume", check_backups_off_volume),
+    ("backups.stack_files", check_backups_stack_files),
     ("runtime.session_log_dir", check_session_log_dir),
     ("runtime.task_control_dir", check_task_control_dir),
     ("runtime.bare_metal_import", check_bare_metal_import),
@@ -12413,6 +12451,7 @@ CHECK_SCOPES: dict[str, str] = {
     "runtime.workspace_disk": DEPLOYMENT,
     "runtime.data_disk": DEPLOYMENT,
     "backups.off_volume": DEPLOYMENT,
+    "backups.stack_files": DEPLOYMENT,
     # Deployment, not image: it walks a directory on the install's own disk and
     # reads the last sweep's row out of the framework database, neither of which
     # a bare `docker run` has.

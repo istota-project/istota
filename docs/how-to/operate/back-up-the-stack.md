@@ -23,16 +23,7 @@ Keep it apart from the database backups. Whoever has both can read every credent
 ## If the workspace is in Nextcloud
 
 1. Check that the daily backups arrive. In the bot's Nextcloud files, or on the server in `/srv/mount/nextcloud/content/Backups/`, look for a recent date under `db/snapshots/` and under `config/`.
-2. Check that a date under `config/` also has `stack.env` and `host.env`, with the hostname and the way in. A first setup does not write them. If there are none, deploy the release you run again, which does:
-
-   ```bash
-   sudo grep ISTOTA_TAG= /srv/app/istota/.env
-   sudo istota-stack update vX.Y.Z
-   ```
-
-   Add `--unsigned` if it is a `main-…` name.
-
-3. Make sure that your backup of the Nextcloud covers the bot's files. The snapshots and everyone's files are there.
+2. Make sure that your backup of the Nextcloud covers the bot's files. The snapshots and everyone's files are there.
 
 ## If the files are on the server
 
@@ -101,7 +92,7 @@ An alert about a suspect snapshot means that a database lost its data, or was re
 
 ## Check that it worked
 
-`sudo istota doctor --only backups` shows no failure. Its `backups.off_volume` check warns while the snapshots are on the same disk as the databases.
+`sudo istota doctor --only backups` shows no failure. Its `backups.off_volume` check warns while the snapshots are on the same disk as the databases, and `backups.stack_files` warns when a workspace in Nextcloud has no copy of the hostname and the way in.
 
 To prove that the key and the backups belong together, [open one backup by hand](../../reference/backups.md#encryption) on another machine, with your copy of the key. Delete what you opened afterwards.
 

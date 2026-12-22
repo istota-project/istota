@@ -17,7 +17,7 @@ The daemon writes these every 24 hours (`[scheduler] db_backup_interval`) and ke
 | Row counts, and the framework database's creation id | `Backups/db/snapshots/<date>/manifest.json` | always |
 | `config.toml` and the admins file | `Backups/config/<date>/config.toml.age`, `admins.age` | where the workspace is a mount |
 
-`istota-stack update`, `setup`, `apply` and `import-standalone` copy `.env` and `host.env` to `Backups/config/<date>/` as `stack.env` and `host.env`, also only where the workspace is a mount. They hold no credential and are not encrypted. The newest set is kept past the retention. The first `setup` of an install with a Nextcloud workspace runs before the mount is up and copies nothing; the next `update`, `setup` or `apply` does.
+`istota-stack up`, `update`, `setup`, `apply` and `import-standalone` copy `.env` and `host.env` to `Backups/config/<date>/` as `stack.env` and `host.env`, also only where the workspace is a mount. They hold no credential and are not encrypted. The newest set is kept past the retention. The first `setup` of an install with a Nextcloud workspace runs before the mount is up and copies nothing; the start that follows does. `istota doctor` warns under `backups.stack_files` when there are no copies.
 
 A credential that has its own file is taken out of the `config.toml` copy. One that is written only in `config.toml` stays in it.
 

@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A restore by hand takes one run.** `db_restore --all` read the list of users before it restored the main database, so on a new machine the first run restored no module databases. It now restores the main database first. It exits 1 when the main database has no snapshot, and a module nobody used no longer fails it.
+- **A new install on Nextcloud backs up its hostname and web address settings.** The first setup ran before the workspace was mounted and silently copied nothing, so a restore left them to be typed in by hand. Every start of the stack now copies them, and `istota doctor` warns when there is no copy.
 
 ## [0.58.0] - 2026-12-22
 

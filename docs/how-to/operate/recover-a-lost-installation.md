@@ -136,7 +136,7 @@ Start with a clean Debian 13 machine. Do not go through setup on it: setup makes
 7. Read the result before you go on:
 
    - **`framework: restored` and no other failure.** The settings and every database are back. Check the next two points too.
-   - **`no stack.env or host.env copy in the backups`.** The databases are back, but the hostname, the way in and the certificate settings are not. Set them as in step 5 of [On a server, by hand](#on-a-server-by-hand), and run `sudo /srv/app/istota/src/host/provision.sh`, before you start the stack.
+   - **`no stack.env or host.env copy in the backups`.** This can happen with backups from an older release. The databases are back, but the hostname, the way in and the certificate settings are not. Set them as in step 5 of [On a server, by hand](#on-a-server-by-hand), and run `sudo /srv/app/istota/src/host/provision.sh`, before you start the stack.
    - **`framework: skipped` with a date.** That day's snapshot of the main database is damaged, and the restore used an older one. The `framework: restored` line has its date. The modules may be from a newer day. To bring one to the same day, use the command for one module below, with `--date`.
    - **`REFUSE` and a reason.** Nothing was restored. Correct the reason and run it again. `does not decrypt` means a wrong key or a damaged file. If it names a snapshot for the `--date` you gave, try another day.
    - **`REFUSE: no config copy`.** Continue with [On a server, by hand](#on-a-server-by-hand), from its step 2.
