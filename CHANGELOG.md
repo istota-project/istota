@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The speech gate reads recent messages nearly whole.** The classifier that decides whether an unaddressed message in a shared room is for the bot saw at most 400 characters of each message. The newest message, the one before it and the bot's last message now get up to 8,000, set by `[speech_gate] recent_message_chars`. Older messages keep the 400 limit.
 - **WhatsApp runs on Baileys 7.3.0.** It was on 7.0.0. The update brings the library's security fixes from 7.0.2 and 7.2.2, among them forged server certificates and crashes from malformed messages. Your pairing carries over.
 
+### Fixed
+
+- **Tasks in TASKS.md keep their upper and lower case.** The bot got each line in lower case, so a link with capitals, a file name, a code or a person's name was wrong and nothing said so. It now gets the text as you typed it, and lines that already ran do not run again.
+- **The command for storing a user's model key works as printed.** The health check for a native brain with no key, the message about missing Monarch cookies and the example configurations gave `istota secret ensure` options it does not have.
+- **Devboxes can no longer send raw packets.** An earlier change meant to take this away left Docker's default in place, so code with root in a devbox could forge a source address and get a one-way packet past the network rules. It applies when the devbox is next recreated, which `istota-stack update` does.
+
 ## [0.58.0] - 2026-12-22
 
 Money works in more than one currency. A statement in złoty, euros or any other currency imports and books as the bank stated it, exchange rates are fetched daily, and the income statement and balance sheet show totals in your ledger's own currency. A business under Polish law can issue its invoices from Istota, with the tax IDs, VAT treatment and exchange rate they need, and keep its revenue register there. A transaction can also be split, so the business ledger takes only its half of a phone bill.

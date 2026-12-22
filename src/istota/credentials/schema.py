@@ -104,11 +104,12 @@ CONNECTED_SERVICE_SCHEMA: dict[str, dict] = {
     "provider_keys": {
         "label": "Model provider keys",
         # A user's own key for a model provider, keyed by provider id
-        # (`istota secret ensure -s provider_keys -k openrouter`). In that
-        # user's tasks a request to that provider carries it in place of the
-        # deployment's key (`llm.providers.with_user_key`); internal operator
-        # calls never do. Replaced `native_brain`/`api_key`, which `istota
-        # init` moves here once.
+        # (`istota secret ensure --user <user> --service provider_keys
+        # --key openrouter --value-stdin`). In that user's tasks a request to
+        # that provider carries it in place of the deployment's key
+        # (`llm.providers.with_user_key`); internal operator calls never do.
+        # Replaced `native_brain`/`api_key`, which `istota init` moves here
+        # once.
         #
         # cli_only: not surfaced in the web UI. Opening a per-user endpoint
         # would be an SSRF surface, so a user can hold a key for a deployment

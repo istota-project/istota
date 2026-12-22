@@ -24,7 +24,8 @@ TASKS_FILE_PATTERN = re.compile(r'^TASKS\.md$', re.IGNORECASE)
 class ParsedTask:
     """A parsed task from a TASKS.md file."""
     original_line: str
-    normalized_content: str
+    text: str  # what the bot is asked, as the user typed it
+    normalized_content: str  # for comparing and hashing only
     content_hash: str
     status: str  # 'pending', 'in_progress', 'completed', 'failed'
 
@@ -171,21 +172,33 @@ def discover_tasks_files(
     return discovered
 
 
-def normalize_task_content(content: str) -> str:
-    """
-    Normalize task content for hashing.
-
-    Strips whitespace, lowercases, removes timestamps from completed tasks,
-    removes trailing ellipsis from in-progress tasks.
-    """
+def task_text(content: str) -> str:
+    """The task as the user typed it, without what the poller's markers add."""
     # Remove any timestamp prefix (e.g., "2025-01-26 12:34 | ")
     content = re.sub(r'^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*\|\s*', '', content)
     # Remove any result/error suffix (e.g., " | Result: ..." or " | Error: ...")
     content = re.sub(r'\s*\|\s*(Result|Error):.*$', '', content, flags=re.IGNORECASE)
     # Remove trailing ellipsis (from in-progress tasks)
-    content = re.sub(r'\.{2,}$', '', content)
-    # Normalize whitespace and lowercase
-    return ' '.join(content.lower().split())
+    return re.sub(r'\.{2,}$', '', content).strip()
+
+
+def tracked_task_text(row: db.IstotaFileTask) -> str:
+    """`task_text` of a stored row, which keeps the line but not the text.
+
+    A row written before #1173 may hold two lines, the first an empty checkbox;
+    only its normalized text says what ran.
+    """
+    match = TASK_PATTERN.match(row.original_line)
+    return task_text(match.group(3).strip()) if match else row.normalized_content
+
+
+def normalize_task_content(content: str) -> str:
+    """
+    Normalize task content for hashing: its text, lowercased, whitespace collapsed.
+
+    A change here changes the hash, and every line already recorded runs again.
+    """
+    return ' '.join(task_text(content).lower().split())
 
 
 def compute_content_hash(content: str) -> str:
@@ -231,6 +244,7 @@ def parse_tasks_file(content: str) -> list[ParsedTask]:
 
         tasks.append(ParsedTask(
             original_line=original_line,
+            text=task_text(task_content),
             normalized_content=normalized,
             content_hash=content_hash,
             status=status,
@@ -278,21 +292,7 @@ def update_task_in_file(
 
             if line_hash == content_hash:
                 # This is the task to update
-                # Extract the original task description (without timestamps/results/ellipsis)
-                original_content = re.sub(
-                    r'^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*\|\s*',
-                    '',
-                    task_content
-                )
-                original_content = re.sub(
-                    r'\s*\|\s*(Result|Error):.*$',
-                    '',
-                    original_content,
-                    flags=re.IGNORECASE
-                )
-                # Remove trailing ellipsis (from in-progress tasks)
-                original_content = re.sub(r'\.{2,}$', '', original_content).strip()
-
+                original_content = task_text(task_content)
                 stamp = timestamp or datetime.now().strftime('%Y-%m-%d %H:%M')
 
                 if new_status == 'in_progress':
@@ -401,7 +401,7 @@ def _poll_user_tasks_file_locked(config: Config, user_id: str, file_path: str) -
             # Create the main task
             task_id = db.create_task(
                 conn,
-                prompt=parsed_task.normalized_content,
+                prompt=parsed_task.text,
                 user_id=user_id,
                 source_type="istota_file",
                 priority=5,
@@ -665,8 +665,9 @@ def handle_tasks_file_completion(
             from istota.mail.support import get_email_config
 
             to_addr = user_config.email_addresses[0]
-            task_preview = istota_task.normalized_content[:50]
-            if len(istota_task.normalized_content) > 50:
+            text = ' '.join(tracked_task_text(istota_task).split())  # a header is one line
+            task_preview = text[:50]
+            if len(text) > 50:
                 task_preview += "..."
 
             if success:
