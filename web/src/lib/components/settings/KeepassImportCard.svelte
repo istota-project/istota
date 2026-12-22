@@ -69,6 +69,8 @@
         );
         clear();
         result = `Imported ${count} credential${count === 1 ? '' : 's'}.`;
+        if (response.granted.length)
+          result += ` New access in all rooms and in scheduled tasks: ${response.granted.join(', ')}.`;
         if (refused.length) result += ` Not imported: ${refused.join(', ')}.`;
         onImported?.();
       } else {
@@ -160,6 +162,9 @@
                   Changed since last import: {item.changed_fields.join(', ')}
                 </p>{/if}
               {#if item.hosts.length}<p class="caption">{item.hosts.join(', ')}</p>{/if}
+              {#if item.gets_access}<p class="caption">
+                  Importing it gives access in all rooms and in scheduled tasks.
+                </p>{/if}
               {#if item.reason}<p class="caption">{item.reason}</p>{/if}
             </div>
           {/each}

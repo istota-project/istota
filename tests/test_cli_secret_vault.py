@@ -256,3 +256,25 @@ def test_export_and_import_use_a_terminal_and_shared_modules(tmp_path, monkeypat
     _cmd_secret_file(config, args)
     assert secrets_store.get_secret(path, "alice", "vault_entries", "example") == "first-value"
     assert password not in capsys.readouterr().out
+
+
+def test_import_names_the_entries_that_get_access(tmp_path, monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+    from istota.cli import _cmd_secret_file
+    from istota.config import Config, UserConfig
+    from tests.test_kdbx_import import PASSPHRASE as FILE_PASSPHRASE, kdbx
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
+    path = tmp_path / "test.db"
+    db.init_db(path)
+    source = tmp_path / "logins.kdbx"
+    source.write_bytes(kdbx([{"title": "shop", "url": "https://shop.example"}, {"title": "siteless"}]))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda _: FILE_PASSPHRASE)
+    _cmd_secret_file(Config(db_path=path, users={"alice": UserConfig()}), SimpleNamespace(
+        action="import", user="alice", path=str(source), keyfile=None, include_changed=False))
+    out = capsys.readouterr().out
+    assert "new: shop\n  gets access in all rooms" in out
+    assert "new: siteless\nImported" in out
+    assert "New access in all rooms and in scheduled tasks: shop\n" in out

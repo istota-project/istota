@@ -7510,6 +7510,8 @@ export interface KeepassImportItem {
   changed_fields: string[];
   reason: string | null;
   default_selected: boolean;
+  /** Importing it gives tasks access, in all rooms and on a schedule. */
+  gets_access: boolean;
 }
 
 export interface KeepassImportPreview {
@@ -7523,6 +7525,8 @@ export interface KeepassImportPreview {
 export interface KeepassImportResult {
   imported: string[];
   not_imported: Record<string, string>;
+  /** The imported entries that got access they did not have. */
+  granted: string[];
 }
 
 function keepassImportForm(file: File, passphrase: string, keyfile: File | null): FormData {

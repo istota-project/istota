@@ -278,3 +278,87 @@ def test_a_hand_grant_keeps_a_declined_marker_for_the_export_and_doctor(tmp_path
     kp.save()
     _sync(database, path)
     assert _grant(database, "nebula") is None
+
+
+def _preview(database, path):
+    from istota.credentials import kdbx_import
+    from tests.test_kdbx_import_read import PASSPHRASE
+    return {i.name: i for i in kdbx_import.preview(database, "alice", path.read_bytes(), PASSPHRASE).items}
+
+
+def _shop_left_without_access(tmp_path, database):
+    """A credential typed in Settings with no access, after the baseline was taken (ISSUE-1359)."""
+    from istota.credentials import local
+
+    kp, path, group = _vault(tmp_path)
+    kp.add_entry(group, "nebula", "alice", "fixture-password", url="https://nebula.example")
+    kp.save()
+    _sync(database, path)
+    with db.get_db(database) as conn:
+        local.create(conn, "alice", local.LocalCredential(
+            name="shop", value="typed-value", url="https://shop.example"))
+    assert _grant(database, "shop") is None
+    return kp, path, group
+
+
+def test_a_changed_entry_does_not_grant_a_credential_the_user_left_without_access(tmp_path, database):
+    kp, path, group = _shop_left_without_access(tmp_path, database)
+    shop = kp.add_entry(group, "shop", "", "new-password", url="https://shop.example")
+    kp.save()
+    item = _preview(database, path)["shop"]
+    assert (item.status, item.gets_access) == ("changed", False)
+    assert _sync(database, path).granted == []
+    assert _grant(database, "shop") is None
+    # The first import must not leave a marker that the second one acts on.
+    shop.password = "newer-password"
+    kp.save()
+    _sync(database, path)
+    assert _grant(database, "shop") is None
+
+
+def test_an_unscoped_change_does_not_leave_a_marker_a_scoped_one_acts_on(tmp_path, database):
+    from istota.credentials import local
+
+    kp, path = _new_db(tmp_path)
+    kp.add_entry(kp.root_group, "nebula", "alice", "fixture-password", url="https://nebula.example")
+    kp.save()
+    _sync(database, path)
+    with db.get_db(database) as conn:
+        local.create(conn, "alice", local.LocalCredential(
+            name="shop", value="typed-value", url="https://shop.example"))
+    shop = kp.add_entry(kp.root_group, "shop", "", "new-password", url="https://shop.example")
+    kp.save()
+    _sync(database, path)
+    kp.move_entry(shop, kp.add_group(kp.root_group, "istota"))
+    shop.password = "newer-password"
+    kp.save()
+    _sync(database, path)
+    assert _grant(database, "shop") is None
+
+
+def test_the_preview_and_the_result_name_every_entry_that_gets_access(tmp_path, database):
+    kp, path, group = _vault(tmp_path)
+    kp.add_entry(group, "nebula", "alice", "fixture-password", url="https://nebula.example")
+    kp.add_entry(group, "siteless", "alice", "fixture-password")
+    tagged = kp.add_entry(group, "pulsar", "alice", "fixture-password", url="https://pulsar.example")
+    tagged.tags = ["istota:nogrant"]
+    kp.save()
+    assert {n for n, i in _preview(database, path).items() if i.gets_access} == {"nebula"}
+    assert _sync(database, path).granted == ["nebula"]
+    tagged.tags = []
+    tagged.password = "updated-value"
+    kp.save()
+    assert {n for n, i in _preview(database, path).items() if i.gets_access} == {"pulsar"}
+    assert _sync(database, path).granted == ["pulsar"]
+
+
+def test_a_grant_the_user_revoked_is_not_named_as_new_access(tmp_path, database):
+    kp, path, group = _vault(tmp_path)
+    entry = kp.add_entry(group, "nebula", "alice", "fixture-password", url="https://nebula.example")
+    kp.save()
+    _sync(database, path)
+    _settings(database, "delete", "nebula")
+    entry.password = "rotated-password"
+    kp.save()
+    assert _preview(database, path)["nebula"].gets_access is False
+    assert _sync(database, path).granted == []

@@ -137,10 +137,24 @@ def baseline_auto_grants(conn, user_id, stored_owners):
                      (user_id, NAMESPACE, AUTO_GRANT_PREFIX + owner, AUTO_GRANT_PREEXISTING))
 
 
-def auto_grant_vault_entries(conn, user_id, owners, *, declined, scoped):
-    """Grant vault entries the sync sees for the first time (ISSUE-590).
+def import_grants(conn, user_id, owner, *, new, declined, scoped, hosts):
+    """Whether importing ``owner`` gives it access. The preview shows this answer.
 
-    ``owners`` are the entry names the file produced this pass, ``declined``
+    An entry that is stored and has no marker was made in Istota, and having no
+    grant is what the user chose for it (ISSUE-1359). Only an entry the import
+    creates, or one an earlier import left undecided, is granted.
+    """
+    marker = auto_grant_marker(conn, user_id, owner)
+    if marker in (AUTO_GRANT_DONE, AUTO_GRANT_PREEXISTING) or (marker is None and not new):
+        return False
+    return bool(scoped and hosts and not declined) and get_grant(conn, user_id, owner) is None
+
+
+def auto_grant_vault_entries(conn, user_id, owners, *, new, declined, scoped):
+    """Grant vault entries the import sees for the first time (ISSUE-590).
+
+    ``owners`` are the entry names the file produced this pass, ``new`` the
+    ones that were not stored before it, ``declined``
     the ones tagged ``istota:nogrant`` or created by a task under
     ``generated/``. The marker is the whole record of "first time" and is
     never cleared, like the ``revision:`` tombstone: deleting an entry and
@@ -151,9 +165,11 @@ def auto_grant_vault_entries(conn, user_id, owners, *, declined, scoped):
     (``put_grant``) and the user's revoke (``revoke_grant``) set any marker
     but ``declined`` to ``granted`` (ISSUE-1198). Nothing is granted from
     an unscoped read, where the whole file stands in for the ``istota`` group.
-    Caller owns the transaction. Returns how many grants were created.
+    A stored entry with no marker gets neither a grant nor a marker, or the
+    next import would act on it. Caller owns the transaction. Returns the
+    names that were granted.
     """
-    count = 0
+    granted = []
     for owner in sorted(owners):
         marker = auto_grant_marker(conn, user_id, owner)
         if marker in (AUTO_GRANT_DONE, AUTO_GRANT_PREEXISTING):
@@ -164,15 +180,19 @@ def auto_grant_vault_entries(conn, user_id, owners, *, declined, scoped):
                 db.kv_set(conn, user_id, NAMESPACE, key, AUTO_GRANT_DECLINED)
             continue
         if get_grant(conn, user_id, owner) is None:
+            if marker is None and owner not in new:
+                continue
             binding = get_entry_binding(conn, user_id, owner)
-            if not scoped or not binding or not binding["hosts"] or binding["source"] not in ("vault", "local"):
+            hosts = binding["hosts"] if binding and binding["source"] in ("vault", "local") else []
+            if not import_grants(conn, user_id, owner, new=owner in new, declined=False,
+                                 scoped=scoped, hosts=hosts):
                 if marker != AUTO_GRANT_PENDING:
                     db.kv_set(conn, user_id, NAMESPACE, key, AUTO_GRANT_PENDING)
                 continue
             put_grant(conn, user_id, owner, allow_scheduled=True)
-            count += 1
+            granted.append(owner)
         db.kv_set(conn, user_id, NAMESPACE, key, AUTO_GRANT_DONE)
-    return count
+    return granted
 
 
 def grant_created_entry(conn, user_id, owner, task_id, *, extend_snapshot=True):

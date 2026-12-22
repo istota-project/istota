@@ -30,6 +30,8 @@ class ImportItem:
     changed_fields: tuple[str, ...]
     reason: str | None
     default_selected: bool
+    #: Importing this entry gives tasks access to it, in every room and on a schedule.
+    gets_access: bool = False
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class ImportPreview:
 class ImportResult:
     imported: list[str]
     not_imported: dict[str, str]
+    granted: list[str] = dataclass_field(default_factory=list)
 
 
 def _field(owner, name):
@@ -84,6 +87,12 @@ def _entries(read):
                 members[name] = (value, {**binding, "credential": owner, "kind": kind})
         entries[owner] = members
     return entries
+
+
+def _entry_hosts(owner, members):
+    """The sites the entry's grant will cover: ``bindings.get_entry_binding`` after the write."""
+    binding = members[owner] if owner in members else next(iter(members.values()))
+    return binding[1]["hosts"]
 
 
 def _preview(conn, user_id, read, entries):
@@ -144,9 +153,12 @@ def _preview(conn, user_id, read, entries):
         else:
             status = "new" if not current else "changed" if changed else "unchanged"
         hosts = tuple(sorted({h for _, binding in members.values() for h in binding["hosts"]}))
+        gets_access = (origin == "entry" and status in ("new", "changed") and grants.import_grants(
+            conn, user_id, owner, new=status == "new", declined=owner in read.no_auto_grant,
+            scoped=read.scoped, hosts=_entry_hosts(owner, members)))
         items.append(ImportItem(owner, origin, tuple(_field(owner, n) for n in members), hosts,
                                 status, tuple(sorted(changed)) if status == "changed" else (),
-                                reason, status == "new"))
+                                reason, status == "new", gets_access))
     named = {item.name for item in items}
     skipped = list(read.skipped)
     for name in sorted(read.held):
@@ -188,6 +200,7 @@ def apply(db_path, user_id, data: bytes, passphrase: str, *, selected: Sequence[
         groups = bindings.credential_groups(conn, user_id)
         grants.baseline_auto_grants(conn, user_id, groups)
         owners = []
+        new = set()
         changed = 0
         for owner in dict.fromkeys(selected):
             item = items.get(owner)
@@ -230,17 +243,19 @@ def apply(db_path, user_id, data: bytes, passphrase: str, *, selected: Sequence[
                     store.set_secret(None, user_id, _SERVICE, name, value,
                                      binding=binding, connection=conn, actor=actor)
                 owners.append(owner)
+                if item.status == "new":
+                    new.add(owner)
             for name in (() if migration else set(groups.get(owner, [])) - set(members)):
                 store.delete_secret(None, user_id, _SERVICE, name, connection=conn, actor=actor)
             imported.append(owner)
             changed += item.status == "changed"
             audit.record(conn, user_id, action="import", actor=actor, name=owner)
-        grants.auto_grant_vault_entries(conn, user_id, owners,
-                                       declined=read.no_auto_grant, scoped=read.scoped)
+        granted = grants.auto_grant_vault_entries(conn, user_id, owners, new=new,
+                                                  declined=read.no_auto_grant, scoped=read.scoped)
         audit.record(conn, user_id, action="import", actor=actor,
                      detail={"imported": len(imported), "changed": changed,
                              "new": len(imported) - changed, "digest": read.digest[:12]})
-    return ImportResult(imported, not_imported)
+    return ImportResult(imported, not_imported, granted)
 
 
 VAULT_WRITE_GROUP = "generated"

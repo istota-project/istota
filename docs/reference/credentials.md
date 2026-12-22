@@ -117,7 +117,7 @@ A credential needs a site and access before a task can use it.
 | Saved from a link | The conversation where you asked. The task that asked for the link, and tasks it started, cannot use it |
 | Made by the bot | The conversation of that task. No scheduled tasks |
 | First import from an `istota` group in a KeePass file, with a site | All rooms and scheduled tasks, unless it is tagged `istota:nogrant` |
-| Import of a changed entry | What you set stays. One that never had access can get it as on a first import |
+| Import of a changed entry | What you set stays, and so does having no access on one you added in Istota. One that an earlier import left without access, for want of a site or an `istota` group or because of the tag, gets it as on a first import. The preview says which |
 | Import from a file without an `istota` group, or of an entry under `generated` | None |
 | Restored from history after it was deleted | None |
 | Already there when the broker was first turned on | All rooms and scheduled tasks, once, for each credential with a site that was not declined. "Allow all existing" is the same action |

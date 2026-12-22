@@ -1476,6 +1476,8 @@ def _cmd_secret_file(config, args) -> None:
             preview = kdbx_import.preview(config.db_path, args.user, data, passphrase, keyfile=keyfile)
             for item in preview.items:
                 print(f"{item.status}: {names.label_for_display(item.name)}")
+                if item.gets_access:
+                    print("  gets access in all rooms and in scheduled tasks when imported")
             selected = [item.name for item in preview.items if item.status == "new"
                         or (args.include_changed and item.status == "changed")]
             if not selected:
@@ -1484,6 +1486,9 @@ def _cmd_secret_file(config, args) -> None:
             result = kdbx_import.apply(config.db_path, args.user, data, passphrase,
                 selected=selected, expected_digest=preview.digest, actor="import", keyfile=keyfile)
             print(f"Imported {len(result.imported)} credentials.")
+            if result.granted:
+                labels = ", ".join(names.label_for_display(name) for name in result.granted)
+                print(f"New access in all rooms and in scheduled tasks: {labels}")
     except (OSError, ValueError, names.VaultError) as exc:
         # Exceptions from parsers and paths can contain caller-supplied data.
         print(f"Error: credential {args.action} failed ({type(exc).__name__})", file=sys.stderr)
