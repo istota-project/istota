@@ -86,13 +86,52 @@ On the machine, under `/srv/app/istota`:
 | `.env`, `host.env` | The stack's and the machine's own settings. |
 | `rclone.conf` | The Nextcloud mount, when the workspace is in Nextcloud. |
 
+## A browser setup, from start to finish
+
+`istota-stack setup --web` makes a one-use code and a self-signed certificate that is valid for two days. It prints an address and the certificate's SHA-256 fingerprint, and serves the page on port 443:
+
+```
+https://203.0.113.5/istota/setup#code=7KQ2M-X9D4F-H3T8W-QP6ZA
+```
+
+| | |
+|---|---|
+| Certificate | The browser warns about it. Compare its fingerprint with the printed one before you go on. |
+| Code | It is in the part of the address that a browser does not send to a server. The first browser to use it gets the only session. |
+| See it again | `istota-stack setup-code`, while a setup is running. |
+| Start over | Stop it with Ctrl-C, `istota-stack setup-cancel` or `systemctl stop istota-setup`, and run it again for a new code. |
+| It stops by itself | After an hour without a request, or fifty wrong codes. |
+| Behind a provider's NAT | The printed address is the private one. Use the public one with the same code. |
+| `--local` | Plain HTTP on `127.0.0.1`, without a certificate. The port is `LOCAL_FORWARD_PORT` in `host.env`, or 8080. The page then answers only at `localhost`, `127.0.0.1` or `[::1]`. |
+| `ISTOTA_SETUP_PUBLISH` | Another address and port than 443, such as `0.0.0.0:8443`. |
+| On a new server | `istota-setup.service` runs it. `install.sh --server` and `host/cloud-init.yaml` start it, and `journalctl -u istota-setup` has the address. It is skipped once `config.toml` exists. |
+
+Finish writes the settings, the credentials and your sign-in. The machine then builds what the answers need, sets itself up and starts the stack. This takes minutes when the browser or Claude Code has to be built. If Finish fails partway, the output names the files it left.
+
+The terminal setup stops after it has written the files. `istota-stack check-image || istota-stack update <tag>`, then `/srv/app/istota/src/host/provision.sh`, then `systemctl enable --now istota-stack` do the rest.
+
+Without `--force`, both refuse when a `config.toml` exists.
+
 ## Running it again
 
-`istota-stack setup --web --force` and `istota-stack setup --force` start from the current answers. They keep a credential that is not retyped, and do not change the user, their name, email, time zone or features. They write the whole `config.toml`, so a setting that no question covers returns to its default. The previous files are kept as backups.
+`istota-stack setup --web --force` and `istota-stack setup --force` start from the current answers, and write the same files back if you change nothing.
+
+| | |
+|---|---|
+| Credentials | One that is not retyped is kept, unless the server it belongs to changes: a new Nextcloud address drops the app password, a new IMAP server the email password, and a new CalDAV address the calendar password. |
+| Signing in with Nextcloud | A new Nextcloud address turns it off. The terminal setup can turn it on again. |
+| Not changed | The user, their name, email, time zone and features. The browser shows them and has no password screen. |
+| Set back to the default | Every setting in `config.toml` that no question covers. A browser run keeps the ones listed under [In the browser](#in-the-browser) that it does not ask about. |
+| Backups | `config/config.toml.bak.<time>`, and `.env`, `host.env` and `rclone.conf` in `/srv/app/istota/backups/setup-<time>/`. The newest ten of each are kept. |
+| Refused | A `[brain] kind` other than `claude_code` or `native`, and a `COMPOSE_PROFILES` entry setup does not know. In the browser also a `config.toml` that cannot be read, and an install without exactly one user who is both in `config/admins` and in a `[users.<id>]` block. |
+
+A browser run stops the stack and the browser's watchdog while the page is open. If it does not finish, whether by Ctrl-C, `setup-cancel`, the idle hour or a failure, the previous files are put back and the stack is started on them. After Finish has installed the new files there is no way back of that kind: if a build fails then, the stack stays stopped, and the message names the `istota-stack update <tag>` that builds it again.
+
+On an install at its own web address, browsers have been told to insist on a valid certificate for a year. The page then uses the Let's Encrypt certificate. Without one, only the IP address is printed.
 
 ## Used by
 
 - [How to install Istota on a server](../how-to/install/install-on-a-server.md)
 - [How to install the Mac app](../how-to/install/install-the-mac-app.md)
 - [How to install Istota on a Mac from the command line](../how-to/install/install-on-a-mac-from-the-command-line.md)
-- [Running setup again](../deployment/running-the-stack.md#running-setup-again)
+- [How to manage the stack](../how-to/operate/manage-the-stack.md#go-through-setup-again)

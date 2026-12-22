@@ -6,7 +6,7 @@ sidebar_label: Move to a local workspace
 
 This guide shows you how to move an install's files out of Nextcloud and onto the machine that runs Istota. It applies when the workspace is in the bot's Nextcloud files, which `host.env` records as `STORAGE=nextcloud`. Talk and the `nextcloud` skill stay connected to your Nextcloud.
 
-The Nextcloud copy is left in place, so you can [go back](#going-back). [Storage](../../deployment/running-the-stack.md#storage) describes the two modes, and [Where the workspace lives](../../features/nextcloud.md#where-the-workspace-lives) says what each means for the `nextcloud` skill.
+The Nextcloud copy is left in place, so you can [go back](#going-back). [Storage](../../reference/stack.md#storage) describes the two modes, and [Where the workspace lives](../../features/nextcloud.md#where-the-workspace-lives) says what each means for the `nextcloud` skill.
 
 Tell your users before you start. After the move, changes they make in their Nextcloud folder no longer reach Istota.
 
@@ -77,7 +77,7 @@ Check that `istota doctor` ends with no `FAIL`, that your files are in the web U
 
 Users reach their files in the web UI, under Files. Their bot folder in Nextcloud stays as it was on the day of the move, and the share that showed it to them is left in place. A change made there after the move does not reach Istota.
 
-Back up `/srv/app/istota/data`, which now holds the workspace as well as the databases. See [Backing up a local install](../../deployment/running-the-stack.md#backing-up-a-local-install).
+Back up `/srv/app/istota/data`, which now holds the workspace as well as the databases. See [how to back up the stack](../operate/back-up-the-stack.md#if-the-files-are-on-the-server).
 
 ## Going back
 

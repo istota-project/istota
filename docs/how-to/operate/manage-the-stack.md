@@ -1,0 +1,145 @@
+---
+sidebar_label: Manage the stack
+---
+
+# How to manage the stack
+
+This guide shows you how to look at a running install, read its logs, restart it, change its settings and turn optional services on or off.
+
+Run every command on the server, as root. On a Mac, run the same `istota-stack` and `istota` commands on the Mac without `sudo`, and open a shell in the VM with `istota-stack shell` for anything else. [How to manage the Mac VM](manage-the-mac-vm.md) covers the VM itself.
+
+Use `istota-stack compose` where you would use `docker compose`. A bare `docker compose` misses the stack's paths and settings.
+
+## See what is running
+
+```bash
+sudo istota-stack compose ps                      # the containers and their health
+sudo istota doctor                                # what is wrong, with a remedy for each
+sudo grep ISTOTA_TAG= /srv/app/istota/.env        # the deployed release
+```
+
+## Read the logs
+
+```bash
+sudo journalctl CONTAINER_NAME=istota-daemon-1 -f     # follow the daemon
+sudo istota-stack compose logs --tail 50 web          # one service's last lines
+```
+
+Every service logs to the journal under its container's name. Anything that ships the machine's journal ships the stack's logs with it.
+
+To give logs to someone else, print them with the credentials and address secrets taken out:
+
+```bash
+sudo istota-stack logs --since 24h > istota.log
+```
+
+If it prints nothing and exits 78, it could not read a file that holds a secret, so it could not redact it. A credential written directly in `config.toml` is not redacted. Run `sudo istota doctor --only security.inline_credentials` first, and move what it names into a credential file.
+
+## Stop, start and restart
+
+```bash
+sudo istota-stack down && sudo istota-stack up
+```
+
+A running task is interrupted. The stack also starts at boot. To keep it stopped across a reboot, run `sudo systemctl disable --now istota-stack`, and `enable --now` to bring it back.
+
+If a command says that another `istota-stack` command holds the lock, wait for that one to finish.
+
+## Change a setting
+
+Choose one way:
+
+- **In the web UI.** An admin opens Admin > Configuration, changes the setting and submits it. The machine checks the change, writes it and restarts the stack.
+- **In the file.** Edit `/srv/app/istota/config/config.toml` with `sudo -e`, then restart the stack.
+- **From a plan.** Run `sudo istota-stack apply plan.toml` with a [settings plan](../../configuration/declarative-settings.md). It restarts the stack only when the change needs it.
+
+If the daemon does not start after an edit, read its log. The web UI and `apply` keep the previous file as `config/config.toml.bak.<time>`; an edit by hand does not, so copy the file first.
+
+## Replace a credential
+
+1. Write the new value to a private file, with the credential's file name from [Credential files](../../reference/stack.md#credential-files):
+
+   ```json
+   {"secrets": {"istota_email_imap_password": "the new password"}}
+   ```
+
+2. Store it, delete the file and restart:
+
+   ```bash
+   sudo istota-stack put-files < credentials.json
+   rm credentials.json
+   sudo istota-stack down && sudo istota-stack up
+   ```
+
+`put-files` exits 2 when it changed something, which is a success.
+
+If you replace the bot's Nextcloud app password and the workspace is in Nextcloud, the mount has a copy of its own in `rclone.conf`. Run setup again instead, which writes both.
+
+## Go through setup again
+
+Use this to change the storage, the address or the AI service, where several settings and credentials belong together.
+
+```bash
+sudo istota-stack setup --web --force    # in the browser
+sudo istota-stack setup --force          # in the terminal
+```
+
+Both start from the current answers. They write the whole `config.toml`, so a setting that setup does not ask about goes back to its default. If you have changed such settings, use one of the ways under [Change a setting](#change-a-setting).
+
+The browser run stops the stack while the page is open and starts it again at the end. To give up, press Ctrl-C or run `sudo istota-stack setup-cancel`; the previous setup is put back and started.
+
+The terminal run only writes files. Finish it yourself:
+
+```bash
+sudo istota-stack check-image || sudo istota-stack update <deployed tag>
+sudo /srv/app/istota/src/host/provision.sh
+sudo istota-stack down && sudo istota-stack up
+```
+
+Add `--unsigned` to that `update` if `.env` has `ISTOTA_TAG_UNSIGNED=1`.
+
+If setup refuses to start, change the value it names on the Configuration page first. [Setup questions](../../reference/setup-questions.md#running-it-again) lists what it refuses and where the previous files are kept.
+
+## Turn an optional service on or off
+
+The browser, the WhatsApp sidecar and the Talk signaling server are off unless setup turned them on.
+
+1. Edit `COMPOSE_PROFILES` in `/srv/app/istota/.env`. It is a comma-separated list of `browser`, `whatsapp-baileys` and `signaling`:
+
+   ```bash
+   COMPOSE_PROFILES=browser,signaling
+   ```
+
+2. Start or remove the containers, and bring the machine's timers in line:
+
+   ```bash
+   sudo istota-stack up
+   sudo /srv/app/istota/src/host/provision.sh
+   ```
+
+   Both are needed for the browser, whose watchdog timer `provision.sh` turns on or off.
+
+3. Finish the feature's own setup: [the browser](run-the-browser-container.md), [WhatsApp](../../features/whatsapp.md) or [the signaling server](../connect/run-the-talk-signaling-server.md).
+
+Turn `whatsapp-baileys` on only with `[whatsapp] provider = "baileys"`. Pair the session from the running stack: in Admin > Connections, use the control that asks you to type a phrase, or run `sudo istota whatsapp pair --reset`. The first pairing needs the reset too, since a plain `istota whatsapp pair` is refused.
+
+Location, SMS and Meta's WhatsApp API need no extra service. Set `enabled = true` in their section of `config.toml`.
+
+## Free disk space
+
+```bash
+sudo istota-stack reclaim                       # what the stack left behind, with sizes
+sudo istota-stack reclaim --apply root-caches   # remove the items you name
+```
+
+Removing an item cannot be undone. Read [what each one is](../../reference/cli.md#what-reclaim-lists) first: the old state volume can hold the only copy of old data. Do not run `docker system prune -a`. It removes the previous release's images, which `rollback` needs.
+
+## Check that it worked
+
+`sudo istota-stack compose ps` shows the services you expect as running and healthy, and `sudo istota doctor` ends with no `FAIL` line. After a change of credential or model, send the bot a message.
+
+## Related
+
+- [The stack](../../reference/stack.md)
+- [`istota-stack` on the VM](../../reference/cli.md#istota-stack-on-the-vm)
+- [How to update Istota](update.md)

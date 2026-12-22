@@ -96,7 +96,7 @@ On the VM, `istota-stack apply settings.json --secrets-file private-settings.jso
 
 ## With Ansible
 
-The [management role](../deployment/ansible.md) takes the same plan as `istota_plan`. `--format ansible` writes the snapshot as a `group_vars` file setting that variable, so it goes into the estate's inventory, encrypted, with nothing to edit:
+The [management role](../how-to/operate/manage-a-vm-with-ansible.md) takes the same plan as `istota_plan`. `--format ansible` writes the snapshot as a `group_vars` file setting that variable, so it goes into the estate's inventory, encrypted, with nothing to edit:
 
 ```bash
 plan=$(ssh vm sudo istota snapshot --format ansible) \

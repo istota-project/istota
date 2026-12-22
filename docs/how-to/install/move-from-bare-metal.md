@@ -156,5 +156,5 @@ If the old install was on another host, retire that host as a whole.
 ## Related
 
 - [What the bare-metal import moves](../../reference/bare-metal-import.md)
-- [Running the stack](../../deployment/running-the-stack.md)
-- [Ansible management role](../../deployment/ansible.md)
+- [How to manage the stack](../operate/manage-the-stack.md)
+- [How to manage a VM with Ansible](../operate/manage-a-vm-with-ansible.md)

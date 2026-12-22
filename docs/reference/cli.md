@@ -15,7 +15,7 @@ istota -c CONFIG apply -f PLAN --prune --prune-secrets
 istota apply -f PLAN --check --json
 ```
 
-`--user` and `--patch` are repeatable on both commands. Snapshot defaults to TOML on stdout; file output is atomic and private. It exports settings without credential values or runtime history and refuses stored briefing definitions with embedded credentials. Diagnostics go to stderr. `--no-meta` removes the ownership-preserving snapshot metadata. `--format ansible` writes the JSON under an `istota_plan` key, a `group_vars` file for the [management role](../deployment/ansible.md).
+`--user` and `--patch` are repeatable on both commands. Snapshot defaults to TOML on stdout; file output is atomic and private. It exports settings without credential values or runtime history and refuses stored briefing definitions with embedded credentials. Diagnostics go to stderr. `--no-meta` removes the ownership-preserving snapshot metadata. `--format ansible` writes the JSON under an `istota_plan` key, a `group_vars` file for the [management role](../how-to/operate/manage-a-vm-with-ansible.md).
 
 Apply exits 0 unchanged, 2 changed or would change, and 1 refused or failed. `--check` uses its own 0 valid / 1 invalid contract and `--json` envelope. `--continue-on-error` permits later independent users after a runtime failure. `--actor` names the group owner a plan's group briefings are written as, and is required for those writes. `--input-format role-vars` reads the management role's private variable envelope instead of a plan. `--backup N` retains configuration backups. See [declarative settings](../configuration/declarative-settings.md) for defaults, pruning, credentials, path patches and partial failure behavior.
 
@@ -202,7 +202,7 @@ Only `-u`/`--user` has a short form. `--service`, `--key`, and `--value` are lon
 
 `ensure` and `remove` also accept a skill plugin's `plugin_*` service and the keys its manifest declares, while that plugin is loaded (see [giving a plugin its credentials](../plugins/installing.md#giving-a-plugin-its-credentials)). A settings plan's secrets take them the same way.
 
-`--value-stdin` reads the value from stdin instead (the whole input, less one trailing line ending), so it is not on the command line, where other processes on the host can read it. The [Ansible management role](../deployment/ansible.md) passes every user secret this way.
+`--value-stdin` reads the value from stdin instead (the whole input, less one trailing line ending), so it is not on the command line, where other processes on the host can read it. The [Ansible management role](../how-to/operate/manage-a-vm-with-ansible.md) passes every user secret this way.
 
 
 Export requires a terminal and prints a generated password once. Import prompts privately for the source passphrase, prints a preview, and imports new entries; `--include-changed` also replaces changed entries. Both use the same credential modules as Settings.
@@ -352,7 +352,7 @@ Without `-t`, it walks every Talk-origin room. Use it after binding existing Tal
 istota devbox compose-file [--state-dir PATH] > compose.devbox.yml   # One devbox service per [devbox] users entry
 ```
 
-Prints the stack's second compose file: a `devbox-<user>` service per user and the `daemon` service's mounts of each user's exec and credential socket volumes. It creates each user's repos directory first, and exits 1 naming the key when a socket directory or `repos_dir` is outside `/data`. `--state-dir` names the host directory bound at `/data`; with it each user's repos mount is a bind below that directory, and without it a `subpath` of the state volume. `istota-stack` passes it. See [Devboxes](../deployment/running-the-stack.md#devboxes).
+Prints the stack's second compose file: a `devbox-<user>` service per user and the `daemon` service's mounts of each user's exec and credential socket volumes. It creates each user's repos directory first, and exits 1 naming the key when a socket directory or `repos_dir` is outside `/data`. `--state-dir` names the host directory bound at `/data`; with it each user's repos mount is a bind below that directory, and without it a `subpath` of the state volume. `istota-stack` passes it. See [Devboxes](stack.md#devboxes).
 
 ### Workspace
 
@@ -575,7 +575,7 @@ istota init --check-schema                   # Exit 3 when a newer release migra
 istota init --relocate-rooms --scheduler-stopped   # Offline room-identity relocation; stop every writer first
 ```
 
-`istota init` exits 3, writing nothing, when the database was migrated by a newer release; `istota-stack rollback` asks this before it switches. `--relocate-rooms` is the offline step described in [Running the stack](../deployment/running-the-stack.md#room-identities-offline-maintenance-required).
+`istota init` exits 3, writing nothing, when the database was migrated by a newer release; `istota-stack rollback` asks this before it switches. `--relocate-rooms` is the offline step in [How to upgrade from an old release](../how-to/operate/upgrade-from-an-old-release.md#if-rooms-still-have-their-old-identities).
 
 ### Doctor
 
@@ -727,11 +727,9 @@ istota-stack help
 
 `update` refuses a branch, a bare commit, a lightweight or unsigned tag, and a signature the release key in `allowed_signers` does not accept; `--unsigned` drops only the signature checks. `--bundle` takes the one tag from a git bundle (the Mac app's release) instead of fetching from origin, never over a tag the checkout already has, and is refused with `--unsigned`. `--images DIR` loads `images-TAG.tar` from DIR in place of a build, after checking `images-TAG.json`: its signature in the `istota-images` namespace against `allowed_signers`, the tag and the archive's SHA-256 it names, and the ID of every image the load reports. A refused archive changes nothing, and images a refused load replaced are put back. It is also refused with `--unsigned`. Once the stack is up on those images it runs `local-layers`, which builds what no release may carry: Claude Code as `istota:TAG-cc`, which `.env`'s `ISTOTA_IMAGE` then makes daemon and web run, and Google Chrome as `istota-browser:TAG`, the browser Dockerfile's `chrome` stage on the archive's `istota-browser-base:TAG`. `host.env`'s `ISTOTA_LOCAL_LAYERS` picks which; a Claude Code layer that is no longer wanted is removed, and a layer that fails leaves the stack on the release's own image and is tried again on the next run. A Chrome layer built for an older stable release than Google's current one is built again; when Google cannot be asked, the existing layer is kept. An update changes `allowed_signers` only to follow a release key rotation the tag carries, signed by the key the machine holds and by its successor, and only once the tag verifies against the new key; it writes the new key into `host.env` and a line into `release-key-history` first. `update --unsigned` and `rollback` never follow one. `trust-signer` is the way to change the key by hand: it writes `RELEASE_SIGNING_KEY` in `host.env`, the history line and `allowed_signers`, and refuses a key the history retired unless given `--force`. `release-key` prints `key=`, `fingerprint=`, `sequence=` and one `retired=` line per retired fingerprint, or one JSON object with `--json`. See [Release key rotation](../deployment/security.md#release-key-rotation). A failed build leaves the previous tag running. `rollback` asks the previous image whether it can run the database first, and returns to a signed tag without checking its signature again when the ref still names the tag object `update` recorded (`ISTOTA_PREVIOUS_TAG_OBJECT`); a ref that moved is refused with 65. Both reprovision the host when the release changed what `provision.sh` installs.
 
-Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `import-bare-metal`, `restore`, `import-standalone`, `retire-bare-metal`, `localize-workspace`, `up`, `down`, `host-env KEY=VALUE`, `hold on|off`, `trust-signer`, `push-key`, `local-layers`, `plugins sync`, `reclaim --apply`) takes one lock; `local-layers --status`, `plugins status`, `hold` and `reclaim` with no arguments take none. A second one waits up to ten minutes, then names the verb holding it. `setup --web` never waits, and `config-apply` exits quietly when another verb holds the lock. `setup-cancel` takes no lock, since the setup it ends holds it. `browser-grant-addresses`, `logs` and `release-key` take none either.
+Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `import-bare-metal`, `restore`, `import-standalone`, `retire-bare-metal`, `localize-workspace`, `up`, `down`, `host-env KEY=VALUE`, `hold on|off`, `trust-signer`, `push-key`, `local-layers`, `plugins sync`, `reclaim --apply`) takes one lock; `local-layers --status`, `plugins status`, `hold` and `reclaim` with no arguments take none. A second one waits up to ten minutes, then names the verb holding it. `systemctl stop istota-stack` allows eleven, so it reaches that message. `setup --web` never waits, and `config-apply` exits quietly when another verb holds the lock. `setup-cancel` takes no lock, since the setup it ends holds it. `browser-grant-addresses`, `logs` and `release-key` take none either.
 
-`hold on` keeps the stack's containers off every network outside their own, across reboots, until `hold off`; `hold` with no argument says whether it is on. Either change restarts a running stack onto it. `restore --hold` puts the hold on before it restores, so a restored stack cannot poll mail or send messages until you lift it. See [Recovering a lost installation](../deployment/running-the-stack.md#recovering-a-lost-installation).
-
-`logs` redacts every line before printing it: each value the stack holds in a secret file, and the userinfo, query and fragment of every web address. See [container logs](../deployment/running-the-stack.md#container-logs).
+`hold on` keeps the stack's containers off every network outside their own, across reboots, until `hold off`; `hold` with no argument says whether it is on. Either change restarts a running stack onto it. `restore --hold` puts the hold on before it restores, so a restored stack cannot poll mail or send messages until you lift it. See [What `hold` blocks](#what-hold-blocks).
 
 `apply --no-restart` writes the change and records the restart as owed instead of taking it; the next `apply` without the flag restarts once for both. That is how a play that changes the config and then the user settings restarts the stack only once. `--secrets-file` passes a private sidecar with the plan's credentials (see [settings plans](../configuration/declarative-settings.md)).
 
@@ -740,6 +738,66 @@ Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `im
 `plugins sync` is described in [installing a plugin](../plugins/installing.md#what-plugins-sync-does).
 
 Exit codes: 0 done, 1 a failure, 2 `apply` changed the config (or `check-image` wants a rebuild, or `plugins sync` installed a change), 3 the previous image refused the database (`rollback`), 64 a usage error (a malformed `logs --since` included), 65 a tag refused, 78 a secret file `logs` cannot read, with nothing printed. `exec` and `compose` return the command's own status.
+
+### What update does
+
+With no tag, `update` picks the newest `vX.Y.Z` by version number, so `v0.10.0` is newer than `v0.9.9`.
+
+| Case | Result |
+|---|---|
+| `.env` already names the newest tag as a signed install, or a deployment on a later commit, such as a `main-<hex>` after the release | Nothing is done |
+| The newest tag fails its check | Exit 65. An older release is never installed instead |
+| A tag is named | It is built again, even when it is the one running |
+| `--unsigned latest` | `main`'s tip under the name `main-<first 12 hex of the commit>`. `.env` records it with `ISTOTA_TAG_UNSIGNED=1`, and a rollback to it is not verified |
+
+Once the tag is checked out, that release's own `istota-stack` does the rest: it builds the images, renders the devbox services, writes `ISTOTA_TAG` and `ISTOTA_PREVIOUS_TAG` to `.env` and starts the stack. A failed build puts the checkout back and leaves `.env` and the running stack as they were. When the release changed what `provision.sh` installs, `provision.sh` runs last. A stack that does not come up on the new tag still gets its host provisioned, and the update then fails with the stack on the new tag.
+
+`rollback` changes nothing and exits 3 when the previous release cannot run the current database. It needs the previous tag's images. When they are gone, `update <previous tag>` builds them. A previous tag installed before tag objects were recorded is checked against the current release key, which refuses one signed by a key since rotated away from.
+
+### What update removes
+
+The images of the running and the previous release are kept, and those of older releases removed. Before a build and after each attempt, dangling images labelled for the stack's Compose project are removed. Dangling images without the label stay, and so do containers, volumes and other tagged images.
+
+Docker's build cache is trimmed towards 2 GB before a build and after a failed one. After a successful build, all cache that build did not use goes first. The stack uses Docker's default builder, so other builds on the machine share its cache. Each prune prints what it freed and adds a line to `/srv/app/istota/reclaimed.log`. A failed cleanup is a warning and does not change the exit status.
+
+### What reclaim lists
+
+`reclaim` lists what the stack left on the disk, with sizes, and removes nothing. `reclaim --apply NAME...` removes the named items and cannot be undone. An update names what it finds and never removes it.
+
+| Name | What it is | When it stays |
+|---|---|---|
+| `old-state-volume` | The state volume from before the state moved to `/srv/app/istota/data`, with its database | A container uses it, a compose file names it, or the state directory does not hold the same master key, in which case the volume may be the only copy of the state |
+| `test-cache-volume` | A cache volume from a test run on this host | A container uses it or a compose file names it |
+| `legacy-browser-profile` | The old shared browser profile, with its signed-in state, which no user inherits | It is not a plain directory |
+| `containerd-images` | Images in containerd left from before Docker moved to overlay2. Listed only on overlay2, since on the containerd image store these are Docker's own images | |
+| `root-caches` | Root's `uv` and `npm` caches, which nothing in the stack reads | |
+
+`reclaim` also reports what Docker's store holds that no image, container or build record accounts for, and leaves it. On overlay2 it lists the layers. On the containerd image store it compares the size of `/var/lib/containerd` with what `docker system df` says, as each update does, and warns when the difference passes 5 GB. Some difference is normal; about 2 GB was measured on one healthy install. `docker system prune -a` may not clear such layers, and it removes the previous release's images, which `rollback` needs.
+
+### What hold blocks
+
+`hold on` loads an nft table of its own, `inet istota_egress_hold`, at once and at every boot before Docker starts.
+
+| | While the hold is on |
+|---|---|
+| Containers to anything outside their own networks, DNS included | Blocked, over IPv4 and IPv6, and for connections that were already open |
+| Containers to each other, and replies to someone who connects to the web UI | Work |
+| Image builds | Work, since they use Docker's default bridge |
+| Processes on the machine outside containers: the rclone mount, certbot, the machine's own name lookups | Not blocked |
+| Container name lookups where the machine's resolver is its own on `127.0.0.1` (dnsmasq, unbound) | Still resolve, since Docker forwards them from the machine |
+
+The hold stays on across reboots, `provision.sh` runs and a Mac `create`, until `hold off`. `istota doctor` warns `runtime.egress_hold`, and each check that reaches out fails for that reason. `up` starts a held stack through `istota-stack.service`, so that a clean shutdown stops it.
+
+If the table is missing while the hold is on, `up` refuses to start the stack. A restart of `nftables.service` clears the table; `hold on` puts it back. Blocking the machine's own traffic takes a firewall outside it, the host's or the provider's. On a Mac there is none, because the VM's traffic leaves through Lima, where a firewall cannot tell it apart.
+
+### What logs prints and redacts
+
+`logs` prints the containers' logs, then the journal of Istota's own units (`istota-*` and `mount-nextcloud.service`), from the last 24 hours or from `--since` (`30m`, `24h`, `7d`). Every line is redacted before it is printed:
+
+- each value the stack holds in a secret file: `secrets/`, the master key and the web token key in `data/`, the code of a setup in progress, and the secret and password lines of `.env` and `rclone-rc.env`. They become `[redacted]`
+- the user name and password, the query and the fragment of every web address, which is where a setup code, a set-password link or an enrolment token travels
+
+When a secret file cannot be read, or is anything but a plain file, it prints nothing and exits 78. A credential written inline in `config.toml` is not redacted; `istota doctor`'s `security.inline_credentials` names such keys.
 
 ### What localize-workspace does
 

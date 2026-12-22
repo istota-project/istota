@@ -158,7 +158,7 @@ describe('the plain download', () => {
   });
 
   it('links the lost-installation runbook from the options and the saved-password screen', async () => {
-    const runbook = /\/docs\/deployment\/running-the-stack\/#recovering-a-lost-installation$/;
+    const runbook = /\/docs\/how-to\/operate\/recover-a-lost-installation\/$/;
     mount();
     const [options] = screen.getAllByRole('link', { name: 'Recovering an installation' });
     expect(options.getAttribute('href')).toMatch(runbook);

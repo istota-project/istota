@@ -79,5 +79,5 @@ Istota has now made a folder for you in the [workspace](../../reference/files/wo
 ## Related
 
 - [Setup questions](../../reference/setup-questions.md)
-- [Running the stack](../../deployment/running-the-stack.md)
+- [How to manage the stack](../operate/manage-the-stack.md)
 - [Skills index](../../reference/skills-index.md)

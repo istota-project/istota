@@ -99,7 +99,7 @@ istota-stack setup --web --force   # in the browser, filled in with the current 
 istota-stack setup --force         # in the terminal
 ```
 
-A re-run writes the whole `config.toml` from its answers, so any setting it does not ask about goes back to its default. If you have changed such settings, use one of the other ways. The previous files are kept; [Running setup again](../../deployment/running-the-stack.md#running-setup-again) says where.
+A re-run writes the whole `config.toml` from its answers, so any setting it does not ask about goes back to its default. If you have changed such settings, use one of the other ways. The previous files are kept; [Running it again](../../reference/setup-questions.md#running-it-again) says where.
 
 The browser re-run stops Istota while the page is open. To give up, press Ctrl-C or run `istota-stack setup-cancel`; the previous setup is put back and started.
 

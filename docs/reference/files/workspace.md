@@ -15,7 +15,7 @@ The workspace is the folder tree where Istota keeps users' files. The databases,
 | Full Nextcloud integration | the bot's Nextcloud files, mounted at `/srv/mount/nextcloud/content` | Nextcloud and its clients, and the web UI |
 | On a Mac | `~/Istota`, or the folder chosen at install | Finder, and the web UI |
 
-[Storage](../../deployment/running-the-stack.md#storage) has the settings behind each row.
+[Storage](../stack.md#storage) has the settings behind each row.
 
 ## Layout
 

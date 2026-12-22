@@ -51,9 +51,31 @@ const sidebars: SidebarsConfig = {
             slug: '/how-to/operate',
           },
           items: [
+            'how-to/operate/manage-the-stack',
             'how-to/operate/update',
+            'how-to/operate/back-up-the-stack',
+            'how-to/operate/recover-a-lost-installation',
+            'how-to/operate/set-up-ingress-and-tls',
+            'how-to/operate/move-sign-in-to-email',
+            'how-to/operate/run-the-browser-container',
+            'how-to/operate/run-devboxes',
+            'how-to/operate/upgrade-from-an-old-release',
+            'how-to/operate/manage-a-vm-with-ansible',
             'how-to/operate/manage-the-mac-vm',
             'how-to/operate/back-up-and-restore-a-mac-install',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Connect',
+          link: {
+            type: 'generated-index',
+            title: 'Connect other services',
+            description: 'Join Istota to a service you run or use.',
+            slug: '/how-to/connect',
+          },
+          items: [
+            'how-to/connect/run-the-talk-signaling-server',
           ],
         },
       ],
@@ -160,9 +182,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Deployment',
       items: [
-        'deployment/running-the-stack',
         'deployment/security',
-        'deployment/ansible',
       ],
     },
     {
@@ -183,6 +203,8 @@ const sidebars: SidebarsConfig = {
       items: [
         'reference/cli',
         'reference/setup-questions',
+        'reference/stack',
+        'reference/backups',
         'reference/files/workspace',
         'reference/bare-metal-import',
         'reference/commands',

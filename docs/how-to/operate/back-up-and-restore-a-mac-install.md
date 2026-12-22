@@ -43,7 +43,7 @@ Read its last line, which looks like `done: 9 snapshotted, 0 suspect, 0 error, 0
 
    The command checks the backups, the key and the free disk space (25 GiB) before it deletes anything, and asks you to type the VM's name.
 
-2. Write the stack's own credentials again. Put them in a file, one entry per credential, with the names from [Credentials](../../deployment/running-the-stack.md#credentials):
+2. Write the stack's own credentials again. Put them in a file, one entry per credential, with the names from [Credential files](../../reference/stack.md#credential-files):
 
    ```json
    {"secrets": {"istota_provider_anthropic_api_key": "sk-..."}}
@@ -67,7 +67,7 @@ A restored bot answers messages and runs jobs as soon as it starts. If another c
 2. Start it, still held, with `istota-stack up`, and check it.
 3. Let it out with `istota-stack hold off`, then run `istota-stack create` so that it starts with the VM again.
 
-[Before you let it out](../../deployment/running-the-stack.md#before-you-let-it-out) says what to check.
+[Start it and check it](recover-a-lost-installation.md#start-it-and-check-it) says what to check.
 
 ## If the restore refuses
 
@@ -82,6 +82,6 @@ Run `istota doctor`, open the web UI, and look for your latest conversations. Th
 
 ## Related
 
-- [Recovering a lost installation](../../deployment/running-the-stack.md#recovering-a-lost-installation)
-- [Opening an encrypted backup by hand](../../deployment/running-the-stack.md#opening-an-encrypted-backup-by-hand)
+- [How to recover a lost installation](recover-a-lost-installation.md)
+- [Opening an encrypted backup by hand](../../reference/backups.md#encryption)
 - [How to manage the Mac VM](manage-the-mac-vm.md)

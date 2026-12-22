@@ -236,7 +236,7 @@ The daemon attempts one final non-deleting import for each configured legacy fil
 
 The stack keeps it at `/data/.secret_key`, which is `/srv/app/istota/data/.secret_key` on the VM. The local VM also copies it into the Mac's login Keychain (service `istota.local`), which is what `istota-stack restore` reads. Database snapshots under `Backups/db/snapshots` do not include the key. A backup of all of `/data` may contain both the database and its key, so it does not provide that separation.
 
-The installation backup from Admin → Configuration does not hold this key either, and its password is not this key. [Recovering a lost installation](../deployment/running-the-stack.md#recovering-a-lost-installation) lists what a rebuild needs.
+The installation backup from Admin → Configuration does not hold this key either, and its password is not this key. [How to back up the stack](../how-to/operate/back-up-the-stack.md) lists what a rebuild needs.
 
 An age credential backup is an independent recovery path: decrypt it with the private age key you keep elsewhere, then open its KeePass file with the enclosed password. It needs no server secret key. `security.key_separation` checks file locations, and reports when scheduled credential backups are off.
 

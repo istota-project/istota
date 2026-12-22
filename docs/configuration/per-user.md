@@ -14,7 +14,7 @@ Per-user data lives in three DB tables and (optionally) the user's Nextcloud wor
 
 The DB rows are populated four ways:
 
-- **CLI** (what a config manager such as the [Ansible management role](../deployment/ansible.md) runs): `istota user|resource|briefing|secret ensure …` — each idempotent and prints `STATE: created|updated|noop` for `changed_when` semantics.
+- **CLI** (what a config manager such as the [Ansible management role](../how-to/operate/manage-a-vm-with-ansible.md) runs): `istota user|resource|briefing|secret ensure …` — each idempotent and prints `STATE: created|updated|noop` for `changed_when` semantics.
 - **Web UI**: `/istota/settings` (Account, Preferences, Delivery, Credentials and Connections sections) and the per-feature settings under `/istota/{feeds,money,location}/settings`.
 - **Auto-seed**: on first OAuth login the profile row is created from the Nextcloud display_name and any `[users.X]` block. Subsequent logins do not overwrite values the user has edited.
 - **TOML migration**: on scheduler startup, `import_from_user_configs` (one each for secrets, profiles and briefings) seeds DB rows from any remaining `[users.X]` block whose natural key isn't already present. `[[users.X.resources]]` entries are not imported; they are merged with the `user_resources` rows at config load, and a row with the same type and path wins.

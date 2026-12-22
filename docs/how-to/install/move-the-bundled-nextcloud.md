@@ -101,5 +101,5 @@ Keep the old volumes until all of that holds.
 
 ## Related
 
-- [Storage](../../deployment/running-the-stack.md#storage)
-- [Recovering a lost installation](../../deployment/running-the-stack.md#recovering-a-lost-installation)
+- [Storage](../../reference/stack.md#storage)
+- [How to back up the stack](../operate/back-up-the-stack.md)
